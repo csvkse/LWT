@@ -5,6 +5,7 @@
  * 2. overflow-y: scroll 针对不支持 scrollbar-gutter 的老旧浏览器进行保底兼容。
  */
 html {
+  color-scheme: dark;
   scrollbar-gutter: stable;
   overflow-y: scroll;
 }
@@ -41,8 +42,15 @@ body {
 }
 .input::placeholder,
 .input-base::placeholder { color: #475569; }
+select.input,
+select.input-base {
+  color-scheme: dark;
+}
 select.input option,
-select.input-base option { background: #0d1526; }
+select.input-base option {
+  background: #0d1526;
+  color: #e2e8f0;
+}
 
 .select-compact,
 select.select-compact {
