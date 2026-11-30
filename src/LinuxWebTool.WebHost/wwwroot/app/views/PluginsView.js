@@ -650,12 +650,12 @@ export default defineComponent({
         <div class="lwt-collapse-grid" :class="{ 'is-open': showAdvancedFilters }">
           <div class="lwt-collapse-inner flex flex-col gap-3 pt-1">
             <!-- 双层语义解耦控制台：第 1 层：三大正交工作负载范式 Tabs + 全局管理核心动作组 -->
-            <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-2 border-t border-cyber-line/30">
-          <!-- 标签导航切换：三大正交工作负载范式 (支持小屏横向平滑滑动，隐藏滚动条) -->
-          <div class="flex items-center gap-1 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 rounded-lg border border-cyber-line/50 shrink-0">
+            <div class="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 pt-2 border-t border-cyber-line/30">
+          <!-- 标签导航切换：三大正交工作负载范式 (自动折行，杜绝小屏横向截断) -->
+          <div class="flex flex-wrap items-center gap-1 bg-slate-900/80 p-1 rounded-lg border border-cyber-line/50">
             <button
               type="button"
-              class="px-3 py-1.5 rounded text-xs font-medium transition-colors shrink-0 whitespace-nowrap"
+              class="px-2.5 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap"
               :class="profileTab === 'all' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-slate-200'"
               @click="profileTab = 'all'"
             >
@@ -663,7 +663,7 @@ export default defineComponent({
             </button>
             <button
               type="button"
-              class="px-3 py-1.5 rounded text-xs font-medium transition-colors shrink-0 whitespace-nowrap"
+              class="px-2.5 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap"
               :class="profileTab === 'service' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'text-slate-400 hover:text-slate-200'"
               @click="profileTab = 'service'"
             >
@@ -671,7 +671,7 @@ export default defineComponent({
             </button>
             <button
               type="button"
-              class="px-3 py-1.5 rounded text-xs font-medium transition-colors shrink-0 whitespace-nowrap"
+              class="px-2.5 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap"
               :class="profileTab === 'function' ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40' : 'text-slate-400 hover:text-slate-200'"
               @click="profileTab = 'function'"
             >
@@ -679,7 +679,7 @@ export default defineComponent({
             </button>
             <button
               type="button"
-              class="px-3 py-1.5 rounded text-xs font-medium transition-colors shrink-0 whitespace-nowrap"
+              class="px-2.5 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap"
               :class="profileTab === 'task' ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'text-slate-400 hover:text-slate-200'"
               @click="profileTab = 'task'"
             >
@@ -687,32 +687,32 @@ export default defineComponent({
             </button>
           </div>
 
-          <!-- 全局操作动作组：透明互调、导入、新建与刷新 (永远显式外露于顶层右侧，杜绝任何截断隐患) -->
+          <!-- 全局操作动作组：透明互调、导入、新建 (自动折行且保留文字标签) -->
           <div class="flex items-center gap-1.5 shrink-0 justify-end flex-wrap">
             <button
               type="button"
-              class="btn-secondary text-xs py-1.5 px-2.5 flex items-center gap-1.5 shrink-0 whitespace-nowrap text-cyan-300"
+              class="btn-secondary text-[11px] sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap text-cyan-300"
               title="打开微服务与微函数透明反射互调网关"
               @click="openInvokeDrawer(null)"
             >
               <span>📡</span>
-              <span class="hidden sm:inline">透明互调</span>
+              <span>透明互调</span>
             </button>
             <button
               type="button"
-              class="btn-secondary text-xs py-1.5 px-2.5 flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+              class="btn-secondary text-[11px] sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap"
               @click="showImportModal = true"
             >
               <span>📦</span>
-              <span class="hidden sm:inline">导入/扫描</span>
+              <span>导入/扫描</span>
             </button>
             <button
               type="button"
-              class="btn-primary text-xs py-1.5 px-2.5 flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+              class="btn-primary text-[11px] sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap"
               @click="showCreateModal = true"
             >
               <span>+</span>
-              <span class="hidden sm:inline">新建插件</span>
+              <span>新建插件</span>
             </button>
           </div>
         </div>

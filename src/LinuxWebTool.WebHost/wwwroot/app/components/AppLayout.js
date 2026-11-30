@@ -8,58 +8,7 @@ import ToastHost from './ToastHost.js';
 import ModalHost from './ModalHost.js';
 import CommandPalette from './CommandPalette.js';
 import PluginQuickDock from './plugins/PluginQuickDock.js';
-
-// 顶部导航逻辑分组（5 大核心入口）
-const NAV_GROUPS = [
-  {
-    key: 'overview',
-    label: '概览',
-    path: '/',
-    isDirect: true,
-  },
-  {
-    key: 'ops',
-    label: '运维控制',
-    children: [
-      { path: '/remote-hosts', label: '远程主机', desc: '多协议远端服务器管理、终端与文件' },
-      { path: '/terminal', label: 'Web 终端', desc: '网页交互式 PTY 终端会话' },
-      { path: '/commands', label: '指令管理', desc: 'Linux 常用脚本库与执行' },
-      { path: '/workflows', label: '工作流编排', desc: '串并行流水线与多活动编排' },
-      { path: '/schedules', label: '定时任务', desc: 'Quartz Cron 周期调度' },
-      { path: '/services', label: '服务运维', desc: 'Systemd、Docker 容器与 Linux 系统服务' },
-      { path: '/plugins', label: '插件中心', desc: '轻量脚本扩展与常驻微服务守护进程' },
-      { path: '/system', label: '系统监控', desc: 'CPU / 内存 / 磁盘 / 进程' },
-    ],
-  },
-  {
-    key: 'storage',
-    label: '存储与媒体',
-    children: [
-      { path: '/files', label: '文件管理', desc: '在线浏览、编辑与上传下载' },
-      { path: '/mounts', label: '挂载管理', desc: 'SMB / WebDAV / Rclone 挂载' },
-      { path: '/backup-sync', label: '备份与同步', desc: '文件夹直接镜像与增量多版本快照' },
-      { path: '/transcode', label: '媒体转码', desc: 'FFmpeg 硬件加速队列转码' },
-    ],
-  },
-  {
-    key: 'network',
-    label: '网络与穿透',
-    children: [
-      { path: '/gateway', label: '家庭网关', desc: 'YARP 反代与网站/端口转发' },
-      { path: '/frp', label: 'FRP 穿透', desc: 'ProxyByCF 隧道 / 多线路 / 302代拉' },
-      { path: '/easytier', label: 'EasyTier 组网', desc: '去中心化 P2P 虚拟局域网 / 节点与路由' },
-    ],
-  },
-  {
-    key: 'security',
-    label: '安全与审计',
-    children: [
-      { path: '/keys', label: 'API 密钥', desc: 'REST & MCP 细粒度权限凭据' },
-      { path: '/history', label: '执行历史', desc: '指令运行记录与历史输出' },
-      { path: '/logs', label: '系统日志', desc: '审计日志与系统服务日志' },
-    ],
-  },
-];
+import { NAV_GROUPS } from '../utils/navGroups.js';
 
 export default defineComponent({
   name: 'AppLayout',
@@ -72,6 +21,7 @@ export default defineComponent({
     // 下拉菜单与移动端展开状态
     const activeMenu = ref(null);
     const mobileMenuOpen = ref(false);
+    const mobileExpandedGroup = ref('');
 
     // 修改凭据弹窗与全局命令面板
     const showCredential = ref(false);
@@ -120,6 +70,14 @@ export default defineComponent({
 
     function toggleMobileMenu() {
       mobileMenuOpen.value = !mobileMenuOpen.value;
+      if (mobileMenuOpen.value) {
+        const activeGrp = NAV_GROUPS.find((g) => !g.isDirect && isGroupActive(g));
+        mobileExpandedGroup.value = activeGrp ? activeGrp.key : 'ops';
+      }
+    }
+
+    function toggleMobileGroup(key) {
+      mobileExpandedGroup.value = mobileExpandedGroup.value === key ? '' : key;
     }
 
     function closeMobileMenu() {
@@ -194,6 +152,7 @@ export default defineComponent({
       NAV_GROUPS,
       activeMenu,
       mobileMenuOpen,
+      mobileExpandedGroup,
       showPalette,
       handleLogout,
       isActive,
@@ -203,6 +162,7 @@ export default defineComponent({
       closeDropdown,
       closeDropdownImmediate,
       toggleMobileMenu,
+      toggleMobileGroup,
       closeMobileMenu,
       showCredential,
       credSaving,
@@ -299,32 +259,54 @@ export default defineComponent({
           </div>
         </div>
 
-        <!-- 移动端抽屉手风琴菜单 -->
-        <div v-if="mobileMenuOpen" class="md:hidden border-t border-cyber-line bg-slate-950/95 p-3 flex flex-col gap-2 max-h-[80vh] overflow-y-auto">
-          <template v-for="group in NAV_GROUPS" :key="'m-' + group.key">
-            <router-link
-              v-if="group.isDirect"
-              :to="group.path"
-              class="nav-link font-medium block"
-              :class="{ active: isActive(group.path) }"
-              @click="closeMobileMenu()"
-            >{{ group.label }}</router-link>
-
-            <div v-else class="flex flex-col gap-1 border-t border-slate-800/60 pt-2">
-              <span class="text-xs font-semibold text-slate-400 px-2">{{ group.label }}</span>
+        <!-- 移动端抽屉手风琴菜单（浮层遮罩 + 分组折叠手风琴，避免推挤主内容区） -->
+        <div
+          v-if="mobileMenuOpen"
+          class="md:hidden fixed inset-x-0 top-14 bottom-0 z-40 bg-black/65 backdrop-blur-sm"
+          @click.self="closeMobileMenu()"
+        >
+          <div class="border-t border-b border-cyber-line bg-slate-950/95 shadow-2xl p-3 flex flex-col gap-2 max-h-[78vh] overflow-y-auto">
+            <template v-for="group in NAV_GROUPS" :key="'m-' + group.key">
               <router-link
-                v-for="sub in group.children"
-                :key="'m-' + sub.path"
-                :to="sub.path"
-                class="flex items-center justify-between px-3 py-1.5 rounded text-xs"
-                :class="isActive(sub.path) ? 'text-cyan-300 bg-cyan-950/40 font-medium' : 'text-slate-300'"
+                v-if="group.isDirect"
+                :to="group.path"
+                class="flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors"
+                :class="isActive(group.path) ? 'text-cyan-300 bg-cyan-950/40 border-cyan-500/40' : 'text-slate-200 bg-slate-900/60 border-cyber-line/40 hover:border-cyan-500/30'"
                 @click="closeMobileMenu()"
               >
-                <span>{{ sub.label }}</span>
-                <span class="text-[10px] text-slate-500">{{ sub.desc }}</span>
+                <span>{{ group.label }}</span>
+                <span v-if="isActive(group.path)" class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
               </router-link>
-            </div>
-          </template>
+
+              <div v-else class="rounded-lg border border-cyber-line/40 bg-slate-900/50 overflow-hidden">
+                <button
+                  type="button"
+                  class="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold transition-colors"
+                  :class="isGroupActive(group) ? 'text-cyan-300 bg-cyan-950/25' : 'text-slate-300 hover:bg-slate-800/50'"
+                  @click="toggleMobileGroup(group.key)"
+                >
+                  <span class="flex items-center gap-2">
+                    <span>{{ group.label }}</span>
+                    <span class="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-800 text-slate-400 font-mono">{{ group.children.length }}</span>
+                  </span>
+                  <span class="text-[11px] text-slate-400 transition-transform duration-200" :class="{ 'rotate-180': mobileExpandedGroup === group.key }">▾</span>
+                </button>
+                <div v-if="mobileExpandedGroup === group.key" class="p-1.5 pt-0.5 flex flex-col gap-1 border-t border-slate-800/70">
+                  <router-link
+                    v-for="sub in group.children"
+                    :key="'m-' + sub.path"
+                    :to="sub.path"
+                    class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs transition-colors"
+                    :class="isActive(sub.path) ? 'text-cyan-300 bg-cyan-950/50 border border-cyan-500/30 font-medium' : 'text-slate-300 hover:bg-slate-800/60'"
+                    @click="closeMobileMenu()"
+                  >
+                    <span class="shrink-0">{{ sub.label }}</span>
+                    <span class="text-[10px] text-slate-500 truncate">{{ sub.desc }}</span>
+                  </router-link>
+                </div>
+              </div>
+            </template>
+          </div>
         </div>
       </header>
 
