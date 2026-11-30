@@ -34,12 +34,16 @@ export default defineComponent({
     const showWebview = ref(false);
 
     async function loadSources() {
-      loading.value = true;
+      if (!auth.token) return;
+      const isColdLoad = plugins.value.length === 0;
+      if (isColdLoad) loading.value = true;
       try {
         await Promise.all([
           loadPluginPreferences(),
           http(API.plugins.list('all', ''), { method: 'GET' }).then((res) => {
-            if (res.ok && Array.isArray(res.data)) plugins.value = res.data;
+            if (res.ok && Array.isArray(res.data)) {
+              plugins.value = res.data;
+            }
           }),
         ]);
       } finally {
@@ -161,11 +165,14 @@ export default defineComponent({
 
       if (!q) {
         if (effectiveScope === 'all') {
-          const topPlugins = scoped.filter((it) => it.kind === 'plugin').sort((a, b) => b.score - a.score).slice(0, 6);
-          const topRoutes = scoped.filter((it) => it.kind === 'route').slice(0, 8);
-          return [...topPlugins, ...topRoutes];
+          const topPlugins = scoped.filter((it) => it.kind === 'plugin').sort((a, b) => b.score - a.score).slice(0, 8);
+          const allRoutes = scoped.filter((it) => it.kind === 'route');
+          return [...topPlugins, ...allRoutes];
         }
-        return scoped.sort((a, b) => b.score - a.score).slice(0, 20);
+        if (effectiveScope === 'route') {
+          return scoped;
+        }
+        return scoped.sort((a, b) => b.score - a.score).slice(0, 40);
       }
       const tokens = q.split(/\s+/).filter(Boolean);
       return scoped
@@ -175,7 +182,7 @@ export default defineComponent({
           const bPrefix = b.title.toLowerCase().startsWith(q) ? 500 : 0;
           return (b.score + bPrefix) - (a.score + aPrefix);
         })
-        .slice(0, 20);
+        .slice(0, 40);
     });
 
     watch(visibleItems, (list) => {
@@ -267,7 +274,10 @@ export default defineComponent({
       }
     }
 
-    onMounted(() => window.addEventListener('keydown', onKeyDown));
+    onMounted(() => {
+      window.addEventListener('keydown', onKeyDown);
+      if (auth.token) loadSources();
+    });
     onUnmounted(() => window.removeEventListener('keydown', onKeyDown));
 
     return {
