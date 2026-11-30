@@ -1,6 +1,7 @@
 import { reactive } from 'vue';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
+import { auth } from './auth.js';
 
 /**
  * 插件中心个性化偏好全局 Store（后端 SQLite 持久化，合规 FE-STORAGE 门禁）
@@ -26,6 +27,9 @@ export function getPluginPref(pluginId) {
 }
 
 export async function loadPluginPreferences(force = false) {
+  if (!auth.token) {
+    return;
+  }
   if (pluginPrefsStore.loading || (pluginPrefsStore.loaded && !force)) {
     return;
   }
