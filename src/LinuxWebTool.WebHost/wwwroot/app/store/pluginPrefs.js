@@ -18,6 +18,7 @@ export const pluginPrefsStore = reactive({
     viewMode: 'card',       // 'card' | 'compact' | 'list'
     sortMode: 'default',    // 'default' | 'frecency' | 'name' | 'state'
     groupByCustom: false,   // 是否按自定义分组折叠展示
+    headerMode: 'compact',  // 'compact' | 'expanded'
   },
 });
 
@@ -54,6 +55,9 @@ export async function loadPluginPreferences(force = false) {
       }
       if (ui['plugins.groupByCustom'] !== undefined) {
         pluginPrefsStore.uiPrefs.groupByCustom = ui['plugins.groupByCustom'] === 'true';
+      }
+      if (ui['plugins.headerMode'] && ['compact', 'expanded'].includes(ui['plugins.headerMode'])) {
+        pluginPrefsStore.uiPrefs.headerMode = ui['plugins.headerMode'];
       }
       pluginPrefsStore.loaded = true;
     }

@@ -10,6 +10,7 @@ import {
   groupPluginsForDisplay,
 } from '../utils/pluginViewStrategies.js';
 import { getColorTokenSpec } from '../utils/pluginVisualAdapter.js';
+import { ActiveFilterChipsAdapter, HeaderPanelFSM } from '../utils/pluginHeaderAdapter.js';
 import {
   pluginPrefsStore,
   loadPluginPreferences,
@@ -64,6 +65,7 @@ export default defineComponent({
     const onlyFavorites = ref(false);
     const customGroupFilter = ref('all');
     const searchKeyword = ref('');
+    const filterDrawerOpen = ref(false);
     const isSafeMode = ref(false);
     const safeModeMessage = ref('');
 
@@ -137,6 +139,40 @@ export default defineComponent({
       if (mode === 'list') return 'flex flex-col gap-2';
       return 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4';
     });
+
+    const isHeaderExpanded = computed(() => HeaderPanelFSM.isExpanded(pluginPrefsStore.uiPrefs.headerMode));
+    const showAdvancedFilters = computed(() => HeaderPanelFSM.showAdvancedFilters(pluginPrefsStore.uiPrefs.headerMode, filterDrawerOpen.value));
+    const activeFilterChips = computed(() => ActiveFilterChipsAdapter.adapt({
+      profileTab: profileTab.value,
+      onlyFavorites: onlyFavorites.value,
+      customGroupFilter: customGroupFilter.value,
+      lifecycleFilter: lifecycleFilter.value,
+      protocolFilter: protocolFilter.value,
+      stateFilter: stateFilter.value,
+      categoryFilter: categoryFilter.value,
+      searchKeyword: searchKeyword.value,
+    }, pluginPrefsStore.groups));
+
+    function toggleHeaderMode() {
+      const next = isHeaderExpanded.value ? 'compact' : 'expanded';
+      if (next === 'expanded') filterDrawerOpen.value = false;
+      setUiPreference('headerMode', next);
+    }
+
+    function toggleFilterDrawer() {
+      filterDrawerOpen.value = !filterDrawerOpen.value;
+    }
+
+    function clearFilterChip(key) {
+      if (key === 'profileTab') profileTab.value = 'all';
+      else if (key === 'onlyFavorites') onlyFavorites.value = false;
+      else if (key === 'customGroupFilter') customGroupFilter.value = 'all';
+      else if (key === 'lifecycleFilter') lifecycleFilter.value = 'all';
+      else if (key === 'protocolFilter') protocolFilter.value = 'all';
+      else if (key === 'stateFilter') stateFilter.value = 'all';
+      else if (key === 'categoryFilter') categoryFilter.value = 'all';
+      else if (key === 'searchKeyword') searchKeyword.value = '';
+    }
 
     async function loadPlugins() {
       loading.value = true;
@@ -391,6 +427,13 @@ export default defineComponent({
       filteredPlugins,
       groupedSections,
       viewGridClass,
+      filterDrawerOpen,
+      isHeaderExpanded,
+      showAdvancedFilters,
+      activeFilterChips,
+      toggleHeaderMode,
+      toggleFilterDrawer,
+      clearFilterChip,
       filterByTotal,
       filterByRunning,
       filterByTask,
@@ -436,8 +479,10 @@ export default defineComponent({
         </span>
       </div>
 
-      <!-- 顶部三大正交工作负载统计全景卡片 -->
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <!-- 顶部三大正交工作负载统计全景卡片 (展开详情模式下呈现，CSS Grid 平滑折叠) -->
+      <div class="lwt-collapse-grid" :class="{ 'is-open': isHeaderExpanded }">
+        <div class="lwt-collapse-inner">
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 pb-1">
         <div
           class="panel p-3 border-l-4 border-l-cyan-500 flex items-center justify-between cursor-pointer hover:border-cyan-400/60 transition-all select-none"
           title="点击展示全部插件"
@@ -487,12 +532,125 @@ export default defineComponent({
           </div>
           <span class="text-2xl text-sky-400">🛠️</span>
         </div>
+          </div>
+        </div>
       </div>
 
-      <!-- 核心控制区：双层语义解耦控制台 (第 1 层：工作负载 Tabs 与全局操作；第 2 层：检索与多维切面过滤) -->
-      <div class="panel p-3 flex flex-col gap-3">
-        <!-- 第 1 层：三大正交工作负载范式 Tabs + 全局管理核心动作组 -->
-        <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+      <!-- 核心控制区：支持折叠简洁模式（Mini KPI + 单行快搜 + 活跃条件胶囊）与展开详情模式（双层语义解耦控制台） -->
+      <div class="panel p-2.5 sm:p-3 flex flex-col gap-2.5">
+        <!-- 简洁模式常驻顶行：Mini KPI 状态条 + 弹性搜索框 + 筛选抽屉开关 + 视图切换 + 展开/收起 -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <!-- Mini KPI 状态胶囊条（仅在折叠简洁模式下显示，替代 4 张大卡片） -->
+          <div v-if="!isHeaderExpanded" class="flex items-center gap-1 flex-wrap text-[11px] bg-slate-900/80 px-2 py-1 rounded-lg border border-cyber-line/50 shrink-0">
+            <button type="button" class="px-1.5 py-0.5 rounded hover:bg-slate-800 text-cyan-300 font-semibold" title="全部插件" @click="filterByTotal()">🧩 {{ stats.total }}</button>
+            <span class="text-slate-700">|</span>
+            <button type="button" class="px-1.5 py-0.5 rounded hover:bg-slate-800 text-amber-300 font-semibold" title="运行中常驻微服务" @click="filterByRunning()">🌐 {{ stats.running }}/{{ stats.service }}</button>
+            <span class="text-slate-700">|</span>
+            <button type="button" class="px-1.5 py-0.5 rounded hover:bg-slate-800 text-purple-300 font-semibold" title="弹性微函数" @click="profileTab = 'function'">⚡ {{ stats.function }}</button>
+            <span class="text-slate-700 hidden sm:inline">|</span>
+            <button type="button" class="hidden sm:inline-flex px-1.5 py-0.5 rounded hover:bg-slate-800 text-sky-300 font-semibold" title="运维指令与任务" @click="filterByTask()">🛠️ {{ stats.task }}</button>
+          </div>
+
+          <!-- 全文检索输入框 (flex-1 弹性填补剩余空间，告别原本拥挤狭窄的固定宽度) -->
+          <div class="relative flex-1 min-w-[180px]">
+            <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none text-xs">🔍</span>
+            <input
+              v-model="searchKeyword"
+              type="text"
+              class="input text-xs py-1.5 pl-7 pr-7 w-full bg-slate-900/90 border border-cyber-line/80 focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/30 text-slate-100 placeholder:text-slate-500 rounded-md transition-all"
+              placeholder="搜索插件名称、别名、描述、ID 或分类..."
+              @keydown.esc="searchKeyword = ''"
+            />
+            <button
+              v-if="searchKeyword"
+              type="button"
+              class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 text-xs p-0.5 rounded transition-colors"
+              title="清空搜索"
+              @click="searchKeyword = ''"
+            >
+              ✕
+            </button>
+          </div>
+
+          <!-- 右侧紧凑控制组：筛选抽屉开关 + 视图模式切换 + 展开/简洁切换 + 刷新 -->
+          <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+            <button
+              v-if="!isHeaderExpanded"
+              type="button"
+              class="px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
+              :class="filterDrawerOpen || activeFilterChips.length > 0 ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
+              title="展开/收起多维筛选、分组与排序面板"
+              @click="toggleFilterDrawer()"
+            >
+              <span>⚙</span>
+              <span>筛选</span>
+              <span v-if="activeFilterChips.length > 0" class="px-1.5 py-0.2 rounded-full bg-cyan-500/30 text-cyan-200 text-[10px] font-mono">{{ activeFilterChips.length }}</span>
+            </button>
+
+            <div class="inline-flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-cyber-line/60">
+              <button
+                v-for="vm in VIEW_MODE_OPTIONS"
+                :key="'top-' + vm.key"
+                type="button"
+                class="px-2 py-1 rounded text-xs transition-colors flex items-center gap-1"
+                :class="pluginPrefsStore.uiPrefs.viewMode === vm.key ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-slate-200'"
+                :title="vm.desc"
+                @click="setUiPreference('viewMode', vm.key)"
+              >
+                <span>{{ vm.icon }}</span>
+                <span class="hidden md:inline">{{ vm.label }}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
+              :class="isHeaderExpanded ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
+              :title="isHeaderExpanded ? '收起顶部状态卡片与高级过滤区' : '展开顶部状态卡片与完整控制台'"
+              @click="toggleHeaderMode()"
+            >
+              <span>{{ isHeaderExpanded ? '▴ 简洁' : '▾ 详情' }}</span>
+            </button>
+
+            <button
+              type="button"
+              class="btn-ghost text-xs p-1.5 text-slate-400 hover:text-white shrink-0"
+              title="刷新列表"
+              @click="loadPlugins()"
+            >
+              <span>🔄</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 活跃过滤条件胶囊条（折叠态下防静默过滤陷阱） -->
+        <div v-if="!showAdvancedFilters && activeFilterChips.length > 0" class="flex items-center gap-1.5 flex-wrap text-[11px] pt-1 border-t border-cyber-line/30">
+          <span class="text-slate-500">已选条件:</span>
+          <button
+            v-for="chip in activeFilterChips"
+            :key="chip.key"
+            type="button"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 hover:bg-rose-500/20 hover:border-rose-500/40 hover:text-rose-200 transition-colors"
+            title="点击移除该筛选"
+            @click="clearFilterChip(chip.key)"
+          >
+            <span>{{ chip.label }}: {{ chip.valueText }}</span>
+            <span class="opacity-70">✕</span>
+          </button>
+          <button
+            type="button"
+            class="text-cyan-400 hover:text-cyan-300 underline ml-1"
+            @click="resetFilters()"
+          >
+            清空全部
+          </button>
+        </div>
+
+        <!-- 可折叠高级控制面板（CSS Grid 0fr -> 1fr 平滑过渡；保留双层语义解耦控制台） -->
+        <div class="lwt-collapse-grid" :class="{ 'is-open': showAdvancedFilters }">
+          <div class="lwt-collapse-inner flex flex-col gap-3 pt-1">
+            <!-- 双层语义解耦控制台：第 1 层：三大正交工作负载范式 Tabs + 全局管理核心动作组 -->
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-2 border-t border-cyber-line/30">
           <!-- 标签导航切换：三大正交工作负载范式 (支持小屏横向平滑滑动，隐藏滚动条) -->
           <div class="flex items-center gap-1 overflow-x-auto no-scrollbar bg-slate-900/80 p-1 rounded-lg border border-cyber-line/50 shrink-0">
             <button
@@ -556,40 +714,11 @@ export default defineComponent({
               <span>+</span>
               <span class="hidden sm:inline">新建插件</span>
             </button>
-            <button
-              type="button"
-              class="btn-ghost text-xs p-1.5 text-slate-400 hover:text-white shrink-0"
-              title="刷新列表"
-              @click="loadPlugins()"
-            >
-              <span>🔄</span>
-            </button>
           </div>
         </div>
 
-        <!-- 第 2 层：全文检索与多维切面过滤工具栏 (搜索框全宽自适应拉伸，过滤组紧凑对齐) -->
+        <!-- 第 2 层：全文检索与多维切面过滤工具栏 (多维切面过滤下拉选择组：生命周期、协议、状态、分类 + 重置按钮) -->
         <div class="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5 pt-2 border-t border-cyber-line/30">
-          <!-- 全文检索输入框 (flex-1 弹性填补剩余空间，告别原本拥挤狭窄的固定宽度) -->
-          <div class="relative flex-1 min-w-[180px] max-w-xl">
-            <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none text-xs">🔍</span>
-            <input
-              v-model="searchKeyword"
-              type="text"
-              class="input text-xs py-1.5 pl-7 pr-7 w-full bg-slate-900/90 border border-cyber-line/80 focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/30 text-slate-100 placeholder:text-slate-500 rounded-md transition-all"
-              placeholder="搜索插件名称、描述、ID 或分类领域..."
-              @keydown.esc="searchKeyword = ''"
-            />
-            <button
-              v-if="searchKeyword"
-              type="button"
-              class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 text-xs p-0.5 rounded transition-colors"
-              title="清空搜索"
-              @click="searchKeyword = ''"
-            >
-              ✕
-            </button>
-          </div>
-
           <!-- 多维切面过滤下拉选择组 (生命周期、协议、状态、分类) + 重置按钮 -->
           <div class="flex items-center gap-2 flex-wrap shrink-0">
             <!-- 生命周期切面 -->
@@ -712,21 +841,8 @@ export default defineComponent({
             >
               <option v-for="opt in SORT_MODE_OPTIONS" :key="opt.key" :value="opt.key">{{ opt.label }}</option>
             </select>
-
-            <div class="inline-flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-cyber-line/60">
-              <button
-                v-for="vm in VIEW_MODE_OPTIONS"
-                :key="vm.key"
-                type="button"
-                class="px-2 py-1 rounded text-xs transition-colors flex items-center gap-1"
-                :class="pluginPrefsStore.uiPrefs.viewMode === vm.key ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-slate-200'"
-                :title="vm.desc"
-                @click="setUiPreference('viewMode', vm.key)"
-              >
-                <span>{{ vm.icon }}</span>
-                <span class="hidden sm:inline">{{ vm.label }}</span>
-              </button>
-            </div>
+          </div>
+        </div>
           </div>
         </div>
       </div>

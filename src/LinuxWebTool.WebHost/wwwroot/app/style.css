@@ -237,4 +237,22 @@ button.badge:hover, .badge[role="button"]:hover, .badge.cursor-pointer:hover {
   overflow-anchor: none;
 }
 
+/* 现代 CSS Grid 自适应高度折叠过渡容器（0fr <-> 1fr，零 JS 测量，无跳变） */
+.lwt-collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.24s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s ease;
+  opacity: 0;
+  pointer-events: none;
+}
+.lwt-collapse-grid.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+.lwt-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
 
