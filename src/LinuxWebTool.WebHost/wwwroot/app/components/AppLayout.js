@@ -174,11 +174,11 @@ export default defineComponent({
   template: `
     <div class="min-h-screen flex flex-col max-w-full overflow-x-hidden">
       <header v-if="!isPublic" class="sticky top-0 z-40 border-b border-cyber-line bg-cyber-bg/90 backdrop-blur">
-        <div class="max-w-7xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2 sm:gap-6">
+        <div class="max-w-7xl mx-auto px-2.5 sm:px-4 h-14 flex items-center justify-between gap-1.5 sm:gap-6">
           <!-- Logo 与标题 -->
-          <router-link to="/" class="flex items-center gap-2.5 shrink-0 hover:opacity-90 transition-opacity">
+          <router-link to="/" class="flex items-center gap-2 shrink-0 hover:opacity-90 transition-opacity">
             <div class="w-8 h-8 rounded-lg border border-neon/40 flex items-center justify-center font-display text-neon-soft text-xs shadow-sm">LWT</div>
-            <span class="font-display text-sm tracking-widest text-slate-200 font-semibold">LinuxWebTool</span>
+            <span class="hidden sm:inline font-display text-sm tracking-widest text-slate-200 font-semibold">LinuxWebTool</span>
           </router-link>
 
           <!-- 桌面端逻辑分组导航 -->
@@ -239,8 +239,8 @@ export default defineComponent({
           </nav>
 
           <!-- 右侧用户信息与操作栏 -->
-          <div class="flex items-center gap-2 shrink-0 text-sm text-slate-400">
-            <button type="button" class="btn btn-xs flex items-center gap-1.5 text-slate-300" title="全局快速检索与启动 (Ctrl+K / Cmd+K)" @click="showPalette = true">
+          <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 text-sm text-slate-400">
+            <button type="button" class="btn btn-xs flex items-center gap-1 text-slate-300" title="全局快速检索与启动 (Ctrl+K / Cmd+K)" @click="showPalette = true">
               <span>🔍</span>
               <span class="hidden lg:inline text-[11px] text-slate-400">快搜</span>
               <kbd class="hidden sm:inline text-[10px] px-1 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-400 font-mono">⌘K</kbd>
@@ -259,56 +259,57 @@ export default defineComponent({
           </div>
         </div>
 
-        <!-- 移动端抽屉手风琴菜单（浮层遮罩 + 分组折叠手风琴，避免推挤主内容区） -->
-        <div
-          v-if="mobileMenuOpen"
-          class="md:hidden fixed inset-x-0 top-14 bottom-0 z-40 bg-black/65 backdrop-blur-sm"
-          @click.self="closeMobileMenu()"
-        >
-          <div class="border-t border-b border-cyber-line bg-slate-950/95 shadow-2xl p-3 flex flex-col gap-2 max-h-[78vh] overflow-y-auto">
-            <template v-for="group in NAV_GROUPS" :key="'m-' + group.key">
-              <router-link
-                v-if="group.isDirect"
-                :to="group.path"
-                class="flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors"
-                :class="isActive(group.path) ? 'text-cyan-300 bg-cyan-950/40 border-cyan-500/40' : 'text-slate-200 bg-slate-900/60 border-cyber-line/40 hover:border-cyan-500/30'"
-                @click="closeMobileMenu()"
-              >
-                <span>{{ group.label }}</span>
-                <span v-if="isActive(group.path)" class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-              </router-link>
-
-              <div v-else class="rounded-lg border border-cyber-line/40 bg-slate-900/50 overflow-hidden">
-                <button
-                  type="button"
-                  class="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold transition-colors"
-                  :class="isGroupActive(group) ? 'text-cyan-300 bg-cyan-950/25' : 'text-slate-300 hover:bg-slate-800/50'"
-                  @click="toggleMobileGroup(group.key)"
-                >
-                  <span class="flex items-center gap-2">
-                    <span>{{ group.label }}</span>
-                    <span class="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-800 text-slate-400 font-mono">{{ group.children.length }}</span>
-                  </span>
-                  <span class="text-[11px] text-slate-400 transition-transform duration-200" :class="{ 'rotate-180': mobileExpandedGroup === group.key }">▾</span>
-                </button>
-                <div v-if="mobileExpandedGroup === group.key" class="p-1.5 pt-0.5 flex flex-col gap-1 border-t border-slate-800/70">
-                  <router-link
-                    v-for="sub in group.children"
-                    :key="'m-' + sub.path"
-                    :to="sub.path"
-                    class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs transition-colors"
-                    :class="isActive(sub.path) ? 'text-cyan-300 bg-cyan-950/50 border border-cyan-500/30 font-medium' : 'text-slate-300 hover:bg-slate-800/60'"
-                    @click="closeMobileMenu()"
-                  >
-                    <span class="shrink-0">{{ sub.label }}</span>
-                    <span class="text-[10px] text-slate-500 truncate">{{ sub.desc }}</span>
-                  </router-link>
-                </div>
-              </div>
-            </template>
-          </div>
-        </div>
       </header>
+
+      <!-- 移动端抽屉手风琴菜单（置于 header 外部，避免 backdrop-blur 截断 fixed 视口遮罩） -->
+      <div
+        v-if="mobileMenuOpen"
+        class="md:hidden fixed inset-x-0 top-14 bottom-0 z-40 bg-black/65 backdrop-blur-sm"
+        @click.self="closeMobileMenu()"
+      >
+        <div class="border-t border-b border-cyber-line bg-slate-950/95 shadow-2xl p-3 flex flex-col gap-2 max-h-[78vh] overflow-y-auto">
+          <template v-for="group in NAV_GROUPS" :key="'m-' + group.key">
+            <router-link
+              v-if="group.isDirect"
+              :to="group.path"
+              class="flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors"
+              :class="isActive(group.path) ? 'text-cyan-300 bg-cyan-950/40 border-cyan-500/40' : 'text-slate-200 bg-slate-900/60 border-cyber-line/40 hover:border-cyan-500/30'"
+              @click="closeMobileMenu()"
+            >
+              <span>{{ group.label }}</span>
+              <span v-if="isActive(group.path)" class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
+            </router-link>
+
+            <div v-else class="rounded-lg border border-cyber-line/40 bg-slate-900/50 overflow-hidden">
+              <button
+                type="button"
+                class="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold transition-colors"
+                :class="isGroupActive(group) ? 'text-cyan-300 bg-cyan-950/25' : 'text-slate-300 hover:bg-slate-800/50'"
+                @click="toggleMobileGroup(group.key)"
+              >
+                <span class="flex items-center gap-2">
+                  <span>{{ group.label }}</span>
+                  <span class="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-800 text-slate-400 font-mono">{{ group.children.length }}</span>
+                </span>
+                <span class="text-[11px] text-slate-400 transition-transform duration-200" :class="{ 'rotate-180': mobileExpandedGroup === group.key }">▾</span>
+              </button>
+              <div v-if="mobileExpandedGroup === group.key" class="p-1.5 pt-0.5 flex flex-col gap-1 border-t border-slate-800/70">
+                <router-link
+                  v-for="sub in group.children"
+                  :key="'m-' + sub.path"
+                  :to="sub.path"
+                  class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs transition-colors"
+                  :class="isActive(sub.path) ? 'text-cyan-300 bg-cyan-950/50 border border-cyan-500/30 font-medium' : 'text-slate-300 hover:bg-slate-800/60'"
+                  @click="closeMobileMenu()"
+                >
+                  <span class="shrink-0">{{ sub.label }}</span>
+                  <span class="text-[10px] text-slate-500 truncate">{{ sub.desc }}</span>
+                </router-link>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
 
       <main class="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-5 overflow-x-hidden">
         <router-view />
