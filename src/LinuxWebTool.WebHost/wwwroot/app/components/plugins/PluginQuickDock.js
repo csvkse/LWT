@@ -1,4 +1,4 @@
-import { computed, defineComponent, onMounted, onUnmounted, ref } from 'vue';
+import { computed, defineComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
@@ -16,6 +16,7 @@ export default defineComponent({
     const router = useRouter();
     const dockRef = ref(null);
     const open = ref(false);
+    const loading = ref(false);
     const plugins = ref([]);
     const webviewPlugin = ref(null);
     const showWebview = ref(false);
@@ -34,17 +35,32 @@ export default defineComponent({
     }
 
     async function refresh() {
-      await loadPluginPreferences();
-      const res = await http(API.plugins.list('all', ''), { method: 'GET' });
-      if (res.ok && Array.isArray(res.data)) {
-        plugins.value = res.data;
+      if (!auth.token) return;
+      const isCold = plugins.value.length === 0;
+      if (isCold) loading.value = true;
+      try {
+        await loadPluginPreferences();
+        const res = await http(API.plugins.list('all', ''), { method: 'GET' });
+        if (res.ok && Array.isArray(res.data)) {
+          plugins.value = res.data;
+        }
+      } finally {
+        loading.value = false;
       }
     }
 
     onMounted(() => {
-      loadPluginPreferences();
+      if (auth.token) {
+        refresh();
+      }
       window.addEventListener('click', handleOutsideClick, true);
       window.addEventListener('keydown', handleEsc);
+    });
+
+    watch(() => auth.token, (token) => {
+      if (token && plugins.value.length === 0) {
+        refresh();
+      }
     });
 
     onUnmounted(() => {
@@ -54,7 +70,7 @@ export default defineComponent({
 
     function toggleDock() {
       open.value = !open.value;
-      if (open.value && plugins.value.length === 0) {
+      if (open.value) {
         refresh();
       }
     }
@@ -93,7 +109,7 @@ export default defineComponent({
       router.push('/plugins');
     }
 
-    return { dockRef, open, dockedItems, webviewPlugin, showWebview, toggleDock, refresh, launch, goPlugins };
+    return { dockRef, open, loading, dockedItems, webviewPlugin, showWebview, toggleDock, refresh, launch, goPlugins };
   },
   template: `
     <div ref="dockRef" class="relative shrink-0">
@@ -107,7 +123,10 @@ export default defineComponent({
           <span>📌 快速启动工具</span>
           <button type="button" class="text-cyan-400 hover:text-cyan-300" @click="refresh()">刷新</button>
         </div>
-        <div v-if="dockedItems.length === 0" class="py-4 px-2 text-center text-[11px] text-slate-500">
+        <div v-if="loading && dockedItems.length === 0" class="py-4 px-2 text-center text-[11px] text-slate-400">
+          加载固定工具中…
+        </div>
+        <div v-else-if="dockedItems.length === 0" class="py-4 px-2 text-center text-[11px] text-slate-500">
           暂无固定工具，可在插件中心「🎨 自定义」中勾选「固定到顶部快速栏」
         </div>
         <button
