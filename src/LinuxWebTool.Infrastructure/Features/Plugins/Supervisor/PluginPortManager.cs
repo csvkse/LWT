@@ -148,13 +148,18 @@ public sealed class PluginPortManager
             }
         }
 
-        // 2. 操作系统网络状态表检测 (System Table Check)
+        // 2. 操作系统网络状态表检测 (System Table Check - TCP 与 UDP 双栈)
         try
         {
             var activeListeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
             if (activeListeners.Any(ep => ep.Port == port))
             {
-                return (false, "已被操作系统或其他系统进程监听");
+                return (false, "已被操作系统或其他系统进程监听 (TCP)");
+            }
+            var activeUdp = IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners();
+            if (activeUdp.Any(ep => ep.Port == port))
+            {
+                return (false, "已被操作系统或其他系统进程监听 (UDP)");
             }
         }
         catch

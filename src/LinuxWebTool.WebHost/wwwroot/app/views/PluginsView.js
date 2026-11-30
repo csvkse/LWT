@@ -3,8 +3,26 @@ import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { filterPlugins } from '../utils/pluginFilterStrategies.js';
+import {
+  VIEW_MODE_OPTIONS,
+  SORT_MODE_OPTIONS,
+  sortPluginsWithPrefs,
+  groupPluginsForDisplay,
+} from '../utils/pluginViewStrategies.js';
+import { getColorTokenSpec } from '../utils/pluginVisualAdapter.js';
+import {
+  pluginPrefsStore,
+  loadPluginPreferences,
+  setUiPreference,
+  togglePluginFavorite,
+  trackPluginUsage,
+} from '../store/pluginPrefs.js';
 
 import PluginCard from '../components/plugins/PluginCard.js';
+import PluginCompactCard from '../components/plugins/PluginCompactCard.js';
+import PluginListRow from '../components/plugins/PluginListRow.js';
+import PluginCustomizeModal from '../components/plugins/PluginCustomizeModal.js';
+import PluginGroupManagerModal from '../components/plugins/PluginGroupManagerModal.js';
 import PluginActionModal from '../components/plugins/PluginActionModal.js';
 import PluginWebviewModal from '../components/plugins/PluginWebviewModal.js';
 import PluginCodeModal from '../components/plugins/PluginCodeModal.js';
@@ -20,6 +38,10 @@ export default defineComponent({
   name: 'PluginsView',
   components: {
     PluginCard,
+    PluginCompactCard,
+    PluginListRow,
+    PluginCustomizeModal,
+    PluginGroupManagerModal,
     PluginActionModal,
     PluginWebviewModal,
     PluginCodeModal,
@@ -39,6 +61,8 @@ export default defineComponent({
     const stateFilter = ref('all'); // 'all' | 'running' | 'degraded' | 'missing' | 'stopped'
     const lifecycleFilter = ref('all'); // 'all' | 'interpreted' | 'precompiled' | 'sourcecompiled'
     const protocolFilter = ref('all'); // 'all' | 'http' | 'uds' | 'wasmabi' | 'cli'
+    const onlyFavorites = ref(false);
+    const customGroupFilter = ref('all');
     const searchKeyword = ref('');
     const isSafeMode = ref(false);
     const safeModeMessage = ref('');
@@ -46,6 +70,8 @@ export default defineComponent({
     // 模态弹窗与抽屉状态
     const showCreateModal = ref(false);
     const showImportModal = ref(false);
+    const showCustomizeModal = ref(false);
+    const showGroupManagerModal = ref(false);
     const showActionModal = ref(false);
     const showWebviewModal = ref(false);
     const showCodeModal = ref(false);
@@ -84,16 +110,32 @@ export default defineComponent({
       return Array.from(set);
     });
 
-    // 多维策略过滤（正交支持 Profile 工作负载、Lifecycle 生命周期、Protocol 通讯协议、Category 领域分类、State 运行状态与全文检索）
+    // 多维策略过滤 + 偏好排序 + 分组聚合
     const filteredPlugins = computed(() => {
-      return filterPlugins(plugins.value, {
+      const matched = filterPlugins(plugins.value, {
         profile: profileTab.value,
         category: categoryFilter.value,
         keyword: searchKeyword.value,
         state: stateFilter.value,
         lifecycle: lifecycleFilter.value,
         protocol: protocolFilter.value,
+        onlyFavorites: onlyFavorites.value,
+        customGroupId: customGroupFilter.value,
+        prefsMap: pluginPrefsStore.prefsMap,
       });
+      return sortPluginsWithPrefs(matched, pluginPrefsStore.uiPrefs.sortMode, pluginPrefsStore.prefsMap);
+    });
+
+    const groupedSections = computed(() => {
+      if (!pluginPrefsStore.uiPrefs.groupByCustom) return [];
+      return groupPluginsForDisplay(filteredPlugins.value, pluginPrefsStore.groups, pluginPrefsStore.prefsMap);
+    });
+
+    const viewGridClass = computed(() => {
+      const mode = pluginPrefsStore.uiPrefs.viewMode;
+      if (mode === 'compact') return 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3';
+      if (mode === 'list') return 'flex flex-col gap-2';
+      return 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4';
     });
 
     async function loadPlugins() {
@@ -118,6 +160,8 @@ export default defineComponent({
       stateFilter.value = 'all';
       lifecycleFilter.value = 'all';
       protocolFilter.value = 'all';
+      onlyFavorites.value = false;
+      customGroupFilter.value = 'all';
       searchKeyword.value = '';
     }
 
@@ -221,11 +265,25 @@ export default defineComponent({
       activePlugin.value = plugin;
       activeActionDef.value = action;
       showActionModal.value = true;
+      trackPluginUsage(plugin?.id);
     }
 
     function openWebview(p) {
       activePlugin.value = p;
       showWebviewModal.value = true;
+      trackPluginUsage(p?.id);
+    }
+
+    function openCustomize(p) {
+      activePlugin.value = p;
+      showCustomizeModal.value = true;
+    }
+
+    async function handleToggleFavorite(p) {
+      const res = await togglePluginFavorite(p.id);
+      if (!res?.ok) {
+        toast.error(res?.message || '更新收藏状态失败');
+      }
     }
 
     function openCode(p) {
@@ -256,6 +314,7 @@ export default defineComponent({
     function openInvokeDrawer(p) {
       selectedInvokePlugin.value = p;
       showInvokeDrawer.value = true;
+      if (p?.id) trackPluginUsage(p.id);
     }
 
     async function handlePortSwitched() {
@@ -287,6 +346,7 @@ export default defineComponent({
 
     onMounted(() => {
       loadPlugins();
+      loadPluginPreferences();
       loadSystemMode();
       loadEnvironment();
     });
@@ -299,11 +359,20 @@ export default defineComponent({
       stateFilter,
       lifecycleFilter,
       protocolFilter,
+      onlyFavorites,
+      customGroupFilter,
       searchKeyword,
+      pluginPrefsStore,
+      VIEW_MODE_OPTIONS,
+      SORT_MODE_OPTIONS,
+      getColorTokenSpec,
+      setUiPreference,
       isSafeMode,
       safeModeMessage,
       showCreateModal,
       showImportModal,
+      showCustomizeModal,
+      showGroupManagerModal,
       showActionModal,
       showWebviewModal,
       showCodeModal,
@@ -320,6 +389,8 @@ export default defineComponent({
       stats,
       categories,
       filteredPlugins,
+      groupedSections,
+      viewGridClass,
       filterByTotal,
       filterByRunning,
       filterByTask,
@@ -333,6 +404,8 @@ export default defineComponent({
       deletePlugin,
       openAction,
       openWebview,
+      openCustomize,
+      handleToggleFavorite,
       openCode,
       openLogs,
       openKv,
@@ -574,7 +647,7 @@ export default defineComponent({
 
             <!-- 一键重置全部过滤条件按钮 (仅在存在活跃筛选时高亮显示) -->
             <button
-              v-if="profileTab !== 'all' || lifecycleFilter !== 'all' || protocolFilter !== 'all' || stateFilter !== 'all' || categoryFilter !== 'all' || searchKeyword"
+              v-if="profileTab !== 'all' || lifecycleFilter !== 'all' || protocolFilter !== 'all' || stateFilter !== 'all' || categoryFilter !== 'all' || onlyFavorites || customGroupFilter !== 'all' || searchKeyword"
               type="button"
               class="btn-ghost text-xs py-1 px-2 text-cyan-400 hover:text-cyan-300 hover:bg-cyan-950/40 rounded flex items-center gap-1 transition-colors shrink-0"
               title="重置所有筛选条件"
@@ -583,6 +656,77 @@ export default defineComponent({
               <span>↺</span>
               <span class="hidden sm:inline">重置</span>
             </button>
+          </div>
+        </div>
+
+        <!-- 第 3 层：个性化视图切换、收藏/分组过滤与排序工具栏 -->
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-cyber-line/30 text-xs">
+          <div class="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded-md border transition-colors flex items-center gap-1"
+              :class="onlyFavorites ? 'bg-amber-500/20 border-amber-500/40 text-amber-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-amber-500/40'"
+              @click="onlyFavorites = !onlyFavorites"
+            >
+              <span>{{ onlyFavorites ? '★' : '☆' }}</span>
+              <span>仅看收藏</span>
+            </button>
+
+            <select
+              v-model="customGroupFilter"
+              class="input select-compact text-xs py-1 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md"
+              title="按自定义分组筛选"
+            >
+              <option value="all">全部分组</option>
+              <option v-for="g in pluginPrefsStore.groups" :key="g.id" :value="g.id">{{ g.icon }} {{ g.name }}</option>
+              <option value="__ungrouped__">🧩 未分组</option>
+            </select>
+
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded-md border transition-colors flex items-center gap-1"
+              :class="pluginPrefsStore.uiPrefs.groupByCustom ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
+              title="按自定义分组分段折叠展示"
+              @click="setUiPreference('groupByCustom', !pluginPrefsStore.uiPrefs.groupByCustom)"
+            >
+              <span>📁</span>
+              <span>按分组展示</span>
+            </button>
+
+            <button
+              type="button"
+              class="btn-ghost text-xs py-1 px-2 text-slate-300 hover:text-cyan-300 border border-cyber-line/50 rounded-md"
+              title="新建、编辑或删除自定义分组"
+              @click="showGroupManagerModal = true"
+            >
+              ⚙️ 管理分组
+            </button>
+          </div>
+
+          <div class="flex items-center gap-2 flex-wrap">
+            <select
+              :value="pluginPrefsStore.uiPrefs.sortMode"
+              class="input select-compact text-xs py-1 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md"
+              title="排序方式"
+              @change="setUiPreference('sortMode', $event.target.value)"
+            >
+              <option v-for="opt in SORT_MODE_OPTIONS" :key="opt.key" :value="opt.key">{{ opt.label }}</option>
+            </select>
+
+            <div class="inline-flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-cyber-line/60">
+              <button
+                v-for="vm in VIEW_MODE_OPTIONS"
+                :key="vm.key"
+                type="button"
+                class="px-2 py-1 rounded text-xs transition-colors flex items-center gap-1"
+                :class="pluginPrefsStore.uiPrefs.viewMode === vm.key ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-slate-200'"
+                :title="vm.desc"
+                @click="setUiPreference('viewMode', vm.key)"
+              >
+                <span>{{ vm.icon }}</span>
+                <span class="hidden sm:inline">{{ vm.label }}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -613,11 +757,53 @@ export default defineComponent({
         </div>
       </div>
 
-      <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 list-viewport p-1">
-        <PluginCard
+      <!-- 分组折叠模式 -->
+      <div v-else-if="pluginPrefsStore.uiPrefs.groupByCustom" class="space-y-5 list-viewport p-1">
+        <div v-for="sec in groupedSections" :key="sec.key" class="space-y-2.5">
+          <div class="flex items-center gap-2 px-1">
+            <span class="text-xs px-2 py-0.5 rounded border font-medium" :class="getColorTokenSpec(sec.colorToken).badge">
+              {{ sec.icon }} {{ sec.title }}
+            </span>
+            <span class="text-[11px] text-slate-500 font-mono">({{ sec.items.length }})</span>
+            <div class="flex-1 h-px bg-cyber-line/40"></div>
+          </div>
+          <div :class="viewGridClass">
+            <component
+              :is="pluginPrefsStore.uiPrefs.viewMode === 'compact' ? 'PluginCompactCard' : (pluginPrefsStore.uiPrefs.viewMode === 'list' ? 'PluginListRow' : 'PluginCard')"
+              v-for="p in sec.items"
+              :key="sec.key + ':' + p.id"
+              :plugin="p"
+              :pref="pluginPrefsStore.prefsMap[p.id]"
+              :groups="pluginPrefsStore.groups"
+              @start="startPlugin(p)"
+              @stop="stopPlugin(p)"
+              @restart="restartPlugin(p)"
+              @toggle-enabled="toggleEnabled(p)"
+              @delete="deletePlugin(p)"
+              @action="openAction($event)"
+              @webview="openWebview(p)"
+              @code="openCode(p)"
+              @logs="openLogs(p)"
+              @kv="openKv(p)"
+              @install-guide="openInstallGuide(p)"
+              @switch-port="openPortSwitch(p)"
+              @invoke="openInvokeDrawer(p)"
+              @toggle-favorite="handleToggleFavorite(p)"
+              @customize="openCustomize(p)"
+            />
+          </div>
+        </div>
+      </div>
+
+      <!-- 平铺多视图模式（卡片 / 紧凑瓷砖 / 高密度列表） -->
+      <div v-else class="list-viewport p-1" :class="viewGridClass">
+        <component
+          :is="pluginPrefsStore.uiPrefs.viewMode === 'compact' ? 'PluginCompactCard' : (pluginPrefsStore.uiPrefs.viewMode === 'list' ? 'PluginListRow' : 'PluginCard')"
           v-for="p in filteredPlugins"
           :key="p.id"
           :plugin="p"
+          :pref="pluginPrefsStore.prefsMap[p.id]"
+          :groups="pluginPrefsStore.groups"
           @start="startPlugin(p)"
           @stop="stopPlugin(p)"
           @restart="restartPlugin(p)"
@@ -631,6 +817,8 @@ export default defineComponent({
           @install-guide="openInstallGuide(p)"
           @switch-port="openPortSwitch(p)"
           @invoke="openInvokeDrawer(p)"
+          @toggle-favorite="handleToggleFavorite(p)"
+          @customize="openCustomize(p)"
         />
       </div>
 
@@ -699,6 +887,21 @@ export default defineComponent({
         :show="showInvokeDrawer"
         :plugin="selectedInvokePlugin"
         @close="showInvokeDrawer = false"
+      />
+
+      <!-- 个性化样式/分组定制弹窗 -->
+      <PluginCustomizeModal
+        :show="showCustomizeModal"
+        :plugin="activePlugin"
+        :pref="activePlugin ? pluginPrefsStore.prefsMap[activePlugin.id] : null"
+        :groups="pluginPrefsStore.groups"
+        @close="showCustomizeModal = false"
+      />
+
+      <!-- 自定义分组管理弹窗 -->
+      <PluginGroupManagerModal
+        :show="showGroupManagerModal"
+        @close="showGroupManagerModal = false"
       />
     </div>
   `,

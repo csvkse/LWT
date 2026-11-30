@@ -14,7 +14,7 @@ namespace LinuxWebTool.Infrastructure.Features.EasyTier.Adapters;
 /// <summary>
 /// EasyTier 节点生命周期、实时拓扑与双层热更新管理器（支持 Native FFI 与 Core Binary 双引擎）
 /// </summary>
-public class EasyTierNodeManager(
+public partial class EasyTierNodeManager(
     EasyTierNodeStore store,
     EasyTierHostSupervisor supervisor,
     ILogger<EasyTierNodeManager> logger) : IEasyTierManager, IHostedService
@@ -102,6 +102,12 @@ public class EasyTierNodeManager(
         foreach (var entity in entities)
         {
             var isRunning = _runtimeStates.TryGetValue(entity.Id, out var rt);
+            if (isRunning && _runningProcesses.TryGetValue(entity.Id, out var runningProc) && runningProc.HasExited)
+            {
+                isRunning = false;
+                _runtimeStates.TryRemove(entity.Id, out _);
+                _runningProcesses.TryRemove(entity.Id, out _);
+            }
             snapshotMap.TryGetValue(entity.InstanceName, out var infoJson);
 
             var peerCount = 0;
@@ -115,13 +121,27 @@ public class EasyTierNodeManager(
             if (isRunning && rt != null && rt.Mode == EasyTierEngineMode.CoreBinary && supervisor.GetCliPath(out var cliPath))
             {
                 var nodeJson = await RunCliJsonSafeAsync(cliPath!, rt.RpcPort, "node", ct);
+                var validInstance = true;
                 if (!string.IsNullOrWhiteSpace(nodeJson))
                 {
                     try
                     {
                         using var doc = JsonDocument.Parse(nodeJson);
                         var root = doc.RootElement;
-                        if (root.TryGetProperty("ipv4_addr", out var ipP) && !string.IsNullOrWhiteSpace(ipP.GetString()))
+
+                        // 身份防劫持校验：确保返回数据属于当前节点
+                        if (root.TryGetProperty("instance_name", out var inP) && !string.IsNullOrWhiteSpace(inP.GetString()))
+                        {
+                            var rName = inP.GetString();
+                            if (!string.Equals(rName, entity.InstanceName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                logger.LogWarning("RPC 端口 {Port} 返回非目标实例 '{Foreign}' (期望 '{Expected}')，已阻断外来宿主进程数据污染",
+                                    rt.RpcPort, rName, entity.InstanceName);
+                                validInstance = false;
+                            }
+                        }
+
+                        if (validInstance && root.TryGetProperty("ipv4_addr", out var ipP) && !string.IsNullOrWhiteSpace(ipP.GetString()))
                         {
                             virtualIp = ipP.GetString();
                         }
@@ -129,39 +149,42 @@ public class EasyTierNodeManager(
                     catch { }
                 }
 
-                var peerJson = await RunCliJsonSafeAsync(cliPath!, rt.RpcPort, "peer", ct);
-                if (!string.IsNullOrWhiteSpace(peerJson))
+                if (validInstance)
                 {
-                    try
+                    var peerJson = await RunCliJsonSafeAsync(cliPath!, rt.RpcPort, "peer", ct);
+                    if (!string.IsNullOrWhiteSpace(peerJson))
                     {
-                        using var doc = JsonDocument.Parse(peerJson);
-                        if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                        try
                         {
-                            peerCount = doc.RootElement.GetArrayLength();
-                            foreach (var p in doc.RootElement.EnumerateArray())
+                            using var doc = JsonDocument.Parse(peerJson);
+                            if (doc.RootElement.ValueKind == JsonValueKind.Array)
                             {
-                                if (p.TryGetProperty("cost", out var cP) && !string.Equals(cP.GetString(), "Local", StringComparison.OrdinalIgnoreCase))
+                                peerCount = doc.RootElement.GetArrayLength();
+                                foreach (var p in doc.RootElement.EnumerateArray())
                                 {
-                                    directPeerCount++;
-                                }
-                                else if (string.IsNullOrWhiteSpace(virtualIp))
-                                {
-                                    if (p.TryGetProperty("cidr", out var localCidr) && !string.IsNullOrWhiteSpace(localCidr.GetString()))
+                                    if (p.TryGetProperty("cost", out var cP) && !string.Equals(cP.GetString(), "Local", StringComparison.OrdinalIgnoreCase))
                                     {
-                                        virtualIp = localCidr.GetString();
+                                        directPeerCount++;
                                     }
-                                    else if (p.TryGetProperty("ipv4", out var localIp) && !string.IsNullOrWhiteSpace(localIp.GetString()))
+                                    else if (string.IsNullOrWhiteSpace(virtualIp))
                                     {
-                                        virtualIp = localIp.GetString();
+                                        if (p.TryGetProperty("cidr", out var localCidr) && !string.IsNullOrWhiteSpace(localCidr.GetString()))
+                                        {
+                                            virtualIp = localCidr.GetString();
+                                        }
+                                        else if (p.TryGetProperty("ipv4", out var localIp) && !string.IsNullOrWhiteSpace(localIp.GetString()))
+                                        {
+                                            virtualIp = localIp.GetString();
+                                        }
                                     }
-                                }
 
-                                if (p.TryGetProperty("rx_bytes", out var rxP)) rx += ParseByteString(rxP.GetString());
-                                if (p.TryGetProperty("tx_bytes", out var txP)) tx += ParseByteString(txP.GetString());
+                                    if (p.TryGetProperty("rx_bytes", out var rxP)) rx += ParseByteString(rxP.GetString());
+                                    if (p.TryGetProperty("tx_bytes", out var txP)) tx += ParseByteString(txP.GetString());
+                                }
                             }
                         }
+                        catch { }
                     }
-                    catch { }
                 }
             }
             // 2. 若为 FFI 模式，从内存快照解析
@@ -274,28 +297,50 @@ public class EasyTierNodeManager(
         var activeListeners = new List<string>();
 
         var isRunning = _runtimeStates.TryGetValue(entity.Id, out var rt);
+        if (isRunning && _runningProcesses.TryGetValue(entity.Id, out var runningProc) && runningProc.HasExited)
+        {
+            isRunning = false;
+            _runtimeStates.TryRemove(entity.Id, out _);
+            _runningProcesses.TryRemove(entity.Id, out _);
+        }
 
         // CoreBinary CLI 诊断
         if (isRunning && rt != null && rt.Mode == EasyTierEngineMode.CoreBinary && supervisor.GetCliPath(out var cliPath))
         {
             var nodeJson = await RunCliJsonSafeAsync(cliPath!, rt.RpcPort, "node", ct);
+            var validInstance = true;
             if (!string.IsNullOrWhiteSpace(nodeJson))
             {
                 try
                 {
                     using var doc = JsonDocument.Parse(nodeJson);
                     var root = doc.RootElement;
-                    if (root.TryGetProperty("stun_info", out var stun))
+                    if (root.TryGetProperty("instance_name", out var inP) && !string.IsNullOrWhiteSpace(inP.GetString()))
                     {
-                        stunNatType = stun.ToString();
+                        var rName = inP.GetString();
+                        if (!string.Equals(rName, entity.InstanceName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            validInstance = false;
+                        }
                     }
-                    if (root.TryGetProperty("listeners", out var lis) && lis.ValueKind == JsonValueKind.Array)
+
+                    if (validInstance)
                     {
-                        foreach (var l in lis.EnumerateArray()) activeListeners.Add(l.GetString() ?? "");
+                        if (root.TryGetProperty("stun_info", out var stun))
+                        {
+                            stunNatType = stun.ToString();
+                        }
+                        if (root.TryGetProperty("listeners", out var lis) && lis.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var l in lis.EnumerateArray()) activeListeners.Add(l.GetString() ?? "");
+                        }
                     }
                 }
                 catch { }
             }
+
+            if (validInstance)
+            {
 
             var peerJson = await RunCliJsonSafeAsync(cliPath!, rt.RpcPort, "peer", ct);
             if (!string.IsNullOrWhiteSpace(peerJson))
@@ -388,6 +433,7 @@ public class EasyTierNodeManager(
                     }
                 }
                 catch { }
+            }
             }
         }
         else
@@ -903,9 +949,44 @@ public class EasyTierNodeManager(
 
         logger.LogInformation("Starting EasyTier instance '{Name}' via mode {Mode}...", node.InstanceName, mode);
 
+        // 前置冲突预检 1：预检监听端口 (Listeners) 是否被占用
+        var listeners = DeserializeList(node.ListenersJson);
+        foreach (var listener in listeners)
+        {
+            foreach (var port in ExtractPortsFromText(listener))
+            {
+                if (!IsPortAvailable(port, checkTcp: true, checkUdp: true))
+                {
+                    var errMsg = $"启动失败：监听端口 {port} 已被操作系统中其他进程占用（可能宿主机已有运行中的 EasyTier 实例）。" +
+                                 $"请在节点配置中更换端口，或点击“探测可用端口”自动获取空闲端口。";
+                    await store.UpdateStatusAsync(node.Id, 2, errMsg);
+                    throw new InvalidOperationException(errMsg);
+                }
+            }
+        }
+
+        // 前置冲突预检 2：预检网络接口名 (dev_name) 是否已存在
+        var advConfig = EasyTierConfigGenerator.DeserializeAdvancedConfig(node.AdvancedConfigJson);
+        var devName = advConfig?.DevName?.Trim();
+        if (string.IsNullOrWhiteSpace(devName)) devName = node.InstanceName?.Trim();
+        if (!string.IsNullOrWhiteSpace(devName) && EasyTierNetworkGuard.IsInterfaceNameOccupied(devName))
+        {
+            var errMsg = $"启动失败：网络接口 '{devName}' 已在操作系统中存在（可能宿主机已有同名 EasyTier 节点或占用网卡）。" +
+                         $"请在“进阶连接与性能”中更换网卡名称，或先停止宿主机冲突服务。";
+            await store.UpdateStatusAsync(node.Id, 2, errMsg);
+            throw new InvalidOperationException(errMsg);
+        }
+
+        // 动态分配 RPC 端口：必须在 OS 中也是真实空闲的，严禁盲选已占用的 15888
         var usedPorts = _runtimeStates.Values.Select(r => r.RpcPort).ToHashSet();
-        var rpcPort = Enumerable.Range(15888, 1000).FirstOrDefault(p => !usedPorts.Contains(p));
-        if (rpcPort == 0) throw new InvalidOperationException("没有可用的 EasyTier RPC 端口");
+        var rpcPort = Enumerable.Range(15888, 1000)
+            .FirstOrDefault(p => !usedPorts.Contains(p) && IsPortAvailable(p, checkTcp: true, checkUdp: false));
+        if (rpcPort == 0)
+        {
+            var errMsg = "操作系统中未找到可用的 EasyTier RPC 管理端口 (15888-16887)";
+            await store.UpdateStatusAsync(node.Id, 2, errMsg);
+            throw new InvalidOperationException(errMsg);
+        }
 
         if (mode == EasyTierEngineMode.NativeFfi)
         {
@@ -950,6 +1031,7 @@ public class EasyTierNodeManager(
             {
                 throw new InvalidOperationException($"无法拉起 easytier-core 进程: {resolvedPath}");
             }
+            proc.EnableRaisingEvents = true;
 
             var runtimeState = new NodeRuntimeState
             {
@@ -981,6 +1063,7 @@ public class EasyTierNodeManager(
                     }
                     else if (e.Data.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
                     {
+                        runtimeState.LastError ??= e.Data.Trim();
                         logger.LogWarning("[EasyTier:{Name}] {Msg}", node.InstanceName, e.Data);
                     }
                     else
@@ -989,11 +1072,37 @@ public class EasyTierNodeManager(
                     }
                 }
             };
+
+            proc.Exited += async (_, _) =>
+            {
+                var exitCode = proc.ExitCode;
+                logger.LogWarning("EasyTier process for node '{Name}' exited with code {Code}", node.InstanceName, exitCode);
+                var lastErr = runtimeState.LastError ?? $"核心进程意外退出 (退出码 {exitCode})";
+                _runningProcesses.TryRemove(node.Id, out _);
+                _runtimeStates.TryRemove(node.Id, out _);
+                try { await store.UpdateStatusAsync(node.Id, 2, lastErr); } catch { }
+            };
+
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();
 
             _runningProcesses[node.Id] = proc;
             _runtimeStates[node.Id] = runtimeState;
+
+            // 存活观察期校验：给予 300ms 等待窗口，拦截启动即崩溃问题
+            await Task.Delay(300, ct);
+
+            if (proc.HasExited)
+            {
+                var exitCode = proc.ExitCode;
+                var exitMsg = !string.IsNullOrWhiteSpace(runtimeState.LastError)
+                    ? runtimeState.LastError
+                    : $"EasyTier 核心进程启动后立即退出 (退出码 {exitCode})，请检查端口、网卡权限或系统冲突。";
+                _runningProcesses.TryRemove(node.Id, out _);
+                _runtimeStates.TryRemove(node.Id, out _);
+                await store.UpdateStatusAsync(node.Id, 2, exitMsg);
+                throw new InvalidOperationException(exitMsg);
+            }
         }
         else
         {
@@ -1195,226 +1304,5 @@ public class EasyTierNodeManager(
             && existing.EnableTcpHolePunching == next.EnableTcpHolePunching
             && existing.EnableUdpHolePunching == next.EnableUdpHolePunching
             && existing.EnableSymHolePunching == next.EnableSymHolePunching;
-    }
-
-    public async Task<EasyTierAvailablePortDto> GetNextAvailablePortAsync(int? preferredStartPort = null, CancellationToken ct = default)
-    {
-        var allNodes = await store.GetAllNodesAsync();
-        var reservedPorts = new HashSet<int>();
-
-        foreach (var node in allNodes)
-        {
-            var listeners = DeserializeList(node.ListenersJson);
-            foreach (var l in listeners)
-            {
-                foreach (var p in ExtractPortsFromText(l))
-                {
-                    reservedPorts.Add(p);
-                }
-            }
-            if (!string.IsNullOrWhiteSpace(node.RawTomlOverride))
-            {
-                foreach (var p in ExtractPortsFromText(node.RawTomlOverride))
-                {
-                    reservedPorts.Add(p);
-                }
-            }
-        }
-
-        int candidate;
-        if (preferredStartPort.HasValue && preferredStartPort.Value >= 1024 && preferredStartPort.Value <= 65530)
-        {
-            candidate = preferredStartPort.Value;
-        }
-        else if (reservedPorts.Count > 0)
-        {
-            candidate = reservedPorts.Max() + 1;
-        }
-        else
-        {
-            candidate = 11010;
-        }
-
-        var skippedPorts = new List<int>();
-        var maxIterations = 200;
-
-        while (candidate <= 65534 && maxIterations-- > 0)
-        {
-            var basePort = candidate;
-            var wgPort = candidate + 1;
-
-            // 1. 检查 basePort 是否已被现有节点预留
-            if (reservedPorts.Contains(basePort))
-            {
-                skippedPorts.Add(basePort);
-                candidate++;
-                continue;
-            }
-
-            // 2. 检查 wgPort 是否已被现有节点预留
-            if (reservedPorts.Contains(wgPort))
-            {
-                skippedPorts.Add(wgPort);
-                candidate = wgPort + 1;
-                continue;
-            }
-
-            // 3. 探测操作系统端口：basePort (TCP & UDP)
-            if (!IsPortAvailable(basePort, checkTcp: true, checkUdp: true))
-            {
-                skippedPorts.Add(basePort);
-                candidate++;
-                continue;
-            }
-
-            // 4. 探测操作系统端口：wgPort (UDP)
-            if (!IsPortAvailable(wgPort, checkTcp: false, checkUdp: true))
-            {
-                skippedPorts.Add(wgPort);
-                candidate = wgPort + 1;
-                continue;
-            }
-
-            // 端口对均可用且无任何冲突
-            var suggested = new List<string>
-            {
-                $"tcp://0.0.0.0:{basePort}",
-                $"udp://0.0.0.0:{basePort}",
-                $"wg://0.0.0.0:{wgPort}",
-                $"tcp://[::]:{basePort}",
-                $"udp://[::]:{basePort}",
-                $"wg://[::]:{wgPort}"
-            };
-
-            return new EasyTierAvailablePortDto(basePort, wgPort, skippedPorts, suggested);
-        }
-
-        return new EasyTierAvailablePortDto(11010, 11011, skippedPorts, [
-            "tcp://0.0.0.0:11010", "udp://0.0.0.0:11010", "wg://0.0.0.0:11011",
-            "tcp://[::]:11010", "udp://[::]:11010", "wg://[::]:11011"
-        ]);
-    }
-
-    private static bool IsPortAvailable(int port, bool checkTcp, bool checkUdp)
-    {
-        if (port < 1 || port > 65535) return false;
-
-        try
-        {
-            var ipProps = IPGlobalProperties.GetIPGlobalProperties();
-            if (checkTcp)
-            {
-                var tcpListeners = ipProps.GetActiveTcpListeners();
-                if (tcpListeners.Any(ep => ep.Port == port)) return false;
-            }
-
-            if (checkUdp)
-            {
-                var udpListeners = ipProps.GetActiveUdpListeners();
-                if (udpListeners.Any(ep => ep.Port == port)) return false;
-            }
-        }
-        catch
-        {
-            // 环境受限时忽略，直接进行 Socket 绑定探测
-        }
-
-        if (checkTcp)
-        {
-            try
-            {
-                using var tcp = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                if (OperatingSystem.IsWindows())
-                {
-                    try { tcp.ExclusiveAddressUse = true; } catch { }
-                }
-                tcp.Bind(new IPEndPoint(IPAddress.Any, port));
-            }
-            catch
-            {
-                return false;
-            }
-
-            if (Socket.OSSupportsIPv6)
-            {
-                try
-                {
-                    using var tcp6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
-                    if (OperatingSystem.IsWindows())
-                    {
-                        try { tcp6.ExclusiveAddressUse = true; } catch { }
-                    }
-                    tcp6.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-        }
-
-        if (checkUdp)
-        {
-            try
-            {
-                using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-                if (OperatingSystem.IsWindows())
-                {
-                    try { udp.ExclusiveAddressUse = true; } catch { }
-                }
-                udp.Bind(new IPEndPoint(IPAddress.Any, port));
-            }
-            catch
-            {
-                return false;
-            }
-
-            if (Socket.OSSupportsIPv6)
-            {
-                try
-                {
-                    using var udp6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp);
-                    if (OperatingSystem.IsWindows())
-                    {
-                        try { udp6.ExclusiveAddressUse = true; } catch { }
-                    }
-                    udp6.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    private static List<int> ExtractPortsFromText(string text)
-    {
-        var ports = new List<int>();
-        if (string.IsNullOrWhiteSpace(text)) return ports;
-
-        foreach (Match m in Regex.Matches(text, @":(\d{2,5})\b"))
-        {
-            if (int.TryParse(m.Groups[1].Value, out var p) && p >= 1 && p <= 65535)
-            {
-                ports.Add(p);
-            }
-        }
-
-        foreach (var line in text.Split('\n'))
-        {
-            var trimmed = line.Trim();
-            if (int.TryParse(trimmed, out var p) && p >= 1 && p <= 65535)
-            {
-                ports.Add(p);
-            }
-        }
-
-        if (text.Contains("wg://0.0.0.0") || text.Contains("wg://[::]")) ports.Add(11011);
-        if (text.Contains("tcp://0.0.0.0") || text.Contains("udp://0.0.0.0")) ports.Add(11010);
-
-        return ports;
     }
 }

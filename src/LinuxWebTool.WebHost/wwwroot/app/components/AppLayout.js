@@ -6,6 +6,8 @@ import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import ToastHost from './ToastHost.js';
 import ModalHost from './ModalHost.js';
+import CommandPalette from './CommandPalette.js';
+import PluginQuickDock from './plugins/PluginQuickDock.js';
 
 // 顶部导航逻辑分组（5 大核心入口）
 const NAV_GROUPS = [
@@ -61,7 +63,7 @@ const NAV_GROUPS = [
 
 export default defineComponent({
   name: 'AppLayout',
-  components: { ToastHost, ModalHost },
+  components: { ToastHost, ModalHost, CommandPalette, PluginQuickDock },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -71,8 +73,9 @@ export default defineComponent({
     const activeMenu = ref(null);
     const mobileMenuOpen = ref(false);
 
-    // 修改凭据弹窗
+    // 修改凭据弹窗与全局命令面板
     const showCredential = ref(false);
+    const showPalette = ref(false);
     const credSaving = ref(false);
     const credForm = reactive({ currentPassword: '', newUserName: '', newPassword: '', confirm: '' });
 
@@ -163,12 +166,22 @@ export default defineComponent({
       return route.path === path;
     }
 
+    function handleGlobalShortcut(e) {
+      if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'k') {
+        if (isPublic.value) return;
+        e.preventDefault();
+        showPalette.value = !showPalette.value;
+      }
+    }
+
     onMounted(() => {
       window.addEventListener('click', closeDropdownImmediate);
+      window.addEventListener('keydown', handleGlobalShortcut);
     });
 
     onUnmounted(() => {
       window.removeEventListener('click', closeDropdownImmediate);
+      window.removeEventListener('keydown', handleGlobalShortcut);
       if (closeTimer) {
         clearTimeout(closeTimer);
         closeTimer = null;
@@ -181,6 +194,7 @@ export default defineComponent({
       NAV_GROUPS,
       activeMenu,
       mobileMenuOpen,
+      showPalette,
       handleLogout,
       isActive,
       isGroupActive,
@@ -266,6 +280,12 @@ export default defineComponent({
 
           <!-- 右侧用户信息与操作栏 -->
           <div class="flex items-center gap-2 shrink-0 text-sm text-slate-400">
+            <button type="button" class="btn btn-xs flex items-center gap-1.5 text-slate-300" title="全局快速检索与启动 (Ctrl+K / Cmd+K)" @click="showPalette = true">
+              <span>🔍</span>
+              <span class="hidden lg:inline text-[11px] text-slate-400">快搜</span>
+              <kbd class="hidden sm:inline text-[10px] px-1 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-400 font-mono">⌘K</kbd>
+            </button>
+            <PluginQuickDock />
             <!-- 移动端汉堡切换按钮 -->
             <button class="md:hidden btn btn-xs" @click.stop="toggleMobileMenu()">
               {{ mobileMenuOpen ? '✕' : '☰ 菜单' }}
@@ -318,6 +338,7 @@ export default defineComponent({
 
       <ToastHost />
       <ModalHost />
+      <CommandPalette v-if="!isPublic" :show="showPalette" :nav-groups="NAV_GROUPS" @close="showPalette = false" />
 
       <div v-if="showCredential" class="fixed inset-0 z-[85] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
         <div class="panel w-full max-w-sm p-5" style="background: rgba(13, 21, 38, 0.97)">

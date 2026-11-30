@@ -128,15 +128,39 @@ export class KeywordFilterStrategy {
     const id = String(plugin.id || '').toLowerCase();
     const desc = String(plugin.manifest?.description || '').toLowerCase();
     const cat = String(plugin.manifest?.category || '').toLowerCase();
+    const alias = String(context?.prefsMap?.[plugin.id]?.alias || '').toLowerCase();
 
     return tokens.every((token) => {
       return (
         name.includes(token) ||
+        alias.includes(token) ||
         id.includes(token) ||
         desc.includes(token) ||
         cat.includes(token)
       );
     });
+  }
+}
+
+export class FavoriteFilterStrategy {
+  apply(plugin, context) {
+    if (!context || !context.onlyFavorites) {
+      return true;
+    }
+    return Boolean(context.prefsMap?.[plugin.id]?.isFavorite);
+  }
+}
+
+export class CustomGroupFilterStrategy {
+  apply(plugin, context) {
+    if (!context || !context.customGroupId || context.customGroupId === 'all') {
+      return true;
+    }
+    const gid = context.prefsMap?.[plugin.id]?.groupId || '';
+    if (context.customGroupId === '__ungrouped__') {
+      return !gid;
+    }
+    return gid === context.customGroupId;
   }
 }
 
@@ -149,6 +173,8 @@ export class CompositePluginFilter {
       new CategoryFilterStrategy(),
       new KeywordFilterStrategy(),
       new StateFilterStrategy(),
+      new FavoriteFilterStrategy(),
+      new CustomGroupFilterStrategy(),
     ];
   }
 
@@ -213,8 +239,30 @@ const defaultCompositeFilter = new CompositePluginFilter();
 /**
  * 统一快捷过滤函数（纯函数，零副作用，默认启动状态置顶）
  */
-export function filterPlugins(plugins, { profile = 'all', archetype = 'all', lifecycle = 'all', protocol = 'all', category = 'all', keyword = '', state = 'all' } = {}) {
-  const filtered = defaultCompositeFilter.filter(plugins, { profile, archetype, lifecycle, protocol, category, keyword, state });
+export function filterPlugins(plugins, {
+  profile = 'all',
+  archetype = 'all',
+  lifecycle = 'all',
+  protocol = 'all',
+  category = 'all',
+  keyword = '',
+  state = 'all',
+  onlyFavorites = false,
+  customGroupId = 'all',
+  prefsMap = null,
+} = {}) {
+  const filtered = defaultCompositeFilter.filter(plugins, {
+    profile,
+    archetype,
+    lifecycle,
+    protocol,
+    category,
+    keyword,
+    state,
+    onlyFavorites,
+    customGroupId,
+    prefsMap,
+  });
   return sortPluginsByState(filtered);
 }
 

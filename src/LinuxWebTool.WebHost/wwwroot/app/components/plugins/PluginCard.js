@@ -1,6 +1,7 @@
 import { computed, defineComponent } from 'vue';
 import { PluginStateMachine } from '../../utils/pluginStateMachine.js';
 import { PluginUrlResolver } from '../../utils/pluginUrlResolver.js';
+import { PluginVisualAdapter } from '../../utils/pluginVisualAdapter.js';
 import { auth } from '../../store/auth.js';
 import { toast } from '../../store/toast.js';
 import PluginCardMetaBadges from './PluginCardMetaBadges.js';
@@ -8,8 +9,12 @@ import PluginCardMetaBadges from './PluginCardMetaBadges.js';
 export default defineComponent({
   name: 'PluginCard',
   components: { PluginCardMetaBadges },
-  props: { plugin: { type: Object, required: true } },
-  emits: ['start', 'stop', 'restart', 'action', 'code', 'logs', 'kv', 'webview', 'delete', 'toggle-enabled', 'install-guide', 'switch-port', 'invoke'],
+  props: {
+    plugin: { type: Object, required: true },
+    pref: { type: Object, default: null },
+    groups: { type: Array, default: () => [] },
+  },
+  emits: ['start', 'stop', 'restart', 'action', 'code', 'logs', 'kv', 'webview', 'delete', 'toggle-enabled', 'install-guide', 'switch-port', 'invoke', 'toggle-favorite', 'customize'],
   setup(props, { emit }) {
     const isResident = computed(() => props.plugin.profile === 0);
     const isServiceLike = computed(() => props.plugin.profile === 0 || props.plugin.profile === 2);
@@ -23,6 +28,7 @@ export default defineComponent({
 
     const runtimeMeta = computed(() => PluginStateMachine.getRuntimeMeta(props.plugin.runtime));
     const stateMeta = computed(() => PluginStateMachine.getStateMeta(props.plugin));
+    const visual = computed(() => PluginVisualAdapter.adapt(props.plugin, props.pref, props.groups));
     const canStart = computed(() => PluginStateMachine.canStart(props.plugin));
     const canStop = computed(() => PluginStateMachine.canStop(props.plugin));
     const canRestart = computed(() => PluginStateMachine.canRestart(props.plugin));
@@ -42,23 +48,25 @@ export default defineComponent({
 
     return {
       isResident, isServiceLike, profileLabel, isRunning, isProbing, isDegradedOrError, hasMissingPrerequisites, missingMessage,
-      isAutoStart, runtimeMeta, stateMeta, canStart, canStop, canRestart, hasWebview, hasHttpService, customActions, canInvoke,
+      isAutoStart, runtimeMeta, stateMeta, visual, canStart, canStop, canRestart, hasWebview, hasHttpService, customActions, canInvoke,
       emit, handleAction, handleSwitchPort, handleExecute, openGateway,
     };
   },
   template: `
-    <div class="panel p-4 flex flex-col justify-between h-full border border-cyber-line/50 hover:border-cyan-500/40 transition-colors">
+    <div class="panel p-4 flex flex-col justify-between h-full border border-cyber-line/50 hover:border-cyan-500/40 transition-colors" :class="visual.accentBorderClass">
       <div>
         <div class="flex items-start justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
             <div class="w-10 h-10 rounded-lg flex items-center justify-center text-xl shrink-0 border"
-              :class="isResident ? 'bg-amber-500/10 border-amber-500/30 text-amber-300' : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'">
-              {{ isResident ? '⚡' : '🔌' }}
+              :class="visual.iconBoxClass">
+              {{ visual.icon }}
             </div>
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 flex-wrap">
-                <span class="font-display font-semibold text-slate-100 text-sm truncate" :title="plugin.name">{{ plugin.name }}</span>
+                <span class="font-display font-semibold text-slate-100 text-sm truncate" :title="visual.rawName">{{ visual.displayName }}</span>
                 <span class="text-[10px] text-slate-400 font-mono">v{{ plugin.manifest?.version || '1.0.0' }}</span>
+                <button type="button" class="text-xs leading-none transition-transform hover:scale-110" :class="visual.isFavorite ? 'text-amber-400' : 'text-slate-600 hover:text-amber-300'" :title="visual.isFavorite ? '取消收藏' : '收藏置顶'" @click.stop="emit('toggle-favorite', plugin)">{{ visual.isFavorite ? '★' : '☆' }}</button>
+                <span v-if="visual.group" class="text-[9px] px-1.5 py-0.2 rounded border" :class="visual.groupBadgeClass">{{ visual.group.icon }} {{ visual.group.name }}</span>
               </div>
               <div class="text-[11px] text-slate-400 font-mono truncate" :title="plugin.id">{{ plugin.id }}</div>
             </div>
@@ -152,6 +160,7 @@ export default defineComponent({
           </button>
           <button type="button" class="btn-ghost p-1 text-slate-400 hover:text-amber-300 rounded" title="环境依赖与安装指引" @click="emit('install-guide', plugin)"><span>🛠️</span></button>
           <button type="button" class="btn-ghost p-1 text-slate-400 hover:text-cyan-300 rounded" title="查看实时运行日志" @click="emit('logs', plugin)"><span>📜</span></button>
+          <button type="button" class="btn-ghost p-1 text-slate-400 hover:text-violet-300 rounded" title="自定义分组、颜色与样式" @click="emit('customize', plugin)"><span>🎨</span></button>
           <button v-if="plugin.manifest?.storage?.enableKv" type="button" class="btn-ghost p-1 text-slate-400 hover:text-amber-300 rounded" title="KV 存储空间" @click="emit('kv', plugin)"><span>🗄️</span></button>
           <button type="button" class="btn-ghost p-1 text-slate-400 hover:text-blue-300 rounded" title="在线文件管理与代码编辑" @click="emit('code', plugin)"><span>✏️</span></button>
           <button type="button" class="btn-ghost p-1 text-slate-400 hover:text-red-400 rounded" title="卸载插件" @click="emit('delete', plugin)"><span>🗑️</span></button>

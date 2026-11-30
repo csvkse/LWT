@@ -56,6 +56,20 @@ internal static class EasyTierNetworkGuard
             if (Overlaps(network, Parse(other))) throw new InvalidOperationException($"虚拟网段 {candidate} 与本机网络 {other} 重叠，拒绝启动");
     }
 
+    public static bool IsInterfaceNameOccupied(string interfaceName)
+    {
+        if (string.IsNullOrWhiteSpace(interfaceName)) return false;
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces()
+                .Any(n => string.Equals(n.Name, interfaceName.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static string[] GetLocalNetworks(IEnumerable<string> managedDevices, IEnumerable<string?> managedAddresses)
     {
         var excluded = managedDevices.ToHashSet(StringComparer.OrdinalIgnoreCase);

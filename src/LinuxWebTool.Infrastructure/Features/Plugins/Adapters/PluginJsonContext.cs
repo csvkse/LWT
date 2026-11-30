@@ -90,6 +90,14 @@ namespace LinuxWebTool.Infrastructure.Features.Plugins.Adapters;
 [JsonSerializable(typeof(PluginInvokeRequest))]
 [JsonSerializable(typeof(PluginInvokeResponse))]
 [JsonSerializable(typeof(System.Text.Json.JsonElement))]
+[JsonSerializable(typeof(PluginGroupDto))]
+[JsonSerializable(typeof(List<PluginGroupDto>))]
+[JsonSerializable(typeof(PluginGroupUpsertRequest))]
+[JsonSerializable(typeof(PluginUserPrefDto))]
+[JsonSerializable(typeof(List<PluginUserPrefDto>))]
+[JsonSerializable(typeof(PluginUserPrefUpdateRequest))]
+[JsonSerializable(typeof(WorkspaceUiPrefUpdateRequest))]
+[JsonSerializable(typeof(PluginPreferencesBundleDto))]
 internal partial class PluginJsonContext : JsonSerializerContext
 {
 }

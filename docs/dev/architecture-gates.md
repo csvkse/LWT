@@ -253,3 +253,9 @@ LinuxWebTool.WebHost            ← ASP.NET Core 组合根 + Routes + MCP 端点
   - `ExecuteStartupAutoStartAsync` 开机自启流程若检测到 `.manual_stop` 必须跳过自启；
   - `PluginsController` 必须暴露 `Upload`、`Download`、`Delete` 路由且遵循 `PluginSecurityGuard`；
   - 静态资源与 HTML 资产首字节严禁包含 ANSI Escape 字符（`\x1b`）与 UTF-8 BOM 乱码。
+- `LinuxArch085`：EasyTier 宿主网络穿透防劫持、操作系统端口防碰与进程存活期治理门禁：
+  - 动态分配 RPC 内部管理端口时，严禁脱离底层操作系统探测，必须使用 `IsPortAvailable(p, checkTcp: true, checkUdp: false)` 结合内存集合双重校验，彻底杜绝盲选宿主已占用的 `15888` 端口；
+  - 启动前置资源冲突预检：对配置的监听端口（Listeners）与网卡接口名称（`dev_name`）执行系统级全量占用体检，发现冲突立即向用户抛出明确的阻断提示；
+  - 进程存活期校验与异步退出事件监听：子进程拉起后设置 `EnableRaisingEvents = true` 并订阅 `Exited` 事件，同时给予 300ms 观察窗口，严禁在子进程启动即崩溃时虚报运行成功；
+  - RPC 遥测身份比对：查询 CLI 状态时严格核验返回实例身份，若发现端口返回外部宿主节点数据坚决阻断合并，杜绝数据污染；
+  - 插件端口管理器 `PluginPortManager` 必须具备 TCP 与 UDP 双栈系统表监听占用探测能力。

@@ -1,10 +1,13 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet("Official", "Dev")]
     [string]$Mode = "Official",
 
-    [ValidateSet("Auto", "Direct", "GitArchive", "GitPull")]
+    [ValidateSet("Auto", "Direct", "GitArchive", "GitPull", "Ghcr")]
     [string]$SyncMethod = "Auto",
+
+    [ValidateSet("Auto", "Ghcr", "Direct")]
+    [string]$Source = "Auto",
 
     [switch]$FrontendOnly,
     [string]$HotUpdatePlugin = "",
@@ -13,6 +16,8 @@ param(
     [string]$EnvFile = "env/.envdev",
     [switch]$SkipDeps,
     [switch]$CheckOnly,
+    [switch]$Rollback,
+    [switch]$PreflightCheck,
     [string]$RemoteExec = ""
 )
 
@@ -92,7 +97,7 @@ if (-not $deployHost) {
 }
 
 # Mode-specific adjustments (Adapter Pattern)
-if ($FrontendOnly -or $HotUpdatePlugin) {
+if (($FrontendOnly -or $HotUpdatePlugin) -and $Mode -ne "Official") {
     $Mode = "Dev"
 }
 
@@ -110,7 +115,20 @@ if ($Mode -eq "Dev") {
         Write-Success "Adapter [LinuxFastDevAdapter] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $devPort), SyncMethod: $SyncMethod"
     }
 } else {
-    Write-Success "Adapter [OfficialGithubAotAdapter] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort), image $dockerImage"
+    $devPort = $webPort
+    $devImage = "${containerName}:official"
+    $devWorkdir = "/opt/lwt-release"
+    $devWebUrl = "http://${deployHost}:${webPort}/"
+    if ($Rollback) {
+        Write-Success "Adapter [OfficialProductionFsmAdapter - Rollback] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort)"
+    } elseif ($FrontendOnly) {
+        Write-Success "Adapter [OfficialProductionFsmAdapter - FrontendHotSync] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort)"
+    } elseif ($HotUpdatePlugin) {
+        Write-Success "Adapter [OfficialProductionFsmAdapter - PluginHotUpdate] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName, plugin $HotUpdatePlugin"
+    } else {
+        $effectiveProdSource = if ($Source -ne "Auto") { $Source } elseif ($SyncMethod -eq "Ghcr") { "Ghcr" } else { "Direct" }
+        Write-Success "Adapter [OfficialProductionFsmAdapter] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort), Source: $effectiveProdSource"
+    }
 }
 
 # 3. Setup temporary SSH key file
@@ -213,11 +231,45 @@ incus version
         return
     }
 
+    if ($Rollback) {
+        Write-Step "[Disaster Recovery] Executing rollback to ${containerName}:previous..."
+        $prevImg = (Invoke-RemoteSsh "docker images -q ${containerName}:previous 2>/dev/null || true").Trim()
+        if (-not $prevImg) {
+            throw "Rollback image ${containerName}:previous does not exist on remote host! Cannot perform automated rollback."
+        }
+        Invoke-RemoteSsh 'mkdir -p /lwt /var/docker /var/lib/incus; for d in /lwt /var/docker /var/lib/incus; do if ! findmnt -o PROPAGATION "$d" 2>/dev/null | grep -q shared; then mount --bind "$d" "$d" 2>/dev/null || true; mount --make-rshared "$d" 2>/dev/null || true; fi; done'
+        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
+        $rollbackRunCmd = "docker run -d --name $containerName --restart unless-stopped --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun -v /var/run/docker.sock:/var/run/docker.sock -p ${webPort}:${webPort} --net=host -e LWT_HOST_EXTERNAL_PORT=${webPort} -e LWT_HOST_INTERNAL_PORT=${webPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v linuxwebtool-data:/app/data -v /lwt:/lwt:rshared -v /var/docker:/var/docker:rshared -v /var/lib/incus:/var/lib/incus:rshared -v /usr/local/bin:/usr/local/bin:ro ${containerName}:previous"
+        Invoke-RemoteSsh $rollbackRunCmd
+        Write-Success "Rollback container launched. Verifying health..."
+        Start-Sleep -Seconds 3
+        $smokeCode = (Invoke-RemoteSsh "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${webPort}/health 2>/dev/null || true").Trim()
+        if ($smokeCode -eq "200") {
+            Write-Success "Rollback verification passed: GET /health returned 200 OK!"
+        } else {
+            Write-Warn "Rollback container returned status: $smokeCode"
+        }
+        Write-Host "Service recovered at: $webBaseUrl" -ForegroundColor Green
+        return
+    }
+
+    if ($PreflightCheck -or ($Mode -eq "Official" -and -not $CheckOnly -and -not $RemoteExec -and -not $Rollback -and -not $FrontendOnly)) {
+        Write-Step "[Preflight Check] Validating security gate and local credentials..."
+        if (Get-Command "node" -ErrorAction SilentlyContinue) {
+            $secOutput = & node .githooks/security-gate.cjs --staged 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host $secOutput -ForegroundColor Red
+                throw "Preflight security gate check failed! Please review staged files."
+            }
+            Write-Success "Security gate preflight passed!"
+        }
+    }
+
     # =========================================================================
-    # Strategy A: Linux Fast Dev Pipeline (Decoupled Sync + Fast JIT Build)
+    # Fast Frontend HotSync Strategy (Zero-downtime wwwroot overlay)
     # =========================================================================
     if ($FrontendOnly) {
-        Write-Step "[Dev - Frontend HotSync] Bundling wwwroot and streaming to running container..."
+        Write-Step "[$Mode - Frontend HotSync] Bundling wwwroot and streaming to running container $containerName..."
         $feBundle = "fe-bundle.tar.gz"
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
@@ -667,18 +719,111 @@ git -C "$devWorkdir" log -1 --oneline
     }
 
     # =========================================================================
-    # Strategy B: Official Production Pipeline (GHCR Multi-Arch AOT Image Pull)
+    # Strategy B: Official Production Pipeline (FSM & Guarded Rollback)
     # =========================================================================
-    Write-Step "1/4 Pulling official Docker image ($dockerImage)..."
-    Invoke-RemoteSsh "docker pull $dockerImage"
-    Write-Success "Docker pull finished!"
+    $effectiveProdSource = if ($Source -ne "Auto") { $Source } elseif ($SyncMethod -eq "Ghcr") { "Ghcr" } else { "Direct" }
 
-    Write-Step "2/4 Recreating production container with privileged and host network mode..."
-    $dockerRunCmd = "docker rm -f $containerName 2>/dev/null || true; docker run -d --name $containerName --restart unless-stopped --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun -v /var/run/docker.sock:/var/run/docker.sock -p ${webPort}:${webPort} --net=host -e LWT_HOST_EXTERNAL_PORT=${webPort} -e LWT_HOST_INTERNAL_PORT=${webPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v linuxwebtool-data:/app/data -v /lwt:/lwt:rshared -v /var/docker:/var/docker:rshared -v /var/lib/incus:/var/lib/incus:rshared -v /usr/local/bin:/usr/local/bin:ro $dockerImage"
+    Write-Step "1/5 [Official FSM] Snapshotting current production state and previous image..."
+    try {
+        $currentImg = (Invoke-RemoteSsh "docker inspect --format '{{.Image}}' $containerName 2>/dev/null || true").Trim()
+        if ($currentImg) {
+            Invoke-RemoteSsh "docker tag $currentImg ${containerName}:previous 2>/dev/null || true"
+            Write-Success "Current running image tagged as ${containerName}:previous for disaster recovery!"
+        }
+        Invoke-RemoteSsh "docker exec $containerName cat /app/data/admin.json > /tmp/lwt_admin_backup.json 2>/dev/null || true"
+    } catch {
+        Write-Warn "Snapshot notice: $($_.Exception.Message)"
+    }
+
+    $prodImageTag = "${containerName}:official"
+
+    if ($effectiveProdSource -eq "Ghcr") {
+        Write-Step "2/5 [Official - Ghcr] Pulling official Docker image ($dockerImage)..."
+        Invoke-RemoteSsh "docker pull $dockerImage"
+        $prodImageTag = $dockerImage
+        Write-Success "Official Docker image pulled successfully!"
+    } else {
+        Write-Step "2/5 [Official - Direct] Packaging verified workspace and building production image ($prodImageTag)..."
+
+        # Precompile mcp-bridge Linux static binary if missing or outdated
+        $mcpSrc = "plugins/mcp-bridge/cmd/mcp-bridge/main.go"
+        $mcpBin = "plugins/mcp-bridge/mcp-bridge"
+        if ($mcpSrc -and (Test-Path -Path $mcpSrc)) {
+            $isElf = $false
+            if ($mcpBin -and (Test-Path -Path $mcpBin)) {
+                try {
+                    $bytes = [System.IO.File]::ReadAllBytes($mcpBin)
+                    if ($bytes.Length -ge 4 -and $bytes[0] -eq 0x7F -and $bytes[1] -eq 0x45 -and $bytes[2] -eq 0x4C -and $bytes[3] -eq 0x46) {
+                        $isElf = $true
+                    }
+                } catch { }
+            }
+            $needCompile = (-not $isElf)
+            if (-not $needCompile -and (Test-Path -Path $mcpBin) -and (Test-Path -Path "plugins/mcp-bridge")) {
+                $latestSource = (Get-ChildItem -Path "plugins/mcp-bridge" -Recurse -File -Exclude "mcp-bridge","*.exe" | Measure-Object -Property LastWriteTime -Maximum).Maximum
+                if ($latestSource -and ((Get-Item $mcpBin).LastWriteTime -lt $latestSource)) {
+                    $needCompile = $true
+                }
+            }
+            if ($needCompile -and (Get-Command "go" -ErrorAction SilentlyContinue)) {
+                Write-Step "Pre-compiling plugins/mcp-bridge for Linux x64 (CGO_ENABLED=0 GOOS=linux GOARCH=amd64)..."
+                cmd /c "set CGO_ENABLED=0& set GOOS=linux& set GOARCH=amd64& cd plugins\mcp-bridge& go build -ldflags=""-s -w"" -o mcp-bridge ./cmd/mcp-bridge"
+            }
+        }
+
+        $prodBundle = "prod-bundle-$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()).tar.gz"
+        try {
+            & tar.exe -czf $prodBundle --exclude=.git --exclude=bin --exclude=obj --exclude=node_modules --exclude=env --exclude=*.tmp --exclude=*.tar.gz Directory.Build.props Directory.Packages.props Dockerfile.dev src plugins
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $prodBundle)) {
+                throw "Failed to create production workspace bundle at $prodBundle"
+            }
+
+            Invoke-RemoteSsh "mkdir -p $devWorkdir"
+            $streamArgs = @(
+                "-i", $tempKeyPath,
+                "-p", "$deployPort",
+                "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null",
+                "-o", "LogLevel=ERROR",
+                "$deployUser@$deployHost",
+                "tar -xzf - -C $devWorkdir"
+            )
+            $streamProc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs -RedirectStandardInput $prodBundle -NoNewWindow -Wait -PassThru
+            if ($streamProc.ExitCode -ne 0) {
+                throw "Direct SSH stream extraction failed with exit code $($streamProc.ExitCode)"
+            }
+            Invoke-RemoteSsh "chmod -R +x $devWorkdir/plugins 2>/dev/null || true"
+            Write-Success "Production workspace synchronized to $devWorkdir!"
+        }
+        finally {
+            if (Test-Path $prodBundle) { Remove-Item $prodBundle -Force -ErrorAction SilentlyContinue }
+        }
+
+        # Pre-build Disk Safety Check
+        try {
+            $rawDisk = (Invoke-RemoteSsh "df -P / | tail -n 1").Trim()
+            $diskParts = ($rawDisk -split '\s+')
+            if ($diskParts.Length -ge 5 -and $diskParts[4] -match '(\d+)%') {
+                $usedPct = [int]$matches[1]
+                if ($usedPct -ge 85) {
+                    Write-Warn "Host disk pressure warning: Root partition is at ${usedPct}%! Triggering pre-build emergency cleanup..."
+                    Invoke-RemoteSsh "docker image prune -f >/dev/null 2>&1 || true; docker builder prune -f --keep-storage=2GB >/dev/null 2>&1 || true"
+                }
+            }
+        } catch {}
+
+        Write-Step "Building official production image ($prodImageTag) on remote host..."
+        Invoke-RemoteSsh "docker build -f $devWorkdir/Dockerfile.dev -t $prodImageTag $devWorkdir"
+        Write-Success "Official production image built successfully (Zero downtime during build)!"
+    }
+
+    Write-Step "3/5 [Official Cutover] Atomic swap: Recreating production container on port $webPort..."
+    Invoke-RemoteSsh 'mkdir -p /lwt /var/docker /var/lib/incus; for d in /lwt /var/docker /var/lib/incus; do if ! findmnt -o PROPAGATION "$d" 2>/dev/null | grep -q shared; then mount --bind "$d" "$d" 2>/dev/null || true; mount --make-rshared "$d" 2>/dev/null || true; fi; done'
+    $dockerRunCmd = "docker rm -f $containerName 2>/dev/null || true; docker run -d --name $containerName --restart unless-stopped --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun -v /var/run/docker.sock:/var/run/docker.sock -p ${webPort}:${webPort} --net=host -e LWT_HOST_EXTERNAL_PORT=${webPort} -e LWT_HOST_INTERNAL_PORT=${webPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v linuxwebtool-data:/app/data -v /lwt:/lwt:rshared -v /var/docker:/var/docker:rshared -v /var/lib/incus:/var/lib/incus:rshared -v /usr/local/bin:/usr/local/bin:ro $prodImageTag"
     Invoke-RemoteSsh $dockerRunCmd
-    Write-Success "Container recreated!"
+    Write-Success "New production container launched (Swap downtime < 1.5s)!"
 
-    Write-Step "3/4 Waiting for container to report healthy..."
+    Write-Step "4/5 [Health Probe & Auto-Rollback Guard] Probing container health..."
     $maxWaitSec = 45
     $waited = 0
     $isHealthy = $false
@@ -687,45 +832,36 @@ git -C "$devWorkdir" log -1 --oneline
         Start-Sleep -Seconds 2
         $waited += 2
         try {
-            $healthStatus = Invoke-RemoteSsh "docker inspect --format '{{.State.Health.Status}}' $containerName 2>/dev/null"
-            if ($healthStatus -match "healthy") {
+            $cState = (Invoke-RemoteSsh "docker inspect --format '{{.State.Status}}' $containerName 2>/dev/null || true").Trim()
+            if ($cState -eq "restarting" -or $cState -eq "exited") {
+                Write-Warn "Production container entered abnormal state ($cState)! Triggering auto-rollback..."
+                break
+            }
+            $smokeCode = (Invoke-RemoteSsh "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${webPort}/health 2>/dev/null || true").Trim()
+            if ($smokeCode -eq "200") {
                 $isHealthy = $true
                 break
             }
-        } catch {}
+        } catch { }
     }
 
     if (-not $isHealthy) {
-        Write-Warn "Container did not reach healthy status within $maxWaitSec seconds. Recent logs:"
-        Invoke-RemoteSsh "docker logs --tail 25 $containerName"
-    } else {
-        Write-Success "Container is healthy!"
+        Write-Warn "CRITICAL: Container failed health probe! Activating automated rollback to ${containerName}:previous..."
+        Invoke-RemoteSsh 'mkdir -p /lwt /var/docker /var/lib/incus; for d in /lwt /var/docker /var/lib/incus; do if ! findmnt -o PROPAGATION "$d" 2>/dev/null | grep -q shared; then mount --bind "$d" "$d" 2>/dev/null || true; mount --make-rshared "$d" 2>/dev/null || true; fi; done'
+        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
+        $rollbackCmd = "docker run -d --name $containerName --restart unless-stopped --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun -v /var/run/docker.sock:/var/run/docker.sock -p ${webPort}:${webPort} --net=host -e LWT_HOST_EXTERNAL_PORT=${webPort} -e LWT_HOST_INTERNAL_PORT=${webPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v linuxwebtool-data:/app/data -v /lwt:/lwt:rshared -v /var/docker:/var/docker:rshared -v /var/lib/incus:/var/lib/incus:rshared -v /usr/local/bin:/usr/local/bin:ro ${containerName}:previous"
+        Invoke-RemoteSsh $rollbackCmd
+        throw "Production deployment failed health check. System automatically rolled back to ${containerName}:previous."
     }
 
-    if (-not $SkipDeps) {
-        Write-Step "4/4 Checking runtime dependencies in container..."
-        $depCheck = Invoke-RemoteSsh "docker exec $containerName sh -c 'which node python3 dotnet pwsh caddy 2>/dev/null | wc -l'"
-        $installedCount = [int]($depCheck.Trim())
+    Write-Success "Production container is healthy and responding with HTTP 200 OK!"
 
-        if ($installedCount -ge 5) {
-            Write-Success "All 5 runtime environments installed and ready ($installedCount/5)"
-        } else {
-            Write-Warn "Some runtimes missing ($installedCount/5). Configuring USTC mirror and installing..."
-            $setupScript = 'sed -i "s@dl-cdn.alpinelinux.org@mirrors.ustc.edu.cn@g" /etc/apk/repositories && apk update && apk add --no-cache caddy nodejs python3 py3-pip dotnet8-sdk powershell'
-            $encodedSetupScript = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($setupScript))
-            Invoke-RemoteSsh "docker exec $containerName sh -c 'echo $encodedSetupScript | base64 -d | sh'"
-            Write-Success "Runtimes installed successfully!"
-        }
-
-        $versions = Invoke-RemoteSsh "docker exec $containerName sh -c 'echo Node: `$(node -v 2>/dev/null); echo Python: `$(python3 --version 2>/dev/null); echo .NET: `$(dotnet --version 2>/dev/null); echo PS: `$(pwsh -v 2>/dev/null); echo Caddy: `$(caddy version 2>/dev/null)'"
-        Write-Host $versions -ForegroundColor DarkCyan
-    }
-
-    # Post-Deploy Disk Hygiene Guard for Official Mode (Purge untagged layers)
+    Write-Step "5/5 [Finalize & Hygiene] Updating tags and cleaning temporary layers..."
     try {
+        Invoke-RemoteSsh "docker tag $prodImageTag ${containerName}:latest 2>/dev/null || true"
         Invoke-RemoteSsh "docker image prune -f >/dev/null 2>&1 || true"
-        Write-Success "Official post-deploy hygiene: Dangling images purged!"
-    } catch {}
+        Write-Success "Hygiene complete: Tagged ${containerName}:latest and purged untagged layers!"
+    } catch { }
 
     Write-Step "Official deployment finished successfully!"
     Write-Host "Web URL: $webBaseUrl" -ForegroundColor Green

@@ -81,4 +81,48 @@ public sealed class EasyTierSafetyTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => boundary.RunAsync(() => { started = true; return 0; }, TimeSpan.FromSeconds(1), cancelled.Token));
         Assert.False(started);
     }
+
+    [Fact]
+    public void LinuxArch085_IsPortAvailable_Detects_Active_Tcp_Listener()
+    {
+        // 动态分配一个临时端口并启动监听
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var boundPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+        try
+        {
+            // 端口已被监听时，IsPortAvailable 必须返回 false
+            var available = EasyTierNodeManager.IsPortAvailable(boundPort, checkTcp: true, checkUdp: false);
+            Assert.False(available, $"端口 {boundPort} 已被监听，IsPortAvailable 应返回 false");
+        }
+        finally
+        {
+            listener.Stop();
+        }
+
+        // 停止后再次探测，应能正常通过
+        var isFree = EasyTierNodeManager.IsPortAvailable(boundPort, checkTcp: true, checkUdp: false);
+        Assert.True(isFree, $"端口 {boundPort} 释放后，IsPortAvailable 应返回 true");
+    }
+
+    [Fact]
+    public void LinuxArch085_IsInterfaceNameOccupied_Detects_Real_Interfaces_And_Rejects_Random()
+    {
+        // 1. 获取系统中真实存在的网卡之一
+        var realNics = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces();
+        if (realNics.Length > 0)
+        {
+            var existingName = realNics[0].Name;
+            Assert.True(EasyTierNetworkGuard.IsInterfaceNameOccupied(existingName),
+                $"系统已存在的接口 '{existingName}' 应被检测为已占用");
+        }
+
+        // 2. 随机非空伪名称不应判定为已占用
+        var fakeName = "et_non_existent_" + Guid.NewGuid().ToString("N")[..8];
+        Assert.False(EasyTierNetworkGuard.IsInterfaceNameOccupied(fakeName),
+            $"虚构的网卡名称 '{fakeName}' 不应被检测为已占用");
+        Assert.False(EasyTierNetworkGuard.IsInterfaceNameOccupied(""),
+            "空网卡名称不应报错且返回 false");
+    }
 }

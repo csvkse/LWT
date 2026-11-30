@@ -12,7 +12,7 @@ namespace LinuxWebTool.WebHost.Features.Plugins.Routes;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class PluginsController(IPluginManager pluginManager) : MinimalApi.ControllerBase
+public partial class PluginsController(IPluginManager pluginManager) : MinimalApi.ControllerBase
 {
     [HttpGet("SystemMode")]
     [AllowAnonymous]
@@ -470,5 +470,84 @@ public class PluginsController(IPluginManager pluginManager) : MinimalApi.Contro
     {
         var result = await pluginManager.BuildPluginAsync(id, ct);
         return Ok(result);
+    }
+
+    [HttpGet("Preferences")]
+    public async Task<IResult> GetPreferences([FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore)
+    {
+        var bundle = await prefStore.GetBundleAsync();
+        return Ok(bundle);
+    }
+
+    [HttpPut("Preferences/Ui")]
+    public async Task<IResult> SetUiPreference([FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, [FromBody] WorkspaceUiPrefUpdateRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Key) || !request.Key.StartsWith("plugins.", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new MessageResponse("非法的 UI 偏好键"));
+        }
+
+        await prefStore.SetUiPrefAsync(request.Key.Trim(), request.Value ?? "");
+        return Ok(new MessageResponse("已保存界面偏好"));
+    }
+
+    [HttpPut("{id}/Preference")]
+    public async Task<IResult> UpdatePluginPreference([FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, string id, [FromBody] PluginUserPrefUpdateRequest request)
+    {
+        if (!PluginSecurityGuard.IsValidPluginId(id))
+        {
+            return BadRequest(new MessageResponse("非法插件 ID"));
+        }
+
+        var updated = await prefStore.UpsertPluginPrefAsync(id, request);
+        return Ok(updated);
+    }
+
+    [HttpPost("{id}/TrackUsage")]
+    public async Task<IResult> TrackUsage([FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, string id)
+    {
+        if (!PluginSecurityGuard.IsValidPluginId(id))
+        {
+            return BadRequest(new MessageResponse("非法插件 ID"));
+        }
+
+        await prefStore.TrackUsageAsync(id);
+        return Ok(new MessageResponse("ok"));
+    }
+
+    [HttpPost("Groups")]
+    public async Task<IResult> CreateGroup([FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, [FromBody] PluginGroupUpsertRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name))
+        {
+            return BadRequest(new MessageResponse("分组名称不能为空"));
+        }
+
+        var created = await prefStore.CreateGroupAsync(request);
+        return Ok(created);
+    }
+
+    [HttpPut("Groups/{groupId}")]
+    public async Task<IResult> UpdateGroup([FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, string groupId, [FromBody] PluginGroupUpsertRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(groupId))
+        {
+            return BadRequest(new MessageResponse("分组 ID 不能为空"));
+        }
+
+        var updated = await prefStore.UpdateGroupAsync(groupId, request);
+        return updated != null ? Ok(updated) : NotFound(new MessageResponse("未找到指定分组"));
+    }
+
+    [HttpDelete("Groups/{groupId}")]
+    public async Task<IResult> DeleteGroup([FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, string groupId)
+    {
+        if (string.IsNullOrWhiteSpace(groupId))
+        {
+            return BadRequest(new MessageResponse("分组 ID 不能为空"));
+        }
+
+        var deleted = await prefStore.DeleteGroupAsync(groupId);
+        return deleted ? Ok(new MessageResponse("分组已删除")) : NotFound(new MessageResponse("未找到指定分组"));
     }
 }

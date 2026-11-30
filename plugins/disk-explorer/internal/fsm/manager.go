@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -28,6 +29,14 @@ type TaskManager struct {
 	tasks          map[string]*Task
 	targetRegistry map[string]target.IExecutionTargetStrategy
 	engineRegistry map[string]scanner.IScanEngineStrategy
+	completed      map[model.ScanRequest]completedScan
+	running        map[model.ScanRequest]*Task
+}
+
+type completedScan struct {
+	record      model.TaskRecord
+	directories map[string]directoryPage
+	expiresAt   time.Time
 }
 
 // NewTaskManager 实例化任务管理器
@@ -36,6 +45,8 @@ func NewTaskManager() *TaskManager {
 		tasks:          make(map[string]*Task),
 		targetRegistry: make(map[string]target.IExecutionTargetStrategy),
 		engineRegistry: make(map[string]scanner.IScanEngineStrategy),
+		completed:      make(map[model.ScanRequest]completedScan),
+		running:        make(map[model.ScanRequest]*Task),
 	}
 
 	// 注册执行目标策略
@@ -67,15 +78,19 @@ func (m *TaskManager) StartScan(parentCtx context.Context, req model.ScanRequest
 	if req.Target == "" {
 		req.Target = "container"
 	}
-	cleanPath := strings.TrimRight(strings.TrimSpace(req.Path), "/")
+	cleanPath := strings.TrimSpace(req.Path)
 	if cleanPath == "" {
 		cleanPath = "/"
 	}
-	req.Path = cleanPath
+	req.Path = filepath.Clean(cleanPath)
+	if !filepath.IsAbs(req.Path) {
+		return nil, target.ErrInvalidPath
+	}
 
 	if req.MaxDepth <= 0 {
 		req.MaxDepth = 3
 	}
+	req.MaxDepth = min(req.MaxDepth, 8)
 	if req.PruneThresholdPercent <= 0 {
 		req.PruneThresholdPercent = 0.5
 	}
@@ -98,6 +113,46 @@ func (m *TaskManager) StartScan(parentCtx context.Context, req model.ScanRequest
 	task := NewTask(taskID, req, cancel)
 
 	m.mu.Lock()
+	now := time.Now()
+	for id, previous := range m.tasks {
+		previous.mu.RLock()
+		expired := previous.isTerminated && now.Sub(previous.UpdatedAt) >= 5*time.Minute
+		previous.mu.RUnlock()
+		if expired {
+			delete(m.tasks, id)
+		}
+	}
+	for key, cached := range m.completed {
+		if !now.Before(cached.expiresAt) {
+			delete(m.completed, key)
+		}
+	}
+	key := req
+	key.Refresh = false
+	if active := m.running[key]; active != nil && !active.terminated() {
+		m.mu.Unlock()
+		cancel()
+		return active, nil
+	}
+	if cached, ok := m.completed[key]; ok && !req.Refresh {
+		task.Result = cached.record.Result
+		task.directories = cached.directories
+		task.snapshotID = cached.record.SnapshotID
+		task.EngineUsed = cached.record.Engine
+		task.Progress.Revision = cached.record.Progress.Revision
+		task.source = "cache"
+		task.Transition(model.StatusCompleted, "")
+		m.tasks[taskID] = task
+		m.mu.Unlock()
+		cancel()
+		return task, nil
+	}
+	if m.running[key] != nil {
+		m.mu.Unlock()
+		cancel()
+		return nil, ErrTaskBusy
+	}
+	m.running[key] = task
 	m.tasks[taskID] = task
 	m.mu.Unlock()
 
@@ -113,6 +168,16 @@ func (m *TaskManager) executeScan(
 	tgt target.IExecutionTargetStrategy,
 	req model.ScanRequest,
 ) {
+	defer task.cancelFunc()
+	key := req
+	key.Refresh = false
+	defer func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.running[key] == task {
+			delete(m.running, key)
+		}
+	}()
 	// 阶段 1: Detecting
 	task.Transition(model.StatusDetecting, "")
 	if err := tgt.ValidatePath(ctx, req.Path); err != nil {
@@ -122,16 +187,29 @@ func (m *TaskManager) executeScan(
 
 	// 阶段 2: 选取扫描引擎
 	engine := m.resolveEngine(req, tgt)
+	task.mu.Lock()
 	task.EngineUsed = engine.EngineName()
+	task.mu.Unlock()
 
 	// 阶段 3: Scanning
 	task.Transition(model.StatusScanning, "")
 
 	startTime := time.Now()
-	resultNode, err := engine.Scan(ctx, tgt, req, func(p model.ScanProgress) {
+	progress := func(p model.ScanProgress) {
 		p.ElapsedMs = time.Since(startTime).Milliseconds()
 		task.UpdateProgress(p)
-	})
+	}
+	log.Printf("[DiskExplorer] scan started task=%s target=%s engine=%s", task.ID, req.Target, engine.EngineName())
+	var resultNode *model.FolderNode
+	var err error
+	if progressive, ok := engine.(scanner.ProgressiveEngine); ok {
+		resultNode, err = progressive.ScanProgressive(ctx, tgt, req, progress, task.publishDirectory)
+	} else {
+		resultNode, err = engine.Scan(ctx, tgt, req, progress)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
 
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -146,10 +224,49 @@ func (m *TaskManager) executeScan(
 
 	// 阶段 4: Aggregating & Pruning
 	task.Transition(model.StatusAggregating, "")
+	publishedProgressively := task.Snapshot().Progress.Revision > 0
+	if !publishedProgressively {
+		publishFinalDirectories(task, resultNode)
+	}
 	m.PruneTree(resultNode, req.PruneThresholdPercent)
 
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task.mu.Lock()
+	defer task.mu.Unlock()
+	if task.isTerminated {
+		return
+	}
+	if ctx.Err() != nil {
+		task.finishLocked(model.StatusTimeout, "扫描时间已到")
+		return
+	}
 	task.Result = resultNode
-	task.Transition(model.StatusCompleted, "")
+	task.finishLocked(model.StatusCompleted, "")
+	if publishedProgressively && resultNode != nil && !resultNode.Partial {
+		if len(m.completed) >= 4 {
+			for k := range m.completed {
+				delete(m.completed, k)
+				break
+			}
+		}
+		m.completed[key] = completedScan{
+			record: task.snapshotLocked(), directories: task.directories,
+			expiresAt: task.UpdatedAt.Add(30 * time.Second),
+		}
+	}
+	delete(m.running, key)
+	log.Printf("[DiskExplorer] scan completed task=%s durationMs=%d", task.ID, task.Duration.Milliseconds())
+}
+
+func publishFinalDirectories(task *Task, node *model.FolderNode) {
+	if node == nil || !node.IsDir || task.pageCost >= maxSnapshotEntries {
+		return
+	}
+	task.publishDirectory(node, true)
+	for _, child := range node.Children {
+		publishFinalDirectories(task, child)
+	}
 }
 
 func (m *TaskManager) resolveEngine(req model.ScanRequest, tgt target.IExecutionTargetStrategy) scanner.IScanEngineStrategy {
@@ -240,6 +357,9 @@ func (m *TaskManager) ProbeSubPath(ctx context.Context, taskID string, req model
 	if !ok {
 		return nil, ErrTaskNotFound
 	}
+	if task.Snapshot().Status != model.StatusCompleted {
+		return nil, ErrTaskBusy
+	}
 
 	cleanSubPath := strings.TrimRight(strings.TrimSpace(req.SubPath), "/")
 	if cleanSubPath == "" {
@@ -269,37 +389,34 @@ func (m *TaskManager) ProbeSubPath(ctx context.Context, taskID string, req model
 	// 动态树嫁接 (In-Memory Tree Grafting)
 	task.mu.Lock()
 	if task.Result != nil {
-		graftNode(task.Result, cleanSubPath, probedNode)
+		if updated := graftNode(task.Result, cleanSubPath, probedNode); updated != nil {
+			task.Result = updated
+		}
 	}
 	task.mu.Unlock()
 
 	return probedNode, nil
 }
 
-// graftNode 深度优先搜索目标节点并将新探测的子集嫁接至原树中
-func graftNode(root *model.FolderNode, targetPath string, newProbed *model.FolderNode) bool {
-	if root == nil || newProbed == nil {
-		return false
-	}
+// graftNode copies the edited branch so published and cached trees stay immutable.
+func graftNode(root *model.FolderNode, targetPath string, newProbed *model.FolderNode) *model.FolderNode {
 	if root.Path == targetPath {
-		root.Children = newProbed.Children
-		root.UnrankedItems = newProbed.UnrankedItems
-		root.FileCount = newProbed.FileCount
-		root.DirCount = newProbed.DirCount
-		if newProbed.SizeBytes > 0 {
-			root.SizeBytes = newProbed.SizeBytes
-			root.HumanSize = newProbed.HumanSize
-		}
-		return true
+		updated := *newProbed
+		updated.Percent = root.Percent
+		return &updated
 	}
-	for _, child := range root.Children {
-		if strings.HasPrefix(targetPath, child.Path) || child.Path == targetPath {
-			if graftNode(child, targetPath, newProbed) {
-				return true
-			}
+	for idx, child := range root.Children {
+		if targetPath != child.Path && !strings.HasPrefix(targetPath, child.Path+string(filepath.Separator)) {
+			continue
+		}
+		if updated := graftNode(child, targetPath, newProbed); updated != nil {
+			copy := *root
+			copy.Children = append([]*model.FolderNode(nil), root.Children...)
+			copy.Children[idx] = updated
+			return &copy
 		}
 	}
-	return false
+	return nil
 }
 
 // GetUnrankedItems 分页获取某个父目录或聚合组下的未入榜细微项
@@ -440,15 +557,20 @@ func (m *TaskManager) GetTask(taskID string) (*Task, bool) {
 }
 
 // ListRecentTasks 获取最近任务列表
-func (m *TaskManager) ListRecentTasks(limit int) []model.TaskRecord {
+func (m *TaskManager) ListRecentTasks(scope string, limit int) []model.TaskRecord {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	records := make([]model.TaskRecord, 0, len(m.tasks))
 	for _, t := range m.tasks {
-		records = append(records, t.Snapshot())
+		if t.Request.Scope == scope {
+			record := t.Snapshot()
+			record.Result = nil
+			records = append(records, record)
+		}
 	}
-	return records
+	sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
+	return records[:min(limit, len(records))]
 }
 
 func generateTaskID() string {

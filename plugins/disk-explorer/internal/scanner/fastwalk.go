@@ -41,6 +41,16 @@ func (e *FastWalkEngine) Scan(
 	req model.ScanRequest,
 	onProgress func(model.ScanProgress),
 ) (*model.FolderNode, error) {
+	return e.ScanProgressive(ctx, tgt, req, onProgress, nil)
+}
+
+func (e *FastWalkEngine) ScanProgressive(
+	ctx context.Context,
+	tgt target.IExecutionTargetStrategy,
+	req model.ScanRequest,
+	onProgress func(model.ScanProgress),
+	publish func(*model.FolderNode, bool),
+) (*model.FolderNode, error) {
 	// 如果目标是 host 且需要穿透执行，如果通过 nsenter，调用 host 降级适配或 du 引擎
 	if tgt.TargetID() == "host" {
 		duAdapter := NewPosixDuAdapter()
@@ -99,7 +109,8 @@ func (e *FastWalkEngine) Scan(
 		})
 	}
 
-	sem := make(chan struct{}, e.concurrency)
+	workers := make(chan struct{}, e.concurrency-1)
+	rootDevice := fileDevice(fi)
 
 	var walkDir func(path string, currentDepth int) (*model.FolderNode, error)
 	walkDir = func(path string, currentDepth int) (*model.FolderNode, error) {
@@ -118,17 +129,23 @@ func (e *FastWalkEngine) Scan(
 			}, nil
 		}
 
-		sem <- struct{}{}
 		entries, err := os.ReadDir(path)
-		<-sem
 		if err != nil {
-			// 遇到权限不足或无法读取的目录，优雅跳过
-			return &model.FolderNode{
+			if currentDepth == 0 {
+				return nil, err
+			}
+			node := &model.FolderNode{
 				Name:      filepath.Base(path),
 				Path:      path,
 				IsDir:     true,
 				HumanSize: "0 B",
-			}, nil
+				Partial:   true,
+			}
+			if publish != nil && currentDepth < maxDepth {
+				node.DirectoryListed = true
+				publish(node, true)
+			}
+			return node, nil
 		}
 
 		atomic.AddInt64(&scannedDirs, 1)
@@ -160,9 +177,20 @@ func (e *FastWalkEngine) Scan(
 			childPath := filepath.Join(path, entry.Name())
 			if entry.IsDir() {
 				// 排除虚拟文件系统与挂载边界
-				if !IsVirtualFs(childPath) {
-					subDirs = append(subDirs, childPath)
+				if IsVirtualFs(childPath) {
+					continue
 				}
+				if req.OneFileSystem {
+					info, err := entry.Info()
+					if err != nil {
+						node.Partial = true
+						continue
+					}
+					if fileDevice(info) != rootDevice {
+						continue
+					}
+				}
+				subDirs = append(subDirs, childPath)
 			} else {
 				// 文件或符号链接
 				atomic.AddInt64(&scannedFiles, 1)
@@ -184,12 +212,22 @@ func (e *FastWalkEngine) Scan(
 							IsDir:     false,
 						})
 					}
+				} else {
+					node.Partial = true
 				}
 			}
 		}
 
 		node.SizeBytes += directFilesSize
 		node.FileCount += directFileCount
+		if publish != nil && currentDepth < maxDepth {
+			preview := *node
+			preview.Children = append([]*model.FolderNode(nil), node.Children...)
+			for _, path := range subDirs {
+				preview.Children = append(preview.Children, &model.FolderNode{Name: filepath.Base(path), Path: path, IsDir: true, Partial: true})
+			}
+			publish(&preview, false)
+		}
 
 		// 递归遍历子目录
 		if len(subDirs) > 0 {
@@ -203,19 +241,31 @@ func (e *FastWalkEngine) Scan(
 					var quickSize int64
 					var quickFiles int64
 					var quickDirs int64
-					_ = filepath.WalkDir(subPath, func(p string, d os.DirEntry, err error) error {
+					partial := false
+					walkErr := filepath.WalkDir(subPath, func(p string, d os.DirEntry, err error) error {
 						select {
 						case <-ctx.Done():
 							return ctx.Err()
 						default:
 						}
 						if err != nil {
+							partial = true
 							return filepath.SkipDir
 						}
 						if IsVirtualFs(p) && p != subPath {
 							return filepath.SkipDir
 						}
 						if d.IsDir() {
+							if req.OneFileSystem {
+								info, err := d.Info()
+								if err != nil {
+									partial = true
+									return filepath.SkipDir
+								}
+								if fileDevice(info) != rootDevice {
+									return filepath.SkipDir
+								}
+							}
 							quickDirs++
 							atomic.AddInt64(&scannedDirs, 1)
 						} else {
@@ -224,10 +274,15 @@ func (e *FastWalkEngine) Scan(
 							if fi, err := d.Info(); err == nil {
 								quickSize += fi.Size()
 								atomic.AddInt64(&totalBytes, fi.Size())
+							} else {
+								partial = true
 							}
 						}
 						return nil
 					})
+					if walkErr != nil {
+						return nil, walkErr
+					}
 					childNode := &model.FolderNode{
 						Name:      filepath.Base(subPath),
 						Path:      subPath,
@@ -236,21 +291,30 @@ func (e *FastWalkEngine) Scan(
 						FileCount: quickFiles,
 						DirCount:  quickDirs,
 						IsDir:     true,
+						Partial:   partial,
 					}
 					node.Children = append(node.Children, childNode)
 					node.SizeBytes += quickSize
 					node.FileCount += quickFiles
 					node.DirCount += quickDirs + 1
+					node.Partial = node.Partial || partial
 					continue
 				}
 
 				// 并发拉起子目录扫描
-				wg.Add(1)
-				go func(dp string) {
-					defer wg.Done()
-					child, err := walkDir(dp, currentDepth+1)
+				select {
+				case workers <- struct{}{}:
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						defer func() { <-workers }()
+						child, err := walkDir(subPath, currentDepth+1)
+						resChan <- subResult{child: child, err: err}
+					}()
+				default:
+					child, err := walkDir(subPath, currentDepth+1)
 					resChan <- subResult{child: child, err: err}
-				}(subPath)
+				}
 			}
 
 			wg.Wait()
@@ -265,6 +329,7 @@ func (e *FastWalkEngine) Scan(
 					node.SizeBytes += res.child.SizeBytes
 					node.FileCount += res.child.FileCount
 					node.DirCount += res.child.DirCount + 1
+					node.Partial = node.Partial || res.child.Partial
 				}
 			}
 		}
@@ -282,6 +347,10 @@ func (e *FastWalkEngine) Scan(
 			}
 		}
 
+		if publish != nil && currentDepth < maxDepth {
+			node.DirectoryListed = true
+			publish(node, true)
+		}
 		return node, nil
 	}
 

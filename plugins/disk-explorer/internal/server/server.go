@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -155,20 +156,25 @@ func (s *Server) handleScans(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		req.Scope = r.Header.Get("X-LWT-Auth-User")
 
 		task, err := s.opts.Manager.StartScan(context.Background(), req)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			status := http.StatusBadRequest
+			if errors.Is(err, fsm.ErrTaskBusy) {
+				status = http.StatusConflict
+			}
+			writeError(w, status, err.Error())
 			return
 		}
 
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"success": true,
-			"data":    task.Snapshot(),
+			"data":    taskStatus(task),
 		})
 
 	case http.MethodGet:
-		tasks := s.opts.Manager.ListRecentTasks(20)
+		tasks := s.opts.Manager.ListRecentTasks(r.Header.Get("X-LWT-Auth-User"), 20)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success": true,
 			"data":    tasks,
@@ -189,7 +195,7 @@ func (s *Server) handleScanSubRoute(w http.ResponseWriter, r *http.Request) {
 
 	taskID := parts[2]
 	task, ok := s.opts.Manager.GetTask(taskID)
-	if !ok {
+	if !ok || task.Request.Scope != r.Header.Get("X-LWT-Auth-User") {
 		writeError(w, http.StatusNotFound, "task not found")
 		return
 	}
@@ -203,8 +209,26 @@ func (s *Server) handleScanSubRoute(w http.ResponseWriter, r *http.Request) {
 	case "", "status":
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success": true,
-			"data":    task.Snapshot(),
+			"data":    taskStatus(task),
 		})
+	case "directory":
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		query := r.URL.Query()
+		w.Header().Set("Cache-Control", "no-store")
+		offset, _ := strconv.Atoi(query.Get("offset"))
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		if limit <= 0 {
+			limit = 100
+		}
+		result := task.Directory(query.Get("path"), query.Get("filter"), max(0, offset), min(200, limit))
+		if result.State == "outside" || result.State == "missing" {
+			writeError(w, http.StatusNotFound, "directory not found in this scan")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": result})
 
 	case "tree":
 		snap := task.Snapshot()
@@ -248,6 +272,10 @@ func (s *Server) handleScanSubRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		probed, err := s.opts.Manager.ProbeSubPath(r.Context(), taskID, req)
 		if err != nil {
+			if errors.Is(err, fsm.ErrTaskBusy) {
+				writeError(w, http.StatusConflict, "scan still in progress")
+				return
+			}
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -288,6 +316,12 @@ func (s *Server) handleScanSubRoute(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func taskStatus(task *fsm.Task) model.TaskRecord {
+	snapshot := task.Snapshot()
+	snapshot.Result = nil
+	return snapshot
+}
+
 func (s *Server) serveProgressSSE(w http.ResponseWriter, r *http.Request, task *fsm.Task) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -303,6 +337,17 @@ func (s *Server) serveProgressSSE(w http.ResponseWriter, r *http.Request, task *
 
 	ch, unsub := task.Subscribe()
 	defer unsub()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	writer := http.NewResponseController(w)
+	writeEvent := func(frame string) error {
+		_ = writer.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		defer writer.SetWriteDeadline(time.Time{})
+		if _, err := io.WriteString(w, frame); err != nil {
+			return err
+		}
+		return writer.Flush()
+	}
 
 	notify := r.Context().Done()
 
@@ -310,14 +355,17 @@ func (s *Server) serveProgressSSE(w http.ResponseWriter, r *http.Request, task *
 		select {
 		case <-notify:
 			return
+		case <-heartbeat.C:
+			if writeEvent(": heartbeat\n\n") != nil {
+				return
+			}
 		case p, open := <-ch:
 			if !open {
 				return
 			}
 			data, err := json.Marshal(p)
-			if err == nil {
-				_, _ = fmt.Fprintf(w, "event: progress\ndata: %s\n\n", data)
-				flusher.Flush()
+			if err == nil && writeEvent("event: progress\ndata: "+string(data)+"\n\n") != nil {
+				return
 			}
 			if p.Status == model.StatusCompleted ||
 				p.Status == model.StatusCancelled ||

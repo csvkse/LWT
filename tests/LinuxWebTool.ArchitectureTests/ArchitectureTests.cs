@@ -2851,4 +2851,51 @@ public class ArchitectureTests
         Assert.Contains("recycle", docContent);
     }
 
+    [Fact]
+    public void LinuxArch085_EasyTierHostHijackAndProcessLivenessGovernance()
+    {
+        // 1. 验证 EasyTierNodeManager 包含了真实的操作系统端口探测、前置资源冲突拦截与进程存活期校验
+        var nodeManagerFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "EasyTier", "Adapters", "EasyTierNodeManager.cs");
+        Assert.True(File.Exists(nodeManagerFile), "EasyTierNodeManager.cs 必须存在");
+        var nodeManagerContent = File.ReadAllText(nodeManagerFile);
+
+        // 验证 RPC 端口分配不再盲选，必须联合 IsPortAvailable 操作系统探针
+        Assert.Contains("!usedPorts.Contains(p) && IsPortAvailable(p, checkTcp: true, checkUdp: false)", nodeManagerContent);
+
+        // 验证前置监听端口冲突检查
+        Assert.Contains("启动失败：监听端口", nodeManagerContent);
+        Assert.Contains("已被操作系统中其他进程占用", nodeManagerContent);
+
+        // 验证前置网卡名称冲突检查
+        Assert.Contains("EasyTierNetworkGuard.IsInterfaceNameOccupied", nodeManagerContent);
+        Assert.Contains("启动失败：网络接口", nodeManagerContent);
+
+        // 验证子进程退出事件监听与存活观察期
+        Assert.Contains("proc.EnableRaisingEvents = true", nodeManagerContent);
+        Assert.Contains("proc.Exited +=", nodeManagerContent);
+        Assert.Contains("Task.Delay(300", nodeManagerContent);
+        Assert.Contains("EasyTier 核心进程启动后立即退出", nodeManagerContent);
+
+        // 验证 RPC 遥测身份比对与幽灵进程阻断
+        Assert.Contains("root.TryGetProperty(\"instance_name\", out var inP)", nodeManagerContent);
+        Assert.Contains("!string.Equals(rName, entity.InstanceName, StringComparison.OrdinalIgnoreCase)", nodeManagerContent);
+
+        // 2. 验证 EasyTierNetworkGuard 实现了网卡占用探测
+        var guardFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "EasyTier", "Adapters", "EasyTierNetworkGuard.cs");
+        var guardContent = File.ReadAllText(guardFile);
+        Assert.Contains("IsInterfaceNameOccupied", guardContent);
+
+        // 3. 验证 PluginPortManager 实现了 UDP 系统表状态探测
+        var portManagerFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins", "Supervisor", "PluginPortManager.cs");
+        var portManagerContent = File.ReadAllText(portManagerFile);
+        Assert.Contains("activeUdp.Any", portManagerContent);
+
+        // 4. 验证治理技术文档落地
+        var docFile = ResolveDocPath("easytier-host-config-override-and-process-hijack-investigation-and-solution-plan.md");
+        Assert.True(File.Exists(docFile), "docs/easytier-host-config-override-and-process-hijack-investigation-and-solution-plan.md 必须存在");
+        var docText = File.ReadAllText(docFile);
+        Assert.Contains("幽灵遥测", docText);
+        Assert.Contains("15888", docText);
+        Assert.Contains("IsPortAvailable", docText);
+    }
 }

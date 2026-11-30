@@ -58,6 +58,7 @@
             <button id="btn-start-scan" class="btn btn-primary">
               ⚡ 启动极速分析
             </button>
+            <button id="btn-refresh-scan" class="btn btn-secondary hidden">重新扫描</button>
             <button id="btn-abort-scan" class="btn btn-danger hidden">
               🛑 终止分析
             </button>
@@ -159,6 +160,13 @@
         </div>
       </div>
 
+      <div class="drawer-search-bar directory-controls">
+        <input type="search" id="directory-path" class="form-control" aria-label="跳转到目录" placeholder="输入目录路径并按回车" />
+        <input type="search" id="directory-filter" class="form-control" aria-label="筛选当前目录" placeholder="筛选当前目录" />
+        <button id="directory-next" class="btn btn-sm btn-secondary hidden">加载更多</button>
+        <span id="directory-status" class="drawer-stats" role="status"></span>
+      </div>
+
       <!-- 视图 1：树状排行榜 -->
       <div id="view-tree-container" class="view-panel">
         <div class="tree-table-header">
@@ -216,6 +224,6 @@
     </aside>
   </div>
 
-  <script type="module" src="app.js?v=20261109"></script>
+  <script type="module" src="app.js?v=20261120"></script>
 </body>
 </html>

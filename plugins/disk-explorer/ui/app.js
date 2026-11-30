@@ -15,6 +15,7 @@ const targetSummary = document.getElementById('target-summary');
 const inputPath = document.getElementById('input-path');
 const quickPathsList = document.getElementById('quick-paths-list');
 const btnStartScan = document.getElementById('btn-start-scan');
+const btnRefreshScan = document.getElementById('btn-refresh-scan');
 const btnAbortScan = document.getElementById('btn-abort-scan');
 const btnToggleOptions = document.getElementById('btn-toggle-options');
 const advancedPanel = document.getElementById('advanced-options-panel');
@@ -64,6 +65,17 @@ let activeEventSource = null;
 let fullResultRoot = null;
 let navigationStack = [];
 let currentView = 'tree';
+const directoryPath = document.getElementById('directory-path');
+const directoryFilter = document.getElementById('directory-filter');
+const directoryNext = document.getElementById('directory-next');
+const directoryStatus = document.getElementById('directory-status');
+let scanActive = false;
+let startingScan = false;
+let scanTarget = currentTarget;
+let directoryRequest = null;
+let directoryOffset = 0;
+let directoryPage = null;
+let directoryFilterTimer;
 
 // 抽屉分页与筛选状态
 let currentUnrankedParentPath = '';
@@ -214,7 +226,8 @@ function updateTargetUI() {
 /**
  * 发起扫描任务
  */
-async function startScan() {
+async function startScan({ refresh = false } = {}) {
+  if (scanActive || startingScan) return;
   hideError();
   const path = inputPath.value.trim();
   if (!path) {
@@ -233,12 +246,24 @@ async function startScan() {
     oneFileSystem: chkOneFs.checked,
     maxDepth: parseInt(selectDepth.value, 10) || 3,
     engine: selectEngine.value,
+    refresh,
   };
 
   btnStartScan.classList.add('hidden');
+  btnRefreshScan.classList.add('hidden');
   btnAbortScan.classList.remove('hidden');
   progressCard.classList.remove('hidden');
   resultCard.classList.add('hidden');
+  startingScan = true;
+  directoryRequest?.abort();
+  directoryPath.value = '';
+  directoryFilter.value = '';
+  directoryStatus.textContent = '';
+  directoryNext.classList.add('hidden');
+  directoryOffset = 0;
+  directoryPage = null;
+  fullResultRoot = null;
+  navigationStack = [];
 
   progressStatusText.textContent = '正在初始化分析任务...';
   metricItems.textContent = '0';
@@ -258,11 +283,64 @@ async function startScan() {
     }
 
     currentTaskId = res.data.taskId;
-    subscribeProgress(currentTaskId);
+    scanTarget = payload.target;
+    scanActive = res.data.status !== 'Completed';
+    resultCard.dataset.scanStatus = res.data.status;
+    resultCard.dataset.source = res.data.source || 'live';
+    if (scanActive) {
+      navigationStack = [{ path: res.data.request.path, name: res.data.request.path, isDir: true }];
+      resultCard.classList.remove('hidden');
+      renderCurrentLevel();
+      void loadDirectory();
+      subscribeProgress(currentTaskId);
+    } else {
+      await finishScanSuccess(currentTaskId);
+    }
   } catch (err) {
     showError(`启动扫描失败: ${err.message}`);
     resetScanButtons();
     progressCard.classList.add('hidden');
+  } finally {
+    startingScan = false;
+  }
+}
+
+async function loadDirectory({ append = false, replace = false } = {}) {
+  const current = navigationStack.at(-1);
+  if (!current || !currentTaskId || (!replace && directoryRequest)) return;
+  directoryRequest?.abort();
+  const controller = new AbortController();
+  directoryRequest = controller;
+  const previous = append ? directoryPage : null;
+  const offset = append ? directoryOffset : 0;
+  const query = new URLSearchParams({ path: current.path, limit: '100', offset: String(offset), filter: directoryFilter.value.trim() });
+  try {
+    const res = await apiFetch(`api/scans/${encodeURIComponent(currentTaskId)}/directory?${query}`, { signal: controller.signal });
+    if (directoryRequest !== controller) return;
+    const page = res.data;
+    if (previous && previous.pageVersion !== page.pageVersion) {
+      directoryStatus.textContent = '扫描结果已更新，正在重新加载';
+      void loadDirectory({ replace: true });
+      return;
+    }
+    const node = page.node || { ...current, children: [], sizeBytes: 0 };
+    const next = node.children || [];
+    directoryOffset = offset + next.length;
+    if (previous) node.children = [...(previous.node?.children || []), ...next];
+    node.partial = page.state !== 'complete';
+    directoryPage = { ...page, node };
+    navigationStack[navigationStack.length - 1] = node;
+    directoryStatus.textContent = page.state === 'pending' ? '等待扫描此目录'
+      : page.state === 'unavailable' ? '当前快照未保留此目录明细'
+      : `${page.state === 'partial' ? '已统计范围，结果可能变化' : '目录已统计'}${page.truncated ? '，仅保留部分条目' : ''}`;
+    directoryNext.classList.toggle('hidden', !page.hasMore);
+    renderCurrentLevel();
+  } catch (err) {
+    if (directoryRequest === controller && err.name !== 'AbortError') {
+      directoryStatus.textContent = `查询目录失败：${err.message}`;
+    }
+  } finally {
+    if (directoryRequest === controller) directoryRequest = null;
   }
 }
 
@@ -272,14 +350,25 @@ async function startScan() {
 function subscribeProgress(taskId) {
   let isDone = false;
   const sseUrl = `/plugins/disk-explorer/api/scans/${encodeURIComponent(taskId)}/progress${token ? '?token=' + encodeURIComponent(token) : ''}`;
-  activeEventSource = new EventSource(sseUrl);
+  const source = new EventSource(sseUrl);
+  activeEventSource = source;
+  let revision = -1;
+  let lastEvent = performance.now();
+  let polling = false;
 
   const handleUpdate = (p) => {
-    if (isDone || !p) return;
+    if (isDone || !p || currentTaskId !== taskId) return;
     updateProgressDisplay(p);
+    if (p.revision > revision) {
+      if (!directoryRequest) {
+        revision = p.revision;
+        void loadDirectory();
+      }
+    }
 
     if (p.status === 'Completed') {
       isDone = true;
+      clearInterval(pollTimer);
       if (activeEventSource) {
         activeEventSource.close();
         activeEventSource = null;
@@ -287,6 +376,7 @@ function subscribeProgress(taskId) {
       finishScanSuccess(taskId);
     } else if (p.status === 'Cancelled') {
       isDone = true;
+      clearInterval(pollTimer);
       if (activeEventSource) {
         activeEventSource.close();
         activeEventSource = null;
@@ -294,6 +384,7 @@ function subscribeProgress(taskId) {
       finishScanAborted();
     } else if (p.status === 'Failed' || p.status === 'Timeout') {
       isDone = true;
+      clearInterval(pollTimer);
       if (activeEventSource) {
         activeEventSource.close();
         activeEventSource = null;
@@ -302,8 +393,9 @@ function subscribeProgress(taskId) {
     }
   };
 
-  activeEventSource.addEventListener('progress', (e) => {
+  source.addEventListener('progress', (e) => {
     try {
+      lastEvent = performance.now();
       const p = JSON.parse(e.data);
       handleUpdate(p);
     } catch (err) {
@@ -313,21 +405,23 @@ function subscribeProgress(taskId) {
 
   // 辅助轮询兜底，防御中间件代理对 SSE 流的 chunk 缓冲
   const pollTimer = setInterval(async () => {
-    if (isDone) {
+    if (isDone || currentTaskId !== taskId || activeEventSource !== source) {
       clearInterval(pollTimer);
       return;
     }
+    if (polling || (source.readyState === EventSource.OPEN && performance.now() - lastEvent < 1500)) return;
+    polling = true;
     try {
       const res = await apiFetch(`api/scans/${encodeURIComponent(taskId)}/status`);
       if (res.success && res.data && res.data.progress) {
         handleUpdate(res.data.progress);
       }
-    } catch (_) {}
-  }, 400);
-
-  activeEventSource.onerror = () => {
-    // 保持轮询持续同步
-  };
+    } catch (_) {
+      // SSE can reconnect independently of the status request.
+    } finally {
+      polling = false;
+    }
+  }, 500);
 }
 
 /**
@@ -353,41 +447,36 @@ function updateProgressDisplay(p) {
 }
 
 /**
- * 单次轮询兜底检查状态
- */
-async function pollStatusFallback(taskId) {
-  try {
-    const res = await apiFetch(`api/scans/${encodeURIComponent(taskId)}/status`);
-    if (res.success && res.data) {
-      const snap = res.data;
-      if (snap.status === 'Completed') {
-        finishScanSuccess(taskId);
-      } else if (snap.status === 'Failed') {
-        finishScanFailed(snap.progress?.errorMessage || '扫描失败');
-      }
-    }
-  } catch (_) {}
-}
-
-/**
  * 扫描成功处理
  */
 async function finishScanSuccess(taskId) {
+  directoryRequest?.abort();
+  directoryRequest = null;
+  resultCard.dataset.scanStatus = 'Completed';
   if (activeEventSource) {
     activeEventSource.close();
     activeEventSource = null;
   }
-  resetScanButtons();
-  progressCard.classList.add('hidden');
-
   try {
     const res = await apiFetch(`api/scans/${encodeURIComponent(taskId)}/tree`);
     if (!res.success || !res.data || !res.data.root) {
       throw new Error('未获取到有效的结果目录树');
     }
 
+    const currentPath = navigationStack.at(-1)?.path;
+    directoryRequest?.abort();
+    directoryRequest = null;
     fullResultRoot = res.data.root;
-    navigationStack = [fullResultRoot];
+    navigationStack = locateDirectory(fullResultRoot, currentPath) || [fullResultRoot];
+    if (currentPath && navigationStack.at(-1).path !== currentPath) {
+      navigationStack.push({ name: currentPath.split('/').filter(Boolean).at(-1), path: currentPath, isDir: true });
+      await loadDirectory({ replace: true });
+    } else {
+      directoryPage = null;
+      directoryNext.classList.add('hidden');
+      directoryStatus.textContent = res.data.root.partial ? '部分内容无法读取'
+        : resultCard.dataset.source === 'cache' ? '已复用近期扫描结果' : '';
+    }
 
     resultCard.classList.remove('hidden');
     resultTotalBadge.textContent = `总量: ${fullResultRoot.humanSize || formatBytes(fullResultRoot.sizeBytes)}`;
@@ -395,13 +484,33 @@ async function finishScanSuccess(taskId) {
     renderCurrentLevel();
   } catch (err) {
     showError(`读取分析结果失败: ${err.message}`);
+  } finally {
+    scanActive = false;
+    resetScanButtons();
+    progressCard.classList.add('hidden');
+    renderCurrentLevel();
   }
+}
+
+function locateDirectory(node, path) {
+  if (!path || node.path === path) return [node];
+  const prefix = node.path.replace(/[\\/]$/, '') + (node.path.includes('\\') ? '\\' : '/');
+  if (!path.startsWith(prefix)) return null;
+  for (const child of [...(node.children || []), ...(node.unrankedItems || [])]) {
+    if (!child.isDir || child.isSyntheticGroup) continue;
+    const route = locateDirectory(child, path);
+    if (route) return [node, ...route];
+  }
+  return null;
 }
 
 /**
  * 扫描被主动终止处理
  */
 function finishScanAborted() {
+  scanActive = false;
+  resultCard.dataset.scanStatus = 'Cancelled';
+  directoryStatus.textContent = '扫描已终止，显示已发布的结果';
   if (activeEventSource) {
     activeEventSource.close();
     activeEventSource = null;
@@ -415,6 +524,9 @@ function finishScanAborted() {
  * 扫描失败处理
  */
 function finishScanFailed(errMsg) {
+  scanActive = false;
+  resultCard.dataset.scanStatus = 'Failed';
+  directoryStatus.textContent = '扫描未完成，显示已发布的结果';
   if (activeEventSource) {
     activeEventSource.close();
     activeEventSource = null;
@@ -443,7 +555,9 @@ async function abortScan() {
 
 function resetScanButtons() {
   btnStartScan.classList.remove('hidden');
+  btnRefreshScan.classList.toggle('hidden', resultCard.dataset.scanStatus !== 'Completed');
   btnAbortScan.classList.add('hidden');
+  btnAbortScan.disabled = false;
 }
 
 /**
@@ -453,12 +567,21 @@ function renderCurrentLevel() {
   const currentNode = navigationStack[navigationStack.length - 1];
   if (!currentNode) return;
 
+  if (document.activeElement !== directoryPath) directoryPath.value = currentNode.path;
+  if (scanActive || directoryPage) {
+    resultTotalBadge.textContent = `${currentNode.partial || !directoryPage ? '已统计' : '目录占用'}: ${formatBytes(currentNode.sizeBytes || 0)}`;
+  }
+
   renderBreadcrumbs();
 
+  const filter = directoryFilter.value.trim().toLowerCase();
+  const node = !scanActive && !directoryPage && filter
+    ? { ...currentNode, children: (currentNode.children || []).filter(child => child.name.toLowerCase().includes(filter)) }
+    : currentNode;
   if (currentView === 'tree') {
-    renderTree(currentNode);
+    renderTree(node);
   } else {
-    renderTreemap(currentNode);
+    renderTreemap(node);
   }
 }
 
@@ -476,6 +599,8 @@ function renderBreadcrumbs() {
     if (!isLast) {
       span.addEventListener('click', () => {
         navigationStack = navigationStack.slice(0, idx + 1);
+        directoryFilter.value = '';
+        if (scanActive || !fullResultRoot || directoryPage) void loadDirectory({ replace: true });
         renderCurrentLevel();
       });
     } else {
@@ -581,7 +706,7 @@ async function fetchUnrankedItems(reset = false) {
         LwtNavigationBridge.navigateToFile({
           path: item.path,
           isDir: Boolean(item.isDir),
-          target: currentTarget,
+          target: scanTarget,
         });
       });
 
@@ -591,7 +716,7 @@ async function fetchUnrankedItems(reset = false) {
           LwtNavigationBridge.navigateToTerminal({
             cwd: item.path,
             isDir: true,
-            target: currentTarget,
+            target: scanTarget,
           });
         });
 
@@ -621,7 +746,16 @@ async function fetchUnrankedItems(reset = false) {
  * 递归或即时探测下钻子目录 (JIT On-Demand Probe & Grafting)
  */
 async function drillIntoPath(child, triggerBtn = null) {
-  if (child.children && child.children.length > 0) {
+  directoryFilter.value = '';
+  if (scanActive || !fullResultRoot || directoryPage) {
+    navigationStack.push(child);
+    directoryStatus.textContent = '正在查询目录';
+    directoryNext.classList.add('hidden');
+    renderCurrentLevel();
+    await loadDirectory({ replace: true });
+    return;
+  }
+  if (child.directoryListed || child.children?.length) {
     navigationStack.push(child);
     renderCurrentLevel();
     return;
@@ -673,26 +807,30 @@ async function drillIntoPath(child, triggerBtn = null) {
  * 渲染树状排行榜
  */
 function renderTree(node) {
+  const scrollPosition = treeListBody.scrollTop;
   treeListBody.innerHTML = '';
 
   const children = node.children || [];
   if (children.length === 0) {
-    treeListBody.innerHTML = '<div style="padding: 24px; text-align: center; color: var(--text-muted);">此目录为空或无直接子项</div>';
+    const message = scanActive && (node.partial || !directoryPage) ? '当前尚无已发布的条目' : '没有可显示的条目';
+    treeListBody.textContent = message;
     return;
   }
 
   children.forEach(child => {
     const row = document.createElement('div');
     row.className = `tree-row ${child.isSyntheticGroup ? 'synthetic' : ''}`;
+    row.dataset.path = child.path;
 
     const icon = child.isSyntheticGroup ? '📦' : (child.isDir ? '📁' : '📄');
     const percent = child.percent || 0;
+    const showPercent = !(scanActive && node.partial);
 
     let barColorClass = 'normal';
     if (percent > 50) barColorClass = 'danger';
     else if (percent > 20) barColorClass = 'warning';
 
-    const hasLoadedChildren = child.isDir && !child.isSyntheticGroup && Array.isArray(child.children) && child.children.length > 0;
+    const hasLoadedChildren = child.isDir && !child.isSyntheticGroup && (scanActive || !fullResultRoot || directoryPage || child.directoryListed || child.children?.length > 0);
     const canProbe = child.isDir && !child.isSyntheticGroup && !hasLoadedChildren;
 
     let actionHtml = '';
@@ -723,7 +861,7 @@ function renderTree(node) {
         <div class="bar-track">
           <div class="bar-fill ${barColorClass}" style="width: ${Math.min(100, percent)}%;"></div>
         </div>
-        <span class="bar-percent-text">${percent.toFixed(1)}%</span>
+        <span class="bar-percent-text">${showPercent ? `${percent.toFixed(1)}%` : '—'}</span>
       </div>
       <div class="col-size">${escapeHtml(child.humanSize || formatBytes(child.sizeBytes))}</div>
       <div class="col-actions">
@@ -752,7 +890,7 @@ function renderTree(node) {
           LwtNavigationBridge.navigateToFile({
             path: child.path,
             isDir: Boolean(child.isDir),
-            target: currentTarget,
+            target: scanTarget,
           });
         });
       }
@@ -766,7 +904,7 @@ function renderTree(node) {
             LwtNavigationBridge.navigateToTerminal({
               cwd: child.path,
               isDir: true,
-              target: currentTarget,
+              target: scanTarget,
             });
           });
         }
@@ -778,8 +916,7 @@ function renderTree(node) {
         if (btnDrill) {
           btnDrill.addEventListener('click', (e) => {
             e.stopPropagation();
-            navigationStack.push(child);
-            renderCurrentLevel();
+            void drillIntoPath(child);
           });
         }
       } else if (canProbe) {
@@ -796,7 +933,40 @@ function renderTree(node) {
 
     treeListBody.appendChild(row);
   });
+  treeListBody.scrollTop = scrollPosition;
 }
+
+directoryPath.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || !navigationStack.length) return;
+  const path = directoryPath.value.trim();
+  if (!path) return;
+  directoryFilter.value = '';
+  const route = fullResultRoot && locateDirectory(fullResultRoot, path);
+  if (route) {
+    navigationStack = route;
+    directoryPage = null;
+    directoryNext.classList.add('hidden');
+    renderCurrentLevel();
+    return;
+  }
+  const root = navigationStack[0];
+  navigationStack = [root];
+  if (root.path !== path) {
+    navigationStack.push({ name: path.split(/[\\/]/).filter(Boolean).at(-1) || path, path, isDir: true });
+  }
+  renderCurrentLevel();
+  void loadDirectory({ replace: true });
+});
+
+directoryFilter.addEventListener('input', () => {
+  clearTimeout(directoryFilterTimer);
+  directoryFilterTimer = setTimeout(() => {
+    if (scanActive || directoryPage || !fullResultRoot) void loadDirectory({ replace: true });
+    else renderCurrentLevel();
+  }, 180);
+});
+
+directoryNext.addEventListener('click', () => void loadDirectory({ append: true }));
 
 /**
  * 绘制 Canvas 矩形树图 (Squarified Treemap)
@@ -807,6 +977,12 @@ function renderTreemap(node) {
   const height = treemapCanvas.height;
 
   ctx.clearRect(0, 0, width, height);
+  if (scanActive && node.partial) {
+    ctx.fillStyle = '#94a3b8';
+    ctx.textAlign = 'center';
+    ctx.fillText('当前目录统计完成后将显示矩形树图', width / 2, height / 2);
+    return;
+  }
 
   const children = (node.children || []).filter(c => c.sizeBytes > 0);
   if (children.length === 0) {
@@ -971,6 +1147,7 @@ inputUnrankedSearch.addEventListener('input', () => {
 // 事件监听注册
 btnRefreshEnv.addEventListener('click', initCapabilities);
 btnStartScan.addEventListener('click', startScan);
+btnRefreshScan.addEventListener('click', () => void startScan({ refresh: true }));
 btnAbortScan.addEventListener('click', abortScan);
 btnCloseAlert.addEventListener('click', hideError);
 

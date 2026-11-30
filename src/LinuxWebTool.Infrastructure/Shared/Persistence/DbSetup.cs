@@ -520,6 +520,32 @@ CREATE TABLE IF NOT EXISTS backup_sync_record (
 );
 CREATE INDEX IF NOT EXISTS idx_backup_sync_record_task_time ON backup_sync_record(TaskId, StartTime DESC);
 CREATE INDEX IF NOT EXISTS idx_backup_sync_record_time ON backup_sync_record(StartTime DESC);
+CREATE TABLE IF NOT EXISTS plugin_group (
+  Id TEXT PRIMARY KEY COLLATE NOCASE,
+  Name TEXT NOT NULL,
+  ColorToken TEXT NOT NULL DEFAULT 'cyan',
+  Icon TEXT NOT NULL DEFAULT '📁',
+  SortOrder INTEGER NOT NULL DEFAULT 0,
+  IsCollapsed INTEGER NOT NULL DEFAULT 0,
+  CreatedAt TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plugin_user_pref (
+  PluginId TEXT PRIMARY KEY COLLATE NOCASE,
+  GroupId TEXT COLLATE NOCASE,
+  IsFavorite INTEGER NOT NULL DEFAULT 0,
+  PinToDock INTEGER NOT NULL DEFAULT 0,
+  ColorToken TEXT,
+  CustomIcon TEXT,
+  Alias TEXT,
+  SortOrder INTEGER NOT NULL DEFAULT 0,
+  UseCount INTEGER NOT NULL DEFAULT 0,
+  LastUsedAt TEXT
+);
+CREATE TABLE IF NOT EXISTS workspace_ui_pref (
+  PrefKey TEXT PRIMARY KEY COLLATE NOCASE,
+  PrefValue TEXT NOT NULL,
+  UpdatedAt TEXT NOT NULL
+);
 ";
         cmd.ExecuteNonQuery();
 

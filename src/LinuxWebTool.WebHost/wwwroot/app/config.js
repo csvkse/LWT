@@ -275,6 +275,12 @@ export const API = {
     build: (id) => `/Plugins/${encodeURIComponent(id)}/Build`,
     discovery: '/Plugins/Discovery',
     invoke: '/Plugins/Invoke',
+    preferences: '/Plugins/Preferences',
+    uiPreference: '/Plugins/Preferences/Ui',
+    pluginPreference: (id) => `/Plugins/${encodeURIComponent(id)}/Preference`,
+    trackUsage: (id) => `/Plugins/${encodeURIComponent(id)}/TrackUsage`,
+    groups: '/Plugins/Groups',
+    groupItem: (groupId) => `/Plugins/Groups/${encodeURIComponent(groupId)}`,
   },
   pluginOperations: {
     submit: '/PluginOperations/Submit',

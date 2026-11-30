@@ -469,6 +469,16 @@ namespace LinuxWebTool.WebHost.Composition;
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginInvokeResponse))]
 [JsonSerializable(typeof(System.Text.Json.JsonElement))]
 [JsonSerializable(typeof(System.Text.Json.JsonElement?))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginGroupDto))]
+[JsonSerializable(typeof(List<LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginGroupDto>))]
+[JsonSerializable(typeof(IReadOnlyList<LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginGroupDto>))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginGroupUpsertRequest))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginUserPrefDto))]
+[JsonSerializable(typeof(List<LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginUserPrefDto>))]
+[JsonSerializable(typeof(IReadOnlyList<LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginUserPrefDto>))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginUserPrefUpdateRequest))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.WorkspaceUiPrefUpdateRequest))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginPreferencesBundleDto))]
 
 public partial class AppJsonSerializerContext
  : JsonSerializerContext

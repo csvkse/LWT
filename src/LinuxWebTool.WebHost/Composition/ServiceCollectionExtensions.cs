@@ -41,6 +41,7 @@ public static class ServiceCollectionExtensions
         // 仓储与操作日志
         builder.Services.AddSingleton<CommandStore>();
         builder.Services.AddSingleton<GroupStore>();
+        builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore>();
         builder.Services.AddSingleton<ScheduleStore>();
         builder.Services.AddSingleton<WorkflowStore>();
         builder.Services.AddSingleton<ExecutionStore>();

@@ -40,6 +40,8 @@ type CapabilityReport struct {
 
 // ScanRequest 扫描请求参数
 type ScanRequest struct {
+	Scope                 string  `json:"-"`
+	Refresh               bool    `json:"refresh,omitempty"`
 	Target                string  `json:"target"`                // "container" | "host"
 	Path                  string  `json:"path"`                  // 扫描起始路径
 	OneFileSystem         bool    `json:"oneFileSystem"`         // 是否阻止跨挂载点穿透
@@ -50,6 +52,7 @@ type ScanRequest struct {
 
 // ScanProgress 实时扫描进度
 type ScanProgress struct {
+	Revision     uint64     `json:"revision"`
 	TaskID       string     `json:"taskId"`
 	Status       TaskStatus `json:"status"`
 	Target       string     `json:"target"`
@@ -64,6 +67,8 @@ type ScanProgress struct {
 
 // FolderNode 统一树状结构节点（适配器归一化模型）
 type FolderNode struct {
+	Partial           bool          `json:"partial,omitempty"`
+	DirectoryListed   bool          `json:"directoryListed,omitempty"`
 	Name              string        `json:"name"`
 	Path              string        `json:"path"`
 	SizeBytes         int64         `json:"sizeBytes"`
@@ -112,13 +117,15 @@ type UnrankedQueryResponse struct {
 
 // TaskRecord 任务全景持久化与缓存结构
 type TaskRecord struct {
-	TaskID    string        `json:"taskId"`
-	Request   ScanRequest   `json:"request"`
-	Status    TaskStatus    `json:"status"`
-	CreatedAt time.Time     `json:"createdAt"`
-	UpdatedAt time.Time     `json:"updatedAt"`
-	Progress  ScanProgress  `json:"progress"`
-	Result    *FolderNode   `json:"result,omitempty"`
-	Engine    string        `json:"engineUsed"`
-	Duration  time.Duration `json:"duration"`
+	SnapshotID string        `json:"snapshotId"`
+	Source     string        `json:"source"`
+	TaskID     string        `json:"taskId"`
+	Request    ScanRequest   `json:"request"`
+	Status     TaskStatus    `json:"status"`
+	CreatedAt  time.Time     `json:"createdAt"`
+	UpdatedAt  time.Time     `json:"updatedAt"`
+	Progress   ScanProgress  `json:"progress"`
+	Result     *FolderNode   `json:"result,omitempty"`
+	Engine     string        `json:"engineUsed"`
+	Duration   time.Duration `json:"duration"`
 }

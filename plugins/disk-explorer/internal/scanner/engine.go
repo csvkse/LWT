@@ -24,6 +24,11 @@ type IScanEngineStrategy interface {
 	Probe(ctx context.Context, tgt target.IExecutionTargetStrategy, req model.ProbeRequest) (*model.FolderNode, error)
 }
 
+// ProgressiveEngine may publish a directory before its descendants finish.
+type ProgressiveEngine interface {
+	ScanProgressive(context.Context, target.IExecutionTargetStrategy, model.ScanRequest, func(model.ScanProgress), func(*model.FolderNode, bool)) (*model.FolderNode, error)
+}
+
 // FormatHumanSize 格式化字节大小为人类可读格式
 func FormatHumanSize(bytes int64) string {
 	if bytes < 0 {

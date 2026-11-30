@@ -19,16 +19,16 @@
 
 | 维度 | 方案 A：极速开发部署管线 (`-Mode Dev`) | 方案 B：官方正式发布管线 (`-Mode Official`) |
 | :--- | :--- | :--- |
-| **定位** | 日常开发、功能调试、Bug 修复、敏捷验收 | 正式发版、合并交付、生产环境发布 |
+| **定位** | 日常开发、功能调试、Bug 修复、敏捷验收 | 生产环境发布、现场缺陷即时交付、正式发版 |
 | **容器实例** | `linuxwebtool-dev` | `linuxwebtool` |
-| **对外端口** | **5271** (`-p 5271:5270`) | **5270** (`--net=host`) |
-| **构建方式** | 远程 Linux 本地 JIT 快速构建 (`Dockerfile.dev`) | GitHub Actions 云端 Multi-Arch Native AOT 编译 |
-| **镜像标签** | `lwt:dev` (Alpine .NET 10 ASP.NET JIT) | `ghcr.io/csvkse/lwt:latest` (Alpine AOT) |
-| **代码同步** | **解耦 Git 依赖**，本地工作区 SSH 流式直推 | Git Commit + Push Tag 触发云端 CI/CD |
-| **发布耗时** | **约 40 ~ 50 秒**（增量编译 ~15 秒，前端热更 ~5 秒） | **约 8 ~ 15 分钟** |
-| **生产影响** | **完全零影响**（5270 生产容器与业务全程保持运行） | 重建生产容器 |
+| **对外端口** | **5271** (`-p 5271:5270`) | **5270** (`--net=host` on `http://10.126.1.60:5270`) |
+| **构建方式** | 远程 Linux 本地 JIT 快速构建 (`Dockerfile.dev`) | ① 现场极速直推构建 (`-Source Direct`, ~45s)<br>② GitHub Actions AOT 镜像 (`-Source Ghcr`, ~8-15m) |
+| **镜像标签** | `lwt:dev` (Alpine .NET 10 ASP.NET JIT) | `linuxwebtool:official` / `ghcr.io/csvkse/lwt:latest` |
+| **代码同步** | **解耦 Git 依赖**，本地工作区 SSH 流式直推 | 本地工作区直推 (Direct) 或 Git Commit + Tag (Ghcr) |
+| **发布耗时** | **约 40 ~ 50 秒**（增量编译 ~15 秒，前端热更 ~5 秒） | **Direct: 约 45 秒** / **Ghcr: 约 8 ~ 15 分钟** |
+| **停机时间** | 重启 `linuxwebtool-dev`（生产 5270 零影响） | **原子热切换 < 1.5 秒**（构建期 0 停机，带状态机自愈回滚） |
 | **数据目录** | 独立隔离卷 `linuxwebtool-dev-data` | 生产数据卷 `linuxwebtool-data` |
-| **凭据同步** | 首次拉起自动从 5270 生产容器热同步 `admin.json` | 读取宿主初始配置或自动生成 |
+| **凭据同步** | 首次拉起自动从 5270 生产容器热同步 `admin.json` | 容器就地继承持久化卷并自动快照备份 |
 
 ### 敏捷开发部署决策矩阵 (Agile Decision Matrix)
 
@@ -37,9 +37,11 @@ AI Agent 在日常开发与修复排障时，**必须依据修改范围精准选
 | 变更范围 | 典型场景 | 推荐操作 | 耗时 | 容器停机时间 |
 | :--- | :--- | :--- | :--- | :--- |
 | **插件微服务逻辑/代码/配置** (`plugins/<id>/`) | MCP 智能安全网关、SOCKS5 代理、插件专属 webview 页面、`plugin.json`、Go/Node 业务代码修复 | **插件在线热更新** (`-HotUpdatePlugin <id>` 或 [`scripts/hot-update-mcp-bridge.ps1`](file:///e:/WorkProject/CSharp/PrivateProject/Web/WebToolForLinux/scripts/hot-update-mcp-bridge.ps1)) | **~5-8 秒** | **0 秒（零容器停机）** |
-| **主系统前端静态资源** (`src/.../wwwroot/`) | 页面样式、前端 Vue/ESM 组件、主系统视图布局 | **前端静态热更** (`-FrontendOnly`) | **~4-5 秒** | **0 秒（零容器停机）** |
-| **主系统后端与底层底座** (`src/.../Application`, `Infrastructure`, `WebHost`) | C# 控制器、中间件、PtyNative、EasyTier 核心调度、主数据库结构变更 | **开发镜像快速重建** (`-Mode Dev`) | **~40-50 秒** | 重启 `linuxwebtool-dev` |
-| **正式交付生产** | 功能全量回归、准备发布正式 Tag | **官方生产部署** (`-Mode Official`) | **~8-15 分钟** | 重启 `linuxwebtool` |
+| **主系统前端静态资源** (`src/.../wwwroot/`) | 页面样式、前端 Vue/ESM 组件、主系统视图布局 | **前端静态热更** (`-FrontendOnly`，自动区分 Dev/Official) | **~4-5 秒** | **0 秒（零容器停机）** |
+| **开发环境全量验证** | C# 控制器、中间件、PtyNative、EasyTier、主数据库结构在 5271 验证 | **开发镜像快速重建** (`-Mode Dev`) | **~40-50 秒** | 重启 `linuxwebtool-dev` |
+| **生产环境极速发布** | 缺陷修复完成交付生产 `10.126.1.60:5270` | **生产直推发布** (`-Mode Official -Source Direct`) | **~45 秒** | **原子热切换 < 1.5 秒** (失败自动回滚) |
+| **正式云端 AOT 发版** | 功能全量回归、准备发布 GitHub 正式 Tag | **官方云端部署** (`-Mode Official -Source Ghcr`) | **~8-15 分钟** | **原子热切换 < 1.5 秒** (失败自动回滚) |
+| **生产紧急灾备自愈** | 生产容器异常需秒级恢复上一稳定版本 | **灾备一键回滚** (`-Mode Official -Rollback`) | **~2-3 秒** | 重启 `linuxwebtool:previous` |
 
 ---
 
@@ -109,13 +111,27 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -FrontendOnly
 
 ---
 
-### 方案 B：官方正式生产部署管线
+### 方案 B：官方正式生产部署管线 (http://10.126.1.60:5270)
 
-当功能在开发环境验证完毕，准备正式发版交付时：
+生产部署管线基于有限状态机（FSM）与安全快照自愈机制构建，确保对生产服务影响最小化：
+
+#### 1. 生产环境极速直推发布（推荐日常交付上线 - 45 秒完成，原子切换）
+当代码通过本地门禁验证，需要立即部署到生产环境（`10.126.1.60:5270`）时，**无需等待云端 GitHub Actions 漫长构建**：
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -Source Direct
+```
+> **底层保障机制**：
+> 1. **前置安全门禁**：自动执行本地 `security-gate.cjs --staged` 凭据校验，阻断违规提交；
+> 2. **无缝镜像快照**：自动将当前生产镜像标记为 `linuxwebtool:previous`，并热备份 `admin.json`；
+> 3. **构建期零停机**：在宿主机利用 BuildKit 缓存增量构建，旧生产容器全程对外正常服务；
+> 4. **原子热切换**：镜像就绪后瞬间重启容器（停机 < 1.5 秒）；
+> 5. **健康探活与自动回滚**：持续探测 `http://127.0.0.1:5270/health`，若异常退出或 45s 内未就绪，状态机自动触发秒级回滚恢复 `linuxwebtool:previous`！
+
+#### 2. 官方云端 Release 发布（正式发版 Tag）
+当准备正式发版并打标发布 GitHub Release 时：
 1. **本地门禁校验**：
    ```powershell
-   node tests/frontend/plugin-filter-and-state-machine.test.mjs
-   node src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs
+   powershell -ExecutionPolicy Bypass -File scripts/verify-fast.ps1
    ```
 2. **提交代码并推送 Tag**：
    ```powershell
@@ -124,12 +140,23 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -FrontendOnly
    git tag vX.Y.Z
    git push origin main --tags
    ```
-3. **等待 GitHub Actions 构建完成**（约 8~15 分钟，生成并发布 `ghcr.io/csvkse/lwt:latest`）。
-4. **触发远程生产环境拉取与重建**：
+3. **等待 GitHub Actions 构建完成**（生成并发布 `ghcr.io/csvkse/lwt:latest`）。
+4. **拉取官方最新 AOT 多架构镜像并执行状态机滚动替换**：
    ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official
+   powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -Source Ghcr
    ```
-   > 脚本将自动拉取官方最新 AOT 多架构镜像、平滑重建 `linuxwebtool` 容器、探测 `/health` 就绪，并自动核验/加速安装 5 套多语言插件运行时环境（Node, Python, .NET SDK, PowerShell, Caddy）。
+
+#### 3. 生产环境前端静态热更 (Frontend HotSync - 5 秒极速)
+如果仅修改了 HTML、CSS、JavaScript 视图或组件：
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -FrontendOnly
+```
+
+#### 4. 生产环境突发灾备一键回滚 (Auto / Manual Rollback)
+若新版本上线后发现不可预期缺陷，执行以下指令可 **2~3 秒内平滑回滚至上一版本稳定镜像**：
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -Rollback
+```
 
 ---
 
@@ -143,8 +170,8 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -CheckOnly
 
 # 在远程主机上安全执行任意 Shell 命令
 powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "docker ps"
-powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "docker logs --tail 30 linuxwebtool-dev"
-powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "curl -I http://127.0.0.1:5271/health"
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "docker logs --tail 30 linuxwebtool"
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "curl -I http://127.0.0.1:5270/health"
 ```
 
 ---
@@ -154,10 +181,10 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
 所有修改交付前，Agent 应优先使用内置浏览器进行自动化回归验收：
 
 1. **连接与登录**：
-   - 开发实例入口：`http://10.126.1.70:5271/app/#/login`
-   - 生产实例入口：`http://10.126.1.70:5270/app/#/login`
+   - 生产实例入口：`http://10.126.1.60:5270/app/#/login`
+   - 开发实例入口：`http://10.126.1.60:5271/app/#/login`（若已拉起开发容器）
    - 用户名：`admin`
-   - 密码：从 `env/.envdev` 读取 `WEB_ADMIN_PASSWORD`（开发容器已单向同步此凭据）。
+   - 密码：从 `env/.envdev` 读取 `WEB_ADMIN_PASSWORD`。
 2. **核心巡检页面与路径**：
    - `#/plugins`：插件中心（验证常驻微服务与脚本扩展的卡片渲染、策略过滤搜索框、清空 `✕` 按钮与状态保护守卫）。
    - `#/system`：系统负载与硬件资源监控。
