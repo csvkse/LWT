@@ -165,14 +165,14 @@ export default defineComponent({
 
       if (!q) {
         if (effectiveScope === 'all') {
-          const topPlugins = scoped.filter((it) => it.kind === 'plugin').sort((a, b) => b.score - a.score).slice(0, 8);
+          const allPlugins = scoped.filter((it) => it.kind === 'plugin').sort((a, b) => b.score - a.score);
           const allRoutes = scoped.filter((it) => it.kind === 'route');
-          return [...topPlugins, ...allRoutes];
+          return [...allPlugins, ...allRoutes];
         }
         if (effectiveScope === 'route') {
           return scoped;
         }
-        return scoped.sort((a, b) => b.score - a.score).slice(0, 40);
+        return scoped.sort((a, b) => b.score - a.score);
       }
       const tokens = q.split(/\s+/).filter(Boolean);
       return scoped
@@ -181,8 +181,7 @@ export default defineComponent({
           const aPrefix = a.title.toLowerCase().startsWith(q) ? 500 : 0;
           const bPrefix = b.title.toLowerCase().startsWith(q) ? 500 : 0;
           return (b.score + bPrefix) - (a.score + aPrefix);
-        })
-        .slice(0, 40);
+        });
     });
 
     watch(visibleItems, (list) => {
