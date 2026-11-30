@@ -572,20 +572,53 @@ export default defineComponent({
             </button>
           </div>
 
-          <!-- 右侧紧凑控制组：筛选抽屉开关 + 视图模式切换 + 展开/简洁切换 + 刷新 -->
+          <!-- 右侧紧凑控制组：收藏/分组快捷直达 + 筛选抽屉开关 + 视图模式切换 + 展开/简洁切换 + 刷新 -->
           <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-            <button
-              v-if="!isHeaderExpanded"
-              type="button"
-              class="px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
-              :class="filterDrawerOpen || activeFilterChips.length > 0 ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
-              title="展开/收起多维筛选、分组与排序面板"
-              @click="toggleFilterDrawer()"
-            >
-              <span>⚙</span>
-              <span>筛选</span>
-              <span v-if="activeFilterChips.length > 0" class="px-1.5 py-0.2 rounded-full bg-cyan-500/30 text-cyan-200 text-[10px] font-mono">{{ activeFilterChips.length }}</span>
-            </button>
+            <template v-if="!isHeaderExpanded">
+              <button
+                type="button"
+                class="px-2 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
+                :class="onlyFavorites ? 'bg-amber-500/20 border-amber-500/40 text-amber-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-amber-500/40'"
+                title="仅看收藏"
+                @click="onlyFavorites = !onlyFavorites"
+              >
+                <span>{{ onlyFavorites ? '★' : '☆' }}</span>
+                <span class="hidden sm:inline">收藏</span>
+              </button>
+
+              <select
+                v-model="customGroupFilter"
+                class="input select-compact text-xs py-1.5 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md max-w-[116px]"
+                title="按自定义分组筛选"
+              >
+                <option value="all">全部分组</option>
+                <option v-for="g in pluginPrefsStore.groups" :key="'top-g-' + g.id" :value="g.id">{{ g.icon }} {{ g.name }}</option>
+                <option value="__ungrouped__">🧩 未分组</option>
+              </select>
+
+              <button
+                type="button"
+                class="px-2 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
+                :class="pluginPrefsStore.uiPrefs.groupByCustom ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
+                title="按自定义分组分段展示"
+                @click="setUiPreference('groupByCustom', !pluginPrefsStore.uiPrefs.groupByCustom)"
+              >
+                <span>📁</span>
+                <span class="hidden xl:inline">分组</span>
+              </button>
+
+              <button
+                type="button"
+                class="px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
+                :class="filterDrawerOpen || activeFilterChips.length > 0 ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
+                title="展开/收起多维筛选、分组与排序面板"
+                @click="toggleFilterDrawer()"
+              >
+                <span>⚙</span>
+                <span>筛选</span>
+                <span v-if="activeFilterChips.length > 0" class="px-1.5 py-0.2 rounded-full bg-cyan-500/30 text-cyan-200 text-[10px] font-mono">{{ activeFilterChips.length }}</span>
+              </button>
+            </template>
 
             <div class="inline-flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-cyber-line/60">
               <button
