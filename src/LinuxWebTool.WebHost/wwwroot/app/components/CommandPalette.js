@@ -23,6 +23,7 @@ export default defineComponent({
     const router = useRouter();
     const inputRef = ref(null);
     const query = ref('');
+    const scope = ref('all'); // 'all' | 'plugin' | 'route'
     const selectedIndex = ref(0);
     const plugins = ref([]);
     const loading = ref(false);
@@ -50,6 +51,7 @@ export default defineComponent({
       if (open) {
         fsmState.value = 'ROOT_SEARCH';
         selectedPluginItem.value = null;
+        scope.value = 'all';
         query.value = '';
         selectedIndex.value = 0;
         loadSources();
@@ -143,17 +145,30 @@ export default defineComponent({
     });
 
     const visibleItems = computed(() => {
-      const q = query.value.trim().toLowerCase();
+      const raw = query.value.trim().toLowerCase();
       if (fsmState.value === 'PLUGIN_SUB_ACTIONS') {
-        if (!q) return subActionItems.value;
-        return subActionItems.value.filter((a) => a.title.toLowerCase().includes(q));
+        if (!raw) return subActionItems.value;
+        return subActionItems.value.filter((a) => a.title.toLowerCase().includes(raw));
       }
 
+      // 支持 `/` 前缀快捷锁定系统功能页面
+      const routeOnlyByPrefix = raw.startsWith('/') && raw.length > 1;
+      const effectiveScope = routeOnlyByPrefix ? 'route' : scope.value;
+      const q = routeOnlyByPrefix ? raw.slice(1).trim() : raw;
+      const scoped = effectiveScope === 'all'
+        ? allItems.value
+        : allItems.value.filter((it) => it.kind === effectiveScope);
+
       if (!q) {
-        return [...allItems.value].sort((a, b) => b.score - a.score).slice(0, 14);
+        if (effectiveScope === 'all') {
+          const topPlugins = scoped.filter((it) => it.kind === 'plugin').sort((a, b) => b.score - a.score).slice(0, 6);
+          const topRoutes = scoped.filter((it) => it.kind === 'route').slice(0, 8);
+          return [...topPlugins, ...topRoutes];
+        }
+        return scoped.sort((a, b) => b.score - a.score).slice(0, 20);
       }
       const tokens = q.split(/\s+/).filter(Boolean);
-      return allItems.value
+      return scoped
         .filter((it) => tokens.every((t) => it.searchText.includes(t)))
         .sort((a, b) => {
           const aPrefix = a.title.toLowerCase().startsWith(q) ? 500 : 0;
@@ -256,7 +271,7 @@ export default defineComponent({
     onUnmounted(() => window.removeEventListener('keydown', onKeyDown));
 
     return {
-      inputRef, query, selectedIndex, loading, fsmState, selectedPluginItem,
+      inputRef, query, scope, selectedIndex, loading, fsmState, selectedPluginItem,
       visibleItems, webviewPlugin, showWebview, executeItem, enterSubActions, emit,
     };
   },
@@ -280,28 +295,39 @@ export default defineComponent({
             <button type="button" class="text-[10px] px-1.5 py-0.5 rounded border border-cyber-line text-slate-400 hover:text-white" @click="emit('close')">ESC</button>
           </div>
 
+          <div v-if="fsmState === 'ROOT_SEARCH'" class="flex items-center gap-1.5 px-3.5 py-1.5 border-b border-cyber-line/40 bg-slate-900/50 text-[11px]">
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'all' ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'border-transparent text-slate-400 hover:text-slate-200'" @click="scope = 'all'; selectedIndex = 0">全部</button>
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'plugin' ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'border-transparent text-slate-400 hover:text-slate-200'" @click="scope = 'plugin'; selectedIndex = 0">🧩 扩展工具</button>
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'route' ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'border-transparent text-slate-400 hover:text-slate-200'" @click="scope = 'route'; selectedIndex = 0">🧭 系统页面</button>
+            <span class="ml-auto text-[10px] text-slate-500 hidden sm:inline">提示: 输入 / 可直搜页面</span>
+          </div>
+
           <div class="max-h-[52vh] overflow-y-auto p-2 space-y-1">
             <div v-if="visibleItems.length === 0" class="py-10 text-center text-xs text-slate-500">未找到匹配的工具或页面</div>
-            <div
-              v-for="(item, idx) in visibleItems"
-              :key="item.id"
-              class="flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs"
-              :class="idx === selectedIndex ? 'bg-cyan-500/20 border border-cyan-500/40 text-white' : 'border border-transparent hover:bg-slate-800/70 text-slate-300'"
-              @mouseenter="selectedIndex = idx"
-              @click="executeItem(item)"
-            >
-              <div class="flex items-center gap-2.5 min-w-0">
-                <span class="text-base shrink-0">{{ item.icon }}</span>
-                <div class="min-w-0">
-                  <div class="font-medium truncate">{{ item.title }}</div>
-                  <div class="text-[11px] text-slate-400 truncate">{{ item.subtitle }}</div>
+            <template v-for="(item, idx) in visibleItems" :key="item.id">
+              <div v-if="item.section && (idx === 0 || item.section !== visibleItems[idx - 1].section)" class="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold text-slate-500 tracking-wide">
+                {{ item.section }}
+              </div>
+              <div
+                class="flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs"
+                :class="idx === selectedIndex ? 'bg-cyan-500/20 border border-cyan-500/40 text-white' : 'border border-transparent hover:bg-slate-800/70 text-slate-300'"
+                @mouseenter="selectedIndex = idx"
+                @click="executeItem(item)"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="text-base shrink-0">{{ item.icon }}</span>
+                  <div class="min-w-0">
+                    <div class="font-medium truncate">{{ item.title }}</div>
+                    <div class="text-[11px] text-slate-400 truncate">{{ item.subtitle }}</div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span v-if="item.badgeText" class="text-[10px] px-1.5 py-0.5 rounded-full" :class="item.badgeClass">{{ item.badgeText }}</span>
+                  <span v-else-if="item.kind === 'route'" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">页面</span>
+                  <button v-if="item.kind === 'plugin' && fsmState === 'ROOT_SEARCH'" type="button" class="text-[10px] px-1.5 py-0.5 rounded border border-cyber-line/60 text-slate-400 hover:text-cyan-300" title="更多动作 (Tab)" @click.stop="enterSubActions(item)">动作 ⇥</button>
                 </div>
               </div>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <span v-if="item.badgeText" class="text-[10px] px-1.5 py-0.5 rounded-full" :class="item.badgeClass">{{ item.badgeText }}</span>
-                <button v-if="item.kind === 'plugin' && fsmState === 'ROOT_SEARCH'" type="button" class="text-[10px] px-1.5 py-0.5 rounded border border-cyber-line/60 text-slate-400 hover:text-cyan-300" title="更多动作 (Tab)" @click.stop="enterSubActions(item)">动作 ⇥</button>
-              </div>
-            </div>
+            </template>
           </div>
 
           <div class="flex items-center justify-between px-3.5 py-2 border-t border-cyber-line/50 bg-slate-900/60 text-[10px] text-slate-500">
