@@ -1,4 +1,4 @@
-import { computed, defineComponent, onMounted, ref } from 'vue';
+import { computed, defineComponent, onMounted, onUnmounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
@@ -14,10 +14,24 @@ export default defineComponent({
   components: { PluginWebviewModal },
   setup() {
     const router = useRouter();
+    const dockRef = ref(null);
     const open = ref(false);
     const plugins = ref([]);
     const webviewPlugin = ref(null);
     const showWebview = ref(false);
+
+    function handleOutsideClick(e) {
+      if (!open.value) return;
+      if (dockRef.value && !dockRef.value.contains(e.target)) {
+        open.value = false;
+      }
+    }
+
+    function handleEsc(e) {
+      if (open.value && e.key === 'Escape') {
+        open.value = false;
+      }
+    }
 
     async function refresh() {
       await loadPluginPreferences();
@@ -29,6 +43,13 @@ export default defineComponent({
 
     onMounted(() => {
       loadPluginPreferences();
+      window.addEventListener('click', handleOutsideClick, true);
+      window.addEventListener('keydown', handleEsc);
+    });
+
+    onUnmounted(() => {
+      window.removeEventListener('click', handleOutsideClick, true);
+      window.removeEventListener('keydown', handleEsc);
     });
 
     function toggleDock() {
@@ -72,17 +93,16 @@ export default defineComponent({
       router.push('/plugins');
     }
 
-    return { open, dockedItems, webviewPlugin, showWebview, toggleDock, refresh, launch, goPlugins };
+    return { dockRef, open, dockedItems, webviewPlugin, showWebview, toggleDock, refresh, launch, goPlugins };
   },
   template: `
-    <div class="relative shrink-0">
+    <div ref="dockRef" class="relative shrink-0">
       <button type="button" class="btn btn-xs flex items-center gap-1" title="常用固定工具快速启动" @click.stop="toggleDock()">
         <span>📌</span>
         <span class="hidden xl:inline">快捷</span>
       </button>
 
-      <div v-if="open" class="fixed inset-0 z-40" @click="open = false"></div>
-      <div v-if="open" class="absolute right-0 top-full mt-1.5 w-64 rounded-xl bg-slate-900/95 border border-slate-700/80 shadow-2xl backdrop-blur-md p-2 z-50 space-y-1">
+      <div v-if="open" class="absolute right-0 top-full mt-1.5 w-64 rounded-xl bg-slate-950 border border-slate-700 shadow-2xl p-2 z-50 space-y-1">
         <div class="flex items-center justify-between px-2 py-1 text-[11px] text-slate-400 border-b border-cyber-line/40">
           <span>📌 快速启动工具</span>
           <button type="button" class="text-cyan-400 hover:text-cyan-300" @click="refresh()">刷新</button>
