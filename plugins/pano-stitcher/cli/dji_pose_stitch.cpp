@@ -128,7 +128,8 @@ cv::Matx33d dji_pose_to_cv_rotation(double yaw_deg, double pitch_deg, double rol
     const cv::Matx33d Rx(1, 0, 0, 0, cp, -sp, 0, sp, cp);
     const cv::Matx33d Rz(cr, -sr, 0, sr, cr, 0, 0, 0, 1);
 
-    return Rz * Rx * Ry;
+    // OpenCV CameraParams::R is camera-to-world (transpose of world-to-camera Rz*Rx*Ry)
+    return (Rz * Rx * Ry).t();
 }
 
 bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
@@ -205,13 +206,20 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         sizes[k] = images_warped[k].size();
     }
 
-    // Exposure compensation
+    // Exposure compensation (guard against wrap-around seam tiles causing BlocksCompensator OOM)
+    bool has_wide_wrap = false;
+    for (std::size_t k = 0; k < m; ++k) {
+        if (sizes[k].width > 4096) {
+            has_wide_wrap = true;
+            break;
+        }
+    }
     const std::string ex = lower_str(exposure_mode);
-    int comp_type = cv::detail::ExposureCompensator::CHANNELS_BLOCKS;
+    int comp_type = cv::detail::ExposureCompensator::CHANNELS;
     if (ex == "none") comp_type = cv::detail::ExposureCompensator::NO;
     else if (ex == "gain") comp_type = cv::detail::ExposureCompensator::GAIN;
-    else if (ex == "gain_blocks") comp_type = cv::detail::ExposureCompensator::GAIN_BLOCKS;
-    else if (ex == "channels") comp_type = cv::detail::ExposureCompensator::CHANNELS;
+    else if (ex == "gain_blocks") comp_type = has_wide_wrap ? cv::detail::ExposureCompensator::GAIN : cv::detail::ExposureCompensator::GAIN_BLOCKS;
+    else if (ex == "channels_blocks") comp_type = has_wide_wrap ? cv::detail::ExposureCompensator::CHANNELS : cv::detail::ExposureCompensator::CHANNELS_BLOCKS;
 
     if (comp_type != cv::detail::ExposureCompensator::NO) {
         auto compensator = cv::detail::ExposureCompensator::createDefault(comp_type);

@@ -82,7 +82,7 @@ int main() {
     }
 
     const cv::Matx33d R_nadir = dji_pose_to_cv_rotation(0.0, -90.0, 0.0);
-    if (std::abs(R_nadir(1, 2) + 1.0) > 1e-6 || std::abs(R_nadir(2, 1) - 1.0) > 1e-6) {
+    if (std::abs(R_nadir(1, 2) - 1.0) > 1e-6 || std::abs(R_nadir(2, 1) + 1.0) > 1e-6) {
         std::cerr << "Nadir rotation matrix mismatch\n";
         return 1;
     }
