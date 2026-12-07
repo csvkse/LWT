@@ -89,8 +89,10 @@ jobs:
 
               cmake -G Ninja -S /src/cli -B /tmp/cli-build \
                 -DCMAKE_BUILD_TYPE=Release \
+                -DBUILD_TESTING=ON \
                 -DOpenCV_DIR=/tmp/opencv-install/lib/cmake/opencv4
               cmake --build /tmp/cli-build --parallel "$(nproc)"
+              ctest --test-dir /tmp/cli-build --output-on-failure
               strip --strip-all /tmp/cli-build/pano-stitch-cli
 
               OUT_BIN="/out/pano-stitch-cli-linux-${TARGET_ARCH}"

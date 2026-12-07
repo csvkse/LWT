@@ -13,9 +13,43 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/stitching.hpp>
 
+#include "dji_nadir.hpp"
+#include "panorama.hpp"
+
 namespace fs = std::filesystem;
 
 namespace {
+
+class TrackedSphericalWarper final : public cv::SphericalWarper {
+public:
+    cv::Ptr<cv::detail::RotationWarper> create(float value) const override {
+        scale = value;
+        return cv::SphericalWarper::create(value);
+    }
+
+    mutable float scale = 0;
+};
+
+class TrackedBlender final : public cv::detail::Blender {
+public:
+    explicit TrackedBlender(cv::Ptr<cv::detail::Blender> blender) : blender_(std::move(blender)) {}
+
+    void prepare(cv::Rect bounds) override {
+        crop = bounds;
+        blender_->prepare(bounds);
+    }
+    void feed(cv::InputArray image, cv::InputArray mask, cv::Point corner) override {
+        blender_->feed(image, mask, corner);
+    }
+    void blend(cv::InputOutputArray image, cv::InputOutputArray mask) override {
+        blender_->blend(image, mask);
+    }
+
+    cv::Rect crop;
+
+private:
+    cv::Ptr<cv::detail::Blender> blender_;
+};
 
 struct StitchOptions {
     std::string input_dir;
@@ -96,55 +130,6 @@ void print_help() {
         "  --feather-sharpness <double>        Feather blender sharpness (default: 0.02)\n"
         "  --fallback-default <0|1>            Retry with default Stitcher on failure (default: 1)\n"
         "  --version                           Print OpenCV version JSON\n";
-}
-
-cv::Mat fill_vertical_band(const cv::Mat& border_row, int target_h, int out_w, int sky_blur) {
-    int repeat_rows = std::min(32, target_h);
-    cv::Mat repeated;
-    cv::repeat(border_row, repeat_rows, 1, repeated);
-    int ksize = std::max(3, sky_blur | 1);
-    cv::Mat blurred;
-    cv::GaussianBlur(repeated, blurred, cv::Size(ksize, 1), 0);
-    cv::Mat band;
-    cv::resize(blurred, band, cv::Size(out_w, target_h), 0, 0, cv::INTER_LINEAR);
-    return band;
-}
-
-cv::Mat normalize_to_equirectangular_2_1(const cv::Mat& stitched, const StitchOptions& opt) {
-    int out_w = opt.out_width;
-    int out_h = out_w / 2;
-    int sw = stitched.cols;
-    int sh = stitched.rows;
-    if (sw <= 0 || sh <= 0) {
-        throw std::runtime_error("empty stitched image");
-    }
-
-    double scale = static_cast<double>(out_w) / static_cast<double>(sw);
-    int target_w = out_w;
-    int target_h = std::max(1, std::min(out_h, static_cast<int>(std::llround(sh * scale))));
-
-    cv::Mat resized;
-    cv::resize(stitched, resized, cv::Size(target_w, target_h), 0, 0,
-               scale < 1.0 ? cv::INTER_AREA : cv::INTER_LINEAR);
-
-    cv::Mat canvas = cv::Mat::zeros(out_h, out_w, CV_8UC3);
-    int y_offset = (opt.mode == "BALL" && target_h < out_h)
-        ? (out_h - target_h)
-        : std::max(0, (out_h - target_h) / 2);
-
-    resized.copyTo(canvas(cv::Rect(0, y_offset, target_w, target_h)));
-
-    if (y_offset > 0) {
-        fill_vertical_band(resized.row(0), y_offset, out_w, opt.sky_blur)
-            .copyTo(canvas(cv::Rect(0, 0, out_w, y_offset)));
-    }
-    if (y_offset + target_h < out_h) {
-        int rem = out_h - (y_offset + target_h);
-        fill_vertical_band(resized.row(resized.rows - 1), rem, out_w, opt.sky_blur)
-            .copyTo(canvas(cv::Rect(0, y_offset + target_h, out_w, rem)));
-    }
-
-    return canvas;
 }
 
 cv::Ptr<cv::Stitcher> build_stitcher(const StitchOptions& opt) {
@@ -317,6 +302,8 @@ int main(int argc, char** argv) {
               [](const fs::path& a, const fs::path& b) { return a.filename().string() < b.filename().string(); });
 
     std::vector<cv::Mat> imgs;
+    std::vector<fs::path> decoded_paths;
+    std::vector<std::optional<DjiNadirPose>> nadir_poses;
     imgs.reserve(tile_paths.size());
     for (const auto& p : tile_paths) {
         cv::Mat img = cv::imread(p.string(), cv::IMREAD_COLOR);
@@ -327,6 +314,8 @@ int main(int argc, char** argv) {
                 cv::resize(img, img, cv::Size(opt.max_tile_width, new_h), 0, 0, cv::INTER_AREA);
             }
             imgs.push_back(std::move(img));
+            decoded_paths.push_back(p);
+            nadir_poses.push_back(opt.mode == "BALL" ? read_dji_nadir_pose(p) : std::nullopt);
         }
     }
 
@@ -337,13 +326,30 @@ int main(int argc, char** argv) {
     cv::Mat pano;
     bool used_fallback = false;
     auto stitcher = build_stitcher(opt);
+    const bool has_nadir = std::any_of(nadir_poses.begin(), nadir_poses.end(),
+                                      [](const auto& pose) { return pose.has_value(); });
+    cv::Ptr<TrackedSphericalWarper> tracked_warper;
+    cv::Ptr<TrackedBlender> tracked_blender;
+    const auto track_spherical_crop = [&] {
+        tracked_warper = cv::makePtr<TrackedSphericalWarper>();
+        tracked_blender = cv::makePtr<TrackedBlender>(stitcher->blender());
+        stitcher->setWarper(tracked_warper);
+        stitcher->setBlender(tracked_blender);
+    };
+    if (has_nadir && to_lower(opt.stitch_mode) != "scans"
+        && to_lower(opt.warper) != "cylindrical" && to_lower(opt.warper) != "plane") {
+        track_spherical_crop();
+    }
     cv::Stitcher::Status status = stitcher->stitch(imgs, pano);
 
     if (status != cv::Stitcher::OK && opt.fallback_default) {
         used_fallback = true;
-        auto fallback = cv::Stitcher::create(cv::Stitcher::PANORAMA);
-        fallback->setCompositingResol(opt.comp_resol);
-        status = fallback->stitch(imgs, pano);
+        stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
+        stitcher->setCompositingResol(opt.comp_resol);
+        if (has_nadir) {
+            track_spherical_crop();
+        }
+        status = stitcher->stitch(imgs, pano);
     }
 
     if (status != cv::Stitcher::OK || pano.empty()) {
@@ -351,7 +357,31 @@ int main(int argc, char** argv) {
     }
 
     try {
-        cv::Mat equirect = normalize_to_equirectangular_2_1(pano, opt);
+        const auto result_mask = stitcher->resultMask();
+        cv::Mat coverage = result_mask.getMat(cv::ACCESS_READ);
+        std::string nadir_tile;
+        if (tracked_warper && tracked_blender) {
+            const auto cameras = stitcher->cameras();
+            const auto component = stitcher->component();
+            for (std::size_t i = 0; i < component.size(); ++i) {
+                const int index = component[i];
+                if (!nadir_poses[index]) {
+                    continue;
+                }
+                auto camera = cameras[i];
+                camera.focal /= stitcher->workScale();
+                camera.ppx /= stitcher->workScale();
+                camera.ppy /= stitcher->workScale();
+                const NadirFrame frame{imgs[index], cv::Matx33d(camera.K()), cv::Matx33d(camera.R),
+                                       *nadir_poses[index]};
+                if (reproject_dji_ball(pano, coverage, opt.out_width,
+                                       {tracked_blender->crop, tracked_warper->scale}, frame)) {
+                    nadir_tile = decoded_paths[index].filename().string();
+                    break;
+                }
+            }
+        }
+        cv::Mat equirect = normalize_panorama(pano, coverage, opt.out_width, opt.sky_blur, opt.mode == "BALL");
         std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, opt.quality};
         if (!cv::imwrite(opt.output_path, equirect, params)) {
             return fail_json("failed to write output JPEG");
@@ -362,8 +392,11 @@ int main(int argc, char** argv) {
                   << ",\"height\":" << equirect.rows
                   << ",\"tileCount\":" << imgs.size()
                   << ",\"elapsedMs\":" << elapsed_ms
-                  << ",\"usedFallback\":" << (used_fallback ? "true" : "false")
-                  << "}\n";
+                  << ",\"usedFallback\":" << (used_fallback ? "true" : "false");
+        if (!nadir_tile.empty()) {
+            std::cout << ",\"nadirTile\":\"" << json_escape(nadir_tile) << '"';
+        }
+        std::cout << "}\n";
         return 0;
     } catch (const std::exception& ex) {
         return fail_json(ex.what());
