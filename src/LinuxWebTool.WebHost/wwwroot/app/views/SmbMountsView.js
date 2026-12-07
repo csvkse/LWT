@@ -272,7 +272,7 @@ export default defineComponent({
     async function save() {
       if (!form.name.trim()) return toast.error('请输入名称');
       if (form.kind === 'smb' && !form.server.trim()) return toast.error('请输入服务器共享地址');
-      if (form.kind === 'webdav' && !form.url.trim()) return toast.error('请输入 WebDAV HTTPS 地址');
+      if (form.kind === 'webdav' && !form.url.trim()) return toast.error('请输入 WebDAV 地址');
       if (form.kind === 'sftp' && (!form.host.trim() || !form.hostKey.trim())) return toast.error('请输入 SFTP 主机和主机公钥');
       if (form.kind === 's3' && (!form.bucket.trim() || !form.accessKeyId.trim())) return toast.error('请输入 S3 存储桶和访问密钥');
       if (!form.localPath.trim()) return toast.error('请输入本地挂载点');
@@ -458,9 +458,9 @@ export default defineComponent({
             </label>
             <div v-if="form.kind === 'smb' || form.kind === 'webdav'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">{{ form.kind === 'smb' ? '共享地址' : 'WebDAV HTTPS 地址' }} *</span>
+                <span class="text-xs text-slate-500 mb-1 block">{{ form.kind === 'smb' ? '共享地址' : 'WebDAV 地址' }} *</span>
                 <input v-if="form.kind === 'smb'" class="input font-mono" v-model="form.server" placeholder="//192.168.1.10/media" />
-                <input v-else class="input font-mono" v-model="form.url" placeholder="https://example.com/remote.php/dav/files/user/" />
+                <input v-else class="input font-mono" v-model="form.url" placeholder="https://example.com/dav/ 或 http://192.168.1.10:5244/dav/" />
               </label>
               <label class="block">
                 <span class="text-xs text-slate-500 mb-1 block">本地挂载点 *</span>
@@ -552,7 +552,7 @@ export default defineComponent({
               </p>
             </label>
             <p v-if="form.kind === 'webdav'" class="text-[11px] text-slate-500 leading-relaxed">
-              WebDAV 使用 rclone FUSE 挂载与写缓存；请使用 HTTPS 和应用密码。缓存中的待上传文件在卸载后仍会保留。
+              WebDAV 使用 rclone FUSE 挂载与写缓存；支持 HTTP（内网）与 HTTPS（公网推荐 HTTPS 和应用密码）。缓存中的待上传文件在卸载后仍会保留。
             </p>
             <p v-if="form.kind === 'sftp'" class="text-[11px] text-slate-500 leading-relaxed">
               SFTP 挂载通过 SSH 安全传输；可点击「探测公钥」自动验证远端服务器身份，支持密码或 OpenSSH 私钥认证。

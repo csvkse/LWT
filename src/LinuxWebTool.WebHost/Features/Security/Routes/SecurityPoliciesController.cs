@@ -60,6 +60,7 @@ public class SecurityPoliciesController(
             }
 
             var updated = await store.GetByIdAsync(id);
+            engine.InvalidateCache();
             await operationLogger.LogAsync("修改安全策略模板", "安全凭据", request.Name, $"ID={id}", clientIp: HttpContext.GetClientIp());
             return Ok(updated);
         }
@@ -82,6 +83,7 @@ public class SecurityPoliciesController(
             return BadRequest(new MessageResponse(error ?? "删除策略模板失败"));
         }
 
+        engine.InvalidateCache();
         await operationLogger.LogAsync("删除安全策略模板", "安全凭据", id, "已删除", clientIp: HttpContext.GetClientIp());
         return Ok(new MessageResponse("策略模板删除成功"));
     }

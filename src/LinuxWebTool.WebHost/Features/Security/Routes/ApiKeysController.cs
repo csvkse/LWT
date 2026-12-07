@@ -1,3 +1,4 @@
+using LinuxWebTool.Contracts.Features.Security.Contracts;
 using LinuxWebTool.WebHost.Composition;
 namespace LinuxWebTool.WebHost.Features.Security.Routes;
 
@@ -8,8 +9,12 @@ namespace LinuxWebTool.WebHost.Features.Security.Routes;
 public class ApiKeysController(
     ApiKeyStore store,
     ApiKeyService service,
+    ISecurityPolicyEngine policyEngine,
     IOperationLogger operationLogger) : MinimalApi.ControllerBase
 {
+    private static bool HasConflictingUnrestrictedPolicy(IReadOnlyList<string>? policyTemplateIds)
+        => policyTemplateIds is { Count: > 1 } ids &&
+           ids.Any(id => string.Equals(id, SecurityPolicyConstants.UnrestrictedTemplateId, StringComparison.OrdinalIgnoreCase));
     [HttpGet]
     public async Task<IResult> GetAll()
     {
@@ -49,6 +54,11 @@ public class ApiKeysController(
             return BadRequest(new MessageResponse("密钥名称不能为空"));
         }
 
+        if (HasConflictingUnrestrictedPolicy(request.PolicyTemplateIds))
+        {
+            return BadRequest(new MessageResponse("全局不限制策略不能与其他限制性策略模板同时挂载"));
+        }
+
         var (rawKey, entity) = await service.CreateAsync(request);
         await operationLogger.LogAsync("新建 API Key", "安全凭据", entity.Name, entity.KeyPrefix, clientIp: HttpContext.GetClientIp());
 
@@ -81,6 +91,11 @@ public class ApiKeysController(
     [HttpPut("{id}")]
     public async Task<IResult> Update(string id, [FromBody] UpdateApiKeyRequest request)
     {
+        if (HasConflictingUnrestrictedPolicy(request.PolicyTemplateIds))
+        {
+            return BadRequest(new MessageResponse("全局不限制策略不能与其他限制性策略模板同时挂载"));
+        }
+
         var entity = await store.GetByIdAsync(id);
         if (entity is null)
         {
@@ -108,6 +123,7 @@ public class ApiKeysController(
 
         await store.UpdateAsync(entity);
         service.InvalidateCache(entity.KeyHash);
+        policyEngine.InvalidateCache(entity.Id);
         await operationLogger.LogAsync("修改 API Key", "安全凭据", entity.Name, $"启用={entity.IsEnabled}", clientIp: HttpContext.GetClientIp());
 
         return Ok(new MessageResponse("更新成功"));
@@ -124,6 +140,7 @@ public class ApiKeysController(
 
         await store.DeleteAsync(id);
         service.InvalidateCache(entity.KeyHash);
+        policyEngine.InvalidateCache(entity.Id);
         await operationLogger.LogAsync("删除 API Key", "安全凭据", entity.Name, entity.KeyPrefix, clientIp: HttpContext.GetClientIp());
 
         return Ok(new MessageResponse("删除成功"));
@@ -141,6 +158,7 @@ public class ApiKeysController(
         entity.IsEnabled = !entity.IsEnabled;
         await store.UpdateAsync(entity);
         service.InvalidateCache(entity.KeyHash);
+        policyEngine.InvalidateCache(entity.Id);
         await operationLogger.LogAsync("切换 API Key 状态", "安全凭据", entity.Name, $"状态={entity.IsEnabled}", clientIp: HttpContext.GetClientIp());
 
         return Ok(new MessageResponse(entity.IsEnabled ? "已启用" : "已禁用"));

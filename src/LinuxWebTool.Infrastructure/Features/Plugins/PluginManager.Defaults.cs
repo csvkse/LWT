@@ -69,9 +69,10 @@ public sealed partial class PluginManager
                     if (!File.Exists(manifestFile)) continue;
 
                     var targetDir = Path.Combine(_pluginsRoot, id);
-                    if (!Directory.Exists(targetDir))
+                    var targetManifest = Path.Combine(targetDir, "plugin.json");
+                    if (!Directory.Exists(targetDir) || !File.Exists(targetManifest))
                     {
-                        _logger?.LogInformation("动态发现新模板插件 [{PluginId}]，自适应同步至运行时数据目录: {TargetDir}", id, targetDir);
+                        _logger?.LogInformation("动态发现新模板插件或缺失清单 [{PluginId}]，自适应同步至运行时数据目录: {TargetDir}", id, targetDir);
                         CopyDirectoryRecursively(pDir, targetDir);
                     }
                 }

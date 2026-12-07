@@ -97,6 +97,55 @@ std::string lower_str(std::string s) {
     return s;
 }
 
+cv::Range largest_interior_column_gap(const cv::Mat& mask) {
+    cv::Mat columns;
+    cv::reduce(mask, columns, 0, cv::REDUCE_MAX);
+    const auto* covered = columns.ptr<unsigned char>();
+    cv::Range gap(0, 0);
+    int last_covered = -1;
+    for (int x = 0; x < columns.cols; ++x) {
+        if (covered[x]) {
+            if (last_covered >= 0 && x - last_covered - 1 > gap.size()) {
+                gap = cv::Range(last_covered + 1, x);
+            }
+            last_covered = x;
+        }
+    }
+    return gap;
+}
+
+void find_compact_graph_cut_seams(const std::vector<cv::UMat>& images,
+                                  const std::vector<cv::Point>& corners,
+                                  const std::vector<cv::UMat>& masks,
+                                  float spherical_scale,
+                                  int cost) {
+    std::vector<cv::UMat> compact_images, compact_masks;
+    std::vector<cv::Point> compact_corners;
+    const double wrap_threshold = 0.55 * 2 * CV_PI * spherical_scale;
+    for (std::size_t k = 0; k < images.size(); ++k) {
+        const cv::Mat mask = masks[k].getMat(cv::ACCESS_READ);
+        const auto add_strip = [&](int begin, int end) {
+            if (begin >= end) return;
+            cv::Rect roi = cv::boundingRect(mask.colRange(begin, end));
+            if (roi.empty()) return;
+            roi.x += begin;
+            compact_images.push_back(images[k](roi));
+            // GraphCut updates this view in place, keeping the original mask and warp coordinates.
+            compact_masks.push_back(masks[k](roi));
+            compact_corners.push_back(corners[k] + roi.tl());
+        };
+        // OpenCV sizes each graph from overlapping rectangles. Keep a wrapped tile's empty middle out of them.
+        const cv::Range gap = mask.cols > wrap_threshold ? largest_interior_column_gap(mask) : cv::Range(0, 0);
+        add_strip(0, gap.start);
+        add_strip(gap.end, mask.cols);
+    }
+
+    if (compact_images.size() > 1) {
+        cv::detail::GraphCutSeamFinder seam_finder(cost);
+        seam_finder.find(compact_images, compact_corners, compact_masks);
+    }
+}
+
 }  // namespace
 
 std::optional<DjiFullPose> read_dji_full_pose(const std::filesystem::path& path) {
@@ -192,8 +241,7 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         return false;
     }
 
-    // Pose-guided Bundle Adjustment: refine DJI gimbal R & EXIF focal to sub-pixel precision
-    // using ORB features matched only across neighboring tiles (< 95 deg apart).
+    // Refine DJI rotations and focal lengths using ORB matches between neighboring tiles.
     {
         const double reg_target_area = 450000.0;
         const double avg_area = static_cast<double>(imgs[ring_indices[0]].cols) * imgs[ring_indices[0]].rows;
@@ -203,7 +251,7 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         for (std::size_t k = 0; k < m; ++k) {
             const std::size_t i = ring_indices[k];
             cv::Mat reg_img;
-            if (reg_ratio < 0.99) {
+            if (reg_ratio < 1.0) {
                 const cv::Size rsz(
                     std::max(16, static_cast<int>(std::lround(imgs[i].cols * reg_ratio))),
                     std::max(16, static_cast<int>(std::lround(imgs[i].rows * reg_ratio))));
@@ -237,20 +285,19 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         matcher(features, pairwise_matches, match_mask);
         matcher.collectGarbage();
 
-        std::vector<bool> has_confident_match(m, false);
-        int confident_pairs = 0;
-        for (const auto& mi : pairwise_matches) {
-            if (mi.src_img_idx >= 0 && mi.dst_img_idx >= 0 && mi.confidence >= 0.8 && mi.num_inliers >= 6) {
-                has_confident_match[static_cast<std::size_t>(mi.src_img_idx)] = true;
-                has_confident_match[static_cast<std::size_t>(mi.dst_img_idx)] = true;
-                ++confident_pairs;
+        constexpr float min_confidence = 0.8f;
+        for (auto& match : pairwise_matches) {
+            if (match.confidence <= min_confidence || match.num_inliers < 6 || match.H.empty()) {
+                match = cv::detail::MatchesInfo();
             }
         }
+        // A disconnected camera has no relative pose constraint. Its XMP pose still goes to the warper.
+        const auto connected = cv::detail::leaveBiggestComponent(features, pairwise_matches, min_confidence);
 
-        if (confident_pairs > 0) {
-            std::vector<cv::detail::CameraParams> cameras(m);
-            for (std::size_t k = 0; k < m; ++k) {
-                const std::size_t i = ring_indices[k];
+        if (connected.size() >= 2) {
+            std::vector<cv::detail::CameraParams> cameras(connected.size());
+            for (std::size_t k = 0; k < connected.size(); ++k) {
+                const std::size_t i = ring_indices[connected[k]];
                 cameras[k].focal = focals[i] * reg_ratio;
                 cameras[k].aspect = 1.0;
                 cameras[k].ppx = features[k].img_size.width * 0.5;
@@ -259,37 +306,42 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
                 cameras[k].t = cv::Mat::zeros(3, 1, CV_32F);
             }
 
-            cv::Ptr<cv::detail::BundleAdjusterBase> adjuster = cv::makePtr<cv::detail::BundleAdjusterRay>();
-            adjuster->setConfThresh(0.8);
-            cv::Mat_<unsigned char> refine_mask = cv::Mat::zeros(3, 3, CV_8U);
-            refine_mask(0, 0) = 1;
-            refine_mask(0, 1) = 1;
-            refine_mask(0, 2) = 1;
-            refine_mask(1, 1) = 1;
-            refine_mask(1, 2) = 1;
-            adjuster->setRefinementMask(refine_mask);
+            cv::detail::BundleAdjusterRay adjuster;
+            adjuster.setConfThresh(min_confidence);
+            // DJI poses already seed the solve close to the expected motion. Bound the costly numerical iterations.
+            adjuster.setTermCriteria({cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 20, 1e-5});
+            if (adjuster(features, pairwise_matches, cameras)) {
+                // OpenCV normalizes the solution to its center camera. Fit one shared rotation
+                // back to the DJI world frame so the relative alignment and nadir stay compatible.
+                cv::Mat rotation_sum = cv::Mat::zeros(3, 3, CV_32F);
+                for (std::size_t k = 0; k < connected.size(); ++k) {
+                    rotation_sum += Rs[ring_indices[connected[k]]] * cameras[k].R.t();
+                }
+                cv::SVD fit(rotation_sum);
+                const cv::Mat to_world = fit.u * fit.vt;
 
-            if ((*adjuster)(features, pairwise_matches, cameras)) {
                 constexpr double kCos5Deg = 0.996194698;
-                for (std::size_t k = 0; k < m; ++k) {
-                    if (!has_confident_match[k] || cameras[k].R.rows != 3 || cameras[k].R.cols != 3) {
-                        continue;
-                    }
-                    const std::size_t i = ring_indices[k];
+                std::vector<cv::Mat> aligned;
+                for (std::size_t k = 0; k < connected.size(); ++k) {
+                    const std::size_t i = ring_indices[connected[k]];
                     const double refined_f = cameras[k].focal / reg_ratio;
-                    if (refined_f < focals[i] * 0.85 || refined_f > focals[i] * 1.15) {
-                        continue;
-                    }
-                    cv::Mat R32;
-                    cameras[k].R.convertTo(R32, CV_32F);
-                    const cv::Mat dR = R32.t() * Rs[i];
+                    const cv::Mat R = to_world * cameras[k].R;
+                    const cv::Mat dR = R.t() * Rs[i];
                     const double trace = dR.at<float>(0, 0) + dR.at<float>(1, 1) + dR.at<float>(2, 2);
-                    const double cos_angle = std::clamp((trace - 1.0) * 0.5, -1.0, 1.0);
-                    if (cos_angle >= kCos5Deg) {
-                        Rs[i] = R32;
-                        focals[i] = refined_f;
-                        Ks[i].at<float>(0, 0) = static_cast<float>(refined_f);
-                        Ks[i].at<float>(1, 1) = static_cast<float>(refined_f);
+                    if (!(refined_f >= focals[i] * 0.85 && refined_f <= focals[i] * 1.15
+                          && (trace - 1.0) * 0.5 >= kCos5Deg)) {
+                        break;
+                    }
+                    aligned.push_back(R);
+                }
+                // Mixing old and refined cameras inside one component would undo its seam alignment.
+                if (aligned.size() == connected.size()) {
+                    for (std::size_t k = 0; k < connected.size(); ++k) {
+                        const std::size_t i = ring_indices[connected[k]];
+                        Rs[i] = aligned[k];
+                        focals[i] = cameras[k].focal / reg_ratio;
+                        Ks[i].at<float>(0, 0) = static_cast<float>(focals[i]);
+                        Ks[i].at<float>(1, 1) = static_cast<float>(focals[i]);
                     }
                 }
             }
@@ -363,15 +415,14 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
     // Seam finding (GraphCut routes seams around buildings/roofs to eliminate parallax ghosting)
     const std::string sm = lower_str(seam_mode);
     if (sm != "none") {
-        cv::Ptr<cv::detail::SeamFinder> seam_finder;
         if (sm == "voronoi") {
-            seam_finder = cv::makePtr<cv::detail::VoronoiSeamFinder>();
-        } else if (sm == "gc_color") {
-            seam_finder = cv::makePtr<cv::detail::GraphCutSeamFinder>(cv::detail::GraphCutSeamFinderBase::COST_COLOR);
+            cv::detail::VoronoiSeamFinder seam_finder;
+            seam_finder.find(seam_imgs_f, seam_corners, seam_masks);
         } else {
-            seam_finder = cv::makePtr<cv::detail::GraphCutSeamFinder>(cv::detail::GraphCutSeamFinderBase::COST_COLOR_GRAD);
+            const int cost = sm == "gc_color" ? cv::detail::GraphCutSeamFinderBase::COST_COLOR
+                                               : cv::detail::GraphCutSeamFinderBase::COST_COLOR_GRAD;
+            find_compact_graph_cut_seams(seam_imgs_f, seam_corners, seam_masks, seam_scale, cost);
         }
-        seam_finder->find(seam_imgs_f, seam_corners, seam_masks);
 
         cv::Mat dilate_kernel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(5, 5));
         for (std::size_t k = 0; k < m; ++k) {
@@ -415,28 +466,16 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         const int cy = raw_corners[k].y;
 
         if (img_m.cols > static_cast<int>(full_w * 0.55)) {
-            // Find the wide empty gap inside the wrap-around tile and emit left & right active halves
-            cv::Mat col_max;
-            cv::reduce(mask_m, col_max, 0, cv::REDUCE_MAX);
-            int gap_start = -1, gap_end = -1;
-            int cur_s = -1;
-            for (int x = 0; x < col_max.cols; ++x) {
-                if (col_max.at<unsigned char>(0, x) == 0) {
-                    if (cur_s < 0) cur_s = x;
-                } else if (cur_s >= 0) {
-                    if (x - cur_s > gap_end - gap_start) { gap_start = cur_s; gap_end = x; }
-                    cur_s = -1;
-                }
-            }
-            if (gap_start > 0 && gap_end > gap_start) {
-                cv::Rect r_left(0, 0, gap_start, img_m.rows);
+            const cv::Range gap = largest_interior_column_gap(mask_m);
+            if (!gap.empty()) {
+                cv::Rect r_left(0, 0, gap.start, img_m.rows);
                 corners.emplace_back(cx, cy);
                 sizes.push_back(r_left.size());
                 feed_imgs.push_back(img_m(r_left).clone());
                 feed_masks.push_back(mask_m(r_left).clone());
 
-                cv::Rect r_right(gap_end, 0, img_m.cols - gap_end, img_m.rows);
-                corners.emplace_back(cx + gap_end, cy);
+                cv::Rect r_right(gap.end, 0, img_m.cols - gap.end, img_m.rows);
+                corners.emplace_back(cx + gap.end, cy);
                 sizes.push_back(r_right.size());
                 feed_imgs.push_back(img_m(r_right).clone());
                 feed_masks.push_back(mask_m(r_right).clone());

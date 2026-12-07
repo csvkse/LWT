@@ -261,6 +261,75 @@ public sealed class SecurityPolicyEngineTests
         Assert.Contains("超出已授权的安全目录边界", decisionOutside.DeniedReason);
     }
 
+    [Theory]
+    [InlineData("sysctl -w net.netfilter.nf_conntrack_max=65536")]
+    [InlineData("iptables -L -n && nft list ruleset")]
+    [InlineData("systemctl restart netfilter-persistent; echo $(uname -r)")]
+    public async Task SecurityPolicyEngine_EvaluateAsync_AllowsAllCommands_WhenUnrestricted(string cmd)
+    {
+        var engine = new SecurityPolicyEngine(new DummyTemplateStore([]), NullLogger<SecurityPolicyEngine>.Instance);
+        var ctx = new SecurityEvaluationContext(
+            ApiKeyId: "unrestricted-key",
+            ApiKeyName: "UnrestrictedKey",
+            Domain: SecurityTargetDomain.RemoteCommand,
+            ActionVerb: "Execute",
+            TargetResource: "host-1",
+            RawCommandOrPath: cmd,
+            ClientIp: "127.0.0.1");
+
+        var decision = await engine.EvaluateAsync(ctx);
+        Assert.True(decision.IsAllowed);
+    }
+
+    [Fact]
+    public async Task SecurityPolicyEngine_InvalidateCache_RefreshesRulesImmediately()
+    {
+        var store = new MutableTemplateStore([
+            new SecurityPolicyRule(
+                RuleId: "r-ro",
+                Name: "ReadOnlyCmd",
+                Domain: SecurityTargetDomain.RemoteCommand,
+                Effect: PolicyEffect.Allow,
+                CommandPatterns: "uptime",
+                DisallowSubshells: true,
+                DisallowCommandChaining: true)
+        ]);
+        var engine = new SecurityPolicyEngine(store, NullLogger<SecurityPolicyEngine>.Instance);
+        var ctx = new SecurityEvaluationContext(
+            ApiKeyId: "key-cache-1",
+            ApiKeyName: "CacheKey",
+            Domain: SecurityTargetDomain.RemoteCommand,
+            ActionVerb: "Execute",
+            TargetResource: "host-1",
+            RawCommandOrPath: "sysctl -a",
+            ClientIp: "127.0.0.1");
+
+        // 1. 首次求值命中限制规则并写入缓存
+        var first = await engine.EvaluateAsync(ctx);
+        Assert.False(first.IsAllowed);
+
+        // 2. 切换为全局不限制（空规则）后未失效前仍命中缓存，失效后立即放行
+        store.SetRules([]);
+        var beforeInvalidate = await engine.EvaluateAsync(ctx);
+        Assert.False(beforeInvalidate.IsAllowed);
+
+        engine.InvalidateCache("key-cache-1");
+        var afterInvalidate = await engine.EvaluateAsync(ctx);
+        Assert.True(afterInvalidate.IsAllowed);
+    }
+
+    private sealed class MutableTemplateStore(IReadOnlyList<SecurityPolicyRule> initialRules) : ISecurityPolicyTemplateStore
+    {
+        private IReadOnlyList<SecurityPolicyRule> _rules = initialRules;
+        public void SetRules(IReadOnlyList<SecurityPolicyRule> rules) => _rules = rules;
+        public Task<IReadOnlyList<SecurityPolicyTemplateItemResponse>> GetAllAsync() => Task.FromResult<IReadOnlyList<SecurityPolicyTemplateItemResponse>>([]);
+        public Task<SecurityPolicyTemplateItemResponse?> GetByIdAsync(string id) => Task.FromResult<SecurityPolicyTemplateItemResponse?>(null);
+        public Task<string> CreateAsync(CreateSecurityPolicyTemplateRequest request) => Task.FromResult("tpl-1");
+        public Task<bool> UpdateAsync(string id, UpdateSecurityPolicyTemplateRequest request) => Task.FromResult(true);
+        public Task<(bool Success, string? Error)> DeleteAsync(string id) => Task.FromResult((true, (string?)null));
+        public Task<IReadOnlyList<SecurityPolicyRule>> GetEffectiveRulesForApiKeyAsync(string apiKeyId) => Task.FromResult(_rules);
+    }
+
     private sealed class DummyTemplateStore(IReadOnlyList<SecurityPolicyRule> rules) : ISecurityPolicyTemplateStore
     {
         public Task<IReadOnlyList<SecurityPolicyTemplateItemResponse>> GetAllAsync() => Task.FromResult<IReadOnlyList<SecurityPolicyTemplateItemResponse>>([]);

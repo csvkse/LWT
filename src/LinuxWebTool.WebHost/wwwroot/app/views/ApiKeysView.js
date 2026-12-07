@@ -478,7 +478,7 @@ export default defineComponent({
         selectedCommandIds: cmdIds,
         mcpFilterMode: hasCustomTools ? 'custom' : 'all',
         allowedTools: hasCustomTools ? [...key.allowedTools] : getAllCatalogToolNames(),
-        policyTemplateIds: key.policyTemplateIds ? [...key.policyTemplateIds] : ['tpl_docker_ops'],
+        policyTemplateIds: Array.isArray(key.policyTemplateIds) ? [...key.policyTemplateIds] : [],
         expiresAt: key.expiresAt ? key.expiresAt.slice(0, 16) : '',
       });
       showModal.value = true;
@@ -512,7 +512,7 @@ export default defineComponent({
         selectedCommandIds: cmdIds,
         mcpFilterMode: hasCustomTools ? 'custom' : 'all',
         allowedTools: hasCustomTools ? [...key.allowedTools] : getAllCatalogToolNames(),
-        policyTemplateIds: key.policyTemplateIds ? [...key.policyTemplateIds] : ['tpl_docker_ops'],
+        policyTemplateIds: Array.isArray(key.policyTemplateIds) ? [...key.policyTemplateIds] : [],
         expiresAt: key.expiresAt ? key.expiresAt.slice(0, 16) : '',
       });
       showModal.value = true;
@@ -623,18 +623,42 @@ export default defineComponent({
       }
     }
 
+    const UNRESTRICTED_TEMPLATE_ID = 'tpl_unrestricted';
+
+    function onPolicyTemplateToggle(tplId) {
+      if (tplId === UNRESTRICTED_TEMPLATE_ID) {
+        if (form.policyTemplateIds.includes(UNRESTRICTED_TEMPLATE_ID)) {
+          form.policyTemplateIds = [UNRESTRICTED_TEMPLATE_ID];
+        }
+        return;
+      }
+      if (form.policyTemplateIds.includes(tplId)) {
+        form.policyTemplateIds = form.policyTemplateIds.filter(id => id !== UNRESTRICTED_TEMPLATE_ID);
+      }
+    }
+
     function getTemplateTags(tpl) {
+      if (tpl?.id === UNRESTRICTED_TEMPLATE_ID) {
+        return ['全局不限制 (Tier 4 放行)'];
+      }
       const tags = [];
       const rules = getParsedRules(tpl);
       for (const r of rules) {
-        if (r.commandPatterns) tags.push(`命令限制: ${r.commandPatterns}`);
-        if (r.pathPatterns) tags.push(`路径: ${r.pathPatterns}`);
-        if (r.disallowSubshells) tags.push('禁子Shell');
-        if (r.disallowCommandChaining) tags.push('禁命令串联');
-        if (r.blockHighRiskFlags) tags.push('拦截特权容器');
-        if (r.readOnlyOnly) tags.push('只读文件');
+        const commandPatterns = r.commandPatterns ?? r.CommandPatterns;
+        const pathPatterns = r.pathPatterns ?? r.PathPatterns;
+        const disallowSubshells = r.disallowSubshells ?? r.DisallowSubshells;
+        const disallowCommandChaining = r.disallowCommandChaining ?? r.DisallowCommandChaining;
+        const blockHighRiskFlags = r.blockHighRiskFlags ?? r.BlockHighRiskFlags;
+        const readOnlyOnly = r.readOnlyOnly ?? r.ReadOnlyOnly;
+
+        if (commandPatterns) tags.push(`命令限制: ${commandPatterns}`);
+        if (pathPatterns) tags.push(`路径: ${pathPatterns}`);
+        if (disallowSubshells) tags.push('禁子Shell');
+        if (disallowCommandChaining) tags.push('禁命令串联');
+        if (blockHighRiskFlags) tags.push('拦截特权容器');
+        if (readOnlyOnly) tags.push('只读文件');
       }
-      return tags.length > 0 ? tags : ['全局放行'];
+      return tags.length > 0 ? tags : ['无规则限制'];
     }
 
     async function loadTemplates() {
@@ -667,11 +691,11 @@ export default defineComponent({
       if (!customPolicyForm.name.trim()) return toast.error('请输入策略模板名称');
 
       let domainMask = 0;
-      if (customPolicyForm.domainLocalCommand) domainMask |= 1;
-      if (customPolicyForm.domainRemoteCommand) domainMask |= 2;
-      if (customPolicyForm.domainLocalFile) domainMask |= 4;
-      if (customPolicyForm.domainRemoteFile) domainMask |= 8;
-      if (domainMask === 0) domainMask = 1;
+      if (customPolicyForm.domainRemoteCommand) domainMask |= 1; // SecurityTargetDomain.RemoteCommand
+      if (customPolicyForm.domainLocalCommand) domainMask |= 2;  // SecurityTargetDomain.LocalTerminal
+      if (customPolicyForm.domainRemoteFile) domainMask |= 4;    // SecurityTargetDomain.RemoteFile
+      if (customPolicyForm.domainLocalFile) domainMask |= 8;     // SecurityTargetDomain.LocalFile
+      if (domainMask === 0) domainMask = 2;
 
       const rule = {
         ruleId: `r_${Date.now()}`,
@@ -946,6 +970,7 @@ export default defineComponent({
       getTemplateName,
       getTemplateDescription,
       getTemplateTags,
+      onPolicyTemplateToggle,
       openCustomPolicyModal,
       saveCustomPolicy,
       openTemplateManager,
@@ -967,7 +992,7 @@ export default defineComponent({
             对外提供原子级 API Key 授权机制，支持精细控制 REST API 与 MCP (Model Context Protocol) 协议通道以及二级工具树状独立勾选。
           </p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <button class="btn btn-secondary" @click="openTemplateManager()">
             <span>🛡️ 策略模板库 ({{ policyTemplates.length }})</span>
           </button>
@@ -1154,7 +1179,7 @@ export default defineComponent({
                     采用类云防火墙/安全组模板机制，对执行指令白名单、子 Shell、命令拼接及高危容器特权进行零信任防御。支持多选组合生效。
                   </p>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <button type="button" class="btn btn-xs hover:border-cyan-500/50 text-cyan-300" @click="openCustomPolicyModal()">
                     + 新建自定义策略
                   </button>
@@ -1169,9 +1194,9 @@ export default defineComponent({
               </div>
               <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1">
                 <label v-for="tpl in policyTemplates" :key="tpl.id"
-                       class="flex items-start gap-2.5 p-2.5 rounded border transition-colors cursor-pointer select-none text-xs"
+                       class="flex items-start gap-2.5 p-2.5 rounded border transition-colors cursor-pointer select-none text-xs min-w-0 overflow-hidden"
                        :class="form.policyTemplateIds.includes(tpl.id) ? 'bg-cyan-950/25 border-cyan-500/50' : 'bg-slate-900/40 border-slate-800 hover:border-slate-700'">
-                  <input type="checkbox" :value="tpl.id" v-model="form.policyTemplateIds" class="accent-cyan-500 mt-0.5 cursor-pointer" />
+                  <input type="checkbox" :value="tpl.id" v-model="form.policyTemplateIds" @change="onPolicyTemplateToggle(tpl.id)" class="accent-cyan-500 mt-0.5 cursor-pointer" />
                   <div class="flex flex-col gap-1 flex-1 min-w-0">
                     <div class="flex items-center justify-between gap-1.5">
                       <span class="font-medium text-slate-200 truncate">{{ tpl.name }}</span>
@@ -1181,7 +1206,7 @@ export default defineComponent({
                     </div>
                     <p class="text-[11px] text-slate-400 line-clamp-2">{{ tpl.description || '暂无描述' }}</p>
                     <div class="flex flex-wrap items-center gap-1 mt-0.5">
-                      <span v-for="(ruleTag, idx) in getTemplateTags(tpl)" :key="idx" class="badge text-[10px] py-0 px-1 border-slate-700 text-slate-300 bg-slate-800/60 font-mono">
+                      <span v-for="(ruleTag, idx) in getTemplateTags(tpl)" :key="idx" class="badge text-[10px] py-0.5 px-1.5 border-slate-700 text-slate-300 bg-slate-800/60 font-mono max-w-full whitespace-normal break-all text-left leading-tight">
                         {{ ruleTag }}
                       </span>
                     </div>
@@ -1201,7 +1226,7 @@ export default defineComponent({
                     采用分级树状模型统一管理各业务模块准入与二级具体工具暴露，支持按协议过滤、关键词检索及快捷安全策略。
                   </p>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <button type="button" class="btn btn-xs hover:border-cyan-500/50" @click="selectAll()">全选全部</button>
                   <button type="button" class="btn btn-xs hover:border-sky-500/50 text-sky-400" @click="selectStandardOps()">标准运维(排除高危)</button>
                   <button type="button" class="btn btn-xs hover:border-emerald-500/50 text-emerald-400" @click="selectReadOnly()">只读探测</button>
@@ -1289,7 +1314,7 @@ export default defineComponent({
                   <div v-if="(cat.key === 'terminal' || cat.key === 'commands' || cat.moduleCode === 'terminal' || cat.moduleCode === 'commands') && !isCategoryCollapsed(cat.key)"
                        class="px-3 py-2 bg-emerald-950/20 border-t border-emerald-800/30 flex flex-col gap-2">
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div class="flex items-center gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
                         <span class="font-medium text-emerald-300 text-xs">⚡ 授权指令范围约束 (Command Scoping)</span>
                         <span class="badge border-emerald-500/40 text-emerald-300 bg-emerald-950/40 text-[10px] font-mono">
                           {{ form.commandScopeMode === 'all' ? '全部可用指令' : '已选 ' + form.selectedCommandIds.length + ' / ' + availableCommands.length + ' 条' }}
@@ -1523,7 +1548,7 @@ export default defineComponent({
             <div v-for="tpl in policyTemplates" :key="tpl.id"
                  class="p-3 rounded bg-slate-900/60 border border-slate-800 flex flex-col gap-2">
               <div class="flex items-center justify-between">
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <span class="font-semibold text-slate-200 text-sm">{{ tpl.name }}</span>
                   <span class="badge text-[10px]" :class="tpl.isBuiltin ? 'border-blue-500/40 text-blue-300 bg-blue-950/30' : 'border-amber-500/40 text-amber-300 bg-amber-950/30'">
                     {{ tpl.isBuiltin ? '官方内置' : '自定义' }}
@@ -1663,10 +1688,10 @@ export default defineComponent({
             <div>
               <label class="block text-slate-400 mb-1">测试领域</label>
               <select v-model="simForm.domain" class="input">
-                <option :value="1">本地命令 (Local Command)</option>
-                <option :value="2">远程命令 (Remote Command)</option>
-                <option :value="4">本地文件 (Local File)</option>
-                <option :value="8">远程文件 (Remote File)</option>
+                <option :value="2">本地命令 (Local Command)</option>
+                <option :value="1">远程命令 (Remote Command)</option>
+                <option :value="8">本地文件 (Local File)</option>
+                <option :value="4">远程文件 (Remote File)</option>
               </select>
             </div>
 

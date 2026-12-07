@@ -30,7 +30,69 @@ bool test_nadir_reprojection() {
         && crop.at<cv::Vec3b>(60, 120) == horizon;
 }
 
+bool test_dji_alignment_at_absolute_yaw() {
+    const cv::Size size{640, 480};
+    const double focal = std::hypot(size.width, size.height) * 24.0 / 43.2666;
+    const cv::Matx33d K{focal, 0, size.width * 0.5, 0, focal, size.height * 0.5, 0, 0, 1};
+    const auto rotation = [](double yaw) { return dji_pose_to_cv_rotation(yaw, 0.0, 0.0); };
+    cv::Mat scene(size, CV_8UC3);
+    cv::RNG rng(1729);
+    rng.fill(scene, cv::RNG::UNIFORM, 30, 225);
+    cv::GaussianBlur(scene, scene, {5, 5}, 1.0);
+    for (int i = 0; i < 120; ++i) {
+        cv::circle(scene, {rng.uniform(0, size.width), rng.uniform(0, size.height)},
+                   rng.uniform(3, 16), cv::Scalar::all(rng.uniform(5, 250)), 2, cv::LINE_AA);
+    }
+    std::vector<cv::Mat> tiles{scene, cv::Mat()};
+    cv::warpPerspective(scene, tiles[1], K * rotation(120).t() * rotation(140) * K.inv(),
+                        size, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REFLECT);
+
+    PoseStitchOutput reference, actual;
+    if (!stitch_with_dji_poses(tiles, {{120, 0, 0, 24}, {140, 0, 0, 24}},
+                               "none", "none", "multiband", 3, reference)
+        || !stitch_with_dji_poses(tiles, {{118.5, 0, 0, 24}, {141.5, 0, 0, 24}},
+                                  "none", "none", "multiband", 3, actual)) {
+        return false;
+    }
+
+    // Compare texture in the overlap on a common spherical grid, independent of crop/scale.
+    const auto sample_at_yaw = [](const PoseStitchOutput& output, double yaw) {
+        cv::Mat map(100, 120, CV_32FC2), sample;
+        for (int y = 0; y < map.rows; ++y) {
+            for (int x = 0; x < map.cols; ++x) {
+                map.at<cv::Vec2f>(y, x) = {
+                    static_cast<float>((yaw * CV_PI / 180 + (x - 60) * 0.002) * output.scale - output.crop.x),
+                    static_cast<float>((CV_PI * 0.5 + (y - 50) * 0.002) * output.scale - output.crop.y)};
+            }
+        }
+        cv::remap(output.pano, sample, map, cv::Mat(), cv::INTER_LINEAR);
+        return sample;
+    };
+    const cv::Mat expected = sample_at_yaw(reference, 130);
+    const cv::Mat observed = sample_at_yaw(actual, 130);
+    const double error = cv::norm(expected, observed, cv::NORM_L1) / (expected.total() * 3);
+    if (cv::mean(expected)[0] < 30 || error >= 8.0) {
+        std::cerr << "DJI alignment should recover texture at the original absolute yaw (MAE=" << error << ")\n";
+        return false;
+    }
+
+    const cv::Mat sky_tile(size, CV_8UC3, cv::Scalar(180, 150, 120));
+    tiles.insert(tiles.end(), 3, sky_tile);
+    PoseStitchOutput with_sky;
+    if (!stitch_with_dji_poses(tiles, {{118.5, 0, 0, 24}, {141.5, 0, 0, 24},
+                                      {-30, 0, 0, 24}, {-65, 0, 0, 24}, {-100, 0, 0, 24}},
+                               "none", "none", "multiband", 3, with_sky)
+        || cv::mean(sample_at_yaw(with_sky, -65))[0] < 170) {
+        std::cerr << "Unmatched sky tiles should remain visible at their DJI yaw\n";
+        return false;
+    }
+    return true;
+}
+
 int main() {
+    if (!test_dji_alignment_at_absolute_yaw()) {
+        return 1;
+    }
     if (!test_nadir_reprojection()) {
         std::cerr << "DJI nadir should preserve latitude and converge on the registered frame center\n";
         return 1;

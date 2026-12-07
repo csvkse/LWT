@@ -1,6 +1,14 @@
 namespace LinuxWebTool.Contracts.Features.Security.Contracts;
 
 /// <summary>
+/// 安全策略常量定义
+/// </summary>
+public static class SecurityPolicyConstants
+{
+    public const string UnrestrictedTemplateId = "tpl_unrestricted";
+}
+
+/// <summary>
 /// 安全策略保护目标领域（支持位运算复合匹配）
 /// </summary>
 [Flags]

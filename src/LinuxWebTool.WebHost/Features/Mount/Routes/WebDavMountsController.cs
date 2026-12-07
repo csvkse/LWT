@@ -130,9 +130,9 @@ public class WebDavMountsController(
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 100)
             return ("名称长度须为 1–100 字符", string.Empty, string.Empty);
         if (!Uri.TryCreate(request.Url?.Trim(), UriKind.Absolute, out var uri)
-            || uri.Scheme != Uri.UriSchemeHttps || string.IsNullOrWhiteSpace(uri.Host)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) || string.IsNullOrWhiteSpace(uri.Host)
             || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
-            return ("WebDAV 地址须为不含账号、查询参数的 HTTPS URL", string.Empty, string.Empty);
+            return ("WebDAV 地址须为不含账号、查询参数的 HTTP 或 HTTPS URL", string.Empty, string.Empty);
         var path = request.LocalPath?.Trim().TrimEnd('/') ?? string.Empty;
         if (!path.StartsWith('/') || path.Length < 2
             || path.Split('/').Any(p => p is "." or "..") || path.Any(char.IsControl))
