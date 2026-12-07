@@ -44,6 +44,13 @@ jobs:
         with:
           platforms: arm64
 
+      - name: Cache prebuilt static OpenCV (${{ matrix.arch }})
+        if: inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch
+        uses: actions/cache@v4
+        with:
+          path: .cache/opencv-install-${{ matrix.arch }}
+          key: opencv-static-${{ matrix.arch }}-${{ inputs.opencv_version || '4.10.0' }}-v1
+
       - name: Build static OpenCV & pano-stitch-cli inside Alpine (${{ matrix.arch }})
         if: inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch
         env:
@@ -51,41 +58,47 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
           TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
-          mkdir -p dist
+          mkdir -p dist ".cache/opencv-install-${TARGET_ARCH}"
           docker run --rm --platform "$TARGET_PLATFORM" \
             -v "$PWD/plugins/pano-stitcher/cli:/src/cli:ro" \
+            -v "$PWD/.cache/opencv-install-${TARGET_ARCH}:/tmp/opencv-install" \
             -v "$PWD/dist:/out" \
             -e OPENCV_VER="$OPENCV_VER" \
             -e TARGET_ARCH="$TARGET_ARCH" \
             alpine:3.21 sh -euxc '
               apk add --no-cache build-base cmake ninja curl linux-headers
-              mkdir -p /tmp/opencv-src /tmp/opencv-build /tmp/opencv-install /tmp/cli-build
-              curl -fsSL "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VER}.tar.gz" | tar -xz -C /tmp/opencv-src --strip-components=1
-              cmake -G Ninja -S /tmp/opencv-src -B /tmp/opencv-build \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_INSTALL_PREFIX=/tmp/opencv-install \
-                -DBUILD_SHARED_LIBS=OFF \
-                -DBUILD_LIST=core,imgproc,features2d,flann,calib3d,stitching,imgcodecs \
-                -DBUILD_ZLIB=ON -DWITH_ZLIB=ON \
-                -DBUILD_JPEG=ON -DWITH_JPEG=ON \
-                -DBUILD_PNG=ON -DWITH_PNG=ON \
-                -DBUILD_opencv_apps=OFF \
-                -DBUILD_DOCS=OFF \
-                -DBUILD_EXAMPLES=OFF \
-                -DBUILD_TESTS=OFF \
-                -DBUILD_PERF_TESTS=OFF \
-                -DBUILD_JAVA=OFF \
-                -DBUILD_opencv_python2=OFF \
-                -DBUILD_opencv_python3=OFF \
-                -DBUILD_opencv_gapi=OFF \
-                -DWITH_ADE=OFF \
-                -DWITH_TIFF=OFF -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF -DWITH_OPENJPEG=OFF \
-                -DWITH_JASPER=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF \
-                -DWITH_CUDA=OFF -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_FFMPEG=OFF \
-                -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF -DWITH_1394=OFF \
-                -DWITH_PROTOBUF=OFF -DBUILD_PROTOBUF=OFF
-              cmake --build /tmp/opencv-build --parallel "$(nproc)"
-              cmake --install /tmp/opencv-build
+              mkdir -p /tmp/cli-build
+              if [ ! -f /tmp/opencv-install/lib/cmake/opencv4/OpenCVConfig.cmake ]; then
+                mkdir -p /tmp/opencv-src /tmp/opencv-build
+                curl -fsSL "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VER}.tar.gz" | tar -xz -C /tmp/opencv-src --strip-components=1
+                cmake -G Ninja -S /tmp/opencv-src -B /tmp/opencv-build \
+                  -DCMAKE_BUILD_TYPE=Release \
+                  -DCMAKE_INSTALL_PREFIX=/tmp/opencv-install \
+                  -DBUILD_SHARED_LIBS=OFF \
+                  -DBUILD_LIST=core,imgproc,features2d,flann,calib3d,stitching,imgcodecs \
+                  -DBUILD_ZLIB=ON -DWITH_ZLIB=ON \
+                  -DBUILD_JPEG=ON -DWITH_JPEG=ON \
+                  -DBUILD_PNG=ON -DWITH_PNG=ON \
+                  -DBUILD_opencv_apps=OFF \
+                  -DBUILD_DOCS=OFF \
+                  -DBUILD_EXAMPLES=OFF \
+                  -DBUILD_TESTS=OFF \
+                  -DBUILD_PERF_TESTS=OFF \
+                  -DBUILD_JAVA=OFF \
+                  -DBUILD_opencv_python2=OFF \
+                  -DBUILD_opencv_python3=OFF \
+                  -DBUILD_opencv_gapi=OFF \
+                  -DWITH_ADE=OFF \
+                  -DWITH_TIFF=OFF -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF -DWITH_OPENJPEG=OFF \
+                  -DWITH_JASPER=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF \
+                  -DWITH_CUDA=OFF -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_FFMPEG=OFF \
+                  -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF -DWITH_1394=OFF \
+                  -DWITH_PROTOBUF=OFF -DBUILD_PROTOBUF=OFF
+                cmake --build /tmp/opencv-build --parallel "$(nproc)"
+                cmake --install /tmp/opencv-build
+              else
+                echo "Using cached static OpenCV install in /tmp/opencv-install"
+              fi
 
               cmake -G Ninja -S /src/cli -B /tmp/cli-build \
                 -DCMAKE_BUILD_TYPE=Release \
