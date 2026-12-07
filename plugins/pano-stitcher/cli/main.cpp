@@ -106,6 +106,10 @@ int fail_json(const std::string& msg, int code = 1) {
     return code;
 }
 
+void emit_progress(int pct, const std::string& msg) {
+    std::cout << "{\"progress\":" << pct << ",\"message\":\"" << json_escape(msg) << "\"}\n" << std::flush;
+}
+
 void print_help() {
     std::cout <<
         "Usage: pano-stitch-cli --input-dir <dir> --output <out.jpg> [options]\n"
@@ -340,16 +344,26 @@ int main(int argc, char** argv) {
         && to_lower(opt.warper) != "cylindrical" && to_lower(opt.warper) != "plane") {
         track_spherical_crop();
     }
-    cv::Stitcher::Status status = stitcher->stitch(imgs, pano);
+    emit_progress(25, "OpenCV 正在提取特征点并配对 (" + std::to_string(imgs.size()) + " 张)...");
+    cv::Stitcher::Status status = stitcher->estimateTransform(imgs);
+    if (status == cv::Stitcher::OK) {
+        emit_progress(55, "特征对齐完成，正在计算接缝、曝光补偿与多频带融合...");
+        status = stitcher->composePanorama(pano);
+    }
 
     if (status != cv::Stitcher::OK && opt.fallback_default) {
         used_fallback = true;
+        emit_progress(35, "使用默认参数重试特征匹配与融合...");
         stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
         stitcher->setCompositingResol(opt.comp_resol);
         if (has_nadir) {
             track_spherical_crop();
         }
-        status = stitcher->stitch(imgs, pano);
+        status = stitcher->estimateTransform(imgs);
+        if (status == cv::Stitcher::OK) {
+            emit_progress(60, "默认参数对齐完成，正在融合全景画布...");
+            status = stitcher->composePanorama(pano);
+        }
     }
 
     if (status != cv::Stitcher::OK || pano.empty()) {
@@ -361,6 +375,7 @@ int main(int argc, char** argv) {
         cv::Mat coverage = result_mask.getMat(cv::ACCESS_READ);
         std::string nadir_tile;
         if (tracked_warper && tracked_blender) {
+            emit_progress(82, "正在校正球面纬度并重投影正下方极点...");
             const auto cameras = stitcher->cameras();
             const auto component = stitcher->component();
             for (std::size_t i = 0; i < component.size(); ++i) {
@@ -381,6 +396,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        emit_progress(92, "正在生成 2:1 等距柱状全景图并编码 JPEG...");
         cv::Mat equirect = normalize_panorama(pano, coverage, opt.out_width, opt.sky_blur, opt.mode == "BALL");
         std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, opt.quality};
         if (!cv::imwrite(opt.output_path, equirect, params)) {

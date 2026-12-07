@@ -107,6 +107,7 @@ class JobManager:
         self.tmp_root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.jobs = {}
+        self.procs = {}
         self.cli_path, self.cli_version = resolve_stitch_cli(volume_dir)
 
     def cleanup_expired(self):
@@ -243,19 +244,88 @@ class JobManager:
                     for k, flag in cli_flag_map.items():
                         if k in job_params and job_params[k] is not None:
                             cmd.extend([flag, str(job_params[k])])
+                    base_msg = "静态 OpenCV CLI 正在初始化..."
+                    with self.lock:
+                        if jid in self.jobs:
+                            self.jobs[jid]["progress"] = 10
+                            self.jobs[jid]["message"] = base_msg
+                            self.jobs[jid]["updatedAt"] = time.time()
+
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        bufsize=1,
+                    )
+                    with self.lock:
+                        self.procs[jid] = proc
+
+                    stage_state = {"msg": base_msg, "pct": 10, "last_stage_ts": time.time()}
+                    stop_hb = threading.Event()
+                    t_start = time.time()
+
+                    def _heartbeat():
+                        while not stop_hb.wait(1.5):
+                            if proc.poll() is not None:
+                                break
+                            elapsed = int(time.time() - t_start)
+                            if elapsed > 600:
+                                proc.kill()
+                                break
+                            with self.lock:
+                                if jid not in self.jobs:
+                                    break
+                                cur_pct = int(stage_state["pct"])
+                                if time.time() - stage_state["last_stage_ts"] > 2.0 and cur_pct < 88:
+                                    cur_pct = min(88, cur_pct + 1)
+                                    stage_state["pct"] = cur_pct
+                                self.jobs[jid]["progress"] = cur_pct
+                                self.jobs[jid]["message"] = f"{stage_state['msg']} (已耗时 {elapsed}s)"
+                                self.jobs[jid]["updatedAt"] = time.time()
+
+                    hb_thread = threading.Thread(target=_heartbeat, daemon=True)
+                    hb_thread.start()
+
+                    meta = None
                     try:
-                        proc = subprocess.run(
-                            cmd,
-                            capture_output=True,
-                            text=True,
-                            timeout=300,
-                        )
-                    except subprocess.TimeoutExpired:
-                        raise RuntimeError("pano-stitch-cli 拼接超时 (300s)")
-                    if proc.returncode != 0:
-                        err_msg = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+                        if proc.stdout is not None:
+                            for raw_line in proc.stdout:
+                                line = raw_line.strip()
+                                if not line:
+                                    continue
+                                try:
+                                    obj = json.loads(line)
+                                except Exception:
+                                    continue
+                                if "progress" in obj:
+                                    pct = max(0, min(99, int(obj.get("progress") or 0)))
+                                    msg = str(obj.get("message") or stage_state["msg"])
+                                    stage_state["pct"] = pct
+                                    stage_state["msg"] = msg
+                                    stage_state["last_stage_ts"] = time.time()
+                                    elapsed = int(time.time() - t_start)
+                                    with self.lock:
+                                        if jid in self.jobs:
+                                            self.jobs[jid]["progress"] = pct
+                                            self.jobs[jid]["message"] = f"{msg} (已耗时 {elapsed}s)" if elapsed >= 2 else msg
+                                            self.jobs[jid]["updatedAt"] = time.time()
+                                elif "ok" in obj:
+                                    meta = obj
+                        ret = proc.wait(timeout=15)
+                        stderr_txt = proc.stderr.read().strip() if proc.stderr is not None else ""
+                    finally:
+                        stop_hb.set()
+                        with self.lock:
+                            self.procs.pop(jid, None)
+
+                    if int(time.time() - t_start) > 600 and ret != 0:
+                        raise RuntimeError("pano-stitch-cli 拼接超时 (600s)")
+                    if ret != 0:
+                        err_msg = stderr_txt or f"exit={ret}"
                         raise RuntimeError(f"pano-stitch-cli 失败: {err_msg}")
-                    meta = json.loads((proc.stdout or "{}").strip())
+                    if meta is None:
+                        raise RuntimeError("pano-stitch-cli 未返回有效结果 JSON")
                     ew = int(meta.get("width") or 4096)
                     eh = int(meta.get("height") or 2048)
                 else:
@@ -323,6 +393,12 @@ class JobManager:
     def delete_job(self, jid: str):
         with self.lock:
             j = self.jobs.pop(jid, None)
+            proc = self.procs.pop(jid, None)
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
         if not j:
             return False
         shutil.rmtree(j["dir"], ignore_errors=True)

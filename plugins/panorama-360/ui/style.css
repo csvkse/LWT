@@ -164,6 +164,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
   border-bottom: 1px solid var(--border);
 }
 
@@ -204,6 +205,7 @@ html, body {
   padding: 8px 12px;
   font-size: 11px;
   color: var(--text-muted);
+  flex-shrink: 0;
   border-bottom: 1px solid rgba(36, 50, 74, 0.6);
 }
 
@@ -212,7 +214,9 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
+  flex-shrink: 0;
   background: rgba(14, 165, 233, 0.08);
   border-bottom: 1px solid var(--border);
 }
@@ -240,6 +244,9 @@ html, body {
 
 .gallery-card {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -260,6 +267,7 @@ html, body {
 .card-thumb {
   width: 100%;
   height: 112px;
+  flex-shrink: 0;
   object-fit: cover;
   display: block;
   background: #090f1d;
@@ -267,6 +275,7 @@ html, body {
 
 .card-body {
   padding: 8px 10px;
+  flex-shrink: 0;
 }
 
 .card-title {
@@ -288,11 +297,13 @@ html, body {
 .card-actions {
   margin-top: 8px;
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .gallery-pagination {
   padding: 8px 12px;
+  flex-shrink: 0;
   border-top: 1px solid var(--border);
   display: flex;
   align-items: center;

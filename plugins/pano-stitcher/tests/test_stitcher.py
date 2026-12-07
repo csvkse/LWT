@@ -77,12 +77,21 @@ class JobManagerTests(unittest.TestCase):
         self.mgr.add_tile(job["jobId"], "a.jpg", b"aaa")
         self.mgr.add_tile(job["jobId"], "b.jpg", b"bbb")
 
-        def fake_run(cmd, **kwargs):
+        def fake_popen(cmd, **kwargs):
             out_path = Path(cmd[cmd.index("--output") + 1])
             out_path.write_bytes(b"fake-jpeg")
-            return mock.MagicMock(returncode=0, stdout='{"ok":true,"width":4096,"height":2048}', stderr="")
+            proc = mock.MagicMock()
+            proc.poll.return_value = 0
+            proc.wait.return_value = 0
+            proc.stdout = iter([
+                '{"progress":25,"message":"OpenCV 正在提取特征点并配对..."}\n',
+                '{"ok":true,"width":4096,"height":2048}\n',
+            ])
+            proc.stderr = mock.MagicMock()
+            proc.stderr.read.return_value = ""
+            return proc
 
-        with mock.patch.object(main, "HAS_CV2", False), mock.patch.object(main.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(main, "HAS_CV2", False), mock.patch.object(main.subprocess, "Popen", side_effect=fake_popen):
             res, err = self.mgr.start_job(job["jobId"])
             self.assertIsNone(err)
             for _ in range(50):
