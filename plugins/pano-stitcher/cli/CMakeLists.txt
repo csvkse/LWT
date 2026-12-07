@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(OpenCV REQUIRED COMPONENTS core imgproc features2d flann calib3d stitching imgcodecs)
 
-add_library(pano-normalization STATIC panorama.cpp dji_nadir.cpp)
+add_library(pano-normalization STATIC panorama.cpp dji_nadir.cpp dji_pose_stitch.cpp)
 target_include_directories(pano-normalization PUBLIC ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(pano-normalization PUBLIC ${OpenCV_LIBS})
 

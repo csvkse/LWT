@@ -240,6 +240,7 @@ class JobManager:
                         "blendBands": "--blend-bands",
                         "featherSharpness": "--feather-sharpness",
                         "fallbackDefault": "--fallback-default",
+                        "useDjiPose": "--use-dji-pose",
                     }
                     for k, flag in cli_flag_map.items():
                         if k in job_params and job_params[k] is not None:

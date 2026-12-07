@@ -63,10 +63,14 @@ void main() {
 
   float wx = smoothstep(0.0, uFeatherWidth, tx) * smoothstep(1.0, 1.0 - uFeatherWidth, tx);
   float wy = smoothstep(0.0, uFeatherWidth, ty) * smoothstep(1.0, 1.0 - uFeatherWidth, ty);
-  float weight = clamp(pow(wx * wy, uWeightPower), 0.01, 1.0);
+  float weight = pow(wx * wy, uWeightPower);
+  if (weight <= 0.0001) {
+    discard;
+  }
 
   vec4 texel = texture2D(uTile, vec2(tx, ty));
-  gl_FragColor = vec4(clamp(texel.rgb * uGain, 0.0, 1.0), weight);
+  vec3 col = clamp(texel.rgb * uGain, 0.0, 1.0);
+  gl_FragColor = vec4(col * weight, weight);
 }
 `;
 
@@ -79,16 +83,52 @@ uniform vec2 uTexelSize;
 
 vec3 sampleNorm(sampler2D tex, vec2 uv) {
   vec4 c = texture2D(tex, uv);
-  return c.a > 0.01 ? (c.rgb / c.a) : vec3(0.0);
+  return c.a > 0.002 ? clamp(c.rgb / c.a, 0.0, 1.0) : vec3(0.0);
+}
+
+vec3 sampleSkyCapFill(sampler2D lowTex, vec2 uv) {
+  vec3 fill = vec3(0.45, 0.56, 0.72);
+  float foundV = -1.0;
+  for (int i = 1; i <= 36; i++) {
+    float stepV = float(i) * 0.010;
+    float sy = uv.y > 0.5 ? clamp(uv.y - stepV, 0.0, 1.0) : clamp(uv.y + stepV, 0.0, 1.0);
+    vec4 s = texture2D(lowTex, vec2(uv.x, sy));
+    if (s.a > 0.06) {
+      foundV = sy;
+      break;
+    }
+  }
+  if (foundV < 0.0) {
+    return fill;
+  }
+  // Azimuthal Gaussian smoothing across longitude, widening as latitude approaches +/-90 deg
+  float poleFactor = abs(uv.y - 0.5) * 2.0; // 0 at equator -> 1 at pole
+  float ringStep = mix(0.005, 0.08, poleFactor * poleFactor);
+  vec3 sumCol = vec3(0.0);
+  float sumW = 0.0;
+  for (int k = -10; k <= 10; k++) {
+    float fk = float(k);
+    float w = exp(-(fk * fk) / 36.0);
+    float sx = fract(uv.x + fk * ringStep);
+    vec4 s = texture2D(lowTex, vec2(sx, foundV));
+    if (s.a > 0.03) {
+      sumCol += clamp(s.rgb / s.a, 0.0, 1.0) * w;
+      sumW += w;
+    }
+  }
+  return sumW > 0.0 ? (sumCol / sumW) : fill;
 }
 
 void main() {
   vec4 acc = texture2D(uAccum, vUv);
-  if (acc.a > 0.01) {
-    vec3 highCol = acc.rgb / acc.a;
-    vec3 lowCol = sampleNorm(uLowAccum, vUv);
+  vec4 lowAcc = texture2D(uLowAccum, vUv);
+  vec3 skyFill = sampleSkyCapFill(uLowAccum, vUv);
 
-    // 2-Band Burt-Adelson Laplacian blend: wide low-freq color + sharp high-freq detail
+  if (acc.a > 0.004) {
+    vec3 highCol = clamp(acc.rgb / acc.a, 0.0, 1.0);
+    vec3 lowCol = lowAcc.a > 0.004 ? clamp(lowAcc.rgb / lowAcc.a, 0.0, 1.0) : highCol;
+
+    // 2-Band Burt-Adelson Laplacian blend with synchronized high/low coverage
     vec2 stepUv = uTexelSize * 6.0;
     vec3 blurHigh = (
       sampleNorm(uAccum, vUv + vec2(-stepUv.x, 0.0)) +
@@ -98,21 +138,12 @@ void main() {
       highCol
     ) * 0.2;
     vec3 blended = clamp(lowCol + (highCol - blurHigh), 0.0, 1.0);
-    gl_FragColor = vec4(blended, 1.0);
+    float edgeAlpha = smoothstep(0.004, 0.08, acc.a);
+    gl_FragColor = vec4(mix(skyFill, blended, edgeAlpha), 1.0);
     return;
   }
-  // Smooth zenith/nadir sky-cap fill for uncovered polar regions
-  vec3 fill = vec3(0.06, 0.10, 0.16);
-  for (int i = 1; i <= 24; i++) {
-    float stepV = float(i) * 0.012;
-    float sampleY = vUv.y > 0.5 ? clamp(vUv.y - stepV, 0.0, 1.0) : clamp(vUv.y + stepV, 0.0, 1.0);
-    vec4 s = texture2D(uLowAccum, vec2(vUv.x, sampleY));
-    if (s.a > 0.05) {
-      fill = s.rgb / s.a;
-      break;
-    }
-  }
-  gl_FragColor = vec4(fill, 1.0);
+
+  gl_FragColor = vec4(skyFill, 1.0);
 }
 `;
 
@@ -381,10 +412,12 @@ function projectTilePixelToEquirect(nx, ny, yaw, pitch, roll, tanHalfH, tanHalfV
   const cz = 1.0;
 
   // Inverse of world->cam: Roll(-roll) -> Pitch(-pitch) -> Yaw(-yaw)
+  // Forward in TILE_FRAG_SRC: cam = Rz(-roll) * r2 => cam.x = r2.x*cos(roll) + r2.y*sin(roll)
+  // Inverse (transpose): r2.x = cam.x*cos(roll) - cam.y*sin(roll), r2.y = cam.x*sin(roll) + cam.y*cos(roll)
   const cr = Math.cos(roll);
   const sr = Math.sin(roll);
-  const r1x = cx * cr + cy * sr;
-  const r1y = -cx * sr + cy * cr;
+  const r1x = cx * cr - cy * sr;
+  const r1y = cx * sr + cy * cr;
   const r1z = cz;
 
   const cp = Math.cos(pitch);
@@ -637,6 +670,8 @@ export async function mergeTaskToEquirectangularFile(task, { signal, onProgress,
   gl.bindBuffer(gl.ARRAY_BUFFER, quad);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 
+  const hasFloatFbo = Boolean(gl.getExtension('EXT_color_buffer_float'));
+
   function createFboPair(w, h) {
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -644,7 +679,11 @@ export async function mergeTaskToEquirectangularFile(task, { signal, onProgress,
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    if (hasFloatFbo) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
     const fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
@@ -676,7 +715,12 @@ export async function mergeTaskToEquirectangularFile(task, { signal, onProgress,
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
     gl.enable(gl.BLEND);
-    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (hasFloatFbo) {
+      // True symmetric weighted accumulation: dst += vec4(col * w, w)
+      gl.blendFunc(gl.ONE, gl.ONE);
+    } else {
+      gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
 
     gl.useProgram(tileProg);
     const aPosLoc = gl.getAttribLocation(tileProg, 'aPos');
@@ -734,18 +778,18 @@ export async function mergeTaskToEquirectangularFile(task, { signal, onProgress,
         gl.uniform1f(uTanHalfV, tanHalfV);
         gl.uniform3f(uGain, gain[0], gain[1], gain[2]);
 
-        // High-frequency sharp center-weighted pass
+        // High-frequency sharp center-dominant pass (high power shrinks overlap blend to ~2% to cut roof ghosting)
         gl.bindFramebuffer(gl.FRAMEBUFFER, highBand.fbo);
         gl.viewport(0, 0, outW, outH);
-        gl.uniform1f(uFeatherWidth, 0.05);
-        gl.uniform1f(uWeightPower, 3.0);
+        gl.uniform1f(uFeatherWidth, 0.08);
+        gl.uniform1f(uWeightPower, 16.0);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
         // Low-frequency wide-feather pass for smooth exposure transition
         gl.bindFramebuffer(gl.FRAMEBUFFER, lowBand.fbo);
         gl.viewport(0, 0, lowW, lowH);
-        gl.uniform1f(uFeatherWidth, 0.28);
-        gl.uniform1f(uWeightPower, 1.0);
+        gl.uniform1f(uFeatherWidth, 0.26);
+        gl.uniform1f(uWeightPower, 1.5);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
         sumYaw += finalYaw;

@@ -208,11 +208,11 @@
             <div class="dji-config-row">
               <label for="dji-preset" class="dji-config-label">拼接画质 / 策略</label>
               <select id="dji-preset" class="dark-select dji-preset-select">
-                <option value="webgl" selected>🧭 姿态先验 + 局部精配 · 推荐 (单次原图锐利采样 · 4K · ~4s)</option>
-                <option value="webgl6k">💎 姿态先验 + 局部精配 6K (原图采样 · 6144×3072)</option>
-                <option value="balanced">⚖️ OpenCV 云端盲拼 · 均衡 (AKAZE · 1920px · 4K)</option>
-                <option value="fast">⚡ OpenCV 云端盲拼 · 极速 (ORB · 1280px · 4K)</option>
-                <option value="ultra">🏔️ OpenCV 云端盲拼 · 超清 (AKAZE · 原图融合 · 6K)</option>
+                <option value="webgl" selected>🧭 WebGL2 极速精配 (4K · ~1s)</option>
+                <option value="webgl6k">💎 WebGL2 极速精配 6K (6144×3072)</option>
+                <option value="balanced">⚖️ OpenCV 姿态+图割去重影 · 推荐 (1920px · 4K)</option>
+                <option value="fast">⚡ OpenCV 姿态+图割 · 极速 (1280px · 4K)</option>
+                <option value="ultra">🏔️ OpenCV 姿态+图割 · 超清原画 (6K)</option>
                 <option value="custom">🎛️ OpenCV 自定义高级参数...</option>
               </select>
             </div>

@@ -14,6 +14,7 @@
 #include <opencv2/stitching.hpp>
 
 #include "dji_nadir.hpp"
+#include "dji_pose_stitch.hpp"
 #include "panorama.hpp"
 
 namespace fs = std::filesystem;
@@ -74,6 +75,7 @@ struct StitchOptions {
     int blend_bands = 5;                     // MultiBandBlender pyramid bands
     double feather_sharpness = 0.02;         // FeatherBlender sharpness
     bool fallback_default = true;            // retry with default Stitcher on failure
+    bool use_dji_pose = true;                // use DJI XMP yaw/pitch/roll + GraphCut when available
 };
 
 std::string to_upper(std::string s) {
@@ -280,6 +282,8 @@ int main(int argc, char** argv) {
             opt.feather_sharpness = std::stod(tmp);
         } else if (arg == "--fallback-default" && next_val(tmp)) {
             opt.fallback_default = (std::stoi(tmp) != 0);
+        } else if (arg == "--use-dji-pose" && next_val(tmp)) {
+            opt.use_dji_pose = (std::stoi(tmp) != 0);
         }
     }
 
@@ -308,6 +312,8 @@ int main(int argc, char** argv) {
     std::vector<cv::Mat> imgs;
     std::vector<fs::path> decoded_paths;
     std::vector<std::optional<DjiNadirPose>> nadir_poses;
+    std::vector<DjiFullPose> full_poses;
+    bool all_have_full_pose = true;
     imgs.reserve(tile_paths.size());
     for (const auto& p : tile_paths) {
         cv::Mat img = cv::imread(p.string(), cv::IMREAD_COLOR);
@@ -320,6 +326,12 @@ int main(int argc, char** argv) {
             imgs.push_back(std::move(img));
             decoded_paths.push_back(p);
             nadir_poses.push_back(opt.mode == "BALL" ? read_dji_nadir_pose(p) : std::nullopt);
+            auto fp = read_dji_full_pose(p);
+            if (fp) {
+                full_poses.push_back(*fp);
+            } else {
+                all_have_full_pose = false;
+            }
         }
     }
 
@@ -328,52 +340,74 @@ int main(int argc, char** argv) {
     }
 
     cv::Mat pano;
+    cv::Mat coverage;
     bool used_fallback = false;
-    auto stitcher = build_stitcher(opt);
-    const bool has_nadir = std::any_of(nadir_poses.begin(), nadir_poses.end(),
-                                      [](const auto& pose) { return pose.has_value(); });
-    cv::Ptr<TrackedSphericalWarper> tracked_warper;
-    cv::Ptr<TrackedBlender> tracked_blender;
-    const auto track_spherical_crop = [&] {
-        tracked_warper = cv::makePtr<TrackedSphericalWarper>();
-        tracked_blender = cv::makePtr<TrackedBlender>(stitcher->blender());
-        stitcher->setWarper(tracked_warper);
-        stitcher->setBlender(tracked_blender);
-    };
-    if (has_nadir && to_lower(opt.stitch_mode) != "scans"
+    std::string nadir_tile;
+
+    if (opt.use_dji_pose && all_have_full_pose && full_poses.size() == imgs.size()
+        && to_lower(opt.stitch_mode) != "scans"
         && to_lower(opt.warper) != "cylindrical" && to_lower(opt.warper) != "plane") {
-        track_spherical_crop();
-    }
-    emit_progress(25, "OpenCV 正在提取特征点并配对 (" + std::to_string(imgs.size()) + " 张)...");
-    cv::Stitcher::Status status = stitcher->estimateTransform(imgs);
-    if (status == cv::Stitcher::OK) {
-        emit_progress(55, "特征对齐完成，正在计算接缝、曝光补偿与多频带融合...");
-        status = stitcher->composePanorama(pano);
+        emit_progress(35, "已读取 DJI 云台姿态，正在执行图割最佳接缝与多频带融合...");
+        PoseStitchOutput pose_out;
+        if (stitch_with_dji_poses(imgs, full_poses, opt.exposure, opt.seam, opt.blend, opt.blend_bands, pose_out)) {
+            pano = std::move(pose_out.pano);
+            coverage = std::move(pose_out.coverage);
+            if (opt.mode == "BALL" && pose_out.nadir_index >= 0) {
+                emit_progress(82, "正在校正球面纬度并重投影正下方极点...");
+                const int idx = pose_out.nadir_index;
+                const DjiNadirPose np{full_poses[idx].pitch, full_poses[idx].roll};
+                const NadirFrame frame{imgs[idx], pose_out.nadir_K, pose_out.nadir_R, np};
+                if (reproject_dji_ball(pano, coverage, opt.out_width, {pose_out.crop, pose_out.scale}, frame)) {
+                    nadir_tile = decoded_paths[idx].filename().string();
+                }
+            }
+        }
     }
 
-    if (status != cv::Stitcher::OK && opt.fallback_default) {
-        used_fallback = true;
-        emit_progress(35, "使用默认参数重试特征匹配与融合...");
-        stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
-        stitcher->setCompositingResol(opt.comp_resol);
-        if (has_nadir) {
+    if (pano.empty()) {
+        auto stitcher = build_stitcher(opt);
+        const bool has_nadir = std::any_of(nadir_poses.begin(), nadir_poses.end(),
+                                          [](const auto& pose) { return pose.has_value(); });
+        cv::Ptr<TrackedSphericalWarper> tracked_warper;
+        cv::Ptr<TrackedBlender> tracked_blender;
+        const auto track_spherical_crop = [&] {
+            tracked_warper = cv::makePtr<TrackedSphericalWarper>();
+            tracked_blender = cv::makePtr<TrackedBlender>(stitcher->blender());
+            stitcher->setWarper(tracked_warper);
+            stitcher->setBlender(tracked_blender);
+        };
+        if (has_nadir && to_lower(opt.stitch_mode) != "scans"
+            && to_lower(opt.warper) != "cylindrical" && to_lower(opt.warper) != "plane") {
             track_spherical_crop();
         }
-        status = stitcher->estimateTransform(imgs);
+        emit_progress(25, "OpenCV 正在提取特征点并配对 (" + std::to_string(imgs.size()) + " 张)...");
+        cv::Stitcher::Status status = stitcher->estimateTransform(imgs);
         if (status == cv::Stitcher::OK) {
-            emit_progress(60, "默认参数对齐完成，正在融合全景画布...");
+            emit_progress(55, "特征对齐完成，正在计算接缝、曝光补偿与多频带融合...");
             status = stitcher->composePanorama(pano);
         }
-    }
 
-    if (status != cv::Stitcher::OK || pano.empty()) {
-        return fail_json("OpenCV Stitcher failed with status=" + std::to_string(static_cast<int>(status)));
-    }
+        if (status != cv::Stitcher::OK && opt.fallback_default) {
+            used_fallback = true;
+            emit_progress(35, "使用默认参数重试特征匹配与融合...");
+            stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
+            stitcher->setCompositingResol(opt.comp_resol);
+            if (has_nadir) {
+                track_spherical_crop();
+            }
+            status = stitcher->estimateTransform(imgs);
+            if (status == cv::Stitcher::OK) {
+                emit_progress(60, "默认参数对齐完成，正在融合全景画布...");
+                status = stitcher->composePanorama(pano);
+            }
+        }
 
-    try {
+        if (status != cv::Stitcher::OK || pano.empty()) {
+            return fail_json("OpenCV Stitcher failed with status=" + std::to_string(static_cast<int>(status)));
+        }
+
         const auto result_mask = stitcher->resultMask();
-        cv::Mat coverage = result_mask.getMat(cv::ACCESS_READ);
-        std::string nadir_tile;
+        coverage = result_mask.getMat(cv::ACCESS_READ);
         if (tracked_warper && tracked_blender) {
             emit_progress(82, "正在校正球面纬度并重投影正下方极点...");
             const auto cameras = stitcher->cameras();
@@ -396,6 +430,9 @@ int main(int argc, char** argv) {
                 }
             }
         }
+    }
+
+    try {
         emit_progress(92, "正在生成 2:1 等距柱状全景图并编码 JPEG...");
         cv::Mat equirect = normalize_panorama(pano, coverage, opt.out_width, opt.sky_blur, opt.mode == "BALL");
         std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, opt.quality};

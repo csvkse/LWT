@@ -1,6 +1,8 @@
 #include "dji_nadir.hpp"
+#include "dji_pose_stitch.hpp"
 #include "panorama.hpp"
 
+#include <cmath>
 #include <iostream>
 #include <opencv2/imgproc.hpp>
 
@@ -76,6 +78,27 @@ int main() {
     }
     if (ball.at<cv::Vec3b>(54, 82) != sky) {
         std::cerr << "BALL should fill a bounded gap below the first covered sky pixel\n";
+        return 1;
+    }
+
+    const cv::Matx33d R_nadir = dji_pose_to_cv_rotation(0.0, -90.0, 0.0);
+    if (std::abs(R_nadir(1, 2) + 1.0) > 1e-6 || std::abs(R_nadir(2, 1) - 1.0) > 1e-6) {
+        std::cerr << "Nadir rotation matrix mismatch\n";
+        return 1;
+    }
+
+    std::vector<cv::Mat> syn_imgs = {
+        cv::Mat(240, 320, CV_8UC3, cv::Scalar(120, 140, 160)),
+        cv::Mat(240, 320, CV_8UC3, cv::Scalar(125, 145, 165)),
+    };
+    std::vector<DjiFullPose> syn_poses = {
+        {0.0, 0.0, 0.0, 24.0},
+        {30.0, 0.0, 0.0, 24.0},
+    };
+    PoseStitchOutput syn_out;
+    if (!stitch_with_dji_poses(syn_imgs, syn_poses, "channels_blocks", "gc_colorgrad", "multiband", 3, syn_out)
+        || syn_out.pano.empty()) {
+        std::cerr << "Pose-guided GraphCut stitch should succeed on overlapping synthetic tiles\n";
         return 1;
     }
 
