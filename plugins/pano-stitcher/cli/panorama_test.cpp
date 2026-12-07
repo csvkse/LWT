@@ -90,17 +90,26 @@ int main() {
     std::vector<cv::Mat> syn_imgs = {
         cv::Mat(240, 320, CV_8UC3, cv::Scalar(120, 140, 160)),
         cv::Mat(240, 320, CV_8UC3, cv::Scalar(125, 145, 165)),
+        cv::Mat(240, 320, CV_8UC3, cv::Scalar(122, 142, 162)),
+        cv::Mat(240, 320, CV_8UC3, cv::Scalar(124, 144, 164)),
         cv::Mat(240, 320, CV_8UC3, cv::Scalar(110, 130, 150)),
     };
     std::vector<DjiFullPose> syn_poses = {
         {0.0, 0.0, 0.0, 24.0},
         {30.0, 0.0, 0.0, 24.0},
+        {170.0, 0.0, 0.0, 24.0},
+        {-170.0, 0.0, 0.0, 24.0},
         {35.0, -89.91, 0.0, 24.0},
     };
     PoseStitchOutput syn_out;
-    if (!stitch_with_dji_poses(syn_imgs, syn_poses, "channels_blocks", "gc_colorgrad", "multiband", 3, syn_out)
-        || syn_out.pano.empty() || syn_out.nadir_index != 2) {
-        std::cerr << "Pose-guided GraphCut stitch should exclude nadir from warper and succeed\n";
+    if (!stitch_with_dji_poses(syn_imgs, syn_poses, "channels", "gc_colorgrad", "multiband", 4, syn_out)
+        || syn_out.pano.empty() || syn_out.nadir_index != 4) {
+        std::cerr << "Pose-guided GraphCut stitch should handle +/-180 wraparound & exclude nadir\n";
+        return 1;
+    }
+    // Verify no 1px seam gap across the +/-180-deg meridian where 170 and -170 overlap
+    if (cv::countNonZero(syn_out.coverage.row(syn_out.coverage.rows / 2).colRange(0, 10)) < 10) {
+        std::cerr << "Wrap-around meridian should have continuous coverage with zero 1px crack\n";
         return 1;
     }
 

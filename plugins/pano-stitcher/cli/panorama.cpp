@@ -84,8 +84,9 @@ void fill_ball_cap(cv::Mat& canvas, const cv::Mat& coverage, int sky_blur) {
     cv::Mat edge_colors(1, canvas.cols, CV_32FC3);
     auto* colors = edge_colors.ptr<cv::Vec3f>();
     int highest_edge = canvas.rows;
+    const int max_sky_scan = std::max(1, static_cast<int>(canvas.rows * 0.45));
     for (int x = 0; x < canvas.cols; ++x) {
-        for (int y = 0; y < canvas.rows; ++y) {
+        for (int y = 0; y < max_sky_scan; ++y) {
             // A fully covered sample avoids black mixed into the resampled boundary.
             if (coverage.at<unsigned char>(y, x) == 255) {
                 edge_rows[x] = y;

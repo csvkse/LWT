@@ -191,77 +191,70 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
     std::vector<double> sorted_f = focals;
     std::sort(sorted_f.begin(), sorted_f.end());
     const float warped_scale = static_cast<float>(sorted_f[sorted_f.size() / 2]);
+    const int full_w = std::max(64, static_cast<int>(std::lround(2.0 * 3.14159265358979323846 * warped_scale)));
 
     cv::detail::SphericalWarper warper(warped_scale);
-    std::vector<cv::Point> corners(m);
-    std::vector<cv::Size> sizes(m);
-    std::vector<cv::UMat> images_warped(m);
-    std::vector<cv::UMat> masks_warped(m);
+    std::vector<cv::Point> raw_corners(m);
+    std::vector<cv::Size> raw_sizes(m);
+    std::vector<cv::UMat> raw_images(m);
+    std::vector<cv::UMat> raw_masks(m);
 
     for (std::size_t k = 0; k < m; ++k) {
         const std::size_t i = ring_indices[k];
         cv::Mat mask(imgs[i].size(), CV_8U, cv::Scalar(255));
-        corners[k] = warper.warp(imgs[i], Ks[i], Rs[i], cv::INTER_LINEAR, cv::BORDER_REFLECT, images_warped[k]);
-        warper.warp(mask, Ks[i], Rs[i], cv::INTER_NEAREST, cv::BORDER_CONSTANT, masks_warped[k]);
-        sizes[k] = images_warped[k].size();
+        raw_corners[k] = warper.warp(imgs[i], Ks[i], Rs[i], cv::INTER_LINEAR, cv::BORDER_REFLECT, raw_images[k]);
+        warper.warp(mask, Ks[i], Rs[i], cv::INTER_NEAREST, cv::BORDER_CONSTANT, raw_masks[k]);
+        raw_sizes[k] = raw_images[k].size();
     }
 
-    // Exposure compensation (guard against wrap-around seam tiles causing BlocksCompensator OOM)
-    bool has_wide_wrap = false;
+    // Seam finding & exposure gain at ~0.15 MP scale so GraphCut & Compensator stay fast (<1s) and <50MB
+    const double target_seam_area = 150000.0;
+    const double avg_area = static_cast<double>(imgs[ring_indices[0]].cols) * imgs[ring_indices[0]].rows;
+    const float seam_ratio = static_cast<float>(std::min(1.0, std::sqrt(target_seam_area / std::max(1.0, avg_area))));
+    const float seam_scale = warped_scale * seam_ratio;
+
+    cv::detail::SphericalWarper seam_warper(seam_scale);
+    std::vector<cv::Point> seam_corners(m);
+    std::vector<cv::UMat> seam_imgs(m);
+    std::vector<cv::UMat> seam_imgs_f(m);
+    std::vector<cv::UMat> seam_masks(m);
+
     for (std::size_t k = 0; k < m; ++k) {
-        if (sizes[k].width > 4096) {
-            has_wide_wrap = true;
-            break;
-        }
+        const std::size_t i = ring_indices[k];
+        cv::Mat small_img;
+        const cv::Size small_sz(
+            std::max(16, static_cast<int>(std::lround(imgs[i].cols * seam_ratio))),
+            std::max(16, static_cast<int>(std::lround(imgs[i].rows * seam_ratio))));
+        cv::resize(imgs[i], small_img, small_sz, 0, 0, cv::INTER_AREA);
+        cv::Mat K_small = Ks[i].clone();
+        K_small.at<float>(0, 0) *= seam_ratio;
+        K_small.at<float>(1, 1) *= seam_ratio;
+        K_small.at<float>(0, 2) *= seam_ratio;
+        K_small.at<float>(1, 2) *= seam_ratio;
+
+        seam_corners[k] = seam_warper.warp(small_img, K_small, Rs[i], cv::INTER_LINEAR, cv::BORDER_REFLECT, seam_imgs[k]);
+        seam_imgs[k].convertTo(seam_imgs_f[k], CV_32F);
+        cv::Mat small_mask(small_sz, CV_8U, cv::Scalar(255));
+        seam_warper.warp(small_mask, K_small, Rs[i], cv::INTER_NEAREST, cv::BORDER_CONSTANT, seam_masks[k]);
     }
+
+    // Exposure compensation computed on fast 0.15MP images, then applied to full-res warped images
     const std::string ex = lower_str(exposure_mode);
     int comp_type = cv::detail::ExposureCompensator::CHANNELS;
     if (ex == "none") comp_type = cv::detail::ExposureCompensator::NO;
-    else if (ex == "gain") comp_type = cv::detail::ExposureCompensator::GAIN;
-    else if (ex == "gain_blocks") comp_type = has_wide_wrap ? cv::detail::ExposureCompensator::GAIN : cv::detail::ExposureCompensator::GAIN_BLOCKS;
-    else if (ex == "channels_blocks") comp_type = has_wide_wrap ? cv::detail::ExposureCompensator::CHANNELS : cv::detail::ExposureCompensator::CHANNELS_BLOCKS;
+    else if (ex == "gain" || ex == "gain_blocks") comp_type = cv::detail::ExposureCompensator::GAIN;
 
     if (comp_type != cv::detail::ExposureCompensator::NO) {
         auto compensator = cv::detail::ExposureCompensator::createDefault(comp_type);
-        compensator->feed(corners, images_warped, masks_warped);
+        compensator->feed(seam_corners, seam_imgs, seam_masks);
         for (std::size_t k = 0; k < m; ++k) {
-            compensator->apply(static_cast<int>(k), corners[k], images_warped[k], masks_warped[k]);
+            compensator->apply(static_cast<int>(k), raw_corners[k], raw_images[k], raw_masks[k]);
         }
     }
 
-    // Seam finding at ~0.1 MP scale (matching OpenCV Stitcher::seam_est_resol) so GraphCut GCGraph stays <50MB and <0.5s
+    // Seam finding (GraphCut routes seams around buildings/roofs to eliminate parallax ghosting)
     const std::string sm = lower_str(seam_mode);
     if (sm != "none") {
-        const double target_seam_area = 100000.0;
-        const double avg_area = static_cast<double>(imgs[ring_indices[0]].cols) * imgs[ring_indices[0]].rows;
-        const float seam_ratio = static_cast<float>(std::min(1.0, std::sqrt(target_seam_area / std::max(1.0, avg_area))));
-        const float seam_scale = warped_scale * seam_ratio;
-
-        cv::detail::SphericalWarper seam_warper(seam_scale);
-        std::vector<cv::Point> seam_corners(m);
-        std::vector<cv::UMat> seam_imgs_f(m);
-        std::vector<cv::UMat> seam_masks(m);
-
-        for (std::size_t k = 0; k < m; ++k) {
-            const std::size_t i = ring_indices[k];
-            cv::Mat small_img;
-            const cv::Size small_sz(
-                std::max(16, static_cast<int>(std::lround(imgs[i].cols * seam_ratio))),
-                std::max(16, static_cast<int>(std::lround(imgs[i].rows * seam_ratio))));
-            cv::resize(imgs[i], small_img, small_sz, 0, 0, cv::INTER_AREA);
-            cv::Mat K_small = Ks[i].clone();
-            K_small.at<float>(0, 0) *= seam_ratio;
-            K_small.at<float>(1, 1) *= seam_ratio;
-            K_small.at<float>(0, 2) *= seam_ratio;
-            K_small.at<float>(1, 2) *= seam_ratio;
-
-            cv::UMat warped_small;
-            seam_corners[k] = seam_warper.warp(small_img, K_small, Rs[i], cv::INTER_LINEAR, cv::BORDER_REFLECT, warped_small);
-            warped_small.convertTo(seam_imgs_f[k], CV_32F);
-            cv::Mat small_mask(small_sz, CV_8U, cv::Scalar(255));
-            seam_warper.warp(small_mask, K_small, Rs[i], cv::INTER_NEAREST, cv::BORDER_CONSTANT, seam_masks[k]);
-        }
-
         cv::Ptr<cv::detail::SeamFinder> seam_finder;
         if (sm == "voronoi") {
             seam_finder = cv::makePtr<cv::detail::VoronoiSeamFinder>();
@@ -272,11 +265,99 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         }
         seam_finder->find(seam_imgs_f, seam_corners, seam_masks);
 
+        cv::Mat dilate_kernel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
         for (std::size_t k = 0; k < m; ++k) {
-            cv::Mat upscaled_seam;
-            cv::resize(seam_masks[k].getMat(cv::ACCESS_READ), upscaled_seam, sizes[k], 0, 0, cv::INTER_NEAREST);
-            cv::bitwise_and(upscaled_seam, masks_warped[k].getMat(cv::ACCESS_READ), upscaled_seam);
-            upscaled_seam.copyTo(masks_warped[k]);
+            cv::Mat sm_mat = seam_masks[k].getMat(cv::ACCESS_READ);
+            cv::Mat sm_up;
+            const cv::Size expected_up(
+                std::max(1, static_cast<int>(std::lround(sm_mat.cols / seam_ratio))),
+                std::max(1, static_cast<int>(std::lround(sm_mat.rows / seam_ratio))));
+            cv::resize(sm_mat, sm_up, expected_up, 0, 0, cv::INTER_NEAREST);
+            // Dilate 1px on all sides (2px overlap between adjacent tiles) to eliminate 1px seam cracks
+            cv::dilate(sm_up, sm_up, dilate_kernel);
+
+            cv::Mat aligned = cv::Mat::zeros(raw_sizes[k], CV_8U);
+            const int dx = static_cast<int>(std::lround(seam_corners[k].x / seam_ratio)) - raw_corners[k].x;
+            const int dy = static_cast<int>(std::lround(seam_corners[k].y / seam_ratio)) - raw_corners[k].y;
+            const cv::Rect src_rect(0, 0, sm_up.cols, sm_up.rows);
+            const cv::Rect moved(dx, dy, sm_up.cols, sm_up.rows);
+            const cv::Rect dst_clip = moved & cv::Rect(0, 0, aligned.cols, aligned.rows);
+            if (dst_clip.width > 0 && dst_clip.height > 0) {
+                const cv::Rect src_clip(dst_clip.x - dx, dst_clip.y - dy, dst_clip.width, dst_clip.height);
+                sm_up(src_clip).copyTo(aligned(dst_clip));
+            }
+            cv::bitwise_and(aligned, raw_masks[k].getMat(cv::ACCESS_READ), aligned);
+            aligned.copyTo(raw_masks[k]);
+        }
+    }
+
+    // Split wide +/-180-deg wrap-around tiles into compact left/right pieces and add 64px wrap margin
+    // so MultiBandBlender never allocates an 8000px sparse box and blends seamlessly across the 360-deg seam.
+    std::vector<cv::Point> corners;
+    std::vector<cv::Size> sizes;
+    std::vector<cv::Mat> feed_imgs;
+    std::vector<cv::Mat> feed_masks;
+
+    const int wrap_pad = 64;
+    const int half_w = full_w / 2;
+
+    for (std::size_t k = 0; k < m; ++k) {
+        cv::Mat img_m = raw_images[k].getMat(cv::ACCESS_READ);
+        cv::Mat mask_m = raw_masks[k].getMat(cv::ACCESS_READ);
+        const int cx = raw_corners[k].x;
+        const int cy = raw_corners[k].y;
+
+        if (img_m.cols > static_cast<int>(full_w * 0.55)) {
+            // Find the wide empty gap inside the wrap-around tile and emit left & right active halves
+            cv::Mat col_max;
+            cv::reduce(mask_m, col_max, 0, cv::REDUCE_MAX);
+            int gap_start = -1, gap_end = -1;
+            int cur_s = -1;
+            for (int x = 0; x < col_max.cols; ++x) {
+                if (col_max.at<unsigned char>(0, x) == 0) {
+                    if (cur_s < 0) cur_s = x;
+                } else if (cur_s >= 0) {
+                    if (x - cur_s > gap_end - gap_start) { gap_start = cur_s; gap_end = x; }
+                    cur_s = -1;
+                }
+            }
+            if (gap_start > 0 && gap_end > gap_start) {
+                cv::Rect r_left(0, 0, gap_start, img_m.rows);
+                corners.emplace_back(cx, cy);
+                sizes.push_back(r_left.size());
+                feed_imgs.push_back(img_m(r_left).clone());
+                feed_masks.push_back(mask_m(r_left).clone());
+
+                cv::Rect r_right(gap_end, 0, img_m.cols - gap_end, img_m.rows);
+                corners.emplace_back(cx + gap_end, cy);
+                sizes.push_back(r_right.size());
+                feed_imgs.push_back(img_m(r_right).clone());
+                feed_masks.push_back(mask_m(r_right).clone());
+                continue;
+            }
+        }
+        corners.emplace_back(cx, cy);
+        sizes.push_back(img_m.size());
+        feed_imgs.push_back(img_m.clone());
+        feed_masks.push_back(mask_m.clone());
+    }
+
+    // Duplicate boundary slices wrapped by +/- full_w so +/-180 deg seam has full pyramid overlap
+    const std::size_t base_count = feed_imgs.size();
+    for (std::size_t k = 0; k < base_count; ++k) {
+        const int x0 = corners[k].x;
+        const int x1 = x0 + sizes[k].width;
+        if (x0 < -half_w + wrap_pad) {
+            corners.emplace_back(x0 + full_w, corners[k].y);
+            sizes.push_back(sizes[k]);
+            feed_imgs.push_back(feed_imgs[k]);
+            feed_masks.push_back(feed_masks[k]);
+        }
+        if (x1 > half_w - wrap_pad) {
+            corners.emplace_back(x0 - full_w, corners[k].y);
+            sizes.push_back(sizes[k]);
+            feed_imgs.push_back(feed_imgs[k]);
+            feed_masks.push_back(feed_masks[k]);
         }
     }
 
@@ -296,19 +377,29 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
     }
     blender->prepare(dst_roi);
 
-    for (std::size_t k = 0; k < m; ++k) {
+    for (std::size_t k = 0; k < feed_imgs.size(); ++k) {
         cv::Mat img_s;
-        images_warped[k].convertTo(img_s, CV_16S);
-        blender->feed(img_s, masks_warped[k], corners[k]);
-        images_warped[k].release();
-        masks_warped[k].release();
+        feed_imgs[k].convertTo(img_s, CV_16S);
+        blender->feed(img_s, feed_masks[k], corners[k]);
     }
 
     cv::Mat result_s, result_mask;
     blender->blend(result_s, result_mask);
-    result_s.convertTo(out.pano, CV_8U);
-    out.coverage = result_mask;
-    out.crop = dst_roi;
+    cv::Mat blended_u8;
+    result_s.convertTo(blended_u8, CV_8U);
+
+    // Crop horizontally back to the exact [-half_w, -half_w + full_w) 360-degree span
+    const int crop_x = (-half_w) - dst_roi.x;
+    if (crop_x >= 0 && crop_x + full_w <= blended_u8.cols && full_w > 64) {
+        cv::Rect exact_360(crop_x, 0, full_w, blended_u8.rows);
+        out.pano = blended_u8(exact_360).clone();
+        out.coverage = result_mask(exact_360).clone();
+        out.crop = cv::Rect(-half_w, dst_roi.y, full_w, blended_u8.rows);
+    } else {
+        out.pano = blended_u8;
+        out.coverage = result_mask;
+        out.crop = dst_roi;
+    }
     out.scale = warped_scale;
     out.nadir_index = (lowest_pitch <= -75.0) ? nadir_idx : -1;
     if (out.nadir_index >= 0) {
