@@ -280,7 +280,10 @@
           </div>
 
           <div id="dji-batch-bar" class="dji-batch-bar hidden">
-            <span id="dji-selection-summary" class="text-xs" style="color:#94a3b8;">已选 0 / 0</span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span id="dji-selection-summary" class="text-xs" style="color:#94a3b8;">已选 0 / 0</span>
+              <label class="dji-only26-toggle"><input id="dji-only-26" type="checkbox" checked /> 仅看 26 张全景</label>
+            </div>
             <div style="display:flex;gap:6px;">
               <button type="button" id="btn-dji-select-unimported" class="btn btn-sm btn-secondary">仅选未导入</button>
               <button type="button" id="btn-dji-select-all" class="btn btn-sm btn-secondary">全选</button>

@@ -106,6 +106,7 @@ const djiOptSeam = document.getElementById('dji-opt-seam');
 const djiOptOutW = document.getElementById('dji-opt-out-w');
 const djiOptWave = document.getElementById('dji-opt-wave');
 const djiOptQuality = document.getElementById('dji-opt-quality');
+const djiOnly26Check = document.getElementById('dji-only-26');
 
 const DJI_STITCH_PRESETS = {
   balanced: {
@@ -1083,17 +1084,29 @@ async function fetchExistingItemNames() {
   return names;
 }
 
+function getVisibleDjiTasks() {
+  const only26 = Boolean(djiOnly26Check?.checked);
+  if (!only26) return djiState.tasks;
+  return djiState.tasks.filter((t) => t.needsParentDir || (t.tiles?.length || 0) === 26);
+}
+
 function updateDjiSelectionUi() {
-  const actionable = djiState.tasks.filter((t) => !t.needsParentDir);
-  djiBatchBar.classList.toggle('hidden', actionable.length === 0);
-  djiSelectionSummary.textContent = `已选 ${djiState.selectedIds.size} / ${actionable.length} 组`;
+  const allActionable = djiState.tasks.filter((t) => !t.needsParentDir);
+  const visible = getVisibleDjiTasks();
+  const visibleActionable = visible.filter((t) => !t.needsParentDir);
+  const filteredOut = allActionable.length - visibleActionable.length;
+  djiBatchBar.classList.toggle('hidden', allActionable.length === 0);
+  djiSelectionSummary.textContent = filteredOut > 0
+    ? `已选 ${djiState.selectedIds.size} / ${visibleActionable.length} 组 (已过滤 ${filteredOut} 组非26张)`
+    : `已选 ${djiState.selectedIds.size} / ${visibleActionable.length} 组`;
   btnStartDjiMerge.disabled = djiState.merging || djiState.selectedIds.size === 0;
 }
 
 function renderDjiTasks() {
   djiTaskList.innerHTML = '';
-  const actionable = djiState.tasks.filter((t) => !t.needsParentDir);
-  const stubOnly = djiState.tasks.filter((t) => t.needsParentDir);
+  const visible = getVisibleDjiTasks();
+  const actionable = visible.filter((t) => !t.needsParentDir);
+  const stubOnly = visible.filter((t) => t.needsParentDir);
 
   if (stubOnly.length > 0 && actionable.length === 0) {
     djiGuideBox.innerHTML = `检测到 DJI 跳转存根（如 <b>${stubOnly[0].htmlName}</b>，目标目录 <code>${stubOnly[0].targetFolder}</code>）。请选择包含 <code>100MEDIA</code> 与 <code>PANORAMA</code> 的上一级父目录（如 <code>26.12.2</code>）。`;
@@ -1102,13 +1115,15 @@ function renderDjiTasks() {
     djiGuideBox.classList.add('hidden');
   }
 
-  if (djiState.tasks.length === 0) {
-    djiTaskList.innerHTML = '<div class="gallery-stats">未发现可合并的 DJI HTML 或瓦片目录</div>';
+  if (visible.length === 0) {
+    djiTaskList.innerHTML = djiState.tasks.length > 0
+      ? '<div class="gallery-stats">当前目录下没有 26 张全景组（可取消勾选「仅看 26 张全景」查看全部）</div>'
+      : '<div class="gallery-stats">未发现可合并的 DJI HTML 或瓦片目录</div>';
     updateDjiSelectionUi();
     return;
   }
 
-  for (const t of djiState.tasks) {
+  for (const t of visible) {
     const row = document.createElement('div');
     row.className = 'dji-task-row';
 
@@ -1168,9 +1183,9 @@ async function handleDjiSelection(fileList) {
       t.alreadyImported = existingNames.has(t.title.trim().toLowerCase());
     }
     djiState.tasks = tasks;
-    // Default-select only valid, unimported tasks
+    // Default-select only valid, visible, unimported tasks
     djiState.selectedIds = new Set(
-      tasks.filter((t) => !t.needsParentDir && !t.alreadyImported).map((t) => t.id),
+      getVisibleDjiTasks().filter((t) => !t.needsParentDir && !t.alreadyImported).map((t) => t.id),
     );
     renderDjiTasks();
   } catch (err) {
@@ -1186,7 +1201,7 @@ btnCancelDji.addEventListener('click', closeDjiModal);
 btnDjiSelectUnimported.addEventListener('click', () => {
   if (djiState.merging) return;
   djiState.selectedIds = new Set(
-    djiState.tasks.filter((t) => !t.needsParentDir && !t.alreadyImported).map((t) => t.id),
+    getVisibleDjiTasks().filter((t) => !t.needsParentDir && !t.alreadyImported).map((t) => t.id),
   );
   renderDjiTasks();
 });
@@ -1194,8 +1209,17 @@ btnDjiSelectUnimported.addEventListener('click', () => {
 btnDjiSelectAll.addEventListener('click', () => {
   if (djiState.merging) return;
   djiState.selectedIds = new Set(
-    djiState.tasks.filter((t) => !t.needsParentDir).map((t) => t.id),
+    getVisibleDjiTasks().filter((t) => !t.needsParentDir).map((t) => t.id),
   );
+  renderDjiTasks();
+});
+
+djiOnly26Check.addEventListener('change', () => {
+  if (djiState.merging) return;
+  const visibleIds = new Set(getVisibleDjiTasks().filter((t) => !t.needsParentDir).map((t) => t.id));
+  for (const id of [...djiState.selectedIds]) {
+    if (!visibleIds.has(id)) djiState.selectedIds.delete(id);
+  }
   renderDjiTasks();
 });
 
