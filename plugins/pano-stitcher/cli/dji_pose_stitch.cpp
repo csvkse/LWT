@@ -341,19 +341,37 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         feed_masks.push_back(mask_m.clone());
     }
 
-    // Duplicate boundary slices wrapped by +/- full_w so +/-180 deg seam has full pyramid overlap
+    // Match the exact wrapped 360-degree span emitted by SphericalWarper (avoids 1px crack from 2*pi*scale rounding)
+    int span_x0 = -full_w / 2;
+    int span_w = full_w;
+    if (!raw_corners.empty()) {
+        int min_rx = raw_corners[0].x;
+        int max_rx = raw_corners[0].x + raw_sizes[0].width;
+        for (std::size_t k = 1; k < m; ++k) {
+            min_rx = std::min(min_rx, raw_corners[k].x);
+            max_rx = std::max(max_rx, raw_corners[k].x + raw_sizes[k].width);
+        }
+        const int actual_span = max_rx - min_rx;
+        if (actual_span >= full_w - 4 && actual_span <= full_w + 4) {
+            span_x0 = min_rx;
+            span_w = actual_span;
+        }
+    }
+
+    // Duplicate boundary slices wrapped by +/- span_w so +/-180 deg seam has full pyramid overlap
     const std::size_t base_count = feed_imgs.size();
+    const int span_x1 = span_x0 + span_w;
     for (std::size_t k = 0; k < base_count; ++k) {
         const int x0 = corners[k].x;
         const int x1 = x0 + sizes[k].width;
-        if (x0 < -half_w + wrap_pad) {
-            corners.emplace_back(x0 + full_w, corners[k].y);
+        if (x0 < span_x0 + wrap_pad) {
+            corners.emplace_back(x0 + span_w, corners[k].y);
             sizes.push_back(sizes[k]);
             feed_imgs.push_back(feed_imgs[k]);
             feed_masks.push_back(feed_masks[k]);
         }
-        if (x1 > half_w - wrap_pad) {
-            corners.emplace_back(x0 - full_w, corners[k].y);
+        if (x1 > span_x1 - wrap_pad) {
+            corners.emplace_back(x0 - span_w, corners[k].y);
             sizes.push_back(sizes[k]);
             feed_imgs.push_back(feed_imgs[k]);
             feed_masks.push_back(feed_masks[k]);
@@ -387,13 +405,13 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
     cv::Mat blended_u8;
     result_s.convertTo(blended_u8, CV_8U);
 
-    // Crop horizontally back to the exact [-half_w, -half_w + full_w) 360-degree span
-    const int crop_x = (-half_w) - dst_roi.x;
-    if (crop_x >= 0 && crop_x + full_w <= blended_u8.cols && full_w > 64) {
-        cv::Rect exact_360(crop_x, 0, full_w, blended_u8.rows);
+    // Crop horizontally back to the exact [span_x0, span_x0 + span_w) 360-degree span
+    const int crop_x = span_x0 - dst_roi.x;
+    if (crop_x >= 0 && crop_x + span_w <= blended_u8.cols && span_w > 64) {
+        cv::Rect exact_360(crop_x, 0, span_w, blended_u8.rows);
         out.pano = blended_u8(exact_360).clone();
         out.coverage = result_mask(exact_360).clone();
-        out.crop = cv::Rect(-half_w, dst_roi.y, full_w, blended_u8.rows);
+        out.crop = cv::Rect(span_x0, dst_roi.y, span_w, blended_u8.rows);
     } else {
         out.pano = blended_u8;
         out.coverage = result_mask;
