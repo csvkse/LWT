@@ -150,6 +150,7 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
 
     int nadir_idx = -1;
     double lowest_pitch = 999.0;
+    std::vector<std::size_t> ring_indices;
 
     for (std::size_t i = 0; i < n; ++i) {
         const double w = static_cast<double>(imgs[i].cols);
@@ -174,6 +175,16 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
             lowest_pitch = poses[i].pitch;
             nadir_idx = static_cast<int>(i);
         }
+        // Exclude polar tiles (|pitch| > 75 deg) from SphericalWarper to avoid pole ROI singularity;
+        // nadir tile is reprojected cleanly afterward via reproject_dji_ball().
+        if (std::abs(poses[i].pitch) <= 75.0) {
+            ring_indices.push_back(i);
+        }
+    }
+
+    const std::size_t m = ring_indices.size();
+    if (m < 2) {
+        return false;
     }
 
     std::vector<double> sorted_f = focals;
@@ -181,18 +192,19 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
     const float warped_scale = static_cast<float>(sorted_f[sorted_f.size() / 2]);
 
     cv::detail::SphericalWarper warper(warped_scale);
-    std::vector<cv::Point> corners(n);
-    std::vector<cv::Size> sizes(n);
-    std::vector<cv::UMat> images_warped(n);
-    std::vector<cv::UMat> images_warped_f(n);
-    std::vector<cv::UMat> masks_warped(n);
+    std::vector<cv::Point> corners(m);
+    std::vector<cv::Size> sizes(m);
+    std::vector<cv::UMat> images_warped(m);
+    std::vector<cv::UMat> images_warped_f(m);
+    std::vector<cv::UMat> masks_warped(m);
 
-    for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t k = 0; k < m; ++k) {
+        const std::size_t i = ring_indices[k];
         cv::Mat mask(imgs[i].size(), CV_8U, cv::Scalar(255));
-        corners[i] = warper.warp(imgs[i], Ks[i], Rs[i], cv::INTER_LINEAR, cv::BORDER_REFLECT, images_warped[i]);
-        warper.warp(mask, Ks[i], Rs[i], cv::INTER_NEAREST, cv::BORDER_CONSTANT, masks_warped[i]);
-        sizes[i] = images_warped[i].size();
-        images_warped[i].convertTo(images_warped_f[i], CV_32F);
+        corners[k] = warper.warp(imgs[i], Ks[i], Rs[i], cv::INTER_LINEAR, cv::BORDER_REFLECT, images_warped[k]);
+        warper.warp(mask, Ks[i], Rs[i], cv::INTER_NEAREST, cv::BORDER_CONSTANT, masks_warped[k]);
+        sizes[k] = images_warped[k].size();
+        images_warped[k].convertTo(images_warped_f[k], CV_32F);
     }
 
     // Exposure compensation
@@ -206,8 +218,8 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
     if (comp_type != cv::detail::ExposureCompensator::NO) {
         auto compensator = cv::detail::ExposureCompensator::createDefault(comp_type);
         compensator->feed(corners, images_warped, masks_warped);
-        for (std::size_t i = 0; i < n; ++i) {
-            compensator->apply(static_cast<int>(i), corners[i], images_warped[i], masks_warped[i]);
+        for (std::size_t k = 0; k < m; ++k) {
+            compensator->apply(static_cast<int>(k), corners[k], images_warped[k], masks_warped[k]);
         }
     }
 
@@ -225,8 +237,11 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         seam_finder->find(images_warped_f, corners, masks_warped);
     }
 
-    // Multi-band blending
+    // Multi-band blending with ROI safety bound
     const cv::Rect dst_roi = cv::detail::resultRoi(corners, sizes);
+    if (dst_roi.width <= 0 || dst_roi.height <= 0 || static_cast<double>(dst_roi.width) * dst_roi.height > 150000000.0) {
+        return false;
+    }
     cv::Ptr<cv::detail::Blender> blender;
     const std::string bl = lower_str(blend_mode);
     if (bl == "none") {
@@ -238,13 +253,13 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
     }
     blender->prepare(dst_roi);
 
-    for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t k = 0; k < m; ++k) {
         cv::Mat img_s;
-        images_warped[i].convertTo(img_s, CV_16S);
-        blender->feed(img_s, masks_warped[i], corners[i]);
-        images_warped[i].release();
-        images_warped_f[i].release();
-        masks_warped[i].release();
+        images_warped[k].convertTo(img_s, CV_16S);
+        blender->feed(img_s, masks_warped[k], corners[k]);
+        images_warped[k].release();
+        images_warped_f[k].release();
+        masks_warped[k].release();
     }
 
     cv::Mat result_s, result_mask;
