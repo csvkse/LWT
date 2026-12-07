@@ -110,7 +110,6 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/pano-stitch-cli-v') || inputs.publish_release == true
     runs-on: ubuntu-24.04
-    if: inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -121,6 +120,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('pano-stitch-cli-v{0}', inputs.opencv_version || '4.10.0') }}
-          files: |
-            dist/pano-stitch-cli-linux-amd64
-            dist/pano-stitch-cli-linux-arm64
+          files: dist/pano-stitch-cli-linux-*
