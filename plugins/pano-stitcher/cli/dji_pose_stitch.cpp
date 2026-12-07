@@ -417,6 +417,36 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         out.coverage = result_mask;
         out.crop = dst_roi;
     }
+    // Close any 1-2px horizontal seam crack (including across the +/-180 deg col=0 <-> col=w-1 boundary)
+    if (!out.pano.empty() && out.coverage.size() == out.pano.size()) {
+        const int w = out.pano.cols;
+        const int h = out.pano.rows;
+        for (int y = 0; y < h; ++y) {
+            auto* prow = out.pano.ptr<cv::Vec3b>(y);
+            auto* mrow = out.coverage.ptr<unsigned char>(y);
+            for (int x = 0; x < w; ++x) {
+                if (mrow[x] != 0) continue;
+                int lx = -1, rx = -1;
+                for (int d = 1; d <= 2; ++d) {
+                    const int cx = (x - d + w) % w;
+                    if (mrow[cx] > 0) { lx = cx; break; }
+                }
+                for (int d = 1; d <= 2; ++d) {
+                    const int cx = (x + d) % w;
+                    if (mrow[cx] > 0) { rx = cx; break; }
+                }
+                if (lx >= 0 && rx >= 0) {
+                    const cv::Vec3f c = (cv::Vec3f(prow[lx]) + cv::Vec3f(prow[rx])) * 0.5f;
+                    prow[x] = cv::Vec3b(
+                        static_cast<unsigned char>(std::clamp(std::lround(c[0]), 0l, 255l)),
+                        static_cast<unsigned char>(std::clamp(std::lround(c[1]), 0l, 255l)),
+                        static_cast<unsigned char>(std::clamp(std::lround(c[2]), 0l, 255l)));
+                    mrow[x] = 255;
+                }
+            }
+        }
+    }
+
     out.scale = warped_scale;
     out.nadir_index = (lowest_pitch <= -75.0) ? nadir_idx : -1;
     if (out.nadir_index >= 0) {
