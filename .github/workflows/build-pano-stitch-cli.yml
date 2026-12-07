@@ -26,7 +26,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    if: inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +45,7 @@ jobs:
           platforms: arm64
 
       - name: Build static OpenCV & pano-stitch-cli inside Alpine (${{ matrix.arch }})
+        if: inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch
         env:
           OPENCV_VER: ${{ inputs.opencv_version || '4.10.0' }}
           TARGET_ARCH: ${{ matrix.arch }}
@@ -101,6 +101,7 @@ jobs:
             '
 
       - name: Upload artifact
+        if: inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch
         uses: actions/upload-artifact@v4
         with:
           name: pano-stitch-cli-linux-${{ matrix.arch }}
