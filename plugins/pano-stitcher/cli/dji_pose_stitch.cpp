@@ -265,7 +265,7 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         }
         seam_finder->find(seam_imgs_f, seam_corners, seam_masks);
 
-        cv::Mat dilate_kernel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+        cv::Mat dilate_kernel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(5, 5));
         for (std::size_t k = 0; k < m; ++k) {
             cv::Mat sm_mat = seam_masks[k].getMat(cv::ACCESS_READ);
             cv::Mat sm_up;
@@ -273,19 +273,18 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
                 std::max(1, static_cast<int>(std::lround(sm_mat.cols / seam_ratio))),
                 std::max(1, static_cast<int>(std::lround(sm_mat.rows / seam_ratio))));
             cv::resize(sm_mat, sm_up, expected_up, 0, 0, cv::INTER_NEAREST);
-            // Dilate 1px on all sides (2px overlap between adjacent tiles) to eliminate 1px seam cracks
-            cv::dilate(sm_up, sm_up, dilate_kernel);
 
             cv::Mat aligned = cv::Mat::zeros(raw_sizes[k], CV_8U);
             const int dx = static_cast<int>(std::lround(seam_corners[k].x / seam_ratio)) - raw_corners[k].x;
             const int dy = static_cast<int>(std::lround(seam_corners[k].y / seam_ratio)) - raw_corners[k].y;
-            const cv::Rect src_rect(0, 0, sm_up.cols, sm_up.rows);
             const cv::Rect moved(dx, dy, sm_up.cols, sm_up.rows);
             const cv::Rect dst_clip = moved & cv::Rect(0, 0, aligned.cols, aligned.rows);
             if (dst_clip.width > 0 && dst_clip.height > 0) {
                 const cv::Rect src_clip(dst_clip.x - dx, dst_clip.y - dy, dst_clip.width, dst_clip.height);
                 sm_up(src_clip).copyTo(aligned(dst_clip));
             }
+            // Dilate after alignment so +/-1px seam_ratio quantization at col=0 / row=0 never leaves a 1px crack
+            cv::dilate(aligned, aligned, dilate_kernel);
             cv::bitwise_and(aligned, raw_masks[k].getMat(cv::ACCESS_READ), aligned);
             aligned.copyTo(raw_masks[k]);
         }
