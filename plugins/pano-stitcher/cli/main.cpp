@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <sstream>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include <opencv2/core.hpp>
+#include <opencv2/features2d.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/stitching.hpp>
@@ -15,17 +17,38 @@ namespace fs = std::filesystem;
 
 namespace {
 
+struct StitchOptions {
+    std::string input_dir;
+    std::string output_path;
+    std::string mode = "BALL";               // BALL | SECTOR
+    std::string stitch_mode = "panorama";    // panorama | scans
+    int out_width = 4096;
+    int max_tile_width = 1280;               // 0 = keep original resolution
+    int quality = 92;                        // JPEG quality 1..100
+    int sky_blur = 51;                       // odd kernel width for sky/border blur
+    double reg_resol = 0.6;                  // registration megapixel (-1 = orig)
+    double seam_resol = 0.1;                 // seam estimation megapixel
+    double comp_resol = 1.0;                 // compositing megapixel (-1 = orig)
+    double conf_thresh = 0.8;                // pano confidence threshold
+    std::string finder = "orb";              // orb | akaze | brisk
+    int nfeatures = 1500;                    // ORB max keypoints
+    std::string warper = "spherical";        // spherical | cylindrical | plane
+    std::string wave_correct = "horiz";      // horiz | vert | none
+    std::string seam = "gc_color";           // gc_color | gc_colorgrad | voronoi | none
+    std::string exposure = "gain_blocks";    // gain_blocks | gain | channels | channels_blocks | none
+    std::string blend = "multiband";         // multiband | feather | none
+    int blend_bands = 5;                     // MultiBandBlender pyramid bands
+    double feather_sharpness = 0.02;         // FeatherBlender sharpness
+    bool fallback_default = true;            // retry with default Stitcher on failure
+};
+
 std::string to_upper(std::string s) {
-    for (char& c : s) {
-        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    }
+    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
 }
 
 std::string to_lower(std::string s) {
-    for (char& c : s) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
 }
 
@@ -49,18 +72,46 @@ int fail_json(const std::string& msg, int code = 1) {
     return code;
 }
 
-cv::Mat fill_vertical_band(const cv::Mat& border_row, int target_h, int out_w) {
+void print_help() {
+    std::cout <<
+        "Usage: pano-stitch-cli --input-dir <dir> --output <out.jpg> [options]\n"
+        "  --mode <BALL|SECTOR>                Output vertical anchoring (default: BALL)\n"
+        "  --stitch-mode <panorama|scans>      OpenCV Stitcher mode (default: panorama)\n"
+        "  --out-width <int>                   2:1 output width (default: 4096)\n"
+        "  --max-tile-width <int>              Pre-resize tile width cap, 0=off (default: 1280)\n"
+        "  --quality <1..100>                  JPEG quality (default: 92)\n"
+        "  --sky-blur <int>                    Odd Gaussian blur width for zenith cap (default: 51)\n"
+        "  --reg-resol <double>                Registration Mpx, -1=orig (default: 0.6)\n"
+        "  --seam-resol <double>               Seam estimation Mpx (default: 0.1)\n"
+        "  --comp-resol <double>               Compositing Mpx, -1=orig (default: 1.0)\n"
+        "  --conf-thresh <double>              Pano confidence threshold (default: 0.8)\n"
+        "  --finder <orb|akaze|brisk>          Feature detector (default: orb)\n"
+        "  --nfeatures <int>                   ORB max keypoints (default: 1500)\n"
+        "  --warper <spherical|cylindrical|plane> Projection warper (default: spherical)\n"
+        "  --wave-correct <horiz|vert|none>    Wave correction mode (default: horiz)\n"
+        "  --seam <gc_color|gc_colorgrad|voronoi|none> Seam finder (default: gc_color)\n"
+        "  --exposure <gain_blocks|gain|channels|channels_blocks|none> Exposure compensator\n"
+        "  --blend <multiband|feather|none>    Blender type (default: multiband)\n"
+        "  --blend-bands <int>                 Multi-band pyramid levels (default: 5)\n"
+        "  --feather-sharpness <double>        Feather blender sharpness (default: 0.02)\n"
+        "  --fallback-default <0|1>            Retry with default Stitcher on failure (default: 1)\n"
+        "  --version                           Print OpenCV version JSON\n";
+}
+
+cv::Mat fill_vertical_band(const cv::Mat& border_row, int target_h, int out_w, int sky_blur) {
     int repeat_rows = std::min(32, target_h);
     cv::Mat repeated;
     cv::repeat(border_row, repeat_rows, 1, repeated);
+    int ksize = std::max(3, sky_blur | 1);
     cv::Mat blurred;
-    cv::GaussianBlur(repeated, blurred, cv::Size(51, 1), 0);
+    cv::GaussianBlur(repeated, blurred, cv::Size(ksize, 1), 0);
     cv::Mat band;
     cv::resize(blurred, band, cv::Size(out_w, target_h), 0, 0, cv::INTER_LINEAR);
     return band;
 }
 
-cv::Mat normalize_to_equirectangular_2_1(const cv::Mat& stitched, const std::string& mode, int out_w) {
+cv::Mat normalize_to_equirectangular_2_1(const cv::Mat& stitched, const StitchOptions& opt) {
+    int out_w = opt.out_width;
     int out_h = out_w / 2;
     int sw = stitched.cols;
     int sh = stitched.rows;
@@ -77,59 +128,181 @@ cv::Mat normalize_to_equirectangular_2_1(const cv::Mat& stitched, const std::str
                scale < 1.0 ? cv::INTER_AREA : cv::INTER_LINEAR);
 
     cv::Mat canvas = cv::Mat::zeros(out_h, out_w, CV_8UC3);
-    int y_offset = (mode == "BALL" && target_h < out_h)
+    int y_offset = (opt.mode == "BALL" && target_h < out_h)
         ? (out_h - target_h)
         : std::max(0, (out_h - target_h) / 2);
 
     resized.copyTo(canvas(cv::Rect(0, y_offset, target_w, target_h)));
 
     if (y_offset > 0) {
-        cv::Mat top_band = fill_vertical_band(resized.row(0), y_offset, out_w);
-        top_band.copyTo(canvas(cv::Rect(0, 0, out_w, y_offset)));
+        fill_vertical_band(resized.row(0), y_offset, out_w, opt.sky_blur)
+            .copyTo(canvas(cv::Rect(0, 0, out_w, y_offset)));
     }
     if (y_offset + target_h < out_h) {
         int rem = out_h - (y_offset + target_h);
-        cv::Mat bot_band = fill_vertical_band(resized.row(resized.rows - 1), rem, out_w);
-        bot_band.copyTo(canvas(cv::Rect(0, y_offset + target_h, out_w, rem)));
+        fill_vertical_band(resized.row(resized.rows - 1), rem, out_w, opt.sky_blur)
+            .copyTo(canvas(cv::Rect(0, y_offset + target_h, out_w, rem)));
     }
 
     return canvas;
 }
 
+cv::Ptr<cv::Stitcher> build_stitcher(const StitchOptions& opt) {
+    auto smode = (to_lower(opt.stitch_mode) == "scans") ? cv::Stitcher::SCANS : cv::Stitcher::PANORAMA;
+    auto stitcher = cv::Stitcher::create(smode);
+
+    stitcher->setRegistrationResol(opt.reg_resol);
+    stitcher->setSeamEstimationResol(opt.seam_resol);
+    stitcher->setCompositingResol(opt.comp_resol);
+    stitcher->setPanoConfidenceThresh(opt.conf_thresh);
+
+    std::string f = to_lower(opt.finder);
+    if (f == "akaze") {
+        stitcher->setFeaturesFinder(cv::AKAZE::create());
+    } else if (f == "brisk") {
+        stitcher->setFeaturesFinder(cv::BRISK::create());
+    } else {
+        stitcher->setFeaturesFinder(cv::ORB::create(std::max(200, opt.nfeatures)));
+    }
+
+    std::string wp = to_lower(opt.warper);
+    if (wp == "cylindrical") {
+        stitcher->setWarper(cv::makePtr<cv::CylindricalWarper>());
+    } else if (wp == "plane") {
+        stitcher->setWarper(cv::makePtr<cv::PlaneWarper>());
+    } else {
+        stitcher->setWarper(cv::makePtr<cv::SphericalWarper>());
+    }
+
+    std::string wc = to_lower(opt.wave_correct);
+    if (wc == "none") {
+        stitcher->setWaveCorrection(false);
+    } else if (wc == "vert") {
+        stitcher->setWaveCorrection(true);
+        stitcher->setWaveCorrectKind(cv::detail::WAVE_CORRECT_VERT);
+    } else {
+        stitcher->setWaveCorrection(true);
+        stitcher->setWaveCorrectKind(cv::detail::WAVE_CORRECT_HORIZ);
+    }
+
+    std::string sm = to_lower(opt.seam);
+    if (sm == "none") {
+        stitcher->setSeamFinder(cv::makePtr<cv::detail::NoSeamFinder>());
+    } else if (sm == "voronoi") {
+        stitcher->setSeamFinder(cv::makePtr<cv::detail::VoronoiSeamFinder>());
+    } else if (sm == "gc_colorgrad") {
+        stitcher->setSeamFinder(cv::makePtr<cv::detail::GraphCutSeamFinder>(
+            cv::detail::GraphCutSeamFinderBase::COST_COLOR_GRAD));
+    } else {
+        stitcher->setSeamFinder(cv::makePtr<cv::detail::GraphCutSeamFinder>(
+            cv::detail::GraphCutSeamFinderBase::COST_COLOR));
+    }
+
+    std::string ex = to_lower(opt.exposure);
+    if (ex == "none") {
+        stitcher->setExposureCompensator(
+            cv::detail::ExposureCompensator::createDefault(cv::detail::ExposureCompensator::NO));
+    } else if (ex == "gain") {
+        stitcher->setExposureCompensator(
+            cv::detail::ExposureCompensator::createDefault(cv::detail::ExposureCompensator::GAIN));
+    } else if (ex == "channels") {
+        stitcher->setExposureCompensator(
+            cv::detail::ExposureCompensator::createDefault(cv::detail::ExposureCompensator::CHANNELS));
+    } else if (ex == "channels_blocks") {
+        stitcher->setExposureCompensator(
+            cv::detail::ExposureCompensator::createDefault(cv::detail::ExposureCompensator::CHANNELS_BLOCKS));
+    } else {
+        stitcher->setExposureCompensator(
+            cv::detail::ExposureCompensator::createDefault(cv::detail::ExposureCompensator::GAIN_BLOCKS));
+    }
+
+    std::string bl = to_lower(opt.blend);
+    if (bl == "none") {
+        stitcher->setBlender(cv::detail::Blender::createDefault(cv::detail::Blender::NO));
+    } else if (bl == "feather") {
+        stitcher->setBlender(cv::makePtr<cv::detail::FeatherBlender>(static_cast<float>(opt.feather_sharpness)));
+    } else {
+        stitcher->setBlender(cv::makePtr<cv::detail::MultiBandBlender>(false, std::clamp(opt.blend_bands, 1, 10)));
+    }
+
+    return stitcher;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string input_dir;
-    std::string output_path;
-    std::string mode = "BALL";
-    int out_width = 4096;
-    int max_tile_width = 1280;
+    StitchOptions opt;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "--version") {
+        auto next_val = [&](std::string& dst) -> bool {
+            if (i + 1 >= argc) return false;
+            dst = argv[++i];
+            return true;
+        };
+        std::string tmp;
+        if (arg == "--help" || arg == "-h") {
+            print_help();
+            return 0;
+        } else if (arg == "--version") {
             std::cout << "{\"ok\":true,\"opencv\":\"" << json_escape(CV_VERSION) << "\"}\n";
             return 0;
-        } else if (arg == "--input-dir" && i + 1 < argc) {
-            input_dir = argv[++i];
-        } else if (arg == "--output" && i + 1 < argc) {
-            output_path = argv[++i];
-        } else if (arg == "--mode" && i + 1 < argc) {
-            mode = to_upper(argv[++i]);
-        } else if (arg == "--out-width" && i + 1 < argc) {
-            out_width = std::max(512, std::stoi(argv[++i]));
-        } else if (arg == "--max-tile-width" && i + 1 < argc) {
-            max_tile_width = std::max(320, std::stoi(argv[++i]));
+        } else if (arg == "--input-dir" && next_val(tmp)) {
+            opt.input_dir = tmp;
+        } else if (arg == "--output" && next_val(tmp)) {
+            opt.output_path = tmp;
+        } else if (arg == "--mode" && next_val(tmp)) {
+            opt.mode = to_upper(tmp);
+        } else if (arg == "--stitch-mode" && next_val(tmp)) {
+            opt.stitch_mode = tmp;
+        } else if (arg == "--out-width" && next_val(tmp)) {
+            opt.out_width = std::max(512, std::stoi(tmp));
+        } else if (arg == "--max-tile-width" && next_val(tmp)) {
+            opt.max_tile_width = std::max(0, std::stoi(tmp));
+        } else if (arg == "--quality" && next_val(tmp)) {
+            opt.quality = std::clamp(std::stoi(tmp), 1, 100);
+        } else if (arg == "--sky-blur" && next_val(tmp)) {
+            opt.sky_blur = std::max(3, std::stoi(tmp));
+        } else if (arg == "--reg-resol" && next_val(tmp)) {
+            opt.reg_resol = std::stod(tmp);
+        } else if (arg == "--seam-resol" && next_val(tmp)) {
+            opt.seam_resol = std::stod(tmp);
+        } else if (arg == "--comp-resol" && next_val(tmp)) {
+            opt.comp_resol = std::stod(tmp);
+        } else if (arg == "--conf-thresh" && next_val(tmp)) {
+            opt.conf_thresh = std::stod(tmp);
+        } else if (arg == "--finder" && next_val(tmp)) {
+            opt.finder = tmp;
+        } else if (arg == "--nfeatures" && next_val(tmp)) {
+            opt.nfeatures = std::stoi(tmp);
+        } else if (arg == "--warper" && next_val(tmp)) {
+            opt.warper = tmp;
+        } else if (arg == "--wave-correct" && next_val(tmp)) {
+            opt.wave_correct = tmp;
+        } else if (arg == "--seam" && next_val(tmp)) {
+            opt.seam = tmp;
+        } else if (arg == "--exposure" && next_val(tmp)) {
+            opt.exposure = tmp;
+        } else if (arg == "--blend" && next_val(tmp)) {
+            opt.blend = tmp;
+        } else if (arg == "--blend-bands" && next_val(tmp)) {
+            opt.blend_bands = std::stoi(tmp);
+        } else if (arg == "--feather-sharpness" && next_val(tmp)) {
+            opt.feather_sharpness = std::stod(tmp);
+        } else if (arg == "--fallback-default" && next_val(tmp)) {
+            opt.fallback_default = (std::stoi(tmp) != 0);
         }
     }
 
-    if (input_dir.empty() || output_path.empty()) {
-        return fail_json("usage: pano-stitch-cli --input-dir <dir> --output <out.jpg> [--mode BALL|SECTOR] [--out-width 4096]", 2);
+    if (opt.input_dir.empty() || opt.output_path.empty()) {
+        return fail_json("usage: pano-stitch-cli --input-dir <dir> --output <out.jpg> [options]", 2);
     }
+
+    auto t0 = std::chrono::steady_clock::now();
 
     std::vector<fs::path> tile_paths;
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(input_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(opt.input_dir, ec)) {
         if (!entry.is_regular_file()) continue;
         std::string ext = to_lower(entry.path().extension().string());
         if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp") {
@@ -148,10 +321,10 @@ int main(int argc, char** argv) {
     for (const auto& p : tile_paths) {
         cv::Mat img = cv::imread(p.string(), cv::IMREAD_COLOR);
         if (!img.empty()) {
-            if (img.cols > max_tile_width) {
-                double scale = static_cast<double>(max_tile_width) / static_cast<double>(img.cols);
+            if (opt.max_tile_width > 0 && img.cols > opt.max_tile_width) {
+                double scale = static_cast<double>(opt.max_tile_width) / static_cast<double>(img.cols);
                 int new_h = std::max(1, static_cast<int>(std::llround(img.rows * scale)));
-                cv::resize(img, img, cv::Size(max_tile_width, new_h), 0, 0, cv::INTER_AREA);
+                cv::resize(img, img, cv::Size(opt.max_tile_width, new_h), 0, 0, cv::INTER_AREA);
             }
             imgs.push_back(std::move(img));
         }
@@ -162,15 +335,15 @@ int main(int argc, char** argv) {
     }
 
     cv::Mat pano;
-    auto stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
-    stitcher->setRegistrationResol(0.6);
-    stitcher->setSeamEstimationResol(0.1);
-    stitcher->setCompositingResol(1.0);
+    bool used_fallback = false;
+    auto stitcher = build_stitcher(opt);
     cv::Stitcher::Status status = stitcher->stitch(imgs, pano);
-    if (status != cv::Stitcher::OK) {
-        auto fallback_stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
-        fallback_stitcher->setCompositingResol(1.0);
-        status = fallback_stitcher->stitch(imgs, pano);
+
+    if (status != cv::Stitcher::OK && opt.fallback_default) {
+        used_fallback = true;
+        auto fallback = cv::Stitcher::create(cv::Stitcher::PANORAMA);
+        fallback->setCompositingResol(opt.comp_resol);
+        status = fallback->stitch(imgs, pano);
     }
 
     if (status != cv::Stitcher::OK || pano.empty()) {
@@ -178,12 +351,19 @@ int main(int argc, char** argv) {
     }
 
     try {
-        cv::Mat equirect = normalize_to_equirectangular_2_1(pano, mode, out_width);
-        std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, 92};
-        if (!cv::imwrite(output_path, equirect, params)) {
+        cv::Mat equirect = normalize_to_equirectangular_2_1(pano, opt);
+        std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, opt.quality};
+        if (!cv::imwrite(opt.output_path, equirect, params)) {
             return fail_json("failed to write output JPEG");
         }
-        std::cout << "{\"ok\":true,\"width\":" << equirect.cols << ",\"height\":" << equirect.rows << "}\n";
+        auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        std::cout << "{\"ok\":true,\"width\":" << equirect.cols
+                  << ",\"height\":" << equirect.rows
+                  << ",\"tileCount\":" << imgs.size()
+                  << ",\"elapsedMs\":" << elapsed_ms
+                  << ",\"usedFallback\":" << (used_fallback ? "true" : "false")
+                  << "}\n";
         return 0;
     } catch (const std::exception& ex) {
         return fail_json(ex.what());

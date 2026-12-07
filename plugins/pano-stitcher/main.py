@@ -121,7 +121,7 @@ class JobManager:
         for jid in expired_ids:
             shutil.rmtree(self.tmp_root / jid, ignore_errors=True)
 
-    def create_job(self, mode: str, title: str, total_tiles: int):
+    def create_job(self, mode: str, title: str, total_tiles: int, params: dict | None = None):
         self.cleanup_expired()
         jid = f"stitch-{int(time.time())}-{uuid.uuid4().hex[:10]}"
         jdir = self.tmp_root / jid
@@ -132,6 +132,7 @@ class JobManager:
             "mode": (mode or "BALL").upper(),
             "title": title or jid,
             "totalTiles": max(0, int(total_tiles or 0)),
+            "params": params if isinstance(params, dict) else {},
             "received": 0,
             "status": "uploading",
             "progress": 0,
@@ -202,6 +203,7 @@ class JobManager:
                 j["updatedAt"] = time.time()
                 tiles_dir = j["dir"] / "tiles"
                 mode = j["mode"]
+                job_params = dict(j.get("params") or {})
                 result_path = j["dir"] / "result.jpg"
 
             try:
@@ -211,16 +213,39 @@ class JobManager:
                             self.jobs[jid]["progress"] = 35
                             self.jobs[jid]["message"] = "静态 OpenCV CLI 正在执行特征匹配与多频带融合..."
                             self.jobs[jid]["updatedAt"] = time.time()
+                    cmd = [
+                        str(self.cli_path),
+                        "--input-dir", str(tiles_dir),
+                        "--output", str(result_path),
+                        "--mode", mode,
+                    ]
+                    cli_flag_map = {
+                        "outWidth": "--out-width",
+                        "maxTileWidth": "--max-tile-width",
+                        "quality": "--quality",
+                        "skyBlur": "--sky-blur",
+                        "regResol": "--reg-resol",
+                        "seamResol": "--seam-resol",
+                        "compResol": "--comp-resol",
+                        "confThresh": "--conf-thresh",
+                        "stitchMode": "--stitch-mode",
+                        "finder": "--finder",
+                        "nfeatures": "--nfeatures",
+                        "warper": "--warper",
+                        "waveCorrect": "--wave-correct",
+                        "seam": "--seam",
+                        "exposure": "--exposure",
+                        "blend": "--blend",
+                        "blendBands": "--blend-bands",
+                        "featherSharpness": "--feather-sharpness",
+                        "fallbackDefault": "--fallback-default",
+                    }
+                    for k, flag in cli_flag_map.items():
+                        if k in job_params and job_params[k] is not None:
+                            cmd.extend([flag, str(job_params[k])])
                     try:
                         proc = subprocess.run(
-                            [
-                                str(self.cli_path),
-                                "--input-dir", str(tiles_dir),
-                                "--output", str(result_path),
-                                "--mode", mode,
-                                "--out-width", "4096",
-                                "--max-tile-width", "1280",
-                            ],
+                            cmd,
                             capture_output=True,
                             text=True,
                             timeout=300,
@@ -439,7 +464,12 @@ def make_handler(manager: JobManager, ui_dir: Path | None):
                 except Exception:
                     self._send_json(400, {"error": "无效 JSON"})
                     return
-                job = manager.create_job(req.get("mode", "BALL"), req.get("title", ""), req.get("totalTiles", 0))
+                job = manager.create_job(
+                    req.get("mode", "BALL"),
+                    req.get("title", ""),
+                    req.get("totalTiles", 0),
+                    req.get("params"),
+                )
                 self._send_json(201, job)
                 return
 
