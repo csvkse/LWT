@@ -103,6 +103,7 @@ int main(int argc, char** argv) {
     std::string output_path;
     std::string mode = "BALL";
     int out_width = 4096;
+    int max_tile_width = 1280;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -117,6 +118,8 @@ int main(int argc, char** argv) {
             mode = to_upper(argv[++i]);
         } else if (arg == "--out-width" && i + 1 < argc) {
             out_width = std::max(512, std::stoi(argv[++i]));
+        } else if (arg == "--max-tile-width" && i + 1 < argc) {
+            max_tile_width = std::max(320, std::stoi(argv[++i]));
         }
     }
 
@@ -145,6 +148,11 @@ int main(int argc, char** argv) {
     for (const auto& p : tile_paths) {
         cv::Mat img = cv::imread(p.string(), cv::IMREAD_COLOR);
         if (!img.empty()) {
+            if (img.cols > max_tile_width) {
+                double scale = static_cast<double>(max_tile_width) / static_cast<double>(img.cols);
+                int new_h = std::max(1, static_cast<int>(std::llround(img.rows * scale)));
+                cv::resize(img, img, cv::Size(max_tile_width, new_h), 0, 0, cv::INTER_AREA);
+            }
             imgs.push_back(std::move(img));
         }
     }
@@ -155,10 +163,13 @@ int main(int argc, char** argv) {
 
     cv::Mat pano;
     auto stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
-    stitcher->setRegistrationResol(0.8);
+    stitcher->setRegistrationResol(0.6);
+    stitcher->setSeamEstimationResol(0.1);
+    stitcher->setCompositingResol(1.0);
     cv::Stitcher::Status status = stitcher->stitch(imgs, pano);
     if (status != cv::Stitcher::OK) {
         auto fallback_stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
+        fallback_stitcher->setCompositingResol(1.0);
         status = fallback_stitcher->stitch(imgs, pano);
     }
 

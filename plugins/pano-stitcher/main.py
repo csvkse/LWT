@@ -211,18 +211,22 @@ class JobManager:
                             self.jobs[jid]["progress"] = 35
                             self.jobs[jid]["message"] = "静态 OpenCV CLI 正在执行特征匹配与多频带融合..."
                             self.jobs[jid]["updatedAt"] = time.time()
-                    proc = subprocess.run(
-                        [
-                            str(self.cli_path),
-                            "--input-dir", str(tiles_dir),
-                            "--output", str(result_path),
-                            "--mode", mode,
-                            "--out-width", "4096",
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=300,
-                    )
+                    try:
+                        proc = subprocess.run(
+                            [
+                                str(self.cli_path),
+                                "--input-dir", str(tiles_dir),
+                                "--output", str(result_path),
+                                "--mode", mode,
+                                "--out-width", "4096",
+                                "--max-tile-width", "1280",
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=300,
+                        )
+                    except subprocess.TimeoutExpired:
+                        raise RuntimeError("pano-stitch-cli 拼接超时 (300s)")
                     if proc.returncode != 0:
                         err_msg = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
                         raise RuntimeError(f"pano-stitch-cli 失败: {err_msg}")
