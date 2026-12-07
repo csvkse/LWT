@@ -44,31 +44,28 @@ jobs:
         with:
           platforms: arm64
 
-      - name: Cache prebuilt static OpenCV (${{ matrix.arch }})
+      - name: Restore prebuilt static OpenCV (${{ matrix.arch }})
         if: inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch
-        uses: actions/cache@v4
+        id: opencv-cache
+        uses: actions/cache/restore@v4
         with:
           path: .cache/opencv-install-${{ matrix.arch }}
           key: opencv-static-${{ matrix.arch }}-${{ inputs.opencv_version || '4.10.0' }}-v1
 
-      - name: Build static OpenCV & pano-stitch-cli inside Alpine (${{ matrix.arch }})
-        if: inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch
+      - name: Build static OpenCV inside Alpine (${{ matrix.arch }})
+        if: (inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch) && steps.opencv-cache.outputs.cache-hit != 'true'
         env:
           OPENCV_VER: ${{ inputs.opencv_version || '4.10.0' }}
           TARGET_ARCH: ${{ matrix.arch }}
           TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
-          mkdir -p dist ".cache/opencv-install-${TARGET_ARCH}"
+          mkdir -p ".cache/opencv-install-${TARGET_ARCH}"
           docker run --rm --platform "$TARGET_PLATFORM" \
-            -v "$PWD/plugins/pano-stitcher/cli:/src/cli:ro" \
             -v "$PWD/.cache/opencv-install-${TARGET_ARCH}:/tmp/opencv-install" \
-            -v "$PWD/dist:/out" \
             -e OPENCV_VER="$OPENCV_VER" \
-            -e TARGET_ARCH="$TARGET_ARCH" \
             alpine:3.21 sh -euxc '
-              apk add --no-cache build-base cmake ninja curl linux-headers
-              mkdir -p /tmp/cli-build
               if [ ! -f /tmp/opencv-install/lib/cmake/opencv4/OpenCVConfig.cmake ]; then
+                apk add --no-cache build-base cmake ninja curl linux-headers
                 mkdir -p /tmp/opencv-src /tmp/opencv-build
                 curl -fsSL "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VER}.tar.gz" | tar -xz -C /tmp/opencv-src --strip-components=1
                 cmake -G Ninja -S /tmp/opencv-src -B /tmp/opencv-build \
@@ -96,10 +93,31 @@ jobs:
                   -DWITH_PROTOBUF=OFF -DBUILD_PROTOBUF=OFF
                 cmake --build /tmp/opencv-build --parallel "$(nproc)"
                 cmake --install /tmp/opencv-build
-              else
-                echo "Using cached static OpenCV install in /tmp/opencv-install"
               fi
+            '
 
+      - name: Save prebuilt static OpenCV cache (${{ matrix.arch }})
+        if: (inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch) && steps.opencv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/opencv-install-${{ matrix.arch }}
+          key: opencv-static-${{ matrix.arch }}-${{ inputs.opencv_version || '4.10.0' }}-v1
+
+      - name: Build & test pano-stitch-cli inside Alpine (${{ matrix.arch }})
+        if: inputs.target_arch == '' || inputs.target_arch == 'all' || inputs.target_arch == matrix.arch
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p dist
+          docker run --rm --platform "$TARGET_PLATFORM" \
+            -v "$PWD/plugins/pano-stitcher/cli:/src/cli:ro" \
+            -v "$PWD/.cache/opencv-install-${TARGET_ARCH}:/tmp/opencv-install:ro" \
+            -v "$PWD/dist:/out" \
+            -e TARGET_ARCH="$TARGET_ARCH" \
+            alpine:3.21 sh -euxc '
+              apk add --no-cache build-base cmake ninja
+              mkdir -p /tmp/cli-build
               cmake -G Ninja -S /src/cli -B /tmp/cli-build \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DBUILD_TESTING=ON \

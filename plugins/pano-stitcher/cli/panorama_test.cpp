@@ -108,8 +108,20 @@ int main() {
         return 1;
     }
     // Verify no 1px seam gap across the +/-180-deg meridian where 170 and -170 overlap
-    if (cv::countNonZero(syn_out.coverage.row(syn_out.coverage.rows / 2).colRange(0, 10)) < 10) {
-        std::cerr << "Wrap-around meridian should have continuous coverage with zero 1px crack\n";
+    const int mid_y = syn_out.coverage.rows / 2;
+    const int nz_left = cv::countNonZero(syn_out.coverage.row(mid_y).colRange(0, 10));
+    if (nz_left < 10) {
+        std::cerr << "Wrap-around meridian should have continuous coverage with zero 1px crack"
+                  << " (size=" << syn_out.coverage.size() << " crop=" << syn_out.crop
+                  << " scale=" << syn_out.scale << " nz_left=" << nz_left << " left10=";
+        for (int c = 0; c < std::min(10, syn_out.coverage.cols); ++c) {
+            std::cerr << static_cast<int>(syn_out.coverage.at<unsigned char>(mid_y, c)) << ",";
+        }
+        std::cerr << " right10=";
+        for (int c = std::max(0, syn_out.coverage.cols - 10); c < syn_out.coverage.cols; ++c) {
+            std::cerr << static_cast<int>(syn_out.coverage.at<unsigned char>(mid_y, c)) << ",";
+        }
+        std::cerr << ")\n";
         return 1;
     }
 
