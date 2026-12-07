@@ -184,7 +184,7 @@ function loadDjiStitchConfigUi() {
 }
 
 function getSelectedDjiStitchConfig() {
-  const preset = djiPresetSelect.value || 'balanced';
+  const preset = djiPresetSelect.value || 'webgl';
   const custom = {
     finder: djiOptFinder.value,
     maxTileWidth: Number(djiOptTileW.value),
@@ -205,9 +205,10 @@ function getSelectedDjiStitchConfig() {
   } catch {
     // ignore storage errors
   }
-  if (preset === 'webgl') return { engine: 'webgl', params: null };
-  if (preset === 'custom') return { engine: 'auto', params: custom };
-  return { engine: 'auto', params: DJI_STITCH_PRESETS[preset] || DJI_STITCH_PRESETS.balanced };
+  if (preset === 'webgl') return { engine: 'webgl', outWidth: 4096, params: null };
+  if (preset === 'webgl6k') return { engine: 'webgl', outWidth: 6144, params: null };
+  if (preset === 'custom') return { engine: 'auto', outWidth: 4096, params: custom };
+  return { engine: 'auto', outWidth: 4096, params: DJI_STITCH_PRESETS[preset] || DJI_STITCH_PRESETS.balanced };
 }
 
 djiPresetSelect.addEventListener('change', () => {
@@ -1261,6 +1262,7 @@ btnStartDjiMerge.addEventListener('click', async () => {
 
       const runLocalFallback = () => mergeTaskToEquirectangularFile(task, {
         signal: djiState.abort.signal,
+        outWidth: stitchCfg.outWidth || 4096,
         onProgress: (cur, total, name) => {
           const pct = Math.round(((idx + cur / total) / queue.length) * 100);
           djiProgressBar.style.width = `${pct}%`;

@@ -409,31 +409,74 @@ function projectTilePixelToEquirect(nx, ny, yaw, pitch, roll, tanHalfH, tanHalfV
 }
 
 /**
- * Coarse-to-fine 2D angular alignment against the 512x256 equirectangular reference buffer.
+ * Coarse-to-fine 2D angular alignment against a high-res equirectangular reference buffer.
+ * Uses mean-subtracted (exposure-invariant) SAD with bilinear reference lookup so brightness
+ * differences between tiles never pull alignment off true edges/structures.
  */
 function alignTilePose(refLuma, refAlpha, refW, refH, tileLuma, pw, ph, pose, tanHalfH, tanHalfV) {
+  if (Math.abs(pose.pitch) > 75) {
+    // Near nadir/zenith gimbal lock: yaw is degenerate, preserve XMP pose directly
+    return { dyaw: 0, dpitch: 0 };
+  }
+
   const deg = Math.PI / 180;
   const roll = pose.roll * deg;
+
+  function sampleRefBilinear(u, v) {
+    const fx = (((u * (refW - 1)) % refW) + refW) % refW;
+    const fy = Math.max(0, Math.min(refH - 1, v * (refH - 1)));
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    const x1 = (x0 + 1) % refW;
+    const y1 = Math.min(refH - 1, y0 + 1);
+    const i00 = y0 * refW + x0;
+    const i10 = y0 * refW + x1;
+    const i01 = y1 * refW + x0;
+    const i11 = y1 * refW + x1;
+    if (refAlpha[i00] === 0 || refAlpha[i10] === 0 || refAlpha[i01] === 0 || refAlpha[i11] === 0) {
+      return -1;
+    }
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const top = refLuma[i00] * (1 - tx) + refLuma[i10] * tx;
+    const bot = refLuma[i01] * (1 - tx) + refLuma[i11] * tx;
+    return top * (1 - ty) + bot * ty;
+  }
+
+  const sampleTileVals = new Float32Array(900);
+  const sampleRefVals = new Float32Array(900);
 
   function scoreOffset(dyawDeg, dpitchDeg) {
     const yaw = (pose.yaw + dyawDeg) * deg;
     const pitch = (pose.pitch + dpitchDeg) * deg;
-    let err = 0;
+    let sumT = 0;
+    let sumR = 0;
     let hits = 0;
-    for (let py = 4; py < ph - 4; py += 3) {
+    for (let py = 6; py < ph - 6; py += 4) {
       const ny = (py / (ph - 1)) * 2 - 1;
-      for (let px = 4; px < pw - 4; px += 3) {
+      for (let px = 6; px < pw - 6; px += 4) {
         const nx = (px / (pw - 1)) * 2 - 1;
         const { u, v } = projectTilePixelToEquirect(nx, ny, yaw, pitch, roll, tanHalfH, tanHalfV);
-        const rx = ((Math.round(u * (refW - 1)) % refW) + refW) % refW;
-        const ry = Math.max(0, Math.min(refH - 1, Math.round(v * (refH - 1))));
-        const rIdx = ry * refW + rx;
-        if (refAlpha[rIdx] === 0) continue;
-        err += Math.abs(tileLuma[py * pw + px] - refLuma[rIdx]);
+        const rv = sampleRefBilinear(u, v);
+        if (rv < 0) continue;
+        const tv = tileLuma[py * pw + px];
+        sampleTileVals[hits] = tv;
+        sampleRefVals[hits] = rv;
+        sumT += tv;
+        sumR += rv;
         hits++;
+        if (hits >= sampleTileVals.length) break;
       }
+      if (hits >= sampleTileVals.length) break;
     }
-    return hits >= 16 ? err / hits : Infinity;
+    if (hits < 24) return Infinity;
+    const meanT = sumT / hits;
+    const meanR = sumR / hits;
+    let err = 0;
+    for (let k = 0; k < hits; k++) {
+      err += Math.abs((sampleTileVals[k] - meanT) - (sampleRefVals[k] - meanR));
+    }
+    return err / hits;
   }
 
   let bestYaw = 0;
@@ -441,8 +484,8 @@ function alignTilePose(refLuma, refAlpha, refW, refH, tileLuma, pw, ph, pose, ta
   let bestScore = scoreOffset(0, 0);
   if (!Number.isFinite(bestScore)) return { dyaw: 0, dpitch: 0 };
 
-  for (let dy = -2.8; dy <= 2.81; dy += 0.7) {
-    for (let dp = -2.8; dp <= 2.81; dp += 0.7) {
+  for (let dy = -2.4; dy <= 2.41; dy += 0.6) {
+    for (let dp = -2.4; dp <= 2.41; dp += 0.6) {
       const s = scoreOffset(dy, dp);
       if (s < bestScore) {
         bestScore = s;
@@ -452,15 +495,18 @@ function alignTilePose(refLuma, refAlpha, refW, refH, tileLuma, pw, ph, pose, ta
     }
   }
 
-  const cy = bestYaw;
-  const cp = bestPitch;
-  for (let dy = cy - 0.6; dy <= cy + 0.61; dy += 0.2) {
-    for (let dp = cp - 0.6; dp <= cp + 0.61; dp += 0.2) {
-      const s = scoreOffset(dy, dp);
-      if (s < bestScore) {
-        bestScore = s;
-        bestYaw = dy;
-        bestPitch = dp;
+  for (const step of [0.15, 0.05]) {
+    const cy = bestYaw;
+    const cp = bestPitch;
+    const span = step * 4 + 1e-4;
+    for (let dy = cy - span; dy <= cy + span; dy += step) {
+      for (let dp = cp - span; dp <= cp + span; dp += step) {
+        const s = scoreOffset(dy, dp);
+        if (s < bestScore) {
+          bestScore = s;
+          bestYaw = dy;
+          bestPitch = dp;
+        }
       }
     }
   }
@@ -536,7 +582,7 @@ function stampTileToRefBuffer(refLuma, refRgb, refAlpha, refW, refH, patch, pw, 
 /**
  * Merges a DJI panorama task into a single 2:1 Equirectangular JPEG File ready for POST /api/items.
  */
-export async function mergeTaskToEquirectangularFile(task, { signal, onProgress } = {}) {
+export async function mergeTaskToEquirectangularFile(task, { signal, onProgress, outWidth = 4096 } = {}) {
   if (task.kind === 'inline-base64') {
     const binStr = atob(task.base64Data);
     const arr = new Uint8Array(binStr.length);
@@ -569,13 +615,13 @@ export async function mergeTaskToEquirectangularFile(task, { signal, onProgress 
   }
 
   const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
-  const outW = maxTex >= 4096 ? 4096 : 2048;
+  const outW = Math.min(maxTex >= 8192 ? 8192 : maxTex >= 4096 ? 4096 : 2048, Math.max(2048, outWidth || 4096));
   const outH = outW / 2;
   canvas.width = outW;
   canvas.height = outH;
 
-  const refW = 512;
-  const refH = 256;
+  const refW = 2048;
+  const refH = 1024;
   const refLuma = new Uint8Array(refW * refH);
   const refRgb = {
     r: new Uint8Array(refW * refH),
@@ -664,17 +710,17 @@ export async function mergeTaskToEquirectangularFile(task, { signal, onProgress 
 
       try {
         const { tanHalfH, tanHalfV } = computeTanHalfFov(pose.focal35, bitmap.width, bitmap.height);
-        const patch = extractPatchFeatures(bitmap, 64, 48);
+        const patch = extractPatchFeatures(bitmap, 128, 96);
         const { dyaw, dpitch } = validCount > 0
-          ? alignTilePose(refLuma, refAlpha, refW, refH, patch.luma, 64, 48, pose, tanHalfH, tanHalfV)
+          ? alignTilePose(refLuma, refAlpha, refW, refH, patch.luma, 128, 96, pose, tanHalfH, tanHalfV)
           : { dyaw: 0, dpitch: 0 };
 
         const finalYaw = pose.yaw + dyaw;
         const finalPitch = pose.pitch + dpitch;
         const gain = validCount > 0
-          ? computeOverlapRgbGain(refRgb, refAlpha, refW, refH, patch, 64, 48, finalYaw, finalPitch, pose.roll, tanHalfH, tanHalfV)
+          ? computeOverlapRgbGain(refRgb, refAlpha, refW, refH, patch, 128, 96, finalYaw, finalPitch, pose.roll, tanHalfH, tanHalfV)
           : [1, 1, 1];
-        stampTileToRefBuffer(refLuma, refRgb, refAlpha, refW, refH, patch, 64, 48, finalYaw, finalPitch, pose.roll, tanHalfH, tanHalfV, gain);
+        stampTileToRefBuffer(refLuma, refRgb, refAlpha, refW, refH, patch, 128, 96, finalYaw, finalPitch, pose.roll, tanHalfH, tanHalfV, gain);
 
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, tileTex);
