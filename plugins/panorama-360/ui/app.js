@@ -96,6 +96,126 @@ const djiTaskList = document.getElementById('dji-task-list');
 const djiProgressWrap = document.getElementById('dji-progress-wrap');
 const djiProgressText = document.getElementById('dji-progress-text');
 const djiProgressBar = document.getElementById('dji-progress-bar');
+const djiPresetSelect = document.getElementById('dji-preset');
+const djiCustomPanel = document.getElementById('dji-custom-panel');
+const djiOptFinder = document.getElementById('dji-opt-finder');
+const djiOptTileW = document.getElementById('dji-opt-tile-w');
+const djiOptCompRes = document.getElementById('dji-opt-comp-res');
+const djiOptExposure = document.getElementById('dji-opt-exposure');
+const djiOptSeam = document.getElementById('dji-opt-seam');
+const djiOptOutW = document.getElementById('dji-opt-out-w');
+const djiOptWave = document.getElementById('dji-opt-wave');
+const djiOptQuality = document.getElementById('dji-opt-quality');
+
+const DJI_STITCH_PRESETS = {
+  balanced: {
+    finder: 'akaze',
+    maxTileWidth: 1920,
+    regResol: 1.0,
+    seamResol: 0.15,
+    compResol: 2.0,
+    confThresh: 0.8,
+    exposure: 'channels_blocks',
+    seam: 'gc_colorgrad',
+    blend: 'multiband',
+    blendBands: 5,
+    outWidth: 4096,
+    waveCorrect: 'horiz',
+    quality: 93,
+  },
+  fast: {
+    finder: 'orb',
+    nfeatures: 1500,
+    maxTileWidth: 1280,
+    regResol: 0.6,
+    seamResol: 0.1,
+    compResol: 1.0,
+    confThresh: 0.8,
+    exposure: 'gain_blocks',
+    seam: 'gc_color',
+    blend: 'multiband',
+    blendBands: 4,
+    outWidth: 4096,
+    waveCorrect: 'horiz',
+    quality: 90,
+  },
+  ultra: {
+    finder: 'akaze',
+    maxTileWidth: 0,
+    regResol: 1.5,
+    seamResol: 0.25,
+    compResol: -1,
+    confThresh: 0.7,
+    exposure: 'channels_blocks',
+    seam: 'gc_colorgrad',
+    blend: 'multiband',
+    blendBands: 6,
+    outWidth: 6144,
+    waveCorrect: 'horiz',
+    quality: 95,
+  },
+};
+
+function loadDjiStitchConfigUi() {
+  try {
+    const raw = localStorage.getItem('pano_dji_stitch_config');
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved.preset && djiPresetSelect.querySelector(`option[value="${saved.preset}"]`)) {
+        djiPresetSelect.value = saved.preset;
+      }
+      if (saved.custom) {
+        const c = saved.custom;
+        if (c.finder) djiOptFinder.value = c.finder;
+        if (c.maxTileWidth !== undefined) djiOptTileW.value = String(c.maxTileWidth);
+        if (c.compResol !== undefined) djiOptCompRes.value = String(c.compResol);
+        if (c.exposure) djiOptExposure.value = c.exposure;
+        if (c.seam) djiOptSeam.value = c.seam;
+        if (c.outWidth !== undefined) djiOptOutW.value = String(c.outWidth);
+        if (c.waveCorrect) djiOptWave.value = c.waveCorrect;
+        if (c.quality !== undefined) djiOptQuality.value = String(c.quality);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  djiCustomPanel.classList.toggle('hidden', djiPresetSelect.value !== 'custom');
+}
+
+function getSelectedDjiStitchConfig() {
+  const preset = djiPresetSelect.value || 'balanced';
+  const custom = {
+    finder: djiOptFinder.value,
+    maxTileWidth: Number(djiOptTileW.value),
+    regResol: Number(djiOptTileW.value) === 0 ? 1.5 : 1.0,
+    seamResol: 0.15,
+    compResol: Number(djiOptCompRes.value),
+    confThresh: 0.8,
+    exposure: djiOptExposure.value,
+    seam: djiOptSeam.value,
+    blend: 'multiband',
+    blendBands: 5,
+    outWidth: Number(djiOptOutW.value),
+    waveCorrect: djiOptWave.value,
+    quality: Number(djiOptQuality.value),
+  };
+  try {
+    localStorage.setItem('pano_dji_stitch_config', JSON.stringify({ preset, custom }));
+  } catch {
+    // ignore storage errors
+  }
+  if (preset === 'webgl') return { engine: 'webgl', params: null };
+  if (preset === 'custom') return { engine: 'auto', params: custom };
+  return { engine: 'auto', params: DJI_STITCH_PRESETS[preset] || DJI_STITCH_PRESETS.balanced };
+}
+
+djiPresetSelect.addEventListener('change', () => {
+  djiCustomPanel.classList.toggle('hidden', djiPresetSelect.value !== 'custom');
+  getSelectedDjiStitchConfig();
+});
+[djiOptFinder, djiOptTileW, djiOptCompRes, djiOptExposure, djiOptSeam, djiOptOutW, djiOptWave, djiOptQuality]
+  .forEach((el) => el.addEventListener('change', getSelectedDjiStitchConfig));
+loadDjiStitchConfigUi();
 
 // Application FSM state
 const state = {
@@ -1104,7 +1224,8 @@ btnStartDjiMerge.addEventListener('click', async () => {
   let successCount = 0;
 
   try {
-    const useRemoteStitcher = await api.isPanoStitcherReady(djiState.abort.signal);
+    const stitchCfg = getSelectedDjiStitchConfig();
+    const useRemoteStitcher = stitchCfg.engine !== 'webgl' && await api.isPanoStitcherReady(djiState.abort.signal);
 
     for (let idx = 0; idx < queue.length; idx++) {
       if (djiState.abort.signal.aborted) break;
@@ -1128,6 +1249,7 @@ btnStartDjiMerge.addEventListener('click', async () => {
         try {
           stitchResult = await api.stitchViaPanoStitcher(task, {
             signal: djiState.abort.signal,
+            params: stitchCfg.params,
             onProgress: (_cur, _total, msg, taskPct) => {
               const pct = Math.round(((idx + Math.min(1, (taskPct || 0) / 100)) / queue.length) * 100);
               djiProgressBar.style.width = `${pct}%`;

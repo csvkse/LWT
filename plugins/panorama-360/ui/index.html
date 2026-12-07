@@ -203,6 +203,82 @@
             </label>
           </div>
 
+          <div class="dji-config-card">
+            <div class="dji-config-row">
+              <label for="dji-preset" class="dji-config-label">拼接画质 / 策略</label>
+              <select id="dji-preset" class="dark-select dji-preset-select">
+                <option value="balanced">⚖️ 均衡高清 · 推荐 (AKAZE · 1920px · 色彩+梯度接缝 · 4K)</option>
+                <option value="fast">⚡ 极速预览 (ORB · 1280px · 4K)</option>
+                <option value="ultra">💎 超清原画 (AKAZE · 原图融合 · 6K · 较慢)</option>
+                <option value="webgl">🖥️ 仅前端 WebGL2 (秒出图 · 依赖 DJI 姿态角)</option>
+                <option value="custom">🎛️ 自定义高级参数...</option>
+              </select>
+            </div>
+            <div id="dji-custom-panel" class="dji-custom-grid hidden">
+              <label class="dji-opt-item"><span>特征算法</span>
+                <select id="dji-opt-finder" class="dark-select">
+                  <option value="akaze">AKAZE (抗旋转缩放 · 推荐)</option>
+                  <option value="orb">ORB (速度快)</option>
+                  <option value="brisk">BRISK</option>
+                </select>
+              </label>
+              <label class="dji-opt-item"><span>单瓦片缩放上限</span>
+                <select id="dji-opt-tile-w" class="dark-select">
+                  <option value="1280">1280px (快)</option>
+                  <option value="1920" selected>1920px (推荐)</option>
+                  <option value="2560">2560px (高细节)</option>
+                  <option value="0">不缩放 (原图)</option>
+                </select>
+              </label>
+              <label class="dji-opt-item"><span>融合分辨率</span>
+                <select id="dji-opt-comp-res" class="dark-select">
+                  <option value="1.0">1.0 MP (省内存)</option>
+                  <option value="2.0" selected>2.0 MP (推荐)</option>
+                  <option value="3.5">3.5 MP (高清)</option>
+                  <option value="-1">原始分辨率 (-1)</option>
+                </select>
+              </label>
+              <label class="dji-opt-item"><span>曝光与色差补偿</span>
+                <select id="dji-opt-exposure" class="dark-select">
+                  <option value="channels_blocks" selected>分块 RGB 通道 (推荐)</option>
+                  <option value="gain_blocks">分块亮度增益</option>
+                  <option value="channels">全局 RGB 通道</option>
+                  <option value="gain">全局亮度增益</option>
+                  <option value="none">关闭</option>
+                </select>
+              </label>
+              <label class="dji-opt-item"><span>接缝查找</span>
+                <select id="dji-opt-seam" class="dark-select">
+                  <option value="gc_colorgrad" selected>图割 色彩+梯度 (少重影)</option>
+                  <option value="gc_color">图割 色彩</option>
+                  <option value="voronoi">Voronoi 快速</option>
+                  <option value="none">关闭</option>
+                </select>
+              </label>
+              <label class="dji-opt-item"><span>输出分辨率 (2:1)</span>
+                <select id="dji-opt-out-w" class="dark-select">
+                  <option value="4096" selected>4096×2048 (4K)</option>
+                  <option value="6144">6144×3072 (6K)</option>
+                  <option value="8192">8192×4096 (8K)</option>
+                </select>
+              </label>
+              <label class="dji-opt-item"><span>波形校正</span>
+                <select id="dji-opt-wave" class="dark-select">
+                  <option value="horiz" selected>水平地平线 (推荐)</option>
+                  <option value="vert">垂直校正</option>
+                  <option value="none">关闭</option>
+                </select>
+              </label>
+              <label class="dji-opt-item"><span>JPEG 质量</span>
+                <select id="dji-opt-quality" class="dark-select">
+                  <option value="88">88 (轻量)</option>
+                  <option value="93" selected>93 (推荐)</option>
+                  <option value="96">96 (高画质)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
           <div id="dji-batch-bar" class="dji-batch-bar hidden">
             <span id="dji-selection-summary" class="text-xs" style="color:#94a3b8;">已选 0 / 0</span>
             <div style="display:flex;gap:6px;">

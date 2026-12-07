@@ -151,12 +151,14 @@ export class LwtApiAdapter {
     }
   }
 
-  async stitchViaPanoStitcher(task, { signal, onProgress } = {}) {
+  async stitchViaPanoStitcher(task, { signal, onProgress, params } = {}) {
     const tiles = task.tiles || [];
+    const payload = { mode: task.mode, title: task.title, totalTiles: tiles.length };
+    if (params && typeof params === 'object') payload.params = params;
     const createResp = await fetch('/plugins/pano-stitcher/api/jobs', {
       method: 'POST',
       headers: this.buildHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ mode: task.mode, title: task.title, totalTiles: tiles.length }),
+      body: JSON.stringify(payload),
       signal,
     });
     if (!createResp.ok) throw new Error(`创建拼接任务失败 (HTTP ${createResp.status})`);

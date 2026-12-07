@@ -573,6 +573,50 @@ html, body {
   gap: 8px;
 }
 
+.dji-config-card {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dji-config-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dji-config-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.dji-preset-select {
+  flex: 1;
+  min-width: 200px;
+}
+
+.dji-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(36, 50, 74, 0.65);
+}
+
+.dji-opt-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .dji-batch-bar {
   display: flex;
   align-items: center;
