@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>360° 全景共享查看 - LinuxWebTool</title>
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <div class="pano-shell">
+    <header class="pano-header">
+      <div class="header-left">
+        <div class="brand-badge">🌐</div>
+        <div class="brand-text">
+          <h1 id="share-header-title">360° 全景共享</h1>
+          <span id="share-renderer-badge" class="badge badge-info">只读共享视图</span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btn-share-auto-rotate" class="btn btn-secondary" disabled>🔄 自动巡航</button>
+        <button id="btn-share-reset" class="btn btn-secondary" disabled>🎯 复位视角</button>
+        <button id="btn-share-fullscreen" class="btn btn-secondary">⛶ 全屏</button>
+      </div>
+    </header>
+
+    <main id="share-stage" class="viewer-stage">
+      <canvas id="share-canvas" class="pano-canvas"></canvas>
+
+      <div id="share-loading" class="stage-overlay">
+        <div class="loading-pill">⏳ 正在加载共享全景图...</div>
+      </div>
+
+      <div id="share-locked" class="stage-overlay hidden">
+        <form id="form-share-unlock" class="empty-card">
+          <div class="empty-icon">🔒</div>
+          <h2 id="unlock-title">该全景图已加密共享</h2>
+          <p>请输入分享者提供的访问密码以解锁 360° 环视。</p>
+          <input id="input-unlock-password" type="password" class="dark-input" placeholder="输入访问密码..." required autocomplete="current-password" />
+          <div id="unlock-error" class="card-meta" style="color:#fca5a5;margin-top:8px;"></div>
+          <div class="modal-footer" style="justify-content:center;margin-top:14px;">
+            <button type="submit" id="btn-unlock-submit" class="btn btn-primary">🔓 解锁查看</button>
+          </div>
+        </form>
+      </div>
+
+      <div id="share-error" class="stage-overlay hidden">
+        <div class="empty-card">
+          <div class="empty-icon">⚠️</div>
+          <h2 id="share-error-title">无法访问共享链接</h2>
+          <p id="share-error-detail"></p>
+        </div>
+      </div>
+
+      <div id="share-hud" class="viewer-hud hidden">
+        <div class="hud-title" id="share-hud-title">-</div>
+        <div class="hud-metrics">
+          <span id="share-hud-coords">Yaw 0.0° · Pitch 0.0° · FOV 75°</span>
+        </div>
+      </div>
+
+      <div id="share-stage-toolbar" class="stage-toolbar hidden">
+        <button id="share-dock-zoom-out" class="dock-btn" title="缩小视野">➖</button>
+        <button id="share-dock-zoom-in" class="dock-btn" title="放大视野">➕</button>
+        <span class="dock-divider"></span>
+        <button id="share-dock-auto-rotate" class="dock-btn" title="自动巡航">🔄 巡航</button>
+        <button id="share-dock-reset" class="dock-btn" title="复位视角">🎯 复位</button>
+        <button id="share-dock-snapshot" class="dock-btn" title="保存当前视角截图">📸 截图</button>
+        <button id="share-dock-toggle-hud" class="dock-btn" title="显示/隐藏信息">👁️ 信息</button>
+        <span class="dock-divider"></span>
+        <button id="share-dock-fullscreen" class="dock-btn" title="全屏 / 退出全屏">⛶ 全屏</button>
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="assets/share.js"></script>
+</body>
+</html>

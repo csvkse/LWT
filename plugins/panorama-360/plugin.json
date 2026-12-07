@@ -1,0 +1,138 @@
+{
+  "manifestVersion": 3,
+  "id": "panorama-360",
+  "name": "360° 全景图库与查看器",
+  "category": "Media",
+  "version": "1.0.0",
+  "description": "支持 360° 环形全景图片增删改查管理与 WebGL2 极速拖拽环视（含 Canvas 2D 自动回退）",
+  "icon": "🌐",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "panorama-360",
+  "arguments": [
+    "serve",
+    "--port",
+    "{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "dependencies": [],
+  "network": {
+    "mode": "path",
+    "portEnv": "PORT",
+    "pathPrefix": "/plugins/panorama-360",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "panorama-share-public",
+        "match": {
+          "path": "/s/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": false
+        },
+        "security": {
+          "auth": "none"
+        },
+        "transport": {
+          "mode": "http_reverse_proxy",
+          "bufferPolicy": "default"
+        }
+      },
+      {
+        "name": "panorama-ui-and-api",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "http_reverse_proxy",
+          "bufferPolicy": "default"
+        }
+      }
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "flappingThresholdSec": 10,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "360° 全景图库与查看器",
+    "icon": "🌐"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/panorama-360/main.go",
+    "targetArtifact": "panorama-360",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o panorama-360 ./cmd/panorama-360",
+    "fallbackCommand": "go build -o panorama-360 ./cmd/panorama-360",
+    "artifacts": [
+      "panorama-360"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "panorama-360"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "panorama-catalog": {
+        "description": "360° 全景图元数据检索与管理服务",
+        "operations": [
+          "listItems",
+          "getItem"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "256Mi",
+      "pids": 50
+    },
+    "requests": {
+      "cpu": "100m",
+      "memory": "32Mi"
+    }
+  }
+}

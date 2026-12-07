@@ -1,0 +1,118 @@
+name: Build Static Pano Stitch CLI
+
+on:
+  workflow_dispatch:
+    inputs:
+      opencv_version:
+        description: 'OpenCV version tag to build'
+        required: false
+        default: '4.10.0'
+      publish_release:
+        description: 'Publish binaries to a GitHub Release'
+        type: boolean
+        required: false
+        default: false
+  push:
+    tags:
+      - 'pano-stitch-cli-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: arm64
+            platform: linux/arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        if: matrix.arch != 'amd64'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Build static OpenCV & pano-stitch-cli inside Alpine (${{ matrix.arch }})
+        env:
+          OPENCV_VER: ${{ inputs.opencv_version || '4.10.0' }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p dist
+          docker run --rm --platform "$TARGET_PLATFORM" \
+            -v "$PWD/plugins/pano-stitcher/cli:/src/cli:ro" \
+            -v "$PWD/dist:/out" \
+            -e OPENCV_VER="$OPENCV_VER" \
+            -e TARGET_ARCH="$TARGET_ARCH" \
+            alpine:3.21 sh -euxc '
+              apk add --no-cache build-base cmake ninja curl linux-headers
+              mkdir -p /tmp/opencv-src /tmp/opencv-build /tmp/opencv-install /tmp/cli-build
+              curl -fsSL "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VER}.tar.gz" | tar -xz -C /tmp/opencv-src --strip-components=1
+              cmake -G Ninja -S /tmp/opencv-src -B /tmp/opencv-build \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX=/tmp/opencv-install \
+                -DBUILD_SHARED_LIBS=OFF \
+                -DBUILD_LIST=core,imgproc,features2d,flann,calib3d,stitching,imgcodecs \
+                -DBUILD_ZLIB=ON -DWITH_ZLIB=ON \
+                -DBUILD_JPEG=ON -DWITH_JPEG=ON \
+                -DBUILD_PNG=ON -DWITH_PNG=ON \
+                -DBUILD_opencv_apps=OFF \
+                -DBUILD_DOCS=OFF \
+                -DBUILD_EXAMPLES=OFF \
+                -DBUILD_TESTS=OFF \
+                -DBUILD_PERF_TESTS=OFF \
+                -DBUILD_JAVA=OFF \
+                -DBUILD_opencv_python2=OFF \
+                -DBUILD_opencv_python3=OFF \
+                -DWITH_TIFF=OFF -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF -DWITH_OPENJPEG=OFF \
+                -DWITH_JASPER=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF \
+                -DWITH_CUDA=OFF -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_FFMPEG=OFF \
+                -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF -DWITH_1394=OFF \
+                -DWITH_PROTOBUF=OFF -DBUILD_PROTOBUF=OFF
+              cmake --build /tmp/opencv-build --parallel "$(nproc)"
+              cmake --install /tmp/opencv-build
+
+              cmake -G Ninja -S /src/cli -B /tmp/cli-build \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DOpenCV_DIR=/tmp/opencv-install/lib/cmake/opencv4
+              cmake --build /tmp/cli-build --parallel "$(nproc)"
+              strip --strip-all /tmp/cli-build/pano-stitch-cli
+
+              OUT_BIN="/out/pano-stitch-cli-linux-${TARGET_ARCH}"
+              cp /tmp/cli-build/pano-stitch-cli "$OUT_BIN"
+              chmod +x "$OUT_BIN"
+              "$OUT_BIN" --version
+              ls -lh "$OUT_BIN"
+            '
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pano-stitch-cli-linux-${{ matrix.arch }}
+          path: dist/pano-stitch-cli-linux-${{ matrix.arch }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/pano-stitch-cli-v') || inputs.publish_release == true
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('pano-stitch-cli-v{0}', inputs.opencv_version || '4.10.0') }}
+          files: |
+            dist/pano-stitch-cli-linux-amd64
+            dist/pano-stitch-cli-linux-arm64

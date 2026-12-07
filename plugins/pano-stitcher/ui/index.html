@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>全景特征拼接引擎 (OpenCV) - LinuxWebTool</title>
+  <style>
+    body { margin: 0; background: #070b14; color: #e2e8f0; font-family: system-ui, sans-serif; padding: 24px; }
+    .card { max-width: 640px; margin: 0 auto; background: #0f172a; border: 1px solid #24324a; border-radius: 12px; padding: 20px; }
+    h1 { margin: 0 0 8px; font-size: 18px; }
+    .meta { color: #94a3b8; font-size: 13px; line-height: 1.6; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; margin-top: 10px; }
+    .ok { background: rgba(34, 197, 94, 0.16); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.4); }
+    .warn { background: rgba(245, 158, 11, 0.16); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.4); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🧵 全景特征拼接引擎 (OpenCV)</h1>
+    <div id="status-box" class="meta">正在探测引擎状态...</div>
+  </div>
+  <script type="module">
+    const token = new URLSearchParams(location.search).get('token') || '';
+    const box = document.getElementById('status-box');
+    try {
+      const resp = await fetch('/plugins/pano-stitcher/health', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const data = await resp.json();
+      box.innerHTML = data.opencv
+        ? `<div class="badge ok">✅ OpenCV ${data.opencvVersion} 就绪 · 当前活跃任务: ${data.activeJobs}</div><p>该微服务通过异步分片协议为 <b>panorama-360</b> 提供特征对齐、曝光补偿与多频带融合能力。</p>`
+        : `<div class="badge warn">⚠️ OpenCV (py3-opencv) 未安装</div><p>请在容器内执行 <code>apk add --no-cache py3-opencv</code> 后重启本插件。</p>`;
+    } catch (err) {
+      box.textContent = `状态探测失败: ${err.message}`;
+    }
+  </script>
+</body>
+</html>

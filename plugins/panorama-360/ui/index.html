@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>360° 全景图库与查看器 - LinuxWebTool</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="pano-shell">
+    <header class="pano-header">
+      <div class="header-left">
+        <button id="btn-toggle-sidebar" class="btn btn-icon" title="收起/展开图库面板">☰</button>
+        <div class="brand-badge">🌐</div>
+        <div class="brand-text">
+          <h1>360° 全景图库与查看器</h1>
+          <span id="renderer-badge" class="badge badge-info">检测渲染器...</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <label class="btn btn-primary upload-label">
+          <span>📤 上传全景图</span>
+          <input id="input-upload-file" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden />
+        </label>
+        <button id="btn-open-dji-import" class="btn btn-secondary">🛸 导入 DJI 全景</button>
+        <button id="btn-auto-rotate" class="btn btn-secondary" disabled>🔄 自动巡航</button>
+        <button id="btn-reset-view" class="btn btn-secondary" disabled>🎯 复位视角</button>
+        <button id="btn-save-view" class="btn btn-secondary" disabled>📌 设为默认视角</button>
+        <button id="btn-open-share" class="btn btn-secondary" disabled>🔗 共享</button>
+        <button id="btn-fullscreen" class="btn btn-secondary">⛶ 全屏</button>
+      </div>
+    </header>
+
+    <div class="pano-workspace">
+      <aside id="sidebar-panel" class="pano-sidebar">
+        <div class="sidebar-toolbar">
+          <div class="search-wrap">
+            <input id="input-search" type="search" class="dark-input" placeholder="搜索标题、文件名或标签..." />
+            <button id="btn-clear-search" class="btn-clear hidden" title="清空搜索">✕</button>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="select-projection-filter" class="dark-select" style="flex:1;">
+              <option value="all">全部投影</option>
+              <option value="equirectangular">等距柱状 (2:1)</option>
+              <option value="cylindrical">柱面全景</option>
+            </select>
+            <button id="btn-toggle-batch" class="btn btn-secondary" title="开启/关闭批量选择">☑️ 批量</button>
+          </div>
+        </div>
+
+        <div id="gallery-batch-bar" class="gallery-batch-bar hidden">
+          <span id="gallery-batch-count" class="text-xs" style="color:#94a3b8;">已选 0 张</span>
+          <div style="display:flex;gap:4px;">
+            <button id="btn-gallery-select-all" class="btn btn-sm btn-secondary">全选</button>
+            <button id="btn-gallery-batch-download" class="btn btn-sm btn-primary" disabled>⬇️ 下载</button>
+            <button id="btn-gallery-batch-delete" class="btn btn-sm btn-danger" disabled>🗑️ 删除</button>
+          </div>
+        </div>
+
+        <div id="gallery-stats" class="gallery-stats">加载图库中...</div>
+
+        <div id="gallery-list" class="gallery-list"></div>
+
+        <div id="gallery-pagination" class="gallery-pagination hidden">
+          <button id="btn-prev-page" class="btn btn-sm btn-secondary">上一页</button>
+          <span id="page-indicator" class="text-xs">1 / 1</span>
+          <button id="btn-next-page" class="btn btn-sm btn-secondary">下一页</button>
+        </div>
+      </aside>
+
+      <main id="viewer-stage" class="viewer-stage">
+        <canvas id="pano-canvas" class="pano-canvas"></canvas>
+
+        <div id="stage-empty" class="stage-overlay">
+          <div class="empty-card">
+            <div class="empty-icon">🌐</div>
+            <h2>拖放或上传 360° 全景图片</h2>
+            <p>支持 JPEG / PNG / WebP（推荐 2:1 等距柱状投影，如 2560×1280），上传后即可鼠标拖拽环视、滚轮缩放视野。</p>
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+              <label class="btn btn-primary upload-label">
+                <span>选择全景图片</span>
+                <input id="input-empty-upload" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden />
+              </label>
+              <button id="btn-empty-dji-import" class="btn btn-secondary">🛸 导入 DJI 目录 / HTML</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="stage-loading" class="stage-overlay hidden">
+          <div class="loading-pill">⏳ 正在解码并上传 GPU 纹理...</div>
+        </div>
+
+        <div id="stage-error" class="stage-overlay hidden">
+          <div class="empty-card error-card">
+            <div class="empty-icon">⚠️</div>
+            <h2 id="error-title">加载失败</h2>
+            <p id="error-detail"></p>
+            <button id="btn-retry-load" class="btn btn-primary">重试加载</button>
+          </div>
+        </div>
+
+        <div id="viewer-hud" class="viewer-hud hidden">
+          <div class="hud-title" id="hud-item-title">-</div>
+          <div class="hud-metrics">
+            <span id="hud-coords">Yaw 0.0° · Pitch 0.0° · FOV 75°</span>
+          </div>
+        </div>
+
+        <div id="stage-toolbar" class="stage-toolbar hidden">
+          <button id="dock-zoom-out" class="dock-btn" title="缩小视野">➖</button>
+          <button id="dock-zoom-in" class="dock-btn" title="放大视野">➕</button>
+          <span class="dock-divider"></span>
+          <button id="dock-auto-rotate" class="dock-btn" title="自动巡航">🔄 巡航</button>
+          <button id="dock-reset-view" class="dock-btn" title="复位视角">🎯 复位</button>
+          <button id="dock-snapshot" class="dock-btn" title="保存当前视角截图">📸 截图</button>
+          <button id="dock-toggle-hud" class="dock-btn" title="显示/隐藏信息">👁️ 信息</button>
+          <span class="dock-divider"></span>
+          <button id="dock-fullscreen" class="dock-btn" title="全屏 / 退出全屏">⛶ 全屏</button>
+        </div>
+      </main>
+    </div>
+
+    <div id="toast-box" class="toast-box hidden"></div>
+
+    <!-- 编辑元数据模态框 -->
+    <div id="modal-edit" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>编辑全景图信息</h3>
+          <button id="btn-close-edit" class="btn btn-icon">✕</button>
+        </div>
+        <form id="form-edit" class="modal-body">
+          <label class="field-label">标题
+            <input id="edit-title" type="text" class="dark-input" required maxlength="120" />
+          </label>
+          <label class="field-label">描述
+            <textarea id="edit-desc" class="dark-input" rows="3" maxlength="500"></textarea>
+          </label>
+          <label class="field-label">投影类型
+            <select id="edit-projection" class="dark-select">
+              <option value="equirectangular">等距柱状投影 (Equirectangular 2:1)</option>
+              <option value="cylindrical">柱面全景 (Cylindrical)</option>
+            </select>
+          </label>
+          <label class="field-label">标签（逗号分隔）
+            <input id="edit-tags" type="text" class="dark-input" placeholder="例如: 机房, 巡检, 2026" />
+          </label>
+          <div class="modal-footer">
+            <button type="button" id="btn-cancel-edit" class="btn btn-secondary">取消</button>
+            <button type="submit" class="btn btn-primary">保存修改</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- 共享链接管理模态框 -->
+    <div id="modal-share" class="modal-backdrop hidden">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3 id="share-modal-title">🔗 创建与管理共享链接</h3>
+          <button id="btn-close-share" class="btn btn-icon">✕</button>
+        </div>
+        <div class="modal-body">
+          <form id="form-share" class="share-form">
+            <div class="share-form-row">
+              <label class="field-label">访问密码（可选，留空为公开访问）
+                <input id="share-password" type="password" class="dark-input" placeholder="留空表示无需密码" maxlength="64" autocomplete="new-password" />
+              </label>
+              <label class="field-label">到期时间（可选）
+                <select id="share-expiry" class="dark-select">
+                  <option value="0">永不过期</option>
+                  <option value="1">1 小时后过期</option>
+                  <option value="24" selected>24 小时后过期</option>
+                  <option value="168">7 天后过期</option>
+                  <option value="720">30 天后过期</option>
+                </select>
+              </label>
+            </div>
+            <div class="modal-footer">
+              <button type="submit" id="btn-create-share" class="btn btn-primary">➕ 生成共享链接</button>
+            </div>
+          </form>
+
+          <div class="share-list-header">已有共享链接</div>
+          <div id="share-list" class="share-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- DJI HTML 环形图合并导入模态框 -->
+    <div id="modal-dji-import" class="modal-backdrop hidden">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>🛸 选择 DJI 全景目录（批量合并导入）</h3>
+          <button id="btn-close-dji" class="btn btn-icon">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="dji-picker-row">
+            <label class="btn btn-primary upload-label">
+              <span>📂 选择全景父目录（如 26.12.2 或 PANORAMA）</span>
+              <input id="input-dji-dir" type="file" webkitdirectory directory multiple hidden />
+            </label>
+          </div>
+
+          <div id="dji-batch-bar" class="dji-batch-bar hidden">
+            <span id="dji-selection-summary" class="text-xs" style="color:#94a3b8;">已选 0 / 0</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="btn-dji-select-unimported" class="btn btn-sm btn-secondary">仅选未导入</button>
+              <button type="button" id="btn-dji-select-all" class="btn btn-sm btn-secondary">全选</button>
+              <button type="button" id="btn-dji-select-none" class="btn btn-sm btn-secondary">全不选</button>
+            </div>
+          </div>
+
+          <div id="dji-guide-box" class="dji-guide-box hidden"></div>
+          <div id="dji-task-list" class="share-list">
+            <div class="gallery-stats">请选择包含 100MEDIA 与 PANORAMA 的父目录（自动识别所有 HTML 并判断是否已导入）</div>
+          </div>
+
+          <div id="dji-progress-wrap" class="hidden">
+            <div id="dji-progress-text" class="gallery-stats">准备合并...</div>
+            <div class="dji-progress-track"><div id="dji-progress-bar" class="dji-progress-bar"></div></div>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" id="btn-cancel-dji" class="btn btn-secondary">取消</button>
+            <button type="button" id="btn-start-dji-merge" class="btn btn-primary" disabled>⚡ 自动合并并上传</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 删除确认模态框 -->
+    <div id="modal-delete" class="modal-backdrop hidden">
+      <div class="modal-card modal-sm">
+        <div class="modal-header">
+          <h3>确认删除全景图</h3>
+          <button id="btn-close-delete" class="btn btn-icon">✕</button>
+        </div>
+        <div class="modal-body">
+          <p id="delete-confirm-text" class="confirm-text">确定删除该全景图及其缩略图吗？此操作不可恢复。</p>
+          <div class="modal-footer">
+            <button type="button" id="btn-cancel-delete" class="btn btn-secondary">取消</button>
+            <button type="button" id="btn-confirm-delete" class="btn btn-danger">确认删除</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

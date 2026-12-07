@@ -1,0 +1,145 @@
+{
+  "manifestVersion": 3,
+  "id": "pano-stitcher",
+  "name": "全景特征拼接引擎 (OpenCV)",
+  "category": "Media",
+  "version": "1.0.0",
+  "description": "基于 OpenCV Stitching 的全自动特征对齐、曝光增益补偿与多频带融合异步分片微服务",
+  "icon": "🧵",
+  "profile": "Resident",
+  "runtime": "Python",
+  "entrypoint": "main.py",
+  "arguments": [
+    "--port",
+    "{port}",
+    "--volume-dir",
+    "{stateDir}"
+  ],
+  "dependencies": [
+    {
+      "id": "python",
+      "name": "Python 3 运行时",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "运行全景拼接微服务所需的 Python 3 运行时",
+      "probe": {
+        "command": "python3",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache python3 py3-opencv",
+        "debian": "apt update && apt install -y python3 python3-opencv"
+      }
+    }
+  ],
+  "optionalDependencies": [
+    {
+      "id": "py3-opencv",
+      "name": "OpenCV Python 拼接引擎",
+      "scope": "container",
+      "kind": "library",
+      "required": false,
+      "recommended": true,
+      "description": "提供 cv2.Stitcher 特征匹配、光束平差与多频带融合能力",
+      "probe": {
+        "command": "python3",
+        "args": [
+          "-c",
+          "import cv2; print(cv2.__version__)"
+        ]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache py3-opencv",
+        "debian": "apt update && apt install -y python3-opencv"
+      }
+    }
+  ],
+  "network": {
+    "mode": "path",
+    "portEnv": "PORT",
+    "pathPrefix": "/plugins/pano-stitcher",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "pano-stitcher-api",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "http_reverse_proxy",
+          "bufferPolicy": "default"
+        }
+      }
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "flappingThresholdSec": 10,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "全景特征拼接引擎",
+    "icon": "🧵"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "Interpreted",
+    "protocol": "Http",
+    "language": "python"
+  },
+  "layout": {
+    "sourceEntry": "main.py",
+    "targetArtifact": "main.py",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "pano-stitch-api": {
+        "description": "异步分片全景图特征对齐、曝光补偿与多频带融合服务",
+        "operations": [
+          "createJob",
+          "uploadTile",
+          "runJob",
+          "getJob",
+          "getResult",
+          "deleteJob"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "2000m",
+      "memory": "1536Mi",
+      "pids": 30
+    },
+    "requests": {
+      "cpu": "100m",
+      "memory": "64Mi"
+    }
+  }
+}
