@@ -195,7 +195,6 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
     std::vector<cv::Point> corners(m);
     std::vector<cv::Size> sizes(m);
     std::vector<cv::UMat> images_warped(m);
-    std::vector<cv::UMat> images_warped_f(m);
     std::vector<cv::UMat> masks_warped(m);
 
     for (std::size_t k = 0; k < m; ++k) {
@@ -204,7 +203,6 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         corners[k] = warper.warp(imgs[i], Ks[i], Rs[i], cv::INTER_LINEAR, cv::BORDER_REFLECT, images_warped[k]);
         warper.warp(mask, Ks[i], Rs[i], cv::INTER_NEAREST, cv::BORDER_CONSTANT, masks_warped[k]);
         sizes[k] = images_warped[k].size();
-        images_warped[k].convertTo(images_warped_f[k], CV_32F);
     }
 
     // Exposure compensation
@@ -223,9 +221,39 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         }
     }
 
-    // Seam finding (GraphCut routes seams around buildings/roofs to eliminate parallax ghosting)
+    // Seam finding at ~0.1 MP scale (matching OpenCV Stitcher::seam_est_resol) so GraphCut GCGraph stays <50MB and <0.5s
     const std::string sm = lower_str(seam_mode);
     if (sm != "none") {
+        const double target_seam_area = 100000.0;
+        const double avg_area = static_cast<double>(imgs[ring_indices[0]].cols) * imgs[ring_indices[0]].rows;
+        const float seam_ratio = static_cast<float>(std::min(1.0, std::sqrt(target_seam_area / std::max(1.0, avg_area))));
+        const float seam_scale = warped_scale * seam_ratio;
+
+        cv::detail::SphericalWarper seam_warper(seam_scale);
+        std::vector<cv::Point> seam_corners(m);
+        std::vector<cv::UMat> seam_imgs_f(m);
+        std::vector<cv::UMat> seam_masks(m);
+
+        for (std::size_t k = 0; k < m; ++k) {
+            const std::size_t i = ring_indices[k];
+            cv::Mat small_img;
+            const cv::Size small_sz(
+                std::max(16, static_cast<int>(std::lround(imgs[i].cols * seam_ratio))),
+                std::max(16, static_cast<int>(std::lround(imgs[i].rows * seam_ratio))));
+            cv::resize(imgs[i], small_img, small_sz, 0, 0, cv::INTER_AREA);
+            cv::Mat K_small = Ks[i].clone();
+            K_small.at<float>(0, 0) *= seam_ratio;
+            K_small.at<float>(1, 1) *= seam_ratio;
+            K_small.at<float>(0, 2) *= seam_ratio;
+            K_small.at<float>(1, 2) *= seam_ratio;
+
+            cv::UMat warped_small;
+            seam_corners[k] = seam_warper.warp(small_img, K_small, Rs[i], cv::INTER_LINEAR, cv::BORDER_REFLECT, warped_small);
+            warped_small.convertTo(seam_imgs_f[k], CV_32F);
+            cv::Mat small_mask(small_sz, CV_8U, cv::Scalar(255));
+            seam_warper.warp(small_mask, K_small, Rs[i], cv::INTER_NEAREST, cv::BORDER_CONSTANT, seam_masks[k]);
+        }
+
         cv::Ptr<cv::detail::SeamFinder> seam_finder;
         if (sm == "voronoi") {
             seam_finder = cv::makePtr<cv::detail::VoronoiSeamFinder>();
@@ -234,7 +262,14 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         } else {
             seam_finder = cv::makePtr<cv::detail::GraphCutSeamFinder>(cv::detail::GraphCutSeamFinderBase::COST_COLOR_GRAD);
         }
-        seam_finder->find(images_warped_f, corners, masks_warped);
+        seam_finder->find(seam_imgs_f, seam_corners, seam_masks);
+
+        for (std::size_t k = 0; k < m; ++k) {
+            cv::Mat upscaled_seam;
+            cv::resize(seam_masks[k].getMat(cv::ACCESS_READ), upscaled_seam, sizes[k], 0, 0, cv::INTER_NEAREST);
+            cv::bitwise_and(upscaled_seam, masks_warped[k].getMat(cv::ACCESS_READ), upscaled_seam);
+            upscaled_seam.copyTo(masks_warped[k]);
+        }
     }
 
     // Multi-band blending with ROI safety bound
@@ -258,7 +293,6 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         images_warped[k].convertTo(img_s, CV_16S);
         blender->feed(img_s, masks_warped[k], corners[k]);
         images_warped[k].release();
-        images_warped_f[k].release();
         masks_warped[k].release();
     }
 
