@@ -7,9 +7,13 @@
 #include <string>
 #include <vector>
 
+#include <opencv2/features2d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/stitching/detail/blenders.hpp>
+#include <opencv2/stitching/detail/camera.hpp>
 #include <opencv2/stitching/detail/exposure_compensate.hpp>
+#include <opencv2/stitching/detail/matchers.hpp>
+#include <opencv2/stitching/detail/motion_estimators.hpp>
 #include <opencv2/stitching/detail/seam_finders.hpp>
 #include <opencv2/stitching/detail/util.hpp>
 #include <opencv2/stitching/detail/warpers.hpp>
@@ -186,6 +190,110 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
     const std::size_t m = ring_indices.size();
     if (m < 2) {
         return false;
+    }
+
+    // Pose-guided Bundle Adjustment: refine DJI gimbal R & EXIF focal to sub-pixel precision
+    // using ORB features matched only across neighboring tiles (< 95 deg apart).
+    {
+        const double reg_target_area = 450000.0;
+        const double avg_area = static_cast<double>(imgs[ring_indices[0]].cols) * imgs[ring_indices[0]].rows;
+        const double reg_ratio = std::min(1.0, std::sqrt(reg_target_area / std::max(1.0, avg_area)));
+        cv::Ptr<cv::Feature2D> finder = cv::ORB::create(1000);
+        std::vector<cv::detail::ImageFeatures> features(m);
+        for (std::size_t k = 0; k < m; ++k) {
+            const std::size_t i = ring_indices[k];
+            cv::Mat reg_img;
+            if (reg_ratio < 0.99) {
+                const cv::Size rsz(
+                    std::max(16, static_cast<int>(std::lround(imgs[i].cols * reg_ratio))),
+                    std::max(16, static_cast<int>(std::lround(imgs[i].rows * reg_ratio))));
+                cv::resize(imgs[i], reg_img, rsz, 0, 0, cv::INTER_AREA);
+            } else {
+                reg_img = imgs[i];
+            }
+            cv::detail::computeImageFeatures(finder, reg_img, features[k]);
+            features[k].img_idx = static_cast<int>(k);
+        }
+
+        cv::Mat mask_mat(static_cast<int>(m), static_cast<int>(m), CV_8U, cv::Scalar(0));
+        constexpr double kCos95 = -0.0871557427;
+        for (std::size_t a = 0; a < m; ++a) {
+            const cv::Mat& Ra = Rs[ring_indices[a]];
+            const double ax = Ra.at<float>(0, 2), ay = Ra.at<float>(1, 2), az = Ra.at<float>(2, 2);
+            for (std::size_t b = a + 1; b < m; ++b) {
+                const cv::Mat& Rb = Rs[ring_indices[b]];
+                const double dot = ax * Rb.at<float>(0, 2) + ay * Rb.at<float>(1, 2) + az * Rb.at<float>(2, 2);
+                if (dot > kCos95) {
+                    mask_mat.at<unsigned char>(static_cast<int>(a), static_cast<int>(b)) = 1;
+                    mask_mat.at<unsigned char>(static_cast<int>(b), static_cast<int>(a)) = 1;
+                }
+            }
+        }
+        cv::UMat match_mask;
+        mask_mat.copyTo(match_mask);
+
+        cv::detail::BestOf2NearestMatcher matcher(false, 0.3f);
+        std::vector<cv::detail::MatchesInfo> pairwise_matches;
+        matcher(features, pairwise_matches, match_mask);
+        matcher.collectGarbage();
+
+        std::vector<bool> has_confident_match(m, false);
+        int confident_pairs = 0;
+        for (const auto& mi : pairwise_matches) {
+            if (mi.src_img_idx >= 0 && mi.dst_img_idx >= 0 && mi.confidence >= 0.8 && mi.num_inliers >= 6) {
+                has_confident_match[static_cast<std::size_t>(mi.src_img_idx)] = true;
+                has_confident_match[static_cast<std::size_t>(mi.dst_img_idx)] = true;
+                ++confident_pairs;
+            }
+        }
+
+        if (confident_pairs > 0) {
+            std::vector<cv::detail::CameraParams> cameras(m);
+            for (std::size_t k = 0; k < m; ++k) {
+                const std::size_t i = ring_indices[k];
+                cameras[k].focal = focals[i] * reg_ratio;
+                cameras[k].aspect = 1.0;
+                cameras[k].ppx = features[k].img_size.width * 0.5;
+                cameras[k].ppy = features[k].img_size.height * 0.5;
+                cameras[k].R = Rs[i].clone();
+                cameras[k].t = cv::Mat::zeros(3, 1, CV_32F);
+            }
+
+            cv::Ptr<cv::detail::BundleAdjusterBase> adjuster = cv::makePtr<cv::detail::BundleAdjusterRay>();
+            adjuster->setConfThresh(0.8);
+            cv::Mat_<unsigned char> refine_mask = cv::Mat::zeros(3, 3, CV_8U);
+            refine_mask(0, 0) = 1;
+            refine_mask(0, 1) = 1;
+            refine_mask(0, 2) = 1;
+            refine_mask(1, 1) = 1;
+            refine_mask(1, 2) = 1;
+            adjuster->setRefinementMask(refine_mask);
+
+            if ((*adjuster)(features, pairwise_matches, cameras)) {
+                constexpr double kCos5Deg = 0.996194698;
+                for (std::size_t k = 0; k < m; ++k) {
+                    if (!has_confident_match[k] || cameras[k].R.rows != 3 || cameras[k].R.cols != 3) {
+                        continue;
+                    }
+                    const std::size_t i = ring_indices[k];
+                    const double refined_f = cameras[k].focal / reg_ratio;
+                    if (refined_f < focals[i] * 0.85 || refined_f > focals[i] * 1.15) {
+                        continue;
+                    }
+                    cv::Mat R32;
+                    cameras[k].R.convertTo(R32, CV_32F);
+                    const cv::Mat dR = R32.t() * Rs[i];
+                    const double trace = dR.at<float>(0, 0) + dR.at<float>(1, 1) + dR.at<float>(2, 2);
+                    const double cos_angle = std::clamp((trace - 1.0) * 0.5, -1.0, 1.0);
+                    if (cos_angle >= kCos5Deg) {
+                        Rs[i] = R32;
+                        focals[i] = refined_f;
+                        Ks[i].at<float>(0, 0) = static_cast<float>(refined_f);
+                        Ks[i].at<float>(1, 1) = static_cast<float>(refined_f);
+                    }
+                }
+            }
+        }
     }
 
     std::vector<double> sorted_f = focals;
