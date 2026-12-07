@@ -107,6 +107,17 @@ const djiOptOutW = document.getElementById('dji-opt-out-w');
 const djiOptWave = document.getElementById('dji-opt-wave');
 const djiOptQuality = document.getElementById('dji-opt-quality');
 const djiOnly26Check = document.getElementById('dji-only-26');
+const djiPickerHint = document.getElementById('dji-picker-hint');
+const modalDjiPreview = document.getElementById('modal-dji-preview');
+const djiPreviewTitle = document.getElementById('dji-preview-title');
+const btnCloseDjiPreview = document.getElementById('btn-close-dji-preview');
+const djiPreviewGrid = document.getElementById('dji-preview-grid');
+const djiPreviewLightbox = document.getElementById('dji-preview-lightbox');
+const djiPreviewFullImg = document.getElementById('dji-preview-full-img');
+const djiPreviewFullName = document.getElementById('dji-preview-full-name');
+const btnDjiPreviewPrev = document.getElementById('btn-dji-preview-prev');
+const btnDjiPreviewNext = document.getElementById('btn-dji-preview-next');
+const btnDjiPreviewGrid = document.getElementById('btn-dji-preview-grid');
 
 const DJI_STITCH_PRESETS = {
   balanced: {
@@ -1063,9 +1074,80 @@ function openDjiModal() {
   modalDjiImport.classList.remove('hidden');
 }
 
+const djiPreviewState = {
+  urls: [],
+  tiles: [],
+  index: 0,
+};
+
+function revokeDjiPreviewUrls() {
+  for (const u of djiPreviewState.urls) {
+    try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+  }
+  djiPreviewState.urls = [];
+  djiPreviewState.tiles = [];
+  djiPreviewState.index = 0;
+}
+
+function closeDjiPreviewModal() {
+  modalDjiPreview.classList.add('hidden');
+  djiPreviewGrid.innerHTML = '';
+  djiPreviewFullImg.removeAttribute('src');
+  revokeDjiPreviewUrls();
+}
+
+function showDjiPreviewLightbox(idx) {
+  if (djiPreviewState.urls.length === 0) return;
+  const n = djiPreviewState.urls.length;
+  djiPreviewState.index = ((idx % n) + n) % n;
+  const tile = djiPreviewState.tiles[djiPreviewState.index];
+  djiPreviewFullImg.src = djiPreviewState.urls[djiPreviewState.index];
+  djiPreviewFullName.textContent = `${tile?.name || ''} (${djiPreviewState.index + 1} / ${n})`;
+  djiPreviewGrid.classList.add('hidden');
+  djiPreviewLightbox.classList.remove('hidden');
+}
+
+function openDjiTaskPreview(task) {
+  revokeDjiPreviewUrls();
+  const tiles = task.tiles || [];
+  if (tiles.length === 0) return;
+  djiPreviewTitle.textContent = `${task.title} (${task.mode}) · 共 ${tiles.length} 张原片`;
+  djiPreviewGrid.innerHTML = '';
+  djiPreviewGrid.classList.remove('hidden');
+  djiPreviewLightbox.classList.add('hidden');
+
+  djiPreviewState.tiles = tiles;
+  djiPreviewState.urls = tiles.map((f) => URL.createObjectURL(f));
+
+  tiles.forEach((file, i) => {
+    const card = document.createElement('div');
+    card.className = 'dji-preview-tile';
+    const img = document.createElement('img');
+    img.src = djiPreviewState.urls[i];
+    img.loading = 'lazy';
+    img.alt = file.name;
+    const cap = document.createElement('span');
+    cap.textContent = file.name;
+    card.append(img, cap);
+    card.addEventListener('click', () => showDjiPreviewLightbox(i));
+    djiPreviewGrid.appendChild(card);
+  });
+
+  modalDjiPreview.classList.remove('hidden');
+}
+
+btnCloseDjiPreview.addEventListener('click', closeDjiPreviewModal);
+btnDjiPreviewGrid.addEventListener('click', () => {
+  djiPreviewLightbox.classList.add('hidden');
+  djiPreviewGrid.classList.remove('hidden');
+});
+btnDjiPreviewPrev.addEventListener('click', () => showDjiPreviewLightbox(djiPreviewState.index - 1));
+btnDjiPreviewNext.addEventListener('click', () => showDjiPreviewLightbox(djiPreviewState.index + 1));
+
 function closeDjiModal() {
   djiState.abort?.abort();
   djiState.merging = false;
+  closeDjiPreviewModal();
   modalDjiImport.classList.add('hidden');
 }
 
@@ -1165,6 +1247,19 @@ function renderDjiTasks() {
     statusSpan.textContent = t.statusText || (t.needsParentDir ? '缺少瓦片目录' : `${t.tiles.length} 张`);
     right.appendChild(statusSpan);
 
+    if (!t.needsParentDir && (t.tiles?.length || 0) > 0) {
+      const btnPreview = document.createElement('button');
+      btnPreview.type = 'button';
+      btnPreview.className = 'btn btn-sm btn-secondary';
+      btnPreview.textContent = '👁 预览';
+      btnPreview.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openDjiTaskPreview(t);
+      });
+      right.appendChild(btnPreview);
+    }
+
     row.append(left, right);
     djiTaskList.appendChild(row);
   }
@@ -1174,6 +1269,11 @@ function renderDjiTasks() {
 
 async function handleDjiSelection(fileList) {
   if (!fileList || fileList.length === 0) return;
+  const firstRel = fileList[0]?.webkitRelativePath || '';
+  const rootName = firstRel ? firstRel.split('/')[0] : '已选目录';
+  if (djiPickerHint) {
+    djiPickerHint.textContent = `已加载目录「${rootName}」· 共 ${fileList.length} 个文件`;
+  }
   djiTaskList.innerHTML = '<div class="gallery-stats">正在扫描目录、XMP 元数据与已导入记录...</div>';
   try {
     const [tasks, existingNames] = await Promise.all([

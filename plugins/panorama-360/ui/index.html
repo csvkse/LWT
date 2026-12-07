@@ -198,9 +198,10 @@
         <div class="modal-body">
           <div class="dji-picker-row">
             <label class="btn btn-primary upload-label">
-              <span>📂 选择全景父目录（如 26.12.2 或 PANORAMA）</span>
+              <span>📂 选择 DJI 飞行/素材目录</span>
               <input id="input-dji-dir" type="file" webkitdirectory directory multiple hidden />
             </label>
+            <span id="dji-picker-hint" class="dji-picker-hint">支持含 100MEDIA + PANORAMA 的根目录，或单个 DJI_xxxx 瓦片目录</span>
           </div>
 
           <div class="dji-config-card">
@@ -294,7 +295,7 @@
 
           <div id="dji-guide-box" class="dji-guide-box hidden"></div>
           <div id="dji-task-list" class="share-list">
-            <div class="gallery-stats">请选择包含 100MEDIA 与 PANORAMA 的父目录（自动识别所有 HTML 并判断是否已导入）</div>
+            <div class="gallery-stats">请选择包含 100MEDIA 与 PANORAMA 的飞行根目录，或单个 DJI_xxxx 瓦片目录</div>
           </div>
 
           <div id="dji-progress-wrap" class="hidden">
@@ -306,6 +307,30 @@
             <button type="button" id="btn-cancel-dji" class="btn btn-secondary">取消</button>
             <button type="button" id="btn-start-dji-merge" class="btn btn-primary" disabled>⚡ 自动合并并上传</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- DJI 文件夹瓦片预览模态框 -->
+    <div id="modal-dji-preview" class="modal-backdrop hidden">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3 id="dji-preview-title">瓦片预览</h3>
+          <button type="button" id="btn-close-dji-preview" class="btn btn-icon">✕</button>
+        </div>
+        <div class="modal-body">
+          <div id="dji-preview-lightbox" class="dji-preview-lightbox hidden">
+            <img id="dji-preview-full-img" class="dji-preview-full-img" alt="瓦片大图预览" />
+            <div class="dji-preview-lb-bar">
+              <span id="dji-preview-full-name" class="text-xs" style="color:#cbd5e1;"></span>
+              <div style="display:flex;gap:6px;">
+                <button type="button" id="btn-dji-preview-prev" class="btn btn-sm btn-secondary">◀ 上一张</button>
+                <button type="button" id="btn-dji-preview-next" class="btn btn-sm btn-secondary">下一张 ▶</button>
+                <button type="button" id="btn-dji-preview-grid" class="btn btn-sm btn-primary">返回网格</button>
+              </div>
+            </div>
+          </div>
+          <div id="dji-preview-grid" class="dji-preview-grid"></div>
         </div>
       </div>
     </div>
