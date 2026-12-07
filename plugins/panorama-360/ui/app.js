@@ -195,7 +195,7 @@ function loadDjiStitchConfigUi() {
 }
 
 function getSelectedDjiStitchConfig() {
-  const preset = djiPresetSelect.value || 'webgl';
+  const preset = djiPresetSelect.value || 'balanced';
   const custom = {
     finder: djiOptFinder.value,
     maxTileWidth: Number(djiOptTileW.value),
