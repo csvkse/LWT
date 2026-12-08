@@ -137,8 +137,8 @@ jobs:
           load: true
           push: false
           tags: ghcr.io/${{ steps.repo.outputs.repo_lower }}:test-${{ matrix.arch }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          cache-from: type=registry,ref=ghcr.io/${{ steps.repo.outputs.repo_lower }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=ghcr.io/${{ steps.repo.outputs.repo_lower }}:buildcache-${{ matrix.arch }},mode=max,ignore-error=true
 
       - name: Blackbox API, browser and PTY gates (amd64)
         if: matrix.arch == 'amd64'
