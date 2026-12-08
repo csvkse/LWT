@@ -11,7 +11,7 @@ namespace LinuxWebTool.Infrastructure.Features.Plugins.Storage;
 [DapperAot]
 public partial class PluginPreferenceStore(DbConnectionFactory factory)
 {
-    private sealed class GroupRow
+    internal sealed class GroupRow
     {
         public string Id { get; set; } = "";
         public string Name { get; set; } = "";
@@ -22,7 +22,7 @@ public partial class PluginPreferenceStore(DbConnectionFactory factory)
         public string CreatedAt { get; set; } = "";
     }
 
-    private sealed class PluginPrefRow
+    internal sealed class PluginPrefRow
     {
         public string PluginId { get; set; } = "";
         public string? GroupId { get; set; }
@@ -36,7 +36,7 @@ public partial class PluginPreferenceStore(DbConnectionFactory factory)
         public string? LastUsedAt { get; set; }
     }
 
-    private sealed class UiPrefRow
+    internal sealed class UiPrefRow
     {
         public string PrefKey { get; set; } = "";
         public string PrefValue { get; set; } = "";
