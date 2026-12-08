@@ -393,28 +393,40 @@ bool stitch_with_dji_poses(const std::vector<cv::Mat>& imgs,
         K_small.at<float>(1, 2) *= seam_ratio;
 
         seam_corners[k] = seam_warper.warp(small_img, K_small, Rs[i], cv::INTER_LINEAR, cv::BORDER_REFLECT, seam_imgs[k]);
-        seam_imgs[k].convertTo(seam_imgs_f[k], CV_32F);
         cv::Mat small_mask(small_sz, CV_8U, cv::Scalar(255));
         seam_warper.warp(small_mask, K_small, Rs[i], cv::INTER_NEAREST, cv::BORDER_CONSTANT, seam_masks[k]);
     }
 
     // Exposure compensation computed on fast 0.15MP images, then applied to full-res warped images
     const std::string ex = lower_str(exposure_mode);
-    int comp_type = cv::detail::ExposureCompensator::CHANNELS;
-    if (ex == "none") comp_type = cv::detail::ExposureCompensator::NO;
-    else if (ex == "gain" || ex == "gain_blocks") comp_type = cv::detail::ExposureCompensator::GAIN;
-
-    if (comp_type != cv::detail::ExposureCompensator::NO) {
-        auto compensator = cv::detail::ExposureCompensator::createDefault(comp_type);
+    if (ex != "none") {
+        cv::Ptr<cv::detail::ExposureCompensator> compensator;
+        // Coarse blocks keep the low-resolution gain solve small, including for tiles that wrap around.
+        constexpr int block_size = 96;
+        constexpr int gain_feeds = 2;
+        if (ex == "channels_blocks") {
+            compensator = cv::makePtr<cv::detail::BlocksChannelsCompensator>(block_size, block_size, gain_feeds);
+        } else if (ex == "gain_blocks") {
+            compensator = cv::makePtr<cv::detail::BlocksGainCompensator>(block_size, block_size, gain_feeds);
+        } else if (ex == "gain") {
+            compensator = cv::makePtr<cv::detail::GainCompensator>();
+        } else {
+            compensator = cv::makePtr<cv::detail::ChannelsCompensator>();
+        }
         compensator->feed(seam_corners, seam_imgs, seam_masks);
         for (std::size_t k = 0; k < m; ++k) {
             compensator->apply(static_cast<int>(k), raw_corners[k], raw_images[k], raw_masks[k]);
+            compensator->apply(static_cast<int>(k), seam_corners[k], seam_imgs[k], seam_masks[k]);
         }
     }
 
     // Seam finding (GraphCut routes seams around buildings/roofs to eliminate parallax ghosting)
     const std::string sm = lower_str(seam_mode);
     if (sm != "none") {
+        // Choose seams using the same compensated color as the final blend.
+        for (std::size_t k = 0; k < m; ++k) {
+            seam_imgs[k].convertTo(seam_imgs_f[k], CV_32F);
+        }
         if (sm == "voronoi") {
             cv::detail::VoronoiSeamFinder seam_finder;
             seam_finder.find(seam_imgs_f, seam_corners, seam_masks);

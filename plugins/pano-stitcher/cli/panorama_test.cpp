@@ -89,8 +89,40 @@ bool test_dji_alignment_at_absolute_yaw() {
     return true;
 }
 
+bool test_dji_block_exposure() {
+    const cv::Size size{640, 480};
+    const cv::Mat left(size, CV_8UC3, cv::Scalar::all(115));
+    cv::Mat right(size, CV_8UC3);
+    for (int y = 0; y < size.height; ++y) {
+        right.row(y).setTo(cv::Scalar::all(70 + y * 110 / size.height));
+    }
+    const std::vector<DjiFullPose> poses{{-18, 0, 0, 24}, {18, 0, 0, 24}};
+    const auto seam_error = [&](const std::string& mode) {
+        PoseStitchOutput output;
+        if (!stitch_with_dji_poses({left, right}, poses, mode, "none", "none", 1, output)) {
+            return 255;
+        }
+        const auto sample = [&](double yaw, double pitch) {
+            const int x = std::lround(yaw * CV_PI / 180 * output.scale) - output.crop.x;
+            const int y = std::lround((90 + pitch) * CV_PI / 180 * output.scale) - output.crop.y;
+            return output.pano.at<cv::Vec3b>(y, x)[0];
+        };
+        return std::abs(sample(-20, -14) - sample(-15, -14))
+             + std::abs(sample(-20, 14) - sample(-15, 14));
+    };
+
+    const int global = seam_error("channels");
+    const int blocks = seam_error("channels_blocks");
+    if (global >= 255 || blocks * 5 >= global * 4) {
+        std::cerr << "Block exposure should reduce a spatial brightness step (global="
+                  << global << ", blocks=" << blocks << ")\n";
+        return false;
+    }
+    return true;
+}
+
 int main() {
-    if (!test_dji_alignment_at_absolute_yaw()) {
+    if (!test_dji_alignment_at_absolute_yaw() || !test_dji_block_exposure()) {
         return 1;
     }
     if (!test_nadir_reprojection()) {

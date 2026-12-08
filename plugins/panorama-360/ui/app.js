@@ -127,7 +127,7 @@ const DJI_STITCH_PRESETS = {
     seamResol: 0.15,
     compResol: 1.5,
     confThresh: 0.8,
-    exposure: 'channels',
+    exposure: 'channels_blocks',
     seam: 'gc_colorgrad',
     blend: 'multiband',
     blendBands: 4,
