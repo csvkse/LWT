@@ -9,7 +9,7 @@
 - **后端**：.NET 10 WebHost (C# 14)，标准生产目标为 Alpine Linux Native AOT 独立无解释器 ELF 二进制。
 - **前端**：纯原生 ESM 架构（Vanilla JS + CSS Variables），零构建打包工具（无需 Webpack/Vite/npm run build），按需动态路由加载。
 - **系统底座**：宿主特权 Docker 容器，托管 PTY 伪终端动态库（C 语言原生 `liblinuxwebtool_pty.so`）、FRP、EasyTier、端口转发、Samba 共享、定时任务与插件微服务。
-- **凭据隔离**：敏感环境参数（主机 IP、端口、SSH 私钥、管理员初始密码等）一律保存在 `env/.envdev` 中，由 `.gitignore` 严格忽略，**严禁提交至 Git**。
+- **凭据隔离**：开发配置使用 `env/.envdev`，生产配置使用 `env/.envprod`。两份文件均由 `.gitignore` 忽略，**严禁提交至 Git**。
 
 ---
 
@@ -21,14 +21,14 @@
 | :--- | :--- | :--- |
 | **定位** | 日常开发、功能调试、Bug 修复、敏捷验收 | 生产环境发布、现场缺陷即时交付、正式发版 |
 | **容器实例** | `linuxwebtool-dev` | `linuxwebtool` |
-| **对外端口** | **5271** (`-p 5271:5270`) | **5270** (`--net=host` on `http://10.126.1.60:5270`) |
+| **入口** | **5271** (`-p 5271:5270` on `http://10.126.1.70:5271`) | **5270** (`--net=host` on `http://10.126.1.60:5270`) |
 | **构建方式** | 远程 Linux 本地 JIT 快速构建 (`Dockerfile.dev`) | ① 现场极速直推构建 (`-Source Direct`, ~45s)<br>② GitHub Actions AOT 镜像 (`-Source Ghcr`, ~8-15m) |
 | **镜像标签** | `lwt:dev` (Alpine .NET 10 ASP.NET JIT) | `linuxwebtool:official` / `ghcr.io/csvkse/lwt:latest` |
 | **代码同步** | **解耦 Git 依赖**，本地工作区 SSH 流式直推 | 本地工作区直推 (Direct) 或 Git Commit + Tag (Ghcr) |
 | **发布耗时** | **约 40 ~ 50 秒**（增量编译 ~15 秒，前端热更 ~5 秒） | **Direct: 约 45 秒** / **Ghcr: 约 8 ~ 15 分钟** |
 | **停机时间** | 重启 `linuxwebtool-dev`（生产 5270 零影响） | **原子热切换 < 1.5 秒**（构建期 0 停机，带状态机自愈回滚） |
 | **数据目录** | 独立隔离卷 `linuxwebtool-dev-data` | 生产数据卷 `linuxwebtool-data` |
-| **凭据同步** | 首次拉起自动从 5270 生产容器热同步 `admin.json` | 容器就地继承持久化卷并自动快照备份 |
+| **凭据** | 使用开发数据卷自己的 `admin.json` | 容器就地继承持久化卷并自动快照备份 |
 
 ### 敏捷开发部署决策矩阵 (Agile Decision Matrix)
 
@@ -182,9 +182,9 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
 
 1. **连接与登录**：
    - 生产实例入口：`http://10.126.1.60:5270/app/#/login`
-   - 开发实例入口：`http://10.126.1.60:5271/app/#/login`（若已拉起开发容器）
+   - 开发实例入口：`http://10.126.1.70:5271/app/#/login`（若已拉起开发容器）
    - 用户名：`admin`
-   - 密码：从 `env/.envdev` 读取 `WEB_ADMIN_PASSWORD`。
+   - 密码：从目标环境的配置文件读取 `WEB_ADMIN_PASSWORD`。
 2. **核心巡检页面与路径**：
    - `#/plugins`：插件中心（验证常驻微服务与脚本扩展的卡片渲染、策略过滤搜索框、清空 `✕` 按钮与状态保护守卫）。
    - `#/system`：系统负载与硬件资源监控。
@@ -231,10 +231,10 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
 - **单元与集成测试夹具**：默认使用纯内存/本地 Mock 凭据（如 `mockPrivateKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nMOCK_KEY_DATA\n-----END OPENSSH PRIVATE KEY-----"`）。
 - **动态密码防泄露**：端到端集成测试若需生成真实密码，必须动态随机生成（如 `[guid]::NewGuid().ToString('N')`），并在测试日志持久化时显式执行脱敏过滤（如 `.Replace($password, '[REDACTED]')`）。
 
-### 3. 真实密钥与环境连接加载规范 (`/env/.envdev`)
-- **唯一合法来源**：若本地联调、端到端冒烟测试或远程诊断**确需使用真实密钥与宿主连接信息**，必须且只能从项目根目录的 `/env/.envdev` 文件（或读取系统当前环境变量）中动态提取。
-- **Git 隔离防护**：`/env/.envdev` 已被根目录 `.gitignore` 全局严格忽略（`env/`, `.envdev`, `*.envdev`），绝对禁止将其提交到版本库中。
-- **环境回退机制**：测试脚本在未检测到 `/env/.envdev` 中的特定凭据时，应设计优雅降级或跳过远程鉴权逻辑，绝不允许通过在代码中硬编码真实密钥来“临时跑通”测试。
+### 3. 真实密钥与环境连接配置
+- **凭据来源**：开发使用 `env/.envdev`，生产使用 `env/.envprod`，或读取目标环境对应的系统环境变量。部署脚本支持显式指定 `-EnvFile`。
+- **Git 隔离防护**：两份文件都位于 `.gitignore` 忽略的 `env/` 目录，绝对禁止提交到版本库。
+- **缺少凭据时的处理**：测试脚本应优雅降级或跳过远程鉴权，严禁在代码中硬编码真实密钥。
 
 ### 4. 自动化提交门禁与验证机制
 - **Git 预提交钩子 (Pre-commit Hook)**：仓库通过 `git config core.hooksPath .githooks` 启用了 `.githooks/pre-commit`。每次 `git commit` 时会自动调用 `.githooks/security-gate.cjs --staged` 对暂存区增量行进行香农熵与凭据规则检测，毫秒级阻断违规提交。

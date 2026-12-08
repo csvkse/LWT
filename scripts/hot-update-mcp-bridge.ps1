@@ -8,4 +8,4 @@ param(
 )
 
 $PSScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-& "$PSScriptRoot/deploy-remote.ps1" -HotUpdatePlugin "mcp-bridge" -EnvFile $EnvFile
+& "$PSScriptRoot/deploy-remote.ps1" -Mode Dev -HotUpdatePlugin "mcp-bridge" -EnvFile $EnvFile

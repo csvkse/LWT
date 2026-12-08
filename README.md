@@ -283,6 +283,27 @@ services:
       - TZ=Asia/Shanghai
 ```
 
+### Unraid 重启后的容器恢复
+
+使用仓库的远程部署脚本时，`-Mode Official` 使用宿主网络，`-Mode Dev` 映射 5271 并保留独立数据卷和热更新挂载。两种模式和回滚都会在切换容器前检查共享挂载，默认使用 `unless-stopped`。
+
+Dev 从 `env/.envdev` 读取目标主机和凭据，Official 从 `env/.envprod` 读取。需要指定其他目标时可显式传入 `-EnvFile`。省略 `-Mode` 的前端或插件热更新默认使用 Dev。
+
+Dev 仅对 `/lwt` 启用 `rshared`，用于传播动态挂载。`/var/docker` 和 `/var/lib/incus` 使用普通目录绑定，分别保留文件及 Unix socket 的访问。已创建的 Dev 容器需要重建一次才能采用新的挂载方式。
+
+服务器重启后，可以从工作区准备实际需要的共享挂载并启动现有容器，复用本地镜像和数据卷。
+
+```powershell
+./scripts/deploy-remote.ps1 -Mode Official -StartExisting
+./scripts/deploy-remote.ps1 -Mode Dev -StartExisting
+```
+
+如果由 Unraid 统一管理开机启动，可在两套环境部署时指定 `-RestartPolicy no`。将 `scripts/start-existing-containers.sh` 保存到 Unraid 的持久配置目录，并在阵列启动、Docker 就绪后执行下面的命令。让此脚本负责启动这两个容器，避免 Unraid 的单容器 Auto-Start 抢在共享挂载前启动。
+
+```sh
+sh /boot/config/start-existing-containers.sh start linuxwebtool linuxwebtool-dev
+```
+
 ---
 
 ### 方式三：Linux systemd 系统服务常驻

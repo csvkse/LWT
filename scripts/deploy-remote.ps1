@@ -13,11 +13,15 @@ param(
     [string]$HotUpdatePlugin = "",
     [switch]$SetupIncusHost,
 
-    [string]$EnvFile = "env/.envdev",
+    [string]$EnvFile,
     [switch]$SkipDeps,
+    [switch]$SkipDevCleanup,
     [switch]$CheckOnly,
     [switch]$Rollback,
     [switch]$PreflightCheck,
+    [switch]$StartExisting,
+    [ValidateSet("unless-stopped", "always", "no")]
+    [string]$RestartPolicy = "unless-stopped",
     [string]$RemoteExec = ""
 )
 
@@ -33,6 +37,15 @@ function Write-Success([string]$msg) {
 
 function Write-Warn([string]$msg) {
     Write-Host " [!] $msg" -ForegroundColor Yellow
+}
+
+# Resolve the deployment mode before selecting its credential file.
+if (-not $PSBoundParameters.ContainsKey('Mode') -and ($FrontendOnly -or $HotUpdatePlugin)) {
+    $Mode = 'Dev'
+}
+if (-not $EnvFile) {
+    $configName = if ($Mode -eq 'Dev') { '.envdev' } else { '.envprod' }
+    $EnvFile = Join-Path $PSScriptRoot "../env/$configName"
 }
 
 # 1. Verify config file exists
@@ -97,10 +110,6 @@ if (-not $deployHost) {
 }
 
 # Mode-specific adjustments (Adapter Pattern)
-if (($FrontendOnly -or $HotUpdatePlugin) -and $Mode -ne "Official") {
-    $Mode = "Dev"
-}
-
 if ($Mode -eq "Dev") {
     $containerName = "${containerName}-dev"
     $devPort = "5271"
@@ -162,6 +171,52 @@ try {
             throw "SSH command failed with exit code $($LASTEXITCODE): $cmd"
         }
         return (Clean-SshOutput $output)
+    }
+
+    function Invoke-ContainerStartupHelper([string]$arguments) {
+        $startupScript = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'start-existing-containers.sh') -Raw
+        Invoke-RemoteSsh "sh -s -- $arguments <<'LWT_CONTAINER_STARTUP'`n$startupScript`nLWT_CONTAINER_STARTUP"
+    }
+
+    $hostMountSources = @('/lwt', '/var/docker', '/var/lib/incus')
+    $sharedMountSources = if ($Mode -eq 'Dev') { @('/lwt') } else { $hostMountSources }
+
+    function Initialize-ContainerMounts {
+        Invoke-ContainerStartupHelper "prepare $($sharedMountSources -join ' ')"
+    }
+
+    function New-ContainerRunCommand([string]$image) {
+        $hostVolumes = foreach ($path in $hostMountSources) {
+            $propagation = if ($path -in $sharedMountSources) { ':rshared' } else { '' }
+            "-v ${path}:${path}$propagation"
+        }
+        $internalPort = $webPort
+        $network = '--net=host'
+        $dataVolume = 'linuxwebtool-data'
+        $assets = ''
+        if ($Mode -eq 'Dev') {
+            $internalPort = '5270'
+            $network = "-p ${devPort}:${internalPort} -p 18080-18090:18080-18090 -p 10801-10815:10801-10815"
+            $dataVolume = "${containerName}-data"
+            $assets = "-v ${devWorkdir}/src/LinuxWebTool.WebHost/wwwroot:/app/wwwroot -v ${devWorkdir}/plugins:/app/plugins"
+        }
+        return "docker run -d --pull=never --name $containerName --restart $RestartPolicy --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun $network -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v /var/run/docker.sock:/var/run/docker.sock -v ${dataVolume}:/app/data $assets $($hostVolumes -join ' ') -v /usr/local/bin:/usr/local/bin:ro $image"
+    }
+
+    function Wait-ContainerHealth([int]$timeoutSeconds) {
+        $timer = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($timer.Elapsed.TotalSeconds -lt $timeoutSeconds) {
+            try {
+                $state = Invoke-RemoteSsh "docker inspect -f '{{.State.Status}}' $containerName 2>/dev/null || true"
+                if ($state -in @('dead', 'exited', 'restarting')) { return $false }
+                if ($state -eq 'running') {
+                    $code = Invoke-RemoteSsh "curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:${devPort}/health 2>/dev/null || true"
+                    if ($code -eq '200') { return $true }
+                }
+            } catch { }
+            Start-Sleep -Seconds 2
+        }
+        return $false
     }
 
     function Invoke-IncusHostProvision {
@@ -231,25 +286,33 @@ incus version
         return
     }
 
+    if ($StartExisting) {
+        if ($containerName -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$') {
+            throw 'Invalid Docker container name.'
+        }
+        Write-Step "Preparing mounts and starting existing container $containerName..."
+        Invoke-ContainerStartupHelper "start $containerName"
+        if (-not (Wait-ContainerHealth 45)) {
+            throw "Container $containerName failed its health check on port $devPort."
+        }
+        Write-Success "Existing container is healthy: $devWebUrl"
+        return
+    }
+
     if ($Rollback) {
         Write-Step "[Disaster Recovery] Executing rollback to ${containerName}:previous..."
         $prevImg = (Invoke-RemoteSsh "docker images -q ${containerName}:previous 2>/dev/null || true").Trim()
         if (-not $prevImg) {
             throw "Rollback image ${containerName}:previous does not exist on remote host! Cannot perform automated rollback."
         }
-        Invoke-RemoteSsh 'mkdir -p /lwt /var/docker /var/lib/incus; for d in /lwt /var/docker /var/lib/incus; do if ! findmnt -o PROPAGATION "$d" 2>/dev/null | grep -q shared; then mount --bind "$d" "$d" 2>/dev/null || true; mount --make-rshared "$d" 2>/dev/null || true; fi; done'
+        Initialize-ContainerMounts
         Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
-        $rollbackRunCmd = "docker run -d --name $containerName --restart unless-stopped --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun -v /var/run/docker.sock:/var/run/docker.sock -p ${webPort}:${webPort} --net=host -e LWT_HOST_EXTERNAL_PORT=${webPort} -e LWT_HOST_INTERNAL_PORT=${webPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v linuxwebtool-data:/app/data -v /lwt:/lwt:rshared -v /var/docker:/var/docker:rshared -v /var/lib/incus:/var/lib/incus:rshared -v /usr/local/bin:/usr/local/bin:ro ${containerName}:previous"
-        Invoke-RemoteSsh $rollbackRunCmd
+        Invoke-RemoteSsh (New-ContainerRunCommand "${containerName}:previous")
         Write-Success "Rollback container launched. Verifying health..."
-        Start-Sleep -Seconds 3
-        $smokeCode = (Invoke-RemoteSsh "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${webPort}/health 2>/dev/null || true").Trim()
-        if ($smokeCode -eq "200") {
-            Write-Success "Rollback verification passed: GET /health returned 200 OK!"
-        } else {
-            Write-Warn "Rollback container returned status: $smokeCode"
+        if (-not (Wait-ContainerHealth 45)) {
+            throw "Rollback container $containerName failed its health check on port $devPort."
         }
-        Write-Host "Service recovered at: $webBaseUrl" -ForegroundColor Green
+        Write-Success "Rollback verified: $devWebUrl"
         return
     }
 
@@ -621,7 +684,7 @@ git -C "$devWorkdir" log -1 --oneline
             $diskParts = ($rawDisk -split '\s+')
             if ($diskParts.Length -ge 5 -and $diskParts[4] -match '(\d+)%') {
                 $usedPct = [int]$matches[1]
-                if ($usedPct -ge 85) {
+                if ($usedPct -ge 85 -and -not $SkipDevCleanup) {
                     Write-Warn "Host disk pressure warning: Root partition is at ${usedPct}%! Triggering pre-build emergency cleanup..."
                     Invoke-RemoteSsh "docker image prune -f >/dev/null 2>&1 || true; docker builder prune -f --keep-storage=2GB >/dev/null 2>&1 || true"
                 }
@@ -633,9 +696,9 @@ git -C "$devWorkdir" log -1 --oneline
         Write-Success "Fast dev image built successfully!"
 
         Write-Step "3/4 [Dev] Launching development container ($containerName on port $devPort)..."
-        Invoke-RemoteSsh "mkdir -p /var/lib/incus"
-        $devRunCmd = "docker rm -f $containerName 2>/dev/null || true; docker run -d --name $containerName --restart unless-stopped --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun -v /var/run/docker.sock:/var/run/docker.sock -p ${devPort}:5270 -p 18080-18090:18080-18090 -p 10801-10815:10801-10815 -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=5270 -e LWT_HOST_PUBLIC_IP=${deployHost} -v ${containerName}-data:/app/data -v ${devWorkdir}/src/LinuxWebTool.WebHost/wwwroot:/app/wwwroot -v ${devWorkdir}/plugins:/app/plugins -v /lwt:/lwt:rshared -v /var/docker:/var/docker:rshared -v /var/lib/incus:/var/lib/incus:rshared -v /usr/local/bin:/usr/local/bin:ro $devImage"
-        Invoke-RemoteSsh $devRunCmd
+        Initialize-ContainerMounts
+        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
+        Invoke-RemoteSsh (New-ContainerRunCommand $devImage)
         Write-Success "Dev container launched (Live volume mounts for wwwroot and plugins active)!"
 
         Write-Step "4/4 [Dev] Waiting for dev container health..."
@@ -670,14 +733,6 @@ git -C "$devWorkdir" log -1 --oneline
             Write-Success "Dev container is healthy and responding!"
         }
 
-        # Sync credentials from production container if needed
-        try {
-            Invoke-RemoteSsh "if docker ps -q --filter name=linuxwebtool | grep -q . ; then docker exec linuxwebtool cat /app/data/admin.json > /tmp/admin.json 2>/dev/null && docker cp /tmp/admin.json ${containerName}:/app/data/admin.json 2>/dev/null && rm -f /tmp/admin.json; fi"
-            Write-Success "Synced admin credentials from production container!"
-        } catch {
-            Write-Warn "Failed to sync credentials, container will use its own admin.json."
-        }
-
         # Sync live plugins to data volume
         try {
             Invoke-RemoteSsh "docker exec $containerName sh -c 'mkdir -p /app/data/plugins && cp -rf /app/plugins/* /app/data/plugins/ 2>/dev/null || true && chmod -R +x /app/data/plugins 2>/dev/null || true'"
@@ -704,17 +759,18 @@ git -C "$devWorkdir" log -1 --oneline
         Write-Host $ps -ForegroundColor Green
 
         # Post-Deploy Disk Hygiene Guard (Purge dangling images & bound BuildKit cache)
-        Write-Step "[Dev] Executing post-deploy disk hygiene guard..."
-        try {
-            Invoke-RemoteSsh "docker image prune -f >/dev/null 2>&1 || true; docker builder prune -f --keep-storage=3GB >/dev/null 2>&1 || true"
-            Write-Success "Post-deploy hygiene complete: Dangling images purged and BuildKit cache bounded to 3GB!"
-        } catch {
-            Write-Warn "Post-deploy hygiene cleanup encountered a non-fatal warning: $($_.Exception.Message)"
+        if (-not $SkipDevCleanup) {
+            Write-Step "[Dev] Executing post-deploy disk hygiene guard..."
+            try {
+                Invoke-RemoteSsh "docker image prune -f >/dev/null 2>&1 || true; docker builder prune -f --keep-storage=3GB >/dev/null 2>&1 || true"
+                Write-Success "Post-deploy hygiene complete: Dangling images purged and BuildKit cache bounded to 3GB!"
+            } catch {
+                Write-Warn "Post-deploy hygiene cleanup encountered a non-fatal warning: $($_.Exception.Message)"
+            }
         }
 
         Write-Step "Fast dev deployment finished successfully!"
         Write-Host "Dev Web URL: $devWebUrl" -ForegroundColor Green
-        Write-Host "Notice: Production container ($webBaseUrl) remains untouched and fully operational!" -ForegroundColor Cyan
         return
     }
 
@@ -818,40 +874,32 @@ git -C "$devWorkdir" log -1 --oneline
     }
 
     Write-Step "3/5 [Official Cutover] Atomic swap: Recreating production container on port $webPort..."
-    Invoke-RemoteSsh 'mkdir -p /lwt /var/docker /var/lib/incus; for d in /lwt /var/docker /var/lib/incus; do if ! findmnt -o PROPAGATION "$d" 2>/dev/null | grep -q shared; then mount --bind "$d" "$d" 2>/dev/null || true; mount --make-rshared "$d" 2>/dev/null || true; fi; done'
-    $dockerRunCmd = "docker rm -f $containerName 2>/dev/null || true; docker run -d --name $containerName --restart unless-stopped --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun -v /var/run/docker.sock:/var/run/docker.sock -p ${webPort}:${webPort} --net=host -e LWT_HOST_EXTERNAL_PORT=${webPort} -e LWT_HOST_INTERNAL_PORT=${webPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v linuxwebtool-data:/app/data -v /lwt:/lwt:rshared -v /var/docker:/var/docker:rshared -v /var/lib/incus:/var/lib/incus:rshared -v /usr/local/bin:/usr/local/bin:ro $prodImageTag"
-    Invoke-RemoteSsh $dockerRunCmd
-    Write-Success "New production container launched (Swap downtime < 1.5s)!"
-
-    Write-Step "4/5 [Health Probe & Auto-Rollback Guard] Probing container health..."
-    $maxWaitSec = 45
-    $waited = 0
-    $isHealthy = $false
-
-    while ($waited -lt $maxWaitSec) {
-        Start-Sleep -Seconds 2
-        $waited += 2
-        try {
-            $cState = (Invoke-RemoteSsh "docker inspect --format '{{.State.Status}}' $containerName 2>/dev/null || true").Trim()
-            if ($cState -eq "restarting" -or $cState -eq "exited") {
-                Write-Warn "Production container entered abnormal state ($cState)! Triggering auto-rollback..."
-                break
-            }
-            $smokeCode = (Invoke-RemoteSsh "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${webPort}/health 2>/dev/null || true").Trim()
-            if ($smokeCode -eq "200") {
-                $isHealthy = $true
-                break
-            }
-        } catch { }
+    Initialize-ContainerMounts
+    Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
+    $launchSucceeded = $false
+    try {
+        Invoke-RemoteSsh (New-ContainerRunCommand $prodImageTag)
+        $launchSucceeded = $true
+        Write-Success "New production container launched."
+    } catch {
+        Write-Warn "Production container failed to start: $($_.Exception.Message)"
     }
 
+    Write-Step "4/5 [Health Probe & Auto-Rollback Guard] Probing container health..."
+    $isHealthy = $launchSucceeded -and (Wait-ContainerHealth 45)
+
     if (-not $isHealthy) {
-        Write-Warn "CRITICAL: Container failed health probe! Activating automated rollback to ${containerName}:previous..."
-        Invoke-RemoteSsh 'mkdir -p /lwt /var/docker /var/lib/incus; for d in /lwt /var/docker /var/lib/incus; do if ! findmnt -o PROPAGATION "$d" 2>/dev/null | grep -q shared; then mount --bind "$d" "$d" 2>/dev/null || true; mount --make-rshared "$d" 2>/dev/null || true; fi; done'
+        if (-not (Invoke-RemoteSsh "docker image inspect --format '{{.Id}}' ${containerName}:previous 2>/dev/null || true")) {
+            throw 'Production container failed to start or become healthy and no previous image is available.'
+        }
+        Write-Warn "CRITICAL: Container failed to start or become healthy. Activating rollback to ${containerName}:previous..."
+        Initialize-ContainerMounts
         Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
-        $rollbackCmd = "docker run -d --name $containerName --restart unless-stopped --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun -v /var/run/docker.sock:/var/run/docker.sock -p ${webPort}:${webPort} --net=host -e LWT_HOST_EXTERNAL_PORT=${webPort} -e LWT_HOST_INTERNAL_PORT=${webPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v linuxwebtool-data:/app/data -v /lwt:/lwt:rshared -v /var/docker:/var/docker:rshared -v /var/lib/incus:/var/lib/incus:rshared -v /usr/local/bin:/usr/local/bin:ro ${containerName}:previous"
-        Invoke-RemoteSsh $rollbackCmd
-        throw "Production deployment failed health check. System automatically rolled back to ${containerName}:previous."
+        Invoke-RemoteSsh (New-ContainerRunCommand "${containerName}:previous")
+        if (-not (Wait-ContainerHealth 45)) {
+            throw "Production deployment failed and rollback to ${containerName}:previous did not become healthy."
+        }
+        throw "Production deployment failed. Rollback to ${containerName}:previous is healthy."
     }
 
     Write-Success "Production container is healthy and responding with HTTP 200 OK!"

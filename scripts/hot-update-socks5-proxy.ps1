@@ -8,4 +8,4 @@ param(
 )
 
 $PSScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-& "$PSScriptRoot/deploy-remote.ps1" -HotUpdatePlugin "socks5-proxy" -EnvFile $EnvFile
+& "$PSScriptRoot/deploy-remote.ps1" -Mode Dev -HotUpdatePlugin "socks5-proxy" -EnvFile $EnvFile
