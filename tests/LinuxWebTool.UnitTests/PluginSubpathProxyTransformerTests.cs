@@ -37,6 +37,12 @@ public class PluginSubpathProxyTransformerTests
     [InlineData("http://127.0.0.1:18088/app", "/plugins/dsh/", "/plugins/dsh/app")]
     [InlineData("//evil.example.com/app", "/plugins/dsh/", null)]
     [InlineData(null, "/plugins/dsh/", null)]
+    // 裸相对地址原样保留：浏览器以当前（已挂载）目录为基址解析。
+    // dsh 的启动令牌交换就返回 Location: ./ —— 删除它会让页面停在原处。
+    [InlineData("./", "/plugins/dsh/", "./")]
+    [InlineData(".", "/plugins/dsh/", ".")]
+    [InlineData("next", "/plugins/dsh/", "next")]
+    [InlineData("../up", "/plugins/dsh/", "../up")]
     public void RewriteLocation_PrefixesOnlyLocal(string? loc, string prefix, string? expected)
         => Assert.Equal(expected, PluginSubpathProxyTransformer.RewriteLocation(loc, prefix));
 

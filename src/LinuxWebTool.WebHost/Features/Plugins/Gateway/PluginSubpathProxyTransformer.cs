@@ -221,9 +221,12 @@ public sealed partial class PluginSubpathProxyTransformer : HttpTransformer
             return prefix + location;
         }
 
+        // 裸相对地址（"."、"./"、"next"、"../x"）：浏览器会以当前目录为基址解析，
+        // 而当前目录已经是挂载前缀下的路径，因此原样保留即可——删除它会让页面停在
+        // 原处（dsh 的启动令牌交换就返回 Location: ./）。
         if (!Uri.TryCreate(location, UriKind.Absolute, out var absolute))
         {
-            return null;
+            return location;
         }
 
         if (destinationAuthority is not null &&
