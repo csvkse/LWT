@@ -1,7 +1,7 @@
 # dsh Harness 内嵌插件诊断与插件 Ingress 能力缺口治理方案
 
 > **文档标识**：`LWT-DIAG-INGRESS-2026-12-13`
-> **状态**：调研稿（未改业务源码）
+> **状态**：已实施（P0 已交付），见 §13
 > **日期**：2026-12-13
 > **调研方式**：只读核实仓库真实代码与契约；在远程生产宿主 `10.126.1.60`（Unraid 7，容器 `linuxwebtool`）只读探测运行时与网络；在 Windows 开发机对 `@deepseek-ai/dsh@0.2.2-rc.5` 做真实安装、启动、鉴权栅栏矩阵实测。全程未写入生产数据、未改动业务源码。
 > **关联文档**：[11 运行时自准备与外部服务集成](plugin-development-guide/11-runtime-provisioning-and-external-service-integration.md)、[12 多 Agent 模型端点配置](plugin-development-guide/12-multi-agent-model-endpoint-configuration.md)、[CloudCLI 可行性与架构方案](cloudcli-remote-agent-plugin-feasibility-and-architecture-plan.md)、[CloudCLI 运行时实证复盘](dev/cloudcli-plugin-runtime-lessons.md)、[插件 Ingress 三册](plugin-development-guide/03-network-ingress-and-stealth-tunnel.md)
@@ -17,7 +17,7 @@
 | 生产运行时从哪来 | ⚠️ 只能 `apk add nodejs npm`（实测 `24.22.3-r0`）。Node 24 musl 的唯一源 `unofficial-builds.nodejs.org` 在生产容器**不可达** |
 | 平台侧真正的缺口 | 4 项：`Set-Cookie Path` 改写、`Host` 透传、HTTP+WS 单路由、响应体改写对插件不可用 |
 | 彻底方案 | 新增一个**平台级「子路径反代」transport**，用 YARP `IHttpForwarder` + 自定义 `HttpTransformer` 实现，插件清单声明式开启（状态：已实施（P0），见 §13） |
-| 本次是否动业务源码 | ❌ 否。仅产出本方案 |
+| 本次是否动业务源码 | ✅ 是。P0 已实施并交付（见 §13），非仅调研 |
 
 ---
 
@@ -297,7 +297,8 @@ stateDiagram-v2
   "cookiePath": true,              // G1
   "location": true,                // Location 头前缀化
   "bodyRootRelative": false        // G4，默认关闭
-}
+},
+"fallback": {}                     // 不可省略：源生成序列化器会把缺失引用属性置 null
 ```
 
 | 字段 | 默认 | 语义 |
@@ -475,6 +476,7 @@ PROCESS Install:
 | `51c2c4a` | test(plugins): end-to-end coverage for subpath proxy http/ws/cookie/stream |
 | `2449327` | test(plugins): cover plugin root html through subpath proxy |
 | `1b9da08` | test(plugins): make sse test prove non-buffering |
+| `58a1ffb` | docs(plugins): document subpath proxy transport |
 
 ### 13.2 验收结果
 
@@ -499,4 +501,4 @@ PROCESS Install:
 | scope / alias 感知的解析器 | 当前策略解析器固定按 `/plugins/{id}` 解析，仅匹配 `subpath_proxy` 路由；`scope: "stealth"` 与 `match.aliases` / `match.headers` 不参与解析。 |
 | `rewrite.bodyRootRelative`（G4） | 契约已预留字段，默认关闭且未实现；根相对路径应用仍需响应体改写或独立端口。 |
 | `ActivityTimeout` | 沿用 YARP 默认 100s，完全空闲的 SSE 会被取消；需要更长空闲窗口的插件须自行发送心跳。 |
-| 既有 `Fallback == null` 缺陷 | `plugins/pano-stitcher/plugin.json` 与 `plugins/panorama-360/plugin.json` 的 ingress 路由未声明 `fallback` 块，源生成反序列化后 `PluginIngressRoute.Fallback` 为 `null`，而 `PluginIngressMiddleware` 会解引用 `winningRoute.Fallback.OnUnauthorized`。与本次改动无关，P0 未修复，需单独跟进。 |
+| 既有 `Fallback == null` 缺陷 | 已在本轮修复：`PluginIngressRoute.Fallback` 改为读取时兜底为空配置，两份内置清单也补显式 `"fallback": {}`。`Transport` / `Target` / `Security` / `Match` / `Metadata` 仍有同类潜在隐患，留待后续统一处理。 |

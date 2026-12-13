@@ -146,7 +146,8 @@ public static void RegisterRoute(string pathPrefix, IngressRouteEntry entry)
     },
     "transport": { "mode": "subpath_proxy", "bufferPolicy": "default" },
     "rewrite": { "cookiePath": true, "location": true },
-    "security": { "auth": "platform_session" }
+    "security": { "auth": "platform_session" },
+    "fallback": {}
   }]
 }
 ```
@@ -154,6 +155,7 @@ public static void RegisterRoute(string pathPrefix, IngressRouteEntry entry)
 - `transport.mode: "subpath_proxy"` 是该传输的唯一入口标识；未声明此 mode 的旧清单行为完全不变。
 - `rewrite` 缺省全关：`cookiePath` 控制 `Set-Cookie` 的 `Path` 改写，`location` 控制 3xx 跳转前缀化。
 - 子路径反代**始终**按 `/plugins/{plugin-id}` 剥离前缀，`target.stripPrefix` 对该 transport 不产生额外效果；`{port}` 始终展开为平台本次分配的端口，`target.type` 不参与解析。
+- **不要省略 `fallback` 块**：源生成反序列化器会把缺失的引用类型属性写成 `null`，模型虽已在读取时兜底为空配置，但显式写 `"fallback": {}` 是最安全的模板。
 
 ### 4.3 `upstreamHost` 判定表
 
@@ -187,6 +189,7 @@ public static void RegisterRoute(string pathPrefix, IngressRouteEntry entry)
 - **`rewrite.bodyRootRelative` 为保留字段**：当前无实现，写死根相对路径的上游不能靠它补救。
 - **默认 100 秒空闲超时**：YARP 的 `ActivityTimeout` 默认为 100s，完全空闲（无任何字节）的 SSE 长连接会被取消；需要更长空闲窗口的插件必须自行发送心跳注释帧。
 - **响应已开始写出时跳过改写**：响应不缓冲（`AllowResponseBuffering = false`），SSE 与流式响应逐块透传；一旦头部已提交，`Set-Cookie` / `Location` 不再改写。
+- **裸相对 `Location` 被移除而非重定基**：形如 `next`、`../x` 的裸相对跳转无法证明仍位于挂载前缀之下，实现会直接移除该 `Location` 头，而不是尝试拼接或重定基。
 
 ### 4.6 与 `http_reverse_proxy` 的差异
 
