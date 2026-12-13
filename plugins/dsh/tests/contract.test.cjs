@@ -140,3 +140,13 @@ test('DSH-12: model override args precede --profile in both surfaces', () => {
     assert.ok(patchIdx < profileIdx, `${label}: --patch must be pushed before --profile`);
   }
 });
+
+test('DSH-13: autoStart defaults on, and only an explicit false disables it', () => {
+  assert.strictEqual(config.DEFAULT_CONFIG.autoStartDsh, true,
+    'a bridge restart must recover the workbench instead of answering 502');
+
+  // The bridge reads `!== false`, so an absent key keeps the workbench alive.
+  const bridgeSource = fs.readFileSync(path.resolve(__dirname, '../lib/bridge.js'), 'utf8');
+  assert.match(bridgeSource, /autoStartDsh !== false/,
+    'bridge must auto-start unless the operator explicitly opted out');
+});
