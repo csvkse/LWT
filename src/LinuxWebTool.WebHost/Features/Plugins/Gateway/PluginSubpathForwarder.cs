@@ -7,6 +7,13 @@ using Yarp.ReverseProxy.Forwarder;
 namespace LinuxWebTool.WebHost.Features.Plugins.Gateway;
 
 /// <summary>
+/// 子路径反代转发结果。区分「已转发」与「转发失败」，避免把上游真实的 502 误判为连接失败。
+/// </summary>
+/// <param name="Forwarded">是否已完成转发；true 时上游响应（含状态码与响应头）已原样写出。</param>
+/// <param name="StatusCode">转发完成时为上游状态码；转发失败时为平台合成的 <c>502</c>。</param>
+public readonly record struct PluginForwardResult(bool Forwarded, int StatusCode);
+
+/// <summary>
 /// 插件子路径反向代理转发器：把已通过鉴权与仲裁的请求经 YARP <see cref="IHttpForwarder"/> 转发到插件上游。
 /// 只负责单次转发与失败归一，不参与路由解析、鉴权与响应体改写（改写由 <see cref="PluginSubpathProxyTransformer"/> 承担）。
 /// </summary>
@@ -28,31 +35,35 @@ public sealed class PluginSubpathForwarder(
         ActivityHeadersPropagator = null
     });
 
+    /// <summary>关闭响应缓冲以保留 SSE 与流式响应的实时性。</summary>
+    private static readonly ForwarderRequestConfig RequestConfig = new() { AllowResponseBuffering = false };
+
     /// <summary>
-    /// 转发当前请求到策略声明的上游，并返回上游 HTTP 状态码。
-    /// 关闭响应缓冲以保留 SSE 与流式响应的实时性；转发失败时返回 502。
+    /// 转发当前请求到策略声明的上游。
     /// </summary>
     /// <param name="context">当前请求上下文。</param>
     /// <param name="policy">由 <see cref="PluginGatewayRouteResolver"/> 解析出的不可变转发策略。</param>
     /// <param name="internalSecret">插件内部密钥；null 或空时不注入内部头。</param>
     /// <param name="ct">取消令牌。</param>
-    /// <returns>上游响应状态码；转发失败时为 <see cref="StatusCodes.Status502BadGateway"/>。</returns>
-    public async Task<int> ForwardAsync(
+    /// <returns>
+    /// 转发成功时为 <see cref="PluginForwardResult.Forwarded"/> 为 true 的结果，状态码取上游响应；
+    /// 转发失败时为 false 且状态码为 <see cref="StatusCodes.Status502BadGateway"/>。
+    /// </returns>
+    public async Task<PluginForwardResult> ForwardAsync(
         HttpContext context,
         PluginProxyPolicy policy,
         string? internalSecret,
         CancellationToken ct)
     {
         var transformer = new PluginSubpathProxyTransformer(policy, internalSecret);
-        var requestConfig = new ForwarderRequestConfig { AllowResponseBuffering = false };
 
-        var error = await forwarder.SendAsync(context, policy.Destination, Client, requestConfig, transformer, ct);
+        var error = await forwarder.SendAsync(context, policy.Destination, Client, RequestConfig, transformer, ct);
         if (error == ForwarderError.None)
         {
-            return context.Response.StatusCode;
+            return new PluginForwardResult(true, context.Response.StatusCode);
         }
 
         logger.LogWarning("[PluginSubpathProxy] '{PluginId}' 转发失败: {Error}", policy.PluginId, error);
-        return StatusCodes.Status502BadGateway;
+        return new PluginForwardResult(false, StatusCodes.Status502BadGateway);
     }
 }

@@ -136,20 +136,31 @@ public sealed class PluginIngressMiddleware(
         if (mode == "subpath_proxy")
         {
             // 子路径反代：复用 YARP 转发器完成剥前缀、Host 策略与 Set-Cookie / Location 改写。
-            if (PluginGatewayRouteResolver.TryResolve(winningPlugin, requestPath, port, out var subpathPolicy, out _))
+            if (!PluginGatewayRouteResolver.TryResolve(winningPlugin, requestPath, port, out var subpathPolicy, out var rejectReason))
             {
-                var subpathForwarder = context.RequestServices.GetRequiredService<PluginSubpathForwarder>();
-                var status = await subpathForwarder.ForwardAsync(context, subpathPolicy, winningPlugin.InternalSecret, ct);
-                if (status == StatusCodes.Status502BadGateway && !context.Response.HasStarted)
-                {
-                    context.Response.StatusCode = StatusCodes.Status502BadGateway;
-                    context.Response.ContentType = "application/json; charset=utf-8";
-                    await context.Response.WriteAsJsonAsync(
-                        new MessageResponse($"插件后端服务访问失败: '{winningPlugin.Id}'"),
-                        AppJsonSerializerContext.Default.MessageResponse);
-                }
+                // 胜出路由声明为 subpath_proxy 却无法解析策略：显式 502，严禁落回旧 http_reverse_proxy 路径丢失改写语义。
+                logger.LogWarning("[PluginIngress] 插件 '{PluginId}' 的 subpath_proxy 路由无法解析策略: {Reason} (Path: {Path})",
+                    winningPlugin.Id, rejectReason, requestPath);
+                context.Response.StatusCode = StatusCodes.Status502BadGateway;
+                context.Response.ContentType = "application/json; charset=utf-8";
+                await context.Response.WriteAsJsonAsync(
+                    new MessageResponse($"插件 '{winningPlugin.Id}' 未匹配到可用的子路径反代路由"),
+                    AppJsonSerializerContext.Default.MessageResponse);
                 return;
             }
+
+            var subpathForwarder = context.RequestServices.GetRequiredService<PluginSubpathForwarder>();
+            var result = await subpathForwarder.ForwardAsync(context, subpathPolicy, winningPlugin.InternalSecret, ct);
+            if (!result.Forwarded && !context.Response.HasStarted)
+            {
+                // 仅真正的转发失败才覆盖响应；上游自身的 502 及响应头保持原样。
+                context.Response.StatusCode = StatusCodes.Status502BadGateway;
+                context.Response.ContentType = "application/json; charset=utf-8";
+                await context.Response.WriteAsJsonAsync(
+                    new MessageResponse($"插件后端服务访问失败: '{winningPlugin.Id}'"),
+                    AppJsonSerializerContext.Default.MessageResponse);
+            }
+            return;
         }
 
         if (mode == "duplex_stream")
