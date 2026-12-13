@@ -3,21 +3,18 @@
 /**
  * Configuration and secret storage for the Web VS Code bridge.
  *
- * Two files, both inside the plugin data volume:
- *   config.json   — non-sensitive settings, safe to show and export.
- *   secrets.json  — bridge token, mode 0600, never echoed.
+ * The storage mechanics (atomic writes, secret separation, token generation)
+ * live in the shared runtime library. This module owns only what is specific to
+ * coderaft: the default values and the field-level validation rules.
  *
- * Keeping secrets out of plugin.json means a manifest edit, plugin reimport or
- * hot update can never leak them into Git.
+ * @module web-vscode/config
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const { resolveLib } = require('./runtime-lib');
+const { createConfigStore } = resolveLib('config');
 
 const VOLUME_DIR = process.env.WEBVSCODE_VOLUME_DIR || path.join(__dirname, '..', 'storage');
-const CONFIG_PATH = path.join(VOLUME_DIR, 'config.json');
-const SECRETS_PATH = path.join(VOLUME_DIR, 'secrets.json');
 
 const DEFAULT_CONFIG = {
   // coderaft version installed from npm. It bundles the VS Code server, so this
@@ -55,29 +52,7 @@ const DEFAULT_CONFIG = {
 /** Fields the API never returns in clear text. */
 const SECRET_FIELDS = ['bridgeToken'];
 
-function ensureDir(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-}
-
-function readJson(file, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
-
-/** Atomic write: same-directory temp file, then rename. */
-function writeJsonAtomic(file, value, mode) {
-  ensureDir(path.dirname(file));
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: mode || 0o600 });
-  fs.renameSync(tmp, file);
-  if (mode) {
-    try { fs.chmodSync(file, mode); } catch { /* best effort on non-POSIX */ }
-  }
-}
-
+/** Project an incoming patch onto known keys, coercing the types that matter. */
 function pickKnown(input) {
   const out = {};
   if (!input || typeof input !== 'object') return out;
@@ -106,47 +81,40 @@ function pickKnown(input) {
   return out;
 }
 
-function loadConfig() {
-  const stored = readJson(CONFIG_PATH, {});
-  return { ...DEFAULT_CONFIG, ...pickKnown(stored) };
-}
+const store = createConfigStore({
+  volumeDir: VOLUME_DIR,
+  defaults: DEFAULT_CONFIG,
+  secretFields: SECRET_FIELDS,
+  pick: pickKnown
+});
 
-function saveConfig(patch) {
-  const merged = { ...loadConfig(), ...pickKnown(patch) };
-  writeJsonAtomic(CONFIG_PATH, merged, 0o600);
-  return merged;
-}
-
-function loadSecrets() {
-  const stored = readJson(SECRETS_PATH, {});
-  if (!stored.bridgeToken) {
-    stored.bridgeToken = crypto.randomBytes(24).toString('hex');
-    writeJsonAtomic(SECRETS_PATH, stored, 0o600);
-  }
-  return stored;
-}
-
-/** Config as the API returns it: secrets replaced with a boolean flag. */
-function publicConfig() {
-  const config = loadConfig();
-  const secrets = loadSecrets();
-  const redacted = { ...config };
-  for (const field of SECRET_FIELDS) {
-    redacted[`${field}Set`] = Boolean(secrets[field]);
-  }
-  return redacted;
-}
-
+// Named exports are listed explicitly (rather than only via `module.exports =
+// {...}`) because Node's ESM interop uses a static analyser that gives up on
+// member-expression values, which would leave `import { loadConfig }` undefined.
 module.exports = {
-  CONFIG_PATH,
-  SECRETS_PATH,
+  CONFIG_PATH: store.configPath,
+  SECRETS_PATH: store.secretsPath,
   DEFAULT_CONFIG,
   VOLUME_DIR,
-  ensureDir,
-  readJson,
-  writeJsonAtomic,
-  loadConfig,
-  saveConfig,
-  loadSecrets,
-  publicConfig
+  ensureDir: store.ensureDir,
+  readJson: store.readJson,
+  writeJsonAtomic: store.writeJsonAtomic,
+  loadConfig: store.loadConfig,
+  saveConfig: store.saveConfig,
+  loadSecrets: store.loadSecrets,
+  saveSecrets: store.saveSecrets,
+  publicConfig: () => store.publicView(store.loadConfig(), store.loadSecrets())
 };
+
+exports.CONFIG_PATH = module.exports.CONFIG_PATH;
+exports.SECRETS_PATH = module.exports.SECRETS_PATH;
+exports.DEFAULT_CONFIG = DEFAULT_CONFIG;
+exports.VOLUME_DIR = VOLUME_DIR;
+exports.ensureDir = module.exports.ensureDir;
+exports.readJson = module.exports.readJson;
+exports.writeJsonAtomic = module.exports.writeJsonAtomic;
+exports.loadConfig = module.exports.loadConfig;
+exports.saveConfig = module.exports.saveConfig;
+exports.loadSecrets = module.exports.loadSecrets;
+exports.saveSecrets = module.exports.saveSecrets;
+exports.publicConfig = module.exports.publicConfig;

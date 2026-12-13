@@ -172,6 +172,9 @@ FROM base AS final
 WORKDIR /app
 COPY --from=build --chown=appuser:appgroup /app/publish .
 COPY --chown=appuser:appgroup plugins ./plugins
+# 插件桥接共享库：所有 Resident 桥接插件以绝对路径 require 它，避免各自复制一份
+COPY --chown=appuser:appgroup plugins/_runtime/lib /opt/lwt/lib
+RUN chmod +x /opt/lwt/lib/boot.sh
 COPY --from=build --chown=appuser:appgroup /app/publish/lxc-manager /app/plugins/lxc-manager/lxc-manager
 RUN test -x /app/LinuxWebTool.WebHost
 

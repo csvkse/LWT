@@ -1,7 +1,7 @@
 # 插件桥接层通用化（`lwt-plugin-runtime`）可行性与架构方案
 
 > **文档标识**：`LWT-PLUGIN-RUNTIME-2026-12-14`
-> **状态**：调研稿（未改业务源码），U1–U5 已验证（见 §13）
+> **状态**：已实施（P1–P6 全部交付），见 §14
 > **日期**：2026-12-14
 > **调研方式**：只读核实 `plugins/cloudcli`、`plugins/web-vscode` 真实实现；只读核实平台 `PluginManager` / `PluginOperationCoordinator` / `PluginReadinessProber` / `PluginStateMachine` / `subpath_proxy`（P0）代码；在 Dev 与生产容器内执行只读探测与一次临时 `/opt` 写入探针（已删除）。未修改业务源码。
 > **关联文档**：[11 运行时自准备与外部服务集成](plugin-development-guide/11-runtime-provisioning-and-external-service-integration.md)、[03 网络 Ingress](plugin-development-guide/03-network-ingress-and-stealth-tunnel.md)、[dsh 插件诊断与 Ingress 缺口方案](dsh-harness-plugin-and-ingress-capability-gap-diagnosis-and-architecture-plan.md)、[CloudCLI 运行时实证复盘](dev/cloudcli-plugin-runtime-lessons.md)
@@ -519,3 +519,58 @@ function createRuntime(opts): {
 3. **不迁移到平台 `PluginOperationCoordinator`**（P3 可选，需 C# + 前端 + 插件三方同步改动，收益不足）。
 
 若实测发现 `npm install` 在共享 `run()` 下行为不一致（U4），则回退到「库只提供纯函数，子进程封装留给插件」，仍可消除约 60% 重复。
+
+---
+
+## 14. 实施记录（2026-12-14）
+
+### 14.1 交付内容
+
+| 阶段 | 交付 | 提交 |
+| :--- | :--- | :--- |
+| P1 | `plugins/_runtime/lib/config.js`、`runtime.js`；两个插件改为薄包装 + `runtime-lib.js` 解析器 | `d7b63cf` |
+| P2 | `plugins/_runtime/lib/jobs.js`（JobRegistry / run / npmBinary / npmEnv / executeSteps） | `738235d` |
+| P3 | `plugins/_runtime/lib/server.js`、`boot.sh`；两个插件 `hooks/boot.sh` 收敛为变量块 | `1c04f69` |
+| P4 | `plugins/_runtime/lib/supervisor.js`（策略注入的侧车监护） | `019e90c` |
+| 镜像 | `Dockerfile` / `Dockerfile.dev` 增加 `COPY plugins/_runtime/lib /opt/lwt/lib` | `33daa46` |
+| P5 | `plugins/dsh`（第一个完全基于共享库编写的新插件） | `b5cde76` |
+| P6 | 本方案 + 插件开发指南第 13 分册 | 本次 |
+
+### 14.2 实测结论
+
+| 指标 | 结果 |
+| :--- | :--- |
+| 共享库契约测试 | **60/60 通过**（config 15、jobs 17、server 18、supervisor 10） |
+| 既有插件回归 | 架构 236/236、单元 514/514、前端门禁通过、安全门禁通过（1524 文件） |
+| dsh 插件规模 | 约 1120 行（对照 cloudcli 1600、web-vscode 1342），差异代码占比显著上升 |
+| dsh 桥接冒烟 | `/health` 公开 200；`/status` 未授权 401；未安装时正确提示 |
+
+### 14.3 抽取过程中修掉的真实缺陷
+
+这些缺陷在三个插件里各自复制了一份，只在统一测试下才暴露：
+
+| 缺陷 | 影响 | 修复 |
+| :--- | :--- | :--- |
+| `npmBinary` 只找 `npm`，Windows 上实际是 `npm.cmd` | 永远回退到 PATH，可能用到错误版本 | 按平台依次探测 `npm.cmd` / `npm.exe` / `npm` |
+| `run()` 超时只 `SIGKILL` 直接子进程 | Windows 上 `cmd.exe` 存活并保持管道，超时无效 | Windows 走 `taskkill /T /F` |
+| `stop()` 退出事件里把 `child` 置 null 后仍解引用 | 停止时 `TypeError` | 持有局部引用 |
+| `stop()` 只看 `exitCode` | 被信号杀死的进程 `exitCode` 为 null，每次停止都等满宽限期（测试耗时 36.6s） | 同时检查 `signalCode`，修复后 1.8s |
+| `config.validate` 只对落盘数据执行 | 仅含默认值时派生字段（`allowRemote`）缺失 | 始终执行，并在契约中要求默认值自身合法 |
+
+### 14.4 与原始设计的偏差
+
+| 原设计 | 实际 | 原因 |
+| :--- | :--- | :--- |
+| 插件直接 `require('/opt/lwt/lib/...')` | 通过 `runtime-lib.js` 解析器，回退到仓库副本 | 本地运行与 CI 没有 `/opt/lwt/lib`；直接写死会让插件无法离线测试 |
+| `boot.sh` 放在 `plugins/_runtime/` | 放在 `plugins/_runtime/lib/` | 镜像只需 `COPY` 一个目录，且解析器与 js 同源 |
+| P1 只抽 config/runtime | 同时加了 `runtime-lib.js` 解析器 | 上一条的直接后果 |
+| §7 称 `/opt/lwt/lib` 镜像只读 | 运行时文件系统可写（生产 btrfs rw） | U3 实测推翻；已在 §7 与 §13.4 更正 |
+
+### 14.5 遗留项
+
+| 项 | 说明 |
+| :--- | :--- |
+| 两个既有插件尚未接入 `server.js` | `bridge.js` 的路由表仍是各自实现。功能无差异，但重复仍在；接入属纯机械替换，风险低于已完成的部分，可单独排期 |
+| 两个既有插件尚未接入 `supervisor.js` | 同上。`cloudcli.js` / `vscode.js` 仍是各自实现 |
+| dsh 未做端到端安装验证 | 需要真实拉取 1.3 GB 依赖并调用模型，未在本次执行；插件已通过静态与冒烟验证 |
+| 共享库 API 可变性 | 目前 `API_VERSION` 常量尚未被插件断言；出现第二个版本前不需要 |

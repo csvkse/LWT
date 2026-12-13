@@ -1,73 +1,39 @@
 'use strict';
 
 /**
- * Managed runtime layout for CloudCLI inside the plugin data volume.
+ * Managed Node runtime and CloudCLI version trees.
  *
- * Versioned installs keep the previous working tree until a new one passes the
- * verification probe, which is what makes rollback a symlink flip instead of a
- * re-download.
+ * The layout and the symlink flip live in the shared runtime library. This
+ * module names the plugin volume and adds the CloudCLI-specific lookups
+ * (bundled agents, CloudCLI entry point) the rest of the bridge consumes.
  *
- *   runtime/node/                  managed Node.js (musl build, see boot.sh)
- *   runtime/versions/<ver>/        one npm install per pinned CloudCLI version
- *   runtime/current -> versions/<ver>
- *   runtime/state.json             active version + install metadata
+ * @module cloudcli/runtime
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { VOLUME_DIR, ensureDir, readJson, writeJsonAtomic } = require('./config');
+const { VOLUME_DIR } = require('./config');
+const { resolveLib } = require('./runtime-lib');
+const { createRuntime } = resolveLib('runtime');
 
-const RUNTIME_DIR = path.join(VOLUME_DIR, 'runtime');
-const NODE_BIN = path.join(RUNTIME_DIR, 'node', 'bin', 'node');
+const rt = createRuntime({ volumeDir: VOLUME_DIR });
+
+const RUNTIME_DIR = rt.runtimeDir;
+const NODE_BIN = rt.managedNode;
+const VERSIONS_DIR = rt.versionsDir;
+const CURRENT_LINK = rt.currentLink;
 const NPM_CLI = path.join(RUNTIME_DIR, 'node', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
-const VERSIONS_DIR = path.join(RUNTIME_DIR, 'versions');
-const CURRENT_LINK = path.join(RUNTIME_DIR, 'current');
-const STATE_PATH = path.join(RUNTIME_DIR, 'state.json');
 
 function nodeInstalled() {
-  try {
-    fs.accessSync(NODE_BIN, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
+  return rt.nodeInstalled();
 }
 
-let cachedNodeVersion = null;
-
-/** `v22.24.0` of the managed runtime, or null when it is not installed. */
 function nodeVersion() {
-  if (cachedNodeVersion !== null) return cachedNodeVersion || null;
-  if (!nodeInstalled()) {
-    cachedNodeVersion = '';
-    return null;
-  }
-  try {
-    const out = require('node:child_process').execFileSync(NODE_BIN, ['--version'], {
-      encoding: 'utf8',
-      timeout: 5000
-    }).trim();
-    cachedNodeVersion = out;
-    return out;
-  } catch {
-    cachedNodeVersion = '';
-    return null;
-  }
+  return rt.resolveNode().version;
 }
 
-/**
- * Node.js used to run CloudCLI and npm.
- *
- * The managed runtime is preferred because its version is pinned in the plugin
- * settings and its ABI is known to match the prebuilds pulled during install.
- * A development image that already ships Node.js falls back to it, and the
- * caller is told which one is in play so status output stays honest.
- */
 function resolveNode() {
-  if (nodeInstalled()) {
-    return { bin: NODE_BIN, managed: true, version: nodeVersion() };
-  }
-  return { bin: process.execPath, managed: false, version: process.version };
+  return rt.resolveNode();
 }
 
 /** npm entry point next to a resolved Node.js binary. */
@@ -86,7 +52,7 @@ function resolveNpm(node) {
 }
 
 function versionsRoot(version) {
-  return path.join(VERSIONS_DIR, version);
+  return rt.versionDir(version);
 }
 
 /** The directory CloudCLI is actually started from: the `current` link. */
@@ -133,86 +99,31 @@ function findBundledClaude() {
 }
 
 function readState() {
-  return readJson(STATE_PATH, {});
+  return rt.readState();
 }
 
 function writeState(patch) {
-  const next = { ...readState(), ...patch, updatedAt: new Date().toISOString() };
-  writeJsonAtomic(STATE_PATH, next, 0o644);
-  return next;
+  return rt.writeState(patch);
 }
 
 function currentVersionFromLink() {
-  try {
-    const target = fs.readlinkSync(CURRENT_LINK);
-    return path.basename(target);
-  } catch {
-    return '';
-  }
+  return rt.currentVersion() || '';
 }
 
-/** Point `current` at a version directory, keeping the old tree for rollback. */
 function activateVersion(version) {
-  const target = versionsRoot(version);
-  fs.accessSync(target);
-  ensureDir(RUNTIME_DIR);
-  const tmpLink = `${CURRENT_LINK}.${process.pid}.tmp`;
-  try { fs.unlinkSync(tmpLink); } catch { /* not there */ }
-  fs.symlinkSync(path.relative(RUNTIME_DIR, target), tmpLink, 'dir');
-  try {
-    fs.renameSync(tmpLink, CURRENT_LINK);
-  } catch (err) {
-    // Windows and some overlay filesystems cannot rename onto an existing link.
-    try { fs.unlinkSync(CURRENT_LINK); } catch { /* ignore */ }
-    fs.renameSync(tmpLink, CURRENT_LINK);
-  }
-  writeState({ activeVersion: version, activatedAt: new Date().toISOString() });
-  return CURRENT_LINK;
+  return rt.activateVersion(version);
 }
 
 function listVersions() {
-  try {
-    return fs.readdirSync(VERSIONS_DIR, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => d.name)
-      .sort();
-  } catch {
-    return [];
-  }
+  return rt.listVersions();
 }
 
-/** Remove sibling version trees, keeping `keep` and the currently active one. */
 function pruneVersions(keep) {
-  const active = currentVersionFromLink();
-  const removed = [];
-  for (const version of listVersions()) {
-    if (version === keep || version === active) continue;
-    try {
-      fs.rmSync(versionsRoot(version), { recursive: true, force: true });
-      removed.push(version);
-    } catch { /* leave it; disk pressure will be reported separately */ }
-  }
-  return removed;
+  return rt.pruneVersions(keep);
 }
 
-/** Recursive size in bytes, tolerant of unreadable entries. */
 function dirSize(dir) {
-  let total = 0;
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return 0;
-  }
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    try {
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) total += dirSize(full);
-      else total += fs.statSync(full).size;
-    } catch { /* skip */ }
-  }
-  return total;
+  return rt.dirSize(dir);
 }
 
 /** Patch the loader of a glibc-only native module to use a musl prebuild. */

@@ -1,0 +1,147 @@
+{
+  "manifestVersion": 3,
+  "id": "dsh",
+  "name": "DeepSeek Harness 工作台",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "自托管 DeepSeek Harness（dsh）：在插件数据卷内安装运行时与 dsh 依赖，守护 dsh web 进程，并通过子路径反代提供浏览器工作台与 headless 自动化接口",
+  "icon": "🧬",
+  "profile": "Resident",
+  "runtime": "Bash",
+  "entrypoint": "hooks/boot.sh",
+  "source": "package",
+  "target": "container",
+  "network": {
+    "mode": "port",
+    "port": 18081,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "dsh-web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true,
+          "upstreamHost": "loopback"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "fallback": {}
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "dsh 控制台",
+    "icon": "🧬"
+  },
+  "dependencies": [
+    {
+      "id": "bash",
+      "name": "Bash 解释器",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "常驻镜像已内置 /bin/bash，用于引导桥接进程",
+      "probe": { "command": "bash", "args": ["--version"] },
+      "installGuide": {
+        "alpine": "apk add --no-cache bash",
+        "debian": "apt update && apt install -y bash",
+        "rhel": "dnf install -y bash"
+      }
+    },
+    {
+      "id": "node-runtime",
+      "name": "Node.js 运行时（优先系统自带）",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "dsh 需要 Node 24.9 及以上。镜像自带 Node 24 已满足；缺失时才在数据卷内下载",
+      "probe": { "command": "node", "args": ["--version"] },
+      "installGuide": {
+        "alpine": "apk add --no-cache nodejs npm",
+        "debian": "apt update && apt install -y nodejs npm",
+        "rhel": "dnf install -y nodejs npm"
+      }
+    }
+  ],
+  "layout": {
+    "sourceEntry": "hooks/boot.sh",
+    "targetArtifact": "lib/bridge.js",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "Interpreted",
+    "protocol": "Http",
+    "language": "sh"
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "dsh-bridge": {
+        "description": "dsh 运行时安装、配置、web 进程守护与 headless 任务提交",
+        "operations": [
+          "health",
+          "status",
+          "config/get",
+          "config/set",
+          "install",
+          "install/status",
+          "start",
+          "stop",
+          "restart",
+          "agent/run",
+          "agent/session"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": { "cpu": "2000m", "memory": "1536Mi", "pids": 400 },
+    "requests": { "cpu": "200m", "memory": "256Mi" }
+  },
+  "probes": {
+    "liveness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 },
+    "readiness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 }
+  },
+  "customActions": [
+    { "action": "status", "label": "运行时诊断", "icon": "🩺" }
+  ],
+  "permissions": ["network:listen", "process:spawn"]
+}

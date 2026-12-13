@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dsh 控制台 · LinuxWebTool</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0f172a;
+      --panel-2: #111c30;
+      --border: rgba(56, 189, 248, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      height: 100vh;
+      overflow: hidden;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.12), transparent 60%), var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      font-size: 13px;
+    }
+    .shell { height: 100%; display: flex; flex-direction: column; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 20px; border-bottom: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(8px);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(167, 139, 250, 0.22));
+      border: 1px solid var(--border); font-size: 19px;
+    }
+    h1 { margin: 0; font-size: 15px; letter-spacing: 0.2px; }
+    .sub { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+    .toolbar { display: flex; align-items: center; gap: 8px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+      border: 1px solid var(--border); border-radius: 999px; font-size: 11.5px;
+      background: var(--panel-2); color: var(--muted); white-space: nowrap;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px rgba(16, 185, 129, 0.7); }
+    .dot.busy { background: var(--amber); box-shadow: 0 0 8px rgba(245, 158, 11, 0.7); }
+    .dot.err { background: var(--rose); box-shadow: 0 0 8px rgba(244, 63, 94, 0.7); }
+    button {
+      font: inherit; color: var(--text); background: var(--panel-2);
+      border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer;
+      transition: border-color 120ms, background 120ms;
+    }
+    button:hover:not(:disabled) { border-color: rgba(56, 189, 248, 0.55); background: #16233b; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { border-color: rgba(56, 189, 248, 0.45); color: var(--cyan); }
+    button.danger { border-color: rgba(244, 63, 94, 0.4); color: var(--rose); }
+    main {
+      flex: 1 1 auto; min-height: 0; overflow: auto;
+      display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+      gap: 16px; padding: 16px 20px 28px;
+    }
+    @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+    .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+    .card {
+      border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+      background: linear-gradient(180deg, rgba(17, 28, 48, 0.85), rgba(15, 23, 42, 0.9));
+      min-width: 0;
+    }
+    .card h2 { margin: 0 0 10px; font-size: 13px; color: var(--cyan); font-weight: 600; }
+    .kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 10px; margin: 0 0 12px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; overflow-wrap: anywhere; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 640px) { .row { grid-template-columns: 1fr; } }
+    .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; min-width: 0; }
+    .field label { color: var(--muted); font-size: 11.5px; }
+    input, select, textarea {
+      font: inherit; color: var(--text); background: #0a1322;
+      border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; min-width: 0;
+    }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: rgba(56, 189, 248, 0.6); }
+    .progress { height: 6px; border-radius: 999px; background: #0a1322; overflow: hidden; margin: 6px 0; }
+    .progress i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--violet)); transition: width 200ms; }
+    .hint { color: var(--muted); font-size: 11.5px; line-height: 1.65; margin: 8px 0 0; }
+    .hint code { color: var(--violet); }
+    pre.log {
+      margin: 0; padding: 10px 12px; border-radius: 8px; background: #060b14;
+      border: 1px solid rgba(56, 189, 248, 0.12); max-height: 210px; overflow: auto;
+      font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px;
+      color: #b6c4da; white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .toast {
+      position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px);
+      padding: 10px 18px; border-radius: 10px; background: #16233b; border: 1px solid var(--border);
+      opacity: 0; pointer-events: none; transition: opacity 180ms, transform 180ms; z-index: 50;
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+    .toast.ok { border-color: rgba(16, 185, 129, 0.5); }
+    .toast.err { border-color: rgba(244, 63, 94, 0.5); }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">🧬</div>
+      <div>
+        <h1>DeepSeek Harness 工作台</h1>
+        <div class="sub" id="subtitle">桥接服务连接中…</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="pill"><span class="dot" id="dot-bridge"></span><span id="txt-bridge">桥接</span></span>
+      <span class="pill"><span class="dot" id="dot-runtime"></span><span id="txt-runtime">运行时</span></span>
+      <span class="pill"><span class="dot" id="dot-dsh"></span><span id="txt-dsh">dsh</span></span>
+      <button id="btn-refresh" title="刷新状态">↻</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="col">
+      <div class="card">
+        <h2>运行时与 dsh</h2>
+        <dl class="kv">
+          <dt>Node.js</dt><dd id="v-node">—</dd>
+          <dt>dsh 版本</dt><dd id="v-version">—</dd>
+          <dt>安装目录</dt><dd id="v-installations">—</dd>
+          <dt>占用空间</dt><dd id="v-size">—</dd>
+          <dt>进程</dt><dd id="v-pid">—</dd>
+          <dt>工作台入口</dt><dd id="v-url">—</dd>
+        </dl>
+        <div class="progress" id="install-progress" hidden><i id="install-bar"></i></div>
+        <div class="hint" id="install-hint" hidden></div>
+        <div class="actions">
+          <button id="btn-install" class="primary">📦 安装 / 升级 dsh</button>
+          <button id="btn-start">▶ 启动</button>
+          <button id="btn-restart">⟳ 重启</button>
+          <button id="btn-stop" class="danger">■ 停止</button>
+          <button id="btn-open" class="primary">↗ 打开工作台</button>
+        </div>
+        <p class="hint">
+          首次使用请先点「安装 / 升级 dsh」。它会从 npm 拉取
+          <code>@deepseek-ai/dsh</code>（依赖约 1.3 GB），耗时数分钟，全程异步，可关闭页面。
+        </p>
+        <p class="hint">
+          工作台经平台子路径反代提供：<code id="hint-url">/plugins/dsh/</code>，
+          不需要额外的对外端口。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>dsh 日志</h2>
+        <pre class="log" id="dsh-log">（暂无日志）</pre>
+      </div>
+
+      <div class="card">
+        <h2>Agent 编排</h2>
+        <div class="field">
+          <label>任务（headless 一次性执行）</label>
+          <textarea id="f-task" rows="3" placeholder="例如：总结当前仓库并列出主要包"></textarea>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>工作区路径（留空使用默认）</label>
+            <input id="f-project" placeholder="留空 = 配置中的工作区根目录" />
+          </div>
+          <div class="field">
+            <label>沿用会话 ID（可选）</label>
+            <input id="f-session" placeholder="session-…" />
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btn-run" class="primary">▶ 提交任务</button>
+        </div>
+        <pre class="log" id="agent-output">（暂无输出）</pre>
+        <p class="hint">
+          该任务通过桥接的 <code>/agent/run</code> 执行，与工作台会话共用同一
+          <code>DSH_HOME</code>。凭据只来自数据卷，不会出现在页面或日志中。
+        </p>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="card">
+        <h2>配置</h2>
+        <div class="row">
+          <div class="field">
+            <label>dsh 版本</label>
+            <input id="f-version" placeholder="0.2.2-rc.5" />
+          </div>
+          <div class="field">
+            <label>Node.js 版本（仅受管运行时）</label>
+            <input id="f-node-version" placeholder="24.24.0" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>dsh 端口</label>
+            <input id="f-port" type="number" min="1024" max="65535" />
+          </div>
+          <div class="field">
+            <label>监听地址</label>
+            <select id="f-host">
+              <option value="0.0.0.0">0.0.0.0（容器端口发布时可选）</option>
+              <option value="127.0.0.1">127.0.0.1（仅容器内）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>工作区根目录</label>
+          <input id="f-workspaces" />
+        </div>
+        <div class="field">
+          <label>DSH_HOME</label>
+          <input id="f-home" />
+        </div>
+        <div class="field">
+          <label>npm Registry</label>
+          <input id="f-registry" />
+        </div>
+        <div class="field">
+          <label>默认模型</label>
+          <input id="f-model" placeholder="deepseek-v4-flash" />
+        </div>
+        <div class="field">
+          <label>DeepSeek API Key（写入 secrets.json，不回显）</label>
+          <input id="f-api-key" type="password" placeholder="留空 = 保持已存值" autocomplete="off" />
+        </div>
+        <div class="actions">
+          <button id="btn-save" class="primary">💾 保存配置</button>
+          <button id="btn-reload">↺ 重新载入</button>
+        </div>
+        <p class="hint">
+          生产环境建议把监听地址设为 <code>127.0.0.1</code>：工作台已通过平台子路径反代，
+          不需要再对外暴露端口。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>说明</h2>
+        <p class="hint">
+          工作区默认限定在插件数据卷内（<code id="hint-workspace">$VOLUME/workspaces</code>），
+          不会自动挂载宿主根目录。
+        </p>
+        <p class="hint">
+          凭据只保存在数据卷的 <code>secrets.json</code>（0600），不会出现在清单、日志或界面回显中。
+        </p>
+        <p class="hint">
+          dsh 需要 Node 24.9 及以上。镜像自带的 Node 已满足；缺失时插件会在数据卷内下载受管运行时。
+        </p>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+const API_BASE = `${location.origin}/plugins/dsh`;
+const token = new URLSearchParams(location.search).get('token') || '';
+let installPoll = null;
+
+const $ = (id) => document.getElementById(id);
+
+function toast(text, kind) {
+  const el = $('toast');
+  el.textContent = text;
+  el.className = `toast show ${kind || ''}`;
+  setTimeout(() => { el.className = 'toast'; }, 2600);
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers['X-LWT-Token'] = token;
+  const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
+    ...options,
+    headers
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) throw Object.assign(new Error((data && data.error) || `HTTP ${res.status}`), { status: res.status, data });
+  return data;
+}
+
+function setDot(id, cls) {
+  const el = $(id);
+  el.className = `dot ${cls || ''}`;
+}
+
+function fmtBytes(n) {
+  if (!n) return '—';
+  const mb = n / (1024 * 1024);
+  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+}
+
+let lastStatus = null;
+
+function render(status) {
+  lastStatus = status;
+  const rt = status.runtime || {};
+  const dsh = status.dsh || {};
+  const nodeOk = Boolean(rt.nodeAvailable);
+  const installed = Boolean(rt.dshInstalled);
+
+  setDot('dot-bridge', 'ok');
+  $('txt-bridge').textContent = '桥接正常';
+  setDot('dot-runtime', nodeOk && installed ? 'ok' : 'warn');
+  $('txt-runtime').textContent = !nodeOk ? '缺少 Node'
+    : !installed ? '待安装' : `Node ${rt.nodeVersion || ''}`.trim();
+
+  const stateText = dsh.state === 'running' ? '运行中'
+    : dsh.state === 'starting' ? '启动中'
+    : dsh.state === 'unhealthy' || dsh.state === 'missing' ? '异常' : '已停止';
+  setDot('dot-dsh', dsh.state === 'running' ? 'ok'
+    : dsh.state === 'starting' ? 'busy'
+    : dsh.state === 'unhealthy' || dsh.state === 'missing' ? 'err' : '');
+  $('txt-dsh').textContent = `dsh ${stateText}`;
+
+  $('v-node').textContent = nodeOk
+    ? `${rt.nodeVersion || '未知'} (${rt.nodeSource || 'system'})`
+    : '未检测到';
+  $('v-version').textContent = rt.activeVersion || '未安装';
+  $('v-installations').textContent = (rt.versions || []).join(', ') || '—';
+  $('v-size').textContent = fmtBytes(rt.sizeBytes);
+  $('v-pid').textContent = dsh.pid ? String(dsh.pid) : '—';
+  $('v-url').textContent = '/plugins/dsh/';
+  $('dsh-log').textContent = (dsh.logTail || []).join('\n') || '（暂无日志）';
+
+  $('btn-install').disabled = !nodeOk || Boolean(status.install && (status.install.state === 'running' || status.install.state === 'queued'));
+  $('btn-start').disabled = !nodeOk || !installed || dsh.state === 'running' || dsh.state === 'starting';
+  $('btn-restart').disabled = !nodeOk || !installed;
+  $('btn-stop').disabled = dsh.state !== 'running';
+  $('btn-open').disabled = dsh.state !== 'running';
+
+  if (status.install) renderInstall(status.install);
+  $('subtitle').textContent = stateText === '运行中'
+    ? `工作台就绪 · PID ${dsh.pid || '—'}`
+    : 'DeepSeek Harness 运行时控制台';
+}
+
+function renderInstall(job) {
+  const bar = $('install-bar');
+  const wrap = $('install-progress');
+  const hint = $('install-hint');
+  wrap.hidden = false;
+  hint.hidden = false;
+  bar.style.width = `${job.percent || 0}%`;
+  const stateText = job.state === 'running' ? `安装中：${job.step || ''}（${job.percent || 0}%）`
+    : job.state === 'succeeded' ? '安装完成'
+    : job.state === 'failed' ? `安装失败：${job.error || ''}`
+    : job.state === 'interrupted' ? '安装被中断（桥接重启）'
+    : job.state;
+  hint.textContent = stateText;
+  if (job.state === 'running' || job.state === 'queued') startInstallPoll();
+}
+
+function startInstallPoll() {
+  if (installPoll) return;
+  installPoll = setInterval(async () => {
+    try {
+      const job = await api('/install');
+      if (job && job.state && job.state !== 'idle') renderInstall(job);
+      if (job && ['succeeded', 'failed', 'interrupted'].includes(job.state)) {
+        clearInterval(installPoll);
+        installPoll = null;
+        await refresh(true);
+      }
+    } catch { /* keep polling */ }
+  }, 2000);
+}
+
+async function refresh(quiet) {
+  try {
+    const status = await api('/status');
+    render(status);
+  } catch (err) {
+    setDot('dot-bridge', 'err');
+    $('txt-bridge').textContent = err.status === 401 ? '未授权' : '连接失败';
+    $('subtitle').textContent = err.status === 401
+      ? '请在插件中心打开本控制台（需要平台登录会话）'
+      : `桥接不可达：${err.message}`;
+    if (!quiet) toast(err.message, 'err');
+  }
+}
+
+function fillConfig(data) {
+  const cfg = data.config || data;
+  $('f-version').value = cfg.dshVersion || '';
+  $('f-node-version').value = cfg.nodeVersion || '';
+  $('f-port').value = cfg.dshPort || '';
+  $('f-host').value = cfg.listenHost || '0.0.0.0';
+  $('f-workspaces').value = cfg.workspacesRoot || '';
+  $('f-home').value = cfg.dshHome || '';
+  $('f-registry').value = cfg.npmRegistry || '';
+  $('f-model').value = cfg.defaultModel || '';
+  $('f-api-key').value = '';
+  $('hint-workspace').textContent = cfg.workspacesRoot || '$VOLUME/workspaces';
+}
+
+async function loadConfig() {
+  try {
+    const data = await api('/config');
+    fillConfig(data);
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+$('btn-refresh').addEventListener('click', () => refresh());
+
+$('btn-install').addEventListener('click', async () => {
+  try {
+    const result = await api('/install', { method: 'POST' });
+    toast(`已提交安装任务：${result.jobId}`, 'ok');
+    startInstallPoll();
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+});
+
+for (const [id, path] of [['btn-start', '/start'], ['btn-restart', '/restart'], ['btn-stop', '/stop']]) {
+  $(id).addEventListener('click', async () => {
+    $(id).disabled = true;
+    try {
+      const result = await api(path, { method: 'POST' });
+      toast(result.ok === false ? (result.error || '操作失败') : '已执行', result.ok === false ? 'err' : 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      await refresh(true);
+    }
+  });
+}
+
+$('btn-open').addEventListener('click', () => {
+  // The bridge does not forward the GUI; the platform renders /plugins/dsh/.
+  window.location.href = '/plugins/dsh/';
+});
+
+$('btn-save').addEventListener('click', async () => {
+  const body = {
+    config: {
+      dshVersion: $('f-version').value.trim(),
+      nodeVersion: $('f-node-version').value.trim(),
+      dshPort: Number($('f-port').value) || undefined,
+      listenHost: $('f-host').value,
+      workspacesRoot: $('f-workspaces').value.trim(),
+      dshHome: $('f-home').value.trim(),
+      npmRegistry: $('f-registry').value.trim(),
+      defaultModel: $('f-model').value.trim()
+    }
+  };
+  const key = $('f-api-key').value.trim();
+  if (key) body.secrets = { deepseekApiKey: key };
+  try {
+    const result = await api('/config', { method: 'PUT', body: JSON.stringify(body) });
+    toast(result.restartTriggered ? '已保存，dsh 正在重启' : '已保存', 'ok');
+    fillConfig(result);
+    await refresh(true);
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+});
+
+$('btn-reload').addEventListener('click', loadConfig);
+
+$('btn-run').addEventListener('click', async () => {
+  const task = $('f-task').value.trim();
+  if (!task) return toast('请填写任务内容', 'err');
+  $('btn-run').disabled = true;
+  $('agent-output').textContent = '执行中…';
+  try {
+    const body = { task };
+    const project = $('f-project').value.trim();
+    const session = $('f-session').value.trim();
+    if (project) body.projectPath = project;
+    if (session) body.sessionId = session;
+    const result = await api('/agent/run', { method: 'POST', body: JSON.stringify(body) });
+    if (result.ok) {
+      $('agent-output').textContent = result.text || result.output || '（无输出）';
+      if (result.sessionId) $('f-session').value = result.sessionId;
+      toast('任务完成', 'ok');
+    } else {
+      $('agent-output').textContent = `${result.error || '任务失败'}${result.hint ? '\n提示：' + result.hint : ''}`;
+      toast(result.error || '任务失败', 'err');
+    }
+  } catch (err) {
+    $('agent-output').textContent = err.message;
+    toast(err.message, 'err');
+  } finally {
+    $('btn-run').disabled = false;
+  }
+});
+
+refresh();
+loadConfig();
+setInterval(() => refresh(true), 5000);
+</script>
+</body>
+</html>

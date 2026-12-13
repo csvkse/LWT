@@ -17,134 +17,87 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const { ensureDir, readJson, writeJsonAtomic } = require('./config');
 const runtime = require('./runtime');
 const agents = require('./agents');
+const { resolveLib } = require('./runtime-lib');
+
+const jobsLib = resolveLib('jobs');
 
 const JOBS_PATH = path.join(runtime.RUNTIME_DIR, 'jobs.json');
 const MAX_LOG_LINES = 200;
 const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
 
-/** Run a command, streaming output into the job log, resolving with the exit code. */
-function run(command, args, options) {
-  return new Promise((resolve) => {
-    let child;
-    try {
-      child = spawn(command, args, {
-        cwd: options.cwd,
-        env: options.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true
-      });
-    } catch (err) {
-      resolve({ code: -1, error: String(err && err.message) });
-      return;
-    }
+/** Shared child-process runner; see plugins/_runtime/lib/jobs.js. */
+const run = jobsLib.run;
 
-    const onData = (chunk) => options.onLog(chunk.toString('utf8'));
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
-    child.on('error', (err) => {
-      options.onLog(String(err && err.message));
-      resolve({ code: -1, error: String(err && err.message) });
-    });
-    child.on('close', (code) => resolve({ code: code == null ? -1 : code }));
-
-    if (options.timeoutMs) {
-      const timer = setTimeout(() => {
-        options.onLog(`[timeout] ${command} exceeded ${options.timeoutMs}ms, terminating`);
-        try { child.kill('SIGKILL'); } catch { /* already gone */ }
-      }, options.timeoutMs);
-      timer.unref?.();
-      child.on('close', () => clearTimeout(timer));
-    }
-  });
-}
-
+/**
+ * Thin adapter over the shared job registry.
+ *
+ * The bridge treats `active` as a mutable field (set to a job id while an
+ * install runs) and expects `latest()` to return the most recently created job
+ * rather than the newest by timestamp. Both quirks are this plugin's contract,
+ * so they live here instead of leaking into the shared library.
+ */
 class JobRegistry {
   constructor() {
-    this.jobs = readJson(JOBS_PATH, {});
+    this._inner = jobsLib.createJobRegistry({ jobsPath: JOBS_PATH, maxLogLines: MAX_LOG_LINES });
     this.active = null;
-    // A job logged as running but with no process behind it (bridge restart) is
-    // stale; mark it interrupted so the UI does not poll forever.
-    for (const [id, job] of Object.entries(this.jobs)) {
-      if (job.state === 'running' || job.state === 'queued') {
-        this.jobs[id] = { ...job, state: 'interrupted', error: 'bridge restarted during install', finishedAt: new Date().toISOString() };
-      }
-    }
-    this.persist();
+    // Direct view for the bridge's `jobs.jobs[id]` reads. The shared registry
+    // already reconciled stale running entries before this file was read.
+    this.jobs = readJson(JOBS_PATH, {});
   }
 
   persist() {
-    writeJsonAtomic(JOBS_PATH, this.jobs, 0o644);
+    this._inner.persist();
   }
 
   get(id) {
-    return this.jobs[id] || null;
+    return this._inner.get(id);
   }
 
+  /** Most recently *created* job, matching the previous in-memory semantics. */
   latest() {
     const ids = Object.keys(this.jobs);
-    return ids.length ? this.jobs[ids[ids.length - 1]] : null;
+    return ids.length ? this.get(ids[ids.length - 1]) : null;
   }
 
   create(kind) {
-    const id = `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const job = {
-      id,
-      kind,
-      state: 'queued',
-      step: 'queued',
-      percent: 0,
-      message: null,
-      error: null,
-      log: [],
-      startedAt: new Date().toISOString(),
-      finishedAt: null,
-      result: null
-    };
-    this.jobs[id] = job;
-    this.persist();
+    const job = this._inner.create(kind);
+    this.jobs[job.id] = job;
     return job;
   }
 
   update(id, patch) {
-    const job = this.jobs[id];
-    if (!job) return null;
-    Object.assign(job, patch);
-    this.persist();
+    const job = this._inner.update(id, patch);
+    if (job) this.jobs[id] = job;
     return job;
   }
 
   log(id, text) {
-    const job = this.jobs[id];
-    if (!job) return;
-    const lines = String(text).split(/\r?\n/).filter((l) => l.length > 0);
-    job.log.push(...lines);
-    if (job.log.length > MAX_LOG_LINES) job.log.splice(0, job.log.length - MAX_LOG_LINES);
+    this._inner.log(id, text);
   }
 }
 
 function npmEnv(config) {
   const node = runtime.resolveNode();
   const volume = process.env.CLOUDCLI_VOLUME_DIR || runtime.RUNTIME_DIR;
-  return {
-    ...process.env,
-    PATH: `${path.dirname(node.bin)}:${process.env.PATH || ''}`,
-    HOME: path.join(volume, 'home'),
-    npm_config_registry: config.npmRegistry,
-    npm_config_audit: 'false',
-    npm_config_fund: 'false',
-    npm_config_update_notifier: 'false',
-    npm_config_progress: 'false',
-    // GitHub is unreachable from the deployment host, so native prebuilds must
-    // come from the mirror configured in the plugin settings.
-    npm_config_better_sqlite3_binary_host_mirror: config.binaryMirrors['better-sqlite3'],
-    npm_config_node_pty_binary_host_mirror: config.binaryMirrors['node-pty'],
-    npm_config_prebuild_install_cache: path.join(runtime.RUNTIME_DIR, 'prebuild-cache'),
-    npm_node_execpath: node.bin
-  };
+  return jobsLib.npmEnv({
+    registry: config.npmRegistry,
+    mirrors: {
+      // GitHub is unreachable from the deployment host, so native prebuilds must
+      // come from the mirror configured in the plugin settings.
+      npm_config_better_sqlite3_binary_host_mirror: config.binaryMirrors['better-sqlite3'],
+      npm_config_node_pty_binary_host_mirror: config.binaryMirrors['node-pty'],
+      npm_config_prebuild_install_cache: path.join(runtime.RUNTIME_DIR, 'prebuild-cache')
+    },
+    extraEnv: {
+      PATH: `${path.dirname(node.bin)}:${process.env.PATH || ''}`,
+      HOME: path.join(volume, 'home'),
+      npm_node_execpath: node.bin
+    }
+  });
 }
 
 async function invokeNpm(registry, jobId, config, args, cwd) {
