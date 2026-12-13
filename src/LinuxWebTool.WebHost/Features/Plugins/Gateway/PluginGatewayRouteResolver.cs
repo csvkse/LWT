@@ -99,6 +99,7 @@ public static class PluginGatewayRouteResolver
             return string.Equals(requestPath, path, StringComparison.OrdinalIgnoreCase);
         }
 
+        // 防御：挂载前缀始终形如 /plugins/{id}，故该分支实际不可达；保留以覆盖空前缀等边界。
         if (string.Equals(path, "/", StringComparison.Ordinal))
         {
             return true;
@@ -109,15 +110,27 @@ public static class PluginGatewayRouteResolver
     }
 
     /// <summary>
-    /// 展开端口并确保目标是绝对 URI：未携带 <c>scheme://</c> 的配置补全为 <c>http://</c>。
+    /// 展开端口并确保目标是绝对 HTTP(S) URI：仅接受 <c>http://</c> / <c>https://</c>（大小写不敏感），
+    /// 其余 scheme（如 <c>ftp://</c>、<c>ws://</c>、<c>file://</c>）一律回退到默认回环目标；
+    /// 未携带 scheme 的配置补全为 <c>http://</c>。
     /// </summary>
     private static string BuildDestination(string? configured, int allocatedPort)
     {
         var destination = string.IsNullOrWhiteSpace(configured) ? "127.0.0.1:{port}" : configured.Trim();
         destination = destination.Replace("{port}", allocatedPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
+        if (IsHttpScheme(destination))
+        {
+            return destination;
+        }
+
         return destination.Contains("://", StringComparison.Ordinal)
-            ? destination
+            ? $"http://127.0.0.1:{allocatedPort.ToString(CultureInfo.InvariantCulture)}"
             : "http://" + destination;
     }
+
+    /// <summary>判定目标是否已携带 <c>http://</c> 或 <c>https://</c> scheme。</summary>
+    private static bool IsHttpScheme(string destination)
+        => destination.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+        || destination.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 }

@@ -118,6 +118,37 @@ public class PluginGatewayRouteResolverTests
     }
 
     [Theory]
+    [InlineData("ftp://upstream:{port}")]
+    [InlineData("ws://upstream:{port}")]
+    [InlineData("file:///tmp/{port}")]
+    public void Resolver_FallsBackToLoopbackWhenSchemeIsNotHttp(string configured)
+    {
+        var manifest = ManifestWith(new IngressTargetConfig { Destination = configured },
+                                    new IngressTransportConfig { Mode = "subpath_proxy" },
+                                    new IngressRewriteConfig());
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18088 };
+
+        var ok = PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh", 18088, out var policy, out var reason);
+
+        Assert.True(ok, reason);
+        Assert.Equal("http://127.0.0.1:18088", policy.Destination);
+    }
+
+    [Fact]
+    public void Resolver_KeepsUppercaseHttpScheme()
+    {
+        var manifest = ManifestWith(new IngressTargetConfig { Destination = "HTTP://upstream:{port}" },
+                                    new IngressTransportConfig { Mode = "subpath_proxy" },
+                                    new IngressRewriteConfig());
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18088 };
+
+        var ok = PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh", 18088, out var policy, out var reason);
+
+        Assert.True(ok, reason);
+        Assert.Equal("HTTP://upstream:18088", policy.Destination);
+    }
+
+    [Theory]
     [InlineData(false, true)]
     [InlineData(true, false)]
     public void Resolver_RejectsWithoutUsableIngress(bool enabled, bool withRoute)
