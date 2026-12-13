@@ -100,7 +100,15 @@ module.exports = {
   saveConfig: store.saveConfig,
   loadSecrets: store.loadSecrets,
   saveSecrets: store.saveSecrets,
-  publicView: (config, secrets) => ({ config, secrets: store.publicView(config, secrets) }),
+  // The bridge exposes config and secret-presence flags side by side. `redacted`
+  // is the flat view (config keys plus `<field>Set` booleans); `secrets` mirrors
+  // only those booleans so callers can read either shape.
+  publicView: (config, secrets) => {
+    const redacted = store.publicView(config, secrets);
+    const flags = {};
+    for (const field of SECRET_FIELDS) flags[field] = Boolean(redacted[`${field}Set`]);
+    return { config: redacted, secrets: flags };
+  },
   writeJsonAtomic: store.writeJsonAtomic,
   readJson: store.readJson,
   ensureDir: store.ensureDir

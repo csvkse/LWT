@@ -52,6 +52,24 @@ function buildEnv(config, secrets) {
   return env;
 }
 
+/**
+ * Resolve the address dsh should bind.
+ *
+ * dsh rejects wildcard addresses outright ("--host 0.0.0.0 is an unspecified
+ * address"), so a configured 0.0.0.0 cannot be passed through. The workbench is
+ * reached through the platform's subpath proxy on loopback, so loopback is the
+ * correct concrete address in that case — an operator who genuinely needs a
+ * routable bind sets listenHost to that exact IP.
+ *
+ * @param {string} listenHost  Configured value.
+ * @returns {string} A concrete IPv4 literal.
+ */
+function resolveBindHost(listenHost) {
+  const value = (listenHost || '').trim();
+  if (!value || value === '0.0.0.0' || value === '::') return '127.0.0.1';
+  return value;
+}
+
 function createDshSupervisor(getConfig) {
   return supervisorLib.createSupervisor({
     name: 'dsh web',
@@ -76,7 +94,7 @@ function createDshSupervisor(getConfig) {
         const args = [
           cli,
           '--profile', 'web',
-          '--host', config.listenHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0',
+          '--host', resolveBindHost(config.listenHost),
           '--port', String(config.dshPort),
           '--no-open'
         ];
@@ -109,4 +127,4 @@ function probeDsh(port) {
   });
 }
 
-module.exports = { createDshSupervisor, buildEnv, probeDsh };
+module.exports = { createDshSupervisor, buildEnv, probeDsh, resolveBindHost };

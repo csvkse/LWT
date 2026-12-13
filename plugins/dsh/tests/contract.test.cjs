@@ -1,0 +1,97 @@
+'use strict';
+
+/**
+ * Contract tests for the dsh bridge's plugin-specific behaviour.
+ *
+ * Run: node --test plugins/_runtime/tests/ (this file is picked up by path).
+ */
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// Point the plugin at a throwaway volume before loading anything that touches
+// config, so a real secrets.json never lands in the repository.
+const tempVolume = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-contract-'));
+process.env.DSH_VOLUME_DIR = tempVolume;
+// Point the resolver at the shared library in this repository.
+process.env.LWT_RUNTIME_LIB = path.resolve(__dirname, '..', '..', '_runtime', 'lib');
+
+const service = require('../../dsh/lib/service.js');
+const headless = require('../../dsh/lib/headless.js');
+const config = require('../../dsh/lib/config.js');
+
+test.after(() => {
+  try { fs.rmSync(tempVolume, { recursive: true, force: true }); } catch { /* best effort */ }
+});
+
+test('DSH-01: wildcard binds are replaced by loopback because dsh rejects them', () => {
+  assert.strictEqual(service.resolveBindHost('0.0.0.0'), '127.0.0.1');
+  assert.strictEqual(service.resolveBindHost('::'), '127.0.0.1');
+  assert.strictEqual(service.resolveBindHost(''), '127.0.0.1');
+  assert.strictEqual(service.resolveBindHost(undefined), '127.0.0.1');
+});
+
+test('DSH-02: a concrete configured address is preserved', () => {
+  assert.strictEqual(service.resolveBindHost('192.168.1.10'), '192.168.1.10');
+  assert.strictEqual(service.resolveBindHost('127.0.0.1'), '127.0.0.1');
+});
+
+test('DSH-03: the manifest declares the subpath proxy transport with rewriting', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../dsh/plugin.json'), 'utf8'));
+  assert.strictEqual(manifest.profile, 'Resident');
+  assert.strictEqual(manifest.runtime, 'Bash');
+  assert.strictEqual(manifest.entrypoint, 'hooks/boot.sh');
+  const route = manifest.ingress.routes[0];
+  assert.strictEqual(route.transport.mode, 'subpath_proxy');
+  assert.strictEqual(route.rewrite.cookiePath, true);
+  assert.strictEqual(route.rewrite.location, true);
+  assert.ok(Object.prototype.hasOwnProperty.call(route, 'fallback'), 'explicit fallback block keeps the legacy manifest safe');
+});
+
+test('DSH-04: the manifest carries no credentials', () => {
+  const raw = fs.readFileSync(path.resolve(__dirname, '../../dsh/plugin.json'), 'utf8');
+  for (const needle of ['bridgeToken', 'password', 'apiKey', 'deepseekApiKey']) {
+    assert.strictEqual(raw.includes(needle), false, `manifest must not contain ${needle}`);
+  }
+});
+
+test('DSH-05: secrets never reach config and publicView returns flags only', () => {
+  config.saveSecrets({ deepseekApiKey: 'sk-placeholder-for-test' });
+  const cfg = config.loadConfig();
+  assert.strictEqual(cfg.deepseekApiKey, undefined);
+
+  const view = config.publicView(cfg, config.loadSecrets());
+  assert.strictEqual(view.secrets.deepseekApiKey, true);
+  assert.ok(!JSON.stringify(view).includes('sk-placeholder-for-test'));
+});
+
+test('DSH-06: NDJSON parsing ignores non-JSON lines and finds the session id', () => {
+  const text = [
+    'not json at all',
+    '{"type":"start","sessionId":"session-abc"}',
+    '{"type":"assistant","text":"hello"}',
+    '',
+    '{"type":"end"}'
+  ].join('\n');
+  const events = headless.parseEvents(text);
+  assert.strictEqual(events.length, 3);
+  assert.strictEqual(headless.extractSessionId(events), 'session-abc');
+  assert.strictEqual(headless.lastAssistantText(events), 'hello');
+});
+
+test('DSH-07: timeout budget defaults and clamps', () => {
+  assert.strictEqual(headless.clampTimeout(undefined), 30 * 60 * 1000);
+  assert.strictEqual(headless.clampTimeout(-1), 30 * 60 * 1000);
+  assert.strictEqual(headless.clampTimeout('nope'), 30 * 60 * 1000);
+  assert.strictEqual(headless.clampTimeout(60_000), 60_000);
+  assert.strictEqual(headless.clampTimeout(99 * 60 * 60 * 1000), headless.MAX_RUN_MS);
+});
+
+test('DSH-08: a run with no installed tree fails with a readable error instead of throwing', async () => {
+  const result = await headless.runTask({ task: 'noop' });
+  assert.strictEqual(result.ok, false);
+  assert.match(result.error, /not installed/);
+});
