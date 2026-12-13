@@ -1,0 +1,171 @@
+{
+  "manifestVersion": 3,
+  "id": "agents-hub",
+  "name": "Agent 配置中心",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "以 .agents 为单一事实来源，统一管理 Skills、全局提示词与内置 Agent；体检元数据缺陷、阻断凭据入库、同步 Git 与 CloudCLI 实例",
+  "icon": "🧠",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "agents-hub",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--volume",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18084,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "agents-hub-api",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "http_reverse_proxy",
+          "bufferPolicy": "default"
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Agent 配置中心",
+    "icon": "🧠"
+  },
+  "dependencies": [
+    {
+      "id": "nsenter",
+      "name": "util-linux (nsenter)",
+      "scope": "container",
+      "kind": "binary",
+      "required": false,
+      "recommended": true,
+      "description": "用于穿透读取宿主 ~/.agents；缺失时退回容器内路径",
+      "probe": {
+        "command": "nsenter",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache util-linux-misc",
+        "debian": "apt update && apt install -y util-linux"
+      }
+    }
+  ],
+  "layout": {
+    "sourceEntry": "cmd/agents-hub/main.go",
+    "targetArtifact": "agents-hub",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o agents-hub ./cmd/agents-hub",
+    "fallbackCommand": "go build -o agents-hub ./cmd/agents-hub",
+    "artifacts": [
+      "agents-hub"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "agents-hub"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "agents-hub": {
+        "description": "Agent 配置治理：Skills 索引与体检、提示词分发、凭据门禁、Git 同步",
+        "operations": [
+          "status",
+          "inventory",
+          "lint",
+          "secrets",
+          "preview",
+          "apply",
+          "git/status",
+          "git/commit-push",
+          "sync/cloudcli"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "256Mi",
+      "pids": 60
+    },
+    "requests": {
+      "cpu": "100m",
+      "memory": "32Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "permissions": [
+    "network:listen",
+    "filesystem:read",
+    "filesystem:write"
+  ]
+}

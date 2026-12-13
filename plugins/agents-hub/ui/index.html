@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent 配置中心 · LinuxWebTool</title>
+  <style>
+    :root {
+      --bg: #070b14; --panel: #0f172a; --panel-2: #111c30;
+      --border: rgba(56, 189, 248, 0.22); --text: #e2e8f0; --muted: #94a3b8;
+      --cyan: #38bdf8; --emerald: #10b981; --amber: #f59e0b; --rose: #f43f5e; --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0; height: 100vh; overflow: hidden; color: var(--text); font-size: 13px;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(56,189,248,0.12), transparent 60%), var(--bg);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+    }
+    .shell { display: flex; flex-direction: column; height: 100vh; min-height: 0; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    header .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; border: 1px solid var(--border); font-size: 16px;
+      background: linear-gradient(135deg, rgba(56,189,248,0.25), rgba(167,139,250,0.25)); }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px rgba(16,185,129,0.7); }
+    .dot.warn { background: var(--amber); }
+    .dot.err { background: var(--rose); }
+    main { flex: 1 1 auto; min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 14px; padding: 14px 20px; }
+    @media (max-width: 980px) { main { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
+    .col { min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding-right: 4px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .card h2 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.1px; color: var(--muted); font-weight: 600; }
+    button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); padding: 6px 11px; transition: all .15s ease; }
+    button:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.primary { background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(16,185,129,0.18)); border-color: rgba(56,189,248,0.5); }
+    button.danger { border-color: rgba(244,63,94,0.45); color: #fecdd3; }
+    input, select { width: 100%; font: inherit; color: var(--text); background: #0a1220; border: 1px solid rgba(148,163,184,0.25); border-radius: 8px; padding: 6px 9px; }
+    input:focus, select:focus { outline: none; border-color: var(--cyan); }
+    label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+    .field { margin-bottom: 9px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+    .tabs button.active { border-color: var(--cyan); color: var(--cyan); background: rgba(56,189,248,0.1); }
+    .scroll { max-height: 260px; overflow-y: auto; border: 1px solid rgba(148,163,184,0.16); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 6px 9px; border-bottom: 1px solid rgba(148,163,184,0.12); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+    td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+    .tag { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; border: 1px solid var(--border); }
+    .tag.error { border-color: rgba(244,63,94,0.5); color: #fda4af; }
+    .tag.warn { border-color: rgba(245,158,11,0.5); color: #fcd34d; }
+    .tag.info { border-color: rgba(56,189,248,0.4); color: #7dd3fc; }
+    .tag.ok { border-color: rgba(16,185,129,0.5); color: #6ee7b7; }
+    pre { margin: 0; padding: 10px 12px; background: #050a12; border: 1px solid rgba(148,163,184,0.16); border-radius: 10px;
+      font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.55; color: #9fb3c8;
+      max-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+    .hint { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 8px 0 0; }
+    .hint code { background: rgba(148,163,184,0.14); padding: 1px 5px; border-radius: 4px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; padding: 10px 14px; border-radius: 10px;
+      background: #0b1526; border: 1px solid var(--border); box-shadow: 0 12px 40px rgba(0,0,0,.55);
+      opacity: 0; transform: translateY(10px); transition: all .2s ease; pointer-events: none; font-size: 12px; }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.ok { border-color: rgba(16,185,129,.5); }
+    .toast.err { border-color: rgba(244,63,94,.5); }
+    .empty { color: var(--muted); padding: 14px; text-align: center; font-size: 12px; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">🧠</div>
+      <div>
+        <h1>Agent 配置中心</h1>
+        <div class="sub" id="subtitle">连接中…</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="pill"><span class="dot" id="dot-hub"></span><span id="txt-hub">服务</span></span>
+      <span class="pill"><span class="dot" id="dot-writes"></span><span id="txt-writes">只读</span></span>
+      <span class="pill"><span class="dot" id="dot-git"></span><span id="txt-git">Git</span></span>
+      <button id="btn-refresh">↻</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="col">
+      <div class="card">
+        <h2>概览</h2>
+        <div class="tabs" id="overview-tabs">
+          <button data-tab="skills" class="active">Skills · <span id="count-skills">0</span></button>
+          <button data-tab="issues">问题 · <span id="count-issues">0</span></button>
+          <button data-tab="secrets">凭据 · <span id="count-secrets">0</span></button>
+          <button data-tab="prompts">提示词</button>
+          <button data-tab="agents">内置 Agent</button>
+        </div>
+        <div class="scroll" id="panel"><div class="empty">加载中…</div></div>
+      </div>
+
+      <div class="card">
+        <h2>提示词分发（单源 → 派生）</h2>
+        <dl class="mono" id="prompt-master" style="margin:0 0 8px; color:var(--muted)">—</dl>
+        <div class="actions">
+          <button id="btn-preview" class="primary">👁 预览 diff</button>
+          <button id="btn-apply" disabled>✅ 应用计划</button>
+        </div>
+        <pre id="plan-out" style="margin-top:10px">（尚未生成计划）</pre>
+        <p class="hint">主提示词是唯一来源，各 Agent 的 <code>CLAUDE.md</code> / <code>AGENTS.md</code> 由它生成。应用前会备份原文件，计划只能用一次。</p>
+      </div>
+
+      <div class="card">
+        <h2>Git 同步</h2>
+        <dl class="mono" id="git-info" style="margin:0">—</dl>
+        <div class="field" style="margin-top:10px">
+          <label>提交信息</label>
+          <input id="git-message" placeholder="sync agents: ..." />
+        </div>
+        <div class="actions">
+          <button id="btn-git-pull">⬇ 拉取</button>
+          <button id="btn-git-commit" class="primary">⬆ 提交并推送</button>
+        </div>
+        <p class="hint">提交前会先跑凭据扫描，命中即拒绝提交。推送不使用 force。</p>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="card">
+        <h2>设置</h2>
+        <div class="field">
+          <label>.agents 根目录</label>
+          <input id="f-root" />
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>claude 提示词文件</label>
+            <input id="f-prompt-claude" />
+          </div>
+          <div class="field">
+            <label>codex 提示词文件</label>
+            <input id="f-prompt-codex" />
+          </div>
+        </div>
+        <div class="field">
+          <label>CloudCLI 数据卷（可选，用于对齐 Skills）</label>
+          <input id="f-cloudcli" placeholder="/app/data/plugins_data/volumes/cloudcli" />
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;margin:6px 0 10px;color:var(--text)">
+          <input id="f-allow-writes" type="checkbox" style="width:auto" />
+          <span>允许写操作（关闭时全部写接口返回 403）</span>
+        </label>
+        <div class="actions">
+          <button id="btn-save" class="primary">💾 保存设置</button>
+          <button id="btn-sync" class="danger">⇄ 对齐 CloudCLI</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>模型 Provider（第三方 API）</h2>
+        <div class="scroll" id="provider-list"><div class="empty">暂无 Provider</div></div>
+        <div class="field" style="margin-top:10px">
+          <label>ID（写入各 Agent 配置的键，字母数字 - _）</label>
+          <input id="p-id" placeholder="custom-gw" />
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>名称</label>
+            <input id="p-label" placeholder="自建网关" />
+          </div>
+          <div class="field">
+            <label>协议族</label>
+            <select id="p-kind">
+              <option value="anthropic">anthropic（/v1/messages）</option>
+              <option value="openai">openai（/v1/chat/completions）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Base URL</label>
+          <input id="p-baseurl" placeholder="https://example.com/v1" />
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>模型</label>
+            <input id="p-model" placeholder="stable-code-latest" />
+          </div>
+          <div class="field">
+            <label>小模型（可选）</label>
+            <input id="p-small" placeholder="留空沿用主模型" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>上下文窗口（tokens，网关自定义模型必填）</label>
+            <input id="p-context" type="number" placeholder="1000000" />
+          </div>
+        </div>
+        <div class="field">
+          <label>API Key（只写入 provider-secrets.json，不回显）</label>
+          <input id="p-key" type="password" placeholder="留空则保留已存的 Key" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label>目标 Agent</label>
+          <div class="actions" id="p-agents" style="margin-top:0">
+            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text);margin:0">
+              <input type="checkbox" data-agent="claude" style="width:auto" checked /><span>claude</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text);margin:0">
+              <input type="checkbox" data-agent="codex" style="width:auto" /><span>codex</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text);margin:0">
+              <input type="checkbox" data-agent="opencode" style="width:auto" /><span>opencode</span>
+            </label>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btn-provider-save" class="primary">💾 保存 Provider</button>
+          <button id="btn-provider-preview">👁 预览写入</button>
+        </div>
+        <pre id="provider-out" style="margin-top:10px">（尚未预览）</pre>
+        <p class="hint" id="provider-targets">目标路径：解析中…</p>
+        <p class="hint">
+          保存只记录 profile 与密钥；点 Provider 卡片上的「激活」才会写入
+          <code>~/.claude/settings.json</code>、<code>~/.codex/config.toml</code>、<code>~/.config/opencode/opencode.json</code>。
+          写入是增量合并，不会覆盖你手写的其它配置。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>任务</h2>
+        <div class="scroll" id="jobs"><div class="empty">暂无任务</div></div>
+      </div>
+
+      <div class="card">
+        <h2>审计</h2>
+        <div class="scroll" id="audit"><div class="empty">暂无记录</div></div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+const BASE = `${location.origin}/plugins/agents-hub`;
+const token = new URLSearchParams(location.search).get('token') || '';
+const $ = (id) => document.getElementById(id);
+
+let state = { tab: 'skills', snapshot: null, issues: [], secrets: [], plan: null, agents: [] };
+let toastTimer = null;
+
+function toast(message, kind) {
+  const el = $('toast');
+  el.textContent = message;
+  el.className = `toast show ${kind || ''}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = 'toast'; }, 4200);
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${BASE}${path}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    cache: 'no-store'
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) {
+    const err = new Error((data && (data.error || data.message)) || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.code = data && data.code;
+    throw err;
+  }
+  return data;
+}
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function setDot(id, cls) { $(id).className = `dot ${cls || ''}`; }
+
+// ---------- rendering ----------
+
+function renderOverview() {
+  const panel = $('panel');
+  if (state.tab === 'skills') {
+    const skills = state.snapshot?.skills || [];
+    if (skills.length === 0) {
+      panel.innerHTML = `<div class="empty">${state.snapshot?.missing ? '根目录不存在' : '未发现 Skills'}</div>`;
+      return;
+    }
+    panel.innerHTML = `<table><thead><tr><th>ID</th><th>名称</th><th>来源</th><th>大小</th></tr></thead><tbody>${
+      skills.map((s) => `<tr>
+        <td class="mono">${esc(s.id)}</td>
+        <td>${esc(s.name || '—')}<br><span style="color:var(--muted);font-size:11px">${esc((s.description || '').slice(0, 70))}</span></td>
+        <td>${s.source === 'symlink' ? '<span class="tag info">链接</span>' : '<span class="tag">目录</span>'}</td>
+        <td class="mono">${fmtBytes(s.bytes)} · ${s.files || 0} 文件</td>
+      </tr>`).join('')
+    }</tbody></table>`;
+    return;
+  }
+
+  if (state.tab === 'issues') {
+    if (state.issues.length === 0) { panel.innerHTML = '<div class="empty">未发现问题</div>'; return; }
+    panel.innerHTML = `<table><thead><tr><th>级别</th><th>规则</th><th>对象</th><th>说明</th></tr></thead><tbody>${
+      state.issues.map((i) => `<tr>
+        <td><span class="tag ${esc(i.severity)}">${esc(i.severity)}</span></td>
+        <td class="mono">${esc(i.code)}</td>
+        <td class="mono">${esc(i.skill || '—')}</td>
+        <td>${esc(i.detail)}</td>
+      </tr>`).join('')
+    }</tbody></table>`;
+    return;
+  }
+
+  if (state.tab === 'secrets') {
+    if (state.secrets.length === 0) { panel.innerHTML = '<div class="empty" style="color:var(--emerald)">未发现凭据泄露</div>'; return; }
+    panel.innerHTML = `<table><thead><tr><th>规则</th><th>文件</th><th>行</th><th>匹配</th></tr></thead><tbody>${
+      state.secrets.map((f) => `<tr>
+        <td><span class="tag error">${esc(f.rule)}</span></td>
+        <td class="mono">${esc(f.path)}</td>
+        <td class="mono">${f.line || '—'}</td>
+        <td class="mono">${esc(f.masked)}</td>
+      </tr>`).join('')
+    }</tbody></table>`;
+    return;
+  }
+
+  if (state.tab === 'prompts') {
+    const prompts = state.snapshot?.prompts || [];
+    if (prompts.length === 0) { panel.innerHTML = '<div class="empty">未发现顶层提示词文件</div>'; return; }
+    panel.innerHTML = `<table><thead><tr><th>文件</th><th>大小</th><th>SHA256</th></tr></thead><tbody>${
+      prompts.map((p) => `<tr><td class="mono">${esc(p.path)}</td><td class="mono">${fmtBytes(p.bytes)}</td><td class="mono">${esc((p.hash || '').slice(0, 16))}…</td></tr>`).join('')
+    }</tbody></table>`;
+    return;
+  }
+
+  if (state.tab === 'agents') {
+    if (state.agents.length === 0) {
+      panel.innerHTML = '<div class="empty">未检测到 claude / codex / opencode。安装 CloudCLI 插件并完成运行时安装后，本中心会自动复用其内置 Agent。</div>';
+      return;
+    }
+    panel.innerHTML = `<table><thead><tr><th>Agent</th><th>版本</th><th>来源</th><th>路径</th></tr></thead><tbody>${
+      state.agents.map((a) => `<tr>
+        <td class="mono">${esc(a.id)}</td>
+        <td class="mono">${esc(a.version)}</td>
+        <td><span class="tag ok">${esc(a.source)}</span></td>
+        <td class="mono">${esc(a.path)}</td>
+      </tr>`).join('')
+    }</tbody></table>`;
+  }
+}
+
+function fmtBytes(n) {
+  if (!n) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = n; let i = 0;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i += 1; }
+  return `${value.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function renderStatus(data) {
+  setDot('dot-hub', 'ok');
+  $('txt-hub').textContent = '在线';
+  setDot('dot-writes', data.writes ? 'ok' : 'warn');
+  $('txt-writes').textContent = data.writes ? '可写' : '只读';
+
+  const git = data.git || {};
+  setDot('dot-git', git.available ? (git.dirty > 0 ? 'warn' : 'ok') : 'err');
+  $('txt-git').textContent = git.available ? `${git.branch || '?'}${git.dirty ? ` · ${git.dirty} 改动` : ''}` : '不可用';
+
+  const counts = data.counts || {};
+  $('count-skills').textContent = counts.skills ?? 0;
+  $('count-issues').textContent = counts.issues ?? 0;
+  $('subtitle').textContent = `根目录 ${data.root || '—'}${data.rootMissing ? '（缺失）' : ''}`;
+
+  $('git-info').innerHTML = git.available
+    ? `分支 ${esc(git.branch)} · HEAD ${esc(git.head || '—')}<br>改动 ${git.dirty} · 领先 ${git.ahead} · 落后 ${git.behind}<br>git: ${esc(git.binary || '—')}`
+    : `Git 不可用：${esc(git.error || 'unknown')}`;
+}
+
+function renderJobs(jobs) {
+  const el = $('jobs');
+  if (!jobs || jobs.length === 0) { el.innerHTML = '<div class="empty">暂无任务</div>'; return; }
+  el.innerHTML = `<table><thead><tr><th>类型</th><th>状态</th><th>进度</th><th>信息</th></tr></thead><tbody>${
+    jobs.map((j) => `<tr>
+      <td class="mono">${esc(j.kind)}</td>
+      <td><span class="tag ${j.state === 'succeeded' ? 'ok' : j.state === 'failed' ? 'error' : 'info'}">${esc(j.state)}</span></td>
+      <td class="mono">${j.percent || 0}%</td>
+      <td>${esc(j.error || j.message || '')}</td>
+    </tr>`).join('')
+  }</tbody></table>`;
+}
+
+function renderAudit(entries) {
+  const el = $('audit');
+  if (!entries || entries.length === 0) { el.innerHTML = '<div class="empty">暂无记录</div>'; return; }
+  el.innerHTML = `<table><thead><tr><th>时间</th><th>动作</th><th>结果</th><th>详情</th></tr></thead><tbody>${
+    entries.map((e) => `<tr>
+      <td class="mono">${esc((e.at || '').slice(5, 19).replace('T', ' '))}</td>
+      <td class="mono">${esc(e.action)}</td>
+      <td>${e.success ? '<span class="tag ok">成功</span>' : '<span class="tag error">失败</span>'}</td>
+      <td class="mono">${esc((e.detail || '').slice(0, 90))}</td>
+    </tr>`).join('')
+  }</tbody></table>`;
+}
+
+// ---------- loading ----------
+
+async function refresh() {
+  try {
+    const [status, inventory, issues, secrets, agents, jobs, audit] = await Promise.all([
+      api('/status'), api('/inventory'), api('/lint'), api('/secrets'),
+      api('/agents'), api('/jobs'), api('/audit')
+    ]);
+    state.snapshot = inventory.snapshot;
+    state.issues = issues.issues || [];
+    state.secrets = secrets.findings || [];
+    state.agents = agents.agents || [];
+    $('count-secrets').textContent = state.secrets.length;
+    renderStatus(status);
+    renderOverview();
+    renderJobs(jobs.jobs);
+    renderAudit(audit.entries);
+  } catch (err) {
+    setDot('dot-hub', 'err');
+    $('txt-hub').textContent = '离线';
+    $('subtitle').textContent = `无法连接服务：${err.message}`;
+  }
+}
+
+async function loadConfig() {
+  try {
+    const data = await api('/config');
+    const cfg = data.settings || {};
+    $('f-root').value = cfg.root || '';
+    $('f-prompt-claude').value = (cfg.promptSources || {}).claude || '';
+    $('f-prompt-codex').value = (cfg.promptSources || {}).codex || '';
+    $('f-cloudcli').value = cfg.cloudcliVolume || '';
+    $('f-allow-writes').checked = Boolean(cfg.allowWrites);
+    $('prompt-master').textContent = cfg.promptMaster || '—';
+  } catch (err) {
+    toast(`读取设置失败：${err.message}`, 'err');
+  }
+}
+
+// ---------- providers ----------
+
+let providerState = { items: [], active: '' };
+
+async function loadProviders() {
+  try {
+    const data = await api('/providers');
+    providerState = { items: data.providers || [], active: data.active || '', targets: data.targets || {} };
+    renderProviders();
+    const t = providerState.targets || {};
+    const el = document.getElementById('provider-targets');
+    if (el) {
+      const lines = Object.entries(t).map(([a, p]) => `${a} → ${p}`);
+      el.textContent = lines.length ? `目标路径：\n${lines.join('\n')}` : '目标路径：未解析';
+      el.style.whiteSpace = 'pre-line';
+    }
+  } catch (err) {
+    $('provider-list').innerHTML = `<div class="empty">读取 Provider 失败：${esc(err.message)}</div>`;
+  }
+}
+
+function renderProviders() {
+  const items = providerState.items;
+  if (items.length === 0) {
+    $('provider-list').innerHTML = '<div class="empty">暂无 Provider</div>';
+    return;
+  }
+  $('provider-list').innerHTML = `<table><thead><tr><th>ID</th><th>协议</th><th>模型</th><th>Agent</th><th>状态</th><th>操作</th></tr></thead><tbody>${
+    items.map((p) => `<tr>
+      <td class="mono">${esc(p.id)}<br><span style="color:var(--muted);font-size:11px">${esc(p.label || '')}</span></td>
+      <td>${esc(p.kind)}</td>
+      <td class="mono">${esc(p.model)}${p.contextWindow ? `<br><span style="color:var(--muted);font-size:11px">${p.contextWindow} tokens</span>` : ''}</td>
+      <td class="mono">${esc((p.agents || []).join(', '))}</td>
+      <td>${p.active ? '<span class="tag ok">已激活</span>' : ''}${p.hasKey ? ' <span class="tag info">有 Key</span>' : ' <span class="tag warn">无 Key</span>'}</td>
+      <td>
+        <button data-act="activate" data-id="${esc(p.id)}">激活</button>
+        <button data-act="delete" data-id="${esc(p.id)}" class="danger">删除</button>
+      </td>
+    </tr>`).join('')
+  }</tbody></table>`;
+}
+
+async function saveProvider() {
+  const agents = [...$('p-agents').querySelectorAll('input[data-agent]')]
+    .filter((cb) => cb.checked).map((cb) => cb.dataset.agent);
+  const body = {
+    id: $('p-id').value.trim(),
+    label: $('p-label').value.trim(),
+    kind: $('p-kind').value,
+    baseUrl: $('p-baseurl').value.trim(),
+    model: $('p-model').value.trim(),
+    smallModel: $('p-small').value.trim(),
+    contextWindow: Number($('p-context').value) || 0,
+    agents,
+    apiKey: $('p-key').value.trim(),
+    confirm: true
+  };
+  try {
+    await api(`/providers/${encodeURIComponent(body.id)}`, { method: 'PUT', body });
+    $('p-key').value = '';
+    toast('Provider 已保存', 'ok');
+    await loadProviders();
+  } catch (err) {
+    toast(`保存失败：${err.message}`, 'err');
+  }
+}
+
+async function previewProvider() {
+  const id = $('p-id').value.trim();
+  if (!id) return toast('请先填写 Provider ID', 'err');
+  try {
+    const data = await api(`/providers/${encodeURIComponent(id)}/preview`, { method: 'POST', body: {} });
+    const blocks = (data.rendered || []).map((r) => `# ${r.agent} → ${r.path}\n${r.content}`);
+    $('provider-out').textContent = blocks.join('\n\n') || '（没有目标 Agent）';
+  } catch (err) {
+    $('provider-out').textContent = `预览失败：${err.message}`;
+    toast(`预览失败：${err.message}`, 'err');
+  }
+}
+
+async function providerAction(action, id) {
+  try {
+    if (action === 'activate') {
+      const data = await api(`/providers/${encodeURIComponent(id)}/activate`, { method: 'POST', body: { confirm: true } });
+      toast(`已提交激活任务 ${data.jobId}`, 'ok');
+      setTimeout(refresh, 1500);
+    } else if (action === 'delete') {
+      await api(`/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toast('已删除', 'ok');
+      await loadProviders();
+    }
+  } catch (err) {
+    toast(`操作失败：${err.message}`, 'err');
+  }
+}
+
+async function saveConfig() {
+  const body = {
+    root: $('f-root').value.trim(),
+    promptSources: {
+      claude: $('f-prompt-claude').value.trim(),
+      codex: $('f-prompt-codex').value.trim()
+    },
+    cloudcliVolume: $('f-cloudcli').value.trim(),
+    allowWrites: $('f-allow-writes').checked,
+    confirm: true
+  };
+  try {
+    await api('/config', { method: 'PUT', body });
+    toast('设置已保存', 'ok');
+    await loadConfig();
+    refresh();
+  } catch (err) {
+    toast(`保存失败：${err.message}`, 'err');
+  }
+}
+
+async function preview() {
+  try {
+    const data = await api('/preview', { method: 'POST', body: {} });
+    state.plan = data.plan;
+    const plan = data.plan || {};
+    const writes = plan.writes || [];
+    const blocked = plan.blocked || [];
+    const lines = [];
+    lines.push(`主提示词: ${plan.master || '—'}`);
+    lines.push(`哈希: ${String(plan.masterHash || '').slice(0, 16)}…`);
+    lines.push('');
+    for (const w of writes) {
+      lines.push(`${w.action === 'unchanged' ? '=' : w.action === 'create' ? '+' : '~'} ${w.target} (${w.agent})`);
+      if (w.action === 'update') lines.push(`    当前 ${String(w.currentHash || '').slice(0, 16)}… → ${String(w.nextHash || '').slice(0, 16)}…`);
+    }
+    if (blocked.length) {
+      lines.push('');
+      lines.push('已阻止:');
+      for (const item of blocked) lines.push(`  ! ${item}`);
+    }
+    if (writes.length === 0) lines.push('（没有可写入的目标）');
+    $('plan-out').textContent = lines.join('\n');
+    $('btn-apply').disabled = writes.length === 0;
+  } catch (err) {
+    $('plan-out').textContent = `预览失败：${err.message}`;
+    $('btn-apply').disabled = true;
+    toast(`预览失败：${err.message}`, 'err');
+  }
+}
+
+async function apply() {
+  if (!state.plan) return;
+  try {
+    const data = await api('/apply', { method: 'POST', body: { planId: state.plan.id, confirm: true } });
+    const summary = `已应用 ${data.applied.length} 个文件${data.failures.length ? `，失败 ${data.failures.length}` : ''}`;
+    $('plan-out').textContent = `${summary}\n\n${(data.applied || []).join('\n')}${data.failures.length ? `\n\n失败:\n${data.failures.join('\n')}` : ''}`;
+    toast(summary, data.failures.length ? 'err' : 'ok');
+    state.plan = null;
+    $('btn-apply').disabled = true;
+    refresh();
+  } catch (err) {
+    toast(`应用失败：${err.message}`, 'err');
+  }
+}
+
+async function gitPull() {
+  try {
+    const data = await api('/git/pull', { method: 'POST', body: {} });
+    toast(`已提交任务 ${data.jobId}`, 'ok');
+    setTimeout(refresh, 1500);
+  } catch (err) {
+    toast(`拉取失败：${err.message}`, 'err');
+  }
+}
+
+async function gitCommit() {
+  const message = $('git-message').value.trim();
+  if (!message) return toast('请填写提交信息', 'err');
+  try {
+    const data = await api('/git/commit-push', { method: 'POST', body: { message, confirm: true } });
+    toast(`已提交任务 ${data.jobId}`, 'ok');
+    setTimeout(refresh, 1500);
+  } catch (err) {
+    toast(`提交失败：${err.message}`, 'err');
+  }
+}
+
+async function syncCloudcli() {
+  try {
+    const data = await api('/sync/cloudcli', { method: 'POST', body: { confirm: true } });
+    toast(`已提交对齐任务 ${data.jobId}`, 'ok');
+    setTimeout(refresh, 1500);
+  } catch (err) {
+    toast(`对齐失败：${err.message}`, 'err');
+  }
+}
+
+// ---------- wiring ----------
+
+$('overview-tabs').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-tab]');
+  if (!button) return;
+  state.tab = button.dataset.tab;
+  for (const other of $('overview-tabs').querySelectorAll('button')) other.classList.toggle('active', other === button);
+  renderOverview();
+});
+
+$('btn-refresh').onclick = refresh;
+$('btn-save').onclick = saveConfig;
+$('btn-preview').onclick = preview;
+$('btn-apply').onclick = apply;
+$('btn-git-pull').onclick = gitPull;
+$('btn-git-commit').onclick = gitCommit;
+$('btn-sync').onclick = syncCloudcli;
+$('btn-provider-save').onclick = saveProvider;
+$('btn-provider-preview').onclick = previewProvider;
+
+$('provider-list').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-act]');
+  if (!button) return;
+  providerAction(button.dataset.act, button.dataset.id);
+});
+
+window.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'LWT_PLUGIN_ENV') {
+    // Platform-provided; kept for parity with other plugin consoles.
+  }
+});
+
+(async function init() {
+  await refresh();
+  await loadConfig();
+  await loadProviders();
+  setInterval(refresh, 15000);
+})();
+</script>
+</body>
+</html>
