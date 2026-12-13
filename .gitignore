@@ -36,6 +36,11 @@ docs_secret/
 !/plugins/web-vscode/storage/.gitkeep
 /plugins/web-vscode/run/*
 !/plugins/web-vscode/run/.gitkeep
+# cloudcli 同上：本地运行会在 storage/ 下生成 secrets.json 与 runtime/
+/plugins/cloudcli/storage/*
+!/plugins/cloudcli/storage/.gitkeep
+/plugins/cloudcli/run/*
+!/plugins/cloudcli/run/.gitkeep
 dist/
 *.zip
 __pycache__/
