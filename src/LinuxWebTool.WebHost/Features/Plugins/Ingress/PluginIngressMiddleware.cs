@@ -112,8 +112,12 @@ public sealed class PluginIngressMiddleware(
         }
 
         // 5. 验证微服务目标后端端口
+        // customPort 路由自带固定端口（插件内部的第二个监听，例如 GUI 子进程），
+        // 不依赖平台分配的端口，因此跳过这道守卫；subpath_proxy 内部会再校验一次。
         var port = winningPlugin.AllocatedPort ?? 0;
-        if (port <= 0)
+        var usesCustomPort = string.Equals(
+            winningRoute.Target?.Type, "customPort", StringComparison.OrdinalIgnoreCase);
+        if (port <= 0 && !usesCustomPort)
         {
             if (string.Equals(winningRoute.Fallback.OnFailure, "passthrough_to_default_spa", StringComparison.OrdinalIgnoreCase))
             {
@@ -129,7 +133,7 @@ public sealed class PluginIngressMiddleware(
             return;
         }
 
-        var (host, targetPort) = ResolveDestination(winningRoute.Target, port);
+        var (host, targetPort) = ResolveDestination(winningRoute.Target ?? new IngressTargetConfig(), port);
 
         // 6. 根据 Transport 模式进行全双工流劫持或 HTTP 代理转发
         var mode = winningRoute.Transport.Mode.ToLowerInvariant();

@@ -154,10 +154,27 @@ public static void RegisterRoute(string pathPrefix, IngressRouteEntry entry)
 
 - `transport.mode: "subpath_proxy"` 是该传输的唯一入口标识；未声明此 mode 的旧清单行为完全不变。
 - `rewrite` 缺省全关：`cookiePath` 控制 `Set-Cookie` 的 `Path` 改写，`location` 控制 3xx 跳转前缀化。
-- 子路径反代**始终**按 `/plugins/{plugin-id}` 剥离前缀，`target.stripPrefix` 对该 transport 不产生额外效果；`{port}` 始终展开为平台本次分配的端口，`target.type` 不参与解析。
+- 子路径反代**始终**按 `/plugins/{plugin-id}` 剥离前缀，`target.stripPrefix` 对该 transport 不产生额外效果。
+- `target.type` 决定端口来源，见 §4.3。
 - **不要省略 `fallback` 块**：源生成反序列化器会把缺失的引用类型属性写成 `null`，模型虽已在读取时兜底为空配置，但显式写 `"fallback": {}` 是最安全的模板。
 
-### 4.3 `upstreamHost` 判定表
+### 4.3 `target.type` 端口来源与 `upstreamHost` 判定表
+
+反代目标端口有两种来源，由 `target.type` 选择：
+
+| `target.type` | `destination` 写法 | 端口来源 | 适用场景 |
+| :--- | :--- | :--- | :--- |
+| `allocatedPort`（默认） | `127.0.0.1:{port}` | 平台分配给本插件的端口 | 插件本身就是被反代的服务 |
+| `customPort` | `127.0.0.1:18082`（写死端口） | 插件自己声明的固定端口 | 插件的真实数据面是它的**子进程**，监听在另一个端口；桥接进程只做控制面 |
+
+`customPort` 的两个行为要点：
+
+1. **不依赖平台分配的端口**。因此插件即使未分配端口（例如桥接尚未进入 Running），路由依然可用；此时中间件的端口守卫不会拦截该路由。
+2. **`{port}` 仍可展开**。写成 `127.0.0.1:{port}` 时展开为分配端口；写成固定端口时原样使用。若两者都拿不到可用端口，解析器返回 `unknown_port` 并显式 502，绝不静默打回插件自身端口。
+
+> 典型用例：`plugins/dsh` 的桥接监听 `18081`（控制面），dsh web 子进程监听 `18082`（数据面）。清单声明 `customPort` + `127.0.0.1:18082`，浏览器访问 `/plugins/dsh/` 直接落到 dsh web，不需要插件自己写反向代理。
+
+`upstreamHost` 判定：
 
 | 上游应用特征 | 判定依据 | 推荐值 |
 | :--- | :--- | :--- |

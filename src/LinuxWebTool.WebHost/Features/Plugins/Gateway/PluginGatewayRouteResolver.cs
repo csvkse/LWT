@@ -41,12 +41,6 @@ public static class PluginGatewayRouteResolver
             return false;
         }
 
-        if (allocatedPort <= 0)
-        {
-            rejectReason = "unknown_port";
-            return false;
-        }
-
         var mountPrefix = $"/plugins/{plugin.Id}";
         var effectiveRequestPath = string.IsNullOrEmpty(requestPath) ? "/" : requestPath;
 
@@ -71,10 +65,28 @@ public static class PluginGatewayRouteResolver
             // 契约 getter 已兜底，仍按外部输入防御：目标/改写块为 null 时退化为缺省值。
             var target = route.Target ?? new IngressTargetConfig();
 
+            // customPort 路由自带固定端口（插件内部的第二个监听，例如 GUI 子进程），
+            // 不依赖平台分配的端口；因此未分配端口只对 allocatedPort 路由是拒绝条件。
+            var usesCustomPort = string.Equals(target.Type, "customPort", StringComparison.OrdinalIgnoreCase);
+            if (!usesCustomPort && allocatedPort <= 0)
+            {
+                rejectReason = "unknown_port";
+                return false;
+            }
+
+            var destination = BuildDestination(target.Destination, allocatedPort);
+
+            // 固定端口却不能展开出可用端口时，宁可显式拒绝也不静默打回插件自己的端口。
+            if (usesCustomPort && !HasUsablePort(destination))
+            {
+                rejectReason = "unknown_port";
+                return false;
+            }
+
             policy = new PluginProxyPolicy(
                 plugin.Id,
                 mountPrefix,
-                BuildDestination(target.Destination, allocatedPort),
+                destination,
                 string.IsNullOrWhiteSpace(target.UpstreamHost) ? "loopback" : target.UpstreamHost,
                 route.Rewrite ?? new IngressRewriteConfig());
             rejectReason = null;
@@ -83,6 +95,21 @@ public static class PluginGatewayRouteResolver
 
         rejectReason = "no_route_match";
         return false;
+    }
+
+    /// <summary>
+    /// 判定固定端口目标是否真的带上了可用端口：残留 <c>{port}</c> 占位符、
+    /// URI 非法或端口越界都视为不可用。
+    /// </summary>
+    private static bool HasUsablePort(string destination)
+    {
+        if (destination.Contains("{port}", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return Uri.TryCreate(destination, UriKind.Absolute, out var uri)
+            && uri.Port is >= 1 and <= 65535;
     }
 
     /// <summary>
@@ -116,7 +143,9 @@ public static class PluginGatewayRouteResolver
     /// </summary>
     private static string BuildDestination(string? configured, int allocatedPort)
     {
-        var destination = string.IsNullOrWhiteSpace(configured) ? "127.0.0.1:{port}" : configured.Trim();
+        var configuredValue = string.IsNullOrWhiteSpace(configured) ? null : configured.Trim();
+        // customPort 路由自带端口，不能被分配的端口顶替：只有显式给了 {port} 才展开。
+        var destination = configuredValue ?? "127.0.0.1:{port}";
         destination = destination.Replace("{port}", allocatedPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
         if (IsHttpScheme(destination))
@@ -124,9 +153,13 @@ public static class PluginGatewayRouteResolver
             return destination;
         }
 
-        return destination.Contains("://", StringComparison.Ordinal)
-            ? $"http://127.0.0.1:{allocatedPort.ToString(CultureInfo.InvariantCulture)}"
-            : "http://" + destination;
+        // 非 http(s) scheme 一律降级到回环目标，避免把未知协议交给转发器。
+        if (destination.Contains("://", StringComparison.Ordinal))
+        {
+            return $"http://127.0.0.1:{allocatedPort.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        return "http://" + destination;
     }
 
     /// <summary>判定目标是否已携带 <c>http://</c> 或 <c>https://</c> scheme。</summary>

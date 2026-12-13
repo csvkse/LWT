@@ -179,6 +179,9 @@ function resolveRoute(method, urlPath) {
   return null;
 }
 
+// The workbench is reached through the platform's subpath_proxy transport,
+// whose route declares target.type = "customPort" pointing at this plugin's
+// dsh web port. The bridge therefore exposes only the control plane.
 const { server } = serverLib.createBridgeServer({
   routes,
   resolve: resolveRoute,

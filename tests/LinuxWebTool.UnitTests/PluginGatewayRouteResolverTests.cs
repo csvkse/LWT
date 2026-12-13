@@ -122,6 +122,54 @@ public class PluginGatewayRouteResolverTests
     }
 
     [Fact]
+    public void Resolver_CustomPort_TargetsItsOwnPort_EvenWithNoAllocatedPort()
+    {
+        // A plugin whose real data plane is a child process on a second port
+        // declares customPort; the platform-allocated port is irrelevant.
+        var manifest = ManifestWith(
+            new IngressTargetConfig { Type = "customPort", Destination = "127.0.0.1:18082" },
+            new IngressTransportConfig { Mode = "subpath_proxy" },
+            new IngressRewriteConfig());
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = null, State = PluginState.Running };
+
+        var ok = PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh", 0, out var policy, out var reason);
+
+        Assert.True(ok, reason);
+        Assert.Equal("http://127.0.0.1:18082", policy.Destination);
+    }
+
+    [Fact]
+    public void Resolver_CustomPort_StillExpandsAnExplicitPortPlaceholder()
+    {
+        var manifest = ManifestWith(
+            new IngressTargetConfig { Type = "customPort", Destination = "127.0.0.1:{port}" },
+            new IngressTransportConfig { Mode = "subpath_proxy" },
+            new IngressRewriteConfig());
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18081 };
+
+        var ok = PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh", 18081, out var policy, out var reason);
+
+        Assert.True(ok, reason);
+        Assert.Equal("http://127.0.0.1:18081", policy.Destination);
+    }
+
+    [Fact]
+    public void Resolver_CustomPort_RejectsADestinationWithoutAUsablePort()
+    {
+        var manifest = ManifestWith(
+            new IngressTargetConfig { Type = "customPort", Destination = "127.0.0.1:{port}" },
+            new IngressTransportConfig { Mode = "subpath_proxy" },
+            new IngressRewriteConfig());
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = null };
+
+        // No allocated port and an unexpanded placeholder: refuse rather than
+        // silently pointing at the plugin's own (absent) port.
+        Assert.False(PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh", 0, out var policy, out var reason));
+        Assert.Equal("unknown_port", reason);
+        Assert.Null(policy);
+    }
+
+    [Fact]
     public void Resolver_KeepsConfiguredSchemeInDestination()
     {
         var manifest = ManifestWith(new IngressTargetConfig { Destination = "https://upstream.example.com:{port}" },
