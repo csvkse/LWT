@@ -30,6 +30,19 @@ public sealed class PluginSubpathProxyTests : IClassFixture<PluginSubpathProxyTe
     }
 
     [Fact]
+    public async Task PluginRoot_ServesUpstreamHtml_WithBaseHref()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var res = await _fixture.Harness.Client.GetAsync("/plugins/probe/", timeout.Token);
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("text/html", res.Content.Headers.ContentType?.MediaType);
+
+        var body = await res.Content.ReadAsStringAsync(timeout.Token);
+        Assert.Contains("<base href=\"./\">", body);
+    }
+
+    [Fact]
     public async Task UpstreamStatusCodes_PassThrough()
     {
         using var timeout = new CancellationTokenSource(NetworkTimeout);
