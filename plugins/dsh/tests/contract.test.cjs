@@ -95,3 +95,28 @@ test('DSH-08: a run with no installed tree fails with a readable error instead o
   assert.strictEqual(result.ok, false);
   assert.match(result.error, /not installed/);
 });
+
+test('DSH-09: the model patch overrides agent-default-model for a gateway base URL', () => {
+  const target = path.join(tempVolume, 'model.patch.yml');
+  const written = service.writeModelPatch(target, {
+    defaultModel: 'stable-code-latest',
+    deepseekBaseUrl: 'https://gateway.example.com'
+  });
+  assert.strictEqual(written, target);
+  const text = fs.readFileSync(target, 'utf8');
+  assert.match(text, /- id: agent-default-model/);
+  assert.match(text, /provider: pi-ai/);
+  assert.match(text, /model: stable-code-latest/);
+});
+
+test('DSH-10: the model patch keeps the official provider when no base URL is set', () => {
+  const target = path.join(tempVolume, 'model-official.patch.yml');
+  service.writeModelPatch(target, { defaultModel: 'deepseek-v4-flash', deepseekBaseUrl: '' });
+  const text = fs.readFileSync(target, 'utf8');
+  assert.match(text, /provider: deepseek-official/);
+  assert.match(text, /model: deepseek-v4-flash/);
+});
+
+test('DSH-11: an empty model writes no patch', () => {
+  assert.strictEqual(service.writeModelPatch(path.join(tempVolume, 'none.yml'), { defaultModel: '' }), null);
+});
