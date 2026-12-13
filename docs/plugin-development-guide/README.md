@@ -25,6 +25,8 @@ graph TD
     A --> I["08. 控制面/数据面双平面端口模型与极速 Ingress (Dual Plane & Sub-1ms)"]
     A --> J["09. Wasm 字节码与 Serverless 弹性微函数开发规范 (Wasm & FaaS)"]
     A --> K["10. 动态服务发现、通用透明互调网关与反射调试 (Discovery & Inter-Call)"]
+    A --> L["11. 运行时自准备与外部服务集成 (Runtime Provisioning & Integration)"]
+    A --> M["12. 多 Agent 模型端点配置 (Multi-Agent Model Endpoint)"]
 
     B -->|声明网络与UI| C
     B -->|声明路由与端口| D
@@ -36,6 +38,7 @@ graph TD
     H -->|解耦开发与极速导入| F
     I -->|双端口感知与纯内存路由| D
     K -->|微服务解耦协同| B
+    L -->|运行时自举与外部接入| B
 ```
 
 ---
@@ -54,6 +57,8 @@ graph TD
 | [**08. 控制面/数据面双平面端口模型与极速 Ingress**](./08-control-plane-ports-metadata-projection-and-sub-1ms-routing.md) | 控制面端口（18090 UI/API）与数据面多端口池（10801~10815）物理分离架构、宿主双端口感知与元数据向下投影（`LWT_*`）、RCU 纯内存路由表将延迟由 412ms 降至 1ms。 | 复合网络中继开发、高并发网关、多入站端口调度、探针延迟性能调优 |
 | [**09. Wasm 字节码与 Serverless 弹性微函数开发规范**](./09-wasm-and-serverless-microfunctions.md) | WebAssembly (WasmAbi / WASI / C# NativeAOT / WAT) 与 Node.js Serverless 弹性微函数规范、纳秒/毫秒级冷启动、按需拉起（Scale-to-Zero）、沙箱内存安全隔离。 | 高性能计算、轻量无状态函数计算、跨平台安全执行不受信任代码 |
 | [**10. 动态服务发现、通用透明互调网关与反射调试**](./10-dynamic-discovery-and-transparent-gateway.md) | 声明式服务契约导出（`interface.services`）、统一反射互调网关（`GET /api/Plugins/Discovery` & `POST /api/Plugins/Invoke`）、控制台跨微服务一键反射调试抽屉。 | 微服务解耦交互、组件能力对外暴露、跨插件流程编排与动态服务发现 |
+| [**11. 运行时自准备与外部服务集成**](./11-runtime-provisioning-and-external-service-integration.md) | 不改镜像、不增容器依赖的「引导脚本 + 桥接进程 + 自管运行时」形态；异步安装超时规避、版本化原子切换、musl 原生模块补丁、独立端口嵌入式 Web UI、上游「假成功」转码、凭据注入与状态语义拆分。 | 接入第三方运行时/CLI/Web 服务、在线安装依赖、容器无 node 场景、`node-pty`/`better-sqlite3` 在 Alpine 上失败 |
+| [**12. 多 Agent 模型端点配置**](./12-multi-agent-model-endpoint-configuration.md) | 一份端点 profile 渲染进 Claude Code / Codex / OpenCode 三种互不兼容格式；Claude 的三个必填点（剥离 `/v1`、`ANTHROPIC_MODEL`、`CLAUDE_CODE_CONTEXT_WINDOW`）、Codex 的文本级 TOML 合并、OpenCode 的 JSON 合并与注释容忍、预览脱敏与密钥分离。 | 接入第三方模型网关、切换 Provider、排查「配置正确但请求 404/被拒」 |
 
 ---
 
