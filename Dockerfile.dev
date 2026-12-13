@@ -104,6 +104,9 @@ ENV PATH="/usr/share/dotnet:$PATH" \
 
 COPY --from=build /app/publish .
 COPY plugins ./plugins
+# 插件桥接共享库：所有 Resident 桥接插件以绝对路径 require 它，避免各自复制一份
+COPY plugins/_runtime/lib /opt/lwt/lib
+RUN chmod +x /opt/lwt/lib/boot.sh
 COPY --from=build /app/publish/lxc-manager /app/plugins/lxc-manager/lxc-manager
 
 # 注入已编译的原生 MCP Bridge 并软链接至系统 PATH 与内置插件目录
