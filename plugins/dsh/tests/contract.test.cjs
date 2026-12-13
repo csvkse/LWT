@@ -96,7 +96,7 @@ test('DSH-08: a run with no installed tree fails with a readable error instead o
   assert.match(result.error, /not installed/);
 });
 
-test('DSH-09: the model patch overrides agent-default-model for a gateway base URL', () => {
+test('DSH-09: the model patch declares a pi-ai route for a gateway base URL', () => {
   const target = path.join(tempVolume, 'model.patch.yml');
   const written = service.writeModelPatch(target, {
     defaultModel: 'stable-code-latest',
@@ -104,9 +104,13 @@ test('DSH-09: the model patch overrides agent-default-model for a gateway base U
   });
   assert.strictEqual(written, target);
   const text = fs.readFileSync(target, 'utf8');
-  assert.match(text, /- id: agent-default-model/);
-  assert.match(text, /provider: pi-ai/);
-  assert.match(text, /model: stable-code-latest/);
+  // A route must exist: naming provider 'pi-ai' alone resolves to nothing.
+  assert.match(text, /- id: llm-pi-ai/);
+  assert.match(text, /lwt-gateway:/);
+  assert.match(text, /api: anthropic-messages/);
+  assert.match(text, /baseURL: "https:\/\/gateway\.example\.com"/);
+  assert.match(text, /provider: pi-ai\/lwt-gateway/);
+  assert.match(text, /model: "stable-code-latest"/);
 });
 
 test('DSH-10: the model patch keeps the official provider when no base URL is set', () => {
@@ -114,7 +118,8 @@ test('DSH-10: the model patch keeps the official provider when no base URL is se
   service.writeModelPatch(target, { defaultModel: 'deepseek-v4-flash', deepseekBaseUrl: '' });
   const text = fs.readFileSync(target, 'utf8');
   assert.match(text, /provider: deepseek-official/);
-  assert.match(text, /model: deepseek-v4-flash/);
+  assert.match(text, /model: "deepseek-v4-flash"/);
+  assert.ok(!text.includes('llm-pi-ai'), 'no pi-ai route is needed for the official endpoint');
 });
 
 test('DSH-11: an empty model writes no patch', () => {

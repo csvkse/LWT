@@ -15,10 +15,11 @@
  * @module dsh/headless
  */
 
+const path = require('node:path');
 const { resolveLib } = require('./runtime-lib');
 const runtime = require('./runtime');
 const { loadConfig, loadSecrets } = require('./config');
-const { buildEnv } = require('./service');
+const { buildEnv, writeModelPatch } = require('./service');
 
 const jobsLib = resolveLib('jobs');
 
@@ -59,6 +60,12 @@ async function runTask(request) {
 
   const cwd = request.projectPath || config.workspacesRoot;
   const args = [cli, '--profile', 'headless', '--json'];
+  // The headless profile carries the same pinned default model as web, so the
+  // generated override has to be applied here too — otherwise this run asks the
+  // gateway for a model it does not serve.
+  const patchPath = writeModelPatch(
+    path.join(config.dshHome || process.env.DSH_HOME || cwd, 'lwt-model.patch.yml'), config);
+  if (patchPath) args.push('--patch', patchPath);
   if (request.sessionId) args.push('--session-id', request.sessionId);
   if (request.permissionMode) args.push('--permission-mode', request.permissionMode);
   args.push(request.task);
