@@ -1,0 +1,155 @@
+using System.Net;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using LinuxWebTool.IntegrationTests.Support;
+using Xunit;
+
+namespace LinuxWebTool.IntegrationTests;
+
+/// <summary>
+/// 子路径反代端到端验收：真实 Kestrel 宿主 + 真实 YARP 转发器 + 进程内假上游。
+/// 覆盖 HTTP 剥前缀、状态码透传、无响应体 502、Set-Cookie / Location 改写、WebSocket 回声、
+/// SSE 非缓冲流式，以及上游不可达时的平台 502。
+/// </summary>
+public sealed class PluginSubpathProxyTests : IClassFixture<PluginSubpathProxyTests.Fixture>
+{
+    private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(15);
+    private readonly Fixture _fixture;
+
+    public PluginSubpathProxyTests(Fixture fixture) => _fixture = fixture;
+
+    [Fact]
+    public async Task Http_IsForwarded_WithStrippedPrefix()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        var body = await _fixture.Harness.Client.GetStringAsync("/plugins/probe/api/echo", timeout.Token);
+
+        using var doc = JsonDocument.Parse(body);
+        Assert.Equal("/api/echo", doc.RootElement.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task UpstreamStatusCodes_PassThrough()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var res = await _fixture.Harness.Client.GetAsync("/plugins/probe/api/status/418", timeout.Token);
+
+        Assert.Equal((HttpStatusCode)418, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task UpstreamBodyless502_IsNotRewritten()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var res = await _fixture.Harness.Client.GetAsync("/plugins/probe/api/status/502", timeout.Token);
+
+        Assert.Equal(HttpStatusCode.BadGateway, res.StatusCode);
+        Assert.Equal(0, res.Content.Headers.ContentLength);
+
+        var body = await res.Content.ReadAsStringAsync(timeout.Token);
+        Assert.DoesNotContain("插件后端服务访问失败", body);
+        Assert.DoesNotContain("message", body);
+    }
+
+    [Fact]
+    public async Task SetCookiePath_IsRewritten_AndOtherAttributesPreserved()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var res = await _fixture.Harness.Client.GetAsync("/plugins/probe/login", timeout.Token);
+
+        var raw = Assert.Single(res.Headers.GetValues("Set-Cookie"));
+        Assert.Contains("Path=/plugins/probe/", raw);
+        Assert.Contains("HttpOnly", raw);
+        Assert.Contains("SameSite=Strict", raw);
+        Assert.Contains("sid=v1.abc", raw);
+    }
+
+    [Fact]
+    public async Task Location_IsPrefixed()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var res = await _fixture.Harness.Client.GetAsync("/plugins/probe/login", timeout.Token);
+
+        Assert.Equal("/plugins/probe/app", res.Headers.Location?.OriginalString);
+    }
+
+    [Fact]
+    public async Task WebSocket_EchoesThroughProxy()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var ws = new ClientWebSocket();
+        var wsUri = new Uri("ws://127.0.0.1:" + _fixture.Harness.Port + "/plugins/probe/ws");
+        await ws.ConnectAsync(wsUri, timeout.Token);
+
+        await ws.SendAsync(Encoding.UTF8.GetBytes("ping"), WebSocketMessageType.Text, true, timeout.Token);
+
+        var buffer = new byte[64];
+        var result = await ws.ReceiveAsync(buffer, timeout.Token);
+        Assert.Equal(WebSocketMessageType.Text, result.MessageType);
+        Assert.Equal("ping", Encoding.UTF8.GetString(buffer, 0, result.Count));
+
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", timeout.Token);
+    }
+
+    [Fact]
+    public async Task Sse_IsNotBuffered()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/plugins/probe/api/sse");
+        using var res = await _fixture.Harness.Client.SendAsync(
+            request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+
+        Assert.Equal("text/event-stream", res.Content.Headers.ContentType?.MediaType);
+
+        var stream = await res.Content.ReadAsStreamAsync(timeout.Token);
+        var firstChunk = new byte[64];
+        var read = await stream.ReadAsync(firstChunk, timeout.Token);
+        Assert.True(read > 0, "SSE 首块数据必须在响应结束前到达（未被平台或转发器缓冲）");
+        Assert.StartsWith("data: 1", Encoding.UTF8.GetString(firstChunk, 0, read));
+    }
+
+    [Fact]
+    public async Task UnreachableUpstream_Returns502_NotUpstreamStatus()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var res = await _fixture.Harness.Client.GetAsync("/plugins/dead/api/echo", timeout.Token);
+
+        Assert.Equal(HttpStatusCode.BadGateway, res.StatusCode);
+
+        // 平台合成的错误体经源生成序列化器写出，中文会转义为 \uXXXX，需反序列化后再断言语义。
+        var body = await res.Content.ReadAsStringAsync(timeout.Token);
+        using var doc = JsonDocument.Parse(body);
+        Assert.Contains("插件后端服务访问失败", doc.RootElement.GetProperty("message").GetString());
+    }
+
+    /// <summary>共享夹具：一个假上游 + 一个已释放端口 + 一个只装配生产数据面的测试宿主。</summary>
+    public sealed class Fixture : IAsyncLifetime
+    {
+        private FakeSubpathUpstream? _upstream;
+        private PluginSubpathProxyHarness? _harness;
+
+        public PluginSubpathProxyHarness Harness =>
+            _harness ?? throw new InvalidOperationException("夹具尚未初始化");
+
+        public async Task InitializeAsync()
+        {
+            _upstream = await FakeSubpathUpstream.StartAsync();
+            var deadPort = FakeSubpathUpstream.ReserveFreePort(_upstream.Port);
+            _harness = await PluginSubpathProxyHarness.StartAsync(_upstream.Port, deadPort);
+        }
+
+        public async Task DisposeAsync()
+        {
+            if (_harness is not null)
+            {
+                await _harness.DisposeAsync();
+            }
+
+            if (_upstream is not null)
+            {
+                await _upstream.DisposeAsync();
+            }
+        }
+    }
+}
