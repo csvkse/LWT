@@ -173,9 +173,51 @@ try {
         return (Clean-SshOutput $output)
     }
 
+    # Runs a shell script on the remote host.
+    #
+    # The script is copied to a temporary file and executed there rather than
+    # being embedded in the ssh command string. ssh.exe on Windows re-parses its
+    # command argument through the C runtime's quoting rules, so a multi-line
+    # script carrying quotes, `$`, or a heredoc reaches the far side mangled
+    # (observed as `sh` printing its own usage because the case dispatch had
+    # been rewritten into an empty match). Passing it as a file sidesteps the
+    # quoting layer entirely.
+    function Invoke-RemoteScriptText([string]$scriptText, [string[]]$arguments = @()) {
+        $normalized = $scriptText.Replace("`r`n", "`n")
+        $tempLocal = [System.IO.Path]::GetTempFileName()
+        $remotePath = "/tmp/lwt-script-$([System.IO.Path]::GetFileNameWithoutExtension($tempLocal)).sh"
+        try {
+            [System.IO.File]::WriteAllText($tempLocal, $normalized, [System.Text.UTF8Encoding]::new($false))
+            $scpArgs = @(
+                "-i", $tempKeyPath,
+                "-P", "$deployPort",
+                "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null",
+                "-o", "LogLevel=ERROR",
+                $tempLocal,
+                "${deployUser}@${deployHost}:$remotePath"
+            )
+            & scp @scpArgs
+            if ($LASTEXITCODE -ne 0) {
+                throw "scp of remote script failed with exit code $LASTEXITCODE"
+            }
+            $argLine = if ($arguments.Count -gt 0) { " $($arguments -join ' ')" } else { "" }
+            $output = Invoke-RemoteSsh "sh $remotePath$argLine"
+            return $output
+        }
+        finally {
+            if (Test-Path $tempLocal) { Remove-Item $tempLocal -Force -ErrorAction SilentlyContinue }
+            try { Invoke-RemoteSsh "rm -f $remotePath" | Out-Null } catch { }
+        }
+    }
+
+    function Invoke-RemoteScript([string]$scriptPath, [string[]]$arguments = @()) {
+        $scriptText = Get-Content -LiteralPath $scriptPath -Raw
+        return Invoke-RemoteScriptText $scriptText $arguments
+    }
+
     function Invoke-ContainerStartupHelper([string]$arguments) {
-        $startupScript = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'start-existing-containers.sh') -Raw
-        Invoke-RemoteSsh "sh -s -- $arguments <<'LWT_CONTAINER_STARTUP'`n$startupScript`nLWT_CONTAINER_STARTUP"
+        Invoke-RemoteScript (Join-Path $PSScriptRoot 'start-existing-containers.sh') ($arguments -split ' ')
     }
 
     $hostMountSources = @('/lwt', '/var/docker', '/var/lib/incus')
@@ -257,7 +299,7 @@ echo "[PROVISION] Incus daemon ready. Verification:"
 ls -la /var/lib/incus/unix.socket
 incus version
 '@
-        $provisionOut = Invoke-RemoteSsh $incusProvisionScript
+        $provisionOut = Invoke-RemoteScriptText $incusProvisionScript
         Write-Host $provisionOut -ForegroundColor DarkCyan
         Write-Success "Incus host provisioning completed successfully!"
     }
@@ -495,7 +537,7 @@ except Exception as ex:
     print('RELOAD_API_FALLBACK:', ex)
 EOF
 "@
-            $reloadOutput = Invoke-RemoteSsh $reloadScript
+            $reloadOutput = Invoke-RemoteScriptText $reloadScript
             Write-Host "Reload API result: $reloadOutput" -ForegroundColor DarkCyan
 
             # 5. 等待微服务拉起并探活
@@ -673,7 +715,7 @@ else
 fi
 git -C "$devWorkdir" log -1 --oneline
 "@
-            $gitOutput = Invoke-RemoteSsh $gitSyncScript
+            $gitOutput = Invoke-RemoteScriptText $gitSyncScript
             Write-Host $gitOutput -ForegroundColor DarkCyan
             Write-Success "Remote source code synchronized via Git pull!"
         }

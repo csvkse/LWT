@@ -2,7 +2,7 @@
 # LinuxWebTool 极速开发与测试镜像 (Dockerfile.dev)
 # 特点：
 #   1. 使用 JIT 模式编译（跳过 Native AOT 的 clang 分析与慢速链接，构建耗时由 4 分钟缩短至 15 秒）
-#   2. 预置国内镜像源加速 (mirrors.ustc.edu.cn)，预装全量多语言运行时与工具
+#   2. 预置国内镜像源加速 (mirrors.tuna.tsinghua.edu.cn)，预装全量多语言运行时与工具
 #   3. 支持作为独立容器运行在 5271 端口，与生产容器 (5270) 并行不冲突
 # -----------------------------------------------------------------------------
 
@@ -15,8 +15,9 @@ ENV TZ=Asia/Shanghai \
     LC_ALL=en_US.UTF-8 \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false
 
-# 配置中科大源并预装基础运维工具与全量插件运行时（Node, Python, PowerShell, Caddy，.NET 10 SDK 由构建层无缝提供）
-RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.ustc.edu.cn/g' /etc/apk/repositories && \
+# 配置清华源并预装基础运维工具与全量插件运行时（Node, Python, PowerShell, Caddy，.NET 10 SDK 由构建层无缝提供）
+# 中科大源在部分网络下返回 403；apk 自身对大包限速约 60KB/s，清华源实测下载余量最大。
+RUN sed -i 's#dl-cdn.alpinelinux.org#mirrors.tuna.tsinghua.edu.cn#g' /etc/apk/repositories && \
     apk update && \
     apk add --no-cache \
       bash procps usbutils pciutils kmod util-linux-misc cifs-utils rclone fuse3 nethogs findutils openssh-client git \
@@ -30,8 +31,8 @@ RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.ustc.edu.cn/g' /etc/apk/repositorie
 FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build
 WORKDIR /src
 
-# 配置中科大源并安装编译 PTY、Go 编译器与高性能内存分配器 mimalloc
-RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.ustc.edu.cn/g' /etc/apk/repositories && \
+# 配置清华源并安装编译 PTY、Go 编译器与高性能内存分配器 mimalloc
+RUN sed -i 's#dl-cdn.alpinelinux.org#mirrors.tuna.tsinghua.edu.cn#g' /etc/apk/repositories && \
     apk update && apk add --no-cache build-base go mimalloc
 ENV GOTOOLCHAIN=auto
 
