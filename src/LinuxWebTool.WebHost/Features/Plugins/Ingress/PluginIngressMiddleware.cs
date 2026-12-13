@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
 using LinuxWebTool.Contracts.Features.Services.Contracts;
 using LinuxWebTool.WebHost.Composition;
+using LinuxWebTool.WebHost.Features.Plugins.Gateway;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
@@ -132,6 +133,25 @@ public sealed class PluginIngressMiddleware(
 
         // 6. 根据 Transport 模式进行全双工流劫持或 HTTP 代理转发
         var mode = winningRoute.Transport.Mode.ToLowerInvariant();
+        if (mode == "subpath_proxy")
+        {
+            // 子路径反代：复用 YARP 转发器完成剥前缀、Host 策略与 Set-Cookie / Location 改写。
+            if (PluginGatewayRouteResolver.TryResolve(winningPlugin, requestPath, port, out var subpathPolicy, out _))
+            {
+                var subpathForwarder = context.RequestServices.GetRequiredService<PluginSubpathForwarder>();
+                var status = await subpathForwarder.ForwardAsync(context, subpathPolicy, winningPlugin.InternalSecret, ct);
+                if (status == StatusCodes.Status502BadGateway && !context.Response.HasStarted)
+                {
+                    context.Response.StatusCode = StatusCodes.Status502BadGateway;
+                    context.Response.ContentType = "application/json; charset=utf-8";
+                    await context.Response.WriteAsJsonAsync(
+                        new MessageResponse($"插件后端服务访问失败: '{winningPlugin.Id}'"),
+                        AppJsonSerializerContext.Default.MessageResponse);
+                }
+                return;
+            }
+        }
+
         if (mode == "duplex_stream")
         {
             if (context.WebSockets.IsWebSocketRequest)
