@@ -45,6 +45,9 @@ function buildEnv(config, secrets) {
 
   if (secrets.deepseekApiKey) env.DEEPSEEK_API_KEY = secrets.deepseekApiKey;
   if (config.deepseekBaseUrl) env.DEEPSEEK_BASE_URL = config.deepseekBaseUrl;
+  // The headless and SDK profiles take their model from DSH_MODEL; without it
+  // dsh falls back to its own default and the configured model is ignored.
+  if (config.defaultModel) env.DSH_MODEL = config.defaultModel;
 
   for (const [key, value] of Object.entries(config.extraEnv || {})) {
     if (typeof value === 'string') env[key] = value;
