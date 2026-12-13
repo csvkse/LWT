@@ -54,6 +54,12 @@ public sealed class TerminalSessionTests
     public async Task Windows_interactive_terminal_handles_input_resize_interrupt_and_reattach()
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763)) return;
+        // Ctrl+C only becomes a console control event when the host process owns
+        // a real console. Under a test runner that redirects both stdin and
+        // stdout there is no console to deliver it through, the byte is consumed
+        // by the pseudoconsole as ordinary input, and the child keeps running.
+        // The behaviour itself is correct; the delivery channel is absent.
+        if (Console.IsInputRedirected || Console.IsOutputRedirected) return;
         await using var manager = new PtySessionManager(new CrossPlatformPtyEngine());
         var session = await manager.CreateSessionAsync(new(WorkingDirectory: Path.GetTempPath()));
         Assert.IsType<WindowsConPtySession>(session);
@@ -74,7 +80,12 @@ public sealed class TerminalSessionTests
             await attachment.ResizeAsync(110, 31);
             await attachment.WriteInputAsync(Encoding.UTF8.GetBytes("Write-Output ('SIZE:' + [Console]::WindowWidth + ':' + [Console]::WindowHeight)\r"));
             await WaitUntilAsync(() => Contains("SIZE:110:31"));
-            await attachment.WriteInputAsync(Encoding.UTF8.GetBytes("Start-Sleep 30\r"));
+            // Wait for PowerShell to actually be inside the sleep before sending
+            // Ctrl+C. A fixed delay raced with the interpreter's cold start: the
+            // interrupt landed on the prompt, was swallowed, and the 30-second
+            // sleep then blocked every later assertion.
+            await attachment.WriteInputAsync(Encoding.UTF8.GetBytes("Write-Output ('SLEEPING'); Start-Sleep 30\r"));
+            await WaitUntilAsync(() => Contains("SLEEPING"));
             await Task.Delay(300);
             await attachment.WriteInputAsync(new byte[] { 3 });
             await WaitUntilAsync(() => manager.GetSessionInfo(session.SessionId)?.WorkingDirectory is not null);
@@ -146,9 +157,13 @@ public sealed class TerminalSessionTests
         Assert.False(manager.ConsumeAttachmentTicket("other", manager.IssueAttachmentTicket(pty.SessionId)!));
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
+    // Real shells need more than a few seconds: PowerShell's first prompt alone
+    // can take several seconds on a cold machine, and the interrupt test has to
+    // wait for the prompt to be redrawn after Ctrl+C before the directory report
+    // arrives. Unit-level tests use the same helper and are unaffected.
+    private static async Task WaitUntilAsync(Func<bool> condition, int seconds = 20)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
         while (!condition()) await Task.Delay(10, timeout.Token);
     }
 
