@@ -34,6 +34,10 @@ const DEFAULT_CONFIG = {
   // Provider endpoint overrides. Empty means "use dsh's own defaults".
   deepseekBaseUrl: '',
   defaultModel: 'deepseek-v4-flash',
+  // Extra authorities dsh's /api browser-trust fence accepts, comma separated.
+  // Behind the platform's subpath proxy the browser authority (host:port) is not
+  // loopback, so it must be listed here or every /api call returns 403.
+  trustedHosts: '',
   // Passed through as extra environment for the dsh process.
   extraEnv: {}
 };

@@ -98,6 +98,15 @@ function createDshSupervisor(getConfig) {
           '--port', String(config.dshPort),
           '--no-open'
         ];
+        // The browser reaches this workbench through the platform proxy, so its
+        // authority (host:port) differs from the listener's. dsh's trust fence
+        // rejects unknown authorities with 403 unless they are named here.
+        for (const host of String(config.trustedHosts || '')
+          .split(',')
+          .map((h) => h.trim())
+          .filter(Boolean)) {
+          args.push('--trusted-host', host);
+        }
         return {
           command: node.bin,
           args,

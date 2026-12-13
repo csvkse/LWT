@@ -93,7 +93,7 @@ const routes = {
       secretsChanged = ['deepseekApiKey'].some((k) => (before[k] || '') !== (after[k] || ''));
     }
     // These are read once at spawn time, so a change needs a restart to apply.
-    const spawnAffecting = ['dshPort', 'listenHost', 'workspacesRoot', 'dshHome', 'deepseekBaseUrl', 'extraEnv'];
+    const spawnAffecting = ['dshPort', 'listenHost', 'workspacesRoot', 'dshHome', 'deepseekBaseUrl', 'extraEnv', 'trustedHosts'];
     const needsRestart = supervisor.state === 'running'
       && (secretsChanged || spawnAffecting.some((k) => Object.prototype.hasOwnProperty.call(patch || {}, k)));
     if (needsRestart) supervisor.restart().catch(() => { /* surfaced through /status */ });

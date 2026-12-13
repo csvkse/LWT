@@ -34,7 +34,7 @@
           "type": "customPort",
           "destination": "127.0.0.1:18082",
           "stripPrefix": true,
-          "upstreamHost": "loopback"
+          "upstreamHost": "preserve"
         },
         "transport": {
           "mode": "subpath_proxy",

@@ -232,6 +232,10 @@
           <input id="f-model" placeholder="deepseek-v4-flash" />
         </div>
         <div class="field">
+          <label>浏览器信任的 authority（逗号分隔，如 10.126.1.70:5271）</label>
+          <input id="f-trusted-hosts" placeholder="10.126.1.70:5271" />
+        </div>
+        <div class="field">
           <label>DeepSeek API Key（写入 secrets.json，不回显）</label>
           <input id="f-api-key" type="password" placeholder="留空 = 保持已存值" autocomplete="off" />
         </div>
@@ -404,6 +408,7 @@ function fillConfig(data) {
   $('f-home').value = cfg.dshHome || '';
   $('f-registry').value = cfg.npmRegistry || '';
   $('f-model').value = cfg.defaultModel || '';
+  $('f-trusted-hosts').value = cfg.trustedHosts || '';
   $('f-api-key').value = '';
   $('hint-workspace').textContent = cfg.workspacesRoot || '$VOLUME/workspaces';
 }
@@ -458,7 +463,8 @@ $('btn-save').addEventListener('click', async () => {
       workspacesRoot: $('f-workspaces').value.trim(),
       dshHome: $('f-home').value.trim(),
       npmRegistry: $('f-registry').value.trim(),
-      defaultModel: $('f-model').value.trim()
+      defaultModel: $('f-model').value.trim(),
+      trustedHosts: $('f-trusted-hosts').value.trim()
     }
   };
   const key = $('f-api-key').value.trim();
