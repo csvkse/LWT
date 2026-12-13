@@ -1,0 +1,112 @@
+'use strict';
+
+/**
+ * dsh web supervisor.
+ *
+ * The lifecycle (ring buffer, readiness probe, bounded restart) comes from the
+ * shared library. This module supplies the two dsh-specific strategies: how to
+ * spawn `dsh web`, and where to look for its health.
+ *
+ * dsh prints its startup URL with a token on stdout and refuses wildcard binds,
+ * so the browser reaches it only through the platform's subpath proxy.
+ *
+ * @module dsh/service
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { ensureDir, loadSecrets } = require('./config');
+const runtime = require('./runtime');
+const { resolveLib } = require('./runtime-lib');
+
+const supervisorLib = resolveLib('supervisor');
+
+/**
+ * Build the environment for the dsh process.
+ *
+ * HOME points into the volume so profiles, sessions and the browser session key
+ * survive restarts and upgrades. A provider key, when configured, is injected
+ * here — never written into plugin.json or the manifest.
+ */
+function buildEnv(config, secrets) {
+  const home = path.join(process.env.DSH_VOLUME_DIR || runtime.RUNTIME_DIR, '..', 'home');
+  ensureDir(home);
+  ensureDir(config.workspacesRoot);
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, '.config'),
+    XDG_DATA_HOME: path.join(home, '.local', 'share'),
+    DSH_HOME: config.dshHome || home,
+    NODE_ENV: 'production'
+  };
+
+  if (secrets.deepseekApiKey) env.DEEPSEEK_API_KEY = secrets.deepseekApiKey;
+  if (config.deepseekBaseUrl) env.DEEPSEEK_BASE_URL = config.deepseekBaseUrl;
+
+  for (const [key, value] of Object.entries(config.extraEnv || {})) {
+    if (typeof value === 'string') env[key] = value;
+  }
+  return env;
+}
+
+function createDshSupervisor(getConfig) {
+  return supervisorLib.createSupervisor({
+    name: 'dsh web',
+    port: () => getConfig().dshPort,
+    healthPath: '/',
+    // dsh answers 401 without a session cookie, which still proves the server
+    // is listening; the shared probe only accepts 200, so accept both here.
+    strategy: {
+      health: () => probeDsh(getConfig().dshPort),
+      spawn: () => {
+        const config = getConfig();
+        const cli = runtime.dshCli();
+        if (!cli) {
+          return { error: 'dsh is not installed; run the install task first' };
+        }
+        const node = runtime.resolveNode();
+        if (!node.bin) {
+          return { error: 'no Node.js runtime available' };
+        }
+        const secrets = loadSecrets();
+        const env = buildEnv(config, secrets);
+        const args = [
+          cli,
+          '--profile', 'web',
+          '--host', config.listenHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0',
+          '--port', String(config.dshPort),
+          '--no-open'
+        ];
+        return {
+          command: node.bin,
+          args,
+          cwd: config.workspacesRoot,
+          env,
+          port: config.dshPort
+        };
+      }
+    }
+  });
+}
+
+/**
+ * Treat any HTTP response below 500 as "listening". dsh returns 401 without a
+ * valid session cookie, which is a healthy answer.
+ */
+function probeDsh(port) {
+  const http = require('node:http');
+  return new Promise((resolve) => {
+    if (!port) return resolve(false);
+    const req = http.get({ host: '127.0.0.1', port, path: '/', timeout: 1500 }, (res) => {
+      res.resume();
+      resolve(res.statusCode > 0 && res.statusCode < 500);
+    });
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+  });
+}
+
+module.exports = { createDshSupervisor, buildEnv, probeDsh };
