@@ -59,13 +59,14 @@ async function runTask(request) {
   }
 
   const cwd = request.projectPath || config.workspacesRoot;
-  const args = [cli, '--profile', 'headless', '--json'];
-  // The headless profile carries the same pinned default model as web, so the
-  // generated override has to be applied here too — otherwise this run asks the
-  // gateway for a model it does not serve.
+
+  // Launcher flags must come before `--profile <name>`; everything after it is
+  // handed verbatim to the booted app, where `--patch` is an unknown option.
+  const args = [cli];
   const patchPath = writeModelPatch(
     path.join(config.dshHome || process.env.DSH_HOME || cwd, 'lwt-model.patch.yml'), config);
   if (patchPath) args.push('--patch', patchPath);
+  args.push('--profile', 'headless', '--json');
   if (request.sessionId) args.push('--session-id', request.sessionId);
   if (request.permissionMode) args.push('--permission-mode', request.permissionMode);
   args.push(request.task);

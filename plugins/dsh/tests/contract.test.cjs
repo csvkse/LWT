@@ -125,3 +125,18 @@ test('DSH-10: the model patch keeps the official provider when no base URL is se
 test('DSH-11: an empty model writes no patch', () => {
   assert.strictEqual(service.writeModelPatch(path.join(tempVolume, 'none.yml'), { defaultModel: '' }), null);
 });
+
+test('DSH-12: model override args precede --profile in both surfaces', () => {
+  // The launcher gives everything after `--profile <name>` to the app verbatim,
+  // where `--patch` is an unknown option and the process exits.
+  const serviceSource = fs.readFileSync(path.resolve(__dirname, '../lib/service.js'), 'utf8');
+  const headlessSource = fs.readFileSync(path.resolve(__dirname, '../lib/headless.js'), 'utf8');
+
+  for (const [label, source] of [['service', serviceSource], ['headless', headlessSource]]) {
+    const patchIdx = source.indexOf("args.push('--patch'");
+    const profileIdx = source.indexOf("'--profile'");
+    assert.ok(patchIdx > 0, `${label} must pass --patch`);
+    assert.ok(profileIdx > 0, `${label} must pass --profile`);
+    assert.ok(patchIdx < profileIdx, `${label}: --patch must be pushed before --profile`);
+  }
+});

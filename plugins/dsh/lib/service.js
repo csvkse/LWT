@@ -147,13 +147,21 @@ function createDshSupervisor(getConfig) {
         }
         const secrets = loadSecrets();
         const env = buildEnv(config, secrets);
-        const args = [
-          cli,
+
+        // Launcher flags (--patch and friends) must precede the first token the
+        // launcher does not own, because everything after `--profile <name>` is
+        // handed verbatim to the booted app — where `--patch` is an unknown
+        // option and the process exits.
+        const args = [cli];
+        const patchPath = writeModelPatch(
+          path.join(config.dshHome || env.DSH_HOME, 'lwt-model.patch.yml'), config);
+        if (patchPath) args.push('--patch', patchPath);
+        args.push(
           '--profile', 'web',
           '--host', resolveBindHost(config.listenHost),
           '--port', String(config.dshPort),
           '--no-open'
-        ];
+        );
         // The browser reaches this workbench through the platform proxy, so its
         // authority (host:port) differs from the listener's. dsh's trust fence
         // rejects unknown authorities with 403 unless they are named here.
@@ -163,10 +171,6 @@ function createDshSupervisor(getConfig) {
           .filter(Boolean)) {
           args.push('--trusted-host', host);
         }
-        // A profile patch is the only supported way to change the default model.
-        const patchPath = writeModelPatch(
-          path.join(config.dshHome || env.DSH_HOME, 'lwt-model.patch.yml'), config);
-        if (patchPath) args.push('--patch', patchPath);
         return {
           command: node.bin,
           args,
