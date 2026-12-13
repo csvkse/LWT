@@ -27,6 +27,16 @@ public sealed record PluginIngressRoute
     public IngressMatchConfig Match { get; init; } = new();
     public IngressTargetConfig Target { get; init; } = new();
     public IngressTransportConfig Transport { get; init; } = new();
+
+    private IngressRewriteConfig? _rewrite;
+
+    /// <summary>子路径反代的响应改写开关；缺省全关，保持旧行为。</summary>
+    public IngressRewriteConfig Rewrite
+    {
+        get => _rewrite ?? new();
+        init => _rewrite = value;
+    }
+
     public IngressSecurityConfig Security { get; init; } = new();
     public IngressFallbackConfig Fallback { get; init; } = new();
 }
@@ -44,12 +54,37 @@ public sealed record IngressTargetConfig
     public string Type { get; init; } = "allocatedPort"; // "allocatedPort" | "customPort"
     public string Destination { get; init; } = "127.0.0.1:{port}";
     public bool StripPrefix { get; init; }
+
+    private string? _upstreamHost;
+
+    /// <summary>上游看到的 Host：loopback = 127.0.0.1:{port}；preserve = 浏览器 Host 原样透传。</summary>
+    public string UpstreamHost
+    {
+        get => _upstreamHost ?? "loopback";
+        init => _upstreamHost = value;
+    }
 }
 
 public sealed record IngressTransportConfig
 {
-    public string Mode { get; init; } = "http_reverse_proxy"; // "http_reverse_proxy" | "duplex_stream" | "sse"
-    public string BufferPolicy { get; init; } = "default"; // "default" | "unbuffered"
+    /// <summary>http_reverse_proxy | duplex_stream | sse | subpath_proxy</summary>
+    public string Mode { get; init; } = "http_reverse_proxy";
+
+    /// <summary>缓冲策略：default = 平台默认；unbuffered = 逐块透传（SSE / 双向流）。</summary>
+    public string BufferPolicy { get; init; } = "default";
+}
+
+/// <summary>子路径反代的响应改写开关；缺省全关，保持旧行为。</summary>
+public sealed record IngressRewriteConfig
+{
+    /// <summary>是否把 Set-Cookie 的 Path 改写为插件挂载前缀。</summary>
+    public bool CookiePath { get; init; }
+
+    /// <summary>是否把 3xx Location 响应头改写为插件挂载前缀。</summary>
+    public bool Location { get; init; }
+
+    /// <summary>是否改写响应体中引用站点根的相对 URL。</summary>
+    public bool BodyRootRelative { get; init; }
 }
 
 public sealed record IngressSecurityConfig

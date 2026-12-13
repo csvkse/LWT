@@ -395,6 +395,7 @@ namespace LinuxWebTool.WebHost.Composition;
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressMatchConfig))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressTargetConfig))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressTransportConfig))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressRewriteConfig))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressSecurityConfig))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressFallbackConfig))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginStorageConfig))]

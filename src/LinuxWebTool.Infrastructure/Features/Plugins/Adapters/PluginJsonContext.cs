@@ -35,6 +35,7 @@ namespace LinuxWebTool.Infrastructure.Features.Plugins.Adapters;
 [JsonSerializable(typeof(IngressMatchConfig))]
 [JsonSerializable(typeof(IngressTargetConfig))]
 [JsonSerializable(typeof(IngressTransportConfig))]
+[JsonSerializable(typeof(IngressRewriteConfig))]
 [JsonSerializable(typeof(IngressSecurityConfig))]
 [JsonSerializable(typeof(IngressFallbackConfig))]
 [JsonSerializable(typeof(PluginStorageConfig))]
