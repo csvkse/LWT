@@ -16,129 +16,78 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const { ensureDir, readJson, writeJsonAtomic } = require('./config');
 const runtime = require('./runtime');
+const { resolveLib } = require('./runtime-lib');
+
+const jobsLib = resolveLib('jobs');
 
 const JOBS_PATH = path.join(runtime.RUNTIME_DIR, 'jobs.json');
 const MAX_LOG_LINES = 200;
 const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
 
+/**
+ * Thin adapter over the shared job registry.
+ *
+ * Two names are this plugin's own contract: `latest(kind)` sorts by start time,
+ * and `active()` is a method rather than the field cloudcli uses. Keeping both
+ * here means neither quirk has to reach the shared library.
+ */
 class JobRegistry {
   constructor() {
+    this._inner = jobsLib.createJobRegistry({ jobsPath: JOBS_PATH, maxLogLines: MAX_LOG_LINES });
     this.jobs = readJson(JOBS_PATH, {});
-    this.reconcile();
-  }
-
-  /**
-   * A bridge restart leaves running/queued jobs in jobs.json with no process
-   * behind them. Mark them interrupted so the UI never waits forever.
-   */
-  reconcile() {
-    let changed = false;
-    for (const [id, job] of Object.entries(this.jobs)) {
-      if (job.state === 'running' || job.state === 'queued') {
-        this.jobs[id] = { ...job, state: 'interrupted', error: 'bridge restarted during the job' };
-        changed = true;
-      }
-    }
-    if (changed) this.persist();
   }
 
   persist() {
-    writeJsonAtomic(JOBS_PATH, this.jobs, 0o600);
+    this._inner.persist();
   }
 
   create(kind) {
-    const id = `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const job = {
-      id,
-      kind,
-      state: 'queued',
-      percent: 0,
-      message: 'queued',
-      logs: [],
-      startedAt: new Date().toISOString(),
-      finishedAt: null,
-      error: null
-    };
-    this.jobs[id] = job;
-    this.persist();
+    const job = this._inner.create(kind);
+    this.jobs[job.id] = job;
     return job;
   }
 
   update(id, patch) {
-    const job = this.jobs[id];
-    if (!job) return null;
-    Object.assign(job, patch);
-    this.persist();
+    const job = this._inner.update(id, patch);
+    if (job) this.jobs[id] = job;
     return job;
   }
 
-  log(id, line) {
-    const job = this.jobs[id];
-    if (!job) return;
-    for (const text of String(line).split(/\r?\n/)) {
-      if (!text) continue;
-      job.logs.push(`[${new Date().toISOString()}] ${text}`);
-    }
-    if (job.logs.length > MAX_LOG_LINES) job.logs.splice(0, job.logs.length - MAX_LOG_LINES);
+  log(id, text) {
+    this._inner.log(id, text);
   }
 
   get(id) {
-    return this.jobs[id] || null;
+    return this._inner.get(id);
   }
 
   latest(kind = 'install') {
-    const candidates = Object.values(this.jobs).filter((job) => job.kind === kind);
-    if (candidates.length === 0) return null;
-    return candidates.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
+    return this._inner.latest(kind);
   }
 
   active() {
-    return Object.values(this.jobs).find((job) => job.state === 'running' || job.state === 'queued') || null;
+    return this._inner.active();
   }
 }
 
+/**
+ * Run npm with this plugin's install budget. Delegates to the shared runner so
+ * timeout handling (including the Windows process-tree kill) is identical to
+ * every other bridge.
+ */
 function runNpm(args, options) {
-  return new Promise((resolve) => {
-    let child;
-    try {
-      child = spawn(options.npmBin, args, {
-        cwd: options.cwd,
-        env: options.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true
-      });
-    } catch (err) {
-      resolve({ code: -1, error: String(err && err.message) });
-      return;
-    }
-
-    const onData = (chunk) => options.onLog(chunk.toString('utf8'));
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
-    child.on('error', (err) => {
-      options.onLog(String(err && err.message));
-      resolve({ code: -1, error: String(err && err.message) });
-    });
-    child.on('close', (code) => resolve({ code: code == null ? -1 : code }));
-
-    const timer = setTimeout(() => {
-      options.onLog(`[timeout] npm exceeded ${INSTALL_TIMEOUT_MS}ms, terminating`);
-      try { child.kill('SIGKILL'); } catch { /* already gone */ }
-    }, INSTALL_TIMEOUT_MS);
-    timer.unref?.();
-    child.on('close', () => clearTimeout(timer));
+  return jobsLib.run(options.npmBin, args, {
+    cwd: options.cwd,
+    env: options.env,
+    onLog: options.onLog,
+    timeoutMs: INSTALL_TIMEOUT_MS
   });
 }
 
 function npmBinary(nodeBin) {
-  // Prefer the npm that ships next to the resolved Node. Managed runtimes get
-  // their npm from the same tarball; system runtimes usually have it on PATH.
-  const sibling = path.join(path.dirname(nodeBin), 'npm');
-  if (fs.existsSync(sibling)) return sibling;
-  return 'npm';
+  return jobsLib.npmBinary(nodeBin);
 }
 
 /** Entry/CLI path inside an installed coderaft tree. */
@@ -190,7 +139,7 @@ async function installCoderaft(jobs, jobId, options) {
     );
 
     if (result.code !== 0) {
-      const tail = (jobs.get(jobId)?.logs || []).slice(-8).join('\n');
+      const tail = (jobs.get(jobId)?.log || []).slice(-8).join('\n');
       throw new Error(`npm install failed (exit ${result.code})\n${tail}`);
     }
 
