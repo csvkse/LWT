@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- |
 | **`plugin-development-guide/`** | 🧩 **通用微服务与插件生态 Schema v3.1 开发全景指南** | 10 大标准分册、18 项黄金军规、三大正交工作负载（常驻微服务、Serverless 微函数、运维单次任务）开发、调试、热更与发布规范。 | [👉 查看插件开发全景指南](plugin-development-guide/README.md) |
 | **`architecture/`** | 🏛️ **主系统架构总纲、底座设计与核心治理方案** | .NET 10 Native AOT 架构设计、PTY 伪终端引擎、Linux 双平面网络隔离模型、[插件 Layout 目录规范方案](architecture/plugin-layout-specification-and-directory-structure-adjustment-plan.md)、[文档收件箱与定期归档规范](architecture/docs-inbox-lifecycle-and-periodic-archival-specification.md)、[知识库分册重构总纲](architecture/docs-archival-and-plugin-guide-upgrade-architecture-plan.md)。 | [👉 查看系统架构总纲](architecture/) |
-| **`dev/`** | 🛡️ **工程流水线与门禁质量体系** | 极速双轨制开发流水线、CI/CD 门禁测试、[GitHub 流水线与 Native AOT 发布实战经验](dev/github-pipeline-lessons.md)、[插件运行时自准备与外部服务集成复盘](dev/cloudcli-plugin-runtime-lessons.md)、[Agent 配置中心与架构测试修复复盘](dev/agents-hub-provider-and-terminal-test-lessons.md)、前端代码与样式规范、凭据安全扫描治理。 | [👉 查看开发与质量门禁](dev/) |
+| **`dev/`** | 🛡️ **工程流水线与门禁质量体系** | 极速双轨制开发流水线、CI/CD 门禁测试、[GitHub 流水线与 Native AOT 发布实战经验](dev/github-pipeline-lessons.md)、[插件运行时自准备与外部服务集成复盘](dev/cloudcli-plugin-runtime-lessons.md)、[Agent 配置中心与架构测试修复复盘](dev/agents-hub-provider-and-terminal-test-lessons.md)、[生产部署的镜像源与远程脚本传递复盘](dev/production-deploy-mirror-and-remote-script-lessons.md)、前端代码与样式规范、凭据安全扫描治理。 | [👉 查看开发与质量门禁](dev/) |
 | **`articles/`** | 📰 **对外发布与技术深度文章** | 深度架构剖析、行业方案对标与最佳实践分享。 | [👉 查看技术文章库](articles/) |
 | **`references/`** | 📚 **标准协议与底层技术参考** | POSIX PTY、RFC 规范、Linux 特权穿透参考。 | [👉 查看协议参考库](references/) |
 
