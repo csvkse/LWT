@@ -109,7 +109,7 @@ test('DSH-09: the model patch declares a pi-ai route for a gateway base URL', ()
   assert.match(text, /lwt-gateway:/);
   assert.match(text, /api: anthropic-messages/);
   assert.match(text, /baseURL: "https:\/\/gateway\.example\.com"/);
-  assert.match(text, /provider: pi-ai\/lwt-gateway/);
+  assert.match(text, /provider: lwt-gateway/);
   assert.match(text, /model: "stable-code-latest"/);
 });
 

@@ -116,7 +116,10 @@ function writeModelPatch(patchPath, config) {
   lines.push(
     '- id: agent-default-model',
     '  config:',
-    `    provider: ${baseUrl ? 'pi-ai/lwt-gateway' : 'deepseek-official'}`,
+    // `provider` is the route key registered by the pi-ai adapter, not an
+    // "adapter/route" path: the official route is literally `deepseek-official`,
+    // so a custom route is named by its key alone.
+    `    provider: ${baseUrl ? 'lwt-gateway' : 'deepseek-official'}`,
     `    model: ${JSON.stringify(model)}`,
     ''
   );
