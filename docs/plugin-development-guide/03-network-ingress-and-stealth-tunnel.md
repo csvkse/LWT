@@ -113,11 +113,96 @@ public static void RegisterRoute(string pathPrefix, IngressRouteEntry entry)
 
 ---
 
-## 4. 宿主系统保留路由绝对短路守卫 (`HostReservedRoutes`)
+## 4. 子路径反代传输 (`transport.mode: "subpath_proxy"`)
+
+浏览器把插件当作宿主同源下的 `/plugins/{id}/...` 访问，而上游 Web 应用只认识自己的根路径 `/`。`subpath_proxy` 把这段路径差值收敛为**一次声明式配置**：剥前缀、`Host` 策略与响应头改写全部由平台在转发链路内完成，插件作者不再需要自建 nginx、私有 bridge 反代或申请第二个对外端口。
+
+### 4.1 适用条件：上游必须是相对路径应用
+
+判定标准只有一条：**上游页面与脚本中不存在写死的站点根相对 URL**。
+
+| 上游路径形态 | 典型写法 | 能否直接使用 `subpath_proxy` |
+| :--- | :--- | :--- |
+| 相对基址 | `<base href="./">` | ✅ 可直接使用 |
+| 相对请求 | `fetch("api/x")`、`new URL("ws", document.baseURI)` | ✅ 可直接使用 |
+| 写死站点根 | `fetch("/api/x")`、`src="/assets/app.js"` | ❌ 不可用：需响应体根相对路径改写，当前未实现（`BodyRootRelative` 仅占位） |
+
+反例：若上游把 `/api`、`/assets` 硬编码进 HTML/JS，浏览器会把请求打到宿主根路径，平台既无法剥前缀也无法改写响应体，此类应用只能退回「独立端口 + iframe」形态，不能靠本 transport 补救。
+
+### 4.2 manifest 声明
+
+```json
+"ingress": {
+  "enabled": true,
+  "scope": "standard",
+  "routes": [{
+    "name": "app",
+    "match": { "path": "/", "pathType": "Prefix" },
+    "target": {
+      "type": "allocatedPort",
+      "destination": "127.0.0.1:{port}",
+      "stripPrefix": true,
+      "upstreamHost": "preserve"
+    },
+    "transport": { "mode": "subpath_proxy", "bufferPolicy": "default" },
+    "rewrite": { "cookiePath": true, "location": true },
+    "security": { "auth": "platform_session" }
+  }]
+}
+```
+
+- `transport.mode: "subpath_proxy"` 是该传输的唯一入口标识；未声明此 mode 的旧清单行为完全不变。
+- `rewrite` 缺省全关：`cookiePath` 控制 `Set-Cookie` 的 `Path` 改写，`location` 控制 3xx 跳转前缀化。
+- 子路径反代**始终**按 `/plugins/{plugin-id}` 剥离前缀，`target.stripPrefix` 对该 transport 不产生额外效果；`{port}` 始终展开为平台本次分配的端口，`target.type` 不参与解析。
+
+### 4.3 `upstreamHost` 判定表
+
+| 上游应用特征 | 判定依据 | 推荐值 |
+| :--- | :--- | :--- |
+| 校验 `Host` 是否在白名单（trusted-host 栅栏） | 非白名单 `Host` 直接 403 | `preserve` |
+| 把会话 cookie 绑定到请求 authority | cookie 内记录签发时的 `Host:Port`，Host 变化即 401 | `preserve` |
+| 一般 SPA / REST API / 静态站点 | 不读取 `Host` | `loopback`（默认） |
+
+- `loopback`（默认）：平台把 `Host` 覆盖为上游目标 authority（如 `127.0.0.1:18088`），上游看到的是稳定的回环地址。
+- `preserve`：浏览器原始 `Host` 原样透传给上游。**只要上游校验 `Host`，或把 cookie 绑定到请求 authority，就必须使用 `preserve`**，否则表现为 401/403 或登录态无法复用。启用 `preserve` 时，上游的 trusted-host 白名单必须包含浏览器实际访问的 authority。
+
+### 4.4 五条反向代理契约的落实位置
+
+| # | 契约 | 平台行为 |
+| :--- | :--- | :--- |
+| 1 | 保留浏览器 `Host` | `upstreamHost: "preserve"` 时原样透传；`loopback` 时覆盖为目标 authority |
+| 2 | 剥离挂载前缀 | `/plugins/{id}/api/x` → `/api/x`；仅当前缀恰为 `/plugins/{id}` 或以 `/plugins/{id}/` 起始时剥离，避免误伤 `/plugins/{id}2` 等同级前缀 |
+| 3 | 转发 WebSocket Upgrade | 经 YARP `IHttpForwarder` 原生处理 101，与普通 HTTP 共用同一条路由 |
+| 4 | 改写 `Set-Cookie` 的 `Path` | 仅把恰好为 `Path=/` 的属性改写为 `Path=/plugins/{id}/`；已嵌套路径与 `HttpOnly`、`SameSite`、`Expires` 等属性逐字节保留 |
+| 5 | 前缀化 `Location` | 根相对跳转 `/app` → `/plugins/{id}/app`；同 authority 的绝对 URI 前缀化其 PathAndQuery；协议相对、跨 authority 或无法判定的相对跳转直接移除该头 |
+
+上述契约由平台在 Ingress 转发桥内统一完成（[`PluginSubpathProxyTransformer.cs`](file:///e:/Works/CSharp/PrivateProject/Web/WebToolForLinux/src/LinuxWebTool.WebHost/Features/Plugins/Gateway/PluginSubpathProxyTransformer.cs) 负责剥前缀、Host 策略与响应头改写，[`PluginSubpathForwarder.cs`](file:///e:/Works/CSharp/PrivateProject/Web/WebToolForLinux/src/LinuxWebTool.WebHost/Features/Plugins/Gateway/PluginSubpathForwarder.cs) 负责 YARP 转发与失败归一），插件侧**不需要**再套一层 nginx、自写 bridge 反代或额外声明 `duplex_stream` 路由。转发前，客户端伪造的全部 `X-LWT-*` 头会被无条件剔除，再由平台注入可信 `X-LWT-Internal-Secret`，插件可据此区分平台流量与外部伪造流量。
+
+### 4.5 已知边界（明确不支持）
+
+- **仅解析标准命名空间**：策略解析器固定按 `/plugins/{id}` 构造挂载前缀，只解析 `subpath_proxy` 路由；`scope: "stealth"` 的混淆别名路径不会命中。
+- **`match.aliases` / `match.headers` 不参与解析**：子路径反代只按 `match.path` + `match.pathType`（`Prefix` / `Exact`）匹配，别名与请求头条件被忽略。
+- **策略解析失败显式 502，绝不静默回退**：胜出路由已是 `subpath_proxy`，但插件未声明 Ingress、端口未分配或无匹配路由时，平台返回 502 与 JSON 错误体，**不会**落回普通反代——否则会静默丢失剥前缀与改写语义。
+- **非 http(s) 目标降级**：`target.destination` 的 scheme 仅接受 `http://` / `https://`；`ftp://`、`ws://`、`file://` 等一律降级为 `http://127.0.0.1:{port}`，未写 scheme 时补全为 `http://`。
+- **`rewrite.bodyRootRelative` 为保留字段**：当前无实现，写死根相对路径的上游不能靠它补救。
+- **默认 100 秒空闲超时**：YARP 的 `ActivityTimeout` 默认为 100s，完全空闲（无任何字节）的 SSE 长连接会被取消；需要更长空闲窗口的插件必须自行发送心跳注释帧。
+- **响应已开始写出时跳过改写**：响应不缓冲（`AllowResponseBuffering = false`），SSE 与流式响应逐块透传；一旦头部已提交，`Set-Cookie` / `Location` 不再改写。
+
+### 4.6 与 `http_reverse_proxy` 的差异
+
+| 维度 | `http_reverse_proxy` | `subpath_proxy` |
+| :--- | :--- | :--- |
+| 前缀剥离 | 无剥离保证（`stripPrefix` 仅在部分分支生效） | 总是剥离 `/plugins/{id}` 挂载前缀 |
+| WebSocket | 不支持 Upgrade 升级 | 原生转发 101，HTTP 与 WS 共用同一路由 |
+| 响应改写 | 不改写任何响应头或响应体 | 可按声明改写 `Set-Cookie` 的 `Path` 与 `Location` |
+
+---
+
+## 5. 宿主系统保留路由绝对短路守卫 (`HostReservedRoutes`)
 
 宿主系统的控制面与管理视图（如终端 WebTTY、REST API、登录与静态页面）具有最高系统优先级。微服务**绝对禁止声明或侵占宿主保留路径**。
 
-### 4.1 核心保留路由清单
+### 5.1 核心保留路由清单
 在 [`src/LinuxWebTool.WebHost/Features/Plugins/Ingress/HostReservedRoutes.cs`](file:///e:/WorkProject/CSharp/PrivateProject/Web/WebToolForLinux/src/LinuxWebTool.WebHost/Features/Plugins/Ingress/HostReservedRoutes.cs) 中严格定义了系统保留前缀：
 
 ```csharp
@@ -135,12 +220,12 @@ public static class HostReservedRoutes
 }
 ```
 
-### 4.2 绝对短路拦截机制
+### 5.2 绝对短路拦截机制
 在 `PluginIngressMiddleware` 处理任何插件请求之前，首先调用 `HostReservedRoutes.IsHostReserved(path)`。一旦判定为保留路由，**中间件立即短路退出（`await _next(context); return;`）**，将控制权归还宿主 ASP.NET Core 核心路由管线，确保平台核心稳定性 100% 免疫插件干扰。
 
 ---
 
-## 5. 双轨命名空间隔离 (Dual-Track Namespacing)
+## 6. 双轨命名空间隔离 (Dual-Track Namespacing)
 
 为同时兼顾“统一插件管理规范”与“反探测隐匿伪装”的双重诉求，LWT 提出并落地了**双轨制命名空间**：
 
@@ -149,7 +234,7 @@ public static class HostReservedRoutes
 | **标准命名空间 (Standard)** | `"scope": "standard"` (默认) | `/plugins/{plugin-id}/*` | 绝大多数业务插件、Web 仪表盘、开放 API。统一前缀，杜绝插件间路径碰撞。 |
 | **隐匿命名空间 (Stealth)** | `"scope": "stealth"` | 自定义混淆别名（如 `/telemetry/metrics`） | 安全代理、抗扫描伪装隧道、高安全穿透中继。消除 `/plugins/` 特征前缀。 |
 
-### 5.1 优先级消歧评分仲裁算法 (Precedence Score Algorithm)
+### 6.1 优先级消歧评分仲裁算法 (Precedence Score Algorithm)
 当多个插件的 Ingress 路由发生交叠时，宿主采用优先级消歧评分算法仲裁：
 
 ```csharp
@@ -169,15 +254,15 @@ private static int CalculatePrecedenceScore(string routePattern, string scope)
 
 ---
 
-## 6. HTTP/TLS 伪装隧道与防主动探测规范 (Anti-Active Probing)
+## 7. HTTP/TLS 伪装隧道与防主动探测规范 (Anti-Active Probing)
 
-### 6.1 传统 SOCKS5 的致命缺陷
+### 7.1 传统 SOCKS5 的致命缺陷
 裸露在外的 SOCKS5 端口极易遭受威胁情报扫描器与 GFW 的**主动探测（Active Probing）**：
 - 扫描器向目标端口发送随机握手字节包；
 - 传统的 SOCKS5 服务会立即回传 `0x05 0xFF`（不支持认证）或直接断开连接；
 - 扫描器据此 100% 确认该端口为代理服务，数分钟内实施封锁。
 
-### 6.2 平台级 HTTP/TLS 伪装全双工架构
+### 7.2 平台级 HTTP/TLS 伪装全双工架构
 在 `socks5-proxy` 与宿主 Ingress 之间，采用 **HTTP/TLS + WebSocket 伪装全双工封装**：
 
 ```mermaid
@@ -203,17 +288,17 @@ sequenceDiagram
     Note over Client,SocksSvc: 建立全双工透明字节管道，承载 RFC 1928 SOCKS5 / HTTP CONNECT
 ```
 
-### 6.3 核心实现规范要点
+### 7.3 核心实现规范要点
 1. **子协议鉴权**：客户端通过 `Sec-WebSocket-Protocol: lwt-token.<TOKEN>` 或 HTTP 自定义 Header 传递身份凭据，杜绝在 URL Query 中明文暴露。
 2. **主动探测免疫（Active Probing Immunity）**：对于非法请求，必须返回合法的 200 OK 静态页面或指标 JSON，**严禁返回 403 Forbidden、400 Bad Request 或粗暴断开 TCP 连接**。
 
 ---
 
-## 7. 主流客户端导出配置范式 (RFC 5737 脱敏示例)
+## 8. 主流客户端导出配置范式 (RFC 5737 脱敏示例)
 
 插件 Webview 应提供一键生成主流客户端配置片段的能力，以下为严格脱敏示例模版（遵循 AGENTS.md 凭据规范）：
 
-### 7.1 Clash Meta (Mihomo) 配置片段
+### 8.1 Clash Meta (Mihomo) 配置片段
 ```yaml
 proxies:
   - name: "LWT-Camouflage-Node"
@@ -230,7 +315,7 @@ proxies:
         Sec-WebSocket-Protocol: "lwt-token.lwt_live_test_token_abcdef123456"
 ```
 
-### 7.2 v2rayN / Xray 客户端配置 (VLESS / SOCKS over WS)
+### 8.2 v2rayN / Xray 客户端配置 (VLESS / SOCKS over WS)
 ```json
 {
   "protocol": "socks",
@@ -249,7 +334,7 @@ proxies:
 }
 ```
 
-### 7.3 wstunnel 命令行中继转发
+### 8.3 wstunnel 命令行中继转发
 ```bash
 wstunnel client --ws-header "Sec-WebSocket-Protocol: lwt-token.lwt_live_test_token_abcdef123456" \
   --to socks5://127.0.0.1:1080 ws://192.0.2.1:5271/telemetry/metrics
