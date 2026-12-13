@@ -123,3 +123,20 @@ module.exports = {
   ensureDir: store.ensureDir,
   readJson: store.readJson
 };
+
+// Explicit assignments: Node's ESM interop static analyser cannot read
+// member-expression values out of a `module.exports = {...}` literal, so
+// `import { loadConfig }` would otherwise be undefined in tests.
+exports.VOLUME_DIR = VOLUME_DIR;
+exports.CONFIG_PATH = module.exports.CONFIG_PATH;
+exports.SECRETS_PATH = module.exports.SECRETS_PATH;
+exports.DEFAULT_CONFIG = DEFAULT_CONFIG;
+exports.SECRET_FIELDS = SECRET_FIELDS;
+exports.loadConfig = module.exports.loadConfig;
+exports.saveConfig = module.exports.saveConfig;
+exports.loadSecrets = module.exports.loadSecrets;
+exports.saveSecrets = module.exports.saveSecrets;
+exports.publicView = module.exports.publicView;
+exports.writeJsonAtomic = module.exports.writeJsonAtomic;
+exports.ensureDir = module.exports.ensureDir;
+exports.readJson = module.exports.readJson;

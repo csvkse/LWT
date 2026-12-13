@@ -67,7 +67,7 @@ function createSupervisor(opts) {
   let startedAt = null;
   let autoRestarts = 0;
   let stopping = false;
-  let port = opts.port || 0;
+  let port = typeof opts.port === 'function' ? opts.port() : (opts.port || 0);
   const logs = [];
 
   function log(text) {
@@ -220,12 +220,17 @@ function createSupervisor(opts) {
     return logs.slice(-count);
   }
 
+  function currentPort() {
+    return typeof opts.port === 'function' ? opts.port() : port;
+  }
+
   function describe() {
+    const effectivePort = currentPort() || port || null;
     return {
       state,
       pid: pid(),
-      port: port || null,
-      url: port ? `http://127.0.0.1:${port}` : null,
+      port: effectivePort,
+      url: effectivePort ? `http://127.0.0.1:${effectivePort}` : null,
       startedAt,
       lastError,
       logTail: tail()

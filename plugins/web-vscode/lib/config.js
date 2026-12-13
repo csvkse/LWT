@@ -88,6 +88,9 @@ const store = createConfigStore({
   pick: pickKnown
 });
 
+// Named exports are listed explicitly (rather than only via `module.exports =
+// {...}`) because Node's ESM interop uses a static analyser that gives up on
+// member-expression values, which would leave `import { loadConfig }` undefined.
 module.exports = {
   CONFIG_PATH: store.configPath,
   SECRETS_PATH: store.secretsPath,
@@ -102,3 +105,16 @@ module.exports = {
   saveSecrets: store.saveSecrets,
   publicConfig: () => store.publicView(store.loadConfig(), store.loadSecrets())
 };
+
+exports.CONFIG_PATH = module.exports.CONFIG_PATH;
+exports.SECRETS_PATH = module.exports.SECRETS_PATH;
+exports.DEFAULT_CONFIG = DEFAULT_CONFIG;
+exports.VOLUME_DIR = VOLUME_DIR;
+exports.ensureDir = module.exports.ensureDir;
+exports.readJson = module.exports.readJson;
+exports.writeJsonAtomic = module.exports.writeJsonAtomic;
+exports.loadConfig = module.exports.loadConfig;
+exports.saveConfig = module.exports.saveConfig;
+exports.loadSecrets = module.exports.loadSecrets;
+exports.saveSecrets = module.exports.saveSecrets;
+exports.publicConfig = module.exports.publicConfig;
