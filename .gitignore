@@ -29,6 +29,8 @@ docs_secret/
 /plugins/socks5-forwarder/socks5-forwarder.exe
 /plugins/lxc-manager/lxc-manager
 /plugins/lxc-manager/lxc-manager.exe
+/plugins/agents-hub/agents-hub
+/plugins/agents-hub/agents-hub.exe
 dist/
 *.zip
 __pycache__/

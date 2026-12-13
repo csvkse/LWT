@@ -19,7 +19,7 @@ ENV TZ=Asia/Shanghai \
 RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.ustc.edu.cn/g' /etc/apk/repositories && \
     apk update && \
     apk add --no-cache \
-      bash procps usbutils pciutils kmod util-linux-misc cifs-utils rclone fuse3 nethogs findutils openssh-client \
+      bash procps usbutils pciutils kmod util-linux-misc cifs-utils rclone fuse3 nethogs findutils openssh-client git \
       ffmpeg libva libva-utils tzdata icu-libs \
       caddy nodejs npm python3 py3-pip powershell go && \
     (pip install -i https://pypi.tuna.tsinghua.edu.cn/simple --no-cache-dir uv --break-system-packages || true) && \

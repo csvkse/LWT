@@ -32,6 +32,8 @@ ENV TZ=Asia/Shanghai \
 # nethogs   —— 每进程网络速率采集（tracemode；仅 --privileged --user root 运行时生效，非特权则探测跳过）
 # ffmpeg    —— 媒体转码（含 ffprobe，一次 一次性转码 / 队列 / 监听自动转码全依赖它）
 # tzdata/icu —— 时区与中文全球化
+# git       —— 编码 Agent（Claude Code / Codex）与 agents-hub 插件的版本控制依赖；
+#   agent 在容器内需 git 才能读写仓库、生成 diff、提交变更
 # libva/libva-utils —— VA-API 用户态库与诊断工具（vainfo）。VA 编码能力由运行时透传驱动接管，
 #   ffmpeg 已内置 h264_vaapi/hevc_vaapi/nvenc 等硬件编码器支持，缺 libva 时 --device=/dev/dri 透传核显也无法真正编码。
 #
@@ -39,7 +41,7 @@ ENV TZ=Asia/Shanghai \
 #   仅装所用 GPU 厂商的用户态驱动，避免"全能镜像"白白增容（详见 base 阶段底部"按厂商装 VA 驱动"层）。
 RUN set -e; \
     for i in 1 2 3 4 5; do \
-      apk update && apk add --no-cache bash procps usbutils pciutils kmod util-linux-misc cifs-utils rclone fuse3 nethogs findutils openssh-client \
+      apk update && apk add --no-cache bash procps usbutils pciutils kmod util-linux-misc cifs-utils rclone fuse3 nethogs findutils openssh-client git \
         ffmpeg libva libva-utils tzdata icu-libs && break || { \
           echo "apk add base dependencies failed, retrying ($i/5)..."; \
           sleep 3; \
