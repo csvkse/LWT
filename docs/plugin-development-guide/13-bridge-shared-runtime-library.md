@@ -177,11 +177,16 @@ sup.describe();   // { state, pid, port, url, startedAt, lastError, logTail }
 ```bash
 #!/bin/bash
 set -eu
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_DIR="$(cd "$SELF_DIR/.." && pwd)"
+
 BOOT_LIB="${LWT_RUNTIME_LIB:-/opt/lwt/lib}"
 if [ ! -f "$BOOT_LIB/boot.sh" ]; then
-  SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   BOOT_LIB="$(cd "$SELF_DIR/../../_runtime/lib" && pwd)"
 fi
+
+# 必填：共享脚本位于 /opt/lwt/lib，它自己的位置无法推断是哪个插件在启动
+export LWT_BOOT_PLUGIN_DIR="$PLUGIN_DIR"
 export LWT_BOOT_NAME="my-plugin"
 export LWT_BOOT_DEFAULT_PORT=18081
 export LWT_BOOT_NODE_VERSION="24.24.0"
@@ -194,6 +199,8 @@ exec /bin/bash "$BOOT_LIB/boot.sh"
 ```
 
 共享脚本负责：架构探测、三层 Node 解析（受管 → PATH → 下载）、npmmirror 回退、CRLF 清洗、`exec` 桥接。解析全部失败时退出码 **78**。
+
+> `LWT_BOOT_PLUGIN_DIR` 是必填项。共享脚本不能把自己的 `$0` 当作插件目录——它在镜像里位于 `/opt/lwt/lib/boot.sh`。
 
 ---
 

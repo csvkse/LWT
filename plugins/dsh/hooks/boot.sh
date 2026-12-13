@@ -6,12 +6,15 @@
 
 set -eu
 
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_DIR="$(cd "$SELF_DIR/.." && pwd)"
+
 BOOT_LIB="${LWT_RUNTIME_LIB:-/opt/lwt/lib}"
 if [ ! -f "$BOOT_LIB/boot.sh" ]; then
-  SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   BOOT_LIB="$(cd "$SELF_DIR/../../_runtime/lib" && pwd)"
 fi
 
+export LWT_BOOT_PLUGIN_DIR="$PLUGIN_DIR"
 export LWT_BOOT_NAME="dsh"
 export LWT_BOOT_DEFAULT_PORT=18081
 export LWT_BOOT_NODE_VERSION="${DSH_NODE_VERSION:-24.24.0}"

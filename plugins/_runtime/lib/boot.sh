@@ -28,13 +28,16 @@ set -eu
 : "${LWT_BOOT_NAME:?LWT_BOOT_NAME is required}"
 : "${LWT_BOOT_DEFAULT_PORT:?LWT_BOOT_DEFAULT_PORT is required}"
 : "${LWT_BOOT_NODE_VERSION:?LWT_BOOT_NODE_VERSION is required}"
+# The plugin directory must come from the caller: this script lives in the
+# shared library (/opt/lwt/lib), so its own location says nothing about which
+# plugin is booting.
+: "${LWT_BOOT_PLUGIN_DIR:?LWT_BOOT_PLUGIN_DIR is required}"
 LWT_BOOT_ENTRY="${LWT_BOOT_ENTRY:-lib/bridge.js}"
 LWT_BOOT_VOLUME_ENV="${LWT_BOOT_VOLUME_ENV:-LWT_BOOT_VOLUME_DIR}"
 LWT_BOOT_PLUGIN_DIR_ENV="${LWT_BOOT_PLUGIN_DIR_ENV:-LWT_BOOT_PLUGIN_DIR}"
 LWT_BOOT_NODE_ENV="${LWT_BOOT_NODE_ENV:-LWT_BOOT_NODE_VERSION_PIN}"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
-PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PLUGIN_DIR="$(cd "$LWT_BOOT_PLUGIN_DIR" && pwd)"
 
 # LWT injects these; fall back so the script can be run by hand during development.
 VOLUME_DIR="${LWT_VOLUME_DIR:-$PLUGIN_DIR/storage}"
