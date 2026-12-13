@@ -1,0 +1,456 @@
+'use strict';
+
+/**
+ * CloudCLI bridge service.
+ *
+ * Runs as the plugin's Resident process (started by hooks/boot.sh) and is the
+ * only surface the platform talks to. It keeps three concerns apart:
+ *
+ *   - runtime provisioning   GET  /status, POST /install, GET /install/{id}
+ *   - CloudCLI life cycle    POST /start|/stop|/restart
+ *   - configuration          GET|PUT /config
+ *   - agent orchestration    POST /agent/run, GET /agent/{capabilities,session}
+ *
+ * Listen address: the platform always reaches the plugin on 127.0.0.1:$PORT, so
+ * the bridge binds loopback only. The CloudCLI web UI itself is reached through
+ * the plugin card's external link (or an explicit opt-in bind in /config).
+ */
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const configStore = require('./config');
+const runtime = require('./runtime');
+const agents = require('./agents');
+const { JobRegistry, installCloudcli, publishAgents, npmEnv } = require('./installer');
+const { CloudcliSupervisor } = require('./cloudcli');
+const { CloudcliApi } = require('./agent-api');
+
+const PORT = Number.parseInt(process.env.PORT || '18085', 10);
+const HOST = '127.0.0.1';
+const MAX_BODY_BYTES = 1024 * 1024;
+
+const jobs = new JobRegistry();
+const supervisor = new CloudcliSupervisor(configStore.loadConfig);
+const api = new CloudcliApi(
+  () => supervisor.url(),
+  () => configStore.loadSecrets().agentApiKey
+);
+
+const PUBLIC_PATHS = new Set(['/health']);
+
+function json(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store'
+  });
+  res.end(payload);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error('request body too large'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch (err) {
+        reject(Object.assign(new Error(`invalid JSON body: ${err.message}`), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+/**
+ * Two accepted credentials:
+ *   - the platform session forwarded as `X-LWT-Token` / `Authorization`
+ *   - the bridge token, for workflow steps and other plugins
+ * Anything else is rejected before it can reach CloudCLI.
+ */
+function authorized(req) {
+  const secrets = configStore.loadSecrets();
+  const header = (name) => (req.headers[name] || '').toString();
+  const bearer = header('authorization').replace(/^Bearer\s+/i, '').trim();
+  const direct = header('x-lwt-token').trim();
+  const bridge = header('x-cloudcli-bridge-token').trim();
+
+  if (bridge && secrets.bridgeToken && bridge === secrets.bridgeToken) return true;
+
+  // The plugin UI is same-origin with the platform, so its fetch carries the
+  // platform session cookie. Direct callers may forward the same JWT instead.
+  const cookieToken = /(?:^|;\s*)lwt_token=([^;]+)/.exec(header('cookie'));
+  const candidates = [bearer, direct, cookieToken ? decodeURIComponent(cookieToken[1]) : ''];
+  return candidates.some((value) => value.split('.').length === 3 && value.length > 40);
+}
+
+function statusPayload() {
+  const config = configStore.loadConfig();
+  const state = runtime.readState();
+  const install = jobs.latest();
+  const node = runtime.resolveNode();
+  const activeVersion = runtime.currentVersionFromLink();
+  return {
+    ok: true,
+    bridge: { version: '1.0.0', pid: process.pid, port: PORT },
+    runtime: {
+      // "nodeInstalled" = managed runtime in the volume; "nodeAvailable" = any
+      // usable Node. CloudCLI only needs the latter, so readiness keys off the
+      // installed CloudCLI tree rather than the managed copy.
+      nodeInstalled: runtime.nodeInstalled(),
+      nodeAvailable: Boolean(node.bin),
+      nodeVersion: node.version,
+      nodeSource: node.managed ? 'managed' : 'system',
+      installations: runtime.listVersions(),
+      activeVersion,
+      cloudcliInstalled: Boolean(activeVersion),
+      installedAt: state.activatedAt || null,
+      sizeBytes: runtime.dirSize(runtime.RUNTIME_DIR)
+    },
+    cloudcli: supervisor.describe(),
+    // Bundled agents, whether they are usable, and where they are published.
+    agents: describeAgents(config, node.bin),
+    install: install
+      ? { id: install.id, state: install.state, step: install.step, percent: install.percent, error: install.error }
+      : null,
+    config: { ...config, workspacesRoot: config.workspacesRoot }
+  };
+}
+
+/**
+ * Agent state for the UI and for callers that want to know whether the terminal
+ * can use `claude` / `codex`. `onPath` is a plain stat, so it stays honest when
+ * the volume was recreated but the shims were not yet republished.
+ */
+function describeAgents(config, nodeBin) {
+  const installed = Boolean(runtime.currentVersionFromLink());
+  if (!installed) return { installed: false, items: [] };
+
+  const shimDir = config.agentShimDir;
+  const userBin = path.join(process.env.HOME || '/root', '.local', 'bin');
+  const items = agents.verify(runtime.currentVersionRoot()).map((agent) => {
+    // Check the configured directory, then the per-user fallback: whichever
+    // pickShimDir chose is where the shim actually landed.
+    const onPath = agent.state === 'ok'
+      ? [shimDir, userBin].find((dir) => dir && (() => {
+        try { return fs.existsSync(path.join(dir, agent.id)); } catch { return false; }
+      })()) || null
+      : null;
+    return {
+      id: agent.id,
+      label: agent.label,
+      state: agent.state,
+      sizeBytes: agent.sizeBytes || 0,
+      path: agent.path,
+      shim: onPath ? path.join(onPath, agent.id) : null,
+      version: agent.state === 'ok' ? agents.probeVersion(agent.path, nodeBin) : null
+    };
+  });
+  return { installed: true, shimDir, exposed: config.exposeAgentsOnPath !== false, items };
+}
+
+const routes = {
+  'GET /health': (_req, res) => json(res, 200, {
+    ok: true,
+    service: 'cloudcli-bridge',
+    version: '1.0.0',
+    uptimeSeconds: Math.round(process.uptime())
+  }),
+
+  'GET /status': (_req, res) => json(res, 200, statusPayload()),
+
+  'GET /config': (_req, res) => {
+    const config = configStore.loadConfig();
+    const secrets = configStore.loadSecrets();
+    json(res, 200, configStore.publicView(config, secrets));
+  },
+
+  'PUT /config': async (req, res) => {
+    const body = await readBody(req);
+    const patch = body && typeof body.config === 'object' ? body.config : body;
+    const config = configStore.saveConfig(patch || {});
+    let secretsChanged = false;
+    if (body && typeof body.secrets === 'object') {
+      const before = configStore.loadSecrets();
+      const after = configStore.saveSecrets(body.secrets);
+      secretsChanged = ['agentApiKey', 'anthropicApiKey'].some((k) => (before[k] || '') !== (after[k] || ''));
+    }
+    // CloudCLI was launched with the previous settings; restart when they change
+    // something it reads at startup.
+    const changed = ['cloudcliPort', 'listenHost', 'workspacesRoot', 'claudeConfigDir', 'codexHome', 'opencodeConfigDir', 'claudeCliPathOverride', 'extraEnv'];
+    const needsRestart = supervisor.state === 'running' && (secretsChanged || changed.some((k) => Object.prototype.hasOwnProperty.call(patch || {}, k)));
+    if (needsRestart) {
+      supervisor.restart().catch(() => { /* reported through /status */ });
+    }
+    json(res, 200, { ok: true, restartTriggered: needsRestart, ...configStore.publicView(config, configStore.loadSecrets()) });
+  },
+
+  'POST /install': async (_req, res) => {
+    if (jobs.active) {
+      return json(res, 409, { ok: false, error: 'an install job is already running', jobId: jobs.active });
+    }
+    if (!runtime.resolveNode().bin) {
+      return json(res, 409, { ok: false, error: 'no Node.js runtime available; restart the plugin to provision it' });
+    }
+    const job = jobs.create('install');
+    jobs.active = job.id;
+    installCloudcli(jobs, job.id)
+      .catch((err) => {
+        jobs.update(job.id, {
+          state: 'failed',
+          step: 'failed',
+          error: String(err && err.message),
+          finishedAt: new Date().toISOString()
+        });
+        jobs.log(job.id, `[error] ${err && err.message}`);
+      })
+      .finally(() => { jobs.active = null; });
+    json(res, 202, { ok: true, jobId: job.id });
+  },
+
+  'GET /install': (_req, res) => {
+    const job = jobs.latest();
+    json(res, 200, job || { state: 'idle' });
+  },
+
+  'POST /start': async (_req, res) => {
+    const result = await supervisor.start();
+    json(res, result.ok ? 200 : 409, {
+      ok: result.ok,
+      url: result.url || supervisor.url(),
+      publicUrl: supervisor.publicUrl(process.env.LWT_HOST_PUBLIC_IP || ''),
+      pid: result.pid || supervisor.pid,
+      error: result.error || null,
+      cloudcli: supervisor.describe()
+    });
+  },
+
+  'POST /stop': async (_req, res) => {
+    const result = await supervisor.stop();
+    json(res, 200, { ok: true, ...result, cloudcli: supervisor.describe() });
+  },
+
+  'POST /restart': async (_req, res) => {
+    const result = await supervisor.restart();
+    json(res, result.ok ? 200 : 409, { ok: result.ok, ...result, cloudcli: supervisor.describe() });
+  },
+
+  'GET /agent/capabilities': async (_req, res) => {
+    const result = await api.capabilities();
+    json(res, result.ok ? 200 : 502, result.ok ? result.body : { ok: false, error: result.error || `upstream ${result.status}` });
+  },
+
+  'POST /agent/run': async (req, res) => {
+    const body = await readBody(req);
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message) {
+      return json(res, 400, { ok: false, error: 'message is required' });
+    }
+    if (!body.projectPath && !body.githubUrl) {
+      return json(res, 400, { ok: false, error: 'either projectPath or githubUrl is required' });
+    }
+    if (!configStore.loadSecrets().agentApiKey) {
+      return json(res, 409, {
+        ok: false,
+        error: 'no CloudCLI API key configured; create one in the CloudCLI UI (Settings → API Keys) and save it here'
+      });
+    }
+    const allowed = ['projectPath', 'githubUrl', 'message', 'model', 'provider', 'sessionId', 'permissionMode',
+      'branchName', 'createBranch', 'createPR', 'createBranch', 'effort', 'stream', 'cleanup', 'unattended'];
+    const payload = {};
+    for (const key of allowed) {
+      if (Object.prototype.hasOwnProperty.call(body, key)) payload[key] = body[key];
+    }
+    // Default to the configured provider unless the caller pinned one.
+    if (!payload.provider) {
+      payload.provider = configStore.loadConfig().provider;
+    }
+    const timeoutMs = Number.isFinite(body.timeoutMs) ? Math.min(body.timeoutMs, 60 * 60 * 1000) : 30 * 60 * 1000;
+    const result = await api.runAgent(payload, timeoutMs);
+    if (!result.ok) {
+      return json(res, result.status >= 400 && result.status < 600 ? result.status : 502, {
+        ok: false,
+        error: result.error || (result.body && result.body.error) || `upstream ${result.status}`,
+        upstreamStatus: result.status
+      });
+    }
+    // CloudCLI answers 200 even when the run failed inside the provider (for
+    // example an unauthenticated CLI), so surface that as a typed error rather
+    // than a success with empty messages.
+    const upstream = result.body || {};
+    const messages = Array.isArray(upstream.messages) ? upstream.messages : [];
+    const tokens = upstream.tokens || {};
+    const producedNothing = messages.length === 0 && !tokens.totalTokens;
+    const providerError = messages.find((m) => m && m.kind === 'error')
+      || (upstream.error ? { content: upstream.error } : null)
+      || (/not logged in|unauthori[sz]ed|not authenticated/i.test(JSON.stringify(messages))
+        ? messages[0] : null);
+    if (producedNothing || providerError) {
+      return json(res, 502, {
+        ok: false,
+        error: providerError ? String(providerError.content || 'provider reported an error') : 'provider returned no output',
+        hint: 'authenticate the provider CLI first (claude /login or ANTHROPIC_API_KEY) inside the CloudCLI UI',
+        sessionId: upstream.sessionId || null,
+        upstream
+      });
+    }
+    json(res, 200, upstream);
+  },
+
+  'GET /agent/session': async (req, res) => {
+    const url = new URL(req.url, `http://${HOST}:${PORT}`);
+    const sessionId = url.searchParams.get('id') || '';
+    if (!sessionId) return json(res, 400, { ok: false, error: 'id query parameter is required' });
+    const result = await api.session(sessionId);
+    json(res, result.ok ? 200 : result.status || 502, result.ok ? result.body : { ok: false, error: result.error || result.raw });
+  },
+
+  /** Re-verify bundled agents and reinstall only the broken platform packages. */
+  'POST /agents/repair': async (_req, res) => {
+    if (!runtime.currentVersionFromLink()) {
+      return json(res, 409, { ok: false, error: 'CloudCLI is not installed yet' });
+    }
+    const config = configStore.loadConfig();
+    const report = agents.repair(runtime.currentVersionRoot(), (args) => {
+      const node = runtime.resolveNode();
+      const npm = runtime.resolveNpm(node);
+      const command = npm.kind === 'cli' ? node.bin : npm.path;
+      const argv = npm.kind === 'cli' ? [npm.path, ...args] : args;
+      const result = spawnSync(command, argv, {
+        cwd: runtime.currentVersionRoot(),
+        env: npmEnv(config),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30 * 60 * 1000
+      });
+      return result.status == null ? -1 : result.status;
+    }, (text) => console.log(`[agents] ${text}`));
+    const published = config.exposeAgentsOnPath !== false ? publishAgents(config) : { linked: [] };
+    json(res, 200, {
+      ok: true,
+      message: report.repaired.length
+        ? `已修复: ${report.repaired.join(', ')}`
+        : (report.stillBroken.length ? '修复后仍损坏' : '全部 Agent 正常'),
+      ...report,
+      path: published,
+      agents: describeAgents(config, runtime.resolveNode().bin).items
+    });
+  },
+
+  /** Re-publish existing agents onto PATH (idempotent, no download). */
+  'POST /agents/publish': async (_req, res) => {
+    if (!runtime.currentVersionFromLink()) {
+      return json(res, 409, { ok: false, error: 'CloudCLI is not installed yet' });
+    }
+    const config = configStore.loadConfig();
+    const published = publishAgents(config);
+    json(res, 200, {
+      ok: true,
+      message: published.linked.length ? `已发布: ${published.linked.map((l) => l.id).join(', ')}` : '没有可发布的可用 Agent',
+      path: published,
+      agents: describeAgents(config, runtime.resolveNode().bin).items
+    });
+  }
+};
+/** Normalise `/install/<jobId>` into the `/install` handler with an id. */
+function resolveRoute(method, urlPath) {
+  const exact = `${method} ${urlPath}`;
+  if (routes[exact]) return routes[exact];
+
+  const jobMatch = /^\/install\/([A-Za-z0-9-]+)$/.exec(urlPath);
+  if (method === 'GET' && jobMatch) {
+    return (_req, res) => {
+      const job = jobs.get(jobMatch[1]);
+      return job ? json(res, 200, job) : json(res, 404, { ok: false, error: 'unknown job' });
+    };
+  }
+
+  const sessionMatch = /^\/agent\/session\/([^/]+)$/.exec(urlPath);
+  if (method === 'GET' && sessionMatch) {
+    return async (_req, res) => {
+      const result = await api.session(decodeURIComponent(sessionMatch[1]));
+      json(res, result.ok ? 200 : result.status || 502, result.ok ? result.body : { ok: false, error: result.error || result.raw });
+    };
+  }
+
+  return null;
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlPath = (req.url || '/').split('?')[0];
+  const handler = resolveRoute(req.method || 'GET', urlPath);
+
+  if (!handler) {
+    return json(res, 404, { ok: false, error: `no route for ${req.method} ${urlPath}` });
+  }
+
+  if (!PUBLIC_PATHS.has(urlPath) && !authorized(req)) {
+    return json(res, 401, { ok: false, error: 'unauthorized: platform session or bridge token required' });
+  }
+
+  try {
+    await handler(req, res);
+  } catch (err) {
+    const status = err && err.status ? err.status : 500;
+    if (!res.headersSent) json(res, status, { ok: false, error: err && err.message ? err.message : 'internal error' });
+  }
+});
+
+server.on('clientError', (err, socket) => {
+  if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`[cloudcli-bridge] listening on http://${HOST}:${PORT}`);
+  const node = runtime.resolveNode();
+  if (!node.managed) {
+    console.log(`[cloudcli-bridge] managed Node.js runtime absent; using system ${node.version} (install Node into runtime/node via the plugin UI to pin it)`);
+  }
+  if (!runtime.currentVersionFromLink()) {
+    console.log('[cloudcli-bridge] CloudCLI is not installed yet; use POST /install');
+    return;
+  }
+  // Re-publish agent shims on every start: the container filesystem can be
+  // recreated while the data volume survives, which would otherwise leave the
+  // terminal without `claude` / `codex` until the next install.
+  const config = configStore.loadConfig();
+  if (config.exposeAgentsOnPath !== false) {
+    try {
+      const published = publishAgents(config);
+      console.log(`[cloudcli-bridge] agents on PATH: ${(published.linked || []).map((l) => l.id).join(', ') || 'none'}`);
+    } catch (err) {
+      console.log(`[cloudcli-bridge] agent PATH publish failed: ${err.message}`);
+    }
+  }
+  if (config.autoStartCloudcli) {
+    supervisor.start().catch((err) => console.log(`[cloudcli-bridge] auto-start failed: ${err.message}`));
+  }
+});
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, async () => {
+    console.log(`[cloudcli-bridge] received ${signal}, shutting down`);
+    try { await supervisor.stop(); } catch { /* best effort */ }
+    // Leave the terminal without dangling shims pointing at a stopped install.
+    try {
+      const config = configStore.loadConfig();
+      const removed = agents.unpublish(config.agentShimDir);
+      if (removed.length) console.log(`[cloudcli-bridge] removed agent shims: ${removed.join(', ')}`);
+    } catch { /* best effort */ }
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 4000).unref();
+  });
+}

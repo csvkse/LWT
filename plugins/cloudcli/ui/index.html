@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CloudCLI 控制台 · LinuxWebTool</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0f172a;
+      --panel-2: #111c30;
+      --border: rgba(56, 189, 248, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      height: 100vh;
+      overflow: hidden;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.12), transparent 60%), var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      font-size: 13px;
+    }
+    .shell { display: flex; flex-direction: column; height: 100vh; min-height: 0; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 14px 20px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+    }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.3px; }
+    header .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+      background: linear-gradient(135deg, rgba(56,189,248,0.25), rgba(167,139,250,0.25));
+      border: 1px solid var(--border); font-size: 16px; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    main { flex: 1 1 auto; min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; padding: 14px 20px; }
+    @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
+    .col { min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding-right: 4px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
+    button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); color: var(--text); padding: 7px 12px; transition: all 0.15s ease; }
+    button:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(16,185,129,0.18)); border-color: rgba(56,189,248,0.5); color: #e0f2fe; }
+    button.danger { border-color: rgba(244,63,94,0.45); color: #fecdd3; }
+    input, select {
+      width: 100%; font: inherit; color: var(--text); background: #0a1220;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px; padding: 7px 10px;
+    }
+    input:focus, select:focus { outline: none; border-color: var(--cyan); }
+    label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; letter-spacing: 0.3px; }
+    .field { margin-bottom: 11px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px rgba(16,185,129,0.7); }
+    .dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,0.6); }
+    .dot.err { background: var(--rose); box-shadow: 0 0 8px rgba(244,63,94,0.6); }
+    .dot.busy { background: var(--cyan); animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .kv { display: grid; grid-template-columns: 148px 1fr; gap: 6px 10px; font-size: 12px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+    .progress { height: 7px; border-radius: 999px; background: rgba(148,163,184,0.18); overflow: hidden; margin: 10px 0 6px; }
+    .progress > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--cyan), var(--emerald)); transition: width 0.3s ease; }
+    pre.log {
+      margin: 0; padding: 10px 12px; background: #050a12; border: 1px solid rgba(148,163,184,0.16); border-radius: 10px;
+      color: #9fb3c8; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.55;
+      height: 220px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+    }
+    .hint { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 8px 0 0; }
+    .hint code { background: rgba(148,163,184,0.14); padding: 1px 5px; border-radius: 4px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; padding: 11px 14px; border-radius: 10px;
+      background: #0b1526; border: 1px solid var(--border); box-shadow: 0 12px 40px rgba(0,0,0,0.55); opacity: 0; transform: translateY(10px);
+      transition: all 0.2s ease; pointer-events: none; font-size: 12px; }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.ok { border-color: rgba(16,185,129,0.5); }
+    .toast.err { border-color: rgba(244,63,94,0.5); }
+    a.link { color: var(--cyan); text-decoration: none; }
+    a.link:hover { text-decoration: underline; }
+    .secret-flag { font-size: 11px; color: var(--muted); }
+    .secret-flag.set { color: var(--emerald); }
+    /* Full-bleed workspace overlay: CloudCLI is embedded rather than opened in a
+       popup because the host renders plugin UI inside a sandboxed iframe that
+       does not grant allow-popups. */
+    .workspace {
+      position: fixed; inset: 0; z-index: 40; display: none;
+      background: var(--bg); flex-direction: column;
+    }
+    .workspace.open { display: flex; }
+    .workspace-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 8px 14px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+      background: var(--panel);
+    }
+    .workspace-bar .url { color: var(--muted); font-size: 11.5px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .workspace iframe { flex: 1 1 auto; width: 100%; border: 0; background: #fff; min-height: 0; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">🛰️</div>
+      <div>
+        <h1>CloudCLI 远程 Agent 工作台</h1>
+        <div class="sub" id="subtitle">桥接服务连接中…</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="pill"><span class="dot" id="dot-bridge"></span><span id="txt-bridge">桥接</span></span>
+      <span class="pill"><span class="dot" id="dot-runtime"></span><span id="txt-runtime">运行时</span></span>
+      <span class="pill"><span class="dot" id="dot-cloudcli"></span><span id="txt-cloudcli">CloudCLI</span></span>
+      <button id="btn-refresh" title="刷新状态">↻</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="col">
+      <div class="card">
+        <h2>运行时与 CloudCLI</h2>
+        <dl class="kv">
+          <dt>Node.js</dt><dd id="v-node">—</dd>
+          <dt>CloudCLI 版本</dt><dd id="v-version">—</dd>
+          <dt>安装目录</dt><dd id="v-installations">—</dd>
+          <dt>占用空间</dt><dd id="v-size">—</dd>
+          <dt>进程</dt><dd id="v-pid">—</dd>
+          <dt>访问地址</dt><dd id="v-url">—</dd>
+        </dl>
+        <div class="progress" id="install-progress" hidden><i id="install-bar"></i></div>
+        <div class="hint" id="install-hint" hidden></div>
+        <div class="actions">
+          <button id="btn-install" class="primary">📦 安装 / 升级运行时</button>
+          <button id="btn-start">▶ 启动</button>
+          <button id="btn-restart">⟳ 重启</button>
+          <button id="btn-stop" class="danger">■ 停止</button>
+          <button id="btn-open" class="primary">↗ 打开 CloudCLI</button>
+        </div>
+        <p class="hint">
+          首次使用请先安装运行时（约 1~3 分钟，取决于网络）。安装完成后启动 CloudCLI，
+          在 CloudCLI 页面完成账号初始化，并到 Settings → API Keys 创建密钥后填回下方「Agent 密钥」。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>CloudCLI 日志</h2>
+        <pre class="log" id="cloudcli-log">（暂无日志）</pre>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="card">
+        <h2>内置 Agent（终端可直接调用）</h2>
+        <dl class="kv" id="agent-list"><dt>—</dt><dd>加载中…</dd></dl>
+        <div class="actions">
+          <button id="btn-agent-repair">🔧 校验并修复 Agent</button>
+          <button id="btn-agent-publish">🔗 重新发布到 PATH</button>
+        </div>
+        <p class="hint">
+          CloudCLI 自带 <code>claude</code> 与 <code>codex</code>。插件会把可用的可执行文件发布到容器 PATH
+          （<code id="agent-shim-dir">/usr/local/sbin</code>），因此在平台终端里可直接运行。若二进制被截断，
+          点「校验并修复」会仅重装对应平台包。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>配置</h2>
+        <div class="row">
+          <div class="field">
+            <label>CloudCLI 版本</label>
+            <input id="f-version" placeholder="1.37.13" />
+          </div>
+          <div class="field">
+            <label>Node.js 版本</label>
+            <input id="f-node-version" placeholder="22.24.0" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>CloudCLI 端口（18080-18090）</label>
+            <input id="f-port" type="number" min="1024" max="65535" />
+          </div>
+          <div class="field">
+            <label>监听地址</label>
+            <select id="f-host">
+              <option value="0.0.0.0">0.0.0.0（容器端口发布时可选）</option>
+              <option value="127.0.0.1">127.0.0.1（仅容器内）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>工作区根目录</label>
+          <input id="f-workspaces" />
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>Claude 配置目录</label>
+            <input id="f-claude-dir" />
+          </div>
+          <div class="field">
+            <label>Codex 配置目录</label>
+            <input id="f-codex-home" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>npm Registry</label>
+            <input id="f-registry" />
+          </div>
+          <div class="field">
+            <label>默认 Provider</label>
+            <select id="f-provider">
+              <option value="claude">claude</option>
+              <option value="codex">codex</option>
+              <option value="opencode">opencode</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Claude CLI 路径覆盖（留空使用内置）</label>
+          <input id="f-claude-cli" placeholder="留空则使用 CloudCLI 自带 SDK 内的 claude" />
+        </div>
+        <div class="field">
+          <label>ANTHROPIC_API_KEY（写入 extraEnv，留空则沿用 CLI 登录态）</label>
+          <input id="f-anthropic-key" type="password" placeholder="sk-ant-..." autocomplete="off" />
+          <div class="secret-flag" id="flag-anthropic-key">未设置</div>
+        </div>
+        <div class="field">
+          <label>Agent API Key（x-api-key）</label>
+          <input id="f-agent-key" type="password" placeholder="粘贴 CloudCLI 设置页生成的密钥" autocomplete="off" />
+          <div class="secret-flag" id="flag-agent-key">未设置</div>
+        </div>
+        <div class="actions">
+          <button id="btn-save" class="primary">💾 保存配置</button>
+          <button id="btn-reload">↺ 重新载入</button>
+        </div>
+        <p class="hint">密钥仅写入插件数据卷的 <code>secrets.json</code>（0600），不会出现在清单、日志或界面回显中。</p>
+      </div>
+
+      <div class="card">
+        <h2>Agent 编排快速测试</h2>
+        <div class="field">
+          <label>项目路径（相对工作区根目录或绝对路径）</label>
+          <input id="t-project" placeholder="/app/data/.../workspaces/demo" />
+        </div>
+        <div class="field">
+          <label>任务描述</label>
+          <input id="t-message" placeholder="列出仓库结构并给出改进建议" />
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>Provider</label>
+            <select id="t-provider">
+              <option value="claude">claude</option>
+              <option value="codex">codex</option>
+              <option value="opencode">opencode</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>权限模式</label>
+            <select id="t-mode">
+              <option value="plan">plan</option>
+              <option value="acceptEdits">acceptEdits</option>
+              <option value="bypassPermissions">bypassPermissions</option>
+            </select>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btn-capabilities">探测能力</button>
+          <button id="btn-run" class="primary">🚀 提交任务</button>
+        </div>
+        <pre class="log" id="agent-result" style="height:150px;margin-top:12px">（结果将显示在这里）</pre>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<div class="workspace" id="workspace">
+  <div class="workspace-bar">
+    <span class="url" id="workspace-url">CloudCLI</span>
+    <div style="display:flex;gap:8px">
+      <button id="btn-ws-reload">⟳ 重新载入</button>
+      <button id="btn-ws-close" class="danger">✕ 关闭</button>
+    </div>
+  </div>
+  <iframe id="workspace-frame" title="CloudCLI" referrerpolicy="no-referrer"></iframe>
+</div>
+
+<script type="module">
+const API_BASE = `${location.origin}/plugins/cloudcli`;
+const token = new URLSearchParams(location.search).get('token') || '';
+let pollTimer = null;
+let installPoll = null;
+
+const $ = (id) => document.getElementById(id);
+const toastEl = $('toast');
+let toastTimer = null;
+
+function toast(message, kind) {
+  toastEl.textContent = message;
+  toastEl.className = `toast show ${kind || ''}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 4200);
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    cache: 'no-store'
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) {
+    const message = (data && (data.error || data.message)) || `HTTP ${res.status}`;
+    const err = new Error(message);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function fmtBytes(value) {
+  if (!value) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let n = value; let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
+  return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function setDot(id, cls) {
+  const el = $(id);
+  el.className = `dot ${cls || ''}`;
+}
+
+function renderStatus(data) {
+  $('subtitle').textContent = `桥接 PID ${data.bridge.pid} · 端口 ${data.bridge.port} · CloudCLI v${data.config.cloudcliVersion}`;
+
+  setDot('dot-bridge', 'ok');
+  $('txt-bridge').textContent = '桥接在线';
+
+  // Three independent states: Node availability, CloudCLI install, CloudCLI process.
+  const nodeOk = Boolean(data.runtime.nodeAvailable);
+  const installed = Boolean(data.runtime.cloudcliInstalled);
+  setDot('dot-runtime', nodeOk && installed ? 'ok' : 'warn');
+  $('txt-runtime').textContent = !nodeOk ? '无运行时'
+    : !installed ? '待安装' : `Node ${data.runtime.nodeVersion || ''}`.trim();
+
+  const cc = data.cloudcli || {};
+  const ccCls = cc.state === 'running' ? 'ok' : (cc.state === 'starting' ? 'busy' : (cc.state === 'unhealthy' || cc.state === 'missing' ? 'err' : 'warn'));
+  setDot('dot-cloudcli', ccCls);
+  $('txt-cloudcli').textContent = `CloudCLI ${cc.state || '未知'}`;
+
+  $('v-node').textContent = nodeOk
+    ? `Node.js ${data.runtime.nodeVersion || ''}（${data.runtime.nodeSource === 'managed' ? '托管' : '系统'}）`.replace('（系统）', '（系统，托管的 Node 未安装）')
+    : '未检测到 Node.js';
+  $('v-version').textContent = data.runtime.activeVersion || '(未安装)';
+  $('v-installations').textContent = (data.runtime.installations || []).join(', ') || '—';
+  $('v-size').textContent = fmtBytes(data.runtime.sizeBytes);
+  $('v-pid').textContent = cc.pid ? `${cc.pid} @ 127.0.0.1:${cc.port}` : '未运行';
+  const url = cc.publicUrl || cc.url;
+  $('v-url').innerHTML = url ? `<a class="link" href="#" data-open="${url}">${url}</a>` : '—';
+
+  $('cloudcli-log').textContent = (cc.logTail || []).join('\n') || '（暂无日志）';
+  $('cloudcli-log').scrollTop = $('cloudcli-log').scrollHeight;
+
+  renderAgents(data.agents);
+
+  $('btn-start').disabled = !nodeOk || !installed || cc.state === 'running';
+  $('btn-stop').disabled = cc.state !== 'running';
+  $('btn-restart').disabled = !nodeOk || !installed;
+  $('btn-open').disabled = cc.state !== 'running';
+  $('btn-install').disabled = !nodeOk || Boolean(data.install && (data.install.state === 'running' || data.install.state === 'queued'));
+
+  if (data.install) renderInstall(data.install);
+}
+
+function renderInstall(job) {
+  const bar = $('install-bar');
+  const wrap = $('install-progress');
+  const hint = $('install-hint');
+  wrap.hidden = false;
+  hint.hidden = false;
+  bar.style.width = `${Math.max(2, job.percent || 0)}%`;
+  const stateText = job.state === 'running' ? `安装中：${job.step}（${job.percent || 0}%）`
+    : job.state === 'succeeded' ? '安装完成' : job.state === 'failed' ? `安装失败：${job.error || ''}` : job.state;
+  hint.textContent = stateText;
+  if (job.state === 'running' || job.state === 'queued') startInstallPoll();
+}
+
+function renderAgents(report) {
+  const list = $('agent-list');
+  if (!report || !report.installed) {
+    list.innerHTML = '<dt>状态</dt><dd>CloudCLI 未安装，暂无可发布的 Agent</dd>';
+    $('btn-agent-repair').disabled = true;
+    $('btn-agent-publish').disabled = true;
+    return;
+  }
+  if (report.shimDir) $('agent-shim-dir').textContent = report.shimDir;
+  const items = report.items || [];
+  if (items.length === 0) {
+    list.innerHTML = '<dt>状态</dt><dd>未发现内置 Agent 包</dd>';
+  } else {
+    list.innerHTML = items.map((a) => {
+      const state = a.state === 'ok'
+        ? (a.shim ? '<span style="color:var(--emerald)">可用 · 已发布到 PATH</span>' : '<span style="color:var(--amber)">可用 · 未发布到 PATH</span>')
+        : a.state === 'broken' ? '<span style="color:var(--rose)">二进制损坏（已截断）</span>'
+          : '<span style="color:var(--muted)">未安装</span>';
+      const detail = a.state === 'ok'
+        ? `${a.version || 'unknown'} · ${fmtBytes(a.sizeBytes)}${a.shim ? ` · ${a.shim}` : ''}`
+        : (a.path || '');
+      return `<dt>${a.id}</dt><dd>${state}<br /><span style="color:var(--muted)">${detail}</span></dd>`;
+    }).join('');
+  }
+  const broken = items.some((a) => a.state === 'broken');
+  $('btn-agent-repair').disabled = !broken && items.every((a) => a.state !== 'broken');
+  $('btn-agent-publish').disabled = !items.some((a) => a.state === 'ok');
+}
+
+async function agentAction(path) {
+  try {
+    const res = await api(path, { method: 'POST', body: {} });
+    toast(res.message || '操作完成', 'ok');
+    const detail = (res.agents || []).map((a) => `${a.id}:${a.state}`).join(' ') || '';
+    if (detail) toast(detail, 'ok');
+    refresh();
+  } catch (err) {
+    toast(`操作失败：${err.message}`, 'err');
+  }
+}
+
+function applyConfig(view) {
+  const cfg = view.config;
+  $('f-version').value = cfg.cloudcliVersion;
+  $('f-node-version').value = cfg.nodeVersion;
+  $('f-port').value = cfg.cloudcliPort;
+  $('f-host').value = cfg.listenHost;
+  $('f-workspaces').value = cfg.workspacesRoot;
+  $('f-claude-dir').value = cfg.claudeConfigDir;
+  $('f-codex-home').value = cfg.codexHome;
+  $('f-registry').value = cfg.npmRegistry;
+  $('f-provider').value = cfg.provider;
+  $('f-claude-cli').value = cfg.claudeCliPathOverride || '';
+  $('f-agent-key').value = '';
+  $('f-anthropic-key').value = '';
+  // Default the agent test to the configured workspace so the form is usable
+  // without the operator typing an absolute container path.
+  if (!$('t-project').value) $('t-project').value = cfg.workspacesRoot || '';
+  if (!$('t-provider').value) $('t-provider').value = cfg.provider || 'claude';
+  const flag = $('flag-agent-key');
+  flag.textContent = view.secrets.agentApiKey ? '已设置（重新填写可覆盖）' : '未设置';
+  flag.className = `secret-flag ${view.secrets.agentApiKey ? 'set' : ''}`;
+  const anthropicFlag = $('flag-anthropic-key');
+  anthropicFlag.textContent = view.secrets.anthropicApiKey ? '已设置（重新填写可覆盖）' : '未设置';
+  anthropicFlag.className = `secret-flag ${view.secrets.anthropicApiKey ? 'set' : ''}`;
+}
+
+async function refresh() {
+  try {
+    const data = await api('/status');
+    renderStatus(data);
+  } catch (err) {
+    setDot('dot-bridge', 'err');
+    $('txt-bridge').textContent = '桥接离线';
+    $('subtitle').textContent = `无法连接桥接服务：${err.message}`;
+  }
+}
+
+async function loadConfig() {
+  try {
+    applyConfig(await api('/config'));
+  } catch (err) {
+    toast(`载入配置失败：${err.message}`, 'err');
+  }
+}
+
+async function saveConfig() {
+  const body = {
+    config: {
+      cloudcliVersion: $('f-version').value.trim() || '1.37.13',
+      nodeVersion: $('f-node-version').value.trim() || '22.24.0',
+      cloudcliPort: Number($('f-port').value) || 18086,
+      listenHost: $('f-host').value,
+      workspacesRoot: $('f-workspaces').value.trim(),
+      claudeConfigDir: $('f-claude-dir').value.trim(),
+      codexHome: $('f-codex-home').value.trim(),
+      npmRegistry: $('f-registry').value.trim(),
+      provider: $('f-provider').value,
+      claudeCliPathOverride: $('f-claude-cli').value.trim()
+    },
+    secrets: {}
+  };
+  const key = $('f-agent-key').value.trim();
+  if (key) body.secrets.agentApiKey = key;
+  const anthropicKey = $('f-anthropic-key').value.trim();
+  if (anthropicKey) body.secrets.anthropicApiKey = anthropicKey;
+  try {
+    const res = await api('/config', { method: 'PUT', body });
+    applyConfig(res);
+    toast(res.restartTriggered ? '配置已保存，云服务正在重启' : '配置已保存', 'ok');
+    refresh();
+  } catch (err) {
+    toast(`保存失败：${err.message}`, 'err');
+  }
+}
+
+async function startInstall() {
+  try {
+    await api('/install', { method: 'POST', body: {} });
+    toast('安装任务已启动', 'ok');
+    startInstallPoll();
+    refresh();
+  } catch (err) {
+    toast(`启动安装失败：${err.message}`, 'err');
+  }
+}
+
+function startInstallPoll() {
+  if (installPoll) return;
+  installPoll = setInterval(async () => {
+    try {
+      const job = await api('/install');
+      if (job && job.state) renderInstall(job);
+      if (job && (job.state === 'succeeded' || job.state === 'failed' || job.state === 'interrupted')) {
+        clearInterval(installPoll);
+        installPoll = null;
+        refresh();
+      }
+    } catch {
+      clearInterval(installPoll);
+      installPoll = null;
+    }
+  }, 1500);
+}
+
+async function cloudcliAction(path, label) {
+  try {
+    await api(path, { method: 'POST', body: {} });
+    toast(`${label}成功`, 'ok');
+  } catch (err) {
+    toast(`${label}失败：${err.message}`, 'err');
+  }
+  refresh();
+}
+
+function openCloudcli() {
+  const url = $('v-url').querySelector('a')?.dataset.open;
+  if (!url) return toast('CloudCLI 尚未运行', 'err');
+  $('workspace-url').textContent = url;
+  $('workspace-frame').src = url;
+  $('workspace').classList.add('open');
+}
+
+function closeWorkspace() {
+  $('workspace').classList.remove('open');
+  $('workspace-frame').src = 'about:blank';
+}
+
+async function probeCapabilities() {
+  try {
+    const data = await api('/agent/capabilities');
+    $('agent-result').textContent = JSON.stringify(data, null, 2);
+  } catch (err) {
+    $('agent-result').textContent = `探测失败：${err.message}`;
+  }
+}
+
+async function runAgent() {
+  const body = {
+    projectPath: $('t-project').value.trim(),
+    message: $('t-message').value.trim(),
+    provider: $('t-provider').value,
+    permissionMode: $('t-mode').value,
+    timeoutMs: 15 * 60 * 1000
+  };
+  if (!body.message) return toast('请填写任务描述', 'err');
+  $('agent-result').textContent = '提交中…';
+  try {
+    const data = await api('/agent/run', { method: 'POST', body });
+    $('agent-result').textContent = JSON.stringify(data, null, 2);
+    toast('任务已完成', 'ok');
+  } catch (err) {
+    $('agent-result').textContent = `提交失败：${err.message}`;
+    toast(`提交失败：${err.message}`, 'err');
+  }
+}
+
+$('btn-refresh').onclick = refresh;
+$('btn-reload').onclick = loadConfig;
+$('btn-save').onclick = saveConfig;
+$('btn-install').onclick = startInstall;
+$('btn-start').onclick = () => cloudcliAction('/start', '启动');
+$('btn-stop').onclick = () => cloudcliAction('/stop', '停止');
+$('btn-restart').onclick = () => cloudcliAction('/restart', '重启');
+$('btn-open').onclick = openCloudcli;
+$('btn-capabilities').onclick = probeCapabilities;
+$('btn-run').onclick = runAgent;
+$('btn-agent-repair').onclick = () => agentAction('/agents/repair');
+$('btn-agent-publish').onclick = () => agentAction('/agents/publish');
+$('btn-ws-close').onclick = closeWorkspace;
+$('btn-ws-reload').onclick = () => {
+  const frame = $('workspace-frame');
+  if (frame.src) frame.src = frame.src;
+};
+document.addEventListener('click', (e) => {
+  const open = e.target.closest('a[data-open]');
+  if (open) {
+    e.preventDefault();
+    $('workspace-url').textContent = open.dataset.open;
+    $('workspace-frame').src = open.dataset.open;
+    $('workspace').classList.add('open');
+  }
+});
+
+window.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'LWT_PLUGIN_ENV') {
+    // Platform-provided environment; useful for diagnostics only.
+    if (event.data.allocatedPort) $('v-pid').dataset.port = event.data.allocatedPort;
+  }
+});
+
+(async function init() {
+  await refresh();
+  await loadConfig();
+  const job = await api('/install').catch(() => null);
+  if (job && (job.state === 'running' || job.state === 'queued')) startInstallPoll();
+  pollTimer = setInterval(refresh, 5000);
+})();
+</script>
+</body>
+</html>
