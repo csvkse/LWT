@@ -38,7 +38,15 @@ public sealed record PluginIngressRoute
     }
 
     public IngressSecurityConfig Security { get; init; } = new();
-    public IngressFallbackConfig Fallback { get; init; } = new();
+
+    private IngressFallbackConfig? _fallback;
+
+    /// <summary>未授权/失败回落策略；缺省为空配置（等价于返回 401 / 502）。</summary>
+    public IngressFallbackConfig Fallback
+    {
+        get => _fallback ?? new();
+        init => _fallback = value;
+    }
 }
 
 public sealed record IngressMatchConfig

@@ -45,6 +45,24 @@ public class PluginIngressContractDefaultsTests
         Assert.True(route.Rewrite.Location);
         Assert.False(route.Rewrite.BodyRootRelative);
     }
+
+    [Fact]
+    public void ManifestWithoutFallback_CoercesToEmptyDefault()
+    {
+        const string json = """
+        { "manifestVersion": 3, "id": "nofallback", "name": "NoFallback",
+          "ingress": { "enabled": true, "routes": [ {
+            "name": "r", "match": { "path": "/" },
+            "target": { "type": "allocatedPort", "destination": "127.0.0.1:{port}", "stripPrefix": true },
+            "transport": { "mode": "subpath_proxy" } } ] } }
+        """;
+        var manifest = JsonSerializer.Deserialize(json, PluginJsonContext.Default.PluginManifest)!;
+        var route = manifest.Ingress!.Routes[0];
+        Assert.NotNull(route.Fallback);
+        // 兜底为空配置：取模型默认值，均落入中间件的默认 401 / 502 分支（非伪装回落）。
+        Assert.Equal("reject_json", route.Fallback.OnUnauthorized);
+        Assert.Equal("status_code_502", route.Fallback.OnFailure);
+    }
 }
 
 public class PluginGatewayRouteResolverTests
