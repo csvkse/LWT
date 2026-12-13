@@ -5,8 +5,7 @@
  * 0: Stopped, 1: Starting, 2: Running, 3: Crashed, 4: Backoff, 5: Degraded, 6: Disabled, 7: MissingRuntime
  */
 
-export const PLUGIN_STATE = {
-  STOPPED: 0,
+export const PLUGIN_STATE = { STOPPED: 0,
   STARTING: 1,
   RUNNING: 2,
   CRASHED: 3,
@@ -20,28 +19,28 @@ export const PLUGIN_STATE = {
 };
 
 export const RUNTIME_MAP = {
-  0: { label: 'Node.js', icon: '🟢', color: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' },
-  1: { label: 'Python', icon: '🐍', color: 'text-amber-400 border-amber-500/30 bg-amber-500/10' },
-  2: { label: '.NET AOT', icon: '⚡', color: 'text-purple-400 border-purple-500/30 bg-purple-500/10' },
-  3: { label: 'Bash', icon: '🐚', color: 'text-sky-400 border-sky-500/30 bg-sky-500/10' },
-  4: { label: 'PowerShell', icon: '💻', color: 'text-blue-400 border-blue-500/30 bg-blue-500/10' },
-  5: { label: 'Native', icon: '⚙️', color: 'text-slate-300 border-slate-500/30 bg-slate-500/10' },
-  6: { label: 'Go', icon: '🐹', color: 'text-cyan-400 border-cyan-500/30 bg-cyan-500/10' },
-  7: { label: 'Wasm', icon: '⚡', color: 'text-fuchsia-400 border-fuchsia-500/30 bg-fuchsia-500/10' },
+  0: { label: 'Node.js', icon: 'dot', color: 'text-success border-success/30 bg-success/10' },
+  1: { label: 'Python', icon: 'terminal', color: 'text-warning border-warning/30 bg-warning/10' },
+  2: { label: '.NET AOT', icon: 'zap', color: 'text-accent-soft border-accent/30 bg-accent/10' },
+  3: { label: 'Bash', icon: 'terminal', color: 'text-info border-info/30 bg-info/10' },
+  4: { label: 'PowerShell', icon: 'terminal', color: 'text-info border-info/30 bg-info/10' },
+  5: { label: 'Native', icon: 'settings', color: 'text-fg-secondary border-line-control/30 bg-fg-muted/10' },
+  6: { label: 'Go', icon: 'box', color: 'text-action-soft border-action/30 bg-action/10' },
+  7: { label: 'Wasm', icon: 'zap', color: 'text-accent-soft border-accent/30 bg-accent/10' },
 };
 
 export const STATE_META_MAP = {
-  0: { label: '已停止', color: 'bg-slate-700 text-slate-300', isAnimated: false },
-  1: { label: '启动中', color: 'bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse', isAnimated: true },
-  2: { label: '运行中', color: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40', isAnimated: false },
-  3: { label: '异常崩溃', color: 'bg-red-500/20 text-red-300 border border-red-500/40', isAnimated: false },
-  4: { label: '重试等待', color: 'bg-amber-700/30 text-amber-400 border border-amber-600/50', isAnimated: false },
-  5: { label: '降级', color: 'bg-amber-700/30 text-amber-400 border border-amber-600/50', isAnimated: false },
-  6: { label: '已禁用', color: 'bg-slate-700 text-slate-400', isAnimated: false },
-  7: { label: '缺少环境', color: 'bg-amber-500/20 text-amber-300 border border-amber-500/40', isAnimated: false },
-  8: { label: '缺少依赖', color: 'bg-rose-500/20 text-rose-300 border border-rose-500/40', isAnimated: false },
-  9: { label: '探测中', color: 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 animate-pulse', isAnimated: true },
-  10: { label: '排空中', color: 'bg-orange-500/20 text-orange-300 border border-orange-500/40 animate-pulse', isAnimated: true },
+  0: { label: '已停止', color: 'bg-surface-3 text-fg-secondary', isAnimated: false },
+  1: { label: '启动中', color: 'bg-warning/20 text-warning border border-warning/40 animate-pulse', isAnimated: true },
+  2: { label: '运行中', color: 'bg-success/20 text-success border border-success/40', isAnimated: false },
+  3: { label: '异常崩溃', color: 'bg-danger/20 text-danger border border-danger/40', isAnimated: false },
+  4: { label: '重试等待', color: 'bg-warning/20 text-warning border border-warning/50', isAnimated: false },
+  5: { label: '降级', color: 'bg-warning/20 text-warning border border-warning/50', isAnimated: false },
+  6: { label: '已禁用', color: 'bg-surface-3 text-fg-secondary', isAnimated: false },
+  7: { label: '缺少环境', color: 'bg-warning/20 text-warning border border-warning/40', isAnimated: false },
+  8: { label: '缺少依赖', color: 'bg-danger/20 text-danger border border-danger/40', isAnimated: false },
+  9: { label: '探测中', color: 'bg-info/20 text-info border border-info/40 animate-pulse', isAnimated: true },
+  10: { label: '排空中', color: 'bg-warning/20 text-warning border border-warning/40 animate-pulse', isAnimated: true },
 };
 
 export class PluginStateMachine {
@@ -113,7 +112,7 @@ export class PluginStateMachine {
     // 一次性脚本类
     if (plugin.profile !== 0) {
       return plugin.manifest?.enabled !== false
-        ? { label: '已就绪', color: 'bg-sky-500/20 text-sky-300 border border-sky-500/40', isAnimated: false }
+        ? { label: '已就绪', color: 'bg-info/20 text-info border border-info/40', isAnimated: false }
         : STATE_META_MAP[PLUGIN_STATE.DISABLED];
     }
 

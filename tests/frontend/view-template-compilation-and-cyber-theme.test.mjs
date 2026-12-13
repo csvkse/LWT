@@ -108,7 +108,7 @@ test('FE-E2E-03: BackupSyncView conforms strictly to Cyber Dark theme design tok
   assert.ok(content.includes('panel p-4'), 'BackupSyncView must use panel class for metric cards');
   assert.ok(content.includes('btn btn-primary'), 'BackupSyncView must use btn-primary class for primary actions');
   assert.ok(content.includes('data-table'), 'BackupSyncView must use data-table class for tables');
-  assert.ok(content.includes('border-cyber-line'), 'BackupSyncView must use border-cyber-line class');
+  assert.ok(content.includes('border-line-subtle'), 'BackupSyncView must use border-line-subtle semantic token class');
 });
 
 test('FE-E2E-04: BackupSyncView FilePicker event contracts are correctly wired', () => {

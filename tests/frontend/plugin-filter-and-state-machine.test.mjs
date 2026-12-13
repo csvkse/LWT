@@ -281,9 +281,9 @@ test('PLUGIN-THEME-01: PluginsView 搜索框及相关样式必须符合暗黑赛
   assert.equal(content.includes('bg-white'), false, 'PluginsView 严禁出现未经修饰的 bg-white');
 
   // 搜索框必须包含暗黑背景与赛博边框
-  assert.ok(content.includes('bg-slate-900/90'), '搜索输入框必须采用暗黑半透明底色 bg-slate-900/90');
-  assert.ok(content.includes('border-cyber-line/80'), '搜索输入框必须采用系统赛博边框 border-cyber-line/80');
-  assert.ok(content.includes('focus:border-cyan-400'), '搜索输入框聚焦时必须具有霓虹蓝光圈');
+  assert.ok(content.includes('bg-surface-1/90'), '搜索输入框必须采用暗黑半透明底色 bg-surface-1/90');
+  assert.ok(content.includes('border-line-subtle/80'), '搜索输入框必须采用系统边框 border-line-subtle/80');
+  assert.ok(content.includes('focus:border-action-hover'), '搜索输入框聚焦时必须具有主题色光圈');
   assert.ok(content.includes('searchKeyword'), '搜索框双向绑定 searchKeyword');
   assert.ok(content.includes('resetFilters()'), '空状态下必须提供重置筛选 resetFilters() 快捷入口');
 });

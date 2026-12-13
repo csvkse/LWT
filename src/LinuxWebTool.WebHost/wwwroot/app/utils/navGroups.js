@@ -1,14 +1,17 @@
-// 顶部导航逻辑分组（5 大核心入口）
+// 顶部导航逻辑分组（桌面端 5 大核心入口，顺序与既有行为保持一致）
 export const NAV_GROUPS = [
   {
     key: 'overview',
     label: '概览',
+    icon: 'home',
     path: '/',
     isDirect: true,
   },
   {
     key: 'ops',
     label: '运维控制',
+    icon: 'ops',
+    collectionPath: '/ops',
     children: [
       { path: '/remote-hosts', label: '远程主机', desc: '多协议远端服务器管理、终端与文件' },
       { path: '/terminal', label: 'Web 终端', desc: '网页交互式 PTY 终端会话' },
@@ -23,6 +26,8 @@ export const NAV_GROUPS = [
   {
     key: 'storage',
     label: '存储与媒体',
+    icon: 'folder',
+    collectionPath: '/storage',
     children: [
       { path: '/files', label: '文件管理', desc: '在线浏览、编辑与上传下载' },
       { path: '/mounts', label: '挂载管理', desc: 'SMB / WebDAV / Rclone 挂载' },
@@ -33,6 +38,8 @@ export const NAV_GROUPS = [
   {
     key: 'network',
     label: '网络与穿透',
+    icon: 'network',
+    collectionPath: '/network',
     children: [
       { path: '/gateway', label: '家庭网关', desc: 'YARP 反代与网站/端口转发' },
       { path: '/frp', label: 'FRP 穿透', desc: 'ProxyByCF 隧道 / 多线路 / 302代拉' },
@@ -42,6 +49,8 @@ export const NAV_GROUPS = [
   {
     key: 'security',
     label: '安全与审计',
+    icon: 'key',
+    collectionPath: '/security',
     children: [
       { path: '/keys', label: 'API 密钥', desc: 'REST & MCP 细粒度权限凭据' },
       { path: '/history', label: '执行历史', desc: '指令运行记录与历史输出' },
@@ -49,3 +58,43 @@ export const NAV_GROUPS = [
     ],
   },
 ];
+
+/**
+ * 移动端底部导航（5 个一级目的地，Hick 定律：24 项导航降为 5 项）。
+ *
+ * collection 型条目进入分组集合页（/ops、/network 等），集合页再列出该组 children；
+ * direct 型条目直接进入对应视图。
+ */
+export const PRIMARY_TABS = [
+  { key: 'overview', label: '概览', icon: 'home', path: '/', kind: 'direct' },
+  { key: 'terminal', label: '终端', icon: 'terminal', path: '/terminal', kind: 'direct' },
+  { key: 'files', label: '文件', icon: 'folder', path: '/files', kind: 'direct' },
+  { key: 'ops', label: '运维', icon: 'ops', path: '/ops', kind: 'collection', groupKey: 'ops' },
+  { key: 'network', label: '网络', icon: 'network', path: '/network', kind: 'collection', groupKey: 'network' },
+];
+
+/** 按 key 查找导航分组。 */
+export function findGroup(key) {
+  return NAV_GROUPS.find((group) => group.key === key) || null;
+}
+
+/** 判断路径是否属于某个分组（含集合页路径本身）。 */
+export function groupContainsPath(group, path) {
+  if (!group) return false;
+  if (group.isDirect) return group.path === path;
+  if (group.collectionPath && group.collectionPath === path) return true;
+  return Array.isArray(group.children) ? group.children.some((child) => child.path === path) : false;
+}
+
+/** 按路径查找所属的桌面端分组。 */
+export function findParentGroup(path) {
+  return NAV_GROUPS.find((group) => groupContainsPath(group, path)) || null;
+}
+
+/** 判断移动端 tab 是否为当前激活项。 */
+export function isTabActive(tab, path) {
+  if (!tab) return false;
+  if (tab.kind === 'direct') return path === tab.path;
+  if (path === tab.path) return true;
+  return groupContainsPath(findGroup(tab.groupKey), path);
+}

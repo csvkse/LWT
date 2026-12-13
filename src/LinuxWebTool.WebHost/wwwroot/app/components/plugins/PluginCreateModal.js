@@ -2,9 +2,11 @@ import { defineComponent, ref } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginCreateModal',
+  components: { AppIcon },
   props: {
     show: {
       type: Boolean,
@@ -122,31 +124,29 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/80 backdrop-blur-sm">
-      <div class="panel w-full max-w-xl p-5 border border-cyan-500/40 flex flex-col max-h-[90vh] shadow-2xl">
+    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-3 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="创建新插件">
+      <div class="panel w-full max-w-xl p-5 border border-action/40 flex flex-col max-h-[90vh] shadow-2xl">
         <!-- 头部 -->
-        <div class="flex items-center justify-between pb-3 border-b border-cyber-line/60">
+        <div class="flex items-center justify-between pb-3 border-b border-line-subtle/60">
           <div class="flex items-center gap-2">
             <span class="text-xl">✨</span>
             <div>
-              <h3 class="font-display font-semibold text-slate-100 text-sm">
+              <h3 class="font-display font-semibold text-fg-primary text-sm">
                 创建新插件
               </h3>
-              <div class="text-xs text-slate-400">
+              <div class="text-xs text-fg-secondary">
                 定义插件清单并脚手架快速生成代码
               </div>
             </div>
           </div>
-          <button type="button" class="btn-ghost p-1 text-slate-400 hover:text-white" @click="handleClose()">
-            ✕
-          </button>
+          <button type="button" class="btn-ghost p-1 text-fg-secondary hover:text-fg-primary" @click="handleClose()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
         <!-- 表单 -->
         <div class="py-4 space-y-3 overflow-y-auto flex-1 text-xs">
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="text-slate-300 font-medium">插件 ID (字母、数字、短横线):</label>
+              <label class="text-fg-secondary font-medium">插件 ID (字母、数字、短横线):</label>
               <input
                 v-model="form.id"
                 type="text"
@@ -155,7 +155,7 @@ export default defineComponent({
               />
             </div>
             <div>
-              <label class="text-slate-300 font-medium">显示名称:</label>
+              <label class="text-fg-secondary font-medium">显示名称:</label>
               <input
                 v-model="form.name"
                 type="text"
@@ -166,7 +166,7 @@ export default defineComponent({
           </div>
 
           <div>
-            <label class="text-slate-300 font-medium">描述说明:</label>
+            <label class="text-fg-secondary font-medium">描述说明:</label>
             <input
               v-model="form.description"
               type="text"
@@ -177,31 +177,31 @@ export default defineComponent({
 
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="text-slate-300 font-medium">执行轮廓 (Profile):</label>
+              <label class="text-fg-secondary font-medium">执行轮廓 (Profile):</label>
               <select v-model.number="form.profile" class="input-base text-xs w-full mt-1">
-                <option :value="0">⚡ 常驻微服务与守护 (Resident)</option>
-                <option :value="1">🔌 脚本轻量扩展 (OneShot)</option>
-                <option :value="2">🚀 动态按需微服务 (Serverless FaaS)</option>
-                <option :value="3">⚡ WebAssembly 微函数 (Wasm)</option>
+                <option :value="0"> 常驻微服务与守护 (Resident)</option>
+                <option :value="1"> 脚本轻量扩展 (OneShot)</option>
+                <option :value="2"> 动态按需微服务 (Serverless FaaS)</option>
+                <option :value="3"> WebAssembly 微函数 (Wasm)</option>
               </select>
             </div>
             <div>
-              <label class="text-slate-300 font-medium">运行语言 (Runtime):</label>
+              <label class="text-fg-secondary font-medium">运行语言 (Runtime):</label>
               <select v-model.number="form.runtime" class="input-base text-xs w-full mt-1" @change="onRuntimeChange()">
-                <option :value="1">🐍 Python 3</option>
-                <option :value="0">🟢 Node.js</option>
-                <option :value="6">🐹 Go</option>
-                <option :value="3">🐚 Bash</option>
-                <option :value="4">💻 PowerShell</option>
-                <option :value="2">⚡ .NET AOT</option>
-                <option :value="7">⚡ WebAssembly (Wasm)</option>
+                <option :value="1"> Python 3</option>
+                <option :value="0"> Node.js</option>
+                <option :value="6"> Go</option>
+                <option :value="3"> Bash</option>
+                <option :value="4"> PowerShell</option>
+                <option :value="2"> .NET AOT</option>
+                <option :value="7"> WebAssembly (Wasm)</option>
               </select>
             </div>
           </div>
 
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="text-slate-300 font-medium">入口文件名 (Entrypoint):</label>
+              <label class="text-fg-secondary font-medium">入口文件名 (Entrypoint):</label>
               <input
                 v-model="form.entrypoint"
                 type="text"
@@ -209,7 +209,7 @@ export default defineComponent({
               />
             </div>
             <div>
-              <label class="text-slate-300 font-medium">分类 (Category):</label>
+              <label class="text-fg-secondary font-medium">分类 (Category):</label>
               <input
                 v-model="form.category"
                 type="text"
@@ -220,30 +220,30 @@ export default defineComponent({
           </div>
 
           <!-- 常驻与 Serverless 模式高级选项 -->
-          <div v-if="form.profile === 0 || form.profile === 2" class="p-2.5 rounded bg-slate-900 border border-cyber-line/50 space-y-2">
-            <div class="font-semibold text-slate-300">{{ form.profile === 2 ? '按需微服务 (Serverless) 选项:' : '常驻守护选项:' }}</div>
+          <div v-if="form.profile === 0 || form.profile === 2" class="p-2.5 rounded bg-surface-1 border border-line-subtle/50 space-y-2">
+            <div class="font-semibold text-fg-secondary">{{ form.profile === 2 ? '按需微服务 (Serverless) 选项:' : '常驻守护选项:' }}</div>
             <div class="grid grid-cols-2 gap-2">
               <label class="flex items-center gap-1.5 cursor-pointer">
-                <input v-model="form.supportHttp" type="checkbox" class="rounded text-cyan-500" />
+                <input v-model="form.supportHttp" type="checkbox" class="rounded text-action" />
                 <span>对外暴露 HTTP 接口</span>
               </label>
               <label class="flex items-center gap-1.5 cursor-pointer">
-                <input v-model="form.autoRestart" type="checkbox" class="rounded text-cyan-500" />
+                <input v-model="form.autoRestart" type="checkbox" class="rounded text-action" />
                 <span>崩溃自动重启 (Supervisor)</span>
               </label>
             </div>
           </div>
 
           <!-- 存储开关 -->
-          <div class="p-2.5 rounded bg-slate-900 border border-cyber-line/50 space-y-2">
-            <div class="font-semibold text-slate-300">独立沙箱存储:</div>
+          <div class="p-2.5 rounded bg-surface-1 border border-line-subtle/50 space-y-2">
+            <div class="font-semibold text-fg-secondary">独立沙箱存储:</div>
             <div class="grid grid-cols-2 gap-2">
               <label class="flex items-center gap-1.5 cursor-pointer">
-                <input v-model="form.enableKv" type="checkbox" class="rounded text-cyan-500" />
+                <input v-model="form.enableKv" type="checkbox" class="rounded text-action" />
                 <span>启用 KV 键值数据库</span>
               </label>
               <label class="flex items-center gap-1.5 cursor-pointer">
-                <input v-model="form.enableSqlite" type="checkbox" class="rounded text-cyan-500" />
+                <input v-model="form.enableSqlite" type="checkbox" class="rounded text-action" />
                 <span>启用 SQLite 独立数据库</span>
               </label>
             </div>
@@ -251,7 +251,7 @@ export default defineComponent({
         </div>
 
         <!-- 底部 -->
-        <div class="pt-3 border-t border-cyber-line/50 flex items-center justify-end gap-2">
+        <div class="pt-3 border-t border-line-subtle/50 flex items-center justify-end gap-2">
           <button type="button" class="btn-ghost text-xs" :disabled="saving" @click="handleClose()">
             取消
           </button>
@@ -261,7 +261,7 @@ export default defineComponent({
             :disabled="saving"
             @click="handleCreate()"
           >
-            <span v-if="saving" class="animate-spin">⏳</span>
+            <span v-if="saving" class="animate-spin"><AppIcon name="clock" :size="16" /></span>
             <span>{{ saving ? '创建中...' : '确认创建' }}</span>
           </button>
         </div>

@@ -6,32 +6,10 @@ import { http, readTerminalTabs, saveTerminalTabs } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { openConfirm } from '../store/modal.js';
-
-// 参考 AITool 优化：Windows Terminal Campbell 经典高对比度配色
-// 解决 Windows PowerShell / CMD 默认 ANSI 颜色在暗色背景下对比度不足与发虚问题
-const CAMPBELL_THEME = {
-  background: '#0c0c0c',
-  foreground: '#cccccc',
-  cursor: '#38bdf8',
-  cursorAccent: '#0c0c0c',
-  selectionBackground: 'rgba(56, 189, 248, 0.28)',
-  black: '#0c0c0c',
-  red: '#c50f1f',
-  green: '#13a10e',
-  yellow: '#c19c00',
-  blue: '#0037da',
-  magenta: '#881798',
-  cyan: '#3a96dd',
-  white: '#cccccc',
-  brightBlack: '#767676',
-  brightRed: '#e74856',
-  brightGreen: '#16c60c',
-  brightYellow: '#f9f1a5',
-  brightBlue: '#3b78ff',
-  brightMagenta: '#b4009e',
-  brightCyan: '#61d6d6',
-  brightWhite: '#f2f2f2',
-};
+import TerminalKeyBar from '../components/TerminalKeyBar.js';
+import { useTerminalKeyInput } from '../composables/useTerminalKeyInput.js';
+import { TERMINAL_THEME } from '../utils/terminalTheme.js';
+import AppIcon from '../components/AppIcon.js';
 
 // 交互式输入提示匹配模式（参考 AITool）
 const PROMPT_PATTERNS = [
@@ -85,6 +63,7 @@ const WINDOWS_COMMANDS = [
 
 export default defineComponent({
   name: 'TerminalView',
+  components: { AppIcon, TerminalKeyBar },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -217,6 +196,28 @@ export default defineComponent({
     // tabRuntimes: Map<string, { term, fitAddon, ws, sessionId, containerEl, resizeObserver, awaitingTimer }>
     const tabRuntimes = new Map();
 
+    // 移动端软键栏：修饰键状态、DECCKM 实时判定与软键盘遮挡联动
+    const {
+      modifiers: keyModifiers,
+      showKeyBar,
+      applyKeyModifiers,
+      toggleModifier: toggleKeyModifier,
+      applicationCursorKeysActive,
+      sendKey: sendKeySequence,
+      paste: pasteToTerminal,
+      attachKeyboardInset,
+      detachKeyboardInset,
+    } = useTerminalKeyInput({
+      send: (sequence) => {
+        const runtime = tabRuntimes.get(activeTabId.value);
+        if (!runtime?.ws || runtime.ws.readyState !== WebSocket.OPEN) return false;
+        sendInput(runtime, sequence);
+        return true;
+      },
+      getTerminal: () => tabRuntimes.get(activeTabId.value)?.term || null,
+      onBlocked: () => toast.warning('当前终端未连接，无法发送按键'),
+    });
+
     const activeTab = computed(() => {
       return tabs.value.find((t) => t.id === activeTabId.value) || tabs.value[0];
     });
@@ -238,7 +239,7 @@ export default defineComponent({
         lineHeight: 1.25,
         cursorBlink: true,
         cursorStyle: 'block',
-        theme: CAMPBELL_THEME,
+        theme: TERMINAL_THEME,
         allowTransparency: false,
         convertEol: true,
       });
@@ -296,7 +297,7 @@ export default defineComponent({
       // 单例绑定用户键盘输入，避免重连时重复注册导致按键重复发送
       term.onData((dataChunk) => {
         if (runtime.ws && runtime.ws.readyState === WebSocket.OPEN) {
-          sendInput(runtime, dataChunk);
+          sendInput(runtime, applyKeyModifiers(dataChunk));
         }
       });
 
@@ -669,6 +670,8 @@ export default defineComponent({
       await refreshSessions();
       await refreshSupport();
       if (!disposed) listTimer = setInterval(() => refreshSessions(), 5000);
+      // 软键盘遮挡高度写入 CSS 变量，供 .terminal-keybar 定位；组件卸载时自动解绑。
+      attachKeyboardInset();
     });
 
     watch(() => [route.query.cwd, route.query.open, route.query.exec, route.query.target], () => {
@@ -683,6 +686,7 @@ export default defineComponent({
       disposed = true;
       rememberTabs();
       clearInterval(listTimer);
+      detachKeyboardInset();
       for (const [, runtime] of tabRuntimes.entries()) {
         if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer);
         if (runtime.awaitingTimer) clearTimeout(runtime.awaitingTimer);
@@ -720,12 +724,15 @@ export default defineComponent({
       capabilities, supportBusy, supportCheckedAt, supportError, refreshSupport, openCurrentDirectory, renameSession,
       isPrivilegedContainer,
       sessionBusy, renameDrafts,
+      // 移动端软键栏
+      showKeyBar, keyModifiers,
+      toggleKeyModifier, sendKeySequence, pasteToTerminal, applicationCursorKeysActive,
     };
   },
   template: `
-    <div class="space-y-3" :class="{ 'fixed inset-0 z-50 p-3 bg-cyber-bg flex flex-col space-y-2': isFullscreen }">
+    <div class="space-y-3" :class="{ 'fixed inset-0 z-dropdown p-3 bg-surface-0 flex flex-col space-y-2': isFullscreen }">
       <!-- 顶部控制栏与标签页 -->
-      <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-cyber-line p-2.5 rounded-lg">
+      <div class="flex flex-wrap items-center justify-between gap-2 bg-surface-1/90 border border-line-subtle p-2.5 rounded-lg">
         <!-- 标签页列表 -->
         <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5">
           <button
@@ -733,44 +740,44 @@ export default defineComponent({
             :key="tab.id"
             type="button"
             class="flex items-center gap-2 px-3 py-1.5 text-xs font-mono rounded border transition-colors cursor-pointer shrink-0"
-            :class="tab.id === activeTabId ? 'bg-slate-800 text-neon-soft border-neon/50 shadow-sm' : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:border-slate-700'"
+            :class="tab.id === activeTabId ? 'bg-surface-2 text-action-soft border-action/50 shadow-sm' : 'bg-surface-0/60 text-fg-secondary border-line-subtle hover:border-line-strong'"
             @click="switchTab(tab.id)"
           >
             <span
               class="w-2 h-2 rounded-full inline-block"
-              :class="tab.isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'"
+              :class="tab.isConnected ? 'bg-success animate-pulse' : 'bg-danger'"
             ></span>
             <span>{{ tab.title }}</span>
-            <span v-if="tab.target === 'host'" class="text-[9px] px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 font-mono border border-amber-500/30">宿主</span>
-            <span v-else-if="tab.target?.startsWith('docker:')" class="text-[9px] px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 font-mono border border-cyan-500/30">Docker</span>
+            <span v-if="tab.target === 'host'" class="text-xs px-1 py-0.2 rounded bg-warning/20 text-warning font-mono border border-warning/30">宿主</span>
+            <span v-else-if="tab.target?.startsWith('docker:')" class="text-xs px-1 py-0.2 rounded bg-action/20 text-action-soft font-mono border border-action/30">Docker</span>
             <span
               v-if="tabs.length > 1"
-              class="ml-1 text-slate-500 hover:text-rose-400 text-sm font-bold leading-none"
+              class="ml-1 text-fg-muted hover:text-danger text-sm font-bold leading-none"
               @click="closeTab(tab.id, $event)"
               title="关闭标签页"
             >&times;</span>
           </button>
           <button
             type="button"
-            class="btn btn-xs font-bold text-slate-400 hover:text-neon-soft px-2.5 py-1 shrink-0"
+            class="btn btn-xs font-bold text-fg-secondary text-action-soft px-2.5 py-1 shrink-0"
             @click="addTab()"
             title="新建容器终端"
           >+ 新建</button>
           <button
             v-if="isPrivilegedContainer"
             type="button"
-            class="btn btn-xs font-semibold border-amber-500/40 hover:border-amber-400 text-amber-300 px-2.5 py-1 shrink-0 flex items-center gap-1"
+            class="btn btn-xs font-semibold border-warning/40 hover:border-warning text-warning px-2.5 py-1 shrink-0 flex items-center gap-1"
             @click="addTab(undefined, 'host')"
             title="新建宿主透明穿透终端 (nsenter)"
           >
-            <span>🖥️</span>
+            <AppIcon name="server" :size="14" />
             <span>+ 宿主终端</span>
           </button>
 
           <!-- 交互式等待输入提示徽章（参考 AITool） -->
           <span
             v-if="activeTab && activeTab.awaitingInput"
-            class="ml-2 px-2 py-0.5 rounded text-[11px] bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse font-mono truncate max-w-[260px] shrink-0"
+            class="ml-2 px-2 py-0.5 rounded text-xs bg-warning/20 text-warning border border-warning/40 animate-pulse font-mono truncate max-w-[260px] shrink-0"
             :title="activeTab.awaitingInput"
           >
             ⏳ 等待输入: {{ activeTab.awaitingInput }}
@@ -799,20 +806,20 @@ export default defineComponent({
 
       <div v-if="showBackground" class="panel p-3 space-y-2 card-list-viewport">
         <div class="flex justify-between items-center"><span>后台终端</span><button class="btn btn-xs" :disabled="listBusy" @click="refreshSessions()">{{ listBusy ? '加载中…' : '刷新' }}</button></div>
-        <p class="text-xs text-slate-400">已使用终端断开后继续运行；未使用且空闲的终端会自动清理。服务或容器重启后会话结束。</p>
-        <p v-if="listError" class="text-xs text-rose-400">{{ listError }}</p>
-        <p v-if="!backgroundSessions.length" class="text-xs text-slate-400">没有后台会话</p>
-        <div v-for="session in backgroundSessions" :key="session.sessionId" class="flex flex-wrap items-center gap-2 border-t border-slate-700 py-2 text-xs">
+        <p class="text-xs text-fg-secondary">已使用终端断开后继续运行；未使用且空闲的终端会自动清理。服务或容器重启后会话结束。</p>
+        <p v-if="listError" class="text-xs text-danger">{{ listError }}</p>
+        <p v-if="!backgroundSessions.length" class="text-xs text-fg-secondary">没有后台会话</p>
+        <div v-for="session in backgroundSessions" :key="session.sessionId" class="flex flex-wrap items-center gap-2 border-t border-line-strong py-2 text-xs">
           <input class="input !w-36 !text-xs" v-model="renameDrafts[session.sessionId]" maxlength="80" aria-label="会话名称" @keyup.enter="renameSession(session)" />
           <button class="btn btn-xs" :disabled="sessionBusy" @click="renameSession(session)">保存名称</button>
           <span>{{ stateText(session.state) }} · PID {{ session.processId }}</span>
-          <span v-if="!session.nativePty" class="text-amber-300">管道回退 · 全屏与中断受限</span>
-          <span class="font-mono break-all text-slate-400">{{ session.workingDirectory || session.initialWorkingDirectory || '目录未知' }}{{ session.workingDirectory ? '' : '（初始目录）' }}</span>
+          <span v-if="!session.nativePty" class="text-warning">管道回退 · 全屏与中断受限</span>
+          <span class="font-mono break-all text-fg-secondary">{{ session.workingDirectory || session.initialWorkingDirectory || '目录未知' }}{{ session.workingDirectory ? '' : '（初始目录）' }}</span>
           <span>创建 {{ new Date(session.createdAt).toLocaleString() }} · 最近输入 {{ session.lastInputAt ? new Date(session.lastInputAt).toLocaleString() : '未输入' }}</span>
           <span v-if="session.state === 'Exited'">退出码 {{ session.exitCode ?? '未知' }}</span>
-          <span v-if="session.bufferTruncated" class="text-amber-300">历史输出已截断</span>
+          <span v-if="session.bufferTruncated" class="text-warning">历史输出已截断</span>
           <button class="btn btn-xs" :disabled="session.state === 'Exited'" @click="attachBackground(session)">重新连接</button>
-          <span v-if="session.hasUserInput && session.state !== 'Exited'" class="text-slate-400">自动保留</span>
+          <span v-if="session.hasUserInput && session.state !== 'Exited'" class="text-fg-secondary">自动保留</span>
           <button v-else-if="!session.hasUserInput" class="btn btn-xs" :disabled="sessionBusy || session.state === 'Exited'" @click="retainSession(session)">{{ session.keepAlive ? '取消保留' : '保留空会话' }}</button>
           <button class="btn btn-xs btn-danger" @click="endSession(session.sessionId)">结束</button>
         </div>
@@ -821,34 +828,34 @@ export default defineComponent({
       <div class="panel p-3 text-xs space-y-2">
         <div class="flex flex-wrap items-center gap-2"><span>终端环境<span v-if="capabilities"> · {{ capabilities.platform }} · {{ capabilities.nativePty ? '支持原生 PTY' : '管道模式' }}</span></span>
           <button class="btn btn-xs" :disabled="supportBusy" @click="refreshSupport(true)">{{ supportBusy ? '检测中…' : '检测环境' }}</button>
-          <span v-if="supportCheckedAt" class="text-slate-400">上次成功检测 {{ supportCheckedAt }}</span>
+          <span v-if="supportCheckedAt" class="text-fg-secondary">上次成功检测 {{ supportCheckedAt }}</span>
         </div>
-        <p v-if="supportError" role="alert" class="text-red-400">{{ supportError }}</p>
-        <p v-if="capabilities" class="text-slate-400">{{ capabilities.message }}</p>
+        <p v-if="supportError" role="alert" class="text-danger">{{ supportError }}</p>
+        <p v-if="capabilities" class="text-fg-secondary">{{ capabilities.message }}</p>
       </div>
 
       <!-- 快捷常用指令按钮栏（根据宿主环境可切换 Windows/Linux 指令） -->
-      <div class="flex items-center gap-1.5 flex-wrap text-xs text-slate-400 px-1">
+      <div class="flex items-center gap-1.5 flex-wrap text-xs text-fg-secondary px-1">
         <button
           type="button"
-          class="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 hover:border-cyan-500 transition-colors cursor-pointer"
+          class="text-xs px-2 py-0.5 rounded bg-surface-2 text-fg-secondary border border-line-strong hover:border-action transition-colors cursor-pointer"
           @click="toggleCommandSet()"
           :title="'点击切换快捷指令集（当前：' + (activeCommandSet === 'windows' ? 'Windows' : 'Linux') + '）'"
         >
-          ⚙ {{ activeCommandSet === 'windows' ? 'Windows 指令' : 'Linux 指令' }} ⇄
+          <AppIcon name="settings" :size="14" /> {{ activeCommandSet === 'windows' ? 'Windows 指令' : 'Linux 指令' }} <AppIcon name="shuffle" :size="12" />
         </button>
         <button
           v-for="item in displayedCommands"
           :key="item.label"
           type="button"
-          class="px-2 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/60 text-slate-300 font-mono text-[11px] transition-colors cursor-pointer"
+          class="px-2 py-0.5 rounded bg-surface-2/80 hover:bg-surface-3/80 border border-line-strong/60 text-fg-secondary font-mono text-xs transition-colors cursor-pointer"
           @click="runQuickCommand(item.cmd)"
         >
           {{ item.label }}
         </button>
         <button
           type="button"
-          class="px-2 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/60 text-slate-300 font-mono text-[11px] transition-colors cursor-pointer"
+          class="px-2 py-0.5 rounded bg-surface-2/80 hover:bg-surface-3/80 border border-line-strong/60 text-fg-secondary font-mono text-xs transition-colors cursor-pointer"
           title="清除当前显示和滚动历史，保留当前光标所在行"
           @click="clearOutput()"
         >清理屏幕</button>
@@ -856,12 +863,22 @@ export default defineComponent({
 
       <!-- 终端主显示区域 -->
       <div
-        class="border border-cyber-line rounded-lg overflow-hidden p-2 bg-[#0c0c0c] shadow-inner cursor-text"
-        :class="isFullscreen ? 'flex-1 w-full min-h-0' : 'h-[650px]'"
+        class="border border-line-subtle rounded-lg overflow-hidden p-2 bg-terminal shadow-inner cursor-text"
+        :class="[isFullscreen ? 'flex-1 w-full min-h-0' : 'h-[min(650px,65dvh)]', { 'terminal-keybar-space': showKeyBar }]"
         @click="focusCurrentTerm()"
       >
         <div ref="terminalHost" class="w-full h-full"></div>
       </div>
+
+      <!-- 移动端软键栏（触屏设备显示） -->
+      <TerminalKeyBar
+        v-if="showKeyBar"
+        :modifiers="keyModifiers"
+        :application-cursor-keys-getter="applicationCursorKeysActive"
+        @toggle-modifier="toggleKeyModifier"
+        @key="sendKeySequence"
+        @paste="pasteToTerminal"
+      />
     </div>
   `,
 });

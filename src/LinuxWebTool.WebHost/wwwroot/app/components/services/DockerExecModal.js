@@ -2,9 +2,11 @@ import { defineComponent, ref, watch } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'DockerExecModal',
+  components: { AppIcon },
   props: {
     container: { type: Object, default: null },
     visible: { type: Boolean, default: false },
@@ -96,30 +98,30 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="visible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div class="panel max-w-4xl w-full max-h-[90vh] flex flex-col border-cyan-500/40 shadow-2xl">
+    <div v-if="visible" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="容器命令执行">
+      <div class="panel max-w-4xl w-full max-h-[90vh] flex flex-col border-action/40 shadow-2xl">
         <!-- Header -->
-        <div class="p-3.5 border-b border-cyber-line/50 flex items-center justify-between">
+        <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <span class="text-base">⚡</span>
-            <span class="font-display font-semibold text-slate-100 text-sm">
+            <AppIcon class="text-base" name="zap" :size="16" />
+            <span class="font-display font-semibold text-fg-primary text-sm">
               容器命令单次执行 ({{ container?.names?.[0] || container?.id?.slice(0, 12) }})
             </span>
-            <span class="text-xs font-mono text-slate-400">[{{ container?.image }}]</span>
+            <span class="text-xs font-mono text-fg-secondary">[{{ container?.image }}]</span>
           </div>
-          <button type="button" class="btn btn-xs" @click="close()">✕ 关闭</button>
+          <button type="button" class="btn btn-xs" @click="close()"><AppIcon name="close" :size="14" /> 关闭</button>
         </div>
 
         <!-- Body -->
         <div class="p-4 flex-1 overflow-auto flex flex-col gap-3">
           <!-- Quick commands chips -->
           <div class="flex flex-wrap items-center gap-1.5">
-            <span class="text-xs text-slate-400 mr-1">快捷命令:</span>
+            <span class="text-xs text-fg-secondary mr-1">快捷命令:</span>
             <button
               v-for="qc in quickCommands"
               :key="qc.label"
               type="button"
-              class="btn btn-xs bg-cyber-panel/60 hover:border-cyan-400 text-cyan-300"
+              class="btn btn-xs bg-surface-1/60 hover:border-action-hover text-action-soft"
               :disabled="executing"
               @click="pickCommand(qc.cmd)"
             >
@@ -153,39 +155,39 @@ export default defineComponent({
               :disabled="executing || !command.trim()"
               @click="execute()"
             >
-              <span v-if="executing" class="animate-spin text-xs">⏳</span>
-              <span>{{ executing ? '执行中...' : '▶ 执行' }}</span>
+              <span v-if="executing" class="animate-spin text-xs"><AppIcon name="clock" :size="16" /></span>
+              <span>{{ executing ? '执行中...' : ' 执行' }}</span>
             </button>
           </div>
 
           <!-- Result Area -->
-          <div class="flex-1 flex flex-col border border-cyber-line/60 rounded bg-black/60 overflow-hidden min-h-[200px]">
-            <div class="px-3 py-1.5 bg-cyber-panel/80 border-b border-cyber-line/40 flex items-center justify-between text-xs">
+          <div class="flex-1 flex flex-col border border-line-subtle/60 rounded bg-surface-sunken-strong overflow-hidden min-h-[200px]">
+            <div class="px-3 py-1.5 bg-surface-1/80 border-b border-line-subtle/40 flex items-center justify-between text-xs">
               <div class="flex items-center gap-2">
-                <span class="text-slate-400 font-mono">执行结果</span>
+                <span class="text-fg-secondary font-mono">执行结果</span>
                 <span
                   v-if="lastResult"
-                  class="badge text-[10px] px-1.5 py-0.2"
-                  :class="lastResult.exitCode === 0 ? 'border-emerald-500/50 text-emerald-300 bg-emerald-500/10' : 'border-rose-500/50 text-rose-300 bg-rose-500/10'"
+                  class="badge text-xs px-1.5 py-0.2"
+                  :class="lastResult.exitCode === 0 ? 'border-success/50 text-success bg-success/10' : 'border-danger/50 text-danger bg-danger/10'"
                 >
                   退出码: {{ lastResult.exitCode }}
                 </span>
-                <span v-if="lastResult" class="text-slate-500 font-mono text-[10px]">
+                <span v-if="lastResult" class="text-fg-muted font-mono text-xs">
                   耗时: {{ lastResult.executionDurationMs }}ms
                 </span>
               </div>
               <div class="flex items-center gap-1.5">
                 <button
                   type="button"
-                  class="btn btn-xs text-[11px]"
+                  class="btn btn-xs text-xs"
                   :disabled="!lastResult"
                   @click="copyOutput()"
                 >
-                  📋 复制
+                  <AppIcon name="clipboard" :size="14" /> 复制
                 </button>
                 <button
                   type="button"
-                  class="btn btn-xs text-[11px]"
+                  class="btn btn-xs text-xs"
                   :disabled="!lastResult"
                   @click="lastResult = null"
                 >
@@ -195,12 +197,12 @@ export default defineComponent({
             </div>
 
             <div class="p-3 flex-1 overflow-auto">
-              <pre v-if="lastResult?.output" class="font-mono text-xs text-slate-200 whitespace-pre-wrap leading-relaxed select-text">{{ lastResult.output }}</pre>
-              <pre v-if="lastResult?.error" class="font-mono text-xs text-rose-300 whitespace-pre-wrap leading-relaxed select-text mt-2">{{ lastResult.error }}</pre>
-              <div v-if="!lastResult && !executing" class="text-slate-500 text-xs text-center py-12">
+              <pre v-if="lastResult?.output" class="font-mono text-xs text-fg-primary whitespace-pre-wrap leading-relaxed select-text">{{ lastResult.output }}</pre>
+              <pre v-if="lastResult?.error" class="font-mono text-xs text-danger whitespace-pre-wrap leading-relaxed select-text mt-2">{{ lastResult.error }}</pre>
+              <div v-if="!lastResult && !executing" class="text-fg-muted text-xs text-center py-12">
                 等待执行命令... 输入指令或点击快捷按钮立即执行
               </div>
-              <div v-if="executing" class="text-cyan-400 text-xs text-center py-12 animate-pulse">
+              <div v-if="executing" class="text-action text-xs text-center py-12 animate-pulse">
                 命令正在容器中执行，请稍候...
               </div>
             </div>
@@ -208,7 +210,7 @@ export default defineComponent({
         </div>
 
         <!-- Footer -->
-        <div class="p-3 border-t border-cyber-line/50 flex justify-end">
+        <div class="p-3 border-t border-line-subtle/50 flex justify-end">
           <button type="button" class="btn btn-xs" @click="close()">关闭</button>
         </div>
       </div>

@@ -2691,14 +2691,18 @@ public class ArchitectureTests
     public void LinuxArch081_ScrollbarStabilityAndAntiJitterGovernance()
     {
         // 1. 验证全局样式声明了 W3C scrollbar-gutter: stable 与 overflow-y: scroll 锁定视口槽位
-        var styleFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "style.css");
-        Assert.True(File.Exists(styleFile), "style.css 必须存在");
-        var styleContent = File.ReadAllText(styleFile);
+        // 令牌分层后，全局基线与通用组件分别落在 design-system/foundations.css 与 components.css。
+        var foundationsFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "design-system", "foundations.css");
+        Assert.True(File.Exists(foundationsFile), "design-system/foundations.css 必须存在");
+        var styleContent = File.ReadAllText(foundationsFile);
         Assert.Contains("scrollbar-gutter: stable", styleContent);
         Assert.Contains("overflow-y: scroll", styleContent);
 
         // 验证受控长列表容器 .list-viewport 同样配置了 scrollbar-gutter: stable
-        Assert.Matches(@"\.list-viewport\s*\{[^}]*scrollbar-gutter:\s*stable", styleContent);
+        var componentsFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "design-system", "components.css");
+        Assert.True(File.Exists(componentsFile), "design-system/components.css 必须存在");
+        var componentsContent = File.ReadAllText(componentsFile);
+        Assert.Matches(@"\.list-viewport\s*\{[^}]*scrollbar-gutter:\s*stable", componentsContent);
 
         // 2. 验证 PluginsView 加载中面板配置了视口高度保底占位 min-h-[45vh]，杜绝高度塌缩与视觉跳变
         var pluginsViewFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "views", "PluginsView.js");

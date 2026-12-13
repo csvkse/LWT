@@ -123,20 +123,25 @@ test('CONTAINER-GUARD-05: 生产全站代码健康度校验：所有前端模板
 });
 
 test('CONTAINER-GUARD-06: 全局样式表与长列表视口必须严格声明 scrollbar-gutter: stable 锁定轨道，防止横向跳动', () => {
-  const cssPath = path.resolve('src/LinuxWebTool.WebHost/wwwroot/app/style.css');
-  assert.ok(fs.existsSync(cssPath), 'style.css 必须存在');
-  const cssContent = fs.readFileSync(cssPath, 'utf8');
+  // 令牌分层后：滚动条基线在 foundations.css，列表视口契约在 components.css。
+  const foundationsPath = path.resolve('src/LinuxWebTool.WebHost/wwwroot/app/design-system/foundations.css');
+  const componentsPath = path.resolve('src/LinuxWebTool.WebHost/wwwroot/app/design-system/components.css');
+  assert.ok(fs.existsSync(foundationsPath), 'design-system/foundations.css 必须存在');
+  assert.ok(fs.existsSync(componentsPath), 'design-system/components.css 必须存在');
+
+  const foundations = fs.readFileSync(foundationsPath, 'utf8');
+  const components = fs.readFileSync(componentsPath, 'utf8');
 
   assert.ok(
-    cssContent.includes('scrollbar-gutter: stable'),
-    'style.css 必须声明 scrollbar-gutter: stable 锁定滚动条槽位'
+    foundations.includes('scrollbar-gutter: stable'),
+    'foundations.css 必须声明 scrollbar-gutter: stable 锁定滚动条槽位'
   );
   assert.ok(
-    cssContent.includes('overflow-y: scroll'),
-    'style.css 必须声明 html 容器 overflow-y: scroll 作为向下兼容兜底'
+    foundations.includes('overflow-y: scroll'),
+    'foundations.css 必须声明 html 容器 overflow-y: scroll 作为向下兼容兜底'
   );
   assert.match(
-    cssContent,
+    components,
     /\.list-viewport\s*\{[^}]*scrollbar-gutter:\s*stable/s,
     '.list-viewport 必须声明 scrollbar-gutter: stable 防止局部列表跳动'
   );

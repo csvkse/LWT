@@ -37,23 +37,23 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="h-44 border-t border-cyber-line/60 bg-slate-950 flex flex-col shrink-0">
-      <div class="px-3 py-1 bg-slate-900 border-b border-cyber-line/40 text-xs flex items-center justify-between text-slate-300">
+    <div class="h-44 border-t border-line-subtle/60 bg-surface-0 flex flex-col shrink-0">
+      <div class="px-3 py-1 bg-surface-1 border-b border-line-subtle/40 text-xs flex items-center justify-between text-fg-secondary">
         <span class="font-semibold flex items-center gap-1.5">
           <span>📟 调试与构建控制台</span>
-          <span v-if="result" class="text-[11px] font-mono text-slate-400">
+          <span v-if="result" class="text-xs font-mono text-fg-secondary">
             退出码: {{ result.exitCode ?? 0 }} | 耗时: {{ Math.round(result.durationMs || result.elapsedMs || 0) }}ms
           </span>
         </span>
-        <button type="button" class="btn-ghost text-[11px] p-0.5 text-slate-400 hover:text-slate-200" @click="$emit('clear')">
+        <button type="button" class="btn-ghost text-xs p-0.5 text-fg-secondary hover:text-fg-primary" @click="$emit('clear')">
           清除
         </button>
       </div>
       <div class="flex-1 p-2.5 overflow-y-auto font-mono text-xs space-y-1">
-        <div v-if="loading" class="text-amber-400 animate-pulse">{{ loadingText }}</div>
-        <div v-if="cleanOutput" class="text-slate-300 whitespace-pre-wrap">{{ cleanOutput }}</div>
-        <div v-if="cleanError" class="text-red-400 whitespace-pre-wrap">{{ cleanError }}</div>
-        <div v-if="!loading && !cleanOutput && !cleanError" class="text-slate-500 italic">
+        <div v-if="loading" class="text-warning animate-pulse">{{ loadingText }}</div>
+        <div v-if="cleanOutput" class="text-fg-secondary whitespace-pre-wrap">{{ cleanOutput }}</div>
+        <div v-if="cleanError" class="text-danger whitespace-pre-wrap">{{ cleanError }}</div>
+        <div v-if="!loading && !cleanOutput && !cleanError" class="text-fg-muted italic">
           （无标准输出或错误信息）
         </div>
       </div>

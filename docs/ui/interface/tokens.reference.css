@@ -1,0 +1,308 @@
+/* =============================================================
+ * LinuxWebTool · Design Tokens 参考实现
+ * 对应文档：docs/ui/interface/ui-interface-design-system-and-switch-plan.md
+ *
+ * 三层：Primitive → Semantic → Component
+ * 业务代码只允许消费 Semantic / Component 层。
+ * 所有对比度数值均按 WCAG 2.x 相对亮度公式实算，标注在注释中。
+ * ============================================================= */
+
+/* -------------------------------------------------------------
+ * 1. Primitive：中性阶
+ * 对比度基准为 surface-0 #070b11
+ * ------------------------------------------------------------- */
+:root {
+  --n-0: #070b11;   /* 1.00 */
+  --n-1: #0e1621;   /* 1.08 */
+  --n-2: #15202d;   /* 1.20 */
+  --n-3: #1c2939;   /* 1.34 */
+  --n-4: #243346;   /* 1.54 */
+  --n-5: #2d3d52;   /* 1.78 */
+  --n-6: #38495f;   /* 2.07 */
+  --n-7: #44576e;   /* 2.41 */
+  --n-8: #6b84a1;   /* 4.26 vs n-2 / 3.82 vs n-3 / 3.32 vs n-4（控件边界需 ≥3） */
+  --n-9: #93a5b8;   /* 5.83 vs n-3 / 5.08 vs n-4（元信息需 ≥4.5） */
+  --n-10: #b6c4d4;  /* 10.24 vs n-1 */
+  --n-11: #e9eff7;  /* 15.71 vs n-1 */
+
+  /* -----------------------------------------------------------
+   * 2. Primitive：主题阶 Cyan（H≈192°）
+   * 对比度基准 surface-1 #0e1621
+   * ----------------------------------------------------------- */
+  --theme-50:  #e8fbff;  /* 17.0 */
+  --theme-100: #c7f4fd;  /* 14.5 */
+  --theme-200: #93e9f7;  /* 13.19 */
+  --theme-300: #57d9ee;  /* 10.88 */
+  --theme-400: #22c6e0;  /*  8.85 */
+  --theme-500: #10a8c4;  /*  6.42 */
+  --theme-600: #0b879f;  /*  4.31 */
+  --theme-700: #0d6b7d;  /*  2.96（亮色主题用，白底 6.15） */
+  --theme-800: #105264;  /*  2.09 */
+  --theme-900: #0f4251;  /*  1.66 */
+  --theme-950: #082733;  /*  1.17 */
+
+  /* -----------------------------------------------------------
+   * 3. Primitive：强调阶 Violet（H≈262°）
+   * ----------------------------------------------------------- */
+  --accent-50:  #f1efff;
+  --accent-100: #e3ddff;
+  --accent-200: #c9beff;
+  --accent-300: #a996ff;  /* 7.35 */
+  --accent-400: #8b72f7;  /* 5.06 */
+  --accent-500: #7052e6;  /* 3.50 */
+  --accent-600: #5b3cc4;  /* 2.50（白字 7.27） */
+  --accent-700: #4a309e;  /* 1.91（亮色主题用，白底 9.51） */
+  --accent-800: #3c297d;
+  --accent-900: #322563;
+  --accent-950: #1c1440;
+
+  /* -----------------------------------------------------------
+   * 4. Primitive：状态阶
+   * ----------------------------------------------------------- */
+  --green-300: #34c98a;  --green-600: #1f8f5f;  --green-700: #177a50;
+  --amber-300: #e0a83a;  --amber-600: #a5741a;  --amber-700: #8f6210;
+  --red-300:   #ff8f8f;  --red-600:   #c0343a;  --red-700:   #b5303a;
+  --blue-300:  #6fb0ff;  --blue-600:  #2f6fd0;  --blue-700:  #1f5fae;
+
+  /* -----------------------------------------------------------
+   * 5. Primitive：字号阶（12px 起，无 9/10/11px）
+   * ----------------------------------------------------------- */
+  --font-display: 28px;
+  --font-h1: 20px;
+  --font-h2: 16px;
+  --font-h3: 14px;
+  --font-body: 14px;
+  --font-meta: 12px;
+  --font-micro: 12px;
+
+  --leading-display: 1.2;
+  --leading-h1: 1.3;
+  --leading-h2: 1.4;
+  --leading-h3: 1.45;
+  --leading-body: 1.55;
+  --leading-meta: 1.4;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 650;
+
+  --tracking-caps: 0.08em;
+
+  /* -----------------------------------------------------------
+   * 6. Primitive：间距阶（4pt 基）
+   * ----------------------------------------------------------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  /* -----------------------------------------------------------
+   * 7. Primitive：圆角阶（父 ≥ 子）
+   * ----------------------------------------------------------- */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+
+  /* -----------------------------------------------------------
+   * 8. Primitive：尺寸与动效
+   * ----------------------------------------------------------- */
+  --control-sm: 28px;
+  --control-md: 36px;
+  --control-lg: 44px;
+  --hit-min: 44px;
+  --hit-min-desktop: 24px;
+  --nav-height: 56px;
+  --tabbar-height: 56px;
+
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 240ms;
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* -----------------------------------------------------------
+   * 9. Primitive：海拔阶梯
+   * ----------------------------------------------------------- */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-nav: 40;
+  --z-fab: 41;
+  --z-overlay: 60;
+  --z-dropdown: 70;
+  --z-modal: 80;
+  --z-sheet: 85;
+  --z-toast: 90;
+  --z-command: 95;
+
+  /* -----------------------------------------------------------
+   * 10. Primitive：阴影（与表面、边框共同表达海拔）
+   * ----------------------------------------------------------- */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.6);
+}
+
+/* =============================================================
+ * Semantic：暗色（默认）
+ * 只在此处做主题映射；组件不得直接引用 Primitive。
+ * ============================================================= */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --surface-0: var(--n-0);
+  --surface-1: var(--n-1);
+  --surface-2: var(--n-2);
+  --surface-3: var(--n-3);
+  --surface-4: var(--n-4);
+
+  --border-subtle: #1b2836;   /* 1.21 vs surface-1 */
+  --border-default: #2a3a4c;  /* 1.56 vs surface-1 */
+  --border-strong: #41566d;   /* 2.40 vs surface-1 */
+  --border-control: var(--n-8); /* 3.82 vs surface-3 / 3.32 vs surface-4，满足 WCAG 1.4.11 */
+
+  --text-primary: var(--n-11);
+  --text-secondary: var(--n-10);
+  --text-muted: var(--n-9);     /* 5.08 vs surface-4，最深表面仍达标 */
+  --text-disabled: #5a6c80;     /* 2.38 vs surface-4，disabled 豁免；仍不承担正文 */
+  --text-inverse: #06121a;
+
+  --action-primary: var(--theme-500);
+  --action-primary-hover: var(--theme-400);
+  --action-primary-active: var(--theme-600);
+  --action-on-primary: var(--theme-950);   /* 5.50 on theme-500 */
+  --action-text: var(--theme-300);         /* 10.88 on surface-1 */
+  --action-surface: #112f3c;               /* theme-400 @14% over surface-1 */
+  --action-focus: var(--theme-400);        /* 8.85 on surface-1 */
+
+  --accent-primary: var(--accent-600);
+  --accent-text: var(--accent-300);        /* 7.35 on surface-1 */
+  --accent-surface: #222543;               /* accent-400 @16% over surface-1 */
+
+  --status-success: var(--green-300);
+  --status-success-solid: var(--green-600);
+  --status-success-surface: #132e2e;
+  --status-warning: var(--amber-300);
+  --status-warning-solid: var(--amber-600);
+  --status-warning-surface: #2a2822;
+  --status-danger: var(--red-300);
+  --status-danger-solid: var(--red-600);
+  --status-danger-surface: #2c1d27;
+  --status-info: var(--blue-300);
+  --status-info-solid: var(--blue-600);
+  --status-info-surface: #192a40;
+
+  --overlay-scrim: rgba(0, 0, 0, 0.6);
+  --scrim-strong: rgba(0, 0, 0, 0.7);
+}
+
+/* =============================================================
+ * Semantic：亮色（只改映射，组件不变）
+ * 实测（相对最深表面 surface-4 #dae3ef，最不利情形）：
+ *   text-primary 15.4 / secondary 8.0 / muted 4.78 / border-control 3.09
+ * ============================================================= */
+[data-theme='light'] {
+  color-scheme: light;
+
+  --surface-0: #f5f8fc;
+  --surface-1: #ffffff;
+  --surface-2: #f0f4fa;
+  --surface-3: #e6edf6;
+  --surface-4: #dae3ef;
+
+  --border-subtle: #e6edf6;
+  --border-default: #cdd8e4;
+  --border-strong: #a8b8c9;
+  --border-control: #6e8196;   /* 3.63 vs s2 / 3.40 vs s3 / 3.09 vs s4 */
+
+  --text-primary: #0b1724;
+  --text-secondary: #3a4c60;
+  --text-muted: #506377;       /* 5.61 vs s2 / 5.25 vs s3 / 4.78 vs s4 */
+  --text-disabled: #8496a9;    /* 3.04 vs s1，disabled 豁免 */
+  --text-inverse: #ffffff;
+
+  --action-primary: var(--theme-700);      /* 6.15 */
+  --action-primary-hover: var(--theme-600);
+  --action-primary-active: var(--theme-800);
+  --action-on-primary: #ffffff;
+  --action-text: var(--theme-700);
+  --action-surface: #e3f4f8;
+  --action-focus: var(--theme-600);
+
+  --accent-primary: var(--accent-700);     /* 9.51 */
+  --accent-text: var(--accent-700);
+  --accent-surface: #efeaff;
+
+  --status-success: var(--green-700);      /* 5.34 */
+  --status-success-solid: var(--green-700);
+  --status-success-surface: #e7f5ee;
+  --status-warning: var(--amber-700);      /* 5.35 */
+  --status-warning-solid: var(--amber-700);
+  --status-warning-surface: #fbf3e2;
+  --status-danger: var(--red-700);         /* 6.09 */
+  --status-danger-solid: var(--red-700);
+  --status-danger-surface: #fbeaea;
+  --status-info: var(--blue-700);          /* 6.35 */
+  --status-info-solid: var(--blue-700);
+  --status-info-surface: #e8f0fc;
+
+  --overlay-scrim: rgba(15, 23, 36, 0.45);
+  --scrim-strong: rgba(15, 23, 36, 0.6);
+}
+
+/* =============================================================
+ * Component：组件层令牌
+ * 组件层只引用 Semantic，不出现具体色值。
+ * ============================================================= */
+:root {
+  --btn-primary-bg: var(--action-primary);
+  --btn-primary-bg-hover: var(--action-primary-hover);
+  --btn-primary-bg-active: var(--action-primary-active);
+  --btn-primary-fg: var(--action-on-primary);
+
+  --btn-secondary-bg: var(--surface-2);
+  --btn-secondary-bg-hover: var(--surface-3);
+  --btn-secondary-fg: var(--text-primary);
+  --btn-secondary-border: var(--border-default);
+
+  --btn-ghost-fg: var(--text-secondary);
+  --btn-ghost-bg-hover: var(--surface-3);
+
+  --btn-danger-fg: var(--status-danger);
+  --btn-danger-border: var(--status-danger);
+  --btn-danger-bg-hover: var(--status-danger-surface);
+
+  --field-bg: var(--surface-2);
+  --field-border: var(--border-control);
+  --field-border-focus: var(--action-focus);
+  --field-fg: var(--text-primary);
+  --field-placeholder: var(--text-muted);
+  --field-error: var(--status-danger);
+
+  --card-bg: var(--surface-1);
+  --card-border: var(--border-subtle);
+  --card-radius: var(--radius-lg);
+
+  --dialog-bg: var(--surface-4);
+  --dialog-border: var(--border-default);
+  --dialog-radius: var(--radius-xl);
+
+  --table-header-fg: var(--text-muted);
+  --table-row-border: var(--border-subtle);
+  --table-row-hover: var(--surface-3);
+
+  --nav-bg: rgba(7, 11, 17, 0.92);
+  --nav-border: var(--border-subtle);
+}
+
+[data-theme='light'] {
+  --nav-bg: rgba(255, 255, 255, 0.94);
+}

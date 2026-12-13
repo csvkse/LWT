@@ -1,3 +1,39 @@
 {
-  "violations": {}
+  "violations": {
+    "FE-EMPTY-STATE": [
+      "views/ApiKeysView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/BackupSyncView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/CommandsView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/DashboardView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/EasyTierView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/FilesView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/FrpView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/GatewayView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/HistoryView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/LogsView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/PluginsView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/SchedulesView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/ServicesView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/SmbMountsView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/SystemStatusView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/TerminalView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/TranscodeView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）",
+      "views/WorkflowsView.js:存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）"
+    ],
+    "FE-PAGE-HEADING": [
+      "views/BackupSyncView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/CommandsView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/DashboardView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/HistoryView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/LogsView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/PluginsView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/SchedulesView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/ServicesView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/SmbMountsView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/SystemStatusView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/TerminalView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/TranscodeView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级",
+      "views/WorkflowsView.js:视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级"
+    ]
+  }
 }

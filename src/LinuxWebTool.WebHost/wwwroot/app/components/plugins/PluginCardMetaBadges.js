@@ -17,7 +17,7 @@ export default defineComponent({
         return {
           label: '源码构建',
           icon: '🔨',
-          badgeClass: 'bg-purple-500/10 border-purple-500/30 text-purple-300',
+          badgeClass: 'bg-accent/10 border-accent/30 text-accent-soft',
           title: '支持热重载与在线源码构建',
         };
       }
@@ -25,14 +25,14 @@ export default defineComponent({
         return {
           label: '预编译',
           icon: '📦',
-          badgeClass: 'bg-sky-500/10 border-sky-500/30 text-sky-300',
+          badgeClass: 'bg-info/10 border-info/30 text-info',
           title: '预构建 Native ELF / Wasm 二进制模块',
         };
       }
       return {
         label: '解释执行',
         icon: '⚡',
-        badgeClass: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300',
+        badgeClass: 'bg-success/10 border-success/30 text-success',
         title: '脚本解释执行模式',
       };
     });
@@ -47,7 +47,7 @@ export default defineComponent({
           return {
             label: 'HTTP',
             icon: '🌐',
-            badgeClass: 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300',
+            badgeClass: 'bg-action/10 border-action/30 text-action-soft',
             detail: props.plugin.allocatedPort ? `:${props.plugin.allocatedPort}` : '',
           };
         case 'Uds':
@@ -55,14 +55,14 @@ export default defineComponent({
           return {
             label: 'UDS',
             icon: '🔌',
-            badgeClass: 'bg-amber-500/10 border-amber-500/30 text-amber-300',
+            badgeClass: 'bg-warning/10 border-warning/30 text-warning',
             detail: 'IPC',
           };
         case 'WasmAbi':
           return {
             label: 'WasmAbi',
             icon: '⚡',
-            badgeClass: 'bg-fuchsia-500/10 border-fuchsia-500/30 text-fuchsia-300',
+            badgeClass: 'bg-accent/10 border-accent/30 text-accent-soft',
             detail: 'In-Proc',
           };
         case 'Cli':
@@ -70,7 +70,7 @@ export default defineComponent({
           return {
             label: 'CLI',
             icon: '💻',
-            badgeClass: 'bg-slate-800 border-slate-700 text-slate-300',
+            badgeClass: 'bg-surface-2 border-line-strong text-fg-secondary',
             detail: '',
           };
       }
@@ -88,7 +88,7 @@ export default defineComponent({
     <div class="flex items-center gap-1.5 flex-wrap">
       <!-- 生命周期徽标 -->
       <span
-        class="text-[10px] px-1.5 py-0.5 rounded border flex items-center gap-1 shrink-0 select-none font-mono"
+        class="text-xs px-1.5 py-0.5 rounded border flex items-center gap-1 shrink-0 select-none font-mono"
         :class="lifecycleMeta.badgeClass"
         :title="lifecycleMeta.title"
       >
@@ -98,7 +98,7 @@ export default defineComponent({
 
       <!-- 接入协议徽标 -->
       <span
-        class="text-[10px] px-1.5 py-0.5 rounded border flex items-center gap-1 shrink-0 select-none font-mono"
+        class="text-xs px-1.5 py-0.5 rounded border flex items-center gap-1 shrink-0 select-none font-mono"
         :class="protocolMeta.badgeClass"
         :title="'接入协议: ' + protocolMeta.label"
       >

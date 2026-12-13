@@ -4,6 +4,7 @@ import { API } from '../config.js';
 import { openConfirm } from '../store/modal.js';
 import { toast } from '../store/toast.js';
 import FilePicker from '../components/FilePicker.js';
+import AppIcon from '../components/AppIcon.js';
 import {
   formatBytes, formatDuration, formatTime, transcodeModeLabel, transcodeStatusMeta, transcodeTriggerLabel,
 } from '../utils/format.js';
@@ -20,7 +21,7 @@ const SUGGESTED_PATTERNS = '.mkv,.avi,.mov,.wmv,.flv,.ts,.m2ts,.mp4';
 
 export default defineComponent({
   name: 'TranscodeView',
-  components: { FilePicker },
+  components: { AppIcon, FilePicker },
   setup() {
     const tab = ref('submit');
     const ffmpeg = reactive({ available: false, version: '', message: '' });
@@ -100,8 +101,7 @@ export default defineComponent({
 
     async function loadFfmpeg() {
       const result = await http(API.transcode.detectFfmpeg);
-      if (result.ok && result.data && typeof result.data.available === 'boolean') {
-        Object.assign(ffmpeg, result.data);
+      if (result.ok && result.data && typeof result.data.available === 'boolean') { Object.assign(ffmpeg, result.data);
       } else if (!result.ok) {
         throw new Error(result.message || 'ffmpeg 状态检测失败');
       } else {
@@ -230,8 +230,7 @@ export default defineComponent({
     }
 
     // ---- 一次性提交 ----
-    function resetSubmit() {
-      Object.assign(submitForm, {
+    function resetSubmit() { Object.assign(submitForm, {
         sourcePath: '', presetId: presets.value[0]?.id || '', customArgs: '', outputContainer: 'mp4',
         outputMode: 1, filePatterns: SUGGESTED_PATTERNS, recursive: true, outputDir: '',
         useHardwareAccel: true, hardwareBackend: 'auto', isFullCommand: false,
@@ -624,8 +623,8 @@ export default defineComponent({
     }
 
     function watchStatus(rule) {
-      if (!rule.enabled) return { label: '已停用', dot: 'bg-slate-500', class: 'border-slate-600/60 text-slate-500' };
-      return { label: rule.mode === 1 ? '监听中(FSE)' : '监听中(轮询)', dot: 'bg-emerald-400', class: 'border-emerald-500/50 text-emerald-300' };
+      if (!rule.enabled) return { label: '已停用', dot: 'bg-fg-muted', class: 'border-line-strong/60 text-fg-muted' };
+      return { label: rule.mode === 1 ? '监听中(FSE)' : '监听中(轮询)', dot: 'bg-success', class: 'border-success/50 text-success' };
     }
 
     const totalPages = computed(() => Math.max(1, Math.ceil(jobTotal.value / jobQuery.pageSize)));
@@ -648,8 +647,7 @@ export default defineComponent({
       timer = null;
     });
 
-    return {
-      TABS, tab, ffmpeg, presets,
+    return { TABS, tab, ffmpeg, presets,
       picker, openPicker, onPickerSelect, onPickerClose,
       submitForm, submitting, submit, resetSubmit, syncPresetToArgs,
       jobs, jobTotal, jobQuery, jobLoading, actJobId, cancelJob, retryJob, clearFinished, goPage, totalPages,
@@ -665,49 +663,49 @@ export default defineComponent({
   template: `
     <div class="flex flex-col gap-4">
       <div class="flex flex-wrap items-center gap-2">
-        <h2 class="text-sm text-slate-400">FFmpeg 媒体转码</h2>
-        <span v-if="ffmpeg.available" class="badge border-emerald-500/50 text-emerald-300">● ffmpeg 可用</span>
-        <span v-else class="badge border-rose-500/50 text-rose-300">○ ffmpeg 不可用</span>
+        <h2 class="text-sm text-fg-secondary">FFmpeg 媒体转码</h2>
+        <span v-if="ffmpeg.available" class="badge border-success/50 text-success">● ffmpeg 可用</span>
+        <span v-else class="badge border-danger/50 text-danger">○ ffmpeg 不可用</span>
         <span v-if="ffmpeg.available && ffmpeg.hardwareReady"
-              class="badge border-cyan-500/50 text-cyan-300" title="已通过真实编码探针验证">⚡ 硬件加速可用</span>
+              class="badge border-action/50 text-action-soft" title="已通过真实编码探针验证">⚡ 硬件加速可用</span>
         <span v-if="ffmpeg.available && (!ffmpeg.hwEncoders || !ffmpeg.hwEncoders.length)"
-              class="badge border-slate-500/40 text-slate-400" title="未检测到可用的硬件视频编码器（需 GPU 直通，见文档）">○ 未检测到硬件加速</span>
+              class="badge border-line-control/40 text-fg-secondary" title="未检测到可用的硬件视频编码器（需 GPU 直通，见文档）">○ 未检测到硬件加速</span>
         <span v-if="ffmpeg.available && !ffmpeg.hardwareReady && ffmpeg.hwEncoders && ffmpeg.hwEncoders.length"
-              class="badge border-amber-500/50 text-amber-300" title="编码器存在，但真实编码探针未通过">△ 硬件驱动异常</span>
+              class="badge border-warning/50 text-warning" title="编码器存在，但真实编码探针未通过">△ 硬件驱动异常</span>
         <div class="ml-auto flex gap-1">
           <button v-for="t in TABS" :key="t.key" class="btn btn-xs"
                   :class="tab === t.key ? 'btn-primary' : ''" @click="tab = t.key">{{ t.label }}</button>
         </div>
       </div>
 
-      <div v-if="!ffmpeg.available" class="panel !border-rose-500/40 bg-rose-500/5 text-rose-200/90 text-xs leading-relaxed px-4 py-3">
+      <div v-if="!ffmpeg.available" class="panel !border-danger/40 bg-danger/5 text-danger text-xs leading-relaxed px-4 py-3">
         未检测到 ffmpeg，转码任务将无法执行。<br />
         Docker 镜像已内置；桌面部署请安装 ffmpeg（<code class="font-mono">apt install ffmpeg</code>/<code class="font-mono">brew install ffmpeg</code>/<code class="font-mono">winget install ffmpeg</code>）
         或通过环境变量 <code class="font-mono">Media__FfmpegPath</code> 指定绝对路径。<br />
-        <span v-if="ffmpeg.message" class="text-rose-300/70">{{ ffmpeg.message }}</span>
+        <span v-if="ffmpeg.message" class="text-danger">{{ ffmpeg.message }}</span>
       </div>
 
-      <div v-if="ffmpeg.available" class="panel p-3 text-xs text-slate-400">
+      <div v-if="ffmpeg.available" class="panel p-3 text-xs text-fg-secondary">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="text-slate-500">硬件加速：</span>
+          <span class="text-fg-muted">硬件加速：</span>
           <template v-if="ffmpeg.hwEncoders && ffmpeg.hwEncoders.length">
-            <span class="font-mono" :class="ffmpeg.hardwareReady ? 'text-cyan-300' : 'text-amber-300'">
+            <span class="font-mono" :class="ffmpeg.hardwareReady ? 'text-action-soft' : 'text-warning'">
               {{ (ffmpeg.hardwareReady && ffmpeg.hwBackends.length ? ffmpeg.hwBackends : ffmpeg.hwEncoders).join(' · ') }}
             </span>
-            <span class="text-slate-600">{{ ffmpeg.hardwareReady ? '（真实编码探针已通过）' : '（真实编码探针未通过，仍会回退软件编码）' }}</span>
+            <span class="text-fg-muted">{{ ffmpeg.hardwareReady ? '（真实编码探针已通过）' : '（真实编码探针未通过，仍会回退软件编码）' }}</span>
           </template>
-          <span v-else class="text-slate-600">当前环境未检测到硬件编码器，将使用软件编码（libx264/libx265）。GPU 直通见 README「GPU（NVIDIA/Intel/AMD）」节。</span>
+          <span v-else class="text-fg-muted">当前环境未检测到硬件编码器，将使用软件编码（libx264/libx265）。GPU 直通见 README「GPU（NVIDIA/Intel/AMD）」节。</span>
         </div>
         <div v-if="ffmpeg.gpuName || ffmpeg.gpuDriverVersion" class="mt-2 flex flex-wrap items-center gap-x-2">
-          <span class="text-slate-500">GPU：</span>
-          <span class="font-mono text-slate-300">{{ [ffmpeg.gpuName, ffmpeg.gpuDriverVersion, ffmpeg.gpuDevice].filter(Boolean).join(' / ') }}</span>
+          <span class="text-fg-muted">GPU：</span>
+          <span class="font-mono text-fg-secondary">{{ [ffmpeg.gpuName, ffmpeg.gpuDriverVersion, ffmpeg.gpuDevice].filter(Boolean).join(' / ') }}</span>
         </div>
         <div v-if="ffmpeg.available && !ffmpeg.hardwareReady && ffmpeg.hardwareMessage"
-             class="mt-2 rounded border border-amber-500/30 bg-amber-500/5 px-2 py-1 text-amber-200/90">
+             class="mt-2 rounded border border-warning/30 bg-warning/5 px-2 py-1 text-warning">
           {{ ffmpeg.hardwareMessage }}
         </div>
       </div>
-      <div v-if="loadError" class="panel !border-amber-500/40 bg-amber-500/5 text-amber-200/90 text-xs px-4 py-3 flex items-center gap-3">
+      <div v-if="loadError" class="panel !border-warning/40 bg-warning/5 text-warning text-xs px-4 py-3 flex items-center gap-3">
         <span>{{ loadError }}</span>
         <button class="btn btn-xs ml-auto" @click="loadAll()">重试</button>
       </div>
@@ -715,23 +713,23 @@ export default defineComponent({
       <!-- ============ 一次性转码 ============ -->
       <div v-show="tab === 'submit'" class="panel p-4 flex flex-col gap-3 max-w-3xl">
         <label class="block">
-          <span class="text-xs text-slate-500 mb-1 block">源文件 / 源文件夹（服务器本地可访问路径）*</span>
+          <span class="text-xs text-fg-muted mb-1 block">源文件 / 源文件夹（服务器本地可访问路径）*</span>
           <div class="flex gap-2">
             <input class="input font-mono flex-1" v-model="submitForm.sourcePath" placeholder="/mnt/media/movies 或 /mnt/media/file.mkv" @change="syncPresetToArgs()" />
-            <button class="btn btn-xs" title="可视化选择文件或文件夹" @click="openPicker('any', 'source', submitForm.sourcePath || '/')">📂 选择</button>
+            <button class="btn btn-xs" title="可视化选择文件或文件夹" @click="openPicker('any', 'source', submitForm.sourcePath || '/')"><AppIcon name="folderOpen" :size="14" /> 选择</button>
           </div>
-          <p class="text-[11px] text-slate-600 mt-1">文件 → 单任务；文件夹 → 按扩展名过滤批量入队。路径直接在运行该服务的机器上解析。</p>
+          <p class="text-xs text-fg-muted mt-1">文件 → 单任务；文件夹 → 按扩展名过滤批量入队。路径直接在运行该服务的机器上解析。</p>
         </label>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label class="block">
-            <span class="text-xs text-slate-500 mb-1 block">转码预设（或下方自定义参数）</span>
+            <span class="text-xs text-fg-muted mb-1 block">转码预设（或下方自定义参数）</span>
             <select class="input" v-model="submitForm.presetId" @change="syncPresetToArgs()">
               <option value="">使用自定义参数</option>
               <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.name }}（{{ p.container }}）</option>
             </select>
           </label>
           <label class="block">
-            <span class="text-xs text-slate-500 mb-1 block">输出模式</span>
+            <span class="text-xs text-fg-muted mb-1 block">输出模式</span>
             <select class="input" v-model="submitForm.outputMode">
               <option :value="0">替换源文件（先转临时文件，成功后删除源）</option>
               <option :value="1">并存（保留源文件，重名自动加序号）</option>
@@ -739,34 +737,34 @@ export default defineComponent({
           </label>
         </div>
         <label class="block">
-          <span class="text-xs text-slate-500 mb-1 block" v-if="!submitForm.isFullCommand">自定义 ffmpeg 参数（使用自定义参数时生效，{input}/{output} 之外的中间段）</span>
-          <span class="text-xs text-slate-500 mb-1 block" v-else>完整 ffmpeg 命令（含 -i 输入与输出路径；进度/输出规划/硬件加速均不生效）</span>
+          <span class="text-xs text-fg-muted mb-1 block" v-if="!submitForm.isFullCommand">自定义 ffmpeg 参数（使用自定义参数时生效，{input}/{output} 之外的中间段）</span>
+          <span class="text-xs text-fg-muted mb-1 block" v-else>完整 ffmpeg 命令（含 -i 输入与输出路径；进度/输出规划/硬件加速均不生效）</span>
           <input class="input font-mono" v-model="submitForm.customArgs"
                  :placeholder="submitForm.isFullCommand ? 'ffmpeg -i /in.mp4 -c:v libx264 -crf 20 /out.mp4' : '-c:v libx264 -crf 20 -c:a aac -b:a 128k'" />
         </label>
-        <label class="flex items-center gap-2 text-sm text-slate-400">
-          <input type="checkbox" v-model="submitForm.isFullCommand" class="accent-cyan-400" @change="syncPresetToArgs()" /> 高级：完整命令模式
+        <label class="flex items-center gap-2 text-sm text-fg-secondary">
+          <input type="checkbox" v-model="submitForm.isFullCommand" class="accent-action" @change="syncPresetToArgs()" /> 高级：完整命令模式
         </label>
-        <div v-if="submitForm.isFullCommand" class="text-[10px] text-amber-300/80 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 -mt-1">
+        <div v-if="submitForm.isFullCommand" class="text-xs text-warning px-3 py-2 rounded-lg border border-warning/30 bg-warning/10 -mt-1">
           ⚠ 完整命令模式由你自写整条命令（含输入与输出路径）：系统不注入「-progress pipe:1」因此<b>进度百分比不可用</b>；
           不规划输出（替换/并存失效），也不删除源文件；硬件加速开关与后端选择<b>不生效</b>。系统仅在任务队列记录命令与退出码/错误日志。
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <label v-if="submitForm.customArgs && !submitForm.isFullCommand" class="block">
-            <span class="text-xs text-slate-500 mb-1 block">输出扩展名 *</span>
+            <span class="text-xs text-fg-muted mb-1 block">输出扩展名 *</span>
             <input class="input font-mono" v-model="submitForm.outputContainer" placeholder="mp4 / mkv / mp3" />
           </label>
           <label class="block">
-            <span class="text-xs text-slate-500 mb-1 block">源为文件夹时的扩展名过滤</span>
+            <span class="text-xs text-fg-muted mb-1 block">源为文件夹时的扩展名过滤</span>
             <input class="input font-mono" v-model="submitForm.filePatterns" placeholder=".mkv,.avi,.mov" />
           </label>
           <label class="block">
-            <span class="text-xs text-slate-500 mb-1 block">输出目录（留空=源目录）</span>
+            <span class="text-xs text-fg-muted mb-1 block">输出目录（留空=源目录）</span>
             <input class="input font-mono" v-model="submitForm.outputDir" placeholder="/mnt/media/out" />
           </label>
         </div>
-        <label class="flex items-center gap-2 text-sm text-slate-400">
-          <input type="checkbox" v-model="submitForm.useHardwareAccel" class="accent-cyan-400" @change="syncPresetToArgs()" /> ⚡ 使用硬件加速
+        <label class="flex items-center gap-2 text-sm text-fg-secondary">
+          <input type="checkbox" v-model="submitForm.useHardwareAccel" class="accent-action" @change="syncPresetToArgs()" /> ⚡ 使用硬件加速
           <select v-model="submitForm.hardwareBackend" class="input input-sm w-auto !w-36 py-1 text-xs" @change="syncPresetToArgs()"
                   :title="ffmpeg.hwBackends && ffmpeg.hwBackends.length ? '就绪后端：' + ffmpeg.hwBackends.join(' · ') : ''">
             <option value="auto">auto（按硬件自动选）</option>
@@ -775,7 +773,7 @@ export default defineComponent({
             <option value="vaapi">vaapi（Intel/AMD）</option>
             <option value="v4l2m2m">v4l2m2m</option>
           </select>
-          <span class="text-[10px] text-slate-600 truncate" :title="ffmpeg.hwEncoders && ffmpeg.hwEncoders.length ? '当前环境支持：' + ffmpeg.hwEncoders.join(' · ') : '当前环境未检测到硬件编码器，将使用软件编码'">
+          <span class="text-xs text-fg-muted truncate" :title="ffmpeg.hwEncoders && ffmpeg.hwEncoders.length ? '当前环境支持：' + ffmpeg.hwEncoders.join(' · ') : '当前环境未检测到硬件编码器，将使用软件编码'">
             （{{
               ffmpeg.hwEncoders && ffmpeg.hwEncoders.length
                 ? '检测到 ' + ffmpeg.hwEncoders.length + ' 个硬件编码器，软件预设将自动映射'
@@ -783,8 +781,8 @@ export default defineComponent({
             }}）{{ ffmpeg.hwBackends && ffmpeg.hwBackends.length ? ' · 就绪：' + ffmpeg.hwBackends.join('/') : '' }}
           </span>
         </label>
-        <label class="flex items-center gap-2 text-sm text-slate-400">
-          <input type="checkbox" v-model="submitForm.recursive" class="accent-cyan-400" /> 包含子文件夹（仅文件夹模式）
+        <label class="flex items-center gap-2 text-sm text-fg-secondary">
+          <input type="checkbox" v-model="submitForm.recursive" class="accent-action" /> 包含子文件夹（仅文件夹模式）
         </label>
         <div class="flex justify-end gap-2 mt-1">
           <button class="btn" @click="resetSubmit()">重置</button>
@@ -804,7 +802,7 @@ export default defineComponent({
             <option value="4">已取消</option>
             <option value="5">中断</option>
           </select>
-          <span class="text-xs text-slate-500">共 {{ jobTotal }} 个任务</span>
+          <span class="text-xs text-fg-muted">共 {{ jobTotal }} 个任务</span>
           <div class="ml-auto flex gap-2">
             <button class="btn btn-xs" @click="loadJobs()">刷新</button>
             <button class="btn btn-xs btn-danger" @click="clearFinished()">清理已结束</button>
@@ -825,33 +823,33 @@ export default defineComponent({
               </tr>
             </thead>
             <tbody>
-              <tr v-if="!jobs.length && !jobLoading"><td colspan="8" class="text-slate-600 py-8 text-center">暂无转码任务，切换到「一次性转码」提交</td></tr>
+              <tr v-if="!jobs.length && !jobLoading"><td colspan="8" class="text-fg-muted py-8 text-center">暂无转码任务，切换到「一次性转码」提交</td></tr>
               <tr v-for="job in jobs" :key="job.id">
                 <td><span class="badge" :class="transcodeStatusMeta(job.status).class">{{ transcodeStatusMeta(job.status).label }}</span></td>
                 <td class="max-w-[14rem]">
-                  <div class="truncate font-mono text-xs text-cyan-300/80" :title="job.sourcePath">{{ job.sourcePath }}</div>
-                  <div v-if="job.sourceSizeBytes" class="text-[10px] text-slate-600">{{ formatBytes(job.sourceSizeBytes) }}</div>
+                  <div class="truncate font-mono text-xs text-action-soft" :title="job.sourcePath">{{ job.sourcePath }}</div>
+                  <div v-if="job.sourceSizeBytes" class="text-xs text-fg-muted">{{ formatBytes(job.sourceSizeBytes) }}</div>
                 </td>
-                <td class="max-w-[10rem] truncate font-mono text-xs text-slate-400" :title="job.outputPath">{{ job.outputPath || '—' }}</td>
-                <td class="text-xs text-slate-400">
+                <td class="max-w-[10rem] truncate font-mono text-xs text-fg-secondary" :title="job.outputPath">{{ job.outputPath || '—' }}</td>
+                <td class="text-xs text-fg-secondary">
                   {{ job.presetName || (job.customArgs ? '自定义' : '—') }}
-                  <span class="ml-1 badge align-middle" :class="job.usedHardwareAccel ? 'border-cyan-500/50 text-cyan-300' : 'border-slate-500/40 text-slate-400'"
+                  <span class="ml-1 badge align-middle" :class="job.usedHardwareAccel ? 'border-action/50 text-action-soft' : 'border-line-control/40 text-fg-secondary'"
                         :title="job.usedHardwareAccel ? '本次实际使用硬件编码器' : ((job.fallbackReason) || (job.useHardwareAccel ? '请求了加速但回退为软件编码' : '未启用硬件加速'))">
                     {{ job.usedHardwareAccel ? '⚡硬件' : '软件' }}
                   </span>
                 </td>
                 <td class="min-w-[6rem]">
                   <div class="flex items-center gap-2">
-                    <div class="h-1.5 flex-1 rounded bg-slate-800 overflow-hidden">
-                      <div class="h-full" :class="job.status === 1 ? 'bg-cyan-400' : 'bg-slate-600'"
+                    <div class="h-1.5 flex-1 rounded bg-surface-2 overflow-hidden">
+                      <div class="h-full" :class="job.status === 1 ? 'bg-action' : 'bg-surface-3'"
                            :style="{ width: (job.progress || 0) + '%' }"></div>
                     </div>
-                    <span class="text-[10px] text-slate-500 whitespace-nowrap">{{ (job.progress || 0).toFixed(1) }}%<template v-if="job.speedText"> · {{ job.speedText }}</template></span>
+                    <span class="text-xs text-fg-muted whitespace-nowrap">{{ (job.progress || 0).toFixed(1) }}%<template v-if="job.speedText"> · {{ job.speedText }}</template></span>
                   </div>
-                  <div v-if="job.errorOutput" class="text-[10px] text-rose-300/80 truncate max-w-[12rem] mt-0.5" :title="job.errorOutput">{{ job.errorOutput }}</div>
+                  <div v-if="job.errorOutput" class="text-xs text-danger truncate max-w-[12rem] mt-0.5" :title="job.errorOutput">{{ job.errorOutput }}</div>
                 </td>
-                <td class="text-xs text-slate-500 whitespace-nowrap">{{ transcodeTriggerLabel(job.trigger) }}</td>
-                <td class="text-[10px] text-slate-500 whitespace-nowrap">{{ formatTime(job.startTime || job.queueTime) }}</td>
+                <td class="text-xs text-fg-muted whitespace-nowrap">{{ transcodeTriggerLabel(job.trigger) }}</td>
+                <td class="text-xs text-fg-muted whitespace-nowrap">{{ formatTime(job.startTime || job.queueTime) }}</td>
                 <td class="text-right whitespace-nowrap">
                   <div class="inline-flex items-center gap-1.5">
                     <button v-if="job.commandLine" class="btn btn-xs" title="查看实际执行的 ffmpeg 命令" @click="showCommand(job)">命令</button>
@@ -867,7 +865,7 @@ export default defineComponent({
             </tbody>
           </table>
         </div>
-        <div class="flex items-center justify-between text-sm text-slate-500">
+        <div class="flex items-center justify-between text-sm text-fg-muted">
           <span></span>
           <div class="flex items-center gap-2">
             <button class="btn btn-xs" :disabled="jobQuery.page <= 1" @click="goPage(-1)">上一页</button>
@@ -880,40 +878,40 @@ export default defineComponent({
       <!-- ============ 转码预设 ============ -->
       <div v-show="tab === 'presets'" class="flex flex-col gap-3">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="text-xs text-slate-500">预设用于一键配置 ffmpeg 参数；内置预设可编辑、可删除。</span>
+          <span class="text-xs text-fg-muted">预设用于一键配置 ffmpeg 参数；内置预设可编辑、可删除。</span>
           <div class="ml-auto flex gap-1.5">
-            <button class="btn btn-xs" title="导出全部预设为 JSON 文件" @click="exportPresets()">⬇ 导出</button>
-            <button class="btn btn-xs" title="从 JSON 文件导入预设" @click="triggerImport()">⬆ 导入</button>
-            <button class="btn btn-primary" @click="openPresetCreate()">＋ 新建预设</button>
+            <button class="btn btn-xs" title="导出全部预设为 JSON 文件" @click="exportPresets()"><AppIcon name="download" :size="14" /> 导出</button>
+            <button class="btn btn-xs" title="从 JSON 文件导入预设" @click="triggerImport()"><AppIcon name="upload" :size="14" /> 导入</button>
+            <button class="btn btn-primary" @click="openPresetCreate()"><AppIcon name="plus" :size="14" /> 新建预设</button>
             <input ref="importInput" type="file" accept=".json" class="hidden" @change="onImportFile($event)" />
           </div>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div v-for="p in presets" :key="p.id" class="panel p-4 flex flex-col gap-2">
             <div class="flex items-center gap-2">
-              <h3 class="text-sm font-medium text-slate-200">{{ p.name }}
-                <span v-if="p.isBuiltin" class="badge border-violet-500/50 text-violet-300 !text-[0.625rem]">内置</span>
+              <h3 class="text-sm font-medium text-fg-primary">{{ p.name }}
+                <span v-if="p.isBuiltin" class="badge border-accent/50 text-accent-soft !text-[0.625rem]">内置</span>
               </h3>
               <div class="ml-auto flex gap-1">
                 <button class="btn btn-xs" @click="openPresetEdit(p)">编辑</button>
                 <button class="btn btn-xs btn-danger" @click="removePreset(p)">删除</button>
               </div>
             </div>
-            <div class="font-mono text-xs text-cyan-300/90 break-all">[{{ p.container }}]
+            <div class="font-mono text-xs text-action-soft break-all">[{{ p.container }}]
               {{ p.videoCodec ? '-c:v ' + p.videoCodec + (p.videoQuality != null ? ' -crf ' + p.videoQuality : '') : '-vn' }}
               {{ p.audioCodec ? ' | ' + (p.audioCodec === 'copy' ? '-c:a copy' : '-c:a ' + p.audioCodec + (p.audioBitrate ? ' -b:a ' + p.audioBitrate : '')) : ' | -an' }}
             </div>
-            <p v-if="p.description" class="text-xs text-slate-500">{{ p.description }}</p>
+            <p v-if="p.description" class="text-xs text-fg-muted">{{ p.description }}</p>
           </div>
-          <div v-if="!presets.length" class="text-slate-600 text-sm py-8 text-center">暂无预设，点右上角「新建预设」</div>
+          <div v-if="!presets.length" class="text-fg-muted text-sm py-8 text-center">暂无预设，点右上角「新建预设」</div>
         </div>
       </div>
 
       <!-- ============ 监听规则 ============ -->
       <div v-show="tab === 'watch'" class="flex flex-col gap-3">
         <div class="flex items-center flex-wrap gap-2">
-          <span class="text-xs text-slate-500">监听文件夹，新增匹配文件后自动入队转码。网络挂载盘（SMB）请用轮询模式。</span>
-          <button class="btn btn-primary ml-auto" @click="openWatchCreate()">＋ 新建监听规则</button>
+          <span class="text-xs text-fg-muted">监听文件夹，新增匹配文件后自动入队转码。网络挂载盘（SMB）请用轮询模式。</span>
+          <button class="btn btn-primary ml-auto" @click="openWatchCreate()"><AppIcon name="plus" :size="14" /> 新建监听规则</button>
         </div>
         <div class="panel overflow-x-auto">
           <table class="data-table min-w-[56rem]">
@@ -931,20 +929,20 @@ export default defineComponent({
               </tr>
             </thead>
             <tbody>
-              <tr v-if="!watchRules.length"><td colspan="9" class="text-slate-600 py-8 text-center">暂无监听规则</td></tr>
+              <tr v-if="!watchRules.length"><td colspan="9" class="text-fg-muted py-8 text-center">暂无监听规则</td></tr>
               <tr v-for="rule in watchRules" :key="rule.id">
                 <td><span class="badge" :class="watchStatus(rule).class"><span class="inline-block w-1.5 h-1.5 rounded-full mr-1.5 align-middle" :class="watchStatus(rule).dot"></span>{{ watchStatus(rule).label }}</span></td>
-                <td class="text-slate-200">{{ rule.name }}</td>
-                <td class="max-w-[14rem] truncate font-mono text-xs text-cyan-300/80" :title="rule.watchPath">{{ rule.watchPath }}</td>
-                <td class="max-w-[10rem] truncate text-xs text-slate-500" :title="rule.filePatterns">{{ rule.filePatterns || '默认全集' }}</td>
-                <td class="text-slate-400 text-xs">{{ presetById(rule.presetId)?.name || '—' }}</td>
-                <td class="text-xs text-slate-500 whitespace-nowrap">{{ transcodeModeLabel(rule.outputMode) }}<template v-if="rule.recursive"> · 递归</template></td>
-                <td class="text-xs text-slate-500 whitespace-nowrap">{{ rule.mode === 1 ? '文件事件' : '轮询 ' + rule.pollSeconds + 's' }}</td>
-                <td class="text-[10px] text-slate-500 whitespace-nowrap">{{ formatTime(rule.lastScanTime) }}</td>
+                <td class="text-fg-primary">{{ rule.name }}</td>
+                <td class="max-w-[14rem] truncate font-mono text-xs text-action-soft" :title="rule.watchPath">{{ rule.watchPath }}</td>
+                <td class="max-w-[10rem] truncate text-xs text-fg-muted" :title="rule.filePatterns">{{ rule.filePatterns || '默认全集' }}</td>
+                <td class="text-fg-secondary text-xs">{{ presetById(rule.presetId)?.name || '—' }}</td>
+                <td class="text-xs text-fg-muted whitespace-nowrap">{{ transcodeModeLabel(rule.outputMode) }}<template v-if="rule.recursive"> · 递归</template></td>
+                <td class="text-xs text-fg-muted whitespace-nowrap">{{ rule.mode === 1 ? '文件事件' : '轮询 ' + rule.pollSeconds + 's' }}</td>
+                <td class="text-xs text-fg-muted whitespace-nowrap">{{ formatTime(rule.lastScanTime) }}</td>
                 <td class="text-right whitespace-nowrap">
                   <div class="inline-flex items-center gap-1.5">
-                    <button class="badge" :class="rule.enabled ? 'border-emerald-500/50 text-emerald-300' : 'border-slate-600/60 text-slate-500'"
-                            @click="toggleWatch(rule)">{{ rule.enabled ? '● 启用' : '○ 停用' }}</button>
+                    <button class="badge" :class="rule.enabled ? 'border-success/50 text-success' : 'border-line-strong/60 text-fg-muted'"
+                            @click="toggleWatch(rule)"><AppIcon name="dot" :size="16" />{{ rule.enabled ? ' 启用' : ' 停用' }}</button>
                     <button class="btn btn-xs" @click="openWatchEdit(rule)">编辑</button>
                     <button class="btn btn-xs btn-danger" @click="removeWatch(rule)">删除</button>
                   </div>
@@ -956,21 +954,21 @@ export default defineComponent({
       </div>
 
       <!-- ============ 预设编辑弹窗 ============ -->
-      <div v-if="showPresetEditor" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-lg p-5 max-h-[90vh] overflow-y-auto" style="background: rgba(13, 21, 38, 0.97)">
-          <h3 class="font-display text-base text-neon-soft mb-4">{{ editingPresetId ? '编辑预设' : '新建预设' }}</h3>
+      <div v-if="showPresetEditor" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="转码预设编辑器">
+        <div class="panel w-full max-w-lg p-5 max-h-[90vh] overflow-y-auto">
+          <h3 class="font-display text-base text-action-soft mb-4">{{ editingPresetId ? '编辑预设' : '新建预设' }}</h3>
           <div class="flex flex-col gap-3">
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">预设名称 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">预设名称 *</span>
               <input class="input" v-model="presetForm.name" placeholder="例如：MP4 H.264 高清" />
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">输出格式 / 扩展名 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">输出格式 / 扩展名 *</span>
               <input class="input font-mono" v-model="presetForm.container" placeholder="mp4 / mkv / mp3" />
             </label>
             <div class="grid grid-cols-2 gap-3">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">视频编解码（空=去视频提取音频；可填硬件编码器如 h264_nvenc）</span>
+                <span class="text-xs text-fg-muted mb-1 block">视频编解码（空=去视频提取音频；可填硬件编码器如 h264_nvenc）</span>
                 <input class="input font-mono" list="preset-codec-list" v-model="presetForm.videoCodec"
                        placeholder="libx264 / h264_nvenc / copy / 空" />
                 <datalist id="preset-codec-list">
@@ -978,28 +976,28 @@ export default defineComponent({
                 </datalist>
               </label>
               <label v-if="presetForm.videoCodec && presetForm.videoCodec !== 'copy'" class="block">
-                <span class="text-xs text-slate-500 mb-1 block">CRF 质量（0~51）</span>
+                <span class="text-xs text-fg-muted mb-1 block">CRF 质量（0~51）</span>
                 <input class="input" type="number" min="0" max="51" v-model="presetForm.videoQuality" />
               </label>
             </div>
             <div class="grid grid-cols-2 gap-3">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">音频编解码（空=去音频）</span>
+                <span class="text-xs text-fg-muted mb-1 block">音频编解码（空=去音频）</span>
                 <select class="input" v-model="presetForm.audioCodec">
                   <option v-for="c in presetAudioOptions" :key="c" :value="c">{{ c || '（去音频）' }}</option>
                 </select>
               </label>
               <label v-if="presetForm.audioCodec && presetForm.audioCodec !== 'copy'" class="block">
-                <span class="text-xs text-slate-500 mb-1 block">音频码率</span>
+                <span class="text-xs text-fg-muted mb-1 block">音频码率</span>
                 <input class="input font-mono" v-model="presetForm.audioBitrate" placeholder="128k / 192k" />
               </label>
             </div>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">额外 ffmpeg 参数（附加在输出前）</span>
+              <span class="text-xs text-fg-muted mb-1 block">额外 ffmpeg 参数（附加在输出前）</span>
               <input class="input font-mono" v-model="presetForm.extraArgs" placeholder="-movflags +faststart -preset medium" />
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">备注</span>
+              <span class="text-xs text-fg-muted mb-1 block">备注</span>
               <input class="input" v-model="presetForm.description" />
             </label>
           </div>
@@ -1011,41 +1009,41 @@ export default defineComponent({
       </div>
 
       <!-- ============ 监听规则编辑弹窗 ============ -->
-      <div v-if="showWatchEditor" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-lg p-5 max-h-[90vh] overflow-auto" style="background: rgba(13, 21, 38, 0.97)">
-          <h3 class="font-display text-base text-neon-soft mb-4">{{ editingWatchId ? '编辑监听规则' : '新建监听规则' }}</h3>
+      <div v-if="showWatchEditor" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="转码预设编辑器">
+        <div class="panel w-full max-w-lg p-5 max-h-[90vh] overflow-auto">
+          <h3 class="font-display text-base text-action-soft mb-4">{{ editingWatchId ? '编辑监听规则' : '新建监听规则' }}</h3>
           <div class="flex flex-col gap-3">
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">规则名称 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">规则名称 *</span>
               <input class="input" v-model="watchForm.name" placeholder="例如：下载目录自动转码" />
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">监听目录 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">监听目录 *</span>
               <div class="flex gap-2">
                 <input class="input font-mono flex-1" v-model="watchForm.watchPath" placeholder="/mnt/media/movies" />
-                <button class="btn btn-xs" title="可视化选择" @click="openPicker('folder', 'watch', watchForm.watchPath || '/')">📂 选择</button>
+                <button class="btn btn-xs" title="可视化选择" @click="openPicker('folder', 'watch', watchForm.watchPath || '/')"><AppIcon name="folderOpen" :size="14" /> 选择</button>
               </div>
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">扩展名过滤</span>
+              <span class="text-xs text-fg-muted mb-1 block">扩展名过滤</span>
               <input class="input font-mono" v-model="watchForm.filePatterns" placeholder=".mkv,.avi,.mov" />
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">转码预设 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">转码预设 *</span>
               <select class="input" v-model="watchForm.presetId">
                 <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.name }}（{{ p.container }}）</option>
               </select>
             </label>
             <div class="grid grid-cols-2 gap-3">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">输出模式</span>
+                <span class="text-xs text-fg-muted mb-1 block">输出模式</span>
                 <select class="input" v-model="watchForm.outputMode">
                   <option :value="0">替换源文件</option>
                   <option :value="1">并存</option>
                 </select>
               </label>
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">扫描方式</span>
+                <span class="text-xs text-fg-muted mb-1 block">扫描方式</span>
                 <select class="input" v-model="watchForm.mode">
                   <option :value="0">轮询（网络盘 / SMB，推荐）</option>
                   <option :value="1">文件事件（仅本地盘实时）</option>
@@ -1054,18 +1052,18 @@ export default defineComponent({
             </div>
             <div class="grid grid-cols-2 gap-3">
               <label v-if="watchForm.mode === 0" class="block">
-                <span class="text-xs text-slate-500 mb-1 block">轮询间隔（秒，最小 30）</span>
+                <span class="text-xs text-fg-muted mb-1 block">轮询间隔（秒，最小 30）</span>
                 <input class="input" type="number" min="30" max="86400" v-model="watchForm.pollSeconds" />
               </label>
-              <label class="flex items-center gap-2 text-sm text-slate-400 mt-5">
-                <input type="checkbox" v-model="watchForm.recursive" class="accent-cyan-400" /> 包含子目录
+              <label class="flex items-center gap-2 text-sm text-fg-secondary mt-5">
+                <input type="checkbox" v-model="watchForm.recursive" class="accent-action" /> 包含子目录
               </label>
             </div>
-            <label class="flex items-center gap-2 text-sm text-slate-400">
-              <input type="checkbox" v-model="watchForm.enabled" class="accent-cyan-400" /> 创建后启用
+            <label class="flex items-center gap-2 text-sm text-fg-secondary">
+              <input type="checkbox" v-model="watchForm.enabled" class="accent-action" /> 创建后启用
             </label>
-            <label class="flex items-center gap-2 text-sm text-slate-400">
-              <input type="checkbox" v-model="watchForm.useHardwareAccel" class="accent-cyan-400" /> ⚡ 使用硬件加速
+            <label class="flex items-center gap-2 text-sm text-fg-secondary">
+              <input type="checkbox" v-model="watchForm.useHardwareAccel" class="accent-action" /> ⚡ 使用硬件加速
               <select v-model="watchForm.hardwareBackend" class="input input-sm w-auto !w-36 py-1 text-xs"
                       :title="ffmpeg.hwBackends && ffmpeg.hwBackends.length ? '就绪后端：' + ffmpeg.hwBackends.join(' · ') : ''">
                 <option value="auto">auto（按硬件自动选）</option>
@@ -1074,7 +1072,7 @@ export default defineComponent({
                 <option value="vaapi">vaapi（Intel/AMD）</option>
                 <option value="v4l2m2m">v4l2m2m</option>
               </select>
-              <span class="text-[10px] text-slate-600">（{{ ffmpeg.hwEncoders && ffmpeg.hwEncoders.length ? '检测到 ' + ffmpeg.hwEncoders.length + ' 个硬件编码器' : '未检测到，将回退软件编码' }}）</span>
+              <span class="text-xs text-fg-muted">（{{ ffmpeg.hwEncoders && ffmpeg.hwEncoders.length ? '检测到 ' + ffmpeg.hwEncoders.length + ' 个硬件编码器' : '未检测到，将回退软件编码' }}）</span>
             </label>
           </div>
           <div class="flex justify-end gap-2 mt-5">
@@ -1088,21 +1086,21 @@ export default defineComponent({
                   @select="onPickerSelect" @close="onPickerClose" />
 
       <!-- 实际转码命令查看弹窗 -->
-      <div v-if="commandView.show" class="fixed inset-0 z-[85] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-           @click.self="commandView.show = false">
-        <div class="panel w-full max-w-3xl p-5 max-h-[88vh] flex flex-col" style="background: rgba(13, 21, 38, 0.97)">
+      <div v-if="commandView.show" class="fixed inset-0 z-sheet flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4"
+           @click.self="commandView.show = false" role="dialog" aria-modal="true" aria-label="实际转码命令">
+        <div class="panel w-full max-w-3xl p-5 max-h-[88vh] flex flex-col">
           <div class="flex items-center gap-2 mb-3">
-            <h3 class="font-display text-base text-neon-soft">实际转码命令</h3>
-            <span class="text-xs text-slate-500 truncate flex-1" :title="commandView.label">{{ commandView.label }}</span>
-            <button class="btn btn-xs ml-auto" @click="commandView.show = false">✕</button>
+            <h3 class="font-display text-base text-action-soft">实际转码命令</h3>
+            <span class="text-xs text-fg-muted truncate flex-1" :title="commandView.label">{{ commandView.label }}</span>
+            <button class="btn btn-xs ml-auto" @click="commandView.show = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
-          <div v-if="commandView.fallbackReason" class="mb-2 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300">
+          <div v-if="commandView.fallbackReason" class="mb-2 px-3 py-2 rounded-lg border border-warning/40 bg-warning/10 text-xs text-warning">
             ⚠ 已回退：{{ commandView.fallbackReason }}
           </div>
-          <pre v-if="commandView.fallbackFrom" class="flex-1 overflow-auto text-xs font-mono leading-relaxed p-3 bg-black/40 rounded-lg border border-cyber-line/40 whitespace-pre-wrap break-all mt-1">
-            <span class="block text-slate-500 mb-1">——— 回退前的硬件命令（实际未执行）———</span>{{ commandView.fallbackFrom }}
+          <pre v-if="commandView.fallbackFrom" class="flex-1 overflow-auto text-xs font-mono leading-relaxed p-3 bg-surface-sunken rounded-lg border border-line-subtle/40 whitespace-pre-wrap break-all mt-1">
+            <span class="block text-fg-muted mb-1">——— 回退前的硬件命令（实际未执行）———</span>{{ commandView.fallbackFrom }}
           </pre>
-          <pre class="flex-1 overflow-auto text-xs font-mono leading-relaxed p-3 bg-black/40 rounded-lg border border-cyber-line/40 whitespace-pre-wrap break-all mt-1">{{ commandView.command }}</pre>
+          <pre class="flex-1 overflow-auto text-xs font-mono leading-relaxed p-3 bg-surface-sunken rounded-lg border border-line-subtle/40 whitespace-pre-wrap break-all mt-1">{{ commandView.command }}</pre>
           <div class="flex justify-end gap-2 mt-3">
             <button class="btn" @click="commandView.show = false">关闭</button>
           </div>

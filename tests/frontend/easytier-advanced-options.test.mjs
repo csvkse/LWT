@@ -28,6 +28,7 @@ async function loadView(config = null, edit = false) {
     '../config.js': { API: { easytier: { nodes: '/nodes', nodeItem: id => `/nodes/${id}`, availablePort: '/port' } } },
     '../store/toast.js': { toast: { error() {}, info() {}, success() {} } },
     '../utils/format.js': { formatBytes: value => String(value) },
+    '../components/AppIcon.js': { default: defineComponent({ name: 'AppIcon', props: { name: String, size: [Number, String], label: String }, template: '<svg></svg>' }) },
   };
   await view.link(specifier => {
     const values = exportsByModule[specifier];

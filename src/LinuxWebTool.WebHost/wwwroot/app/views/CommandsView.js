@@ -4,6 +4,7 @@ import { API } from '../config.js';
 import { openConfirm } from '../store/modal.js';
 import { toast } from '../store/toast.js';
 import { copyText, formatDuration, formatTime } from '../utils/format.js';
+import AppIcon from '../components/AppIcon.js';
 
 const NEW_GROUP = '__new__';
 
@@ -16,6 +17,7 @@ echo "hello, $1"`;
 
 export default defineComponent({
   name: 'CommandsView',
+  components: { AppIcon },
   setup() {
     const groups = ref([]);
     const commands = ref([]);
@@ -414,7 +416,7 @@ export default defineComponent({
     <div class="grid grid-cols-1 lg:grid-cols-[14rem_1fr] gap-4">
       <aside class="panel p-3 flex flex-row lg:flex-col gap-1 overflow-x-auto lg:overflow-x-visible">
         <button class="text-left text-sm rounded-lg px-3 py-1.5 transition whitespace-nowrap"
-                :class="!activeGroupId ? 'bg-neon/10 text-neon-soft' : 'text-slate-400 hover:text-slate-200'"
+                :class="!activeGroupId ? 'bg-action/10 text-action-soft' : 'text-fg-secondary hover:text-fg-primary'"
                 @click="selectGroup('')">全部指令</button>
         <div v-for="group in groups" :key="group.id" class="flex items-center gap-1 group/item">
           <template v-if="renamingId === group.id">
@@ -422,45 +424,45 @@ export default defineComponent({
           </template>
           <template v-else>
             <button class="text-left text-sm rounded-lg px-3 py-1.5 transition flex items-center justify-between gap-2 whitespace-nowrap"
-                    :class="activeGroupId === group.id ? 'bg-neon/10 text-neon-soft' : 'text-slate-400 hover:text-slate-200'"
+                    :class="activeGroupId === group.id ? 'bg-action/10 text-action-soft' : 'text-fg-secondary hover:text-fg-primary'"
                     @click="selectGroup(group.id)">
               <span class="truncate max-w-[8rem] lg:max-w-none">{{ group.name }}</span>
-              <span class="text-xs text-slate-600">{{ group.usageCount }}</span>
+              <span class="text-xs text-fg-muted">{{ group.usageCount }}</span>
             </button>
-            <button class="text-slate-600 hover:text-cyan-300 text-xs shrink-0" title="重命名" @click="startRename(group)">✎</button>
-            <button class="text-slate-600 hover:text-rose-300 text-xs shrink-0" title="删除" @click="removeGroup(group)">✕</button>
+            <button class="text-fg-muted hover:text-action-soft text-xs shrink-0" title="重命名" @click="startRename(group)" aria-label="编辑"><AppIcon name="edit" :size="16" /></button>
+            <button class="text-fg-muted hover:text-danger text-xs shrink-0" title="删除" @click="removeGroup(group)" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </template>
         </div>
-        <div class="flex gap-1 shrink-0 lg:mt-2 lg:pt-2 lg:border-t lg:border-cyber-line/60 lg:w-full">
+        <div class="flex gap-1 shrink-0 lg:mt-2 lg:pt-2 lg:border-t border-line-subtle/60 lg:w-full">
           <input class="input !py-1 text-xs !w-36 lg:!w-auto" v-model="renameText" placeholder="新建分组…" @keyup.enter="createGroup()" />
-          <button class="btn btn-xs shrink-0" @click="createGroup()">＋</button>
+          <button class="btn btn-xs shrink-0" @click="createGroup()"><AppIcon name="plus" :size="14" /></button>
         </div>
       </aside>
 
       <section class="flex flex-col gap-4 min-w-0">
         <div class="panel p-4">
           <div class="flex items-center justify-between mb-2">
-            <h3 class="text-sm text-slate-300 font-medium">⚡ 快速执行 <span class="text-xs text-slate-500 font-normal">（临时指令，自动记入历史，支持本地与远端）</span></h3>
+            <h3 class="text-sm text-fg-secondary font-medium flex items-center gap-1.5"><AppIcon name="zap" :size="16" /> 快速执行 <span class="text-xs text-fg-muted font-normal">（临时指令，自动记入历史，支持本地与远端）</span></h3>
             <button v-if="quickText || quickResult" class="btn btn-xs" @click="confirmQuickClear()">清空</button>
           </div>
           <textarea class="input font-mono !text-[0.8rem]" rows="2" v-model="quickText"
                     placeholder="例如：df -h /home  或  tail -n 50 /var/log/syslog"></textarea>
           <div class="flex items-center gap-2 mt-2 flex-wrap">
             <select class="input !w-40 !py-1 text-xs" v-model="quickTargetHostId">
-              <option value="">🖥️ 本地主机</option>
-              <option v-for="h in remoteHosts" :key="h.id" :value="h.id">🌐 {{ h.name || h.host }}</option>
+              <option value=""> 本地主机</option>
+              <option v-for="h in remoteHosts" :key="h.id" :value="h.id"> {{ h.name || h.host }}</option>
             </select>
-            <select v-if="!quickTargetHostId && isPrivilegedContainer" class="input !w-32 !py-1 text-xs text-amber-300 border-amber-500/40" v-model="quickExecutionTarget">
-              <option value="container">📦 当前容器</option>
-              <option value="host">🖥️ 宿主主机</option>
+            <select v-if="!quickTargetHostId && isPrivilegedContainer" class="input !w-32 !py-1 text-xs text-warning border-warning/40" v-model="quickExecutionTarget">
+              <option value="container"> 当前容器</option>
+              <option value="host"> 宿主主机</option>
             </select>
-            <label class="text-xs text-slate-500">超时(秒)</label>
+            <label class="text-xs text-fg-muted">超时(秒)</label>
             <input class="input !w-20 !py-1" type="number" min="1" max="86400" v-model="quickTimeout" />
             <button class="btn btn-primary" :disabled="quickRunning" @click="runQuick()">
-              {{ quickRunning ? '执行中…' : '▶ 执行' }}
+              <AppIcon name="play" :size="16" />{{ quickRunning ? '执行中…' : ' 执行' }}
             </button>
             <span v-if="quickResult" class="badge ml-1"
-                  :class="quickResult.status === 0 ? 'border-emerald-500/50 text-emerald-300' : 'border-rose-500/50 text-rose-300'">
+                  :class="quickResult.status === 0 ? 'border-success/50 text-success' : 'border-danger/50 text-danger'">
               exit {{ quickResult.exitCode ?? '—' }} · {{ formatDuration(quickResult.durationMs) }}
             </span>
           </div>
@@ -473,46 +475,46 @@ export default defineComponent({
           </button>
           <input class="input !w-full sm:!w-64" v-model="keyword" placeholder="搜索名称 / 指令 / 脚本…" @keyup.enter="loadCommands()" />
           <button class="btn" @click="loadCommands()">搜索</button>
-          <button class="btn btn-primary sm:ml-auto" @click="openCreate()">＋ 新建</button>
+          <button class="btn btn-primary sm:ml-auto" @click="openCreate()"><AppIcon name="plus" :size="14" /> 新建</button>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 list-viewport p-1">
-          <p v-if="!filteredCommands.length && !loading" class="text-slate-600 text-sm panel p-6 text-center">
+          <p v-if="!filteredCommands.length && !loading" class="text-fg-muted text-sm panel p-6 text-center">
             {{ keyword ? '没有匹配的指令' : '还没有保存指令，点右上角「新建」开始' }}
           </p>
           <div v-for="command in filteredCommands" :key="command.id"
-               class="panel p-4 flex flex-col gap-2 hover:border-neon/40 transition group relative"
-               :class="selectedIds.has(command.id) ? '!border-cyan-500/60 bg-cyan-950/10' : ''">
+               class="panel p-4 flex flex-col gap-2 border-action/40 transition group relative"
+               :class="selectedIds.has(command.id) ? '!border-action/60 bg-action/15' : ''">
             <div class="flex items-start gap-2">
               <input type="checkbox" :checked="selectedIds.has(command.id)" @change="toggleSelect(command.id)"
-                     class="accent-cyan-400 mt-1 shrink-0 cursor-pointer" />
-              <button class="text-lg leading-none transition mt-0.5 shrink-0" :class="command.isPinned ? 'text-amber-300' : 'text-slate-600 hover:text-amber-300'"
-                      :title="command.isPinned ? '取消置顶' : '置顶'" @click="togglePin(command)">★</button>
+                     class="accent-action mt-1 shrink-0 cursor-pointer" />
+              <button class="text-lg leading-none transition mt-0.5 shrink-0" :class="command.isPinned ? 'text-warning' : 'text-fg-muted hover:text-warning'"
+                      :title="command.isPinned ? '取消置顶' : '置顶'" @click="togglePin(command)" aria-label="收藏"><AppIcon name="star" :size="16" /></button>
               <div class="min-w-0 flex-1">
-                <div class="text-sm text-slate-200 font-medium truncate flex items-center gap-1.5">
+                <div class="text-sm text-fg-primary font-medium truncate flex items-center gap-1.5">
                   {{ command.name }}
-                  <span v-if="command.scriptType === 1" class="badge border-violet-500/50 text-violet-300 !text-[0.625rem]">脚本</span>
-                  <span v-if="command.defaultTargetHostId" class="badge border-cyan-500/50 text-cyan-300 !text-[0.625rem]">
+                  <span v-if="command.scriptType === 1" class="badge border-accent/50 text-accent-soft !text-[0.625rem]">脚本</span>
+                  <span v-if="command.defaultTargetHostId" class="badge border-action/50 text-action-soft !text-[0.625rem]">
                     {{ getHostLabel(command.defaultTargetHostId) }}
                   </span>
                   <template v-else>
-                    <span v-if="command.executionTarget === 'host'" class="badge border-amber-500/50 text-amber-300 !text-[0.625rem]">🖥️ 宿主主机</span>
-                    <span v-else class="badge border-slate-600/50 text-slate-400 !text-[0.625rem]">📦 当前容器</span>
+                    <span v-if="command.executionTarget === 'host'" class="badge border-warning/50 text-warning !text-[0.625rem]">🖥️ 宿主主机</span>
+                    <span v-else class="badge border-line-strong/50 text-fg-secondary !text-[0.625rem]">📦 当前容器</span>
                   </template>
                 </div>
-                <div class="font-mono text-xs text-cyan-300/80 break-all mt-0.5"
+                <div class="font-mono text-xs text-action-soft break-all mt-0.5"
                      :class="command.scriptType === 1 ? 'line-clamp-3 whitespace-pre-wrap' : ''">{{ command.commandText }}</div>
-                <div v-if="command.description" class="text-xs text-slate-500 mt-1 line-clamp-2">{{ command.description }}</div>
+                <div v-if="command.description" class="text-xs text-fg-muted mt-1 line-clamp-2">{{ command.description }}</div>
               </div>
             </div>
-            <div class="flex items-center gap-2 flex-wrap text-xs text-slate-500">
-              <span v-if="command.groupName" class="badge border-slate-600/60 text-slate-400">{{ command.groupName }}</span>
+            <div class="flex items-center gap-2 flex-wrap text-xs text-fg-muted">
+              <span v-if="command.groupName" class="badge border-line-strong/60 text-fg-secondary">{{ command.groupName }}</span>
               <span v-if="command.timeoutSeconds">超时 {{ command.timeoutSeconds }}s</span>
               <span v-if="command.lastExecTime">上次 {{ formatTime(command.lastExecTime) }}</span>
             </div>
-            <div class="flex gap-1.5 pt-1 border-t border-cyber-line/50">
+            <div class="flex gap-1.5 pt-1 border-t border-line-subtle/50">
               <button class="btn btn-xs btn-primary flex-1" :disabled="runningId === command.id" @click="execute(command)">
-                {{ runningId === command.id ? '执行中…' : (command.scriptType === 1 ? '▶ 运行脚本' : '▶ 执行') }}
+                <AppIcon name="play" :size="16" />{{ runningId === command.id ? '执行中…' : (command.scriptType === 1 ? ' 运行脚本' : ' 执行') }}
               </button>
               <button class="btn btn-xs" @click="openEdit(command)">编辑</button>
               <button class="btn btn-xs btn-danger" @click="remove(command)">删除</button>
@@ -522,31 +524,31 @@ export default defineComponent({
 
         <!-- 浮动批量操作条 -->
         <div v-if="selectedIds.size > 0"
-             class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] panel py-2.5 px-5 flex items-center gap-4 shadow-2xl border-cyan-500/60 bg-slate-900/95 backdrop-blur-md">
-          <span class="text-sm text-cyan-200">已选中 <strong>{{ selectedIds.size }}</strong> 项</span>
-          <button class="btn btn-primary btn-sm" @click="openBatchModal()">▶ 批量编排执行</button>
+             class="fixed bottom-6 left-1/2 -translate-x-1/2 z-dropdown panel py-2.5 px-5 flex items-center gap-4 shadow-2xl border-action/60 bg-surface-1/95 backdrop-blur-md">
+          <span class="text-sm text-action-soft">已选中 <strong>{{ selectedIds.size }}</strong> 项</span>
+          <button class="btn btn-primary btn-sm" @click="openBatchModal()"><AppIcon name="play" :size="14" /> 批量编排执行</button>
           <button class="btn btn-xs" @click="selectedIds.clear()">取消选择</button>
         </div>
       </section>
 
       <!-- 编辑器弹窗 -->
-      <div v-if="showEditor" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-2xl p-5 max-h-[92vh] overflow-auto" style="background: rgba(13, 21, 38, 0.97)">
-          <h3 class="font-display text-base text-neon-soft mb-4">{{ editingId ? '编辑指令' : '新建指令' }}</h3>
+      <div v-if="showEditor" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="指令编辑器">
+        <div class="panel w-full max-w-2xl p-5 max-h-[92vh] overflow-auto">
+          <h3 class="font-display text-base text-action-soft mb-4">{{ editingId ? '编辑指令' : '新建指令' }}</h3>
           <div class="flex flex-col gap-3">
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">名称 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">名称 *</span>
               <input class="input" v-model="form.name" placeholder="例如：检查磁盘占用 / 重启指定服务" />
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">类型 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">类型 *</span>
               <div class="flex gap-2">
-                <button class="btn flex-1" :class="Number(form.scriptType) === 0 ? 'btn-primary' : ''" @click="form.scriptType = 0">⌨ 命令行</button>
-                <button class="btn flex-1" :class="Number(form.scriptType) === 1 ? 'btn-primary' : ''" @click="form.scriptType = 1">📜 Bash 脚本</button>
+                <button class="btn flex-1" :class="Number(form.scriptType) === 0 ? 'btn-primary' : ''" @click="form.scriptType = 0"><AppIcon name="terminal" :size="14" /> 命令行</button>
+                <button class="btn flex-1" :class="Number(form.scriptType) === 1 ? 'btn-primary' : ''" @click="form.scriptType = 1"><AppIcon name="book" :size="14" /> Bash 脚本</button>
               </div>
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block flex items-center gap-2">
+              <span class="text-xs text-fg-muted mb-1 block flex items-center gap-2">
                 {{ Number(form.scriptType) === 1 ? '脚本内容 *（bash 执行，可用 $1 $2 接收位置参数）' : '指令内容 *' }}
                 <button v-if="Number(form.scriptType) === 1" class="btn btn-xs" @click="applyTemplate()">插入示例</button>
               </span>
@@ -554,19 +556,19 @@ export default defineComponent({
                         :placeholder="Number(form.scriptType) === 1 ? '多行 bash 脚本…' : '例如：du -sh /home/* | sort -rh | head -5'"></textarea>
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">目标主机偏好</span>
+              <span class="text-xs text-fg-muted mb-1 block">目标主机偏好</span>
               <select class="input" v-model="form.defaultTargetHostId">
-                <option value="">🖥️ 本地主机 (默认)</option>
-                <option v-for="h in remoteHosts" :key="h.id" :value="h.id">🌐 {{ h.name || h.host }} ({{ h.host }}:{{ h.port }})</option>
+                <option value=""> 本地主机 (默认)</option>
+                <option v-for="h in remoteHosts" :key="h.id" :value="h.id"> {{ h.name || h.host }} ({{ h.host }}:{{ h.port }})</option>
               </select>
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">描述</span>
+              <span class="text-xs text-fg-muted mb-1 block">描述</span>
               <input class="input" v-model="form.description" />
             </label>
             <div class="grid grid-cols-2 gap-3">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">分组</span>
+                <span class="text-xs text-fg-muted mb-1 block">分组</span>
                 <select class="input" v-model="form.groupId">
                   <option value="">不分组</option>
                   <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
@@ -574,29 +576,29 @@ export default defineComponent({
                 </select>
               </label>
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">超时（秒）</span>
+                <span class="text-xs text-fg-muted mb-1 block">超时（秒）</span>
                 <input class="input" type="number" min="1" max="86400" v-model="form.timeoutSeconds" />
               </label>
             </div>
             <input v-if="form.groupId === NEW_GROUP" class="input" v-model="form.newGroupName" placeholder="新分组名称" @keyup.enter="save()" />
-            <div v-if="isPrivilegedContainer" class="flex flex-col gap-1 p-2.5 rounded bg-slate-900/60 border border-cyber-line/50 text-xs">
+            <div v-if="isPrivilegedContainer" class="flex flex-col gap-1 p-2.5 rounded bg-surface-1/60 border border-line-subtle/50 text-xs">
               <div class="flex items-center justify-between">
-                <span class="text-slate-400 font-medium">执行目标 (Target):</span>
-                <span class="text-[10px] text-cyan-400 font-mono">特权容器穿透</span>
+                <span class="text-fg-secondary font-medium">执行目标 (Target):</span>
+                <span class="text-xs text-action font-mono">特权容器穿透</span>
               </div>
               <div class="flex items-center gap-4 mt-0.5">
-                <label class="flex items-center gap-1.5 cursor-pointer text-slate-300">
-                  <input type="radio" v-model="form.executionTarget" value="container" class="accent-cyan-400" />
+                <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary">
+                  <input type="radio" v-model="form.executionTarget" value="container" class="accent-action" />
                   <span>📦 当前容器</span>
                 </label>
-                <label class="flex items-center gap-1.5 cursor-pointer text-slate-300">
-                  <input type="radio" v-model="form.executionTarget" value="host" class="accent-cyan-400" />
+                <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary">
+                  <input type="radio" v-model="form.executionTarget" value="host" class="accent-action" />
                   <span>🖥️ 宿主主机 (nsenter穿透)</span>
                 </label>
               </div>
             </div>
-            <label class="flex items-center gap-2 text-sm text-slate-400">
-              <input type="checkbox" v-model="form.isPinned" class="accent-cyan-400" /> 置顶显示
+            <label class="flex items-center gap-2 text-sm text-fg-secondary">
+              <input type="checkbox" v-model="form.isPinned" class="accent-action" /> 置顶显示
             </label>
           </div>
           <div class="flex justify-end gap-2 mt-5">
@@ -607,69 +609,69 @@ export default defineComponent({
       </div>
 
       <!-- 批量执行配置弹窗 -->
-      <div v-if="showBatchModal" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-lg p-5" style="background: rgba(13, 21, 38, 0.97)">
-          <h3 class="font-display text-base text-neon-soft mb-3">批量执行编排 ({{ selectedIds.size }} 项)</h3>
+      <div v-if="showBatchModal" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="批量执行编排">
+        <div class="panel w-full max-w-lg p-5">
+          <h3 class="font-display text-base text-action-soft mb-3">批量执行编排 ({{ selectedIds.size }} 项)</h3>
           <div class="flex flex-col gap-3">
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">编排模式</span>
+              <span class="text-xs text-fg-muted mb-1 block">编排模式</span>
               <div class="flex gap-2">
                 <button class="btn flex-1" :class="Number(batchForm.executionMode) === 0 ? 'btn-primary' : ''" @click="batchForm.executionMode = 0">串行流水线</button>
                 <button class="btn flex-1" :class="Number(batchForm.executionMode) === 1 ? 'btn-primary' : ''" @click="batchForm.executionMode = 1">并行扇出</button>
               </div>
             </label>
             <label v-if="Number(batchForm.executionMode) === 0" class="block">
-              <span class="text-xs text-slate-500 mb-1 block">错误熔断策略</span>
+              <span class="text-xs text-fg-muted mb-1 block">错误熔断策略</span>
               <select class="input" v-model="batchForm.failurePolicy">
                 <option :value="0">快速失败 (FailFast) - 任意失败中止后续步骤</option>
                 <option :value="1">容错继续 (Continue) - 忽略失败继续执行后续步骤</option>
               </select>
             </label>
             <label v-else class="block">
-              <span class="text-xs text-slate-500 mb-1 block">最大并发数</span>
+              <span class="text-xs text-fg-muted mb-1 block">最大并发数</span>
               <input class="input" type="number" min="1" max="20" v-model="batchForm.maxConcurrency" />
             </label>
-            <label class="flex items-center gap-2 text-sm text-slate-300">
-              <input type="checkbox" v-model="batchForm.respectIndividualHost" class="accent-cyan-400" /> 优先遵循各指令各自的偏好主机
+            <label class="flex items-center gap-2 text-sm text-fg-secondary">
+              <input type="checkbox" v-model="batchForm.respectIndividualHost" class="accent-action" /> 优先遵循各指令各自的偏好主机
             </label>
             <label v-if="!batchForm.respectIndividualHost" class="block">
-              <span class="text-xs text-slate-500 mb-1 block">统一目标主机</span>
+              <span class="text-xs text-fg-muted mb-1 block">统一目标主机</span>
               <select class="input" v-model="batchForm.targetHostId">
-                <option value="">🖥️ 本地主机</option>
-                <option v-for="h in remoteHosts" :key="h.id" :value="h.id">🌐 {{ h.name || h.host }}</option>
+                <option value=""> 本地主机</option>
+                <option v-for="h in remoteHosts" :key="h.id" :value="h.id"> {{ h.name || h.host }}</option>
               </select>
             </label>
           </div>
           <div class="flex justify-end gap-2 mt-5">
             <button class="btn" @click="showBatchModal = false">取消</button>
             <button class="btn btn-primary" :disabled="batchRunning" @click="runBatch()">
-              {{ batchRunning ? '执行中…' : '▶ 开始批量执行' }}
+              <AppIcon name="play" :size="16" />{{ batchRunning ? '执行中…' : ' 开始批量执行' }}
             </button>
           </div>
         </div>
       </div>
 
       <!-- 批量执行结果弹窗 -->
-      <div v-if="batchResult" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-3xl p-5 max-h-[90vh] flex flex-col overflow-y-auto" style="background: rgba(13, 21, 38, 0.97)">
+      <div v-if="batchResult" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="批量执行报告 · 耗时">
+        <div class="panel w-full max-w-3xl p-5 max-h-[90vh] flex flex-col overflow-y-auto">
           <div class="flex items-center justify-between mb-3">
-            <h3 class="font-display text-base text-neon-soft">批量执行报告 · 耗时 {{ formatDuration(batchResult.durationMs) }}</h3>
-            <span class="badge" :class="batchResult.overallStatus === 0 ? 'border-emerald-500/50 text-emerald-300' : 'border-rose-500/50 text-rose-300'">
+            <h3 class="font-display text-base text-action-soft">批量执行报告 · 耗时 {{ formatDuration(batchResult.durationMs) }}</h3>
+            <span class="badge" :class="batchResult.overallStatus === 0 ? 'border-success/50 text-success' : 'border-danger/50 text-danger'">
               {{ batchResult.overallStatus === 0 ? '全部成功' : '存在失败' }}
             </span>
           </div>
           <div class="flex flex-col gap-2 mb-4">
             <div v-for="r in batchResult.results" :key="r.stepOrder"
-                 class="border border-cyber-line/50 rounded-lg p-2.5 flex flex-col gap-1.5 bg-slate-900/60">
+                 class="border border-line-subtle/50 rounded-lg p-2.5 flex flex-col gap-1.5 bg-surface-1/60">
               <div class="flex items-center justify-between text-xs">
-                <span class="font-medium text-slate-200">#{{ r.stepOrder }} {{ r.targetType === 1 ? '🌐 远端' : '🖥️ 本地' }}</span>
-                <span class="badge" :class="r.status === 0 ? 'border-emerald-500/50 text-emerald-300' : (r.status === 4 ? 'border-amber-500/50 text-amber-300' : 'border-rose-500/50 text-rose-300')">
+                <span class="font-medium text-fg-primary">#{{ r.stepOrder }} {{ r.targetType === 1 ? '🌐 远端' : '🖥️ 本地' }}</span>
+                <span class="badge" :class="r.status === 0 ? 'border-success/50 text-success' : (r.status === 4 ? 'border-warning/50 text-warning' : 'border-danger/50 text-danger')">
                   {{ r.status === 0 ? '成功' : (r.status === 4 ? '跳过' : '失败') }} · {{ formatDuration(r.durationMs) }}
                 </span>
               </div>
-              <div v-if="r.skipReason" class="text-xs text-amber-300 font-mono">{{ r.skipReason }}</div>
+              <div v-if="r.skipReason" class="text-xs text-warning font-mono">{{ r.skipReason }}</div>
               <div v-if="r.standardOutput" class="output-block !max-h-24">{{ r.standardOutput }}</div>
-              <div v-if="r.errorOutput && !r.skipReason" class="output-block !max-h-20 !border-rose-500/30 text-rose-200">{{ r.errorOutput }}</div>
+              <div v-if="r.errorOutput && !r.skipReason" class="output-block !max-h-20 !border-danger/30 text-danger">{{ r.errorOutput }}</div>
             </div>
           </div>
           <div class="flex justify-end">
@@ -679,42 +681,42 @@ export default defineComponent({
       </div>
 
       <!-- 脚本运行弹窗 -->
-      <div v-if="argModal" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-md p-5" style="background: rgba(13, 21, 38, 0.97)">
-          <h3 class="font-display text-base text-neon-soft mb-3">运行脚本 · {{ argModal.name }}</h3>
+      <div v-if="argModal" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="运行脚本">
+        <div class="panel w-full max-w-md p-5">
+          <h3 class="font-display text-base text-action-soft mb-3">运行脚本 · {{ argModal.name }}</h3>
           <div class="output-block !max-h-32 mb-3">{{ argModal.commandText }}</div>
           <div class="flex flex-col gap-3">
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">目标执行主机</span>
+              <span class="text-xs text-fg-muted mb-1 block">目标执行主机</span>
               <select class="input" v-model="argHostId">
-                <option value="">🖥️ 本地主机</option>
-                <option v-for="h in remoteHosts" :key="h.id" :value="h.id">🌐 {{ h.name || h.host }}</option>
+                <option value=""> 本地主机</option>
+                <option v-for="h in remoteHosts" :key="h.id" :value="h.id"> {{ h.name || h.host }}</option>
               </select>
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">位置参数（空格分隔，引号包裹可含空格；脚本内用 $1 $2 引用）</span>
+              <span class="text-xs text-fg-muted mb-1 block">位置参数（空格分隔，引号包裹可含空格；脚本内用 $1 $2 引用）</span>
               <input class="input font-mono" v-model="argText" placeholder="例如：/var/log 20" @keyup.enter="executeWithArgs()" />
             </label>
           </div>
           <div class="flex justify-end gap-2 mt-4">
             <button class="btn" @click="argModal = null">取消</button>
-            <button class="btn btn-primary" :disabled="argRunning" @click="executeWithArgs()">{{ argRunning ? '执行中…' : '▶ 执行' }}</button>
+            <button class="btn btn-primary" :disabled="argRunning" @click="executeWithArgs()"><AppIcon name="play" :size="16" />{{ argRunning ? '执行中…' : ' 执行' }}</button>
           </div>
         </div>
       </div>
 
       <!-- 单次执行结果弹窗 -->
-      <div v-if="execModal" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-2xl p-5" style="background: rgba(13, 21, 38, 0.97)">
+      <div v-if="execModal" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="执行结果">
+        <div class="panel w-full max-w-2xl p-5">
           <div class="flex items-center gap-2 mb-3 min-w-0">
-            <h3 class="font-display text-base text-neon-soft truncate min-w-0 flex-1" :title="'执行结果 · ' + execModal.name">执行结果 · {{ execModal.name }}</h3>
-            <span class="badge shrink-0" :class="execModal.status === 0 ? 'border-emerald-500/50 text-emerald-300' : 'border-rose-500/50 text-rose-300'">
+            <h3 class="font-display text-base text-action-soft truncate min-w-0 flex-1" :title="'执行结果 · ' + execModal.name">执行结果 · {{ execModal.name }}</h3>
+            <span class="badge shrink-0" :class="execModal.status === 0 ? 'border-success/50 text-success' : 'border-danger/50 text-danger'">
               {{ execModal.status === 0 ? '成功' : (execModal.status === 2 ? '超时' : '失败') }} · exit {{ execModal.exitCode ?? '—' }} · {{ formatDuration(execModal.durationMs) }}
             </span>
           </div>
           <div class="output-block">{{ execModal.standardOutput || '(无标准输出)' }}</div>
-          <div v-if="execModal.errorOutput" class="output-block mt-2 !border-rose-500/30 text-rose-200/90">{{ execModal.errorOutput }}</div>
-          <p v-if="execModal.truncated" class="text-xs text-amber-400/80 mt-2">⚠ 输出过长已被截断，完整内容请查看执行历史</p>
+          <div v-if="execModal.errorOutput" class="output-block mt-2 !border-danger/30 text-danger">{{ execModal.errorOutput }}</div>
+          <p v-if="execModal.truncated" class="text-xs text-warning mt-2">⚠ 输出过长已被截断，完整内容请查看执行历史</p>
           <div class="flex justify-end gap-2 mt-4">
             <button class="btn" @click="copyOutput()">复制输出</button>
             <button class="btn btn-primary" @click="execModal = null">关闭</button>

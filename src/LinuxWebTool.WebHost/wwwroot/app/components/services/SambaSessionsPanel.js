@@ -12,10 +12,10 @@ export default defineComponent({
   },
   template: `
     <div>
-      <div v-if="loading" class="panel p-8 text-center text-slate-500 text-xs">
+      <div v-if="loading" class="panel p-8 text-center text-fg-muted text-xs">
         正在读取局域网 SMB 活跃会话与连接状态 (smbstatus)...
       </div>
-      <div v-else-if="sessions.length === 0" class="panel p-8 text-center text-slate-500 text-xs">
+      <div v-else-if="sessions.length === 0" class="panel p-8 text-center text-fg-muted text-xs">
         当前暂无局域网客户端正在连接 Samba 共享 (smbstatus 监测正常)。
       </div>
       <div v-else class="panel overflow-x-auto list-viewport">
@@ -32,26 +32,26 @@ export default defineComponent({
           </thead>
           <tbody>
             <tr v-for="s in sessions" :key="s.pid + '_' + s.shareName">
-              <td class="font-mono text-xs text-slate-400">
+              <td class="font-mono text-xs text-fg-secondary">
                 #{{ s.pid }}
               </td>
-              <td class="font-semibold text-xs text-cyan-300">
+              <td class="font-semibold text-xs text-action-soft">
                 👤 {{ s.username }}
               </td>
-              <td class="font-mono text-xs text-slate-200">
+              <td class="font-mono text-xs text-fg-primary">
                 {{ s.clientIp || s.machine || '-' }}
               </td>
               <td>
-                <span class="badge border-cyan-500/40 text-cyan-300 text-xs">
+                <span class="badge border-action/40 text-action-soft text-xs">
                   [{{ s.shareName || 'IPC$' }}]
                 </span>
               </td>
               <td>
-                <span class="badge text-[11px] border-emerald-500/40 text-emerald-300">
+                <span class="badge text-xs border-success/40 text-success">
                   {{ s.protocolVersion || 'SMB3_11' }}
                 </span>
               </td>
-              <td class="text-xs text-slate-400">
+              <td class="text-xs text-fg-secondary">
                 {{ s.connectedAt || '近期活跃' }}
               </td>
             </tr>

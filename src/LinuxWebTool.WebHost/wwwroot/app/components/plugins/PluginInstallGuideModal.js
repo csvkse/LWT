@@ -1,8 +1,8 @@
 import { computed, defineComponent, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { toast } from '../../store/toast.js';
-import {
-  DISTRO_TABS,
+import AppIcon from '../AppIcon.js';
+import { DISTRO_TABS,
   RUNTIME_NAMES,
   buildAggregatedCommand,
   getDependencyScope,
@@ -12,6 +12,7 @@ import {
 
 export default defineComponent({
   name: 'PluginInstallGuideModal',
+  components: { AppIcon },
   props: {
     show: { type: Boolean, default: false },
     plugin: { type: Object, default: () => ({}) },
@@ -154,8 +155,7 @@ export default defineComponent({
       }
     }
 
-    return {
-      DISTRO_TABS,
+    return { DISTRO_TABS,
       runtimeName,
       isPrivilegedContainer,
       hostTargetNotice,
@@ -177,32 +177,32 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in">
-      <div class="panel max-w-2xl w-full p-5 flex flex-col gap-4 border-amber-500/40 animate-scale-up max-h-[92vh] overflow-y-auto">
+    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm animate-fade-in" role="dialog" aria-modal="true" aria-label="插件安装引导">
+      <div class="panel max-w-2xl w-full p-5 flex flex-col gap-4 border-warning/40 animate-scale-up max-h-[92vh] overflow-y-auto">
         <!-- 弹窗标题栏 -->
-        <div class="flex items-center justify-between border-b border-cyber-line/50 pb-3">
+        <div class="flex items-center justify-between border-b border-line-subtle/50 pb-3">
           <div class="flex items-center gap-2.5">
-            <div class="w-8 h-8 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 flex items-center justify-center text-lg">
+            <div class="w-8 h-8 rounded bg-warning/10 border border-warning/30 text-warning flex items-center justify-center text-lg">
               🛠️
             </div>
             <div>
-              <div class="font-display font-semibold text-slate-100 text-sm">插件运行环境与依赖安装引导</div>
-              <div class="text-[11px] text-amber-400 font-mono mt-0.5">
+              <div class="font-display font-semibold text-fg-primary text-sm">插件运行环境与依赖安装引导</div>
+              <div class="text-xs text-warning font-mono mt-0.5">
                 {{ plugin?.name }} (v{{ plugin?.manifest?.version || '1.0.0' }}) · 目标运行时: {{ runtimeName }}
               </div>
             </div>
           </div>
-          <button type="button" class="btn btn-xs hover:border-slate-500" @click="closeModal()">✕</button>
+          <button type="button" class="btn btn-xs hover:border-line-control" @click="closeModal()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
         <!-- 发行版选择 Tab 栏 -->
-        <div class="flex items-center gap-1.5 p-1 bg-slate-900/80 rounded border border-cyber-line/50 text-xs overflow-x-auto">
+        <div class="flex items-center gap-1.5 p-1 bg-surface-1/80 rounded border border-line-subtle/50 text-xs overflow-x-auto">
           <button
             v-for="tab in DISTRO_TABS"
             :key="tab.key"
             type="button"
-            class="px-2.5 py-1.5 rounded transition-all whitespace-nowrap text-xs flex items-center gap-1"
-            :class="selectedDistro === tab.key ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-medium shadow-sm' : 'text-slate-400 hover:text-slate-200'"
+            class="px-2.5 py-1.5 rounded transition-colors whitespace-nowrap text-xs flex items-center gap-1"
+            :class="selectedDistro === tab.key ? 'bg-action/20 text-action-soft border border-action/40 font-medium shadow-sm' : 'text-fg-secondary hover:text-fg-primary'"
             @click="selectDistro(tab.key)"
           >
             <span>{{ tab.label }}</span>
@@ -211,17 +211,17 @@ export default defineComponent({
 
         <!-- 区域 1：核心运行时检测与勾选 -->
         <div class="space-y-1.5">
-          <div class="flex items-center justify-between text-xs font-semibold text-slate-300">
+          <div class="flex items-center justify-between text-xs font-semibold text-fg-secondary">
             <span>🚀 1. 核心语言运行时 (Core Runtime)</span>
             <span
               v-if="plugin?.isMissingRuntime"
-              class="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 font-mono"
+              class="px-1.5 py-0.5 rounded text-xs bg-warning/20 text-warning border border-warning/30 font-mono"
             >
               ⚠️ 缺失待安装
             </span>
             <span
               v-else
-              class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono"
+              class="px-1.5 py-0.5 rounded text-xs bg-success/20 text-success border border-success/30 font-mono"
             >
               ✅ 已就绪
             </span>
@@ -229,22 +229,22 @@ export default defineComponent({
 
           <div
             class="p-2.5 rounded border transition-colors cursor-pointer flex items-start gap-2.5"
-            :class="includeCoreRuntime ? 'bg-cyan-950/30 border-cyan-500/40' : 'bg-slate-900/60 border-slate-700/50'"
+            :class="includeCoreRuntime ? 'bg-action/15 border-action/40' : 'bg-surface-1/60 border-line-strong/50'"
             @click="toggleCoreRuntime()"
           >
             <input
               type="checkbox"
               :checked="includeCoreRuntime"
-              class="mt-0.5 accent-cyan-400 cursor-pointer pointer-events-none"
+              class="mt-0.5 accent-action cursor-pointer pointer-events-none"
             />
             <div class="space-y-0.5 flex-1">
               <div class="flex items-center justify-between text-xs">
-                <span class="font-medium text-slate-200">{{ runtimeName }} 解释器与标准库</span>
-                <span class="text-[10px] text-slate-400 font-mono">
+                <span class="font-medium text-fg-primary">{{ runtimeName }} 解释器与标准库</span>
+                <span class="text-xs text-fg-secondary font-mono">
                   {{ plugin?.isMissingRuntime ? '推荐勾选安装' : '环境已存在 (如需重装可勾选)' }}
                 </span>
               </div>
-              <div class="text-[11px] text-slate-400 leading-relaxed font-mono">
+              <div class="text-xs text-fg-secondary leading-relaxed font-mono">
                 {{ plugin?.missingRuntimeMessage || '提供该插件主进程启动运行的基础环境。' }}
               </div>
             </div>
@@ -253,9 +253,9 @@ export default defineComponent({
 
         <!-- 区域 2：扩展工具链与可选依赖 (Ecosystem Dependencies) -->
         <div v-if="dependencyList.length > 0" class="space-y-2">
-          <div class="flex items-center justify-between text-xs font-semibold text-slate-300">
+          <div class="flex items-center justify-between text-xs font-semibold text-fg-secondary">
             <span>📦 2. 可选生态工具链与下游依赖 (Optional Dependencies)</span>
-            <span class="text-[10px] text-cyan-400 font-mono">勾选后自动聚合为原子安装指令</span>
+            <span class="text-xs text-action font-mono">勾选后自动聚合为原子安装指令</span>
           </div>
 
           <div class="space-y-1.5 max-h-48 overflow-y-auto pr-1">
@@ -263,45 +263,45 @@ export default defineComponent({
               v-for="dep in dependencyList"
               :key="dep.id"
               class="p-2.5 rounded border transition-colors cursor-pointer flex items-start gap-2.5"
-              :class="isDepSelected(dep.id) ? 'bg-cyan-950/30 border-cyan-500/40' : 'bg-slate-900/60 border-slate-700/50'"
+              :class="isDepSelected(dep.id) ? 'bg-action/15 border-action/40' : 'bg-surface-1/60 border-line-strong/50'"
               @click="toggleDep(dep)"
             >
               <input
                 type="checkbox"
                 :checked="isDepSelected(dep.id)"
                 :disabled="dep.required"
-                class="mt-0.5 accent-cyan-400 cursor-pointer pointer-events-none"
+                class="mt-0.5 accent-action cursor-pointer pointer-events-none"
               />
               <div class="space-y-1 flex-1">
                 <div class="flex items-center justify-between text-xs">
                   <div class="flex items-center gap-1.5">
-                    <span class="font-medium text-slate-100">{{ dep.name }}</span>
+                    <span class="font-medium text-fg-primary">{{ dep.name }}</span>
                     <span
                       v-if="dep.required"
-                      class="px-1 py-0.2 rounded text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                      class="px-1 py-0.2 rounded text-xs bg-danger/20 text-danger border border-danger/30"
                     >必需</span>
                     <span
                       v-else-if="dep.recommended"
-                      class="px-1 py-0.2 rounded text-[9px] bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
+                      class="px-1 py-0.2 rounded text-xs bg-action/20 text-action-soft border border-action/30"
                     >推荐</span>
                   </div>
                   <span
                     v-if="dep.isInstalled"
-                    class="px-1.5 py-0.2 rounded text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono"
+                    class="px-1.5 py-0.2 rounded text-xs bg-success/20 text-success border border-success/30 font-mono"
                   >已就绪</span>
                   <span
                     v-else
-                    class="px-1.5 py-0.2 rounded text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 font-mono"
+                    class="px-1.5 py-0.2 rounded text-xs bg-warning/20 text-warning border border-warning/30 font-mono"
                   >待安装</span>
                 </div>
-                <div class="text-[11px] text-slate-400 leading-relaxed font-mono">
+                <div class="text-xs text-fg-secondary leading-relaxed font-mono">
                   {{ dep.description }}
                 </div>
-                <div class="text-[10px] text-amber-300 font-mono">目标：{{ getDependencyScope(dep) === 'host' ? '宿主环境' : getDependencyScope(dep) === 'container' ? '当前容器' : '未支持/未知环境' }} · {{ dep.probeStatus === 'Installed' ? '已检测' : dep.probeStatus === 'Missing' ? '未安装' : dep.probeStatus === 'Unsupported' ? '不支持自动探测' : '尚未验证' }}</div>
-                <a v-if="dep.installDocumentationUrl" :href="dep.installDocumentationUrl" target="_blank" rel="noopener noreferrer" class="text-[10px] text-cyan-300 underline">查看安装说明</a>
+                <div class="text-xs text-warning font-mono">目标：{{ getDependencyScope(dep) === 'host' ? '宿主环境' : getDependencyScope(dep) === 'container' ? '当前容器' : '未支持/未知环境' }} · {{ dep.probeStatus === 'Installed' ? '已检测' : dep.probeStatus === 'Missing' ? '未安装' : dep.probeStatus === 'Unsupported' ? '不支持自动探测' : '尚未验证' }}</div>
+                <a v-if="dep.installDocumentationUrl" :href="dep.installDocumentationUrl" target="_blank" rel="noopener noreferrer" class="text-xs text-action-soft underline">查看安装说明</a>
                 <div
                   v-if="dep.installGuide && dep.installGuide[selectedDistro]"
-                  class="text-[10px] text-cyan-400 font-mono bg-black/40 px-2 py-0.5 rounded truncate"
+                  class="text-xs text-action font-mono bg-surface-sunken px-2 py-0.5 rounded truncate"
                   :title="dep.installGuide[selectedDistro]"
                 >
                   $ {{ dep.installGuide[selectedDistro] }}
@@ -312,64 +312,64 @@ export default defineComponent({
         </div>
 
         <!-- 区域 3：执行目标切换器（特权容器双向可见） -->
-        <div v-if="isPrivilegedContainer" class="p-2.5 rounded bg-slate-900/60 border border-cyber-line/50 text-xs flex flex-col gap-1.5">
+        <div v-if="isPrivilegedContainer" class="p-2.5 rounded bg-surface-1/60 border border-line-subtle/50 text-xs flex flex-col gap-1.5">
           <div class="flex items-center justify-between">
-            <span class="text-slate-300 font-medium">🎯 3. 执行目标环境 (Target Scope):</span>
-            <span class="text-[10px] text-cyan-400 font-mono">特权容器双向穿透支持</span>
+            <span class="text-fg-secondary font-medium">🎯 3. 执行目标环境 (Target Scope):</span>
+            <span class="text-xs text-action font-mono">特权容器双向穿透支持</span>
           </div>
           <div class="flex items-center gap-4 mt-0.5">
-            <label class="flex items-center gap-1.5 cursor-pointer text-slate-300 text-xs">
-              <input type="radio" v-model="selectedTarget" value="container" class="accent-cyan-400" />
+            <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary text-xs">
+              <input type="radio" v-model="selectedTarget" value="container" class="accent-action" />
               <span>📦 当前容器</span>
             </label>
-            <label class="flex items-center gap-1.5 cursor-pointer text-slate-300 text-xs">
-              <input type="radio" v-model="selectedTarget" value="host" class="accent-cyan-400" />
+            <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary text-xs">
+              <input type="radio" v-model="selectedTarget" value="host" class="accent-action" />
               <span>🖥️ 宿主主机</span>
             </label>
           </div>
         </div>
 
         <!-- 跨宿主安全风险告警守卫 -->
-        <div v-if="selectedTarget === 'host'" class="p-2.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs space-y-1">
-          <div class="font-semibold">⚠️ 运行环境隔离提示</div>
-          <div class="text-[11px] text-amber-200/90 leading-relaxed">{{ hostTargetNotice }}</div>
+        <div v-if="selectedTarget === 'host'" class="p-2.5 rounded bg-warning/10 border border-warning/30 text-warning text-xs space-y-1">
+          <div class="font-semibold flex items-center gap-1.5"><AppIcon name="alert" :size="16" /> 运行环境隔离提示</div>
+          <div class="text-xs text-warning leading-relaxed">{{ hostTargetNotice }}</div>
         </div>
 
         <!-- 区域 4：聚合安装命令编辑区 -->
         <div class="space-y-1.5">
-          <div class="flex items-center justify-between text-xs text-slate-400">
-            <span class="font-semibold text-slate-300">
+          <div class="flex items-center justify-between text-xs text-fg-secondary">
+            <span class="font-semibold text-fg-secondary">
               ⚡️ 4. 聚合安装执行命令 (已自动去重合并包管理器锁，支持在线编辑):
             </span>
             <button
               type="button"
-              class="text-xs text-cyan-400 hover:text-cyan-200"
+              class="text-xs text-action hover:text-action-soft"
               @click="resetCommand()"
               title="重置为默认推荐命令"
             >
-              ↺ 重置
+              <AppIcon name="rotateCcw" :size="14" /> 重置
             </button>
           </div>
           <textarea
             v-model="editedCommand"
             rows="3"
             placeholder="输入或调整要在终端中执行的安装命令..."
-            class="w-full p-2.5 bg-cyber-bg/90 rounded border border-cyber-line/60 font-mono text-xs text-amber-300 focus:outline-none focus:border-cyan-500 leading-relaxed select-all"
+            class="w-full p-2.5 bg-surface-0/90 rounded border border-line-subtle/60 font-mono text-xs text-warning focus:outline-none focus:border-action leading-relaxed select-all"
           ></textarea>
         </div>
 
         <!-- 底部操作按钮 -->
-        <div class="flex items-center justify-between pt-2 border-t border-cyber-line/40">
-          <button type="button" class="btn btn-sm hover:border-slate-500" @click="closeModal()">
+        <div class="flex items-center justify-between pt-2 border-t border-line-subtle/40">
+          <button type="button" class="btn btn-sm hover:border-line-control" @click="closeModal()">
             关闭
           </button>
           <div class="flex items-center gap-2">
             <button
               type="button"
-              class="btn btn-sm hover:border-cyan-500"
+              class="btn btn-sm hover:border-action"
               @click="copyGuide(editedCommand)"
             >
-              📋 复制命令
+              <AppIcon name="clipboard" :size="14" /> 复制命令
             </button>
             <button
               type="button"
@@ -378,8 +378,8 @@ export default defineComponent({
               :disabled="!editedCommand.trim()"
               title="跳转至 Web 终端自动建立会话并执行"
             >
-              <span>💻 在终端中执行</span>
-              <span v-if="isPrivilegedContainer" class="text-[10px] opacity-80 font-mono">
+              <span><AppIcon name="terminal" :size="14" /> 在终端中执行</span>
+              <span v-if="isPrivilegedContainer" class="text-xs opacity-80 font-mono">
                 ({{ selectedTarget === 'host' ? '宿主' : '容器' }})
               </span>
             </button>

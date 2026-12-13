@@ -3,9 +3,11 @@ import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { formatTime } from '../utils/format.js';
+import AppIcon from '../components/AppIcon.js';
 
 export default defineComponent({
   name: 'GatewayView',
+  components: { AppIcon },
   setup() {
     const currentTab = ref('websites'); // websites | routes | clusters | tcp
     const loading = ref(false);
@@ -478,11 +480,11 @@ export default defineComponent({
     <div class="flex flex-col gap-4">
       <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
-          <h1 class="text-xl font-semibold text-slate-100 flex items-center gap-2">
+          <h1 class="text-xl font-semibold text-fg-primary flex items-center gap-2">
             家庭智能网关
-            <span class="badge border-cyan-500/40 text-cyan-400 bg-cyan-950/30">借鉴 ProxyYARP</span>
+            <span class="badge border-action/40 text-action-soft bg-action/15">借鉴 ProxyYARP</span>
           </h1>
-          <p class="text-xs text-slate-400 mt-1">
+          <p class="text-xs text-fg-secondary mt-1">
             集成微软官方 YARP 2.3 高性能反向代理，支持即席网站代理（含 HTML/CSS 与 Cookie 隔离改写）以及 L4 TCP/UDP 端口转发。
           </p>
         </div>
@@ -503,24 +505,24 @@ export default defineComponent({
       </div>
 
       <!-- Tab 切换 -->
-      <div class="flex border-b border-slate-700/60 gap-1 text-xs font-medium">
+      <div class="flex border-b border-line-strong/60 gap-1 text-xs font-medium">
         <button class="px-3.5 py-2 border-b-2 transition-colors cursor-pointer"
-                :class="currentTab === 'websites' ? 'border-cyan-400 text-cyan-300 font-semibold' : 'border-transparent text-slate-400 hover:text-slate-200'"
+                :class="currentTab === 'websites' ? 'border-action-hover text-action-soft font-semibold' : 'border-transparent text-fg-secondary hover:text-fg-primary'"
                 @click="currentTab = 'websites'; loadCurrent()">
           即席网站代理 (Websites)
         </button>
         <button class="px-3.5 py-2 border-b-2 transition-colors cursor-pointer"
-                :class="currentTab === 'routes' ? 'border-cyan-400 text-cyan-300 font-semibold' : 'border-transparent text-slate-400 hover:text-slate-200'"
+                :class="currentTab === 'routes' ? 'border-action-hover text-action-soft font-semibold' : 'border-transparent text-fg-secondary hover:text-fg-primary'"
                 @click="currentTab = 'routes'; loadCurrent()">
           L7 反向代理路由 (Routes)
         </button>
         <button class="px-3.5 py-2 border-b-2 transition-colors cursor-pointer"
-                :class="currentTab === 'clusters' ? 'border-cyan-400 text-cyan-300 font-semibold' : 'border-transparent text-slate-400 hover:text-slate-200'"
+                :class="currentTab === 'clusters' ? 'border-action-hover text-action-soft font-semibold' : 'border-transparent text-fg-secondary hover:text-fg-primary'"
                 @click="currentTab = 'clusters'; loadCurrent()">
           上游集群 (Clusters)
         </button>
         <button class="px-3.5 py-2 border-b-2 transition-colors cursor-pointer"
-                :class="currentTab === 'tcp' ? 'border-cyan-400 text-cyan-300 font-semibold' : 'border-transparent text-slate-400 hover:text-slate-200'"
+                :class="currentTab === 'tcp' ? 'border-action-hover text-action-soft font-semibold' : 'border-transparent text-fg-secondary hover:text-fg-primary'"
                 @click="currentTab = 'tcp'; loadCurrent()">
           L4 端口转发 (TCP/UDP)
         </button>
@@ -528,14 +530,14 @@ export default defineComponent({
 
       <!-- 1. 网站代理列表 -->
       <div v-if="currentTab === 'websites'" class="panel p-4 flex flex-col gap-3">
-        <div v-if="loading && websites.length === 0" class="text-sm text-slate-400 py-8 text-center">加载中...</div>
-        <div v-else-if="websites.length === 0" class="text-sm text-slate-400 py-12 text-center">
+        <div v-if="loading && websites.length === 0" class="text-sm text-fg-secondary py-8 text-center">加载中...</div>
+        <div v-else-if="websites.length === 0" class="text-sm text-fg-secondary py-12 text-center">
           暂未登记任何网站代理，点击右上角登记内网设备 Web 界面（如路由器、NAS、PVE、打印机等）。
         </div>
         <div v-else class="overflow-x-auto list-viewport">
           <table class="w-full text-left text-xs border-collapse min-w-[50rem]">
             <thead>
-              <tr class="border-b border-slate-700/50 text-slate-400 font-medium">
+              <tr class="border-b border-line-strong/50 text-fg-secondary font-medium">
                 <th class="py-2.5 px-3 whitespace-nowrap">名称与短链</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">内网目标地址</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">直通入口</th>
@@ -544,16 +546,16 @@ export default defineComponent({
                 <th class="py-2.5 px-3 text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-800/40">
-              <tr v-for="w in websites" :key="w.id" class="hover:bg-slate-800/20 transition-colors">
-                <td class="py-3 px-3 font-medium text-slate-200 whitespace-nowrap">
+            <tbody class="divide-y divide-line-subtle/40">
+              <tr v-for="w in websites" :key="w.id" class="hover:bg-surface-2/20 transition-colors">
+                <td class="py-3 px-3 font-medium text-fg-primary whitespace-nowrap">
                   <div class="flex flex-col">
                     <span>{{ w.name }}</span>
-                    <span v-if="w.alias" class="text-[10px] text-cyan-400/80 font-mono">/s/{{ w.alias }}/</span>
+                    <span v-if="w.alias" class="text-xs text-action font-mono">/s/{{ w.alias }}/</span>
                   </div>
                 </td>
                 <td class="py-3 px-3">
-                  <code class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-slate-300">
+                  <code class="px-1.5 py-0.5 rounded bg-surface-1 border border-line-strong font-mono text-fg-secondary">
                     {{ w.targetUrl }}
                   </code>
                 </td>
@@ -561,29 +563,29 @@ export default defineComponent({
                   <div class="flex flex-col gap-0.5 min-w-0">
                     <a v-if="buildShortLink(w)" :href="buildShortLink(w)" target="_blank"
                        :title="buildShortLink(w)"
-                       class="text-cyan-400 hover:underline font-mono font-medium inline-flex items-center gap-1 min-w-0 max-w-full">
+                       class="text-action hover:underline font-mono font-medium inline-flex items-center gap-1 min-w-0 max-w-full">
                       <span class="truncate">{{ buildShortLink(w) }}</span>
-                      <span class="shrink-0 text-[10px]">↗</span>
+                      <span class="shrink-0 text-xs"><AppIcon name="external" :size="16" /></span>
                     </a>
                     <a :href="buildProxyLink(w.targetUrl)" target="_blank"
                        :title="buildProxyLink(w.targetUrl)"
-                       class="text-slate-400 hover:text-slate-300 font-mono text-[10px] inline-flex items-center gap-1 min-w-0 max-w-full">
+                       class="text-fg-secondary hover:text-fg-secondary font-mono text-xs inline-flex items-center gap-1 min-w-0 max-w-full">
                       <span class="truncate">{{ buildProxyLink(w.targetUrl) }}</span>
-                      <span class="shrink-0 text-[9px]">↗</span>
+                      <span class="shrink-0 text-xs"><AppIcon name="external" :size="16" /></span>
                     </a>
                   </div>
                 </td>
                 <td class="py-3 px-3 whitespace-nowrap">
                   <div class="flex flex-wrap gap-1">
-                    <span v-if="w.authType === 'Basic'" class="badge border-amber-500/40 text-amber-300 bg-amber-950/30">Basic认证</span>
-                    <span v-else-if="w.authType === 'Gateway'" class="badge border-indigo-500/40 text-indigo-300 bg-indigo-950/30">网关保护/ApiKey</span>
-                    <span v-else class="badge border-slate-700/60 text-slate-400 bg-slate-900/40">公开</span>
-                    <span v-if="w.rewriteBody" class="badge border-cyan-500/40 text-cyan-400 bg-cyan-950/20">HTML改写</span>
-                    <span v-if="w.rewriteCookie" class="badge border-purple-500/40 text-purple-400 bg-purple-950/20">Cookie隔离</span>
+                    <span v-if="w.authType === 'Basic'" class="badge border-warning/40 text-warning bg-warning/10">Basic认证</span>
+                    <span v-else-if="w.authType === 'Gateway'" class="badge border-info/40 text-info bg-info/10">网关保护/ApiKey</span>
+                    <span v-else class="badge border-line-strong/60 text-fg-secondary bg-surface-1/40">公开</span>
+                    <span v-if="w.rewriteBody" class="badge border-action/40 text-action-soft bg-action/15">HTML改写</span>
+                    <span v-if="w.rewriteCookie" class="badge border-accent/40 text-accent bg-accent-surface20">Cookie隔离</span>
                   </div>
                 </td>
                 <td class="py-3 px-3 whitespace-nowrap">
-                  <span class="badge" :class="w.isEnabled ? 'border-emerald-500/40 text-emerald-300 bg-emerald-950/30' : 'border-slate-600 text-slate-400 bg-slate-900'">
+                  <span class="badge" :class="w.isEnabled ? 'border-success/40 text-success bg-success/10' : 'border-line-strong text-fg-secondary bg-surface-1'">
                     {{ w.isEnabled ? '● 已启用' : '○ 已停用' }}
                   </span>
                 </td>
@@ -602,14 +604,14 @@ export default defineComponent({
 
       <!-- 2. L7 路由列表 -->
       <div v-if="currentTab === 'routes'" class="panel p-4 flex flex-col gap-3">
-        <div v-if="loading && routes.length === 0" class="text-sm text-slate-400 py-8 text-center">加载中...</div>
-        <div v-else-if="routes.length === 0" class="text-sm text-slate-400 py-12 text-center">
+        <div v-if="loading && routes.length === 0" class="text-sm text-fg-secondary py-8 text-center">加载中...</div>
+        <div v-else-if="routes.length === 0" class="text-sm text-fg-secondary py-12 text-center">
           暂无自定义 L7 路由规则。
         </div>
         <div v-else class="overflow-x-auto list-viewport">
           <table class="w-full text-left text-xs border-collapse min-w-[54rem]">
             <thead>
-              <tr class="border-b border-slate-700/50 text-slate-400 font-medium">
+              <tr class="border-b border-line-strong/50 text-fg-secondary font-medium">
                 <th class="py-2.5 px-3 whitespace-nowrap">路由 ID</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">匹配路径</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">匹配域名 (Hosts)</th>
@@ -619,15 +621,15 @@ export default defineComponent({
                 <th class="py-2.5 px-3 text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-800/40">
-              <tr v-for="r in routes" :key="r.id" class="hover:bg-slate-800/20 transition-colors">
-                <td class="py-3 px-3 font-mono text-cyan-300 whitespace-nowrap">{{ r.routeId }}</td>
-                <td class="py-3 px-3 font-mono text-slate-300">{{ r.matchPath }}</td>
-                <td class="py-3 px-3 text-slate-400">{{ r.matchHosts || '*' }}</td>
-                <td class="py-3 px-3 font-mono text-violet-300 whitespace-nowrap">{{ r.clusterId }}</td>
-                <td class="py-3 px-3 text-slate-400 whitespace-nowrap">{{ r.orderNum }}</td>
+            <tbody class="divide-y divide-line-subtle/40">
+              <tr v-for="r in routes" :key="r.id" class="hover:bg-surface-2/20 transition-colors">
+                <td class="py-3 px-3 font-mono text-action-soft whitespace-nowrap">{{ r.routeId }}</td>
+                <td class="py-3 px-3 font-mono text-fg-secondary">{{ r.matchPath }}</td>
+                <td class="py-3 px-3 text-fg-secondary">{{ r.matchHosts || '*' }}</td>
+                <td class="py-3 px-3 font-mono text-accent-soft whitespace-nowrap">{{ r.clusterId }}</td>
+                <td class="py-3 px-3 text-fg-secondary whitespace-nowrap">{{ r.orderNum }}</td>
                 <td class="py-3 px-3 whitespace-nowrap">
-                  <span class="badge" :class="r.isEnabled ? 'border-emerald-500/40 text-emerald-300 bg-emerald-950/30' : 'border-slate-600 text-slate-400 bg-slate-900'">
+                  <span class="badge" :class="r.isEnabled ? 'border-success/40 text-success bg-success/10' : 'border-line-strong text-fg-secondary bg-surface-1'">
                     {{ r.isEnabled ? '● 启用' : '○ 停用' }}
                   </span>
                 </td>
@@ -645,14 +647,14 @@ export default defineComponent({
 
       <!-- 3. 上游集群列表 -->
       <div v-if="currentTab === 'clusters'" class="panel p-4 flex flex-col gap-3">
-        <div v-if="loading && clusters.length === 0" class="text-sm text-slate-400 py-8 text-center">加载中...</div>
-        <div v-else-if="clusters.length === 0" class="text-sm text-slate-400 py-12 text-center">
+        <div v-if="loading && clusters.length === 0" class="text-sm text-fg-secondary py-8 text-center">加载中...</div>
+        <div v-else-if="clusters.length === 0" class="text-sm text-fg-secondary py-12 text-center">
           暂无集群配置。
         </div>
         <div v-else class="overflow-x-auto list-viewport">
           <table class="w-full text-left text-xs border-collapse min-w-[48rem]">
             <thead>
-              <tr class="border-b border-slate-700/50 text-slate-400 font-medium">
+              <tr class="border-b border-line-strong/50 text-fg-secondary font-medium">
                 <th class="py-2.5 px-3 whitespace-nowrap">集群 ID</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">负载均衡策略</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">目标节点 (Destinations)</th>
@@ -660,12 +662,12 @@ export default defineComponent({
                 <th class="py-2.5 px-3 text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-800/40">
-              <tr v-for="c in clusters" :key="c.id" class="hover:bg-slate-800/20 transition-colors">
-                <td class="py-3 px-3 font-mono text-violet-300 whitespace-nowrap">{{ c.clusterId }}</td>
-                <td class="py-3 px-3 text-slate-300 whitespace-nowrap">{{ c.loadBalancingPolicy }}</td>
-                <td class="py-3 px-3 font-mono text-slate-400 break-all">{{ c.destinations }}</td>
-                <td class="py-3 px-3 text-slate-500 whitespace-nowrap">{{ formatTime(c.updateTime) }}</td>
+            <tbody class="divide-y divide-line-subtle/40">
+              <tr v-for="c in clusters" :key="c.id" class="hover:bg-surface-2/20 transition-colors">
+                <td class="py-3 px-3 font-mono text-accent-soft whitespace-nowrap">{{ c.clusterId }}</td>
+                <td class="py-3 px-3 text-fg-secondary whitespace-nowrap">{{ c.loadBalancingPolicy }}</td>
+                <td class="py-3 px-3 font-mono text-fg-secondary break-all">{{ c.destinations }}</td>
+                <td class="py-3 px-3 text-fg-muted whitespace-nowrap">{{ formatTime(c.updateTime) }}</td>
                 <td class="py-3 px-3 text-right whitespace-nowrap">
                   <div class="flex items-center justify-end gap-1.5">
                     <button class="btn btn-xs" @click="openEditCluster(c)">编辑</button>
@@ -681,22 +683,22 @@ export default defineComponent({
       <!-- 4. L4 端口转发列表 -->
       <div v-if="currentTab === 'tcp'" class="panel p-4 flex flex-col gap-3">
         <!-- 容器部署与防火墙放行引导提示 -->
-        <div class="rounded-lg border border-cyan-800/40 bg-cyan-950/20 p-3 flex items-start gap-2.5 text-xs text-slate-300">
-          <span class="text-cyan-400 font-bold shrink-0">ℹ 容器部署与端口放行排查：</span>
-          <div class="flex-1 space-y-1 text-slate-400">
-            <div>• <b class="text-slate-200">宿主网络模式 (--net=host)</b>：流量已直通物理主机。但若宿主机开启了 UFW/iptables，请务必执行 <code class="text-cyan-300 bg-slate-900 px-1 py-0.5 rounded font-mono">sudo ufw allow &lt;端口&gt;/tcp</code> 放行该端口，否则内核将直接拒连。</div>
-            <div>• <b class="text-slate-200">Docker Desktop / 桥接模式</b>：容器内动态新增的端口无法自动暴露到外部，建议采用 host 模式或在 docker run 中提前指定端口映射。</div>
+        <div class="rounded-lg border border-action/40 bg-action/15 p-3 flex items-start gap-2.5 text-xs text-fg-secondary">
+          <span class="text-action font-bold shrink-0 flex items-center gap-1"><AppIcon name="info" :size="14" /> 容器部署与端口放行排查：</span>
+          <div class="flex-1 space-y-1 text-fg-secondary">
+            <div>• <b class="text-fg-primary">宿主网络模式 (--net=host)</b>：流量已直通物理主机。但若宿主机开启了 UFW/iptables，请务必执行 <code class="text-action-soft bg-surface-1 px-1 py-0.5 rounded font-mono">sudo ufw allow &lt;端口&gt;/tcp</code> 放行该端口，否则内核将直接拒连。</div>
+            <div>• <b class="text-fg-primary">Docker Desktop / 桥接模式</b>：容器内动态新增的端口无法自动暴露到外部，建议采用 host 模式或在 docker run 中提前指定端口映射。</div>
           </div>
         </div>
 
-        <div v-if="loading && tcpRoutes.length === 0" class="text-sm text-slate-400 py-8 text-center">加载中...</div>
-        <div v-else-if="tcpRoutes.length === 0" class="text-sm text-slate-400 py-12 text-center">
+        <div v-if="loading && tcpRoutes.length === 0" class="text-sm text-fg-secondary py-8 text-center">加载中...</div>
+        <div v-else-if="tcpRoutes.length === 0" class="text-sm text-fg-secondary py-12 text-center">
           暂无端口转发规则。
         </div>
         <div v-else class="overflow-x-auto list-viewport">
           <table class="w-full text-left text-xs border-collapse min-w-[46rem]">
             <thead>
-              <tr class="border-b border-slate-700/50 text-slate-400 font-medium">
+              <tr class="border-b border-line-strong/50 text-fg-secondary font-medium">
                 <th class="py-2.5 px-3 whitespace-nowrap">规则名称</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">协议</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">监听端口</th>
@@ -705,29 +707,29 @@ export default defineComponent({
                 <th class="py-2.5 px-3 text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-800/40">
-              <tr v-for="t in tcpRoutes" :key="t.id" class="hover:bg-slate-800/20 transition-colors">
-                <td class="py-3 px-3 font-medium text-slate-200 whitespace-nowrap">{{ t.name }}</td>
+            <tbody class="divide-y divide-line-subtle/40">
+              <tr v-for="t in tcpRoutes" :key="t.id" class="hover:bg-surface-2/20 transition-colors">
+                <td class="py-3 px-3 font-medium text-fg-primary whitespace-nowrap">{{ t.name }}</td>
                 <td class="py-3 px-3 whitespace-nowrap">
-                  <span class="badge" :class="t.protocol === 'UDP' ? 'border-amber-500/50 text-amber-300' : 'border-cyan-500/50 text-cyan-300'">
+                  <span class="badge" :class="t.protocol === 'UDP' ? 'border-warning/50 text-warning' : 'border-action/50 text-action-soft'">
                     {{ t.protocol }}
                   </span>
                 </td>
-                <td class="py-3 px-3 font-mono text-cyan-300 whitespace-nowrap">
+                <td class="py-3 px-3 font-mono text-action-soft whitespace-nowrap">
                   :{{ t.listenPort }}
-                  <span v-if="t.boundAddress" class="text-[10px] text-slate-400 ml-1">({{ t.boundAddress }})</span>
+                  <span v-if="t.boundAddress" class="text-xs text-fg-secondary ml-1">({{ t.boundAddress }})</span>
                 </td>
-                <td class="py-3 px-3 font-mono text-slate-300 whitespace-nowrap">{{ t.forwardHost }}:{{ t.forwardPort }}</td>
+                <td class="py-3 px-3 font-mono text-fg-secondary whitespace-nowrap">{{ t.forwardHost }}:{{ t.forwardPort }}</td>
                 <td class="py-3 px-3 whitespace-nowrap">
-                  <span v-if="!t.isEnabled" class="badge border-slate-600 text-slate-400 bg-slate-900">
+                  <span v-if="!t.isEnabled" class="badge border-line-strong text-fg-secondary bg-surface-1">
                     ○ 已停用
                   </span>
-                  <span v-else-if="t.isRunning" class="badge border-emerald-500/40 text-emerald-300 bg-emerald-950/30 flex items-center gap-1.5 w-fit">
-                    <span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                  <span v-else-if="t.isRunning" class="badge border-success/40 text-success bg-success/10 flex items-center gap-1.5 w-fit">
+                    <span class="inline-block w-1.5 h-1.5 rounded-full bg-success animate-pulse"></span>
                     监听中
-                    <span v-if="t.activeConnections > 0" class="text-[10px] text-emerald-400/80 font-mono">({{ t.activeConnections }}连接)</span>
+                    <span v-if="t.activeConnections > 0" class="text-xs text-success font-mono">({{ t.activeConnections }}连接)</span>
                   </span>
-                  <span v-else class="badge border-rose-500/50 text-rose-300 bg-rose-950/40 cursor-help" :title="t.lastError || '套接字监听未就绪，请检查端口冲突或权限'">
+                  <span v-else class="badge border-danger/50 text-danger bg-danger/10 cursor-help" :title="t.lastError || '套接字监听未就绪，请检查端口冲突或权限'">
                     ● 监听失败: {{ t.lastError || '未就绪' }}
                   </span>
                 </td>
@@ -744,75 +746,75 @@ export default defineComponent({
       </div>
 
       <!-- 模态框：网站代理 -->
-      <div v-if="showWebsiteModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div v-if="showWebsiteModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="网关配置">
         <div class="panel w-full max-w-md p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base">
               {{ isEditWebsite ? '编辑网站代理' : '登记网站代理' }}
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showWebsiteModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showWebsiteModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
             <div class="grid grid-cols-2 gap-2">
               <div>
-                <label class="block text-slate-400 mb-1">站点名称 <span class="text-rose-400">*</span></label>
+                <label class="block text-fg-secondary mb-1">站点名称 <span class="text-danger">*</span></label>
                 <input v-model="websiteForm.name" class="input" placeholder="例如：CDP / NAS" />
               </div>
               <div>
-                <label class="block text-slate-400 mb-1">短链别名 (Alias)</label>
+                <label class="block text-fg-secondary mb-1">短链别名 (Alias)</label>
                 <input v-model="websiteForm.alias" class="input font-mono" placeholder="留空默认使用名称小写" />
               </div>
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">内网目标地址 (含端口) <span class="text-rose-400">*</span></label>
+              <label class="block text-fg-secondary mb-1">内网目标地址 (含端口) <span class="text-danger">*</span></label>
               <input v-model="websiteForm.targetUrl" class="input font-mono" placeholder="http://192.168.1.1:80" />
             </div>
 
             <div class="pt-1">
-              <label class="block text-slate-400 mb-1">访问安全认证</label>
+              <label class="block text-fg-secondary mb-1">访问安全认证</label>
               <select v-model="websiteForm.authType" class="input">
                 <option value="None">公开访问 (无需认证)</option>
                 <option value="Basic">HTTP Basic Auth (用户名与密码保护)</option>
                 <option value="Gateway">网关安全保护 (支持控制台登录会话或具备网关权限的 API Key)</option>
               </select>
-              <span v-if="websiteForm.authType === 'Gateway'" class="text-[10px] text-indigo-400/90 mt-1 block">
+              <span v-if="websiteForm.authType === 'Gateway'" class="text-xs text-info mt-1 block">
                 可通过已登录控制台会话访问，或在自动化脚本请求中携带具备「家庭网关与代理」权限的 API Key（支持请求头 X-Api-Key / Bearer，或 URL 参数 ?apiKey=...）
               </span>
             </div>
 
-            <div v-if="websiteForm.authType === 'Basic'" class="grid grid-cols-2 gap-2 p-2.5 rounded bg-amber-950/20 border border-amber-600/30">
+            <div v-if="websiteForm.authType === 'Basic'" class="grid grid-cols-2 gap-2 p-2.5 rounded bg-warning/10 border border-warning/30">
               <div>
-                <label class="block text-amber-300 mb-1 text-[11px]">用户名 <span class="text-rose-400">*</span></label>
+                <label class="block text-warning mb-1 text-xs">用户名 <span class="text-danger">*</span></label>
                 <input v-model="websiteForm.authUsername" class="input font-mono" placeholder="admin" />
               </div>
               <div>
-                <label class="block text-amber-300 mb-1 text-[11px]">密码 <span class="text-rose-400">*</span></label>
+                <label class="block text-warning mb-1 text-xs">密码 <span class="text-danger">*</span></label>
                 <input v-model="websiteForm.authPassword" type="password" class="input font-mono" placeholder="••••••" />
               </div>
             </div>
 
             <div class="grid grid-cols-2 gap-2 pt-2">
-              <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                <input type="checkbox" v-model="websiteForm.rewriteBody" class="accent-cyan-500" />
-                <span class="text-slate-200">改写HTML绝对路径</span>
+              <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                <input type="checkbox" v-model="websiteForm.rewriteBody" class="accent-action" />
+                <span class="text-fg-primary">改写HTML绝对路径</span>
               </label>
-              <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                <input type="checkbox" v-model="websiteForm.rewriteCookie" class="accent-cyan-500" />
-                <span class="text-slate-200">隔离Cookie作用域</span>
+              <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                <input type="checkbox" v-model="websiteForm.rewriteCookie" class="accent-action" />
+                <span class="text-fg-primary">隔离Cookie作用域</span>
               </label>
             </div>
 
             <div>
-              <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                <input type="checkbox" v-model="websiteForm.isEnabled" class="accent-emerald-500" />
-                <span class="text-slate-200">立即启用该站点代理</span>
+              <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                <input type="checkbox" v-model="websiteForm.isEnabled" class="accent-success" />
+                <span class="text-fg-primary">立即启用该站点代理</span>
               </label>
             </div>
           </div>
 
-          <div class="flex justify-end gap-2 border-t border-slate-700/60 pt-3">
+          <div class="flex justify-end gap-2 border-t border-line-strong/60 pt-3">
             <button class="btn" @click="showWebsiteModal = false">取消</button>
             <button class="btn btn-primary" @click="saveWebsite()">保存</button>
           </div>
@@ -820,52 +822,52 @@ export default defineComponent({
       </div>
 
       <!-- 模态框：L7 路由 -->
-      <div v-if="showRouteModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div v-if="showRouteModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="网关配置">
         <div class="panel w-full max-w-lg p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base">
               {{ isEditRoute ? '编辑 L7 路由' : '新建 L7 路由' }}
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showRouteModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showRouteModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
             <div class="grid grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-400 mb-1">路由 ID <span class="text-rose-400">*</span></label>
+                <label class="block text-fg-secondary mb-1">路由 ID <span class="text-danger">*</span></label>
                 <input v-model="routeForm.routeId" class="input font-mono" placeholder="my-api-route" />
               </div>
               <div>
-                <label class="block text-slate-400 mb-1">目标集群 ID <span class="text-rose-400">*</span></label>
+                <label class="block text-fg-secondary mb-1">目标集群 ID <span class="text-danger">*</span></label>
                 <input v-model="routeForm.clusterId" class="input font-mono" placeholder="my-cluster" />
               </div>
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">匹配路径 (Route Match Path) <span class="text-rose-400">*</span></label>
+              <label class="block text-fg-secondary mb-1">匹配路径 (Route Match Path) <span class="text-danger">*</span></label>
               <input v-model="routeForm.matchPath" class="input font-mono" placeholder="/service/{**catch-all}" />
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">匹配域名 (Hosts，英文逗号分隔，可选)</label>
+              <label class="block text-fg-secondary mb-1">匹配域名 (Hosts，英文逗号分隔，可选)</label>
               <input v-model="routeForm.matchHosts" class="input font-mono" placeholder="api.local, myhost.lan" />
             </div>
 
             <div class="grid grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-400 mb-1">排序优先级 (OrderNum)</label>
+                <label class="block text-fg-secondary mb-1">排序优先级 (OrderNum)</label>
                 <input v-model.number="routeForm.orderNum" type="number" class="input font-mono" />
               </div>
               <div class="flex flex-col justify-end">
-                <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                  <input type="checkbox" v-model="routeForm.isEnabled" class="accent-emerald-500" />
-                  <span class="text-slate-200">启用该路由</span>
+                <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                  <input type="checkbox" v-model="routeForm.isEnabled" class="accent-success" />
+                  <span class="text-fg-primary">启用该路由</span>
                 </label>
               </div>
             </div>
           </div>
 
-          <div class="flex justify-end gap-2 border-t border-slate-700/60 pt-3">
+          <div class="flex justify-end gap-2 border-t border-line-strong/60 pt-3">
             <button class="btn" @click="showRouteModal = false">取消</button>
             <button class="btn btn-primary" @click="saveRoute()">保存</button>
           </div>
@@ -873,23 +875,23 @@ export default defineComponent({
       </div>
 
       <!-- 模态框：集群 -->
-      <div v-if="showClusterModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div v-if="showClusterModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="网关配置">
         <div class="panel w-full max-w-lg p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base">
               {{ isEditCluster ? '编辑集群' : '新建集群' }}
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showClusterModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showClusterModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
             <div>
-              <label class="block text-slate-400 mb-1">集群 ID <span class="text-rose-400">*</span></label>
+              <label class="block text-fg-secondary mb-1">集群 ID <span class="text-danger">*</span></label>
               <input v-model="clusterForm.clusterId" class="input font-mono" placeholder="my-cluster" />
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">负载均衡算法</label>
+              <label class="block text-fg-secondary mb-1">负载均衡算法</label>
               <select v-model="clusterForm.loadBalancingPolicy" class="input">
                 <option value="RoundRobin">RoundRobin (轮询)</option>
                 <option value="Random">Random (随机)</option>
@@ -899,12 +901,12 @@ export default defineComponent({
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">目标节点列表 (Destinations JSON) <span class="text-rose-400">*</span></label>
-              <textarea v-model="clusterForm.destinations" rows="4" class="input font-mono text-[11px]" placeholder='[{"Address":"http://192.168.1.100:8080"}]'></textarea>
+              <label class="block text-fg-secondary mb-1">目标节点列表 (Destinations JSON) <span class="text-danger">*</span></label>
+              <textarea v-model="clusterForm.destinations" rows="4" class="input font-mono text-xs" placeholder='[{"Address":"http://192.168.1.100:8080"}]'></textarea>
             </div>
           </div>
 
-          <div class="flex justify-end gap-2 border-t border-slate-700/60 pt-3">
+          <div class="flex justify-end gap-2 border-t border-line-strong/60 pt-3">
             <button class="btn" @click="showClusterModal = false">取消</button>
             <button class="btn btn-primary" @click="saveCluster()">保存</button>
           </div>
@@ -912,50 +914,50 @@ export default defineComponent({
       </div>
 
       <!-- 模态框：L4 端口转发 -->
-      <div v-if="showTcpModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div v-if="showTcpModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="网关配置">
         <div class="panel w-full max-w-md p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base">
               {{ isEditTcp ? '编辑端口转发' : '新建端口转发' }}
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showTcpModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showTcpModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
             <div>
-              <label class="block text-slate-400 mb-1">规则名称 <span class="text-rose-400">*</span></label>
+              <label class="block text-fg-secondary mb-1">规则名称 <span class="text-danger">*</span></label>
               <input v-model="tcpForm.name" class="input" placeholder="例如：SSH中转 / Minecraft服务器" />
             </div>
 
             <div class="grid grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-400 mb-1">传输协议</label>
+                <label class="block text-fg-secondary mb-1">传输协议</label>
                 <select v-model="tcpForm.protocol" class="input">
                   <option value="TCP">TCP</option>
                   <option value="UDP">UDP</option>
                 </select>
               </div>
               <div>
-                <label class="block text-slate-400 mb-1">本地监听端口 <span class="text-rose-400">*</span></label>
+                <label class="block text-fg-secondary mb-1">本地监听端口 <span class="text-danger">*</span></label>
                 <input v-model.number="tcpForm.listenPort" type="number" min="1" max="65535" class="input font-mono" />
               </div>
             </div>
 
             <div class="grid grid-cols-3 gap-3">
               <div class="col-span-2">
-                <label class="block text-slate-400 mb-1">转发目标 IP / 域名 <span class="text-rose-400">*</span></label>
+                <label class="block text-fg-secondary mb-1">转发目标 IP / 域名 <span class="text-danger">*</span></label>
                 <input v-model="tcpForm.forwardHost" class="input font-mono" placeholder="192.168.1.50" />
               </div>
               <div>
-                <label class="block text-slate-400 mb-1">目标端口 <span class="text-rose-400">*</span></label>
+                <label class="block text-fg-secondary mb-1">目标端口 <span class="text-danger">*</span></label>
                 <input v-model.number="tcpForm.forwardPort" type="number" min="1" max="65535" class="input font-mono" />
               </div>
             </div>
 
-            <div class="flex items-center justify-between p-2.5 rounded bg-slate-900/60 border border-slate-800">
-              <div class="text-[11px] text-slate-400">
+            <div class="flex items-center justify-between p-2.5 rounded bg-surface-1/60 border border-line-subtle">
+              <div class="text-xs text-fg-secondary">
                 <span>预检目标服务是否在线并可达</span>
-                <div v-if="targetTestResult" class="font-mono mt-0.5" :class="targetTestResult.success ? 'text-emerald-400' : 'text-rose-400'">
+                <div v-if="targetTestResult" class="font-mono mt-0.5" :class="targetTestResult.success ? 'text-success' : 'text-danger'">
                   {{ targetTestResult.success ? '✔ ' : '✖ ' }}{{ targetTestResult.message }} ({{ targetTestResult.latencyMs }}ms)
                 </div>
               </div>
@@ -965,19 +967,19 @@ export default defineComponent({
             </div>
 
             <div v-if="Number(tcpForm.listenPort) === Number(tcpForm.forwardPort) && (tcpForm.forwardHost.trim() === '127.0.0.1' || tcpForm.forwardHost.trim().toLowerCase() === 'localhost')"
-                 class="p-2.5 rounded bg-amber-950/30 border border-amber-600/40 text-[11px] text-amber-200 leading-relaxed">
+                 class="p-2.5 rounded bg-warning/10 border border-warning/40 text-xs text-warning leading-relaxed">
               ⚠️ <strong>端口自冲突提示</strong>：监听端口与目标端口相同 (均为 {{ tcpForm.listenPort }})。在 <code>--net=host</code> 模式下，网关与宿主机共享端口空间，若目标服务正在本机运行，网关监听同一端口将发生冲突 (Address in use)。建议将本地监听端口修改为其他端口（如 {{ (Number(tcpForm.listenPort) || 10000) + 1 }}）。
             </div>
 
             <div class="pt-1">
-              <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                <input type="checkbox" v-model="tcpForm.isEnabled" class="accent-emerald-500" />
-                <span class="text-slate-200">立即开启转发监听</span>
+              <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                <input type="checkbox" v-model="tcpForm.isEnabled" class="accent-success" />
+                <span class="text-fg-primary">立即开启转发监听</span>
               </label>
             </div>
           </div>
 
-          <div class="flex justify-end gap-2 border-t border-slate-700/60 pt-3">
+          <div class="flex justify-end gap-2 border-t border-line-strong/60 pt-3">
             <button class="btn" @click="showTcpModal = false">取消</button>
             <button class="btn btn-primary" @click="saveTcp()">保存</button>
           </div>

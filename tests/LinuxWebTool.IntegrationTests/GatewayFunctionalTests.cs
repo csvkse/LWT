@@ -251,8 +251,8 @@ public sealed class GatewayFunctionalTests
             var mainJsResp = await client.GetAsync("/app/main.js");
             Assert.Equal(HttpStatusCode.OK, mainJsResp.StatusCode);
 
-            var styleCssResp = await client.GetAsync("/app/style.css");
-            Assert.Equal(HttpStatusCode.OK, styleCssResp.StatusCode);
+            var designTokensResp = await client.GetAsync("/app/design-system/tokens.semantic.css");
+            Assert.Equal(HttpStatusCode.OK, designTokensResp.StatusCode);
 
             // 3. 验证管理 API 正常响应
             var checkResp = await client.GetAsync("/api/Auth/Check");

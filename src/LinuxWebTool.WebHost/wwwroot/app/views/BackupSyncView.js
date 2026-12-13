@@ -7,10 +7,11 @@ import FilePicker from '../components/FilePicker.js';
 import ExcludeRuleEditor from '../components/ExcludeRuleEditor.js';
 import TaskProgressMonitor from '../components/TaskProgressMonitor.js';
 import BackupTaskCard from '../components/BackupTaskCard.js';
+import AppIcon from '../components/AppIcon.js';
 
 export default defineComponent({
   name: 'BackupSyncView',
-  components: { FilePicker, ExcludeRuleEditor, TaskProgressMonitor, BackupTaskCard },
+  components: { AppIcon, FilePicker, ExcludeRuleEditor, TaskProgressMonitor, BackupTaskCard },
   setup() {
     const router = useRouter();
     const activeTab = ref('backup'); // 'backup' | 'sync' | 'snapshots'
@@ -605,8 +606,7 @@ export default defineComponent({
           method: 'POST',
           body: req,
         });
-        if (res.ok && res.data) {
-          Object.assign(pruneResult, res.data);
+        if (res.ok && res.data) { Object.assign(pruneResult, res.data);
           showPrunePreviewModal.value = true;
         }
       } catch (e) {
@@ -652,8 +652,7 @@ export default defineComponent({
           method: 'POST',
           body: req,
         });
-        if (res.ok && res.data) {
-          Object.assign(pruneResult, res.data);
+        if (res.ok && res.data) { Object.assign(pruneResult, res.data);
           showPrunePreviewModal.value = true;
         }
       } catch (e) {
@@ -886,8 +885,8 @@ export default defineComponent({
     <div class="flex flex-col gap-4">
       <!-- 页面标题与顶部操作栏 -->
       <div class="flex flex-wrap items-center gap-2">
-        <h2 class="text-sm text-slate-400">
-          文件夹备份与同步 <span class="text-slate-600">（增量硬链接 & GFS 治理 · 目录直接镜像同步）</span>
+        <h2 class="text-sm text-fg-secondary">
+          文件夹备份与同步 <span class="text-fg-muted">（增量硬链接 & GFS 治理 · 目录直接镜像同步）</span>
         </h2>
         <div class="ml-auto flex items-center gap-2">
           <button
@@ -903,7 +902,7 @@ export default defineComponent({
             class="btn btn-primary"
             @click="openCreateTaskModal()"
           >
-            ＋ 新建任务
+            <AppIcon name="plus" :size="14" /> 新建任务
           </button>
         </div>
       </div>
@@ -911,29 +910,29 @@ export default defineComponent({
       <!-- 核心指标卡片 -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div class="panel p-4">
-          <div class="text-xs text-slate-400">全部任务</div>
-          <div class="mt-1 text-2xl font-semibold text-slate-200 font-mono">{{ tasks.length }}</div>
+          <div class="text-xs text-fg-secondary">全部任务</div>
+          <div class="mt-1 text-2xl font-semibold text-fg-primary font-mono">{{ tasks.length }}</div>
         </div>
         <div class="panel p-4">
-          <div class="text-xs text-cyan-300">增量备份任务</div>
-          <div class="mt-1 text-2xl font-semibold text-slate-200 font-mono">{{ backupTasks.length }}</div>
+          <div class="text-xs text-action-soft">增量备份任务</div>
+          <div class="mt-1 text-2xl font-semibold text-fg-primary font-mono">{{ backupTasks.length }}</div>
         </div>
         <div class="panel p-4">
-          <div class="text-xs text-emerald-400">镜像同步任务</div>
-          <div class="mt-1 text-2xl font-semibold text-slate-200 font-mono">{{ syncTasks.length }}</div>
+          <div class="text-xs text-success">镜像同步任务</div>
+          <div class="mt-1 text-2xl font-semibold text-fg-primary font-mono">{{ syncTasks.length }}</div>
         </div>
         <div class="panel p-4">
-          <div class="text-xs text-neon-soft">历史快照总计</div>
-          <div class="mt-1 text-2xl font-semibold text-slate-200 font-mono">{{ snapshots.length }}</div>
+          <div class="text-xs text-action-soft">历史快照总计</div>
+          <div class="mt-1 text-2xl font-semibold text-fg-primary font-mono">{{ snapshots.length }}</div>
         </div>
       </div>
 
       <!-- 标签页导航 (Tabs) -->
-      <div class="flex border-b border-cyber-line gap-2">
+      <div class="flex border-b border-line-subtle gap-2">
         <button
           type="button"
           class="nav-link !rounded-b-none border-b-2"
-          :class="activeTab === 'backup' ? '!border-cyan-400 text-cyan-300 bg-cyber-panel font-medium' : '!border-transparent text-slate-400 hover:text-slate-200'"
+          :class="activeTab === 'backup' ? '!border-action-hover text-action-soft bg-surface-1 font-medium' : '!border-transparent text-fg-secondary hover:text-fg-primary'"
           @click="activeTab = 'backup'"
         >
           增量备份任务 ({{ backupTasks.length }})
@@ -941,7 +940,7 @@ export default defineComponent({
         <button
           type="button"
           class="nav-link !rounded-b-none border-b-2"
-          :class="activeTab === 'sync' ? '!border-cyan-400 text-cyan-300 bg-cyber-panel font-medium' : '!border-transparent text-slate-400 hover:text-slate-200'"
+          :class="activeTab === 'sync' ? '!border-action-hover text-action-soft bg-surface-1 font-medium' : '!border-transparent text-fg-secondary hover:text-fg-primary'"
           @click="activeTab = 'sync'"
         >
           直接同步任务 ({{ syncTasks.length }})
@@ -949,7 +948,7 @@ export default defineComponent({
         <button
           type="button"
           class="nav-link !rounded-b-none border-b-2"
-          :class="activeTab === 'snapshots' ? '!border-cyan-400 text-cyan-300 bg-cyber-panel font-medium' : '!border-transparent text-slate-400 hover:text-slate-200'"
+          :class="activeTab === 'snapshots' ? '!border-action-hover text-action-soft bg-surface-1 font-medium' : '!border-transparent text-fg-secondary hover:text-fg-primary'"
           @click="activeTab = 'snapshots'"
         >
           快照库与恢复 ({{ snapshots.length }})
@@ -957,7 +956,7 @@ export default defineComponent({
         <button
           type="button"
           class="nav-link !rounded-b-none border-b-2"
-          :class="activeTab === 'records' ? '!border-cyan-400 text-cyan-300 bg-cyber-panel font-medium' : '!border-transparent text-slate-400 hover:text-slate-200'"
+          :class="activeTab === 'records' ? '!border-action-hover text-action-soft bg-surface-1 font-medium' : '!border-transparent text-fg-secondary hover:text-fg-primary'"
           @click="openRecordsTab()"
         >
           执行记录
@@ -966,8 +965,8 @@ export default defineComponent({
 
       <!-- Tab 1: 增量备份任务列表 -->
       <div v-if="activeTab === 'backup'" class="flex flex-col gap-3">
-        <div v-if="backupTasks.length === 0" class="panel p-8 text-center text-slate-500 text-xs">
-          暂无增量备份任务，点击右上角「＋ 新建任务」创建首个版本备份作业。
+        <div v-if="backupTasks.length === 0" class="panel p-8 text-center text-fg-muted text-xs">
+          暂无增量备份任务，点击右上角「新建任务」创建首个版本备份作业。
         </div>
         <template v-else>
           <!-- 桌面端宽屏：结构化数据表格 + 跨列从属进度行 -->
@@ -986,67 +985,67 @@ export default defineComponent({
               <tbody>
                 <template v-for="t in backupTasks" :key="t.id">
                   <tr>
-                    <td class="font-medium text-slate-200">
+                    <td class="font-medium text-fg-primary">
                       <div class="flex items-center gap-2">
                         <span>{{ t.name }}</span>
-                        <span v-if="!t.enabled" class="badge border-slate-600/60 text-slate-500">停用</span>
+                        <span v-if="!t.enabled" class="badge border-line-strong/60 text-fg-muted">停用</span>
                       </div>
                     </td>
-                    <td class="text-slate-400">
+                    <td class="text-fg-secondary">
                       <div class="flex items-center gap-1.5 group/src">
-                        <span class="font-mono text-xs text-cyan-300/80 truncate max-w-[18rem]" :title="t.sourcePath">{{ t.sourcePath }}</span>
+                        <span class="font-mono text-xs text-action-soft truncate max-w-[18rem]" :title="t.sourcePath">{{ t.sourcePath }}</span>
                         <button
                           type="button"
-                          class="text-[11px] px-1.5 py-0.5 rounded border border-cyan-500/30 text-cyan-400/90 hover:text-cyan-200 hover:bg-cyan-500/20 hover:border-cyan-400/60 transition-all shrink-0 inline-flex items-center gap-1 shadow-sm"
+                          class="text-xs px-1.5 py-0.5 rounded border border-action/30 text-action-soft hover:text-action-soft hover:bg-action/20 hover:border-action-hover/60 transition-colors shrink-0 inline-flex items-center gap-1 shadow-sm"
                           title="在文件管理器中打开源端目录"
                           @click="jumpToFiles(t.sourcePath)"
                         >
-                          📂 打开
+                          <AppIcon name="folderOpen" :size="14" /> 打开
                         </button>
                       </div>
                       <div class="flex items-center gap-1.5 mt-0.5 group/dst">
-                        <span class="text-xs text-slate-500 truncate max-w-[18rem]" :title="t.targetPath">↳ {{ t.targetPath }}</span>
+                        <span class="text-xs text-fg-muted truncate max-w-[18rem]" :title="t.targetPath">↳ {{ t.targetPath }}</span>
                         <button
                           type="button"
-                          class="text-[11px] px-1.5 py-0.5 rounded border border-slate-600/50 text-slate-300 hover:text-white hover:bg-slate-700/50 hover:border-slate-500 transition-all shrink-0 inline-flex items-center gap-1 shadow-sm"
+                          class="text-xs px-1.5 py-0.5 rounded border border-line-strong/50 text-fg-secondary hover:text-fg-primary hover:bg-surface-3/50 hover:border-line-control transition-colors shrink-0 inline-flex items-center gap-1 shadow-sm"
                           title="在文件管理器中打开备份库目录"
                           @click="jumpToFiles(t.targetPath)"
                         >
-                          📂 打开
+                          <AppIcon name="folderOpen" :size="14" /> 打开
                         </button>
                       </div>
                     </td>
                     <td>
-                      <span class="badge border-slate-600/60 text-slate-300 font-mono">
+                      <span class="badge border-line-strong/60 text-fg-secondary font-mono">
                         {{ t.cronDescription || t.cronExpression }}
                       </span>
                     </td>
-                    <td class="text-xs text-slate-400">
+                    <td class="text-xs text-fg-secondary">
                       <span>最近{{ t.keepLastCount }}次</span> · 
                       <span>{{ t.keepDays }}天</span> · 
                       <span>{{ t.keepWeeks }}周</span> · 
                       <span>{{ t.keepMonths }}月</span>
                     </td>
                     <td class="text-xs">
-                      <div v-if="t.lastRunStatus === 'AutoPaused'" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-500/50 bg-amber-500/10 text-amber-300 font-medium" :title="t.autoPausedReason || t.lastRunMessage">
+                      <div v-if="t.lastRunStatus === 'AutoPaused'" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-warning/50 bg-warning/10 text-warning font-medium" :title="t.autoPausedReason || t.lastRunMessage">
                         <span>⚠ 自动暂停</span>
                       </div>
-                      <div v-else-if="t.lastRunStatus === 'Running' || taskProgressMap[t.id]?.isRunning" class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-cyan-500/50 bg-cyan-500/10 text-cyan-300 font-medium animate-pulse">
-                        <span class="inline-block w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
+                      <div v-else-if="t.lastRunStatus === 'Running' || taskProgressMap[t.id]?.isRunning" class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-action/50 bg-action/10 text-action-soft font-medium animate-pulse">
+                        <span class="inline-block w-1.5 h-1.5 rounded-full bg-action"></span>
                         <span>运行中 {{ taskProgressMap[t.id]?.filePercent ? '(' + taskProgressMap[t.id].filePercent.toFixed(0) + '%)' : '' }}</span>
                       </div>
-                      <div v-else :class="t.lastRunStatus === 'Success' ? 'text-emerald-400' : (t.lastRunStatus === 'Failed' ? 'text-rose-400' : 'text-slate-500')">
+                      <div v-else :class="t.lastRunStatus === 'Success' ? 'text-success' : (t.lastRunStatus === 'Failed' ? 'text-danger' : 'text-fg-muted')">
                         {{ t.lastRunStatus === 'Success' ? '成功' : (t.lastRunStatus === 'Failed' ? '失败' : (t.lastRunStatus || '未运行')) }}
                       </div>
-                      <div v-if="t.autoPausedReason" class="text-amber-400/90 text-[11px] mt-0.5 truncate max-w-[200px]" :title="t.autoPausedReason">
+                      <div v-if="t.autoPausedReason" class="text-warning text-xs mt-0.5 truncate max-w-[200px]" :title="t.autoPausedReason">
                         {{ t.autoPausedReason }}
                       </div>
-                      <div v-else class="text-slate-500 mt-0.5 text-[11px]">{{ formatTime(t.lastRunTime) }}</div>
+                      <div v-else class="text-fg-muted mt-0.5 text-xs">{{ formatTime(t.lastRunTime) }}</div>
                     </td>
                     <td class="text-right whitespace-nowrap">
                       <div class="inline-flex items-center gap-1.5">
-                        <button v-if="t.lastRunStatus === 'AutoPaused'" type="button" class="btn btn-xs border-amber-500/50 text-amber-300 hover:bg-amber-500/20" @click="resumeTask(t)" title="解除熔断状态并重新唤醒定时调度">恢复调度</button>
-                        <button v-if="t.lastRunStatus === 'Running'" type="button" class="btn btn-xs border-rose-500/50 text-rose-300 hover:bg-rose-500/20" @click="cancelTask(t)" title="强制终止当前正在运行的备份任务并释放锁">终止任务</button>
+                        <button v-if="t.lastRunStatus === 'AutoPaused'" type="button" class="btn btn-xs border-warning/50 text-warning hover:bg-warning/20" @click="resumeTask(t)" title="解除熔断状态并重新唤醒定时调度">恢复调度</button>
+                        <button v-if="t.lastRunStatus === 'Running'" type="button" class="btn btn-xs border-danger/50 text-danger hover:bg-danger/20" @click="cancelTask(t)" title="强制终止当前正在运行的备份任务并释放锁">终止任务</button>
                         <button v-else type="button" class="btn btn-xs btn-primary" @click="runTask(t)">立即备份</button>
                         <button type="button" class="btn btn-xs" @click="viewTaskSnapshots(t)">查看快照</button>
                         <button type="button" class="btn btn-xs" @click="openRecordsTab(t.id)">记录</button>
@@ -1056,7 +1055,7 @@ export default defineComponent({
                     </td>
                   </tr>
                   <!-- 桌面端实时执行进度跨列从属行 -->
-                  <tr v-if="taskProgressMap[t.id]?.isRunning || t.lastRunStatus === 'Running'" class="bg-cyan-950/15 border-b border-cyan-500/20">
+                  <tr v-if="taskProgressMap[t.id]?.isRunning || t.lastRunStatus === 'Running'" class="bg-action/15 border-b border-action/20">
                     <td colspan="6" class="p-3">
                       <TaskProgressMonitor :progress="taskProgressMap[t.id]" variant="subrow" />
                     </td>
@@ -1089,8 +1088,8 @@ export default defineComponent({
 
       <!-- Tab 2: 直接同步任务列表 -->
       <div v-if="activeTab === 'sync'" class="flex flex-col gap-3">
-        <div v-if="syncTasks.length === 0" class="panel p-8 text-center text-slate-500 text-xs">
-          暂无直接镜像同步任务，点击右上角「＋ 新建任务」创建首个目录镜像作业。
+        <div v-if="syncTasks.length === 0" class="panel p-8 text-center text-fg-muted text-xs">
+          暂无直接镜像同步任务，点击右上角「新建任务」创建首个目录镜像作业。
         </div>
         <template v-else>
           <!-- 桌面端宽屏：结构化数据表格 + 跨列从属进度行 -->
@@ -1109,67 +1108,67 @@ export default defineComponent({
               <tbody>
                 <template v-for="t in syncTasks" :key="t.id">
                   <tr>
-                    <td class="font-medium text-slate-200">
+                    <td class="font-medium text-fg-primary">
                       <div class="flex items-center gap-2">
                         <span>{{ t.name }}</span>
-                        <span v-if="!t.enabled" class="badge border-slate-600/60 text-slate-500">停用</span>
+                        <span v-if="!t.enabled" class="badge border-line-strong/60 text-fg-muted">停用</span>
                       </div>
                     </td>
-                    <td class="text-slate-400">
+                    <td class="text-fg-secondary">
                       <div class="flex items-center gap-1.5 group/src">
-                        <span class="font-mono text-xs text-cyan-300/80 truncate max-w-[18rem]" :title="t.sourcePath">{{ t.sourcePath }}</span>
+                        <span class="font-mono text-xs text-action-soft truncate max-w-[18rem]" :title="t.sourcePath">{{ t.sourcePath }}</span>
                         <button
                           type="button"
-                          class="text-[11px] px-1.5 py-0.5 rounded border border-cyan-500/30 text-cyan-400/90 hover:text-cyan-200 hover:bg-cyan-500/20 hover:border-cyan-400/60 transition-all shrink-0 inline-flex items-center gap-1 shadow-sm"
+                          class="text-xs px-1.5 py-0.5 rounded border border-action/30 text-action-soft hover:text-action-soft hover:bg-action/20 hover:border-action-hover/60 transition-colors shrink-0 inline-flex items-center gap-1 shadow-sm"
                           title="在文件管理器中打开源端目录"
                           @click="jumpToFiles(t.sourcePath)"
                         >
-                          📂 打开
+                          <AppIcon name="folderOpen" :size="14" /> 打开
                         </button>
                       </div>
                       <div class="flex items-center gap-1.5 mt-0.5 group/dst">
-                        <span class="text-xs text-slate-500 truncate max-w-[18rem]" :title="t.targetPath">↳ {{ t.targetPath }}</span>
+                        <span class="text-xs text-fg-muted truncate max-w-[18rem]" :title="t.targetPath">↳ {{ t.targetPath }}</span>
                         <button
                           type="button"
-                          class="text-[11px] px-1.5 py-0.5 rounded border border-slate-600/50 text-slate-300 hover:text-white hover:bg-slate-700/50 hover:border-slate-500 transition-all shrink-0 inline-flex items-center gap-1 shadow-sm"
+                          class="text-xs px-1.5 py-0.5 rounded border border-line-strong/50 text-fg-secondary hover:text-fg-primary hover:bg-surface-3/50 hover:border-line-control transition-colors shrink-0 inline-flex items-center gap-1 shadow-sm"
                           title="在文件管理器中打开镜像目标目录"
                           @click="jumpToFiles(t.targetPath)"
                         >
-                          📂 打开
+                          <AppIcon name="folderOpen" :size="14" /> 打开
                         </button>
                       </div>
                     </td>
-                    <td class="text-xs text-slate-400">
+                    <td class="text-xs text-fg-secondary">
                       <div>{{ t.syncDirection === 1 ? '单向镜像 (跟随删除)' : '单向累加 (不删目标)' }}</div>
-                      <div v-if="t.syncDirection === 1" class="text-slate-500 mt-0.5">
+                      <div v-if="t.syncDirection === 1" class="text-fg-muted mt-0.5">
                         {{ t.deleteHandling === 2 ? '暂存目标回收站 (' + t.trashRetentionDays + '天)' : '直接永久删除' }}
                       </div>
                     </td>
                     <td>
-                      <span class="badge border-slate-600/60 text-slate-300 font-mono">
+                      <span class="badge border-line-strong/60 text-fg-secondary font-mono">
                         {{ t.cronDescription || t.cronExpression }}
                       </span>
                     </td>
                     <td class="text-xs">
-                      <div v-if="t.lastRunStatus === 'AutoPaused'" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-500/50 bg-amber-500/10 text-amber-300 font-medium" :title="t.autoPausedReason || t.lastRunMessage">
+                      <div v-if="t.lastRunStatus === 'AutoPaused'" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-warning/50 bg-warning/10 text-warning font-medium" :title="t.autoPausedReason || t.lastRunMessage">
                         <span>⚠ 自动暂停</span>
                       </div>
-                      <div v-else-if="t.lastRunStatus === 'Running' || taskProgressMap[t.id]?.isRunning" class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-cyan-500/50 bg-cyan-500/10 text-cyan-300 font-medium animate-pulse">
-                        <span class="inline-block w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
+                      <div v-else-if="t.lastRunStatus === 'Running' || taskProgressMap[t.id]?.isRunning" class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-action/50 bg-action/10 text-action-soft font-medium animate-pulse">
+                        <span class="inline-block w-1.5 h-1.5 rounded-full bg-action"></span>
                         <span>运行中 {{ taskProgressMap[t.id]?.filePercent ? '(' + taskProgressMap[t.id].filePercent.toFixed(0) + '%)' : '' }}</span>
                       </div>
-                      <div v-else :class="t.lastRunStatus === 'Success' ? 'text-emerald-400' : (t.lastRunStatus === 'Failed' ? 'text-rose-400' : 'text-slate-500')">
+                      <div v-else :class="t.lastRunStatus === 'Success' ? 'text-success' : (t.lastRunStatus === 'Failed' ? 'text-danger' : 'text-fg-muted')">
                         {{ t.lastRunStatus === 'Success' ? '成功' : (t.lastRunStatus === 'Failed' ? '失败' : (t.lastRunStatus || '未运行')) }}
                       </div>
-                      <div v-if="t.autoPausedReason" class="text-amber-400/90 text-[11px] mt-0.5 truncate max-w-[200px]" :title="t.autoPausedReason">
+                      <div v-if="t.autoPausedReason" class="text-warning text-xs mt-0.5 truncate max-w-[200px]" :title="t.autoPausedReason">
                         {{ t.autoPausedReason }}
                       </div>
-                      <div v-else class="text-slate-500 mt-0.5 text-[11px]">{{ formatTime(t.lastRunTime) }}</div>
+                      <div v-else class="text-fg-muted mt-0.5 text-xs">{{ formatTime(t.lastRunTime) }}</div>
                     </td>
                     <td class="text-right whitespace-nowrap">
                       <div class="inline-flex items-center gap-1.5">
-                        <button v-if="t.lastRunStatus === 'AutoPaused'" type="button" class="btn btn-xs border-amber-500/50 text-amber-300 hover:bg-amber-500/20" @click="resumeTask(t)" title="解除熔断状态并重新唤醒定时调度">恢复调度</button>
-                        <button v-if="t.lastRunStatus === 'Running'" type="button" class="btn btn-xs border-rose-500/50 text-rose-300 hover:bg-rose-500/20" @click="cancelTask(t)" title="强制终止当前正在运行的同步任务并释放锁">终止任务</button>
+                        <button v-if="t.lastRunStatus === 'AutoPaused'" type="button" class="btn btn-xs border-warning/50 text-warning hover:bg-warning/20" @click="resumeTask(t)" title="解除熔断状态并重新唤醒定时调度">恢复调度</button>
+                        <button v-if="t.lastRunStatus === 'Running'" type="button" class="btn btn-xs border-danger/50 text-danger hover:bg-danger/20" @click="cancelTask(t)" title="强制终止当前正在运行的同步任务并释放锁">终止任务</button>
                         <button v-else type="button" class="btn btn-xs btn-primary" @click="runTask(t)">立即同步</button>
                         <button type="button" class="btn btn-xs" @click="openRecordsTab(t.id)">记录</button>
                         <button type="button" class="btn btn-xs" @click="openEditTaskModal(t)">编辑</button>
@@ -1178,7 +1177,7 @@ export default defineComponent({
                     </td>
                   </tr>
                   <!-- 桌面端实时执行进度跨列从属行 -->
-                  <tr v-if="taskProgressMap[t.id]?.isRunning || t.lastRunStatus === 'Running'" class="bg-cyan-950/15 border-b border-cyan-500/20">
+                  <tr v-if="taskProgressMap[t.id]?.isRunning || t.lastRunStatus === 'Running'" class="bg-action/15 border-b border-action/20">
                     <td colspan="6" class="p-3">
                       <TaskProgressMonitor :progress="taskProgressMap[t.id]" variant="subrow" />
                     </td>
@@ -1213,7 +1212,7 @@ export default defineComponent({
         <!-- 筛选与批量操作工具栏 -->
         <div class="panel p-3 flex flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-3">
-            <span class="text-xs font-medium text-slate-400">归属任务:</span>
+            <span class="text-xs font-medium text-fg-secondary">归属任务:</span>
             <select
               v-model="selectedTaskId"
               class="input font-mono text-xs w-auto py-1"
@@ -1252,7 +1251,7 @@ export default defineComponent({
           </div>
         </div>
 
-        <div v-if="filteredSnapshots.length === 0" class="panel p-8 text-center text-slate-500 text-xs">
+        <div v-if="filteredSnapshots.length === 0" class="panel p-8 text-center text-fg-muted text-xs">
           暂无快照数据。当增量备份任务执行后，生成的独立时间线快照将呈现在此。
         </div>
 
@@ -1264,7 +1263,7 @@ export default defineComponent({
                   <input
                     type="checkbox"
                     :checked="isAllSelected"
-                    class="accent-cyan-400"
+                    class="accent-action"
                     @change="toggleSelectAll()"
                   />
                 </th>
@@ -1282,21 +1281,21 @@ export default defineComponent({
                   <input
                     type="checkbox"
                     :checked="selectedSnapshotIds.includes(s.snapshotId)"
-                    class="accent-cyan-400"
+                    class="accent-action"
                     @change="toggleSelectSnapshot(s.snapshotId)"
                   />
                 </td>
-                <td class="font-mono font-medium text-slate-200">
-                  <div class="text-cyan-300">{{ s.snapshotId }}</div>
-                  <div class="text-xs text-slate-500 mt-0.5">{{ formatTime(s.createdAt) }}</div>
+                <td class="font-mono font-medium text-fg-primary">
+                  <div class="text-action-soft">{{ s.snapshotId }}</div>
+                  <div class="text-xs text-fg-muted mt-0.5">{{ formatTime(s.createdAt) }}</div>
                 </td>
-                <td class="text-xs text-slate-400">
+                <td class="text-xs text-fg-secondary">
                   {{ getTaskName(s.taskId) }}
                 </td>
                 <td>
                   <span
                     class="badge"
-                    :class="s.tag === 'Latest' ? 'border-cyan-500/50 text-cyan-300' : (s.tag === 'Daily' ? 'border-emerald-500/50 text-emerald-300' : (s.tag === 'Weekly' ? 'border-purple-500/50 text-purple-300' : 'border-slate-600/60 text-slate-400'))"
+                    :class="s.tag === 'Latest' ? 'border-action/50 text-action-soft' : (s.tag === 'Daily' ? 'border-success/50 text-success' : (s.tag === 'Weekly' ? 'border-accent/50 text-accent-soft' : 'border-line-strong/60 text-fg-secondary'))"
                   >
                     {{ s.tag || '普通' }}
                   </span>
@@ -1305,15 +1304,15 @@ export default defineComponent({
                   <button
                     type="button"
                     class="btn btn-xs"
-                    :class="s.isPinned ? '!border-amber-500/50 text-amber-300 bg-amber-500/10' : 'text-slate-400'"
+                    :class="s.isPinned ? '!border-warning/50 text-warning bg-warning/10' : 'text-fg-secondary'"
                     @click="togglePin(s)"
                   >
-                    <span>{{ s.isPinned ? '🔒 已锁定' : '🔓 未锁定' }}</span>
+                    <span><AppIcon name="dot" :size="16" />{{ s.isPinned ? ' 已锁定' : ' 未锁定' }}</span>
                   </button>
                 </td>
-                <td class="text-xs text-slate-400">
+                <td class="text-xs text-fg-secondary">
                   <div>{{ s.totalFiles }} 个文件</div>
-                  <div class="font-mono mt-0.5 text-slate-300">{{ formatBytes(s.totalSizeBytes) }}</div>
+                  <div class="font-mono mt-0.5 text-fg-secondary">{{ formatBytes(s.totalSizeBytes) }}</div>
                 </td>
                 <td class="text-right whitespace-nowrap">
                   <div class="inline-flex items-center gap-1.5">
@@ -1340,7 +1339,7 @@ export default defineComponent({
         <!-- 记录筛选工具栏 -->
         <div class="panel p-3 flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-3">
-            <span class="text-xs font-medium text-slate-400">过滤任务:</span>
+            <span class="text-xs font-medium text-fg-secondary">过滤任务:</span>
             <select
               v-model="recordFilterTaskId"
               class="input font-mono text-xs w-auto py-1"
@@ -1352,7 +1351,7 @@ export default defineComponent({
               </option>
             </select>
 
-            <span class="text-xs font-medium text-slate-400">执行状态:</span>
+            <span class="text-xs font-medium text-fg-secondary">执行状态:</span>
             <select
               v-model="recordFilterStatus"
               class="input text-xs w-auto py-1"
@@ -1389,7 +1388,7 @@ export default defineComponent({
 
         <!-- 记录表格 -->
         <div class="panel overflow-x-auto list-viewport">
-          <div v-if="records.length === 0" class="p-8 text-center text-slate-500 text-xs">
+          <div v-if="records.length === 0" class="p-8 text-center text-fg-muted text-xs">
             {{ recordsLoading ? '正在加载执行记录...' : '暂无相关执行记录' }}
           </div>
           <table v-else class="data-table min-w-[56rem]">
@@ -1405,14 +1404,14 @@ export default defineComponent({
             </thead>
             <tbody>
               <tr v-for="r in records" :key="r.id">
-                <td class="font-medium text-slate-200">
+                <td class="font-medium text-fg-primary">
                   <div>{{ r.taskName }}</div>
-                  <div class="text-[11px] text-slate-500 mt-0.5">
+                  <div class="text-xs text-fg-muted mt-0.5">
                     {{ r.mode === 1 ? '直接同步' : '增量备份' }}
                   </div>
                 </td>
-                <td class="text-xs text-slate-400">
-                  <span class="badge border-slate-600/60 text-slate-300">
+                <td class="text-xs text-fg-secondary">
+                  <span class="badge border-line-strong/60 text-fg-secondary">
                     {{ r.triggerType === 1 ? '手动触发' : '定时调度' }}
                   </span>
                 </td>
@@ -1420,34 +1419,34 @@ export default defineComponent({
                   <span
                     class="badge font-medium"
                     :class="{
-                      'border-emerald-500/50 bg-emerald-500/10 text-emerald-300': r.status === 'Success',
-                      'border-rose-500/50 bg-rose-500/10 text-rose-300': r.status === 'Failed',
-                      'border-amber-500/50 bg-amber-500/10 text-amber-300': r.status === 'AutoPaused',
-                      'border-cyan-500/50 bg-cyan-500/10 text-cyan-300': r.status === 'Running',
-                      'border-orange-500/50 bg-orange-500/10 text-orange-300': r.status === 'Cancelled',
-                      'border-red-500/50 bg-red-500/10 text-red-300': r.status === 'TimedOut',
-                      'border-slate-500/50 bg-slate-500/10 text-slate-400': r.status === 'Interrupted'
+                      'border-success/50 bg-success/10 text-success': r.status === 'Success',
+                      'border-danger/50 bg-danger/10 text-danger': r.status === 'Failed',
+                      'border-warning/50 bg-warning/10 text-warning': r.status === 'AutoPaused',
+                      'border-action/50 bg-action/10 text-action-soft': r.status === 'Running',
+                      'border-warning/50 bg-warning/10 text-warning': r.status === 'Cancelled',
+                      'border-danger/50 bg-danger/10 text-danger': r.status === 'TimedOut',
+                      'border-line-control/50 bg-fg-muted/10 text-fg-secondary': r.status === 'Interrupted'
                     }"
                   >
                     {{ r.status === 'Success' ? '成功' : (r.status === 'Failed' ? '失败' : (r.status === 'AutoPaused' ? '自动熔断' : (r.status === 'Running' ? '执行中' : (r.status === 'Cancelled' ? '已终止' : (r.status === 'TimedOut' ? '执行超时' : (r.status === 'Interrupted' ? '服务中断' : r.status)))))) }}
                   </span>
                 </td>
-                <td class="text-xs text-slate-400">
-                  <div class="font-mono text-cyan-300/80">{{ formatTime(r.startTime) }}</div>
-                  <div class="text-[11px] text-slate-500 mt-0.5">耗时 {{ r.durationMs }}ms</div>
+                <td class="text-xs text-fg-secondary">
+                  <div class="font-mono text-action-soft">{{ formatTime(r.startTime) }}</div>
+                  <div class="text-xs text-fg-muted mt-0.5">耗时 {{ r.durationMs }}ms</div>
                 </td>
-                <td class="text-xs text-slate-300 font-mono">
+                <td class="text-xs text-fg-secondary font-mono">
                   <div>{{ r.processedFiles }} 个文件 · {{ formatBytes(r.processedBytes) }}</div>
-                  <div class="text-[11px] text-slate-500 mt-0.5">
-                    <span v-if="r.addedFiles > 0" class="text-emerald-400">+{{ r.addedFiles }} </span>
-                    <span v-if="r.updatedFiles > 0" class="text-cyan-400">~{{ r.updatedFiles }} </span>
-                    <span v-if="r.deletedFiles > 0" class="text-rose-400">-{{ r.deletedFiles }} </span>
-                    <span v-if="r.skippedFiles > 0" class="text-amber-400">跳过: {{ r.skippedFiles }}</span>
+                  <div class="text-xs text-fg-muted mt-0.5">
+                    <span v-if="r.addedFiles > 0" class="text-success">+{{ r.addedFiles }} </span>
+                    <span v-if="r.updatedFiles > 0" class="text-action">~{{ r.updatedFiles }} </span>
+                    <span v-if="r.deletedFiles > 0" class="text-danger">-{{ r.deletedFiles }} </span>
+                    <span v-if="r.skippedFiles > 0" class="text-warning">跳过: {{ r.skippedFiles }}</span>
                   </div>
                 </td>
                 <td class="text-xs max-w-xs">
-                  <div class="text-slate-300 truncate" :title="r.summary">{{ r.summary || '-' }}</div>
-                  <div v-if="r.errorMessage" class="text-rose-400/90 text-[11px] mt-0.5 truncate" :title="r.errorMessage">
+                  <div class="text-fg-secondary truncate" :title="r.summary">{{ r.summary || '-' }}</div>
+                  <div v-if="r.errorMessage" class="text-danger text-xs mt-0.5 truncate" :title="r.errorMessage">
                     ⚠ {{ r.errorMessage }}
                   </div>
                 </td>
@@ -1457,7 +1456,7 @@ export default defineComponent({
         </div>
 
         <!-- 分页栏 -->
-        <div v-if="recordTotal > 0" class="flex items-center justify-between px-2 text-xs text-slate-400">
+        <div v-if="recordTotal > 0" class="flex items-center justify-between px-2 text-xs text-fg-secondary">
           <div>共 {{ recordTotal }} 条记录，第 {{ recordPage }} / {{ recordTotalPages }} 页</div>
           <div class="flex items-center gap-2">
             <button
@@ -1481,32 +1480,32 @@ export default defineComponent({
       </div>
 
       <!-- 新建 / 编辑任务弹窗 -->
-      <div v-if="showTaskModal" class="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-        <div class="panel w-full max-w-2xl p-5 max-h-[90vh] overflow-y-auto flex flex-col gap-4" style="background: rgba(13, 21, 38, 0.97)">
-          <div class="flex items-center justify-between border-b border-cyber-line pb-3">
-            <h3 class="font-display text-base text-neon-soft">
+      <div v-if="showTaskModal" class="fixed inset-0 z-modal flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="备份同步任务编辑器">
+        <div class="panel w-full max-w-2xl p-5 max-h-[90vh] overflow-y-auto flex flex-col gap-4">
+          <div class="flex items-center justify-between border-b border-line-subtle pb-3">
+            <h3 class="font-display text-base text-action-soft">
               {{ editingTaskId ? '编辑任务' : '新建备份与同步任务' }}
             </h3>
-            <button type="button" class="btn btn-xs" @click="showTaskModal = false">✕</button>
+            <button type="button" class="btn btn-xs" @click="showTaskModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3">
             <!-- 模式选择 -->
             <div>
-              <label class="block text-xs text-slate-400 mb-1">运作模式</label>
+              <label class="block text-xs text-fg-secondary mb-1">运作模式</label>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer transition-colors" :class="taskForm.mode === 2 ? 'border-cyan-500/50 bg-cyan-950/40 text-cyan-200' : 'border-cyber-line bg-cyber-panel/40 text-slate-300'">
-                  <input type="radio" v-model="taskForm.mode" :value="2" class="accent-cyan-400" />
+                <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer transition-colors" :class="taskForm.mode === 2 ? 'border-action/50 bg-action/15 text-action-soft' : 'border-line-subtle bg-surface-1/40 text-fg-secondary'">
+                  <input type="radio" v-model="taskForm.mode" :value="2" class="accent-action" />
                   <div>
-                    <div class="text-xs font-semibold text-slate-200">增量版本备份 (Backup)</div>
-                    <div class="text-[11px] text-slate-400 mt-0.5">硬链接多版本快照，GFS生命周期管理与历史回滚</div>
+                    <div class="text-xs font-semibold text-fg-primary">增量版本备份 (Backup)</div>
+                    <div class="text-xs text-fg-secondary mt-0.5">硬链接多版本快照，GFS生命周期管理与历史回滚</div>
                   </div>
                 </label>
-                <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer transition-colors" :class="taskForm.mode === 1 ? 'border-cyan-500/50 bg-cyan-950/40 text-cyan-200' : 'border-cyber-line bg-cyber-panel/40 text-slate-300'">
-                  <input type="radio" v-model="taskForm.mode" :value="1" class="accent-cyan-400" />
+                <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer transition-colors" :class="taskForm.mode === 1 ? 'border-action/50 bg-action/15 text-action-soft' : 'border-line-subtle bg-surface-1/40 text-fg-secondary'">
+                  <input type="radio" v-model="taskForm.mode" :value="1" class="accent-action" />
                   <div>
-                    <div class="text-xs font-semibold text-slate-200">直接镜像同步 (Sync)</div>
-                    <div class="text-[11px] text-slate-400 mt-0.5">源目录最新状态镜像至目标端，支持删除暂存回收站</div>
+                    <div class="text-xs font-semibold text-fg-primary">直接镜像同步 (Sync)</div>
+                    <div class="text-xs text-fg-secondary mt-0.5">源目录最新状态镜像至目标端，支持删除暂存回收站</div>
                   </div>
                 </label>
               </div>
@@ -1514,7 +1513,7 @@ export default defineComponent({
 
             <!-- 任务名称 -->
             <div>
-              <label class="block text-xs text-slate-400 mb-1">任务名称</label>
+              <label class="block text-xs text-fg-secondary mb-1">任务名称</label>
               <input
                 type="text"
                 v-model="taskForm.name"
@@ -1526,7 +1525,7 @@ export default defineComponent({
             <!-- 源目录与目标目录 -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label class="block text-xs text-slate-400 mb-1">源端目录 (Source)</label>
+                <label class="block text-xs text-fg-secondary mb-1">源端目录 (Source)</label>
                 <div class="flex gap-2">
                   <input
                     type="text"
@@ -1539,13 +1538,13 @@ export default defineComponent({
                     class="btn btn-xs shrink-0 self-center"
                     @click="openPickerFor('sourcePath')"
                   >
-                    📂 浏览
+                    <AppIcon name="folderOpen" :size="14" /> 浏览
                   </button>
                 </div>
               </div>
 
               <div>
-                <label class="block text-xs text-slate-400 mb-1">目标目录 (Target)</label>
+                <label class="block text-xs text-fg-secondary mb-1">目标目录 (Target)</label>
                 <div class="flex gap-2">
                   <input
                     type="text"
@@ -1558,7 +1557,7 @@ export default defineComponent({
                     class="btn btn-xs shrink-0 self-center"
                     @click="openPickerFor('targetPath')"
                   >
-                    📂 浏览
+                    <AppIcon name="folderOpen" :size="14" /> 浏览
                   </button>
                 </div>
               </div>
@@ -1567,7 +1566,7 @@ export default defineComponent({
             <!-- 定时调度 (Cron) -->
             <div class="panel p-3 flex flex-col gap-2">
               <div class="flex items-center justify-between">
-                <label class="text-xs text-slate-400">定时触发设置</label>
+                <label class="text-xs text-fg-secondary">定时触发设置</label>
                 <select
                   v-model="taskForm.cronPreset"
                   class="input text-xs w-auto py-1"
@@ -1597,10 +1596,10 @@ export default defineComponent({
                 </button>
               </div>
 
-              <div v-if="cronPreviewError" class="text-xs text-rose-400 font-mono">{{ cronPreviewError }}</div>
-              <div v-else-if="cronPreviewList.length > 0" class="text-xs text-slate-400 space-y-0.5">
-                <span class="text-slate-400">预计未来触发节点：</span>
-                <div class="grid grid-cols-2 gap-1 font-mono text-xs text-cyan-300">
+              <div v-if="cronPreviewError" class="text-xs text-danger font-mono">{{ cronPreviewError }}</div>
+              <div v-else-if="cronPreviewList.length > 0" class="text-xs text-fg-secondary space-y-0.5">
+                <span class="text-fg-secondary">预计未来触发节点：</span>
+                <div class="grid grid-cols-2 gap-1 font-mono text-xs text-action-soft">
                   <div v-for="(pTime, idx) in cronPreviewList" :key="idx">
                     {{ idx + 1 }}. {{ formatTime(pTime) }}
                   </div>
@@ -1610,22 +1609,22 @@ export default defineComponent({
 
             <!-- 增量备份专属设置 (GFS 轮转) -->
             <div v-if="taskForm.mode === 2" class="panel p-3 flex flex-col gap-2">
-              <div class="text-xs text-slate-400">GFS 多维快照保留轮转策略</div>
+              <div class="text-xs text-fg-secondary">GFS 多维快照保留轮转策略</div>
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div>
-                  <label class="block text-[11px] text-slate-500 mb-1">保留最近连续次数</label>
+                  <label class="block text-xs text-fg-muted mb-1">保留最近连续次数</label>
                   <input type="number" min="1" v-model.number="taskForm.keepLastCount" class="input font-mono text-xs" />
                 </div>
                 <div>
-                  <label class="block text-[11px] text-slate-500 mb-1">每日快照天数</label>
+                  <label class="block text-xs text-fg-muted mb-1">每日快照天数</label>
                   <input type="number" min="0" v-model.number="taskForm.keepDays" class="input font-mono text-xs" />
                 </div>
                 <div>
-                  <label class="block text-[11px] text-slate-500 mb-1">每周快照周数</label>
+                  <label class="block text-xs text-fg-muted mb-1">每周快照周数</label>
                   <input type="number" min="0" v-model.number="taskForm.keepWeeks" class="input font-mono text-xs" />
                 </div>
                 <div>
-                  <label class="block text-[11px] text-slate-500 mb-1">每月快照月数</label>
+                  <label class="block text-xs text-fg-muted mb-1">每月快照月数</label>
                   <input type="number" min="0" v-model.number="taskForm.keepMonths" class="input font-mono text-xs" />
                 </div>
               </div>
@@ -1633,17 +1632,17 @@ export default defineComponent({
 
             <!-- 直接同步专属设置 -->
             <div v-if="taskForm.mode === 1" class="panel p-3 flex flex-col gap-2">
-              <div class="text-xs text-slate-400">同步模式专属设置</div>
+              <div class="text-xs text-fg-secondary">同步模式专属设置</div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label class="block text-[11px] text-slate-500 mb-1">同步方向</label>
+                  <label class="block text-xs text-fg-muted mb-1">同步方向</label>
                   <select v-model="taskForm.syncDirection" class="input text-xs">
                     <option :value="1">单向镜像 (源端删除时目标跟随删除)</option>
                     <option :value="2">单向累加 (源端删除时目标端保留)</option>
                   </select>
                 </div>
                 <div v-if="taskForm.syncDirection === 1">
-                  <label class="block text-[11px] text-slate-500 mb-1">删除行为</label>
+                  <label class="block text-xs text-fg-muted mb-1">删除行为</label>
                   <select v-model="taskForm.deleteHandling" class="input text-xs">
                     <option :value="2">暂存目标回收站 (.lwt_trash)</option>
                     <option :value="1">直接永久删除目标多余文件</option>
@@ -1661,7 +1660,7 @@ export default defineComponent({
             />
           </div>
 
-          <div class="flex items-center justify-end gap-2 pt-3 border-t border-cyber-line">
+          <div class="flex items-center justify-end gap-2 pt-3 border-t border-line-subtle">
             <button
               type="button"
               class="btn"
@@ -1682,16 +1681,16 @@ export default defineComponent({
       </div>
 
       <!-- 条件规则清理弹窗 -->
-      <div v-if="showRulePruneModal" class="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-        <div class="panel w-full max-w-md p-5 flex flex-col gap-4" style="background: rgba(13, 21, 38, 0.97)">
-          <div class="flex items-center justify-between border-b border-cyber-line pb-3">
-            <h3 class="font-display text-base text-neon-soft">条件规则批量清理</h3>
-            <button type="button" class="btn btn-xs" @click="showRulePruneModal = false">✕</button>
+      <div v-if="showRulePruneModal" class="fixed inset-0 z-modal flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="条件规则批量清理">
+        <div class="panel w-full max-w-md p-5 flex flex-col gap-4">
+          <div class="flex items-center justify-between border-b border-line-subtle pb-3">
+            <h3 class="font-display text-base text-action-soft">条件规则批量清理</h3>
+            <button type="button" class="btn btn-xs" @click="showRulePruneModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3">
-            <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer" :class="rulePruneForm.mode === 'olderThan' ? 'border-cyan-500/50 bg-cyan-950/40 text-cyan-200' : 'border-cyber-line bg-cyber-panel/40 text-slate-300'">
-              <input type="radio" v-model="rulePruneForm.mode" value="olderThan" class="accent-cyan-400" />
+            <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer" :class="rulePruneForm.mode === 'olderThan' ? 'border-action/50 bg-action/15 text-action-soft' : 'border-line-subtle bg-surface-1/40 text-fg-secondary'">
+              <input type="radio" v-model="rulePruneForm.mode" value="olderThan" class="accent-action" />
               <div class="flex items-center gap-2 text-xs">
                 <span>清理早于</span>
                 <input type="number" min="1" v-model.number="rulePruneForm.olderThanDays" class="input font-mono text-xs w-16 text-center py-0.5 inline-block" />
@@ -1699,20 +1698,20 @@ export default defineComponent({
               </div>
             </label>
 
-            <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer" :class="rulePruneForm.mode === 'keepLatest' ? 'border-cyan-500/50 bg-cyan-950/40 text-cyan-200' : 'border-cyber-line bg-cyber-panel/40 text-slate-300'">
-              <input type="radio" v-model="rulePruneForm.mode" value="keepLatest" class="accent-cyan-400" />
+            <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer" :class="rulePruneForm.mode === 'keepLatest' ? 'border-action/50 bg-action/15 text-action-soft' : 'border-line-subtle bg-surface-1/40 text-fg-secondary'">
+              <input type="radio" v-model="rulePruneForm.mode" value="keepLatest" class="accent-action" />
               <div class="flex items-center gap-2 text-xs">
                 <span>仅保留最近</span>
                 <input type="number" min="1" v-model.number="rulePruneForm.keepLatestCount" class="input font-mono text-xs w-16 text-center py-0.5 inline-block" />
                 <span>份快照，批量清理其余</span>
               </div>
             </label>
-            <p class="text-[11px] text-amber-300">
+            <p class="text-xs text-warning">
               * 安全底线保护：处于加锁保护 🔒 状态的快照与最新 1 份快照将被自动跳过。
             </p>
           </div>
 
-          <div class="flex items-center justify-end gap-2 pt-3 border-t border-cyber-line">
+          <div class="flex items-center justify-end gap-2 pt-3 border-t border-line-subtle">
             <button type="button" class="btn" @click="showRulePruneModal = false">取消</button>
             <button type="button" class="btn btn-primary" @click="previewRulePrune()">开始预演</button>
           </div>
@@ -1720,44 +1719,44 @@ export default defineComponent({
       </div>
 
       <!-- 批量清理 / GFS 修剪 Dry-Run 预演确认弹窗 -->
-      <div v-if="showPrunePreviewModal" class="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-        <div class="panel w-full max-w-lg p-5 flex flex-col gap-4" style="background: rgba(13, 21, 38, 0.97)">
-          <div class="flex items-center justify-between border-b border-cyber-line pb-3">
-            <h3 class="font-display text-base text-neon-soft">{{ pruneActionTitle }}</h3>
-            <button type="button" class="btn btn-xs" @click="showPrunePreviewModal = false">✕</button>
+      <div v-if="showPrunePreviewModal" class="fixed inset-0 z-modal flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="备份同步任务编辑器">
+        <div class="panel w-full max-w-lg p-5 flex flex-col gap-4">
+          <div class="flex items-center justify-between border-b border-line-subtle pb-3">
+            <h3 class="font-display text-base text-action-soft">{{ pruneActionTitle }}</h3>
+            <button type="button" class="btn btn-xs" @click="showPrunePreviewModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
-          <div class="grid grid-cols-2 gap-3 p-3 rounded-xl bg-cyber-panel border border-cyber-line">
+          <div class="grid grid-cols-2 gap-3 p-3 rounded-xl bg-surface-1 border border-line-subtle">
             <div>
-              <div class="text-xs text-slate-400">待清理快照数</div>
-              <div class="text-lg font-bold text-rose-400">{{ pruneResult.deletedCount }} 份</div>
+              <div class="text-xs text-fg-secondary">待清理快照数</div>
+              <div class="text-lg font-bold text-danger">{{ pruneResult.deletedCount }} 份</div>
             </div>
             <div>
-              <div class="text-xs text-slate-400">锁定保护跳过数</div>
-              <div class="text-lg font-bold text-amber-300">{{ pruneResult.skippedPinnedCount }} 份</div>
+              <div class="text-xs text-fg-secondary">锁定保护跳过数</div>
+              <div class="text-lg font-bold text-warning">{{ pruneResult.skippedPinnedCount }} 份</div>
             </div>
-            <div class="col-span-2 pt-2 border-t border-cyber-line">
-              <div class="text-xs text-slate-400">预估释放物理空间</div>
-              <div class="text-xl font-bold font-mono text-emerald-400">
+            <div class="col-span-2 pt-2 border-t border-line-subtle">
+              <div class="text-xs text-fg-secondary">预估释放物理空间</div>
+              <div class="text-xl font-bold font-mono text-success">
                 {{ formatBytes(pruneResult.estimatedReclaimedBytes) }}
               </div>
             </div>
           </div>
 
-          <div v-if="pruneResult.deletedCount === 0" class="p-3 text-xs text-slate-500 text-center">
+          <div v-if="pruneResult.deletedCount === 0" class="p-3 text-xs text-fg-muted text-center">
             未发现符合修剪条件的快照（或快照均已被锁定/熔断保护）。
           </div>
 
           <div v-else class="flex flex-col gap-1.5">
-            <div class="text-xs font-medium text-slate-300">将受影响的快照清单：</div>
-            <div class="max-h-36 overflow-y-auto p-2 rounded border border-cyber-line bg-cyber-bg text-xs font-mono text-slate-400 space-y-1">
+            <div class="text-xs font-medium text-fg-secondary">将受影响的快照清单：</div>
+            <div class="max-h-36 overflow-y-auto p-2 rounded border border-line-subtle bg-surface-0 text-xs font-mono text-fg-secondary space-y-1">
               <div v-for="sid in pruneResult.affectedSnapshotIds" :key="sid">
                 • {{ sid }}
               </div>
             </div>
           </div>
 
-          <div class="flex items-center justify-end gap-2 pt-3 border-t border-cyber-line">
+          <div class="flex items-center justify-end gap-2 pt-3 border-t border-line-subtle">
             <button
               type="button"
               class="btn"
@@ -1778,66 +1777,66 @@ export default defineComponent({
       </div>
 
       <!-- 快照目录树浏览弹窗 -->
-      <div v-if="showFileTreeModal" class="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-        <div class="panel w-full max-w-2xl p-5 max-h-[85vh] flex flex-col gap-3" style="background: rgba(13, 21, 38, 0.97)">
-          <div class="flex items-center justify-between border-b border-cyber-line pb-3">
+      <div v-if="showFileTreeModal" class="fixed inset-0 z-modal flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="快照文件浏览:">
+        <div class="panel w-full max-w-2xl p-5 max-h-[85vh] flex flex-col gap-3">
+          <div class="flex items-center justify-between border-b border-line-subtle pb-3">
             <div>
-              <h3 class="font-display text-base text-neon-soft">
+              <h3 class="font-display text-base text-action-soft">
                 快照文件浏览: {{ currentSnapshot?.snapshotId }}
               </h3>
-              <div class="text-xs text-slate-500 font-mono mt-0.5">{{ currentSnapshot?.snapshotPath }}</div>
+              <div class="text-xs text-fg-muted font-mono mt-0.5">{{ currentSnapshot?.snapshotPath }}</div>
             </div>
-            <button type="button" class="btn btn-xs" @click="showFileTreeModal = false">✕</button>
+            <button type="button" class="btn btn-xs" @click="showFileTreeModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
-          <div v-if="fileTreeLoading" class="p-8 text-center text-xs text-slate-500">正在解析快照目录树...</div>
+          <div v-if="fileTreeLoading" class="p-8 text-center text-xs text-fg-muted">正在解析快照目录树...</div>
           <div v-else class="flex-1 overflow-y-auto space-y-1 font-mono text-xs">
-            <div v-for="node in fileTreeNodes" :key="node.relativePath" class="p-1 hover:bg-cyber-panel-2 rounded flex items-center justify-between">
-              <span class="flex items-center gap-1.5 text-slate-200">
+            <div v-for="node in fileTreeNodes" :key="node.relativePath" class="p-1 bg-surface-2 rounded flex items-center justify-between">
+              <span class="flex items-center gap-1.5 text-fg-primary">
                 <span>{{ node.isDirectory ? '📁' : '📄' }}</span>
                 <span>{{ node.relativePath }}</span>
               </span>
-              <span v-if="!node.isDirectory" class="text-slate-500 text-[11px]">{{ formatBytes(node.sizeBytes) }}</span>
+              <span v-if="!node.isDirectory" class="text-fg-muted text-xs">{{ formatBytes(node.sizeBytes) }}</span>
             </div>
           </div>
 
-          <div class="flex justify-end pt-3 border-t border-cyber-line">
+          <div class="flex justify-end pt-3 border-t border-line-subtle">
             <button type="button" class="btn" @click="showFileTreeModal = false">关闭</button>
           </div>
         </div>
       </div>
 
       <!-- 快照还原确认弹窗 -->
-      <div v-if="showRestoreModal" class="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-        <div class="panel w-full max-w-lg p-5 flex flex-col gap-4" style="background: rgba(13, 21, 38, 0.97)">
-          <div class="flex items-center justify-between border-b border-cyber-line pb-3">
-            <h3 class="font-display text-base text-neon-soft">快照还原作业</h3>
-            <button type="button" class="btn btn-xs" @click="showRestoreModal = false">✕</button>
+      <div v-if="showRestoreModal" class="fixed inset-0 z-modal flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="快照还原作业">
+        <div class="panel w-full max-w-lg p-5 flex flex-col gap-4">
+          <div class="flex items-center justify-between border-b border-line-subtle pb-3">
+            <h3 class="font-display text-base text-action-soft">快照还原作业</h3>
+            <button type="button" class="btn btn-xs" @click="showRestoreModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3">
             <div>
-              <label class="block text-xs text-slate-400 mb-1">还原模式</label>
+              <label class="block text-xs text-fg-secondary mb-1">还原模式</label>
               <div class="flex flex-col gap-2">
-                <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer" :class="restoreForm.restoreMode === 'source' ? 'border-cyan-500/50 bg-cyan-950/40 text-cyan-200' : 'border-cyber-line bg-cyber-panel/40 text-slate-300'">
-                  <input type="radio" v-model="restoreForm.restoreMode" value="source" class="accent-cyan-400" />
+                <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer" :class="restoreForm.restoreMode === 'source' ? 'border-action/50 bg-action/15 text-action-soft' : 'border-line-subtle bg-surface-1/40 text-fg-secondary'">
+                  <input type="radio" v-model="restoreForm.restoreMode" value="source" class="accent-action" />
                   <div>
-                    <div class="text-xs font-semibold text-slate-200">原位覆盖回滚 (In-place Restore)</div>
-                    <div class="text-[11px] text-slate-400 mt-0.5">将快照数据直接写回原工作目录</div>
+                    <div class="text-xs font-semibold text-fg-primary">原位覆盖回滚 (In-place Restore)</div>
+                    <div class="text-xs text-fg-secondary mt-0.5">将快照数据直接写回原工作目录</div>
                   </div>
                 </label>
-                <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer" :class="restoreForm.restoreMode === 'custom' ? 'border-cyan-500/50 bg-cyan-950/40 text-cyan-200' : 'border-cyber-line bg-cyber-panel/40 text-slate-300'">
-                  <input type="radio" v-model="restoreForm.restoreMode" value="custom" class="accent-cyan-400" />
+                <label class="flex items-center gap-2 p-3 rounded-lg border cursor-pointer" :class="restoreForm.restoreMode === 'custom' ? 'border-action/50 bg-action/15 text-action-soft' : 'border-line-subtle bg-surface-1/40 text-fg-secondary'">
+                  <input type="radio" v-model="restoreForm.restoreMode" value="custom" class="accent-action" />
                   <div>
-                    <div class="text-xs font-semibold text-slate-200">提取还原至指定新目录 (Custom Directory)</div>
-                    <div class="text-[11px] text-slate-400 mt-0.5">安全还原到单独目录进行校验，不影响当前生产文件</div>
+                    <div class="text-xs font-semibold text-fg-primary">提取还原至指定新目录 (Custom Directory)</div>
+                    <div class="text-xs text-fg-secondary mt-0.5">安全还原到单独目录进行校验，不影响当前生产文件</div>
                   </div>
                 </label>
               </div>
             </div>
 
             <div v-if="restoreForm.restoreMode === 'custom'">
-              <label class="block text-xs text-slate-400 mb-1">目标提取目录</label>
+              <label class="block text-xs text-fg-secondary mb-1">目标提取目录</label>
               <input
                 type="text"
                 v-model="restoreForm.customPath"
@@ -1846,13 +1845,13 @@ export default defineComponent({
               />
             </div>
 
-            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
-              <input type="checkbox" v-model="restoreForm.cleanTarget" class="accent-cyan-400" />
+            <label class="flex items-center gap-2 text-xs text-fg-secondary cursor-pointer pt-1">
+              <input type="checkbox" v-model="restoreForm.cleanTarget" class="accent-action" />
               <span>还原前彻底清空目标目录已有文件</span>
             </label>
           </div>
 
-          <div class="flex items-center justify-end gap-2 pt-3 border-t border-cyber-line">
+          <div class="flex items-center justify-end gap-2 pt-3 border-t border-line-subtle">
             <button type="button" class="btn" @click="showRestoreModal = false">取消</button>
             <button
               type="button"

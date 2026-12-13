@@ -33,6 +33,10 @@ if (-not $SkipFrontend) {
     node (Join-Path $wwwroot "frontend-gate.cjs")
     if ($LASTEXITCODE -ne 0) { throw "Frontend gate failed" }
 
+    Write-Host "-- Token relationship linter" -ForegroundColor DarkGray
+    node (Join-Path $root "scripts/token-lint.cjs")
+    if ($LASTEXITCODE -ne 0) { throw "Token lint failed" }
+
     $frontendTests = (Get-ChildItem (Join-Path $root "tests/frontend/*.test.mjs")).FullName
     if ($frontendTests.Count -gt 0) {
         node --experimental-vm-modules --test $frontendTests

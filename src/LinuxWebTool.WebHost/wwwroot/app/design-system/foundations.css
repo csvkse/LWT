@@ -1,0 +1,99 @@
+/* =============================================================================
+ * LinuxWebTool · Foundations
+ * -----------------------------------------------------------------------------
+ * reset、焦点可见、滚动条、基础排版、动效降级、海拔工具类。
+ * 只允许出现元素选择器与 :where() 低特异性选择器（L1 级），不得定义业务类。
+ * ============================================================================= */
+
+/* ---------- 基础 ---------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  /* 锁定滚动条槽位，消除长列表加载时的横向跳动（FE-SCROLLBAR-STABILITY） */
+  scrollbar-gutter: stable;
+  overflow-y: scroll;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--surface-0);
+  color: var(--text-primary);
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: var(--font-body);
+  line-height: var(--leading-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1, h2, h3, h4, h5, h6, p, figure, blockquote, dl, dd {
+  margin: 0;
+}
+
+code, kbd, pre, samp {
+  font-family: "JetBrains Mono", Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 指标数字使用等宽数字，避免刷新时宽度跳动 */
+.tabular,
+.stat-value,
+.mono-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 焦点可见（全站兜底，任何交互元素不得丢失焦点环） ---------- */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--action-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* 鼠标点击不显示焦点环，键盘导航必须显示 */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* ---------- 滚动条 ---------- */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---------- 动效降级 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------- 海拔工具类（替代 z-[80..100] 任意值） ---------- */
+.z-base { z-index: var(--z-base); }
+.z-sticky { z-index: var(--z-sticky); }
+.z-nav { z-index: var(--z-nav); }
+.z-fab { z-index: var(--z-fab); }
+.z-overlay { z-index: var(--z-overlay); }
+.z-dropdown { z-index: var(--z-dropdown); }
+.z-modal { z-index: var(--z-modal); }
+.z-sheet { z-index: var(--z-sheet); }
+.z-toast { z-index: var(--z-toast); }
+.z-command { z-index: var(--z-command); }

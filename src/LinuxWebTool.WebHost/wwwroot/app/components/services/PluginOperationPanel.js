@@ -1,8 +1,10 @@
 import { defineComponent } from 'vue';
 import { formatBytes, formatTime } from '../../utils/format.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginOperationPanel',
+  components: { AppIcon },
   props: {
     operation: { type: Object, default: () => ({}) },
     isPolling: { type: Boolean, default: false },
@@ -14,18 +16,18 @@ export default defineComponent({
     function getStatusBadge(status) {
       switch (status) {
         case 'succeeded':
-          return { label: '执行成功', class: 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300' };
+          return { label: '执行成功', class: 'border-success/50 bg-success/10 text-success' };
         case 'running':
-          return { label: '正在运行', class: 'border-cyan-500/50 bg-cyan-500/10 text-cyan-300 animate-pulse' };
+          return { label: '正在运行', class: 'border-action/50 bg-action/10 text-action-soft animate-pulse' };
         case 'queued':
-          return { label: '排队等待', class: 'border-amber-500/50 bg-amber-500/10 text-amber-300' };
+          return { label: '排队等待', class: 'border-warning/50 bg-warning/10 text-warning' };
         case 'timedOut':
-          return { label: '执行超时', class: 'border-rose-500/50 bg-rose-500/10 text-rose-300' };
+          return { label: '执行超时', class: 'border-danger/50 bg-danger/10 text-danger' };
         case 'cancelled':
-          return { label: '已取消', class: 'border-slate-500/50 bg-slate-500/10 text-slate-300' };
+          return { label: '已取消', class: 'border-line-control/50 bg-fg-muted/10 text-fg-secondary' };
         case 'failed':
         default:
-          return { label: '执行失败', class: 'border-rose-500/50 bg-rose-500/10 text-rose-300' };
+          return { label: '执行失败', class: 'border-danger/50 bg-danger/10 text-danger' };
       }
     }
 
@@ -36,27 +38,27 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="p-4 rounded-lg bg-slate-900/80 border border-cyber-line/50 space-y-3">
+    <div class="p-4 rounded-lg bg-surface-1/80 border border-line-subtle/50 space-y-3">
       <!-- 头部状态与操作 -->
       <div class="flex items-center justify-between text-xs">
         <div class="flex items-center gap-2">
-          <span class="font-mono text-slate-400">操作: {{ operation?.operationId }}</span>
+          <span class="font-mono text-fg-secondary">操作: {{ operation?.operationId }}</span>
           <span
             v-if="operation?.status"
-            class="badge text-[11px]"
+            class="badge text-xs"
             :class="getStatusBadge(operation.status).class"
           >
             {{ getStatusBadge(operation.status).label }}
           </span>
         </div>
         <div class="flex items-center gap-2">
-          <span v-if="operation?.createdAtUtc" class="text-[10px] text-slate-500">
+          <span v-if="operation?.createdAtUtc" class="text-xs text-fg-muted">
             {{ formatTime(operation.createdAtUtc) }}
           </span>
           <button
             v-if="['queued', 'running'].includes(operation?.status)"
             type="button"
-            class="btn btn-xs border-rose-500/40 text-rose-300 hover:bg-rose-500/20"
+            class="btn btn-xs border-danger/40 text-danger hover:bg-danger/20"
             @click="$emit('cancel', operation?.operationId)"
           >
             取消
@@ -66,16 +68,16 @@ export default defineComponent({
 
       <!-- 进度指示器 -->
       <div v-if="['queued', 'running'].includes(operation?.status)" class="space-y-1.5">
-        <div class="flex items-center justify-between text-[11px]">
-          <span class="text-cyan-300 flex items-center gap-1.5">
-            <span class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping"></span>
+        <div class="flex items-center justify-between text-xs">
+          <span class="text-action-soft flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-action animate-ping"></span>
             {{ progressMessage || (operation.status === 'running' ? '正在执行...' : '排队中...') }}
           </span>
-          <span v-if="progress != null" class="font-mono text-cyan-400 font-semibold">{{ progress }}%</span>
+          <span v-if="progress != null" class="font-mono text-action font-semibold">{{ progress }}%</span>
         </div>
-        <div class="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
+        <div class="w-full bg-surface-2 rounded-full h-1.5 overflow-hidden">
           <div
-            class="bg-cyan-400 h-1.5 transition-all duration-300"
+            class="bg-action h-1.5 transition-colors duration-300"
             :style="{ width: (progress != null ? progress : 100) + '%' }"
             :class="{ 'animate-pulse': progress == null }"
           ></div>
@@ -83,45 +85,45 @@ export default defineComponent({
       </div>
 
       <!-- 结果/消息展示 -->
-      <div v-if="operation?.result" class="space-y-2 pt-2 border-t border-cyber-line/30 text-xs">
+      <div v-if="operation?.result" class="space-y-2 pt-2 border-t border-line-subtle/30 text-xs">
         <div class="flex items-center justify-between">
           <span
             class="font-medium"
-            :class="operation.result.status === 'succeeded' ? 'text-emerald-400' : 'text-rose-400'"
+            :class="operation.result.status === 'succeeded' ? 'text-success' : 'text-danger'"
           >
             {{ operation.result.status === 'succeeded' ? '✅ 执行完成' : '❌ 执行异常' }}
           </span>
-          <span v-if="operation.result.exitCode != null" class="text-[10px] font-mono text-slate-400">
+          <span v-if="operation.result.exitCode != null" class="text-xs font-mono text-fg-secondary">
             退出码: {{ operation.result.exitCode }}
           </span>
         </div>
 
-        <div v-if="operation.result.error" class="text-rose-300 bg-rose-950/30 p-2 rounded border border-rose-500/30 font-mono text-[11px] whitespace-pre-wrap">
+        <div v-if="operation.result.error" class="text-danger bg-danger/10 p-2 rounded border border-danger/30 font-mono text-xs whitespace-pre-wrap">
           {{ operation.result.error }}
         </div>
 
-        <div v-if="operation.result.message && !operation.result.error" class="text-slate-300 text-xs">
+        <div v-if="operation.result.message && !operation.result.error" class="text-fg-secondary text-xs">
           {{ operation.result.message }}
         </div>
 
         <pre
           v-if="operation.result.data"
-          class="p-2.5 bg-cyber-bg/90 rounded border border-cyber-line/50 font-mono text-[11px] text-slate-300 max-h-48 overflow-y-auto whitespace-pre-wrap select-all"
+          class="p-2.5 bg-surface-0/90 rounded border border-line-subtle/50 font-mono text-xs text-fg-secondary max-h-48 overflow-y-auto whitespace-pre-wrap select-all"
         >{{ JSON.stringify(operation.result.data, null, 2) }}</pre>
 
         <!-- 产物列表 -->
         <div v-if="operation.result.artifactRefs && operation.result.artifactRefs.length" class="space-y-1 pt-1">
-          <div class="text-[11px] text-cyan-300 font-medium">📦 产物下载：</div>
+          <div class="text-xs text-action-soft font-medium">📦 产物下载：</div>
           <div class="flex flex-wrap gap-2">
             <button
               v-for="art in operation.result.artifactRefs"
               :key="art.artifactId"
               type="button"
-              class="btn btn-xs border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/20 flex items-center gap-1 font-mono text-[11px]"
+              class="btn btn-xs border-action/40 text-action-soft hover:bg-action/20 flex items-center gap-1 font-mono text-xs"
               @click="$emit('download-artifact', operation.operationId, art.artifactId)"
             >
-              <span>💾 {{ art.filename || art.artifactId }}</span>
-              <span class="text-[10px] text-slate-400">({{ formatBytes(art.sizeBytes) }})</span>
+              <span><AppIcon name="save" :size="14" /> {{ art.filename || art.artifactId }}</span>
+              <span class="text-xs text-fg-secondary">({{ formatBytes(art.sizeBytes) }})</span>
             </button>
           </div>
         </div>

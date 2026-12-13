@@ -2,9 +2,11 @@ import { computed, defineComponent, ref, watch } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginInvokeDrawer',
+  components: { AppIcon },
   props: {
     show: {
       type: Boolean,
@@ -179,42 +181,39 @@ export default defineComponent({
   template: `
     <div
       v-if="show"
-      class="fixed inset-0 z-50 flex justify-end bg-slate-950/70 backdrop-blur-xs transition-opacity"
-      @click.self="close()"
-    >
-      <div class="w-full max-w-xl bg-slate-900 border-l border-cyber-line/80 h-full flex flex-col shadow-2xl">
+      class="fixed inset-0 z-dropdown flex justify-end bg-scrim backdrop-blur-xs transition-opacity"
+      @click.self="close()" role="dialog" aria-modal="true" aria-label="微服务与微函数透明互调 Universal RPC">
+      <div class="w-full max-w-xl bg-surface-1 border-l border-line-subtle/80 h-full flex flex-col shadow-2xl">
         <!-- 抽屉头部 -->
-        <div class="p-4 border-b border-cyber-line/60 flex items-center justify-between shrink-0 bg-slate-900/90">
+        <div class="p-4 border-b border-line-subtle/60 flex items-center justify-between shrink-0 bg-surface-1/90">
           <div class="flex items-center gap-2">
-            <span class="text-xl">📡</span>
+            <AppIcon class="text-xl" name="wifi" :size="16" />
             <div>
-              <h2 class="text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <h2 class="text-sm font-semibold text-fg-primary flex items-center gap-2">
                 <span>微服务与微函数透明互调</span>
-                <span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-mono border border-cyan-500/40">
+                <span class="text-xs px-1.5 py-0.5 rounded bg-action/20 text-action-soft font-mono border border-action/40">
                   Universal RPC
                 </span>
               </h2>
-              <p class="text-xs text-slate-400 mt-0.5">跨协议动态发现与零代理反射调用网关</p>
+              <p class="text-xs text-fg-secondary mt-0.5">跨协议动态发现与零代理反射调用网关</p>
             </div>
           </div>
           <button
             type="button"
-            class="text-slate-400 hover:text-white p-1 rounded transition-colors text-base"
+            class="text-fg-secondary hover:text-fg-primary p-1 rounded transition-colors text-base"
             @click="close()"
-          >
-            ✕
-          </button>
+           aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
         <!-- 抽屉滚动内容区 (受限容器高度) -->
         <div class="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
           <!-- 目标服务选择与元数据透出 -->
-          <div class="panel p-3 border border-cyber-line/60 space-y-2.5">
-            <label class="block text-xs font-medium text-slate-300">目标插件服务 (Service Target)</label>
+          <div class="panel p-3 border border-line-subtle/60 space-y-2.5">
+            <label class="block text-xs font-medium text-fg-secondary">目标插件服务 (Service Target)</label>
             <div class="flex items-center gap-2">
               <select
                 v-model="selectedServiceId"
-                class="input select-compact text-xs py-1.5 px-2 bg-slate-950 border border-cyber-line/80 text-slate-100 focus:border-cyan-400 rounded-md flex-1"
+                class="input select-compact text-xs py-1.5 px-2 bg-surface-0 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-md flex-1"
               >
                 <option v-for="s in services" :key="s.id" :value="s.id">
                   {{ s.name }} ({{ s.id }}) - [{{ s.protocol || 'Default' }}]
@@ -223,19 +222,19 @@ export default defineComponent({
             </div>
 
             <!-- 当前选中服务明细 -->
-            <div v-if="currentService" class="text-[11px] grid grid-cols-2 gap-2 pt-2 border-t border-cyber-line/40 text-slate-400 font-mono">
-              <div>协议: <span class="text-cyan-300 font-medium">{{ currentService.protocol || 'Default' }}</span></div>
-              <div>生命周期: <span class="text-purple-300 font-medium">{{ currentService.lifecycle || 'Default' }}</span></div>
-              <div v-if="currentService.port">监听端口: <span class="text-amber-300">:{{ currentService.port }}</span></div>
-              <div v-if="currentService.endpoint">端点: <span class="text-slate-200 truncate">{{ currentService.endpoint }}</span></div>
+            <div v-if="currentService" class="text-xs grid grid-cols-2 gap-2 pt-2 border-t border-line-subtle/40 text-fg-secondary font-mono">
+              <div>协议: <span class="text-action-soft font-medium">{{ currentService.protocol || 'Default' }}</span></div>
+              <div>生命周期: <span class="text-accent-soft font-medium">{{ currentService.lifecycle || 'Default' }}</span></div>
+              <div v-if="currentService.port">监听端口: <span class="text-warning">:{{ currentService.port }}</span></div>
+              <div v-if="currentService.endpoint">端点: <span class="text-fg-primary truncate">{{ currentService.endpoint }}</span></div>
             </div>
           </div>
 
           <!-- Operation 选择 -->
-          <div class="panel p-3 border border-cyber-line/60 space-y-2.5">
-            <label class="block text-xs font-medium text-slate-300 flex items-center justify-between">
+          <div class="panel p-3 border border-line-subtle/60 space-y-2.5">
+            <label class="block text-xs font-medium text-fg-secondary flex items-center justify-between">
               <span>调用接口 / 操作 (Operation)</span>
-              <span class="text-[10px] text-slate-400 font-mono">{{ availableOperations.length }} 个导出方法</span>
+              <span class="text-xs text-fg-secondary font-mono">{{ availableOperations.length }} 个导出方法</span>
             </label>
 
             <div v-if="availableOperations.length > 0" class="flex flex-wrap gap-1.5">
@@ -244,34 +243,34 @@ export default defineComponent({
                 :key="op"
                 type="button"
                 class="px-2.5 py-1 text-xs rounded font-mono transition-colors border"
-                :class="selectedOperation === op ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50' : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-600'"
+                :class="selectedOperation === op ? 'bg-action/20 text-action-soft border-action/50' : 'bg-surface-2 text-fg-secondary border-line-strong hover:border-line-strong'"
                 @click="selectOperation(op)"
               >
                 {{ op }}
               </button>
             </div>
-            <div v-else class="text-xs text-slate-500 italic">
+            <div v-else class="text-xs text-fg-muted italic">
               该插件未显式导出 Operations 列表，可手动输入操作路径。
             </div>
 
             <input
               v-model="selectedOperation"
               type="text"
-              class="input text-xs py-1.5 px-2 bg-slate-950 border border-cyber-line/80 text-slate-100 font-mono rounded-md w-full focus:border-cyan-400"
+              class="input text-xs py-1.5 px-2 bg-surface-0 border border-line-subtle/80 text-fg-primary font-mono rounded-md w-full focus:border-action-hover"
               placeholder="例如: add / calc / ping / status"
             />
           </div>
 
           <!-- 请求载荷 JSON 编辑 -->
-          <div class="panel p-3 border border-cyber-line/60 space-y-2">
-            <div class="flex items-center justify-between text-xs text-slate-300">
+          <div class="panel p-3 border border-line-subtle/60 space-y-2">
+            <div class="flex items-center justify-between text-xs text-fg-secondary">
               <span class="font-medium">请求载荷 (JSON Payload)</span>
-              <span class="text-[10px] font-mono text-slate-400">Content-Type: application/json</span>
+              <span class="text-xs font-mono text-fg-secondary">Content-Type: application/json</span>
             </div>
             <textarea
               v-model="requestPayload"
               rows="5"
-              class="input text-xs font-mono p-2.5 bg-slate-950 border border-cyber-line/80 text-cyan-300 rounded-md w-full focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/30 resize-y"
+              class="input text-xs font-mono p-2.5 bg-surface-0 border border-line-subtle/80 text-action-soft rounded-md w-full focus:border-action-hover focus:ring-1 focus:ring-action-focus/30 resize-y"
               placeholder="{}"
             ></textarea>
           </div>
@@ -280,40 +279,40 @@ export default defineComponent({
           <div class="flex justify-end">
             <button
               type="button"
-              class="btn-primary py-2 px-5 text-xs flex items-center gap-2 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-medium shadow-md disabled:opacity-50"
+              class="btn-primary py-2 px-5 text-xs flex items-center gap-2 bg-gradient-to-r from-action to-info hover:from-action hover:to-info text-fg-primary font-medium shadow-md disabled:opacity-50"
               :disabled="invoking || !selectedOperation"
               @click="handleInvoke()"
             >
-              <span>{{ invoking ? '⏳' : '🚀' }}</span>
+              <span><AppIcon :name="invoking ? 'clock' : 'rocket'" :size="16" /></span>
               <span>{{ invoking ? '网关调度调用中...' : '立即发送透明调用' }}</span>
             </button>
           </div>
 
           <!-- 调用结果展示区 -->
-          <div v-if="invokeResult" class="panel p-3 border border-cyber-line/60 space-y-2.5">
-            <div class="flex items-center justify-between text-xs border-b border-cyber-line/40 pb-2">
+          <div v-if="invokeResult" class="panel p-3 border border-line-subtle/60 space-y-2.5">
+            <div class="flex items-center justify-between text-xs border-b border-line-subtle/40 pb-2">
               <div class="flex items-center gap-2">
                 <span
-                  class="px-2 py-0.5 rounded text-[10px] font-mono font-semibold border"
-                  :class="invokeResult.success ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-red-500/20 text-red-300 border-red-500/40'"
+                  class="px-2 py-0.5 rounded text-xs font-mono font-semibold border"
+                  :class="invokeResult.success ? 'bg-success/20 text-success border-success/40' : 'bg-danger/20 text-danger border-danger/40'"
                 >
                   {{ invokeResult.statusCode || (invokeResult.success ? 200 : 500) }} {{ invokeResult.success ? 'OK' : 'ERROR' }}
                 </span>
-                <span class="text-slate-300 font-medium">执行耗时:</span>
-                <span class="text-amber-300 font-mono font-semibold">{{ (invokeResult.durationMs || invokeResult.latencyMs || 0).toFixed(2) }} ms</span>
+                <span class="text-fg-secondary font-medium">执行耗时:</span>
+                <span class="text-warning font-mono font-semibold">{{ (invokeResult.durationMs || invokeResult.latencyMs || 0).toFixed(2) }} ms</span>
               </div>
             </div>
 
             <!-- 输出内容展示 -->
             <div class="space-y-1">
-              <div class="text-[11px] text-slate-400">响应载荷 (Response Payload):</div>
-              <pre class="bg-slate-950 p-2.5 rounded text-xs font-mono text-emerald-400 overflow-x-auto max-h-48 border border-cyber-line/60 whitespace-pre-wrap break-all">{{ invokeResult.payload || invokeResult.output || '(空输出)' }}</pre>
+              <div class="text-xs text-fg-secondary">响应载荷 (Response Payload):</div>
+              <pre class="bg-surface-0 p-2.5 rounded text-xs font-mono text-success overflow-x-auto max-h-48 border border-line-subtle/60 whitespace-pre-wrap break-all">{{ invokeResult.payload || invokeResult.output || '(空输出)' }}</pre>
             </div>
 
             <!-- 错误信息展示 -->
             <div v-if="invokeResult.errorMessage || invokeResult.error" class="space-y-1">
-              <div class="text-[11px] text-red-400 font-medium">错误详情:</div>
-              <pre class="bg-red-950/30 p-2 rounded text-xs font-mono text-red-300 border border-red-800/40 whitespace-pre-wrap break-all">{{ invokeResult.errorMessage || invokeResult.error }}</pre>
+              <div class="text-xs text-danger font-medium">错误详情:</div>
+              <pre class="bg-danger/10 p-2 rounded text-xs font-mono text-danger border border-danger/40 whitespace-pre-wrap break-all">{{ invokeResult.errorMessage || invokeResult.error }}</pre>
             </div>
           </div>
         </div>

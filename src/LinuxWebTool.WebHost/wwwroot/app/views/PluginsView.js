@@ -3,8 +3,7 @@ import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { filterPlugins } from '../utils/pluginFilterStrategies.js';
-import {
-  VIEW_MODE_OPTIONS,
+import { VIEW_MODE_OPTIONS,
   SORT_MODE_OPTIONS,
   sortPluginsWithPrefs,
   groupPluginsForDisplay,
@@ -34,10 +33,11 @@ import PluginCreateModal from '../components/plugins/PluginCreateModal.js';
 import PluginInstallGuideModal from '../components/plugins/PluginInstallGuideModal.js';
 import PluginPortSwitchModal from '../components/plugins/PluginPortSwitchModal.js';
 import PluginInvokeDrawer from '../components/plugins/PluginInvokeDrawer.js';
+import AppIcon from '../components/AppIcon.js';
 
 export default defineComponent({
   name: 'PluginsView',
-  components: {
+  components: { AppIcon,
     PluginCard,
     PluginCompactCard,
     PluginListRow,
@@ -52,8 +52,7 @@ export default defineComponent({
     PluginCreateModal,
     PluginInstallGuideModal,
     PluginPortSwitchModal,
-    PluginInvokeDrawer,
-  },
+    PluginInvokeDrawer, },
   setup() {
     const plugins = ref([]);
     const loading = ref(false);
@@ -463,18 +462,18 @@ export default defineComponent({
       <!-- 纯净/安全模式通告 -->
       <div
         v-if="isSafeMode"
-        class="panel p-3 border-l-4 border-l-amber-500 bg-amber-950/30 border border-amber-500/30 rounded-lg flex items-start justify-between gap-3 text-xs"
+        class="panel p-3 border-l-4 border-l-warning bg-warning/10 border border-warning/30 rounded-lg flex items-start justify-between gap-3 text-xs"
       >
-        <div class="flex items-start gap-2 text-amber-200">
-          <span class="text-base leading-none">🛡️</span>
+        <div class="flex items-start gap-2 text-warning">
+          <AppIcon class="text-base leading-none" name="shield" :size="16" />
           <div>
-            <div class="font-bold text-amber-300">系统已进入纯净安全模式 (Safe Mode)</div>
-            <div class="text-slate-300 mt-0.5">
+            <div class="font-bold text-warning">系统已进入纯净安全模式 (Safe Mode)</div>
+            <div class="text-fg-secondary mt-0.5">
               {{ safeModeMessage || '已通过环境变量 (LWT_SAFE_MODE / LWT_PLUGINS_SAFE_MODE) 禁用微服务开机自启与崩溃自愈。' }}
             </div>
           </div>
         </div>
-        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
+        <span class="px-2 py-0.5 rounded text-xs font-mono font-semibold bg-warning/20 text-warning border border-warning/40 shrink-0">
           SAFE_MODE_ACTIVE
         </span>
       </div>
@@ -484,53 +483,53 @@ export default defineComponent({
         <div class="lwt-collapse-inner">
           <div class="grid grid-cols-2 md:grid-cols-4 gap-3 pb-1">
         <div
-          class="panel p-3 border-l-4 border-l-cyan-500 flex items-center justify-between cursor-pointer hover:border-cyan-400/60 transition-all select-none"
+          class="panel p-3 border-l-4 border-l-action flex items-center justify-between cursor-pointer hover:border-action-hover/60 transition-colors select-none"
           title="点击展示全部插件"
           @click="filterByTotal()"
         >
           <div>
-            <div class="text-[11px] text-slate-400 font-medium">全部插件总数</div>
-            <div class="text-xl font-bold text-slate-100 mt-0.5">{{ stats.total }}</div>
+            <div class="text-xs text-fg-secondary font-medium">全部插件总数</div>
+            <div class="text-xl font-bold text-fg-primary mt-0.5">{{ stats.total }}</div>
           </div>
-          <span class="text-2xl text-cyan-400">🧩</span>
+          <AppIcon class="text-2xl text-action" name="puzzle" :size="16" />
         </div>
 
         <div
-          class="panel p-3 border-l-4 border-l-amber-500 flex items-center justify-between cursor-pointer hover:border-amber-400/60 transition-all select-none"
+          class="panel p-3 border-l-4 border-l-warning flex items-center justify-between cursor-pointer hover:border-warning/60 transition-colors select-none"
           title="点击展示常驻微服务与守护"
           @click="filterByRunning()"
         >
           <div>
-            <div class="text-[11px] text-slate-400 font-medium">常驻微服务 (运行中)</div>
-            <div class="text-xl font-bold text-amber-300 mt-0.5">
-              {{ stats.running }} / <span class="text-slate-400 text-sm">{{ stats.service }}</span>
+            <div class="text-xs text-fg-secondary font-medium">常驻微服务 (运行中)</div>
+            <div class="text-xl font-bold text-warning mt-0.5">
+              {{ stats.running }} / <span class="text-fg-secondary text-sm">{{ stats.service }}</span>
             </div>
           </div>
-          <span class="text-2xl text-amber-400">🌐</span>
+          <AppIcon class="text-2xl text-warning" name="globe" :size="16" />
         </div>
 
         <div
-          class="panel p-3 border-l-4 border-l-purple-500 flex items-center justify-between cursor-pointer hover:border-purple-400/60 transition-all select-none"
+          class="panel p-3 border-l-4 border-l-accent flex items-center justify-between cursor-pointer hover:border-accent/60 transition-colors select-none"
           title="点击展示弹性微函数与计算"
           @click="profileTab = 'function'"
         >
           <div>
-            <div class="text-[11px] text-slate-400 font-medium">弹性微函数 (FaaS+Wasm)</div>
-            <div class="text-xl font-bold text-purple-300 mt-0.5">{{ stats.function }}</div>
+            <div class="text-xs text-fg-secondary font-medium">弹性微函数 (FaaS+Wasm)</div>
+            <div class="text-xl font-bold text-accent-soft mt-0.5">{{ stats.function }}</div>
           </div>
-          <span class="text-2xl text-purple-400">⚡</span>
+          <AppIcon class="text-2xl text-accent" name="zap" :size="16" />
         </div>
 
         <div
-          class="panel p-3 border-l-4 border-l-sky-500 flex items-center justify-between cursor-pointer hover:border-sky-400/60 transition-all select-none"
+          class="panel p-3 border-l-4 border-l-action flex items-center justify-between cursor-pointer hover:border-info/60 transition-colors select-none"
           title="点击展示运维指令与单次任务"
           @click="filterByTask()"
         >
           <div>
-            <div class="text-[11px] text-slate-400 font-medium">运维指令与任务</div>
-            <div class="text-xl font-bold text-sky-300 mt-0.5">{{ stats.task }}</div>
+            <div class="text-xs text-fg-secondary font-medium">运维指令与任务</div>
+            <div class="text-xl font-bold text-info mt-0.5">{{ stats.task }}</div>
           </div>
-          <span class="text-2xl text-sky-400">🛠️</span>
+          <AppIcon class="text-2xl text-info" name="wrench" :size="16" />
         </div>
           </div>
         </div>
@@ -541,35 +540,33 @@ export default defineComponent({
         <!-- 简洁模式常驻顶行：Mini KPI 状态条 + 弹性搜索框 + 筛选抽屉开关 + 视图切换 + 展开/收起 -->
         <div class="flex flex-wrap items-center justify-between gap-2">
           <!-- Mini KPI 状态胶囊条（仅在折叠简洁模式下显示，替代 4 张大卡片） -->
-          <div v-if="!isHeaderExpanded" class="flex items-center gap-1 flex-wrap text-[11px] bg-slate-900/80 px-2 py-1 rounded-lg border border-cyber-line/50 shrink-0">
-            <button type="button" class="px-1.5 py-0.5 rounded hover:bg-slate-800 text-cyan-300 font-semibold" title="全部插件" @click="filterByTotal()">🧩 {{ stats.total }}</button>
-            <span class="text-slate-700">|</span>
-            <button type="button" class="px-1.5 py-0.5 rounded hover:bg-slate-800 text-amber-300 font-semibold" title="运行中常驻微服务" @click="filterByRunning()">🌐 {{ stats.running }}/{{ stats.service }}</button>
-            <span class="text-slate-700">|</span>
-            <button type="button" class="px-1.5 py-0.5 rounded hover:bg-slate-800 text-purple-300 font-semibold" title="弹性微函数" @click="profileTab = 'function'">⚡ {{ stats.function }}</button>
-            <span class="text-slate-700 hidden sm:inline">|</span>
-            <button type="button" class="hidden sm:inline-flex px-1.5 py-0.5 rounded hover:bg-slate-800 text-sky-300 font-semibold" title="运维指令与任务" @click="filterByTask()">🛠️ {{ stats.task }}</button>
+          <div v-if="!isHeaderExpanded" class="flex items-center gap-1 flex-wrap text-xs bg-surface-1/80 px-2 py-1 rounded-lg border border-line-subtle/50 shrink-0">
+            <button type="button" class="px-1.5 py-0.5 rounded hover:bg-surface-2 text-action-soft font-semibold" title="全部插件" @click="filterByTotal()"><AppIcon name="puzzle" :size="16" /> {{ stats.total }}</button>
+            <span class="text-fg-muted">|</span>
+            <button type="button" class="px-1.5 py-0.5 rounded hover:bg-surface-2 text-warning font-semibold" title="运行中常驻微服务" @click="filterByRunning()"><AppIcon name="globe" :size="16" /> {{ stats.running }}/{{ stats.service }}</button>
+            <span class="text-fg-muted">|</span>
+            <button type="button" class="px-1.5 py-0.5 rounded hover:bg-surface-2 text-accent-soft font-semibold" title="弹性微函数" @click="profileTab = 'function'"><AppIcon name="zap" :size="16" /> {{ stats.function }}</button>
+            <span class="text-fg-muted hidden sm:inline">|</span>
+            <button type="button" class="hidden sm:inline-flex px-1.5 py-0.5 rounded hover:bg-surface-2 text-info font-semibold" title="运维指令与任务" @click="filterByTask()"><AppIcon name="wrench" :size="16" /> {{ stats.task }}</button>
           </div>
 
           <!-- 全文检索输入框 (flex-1 弹性填补剩余空间，告别原本拥挤狭窄的固定宽度) -->
           <div class="relative flex-1 min-w-[180px]">
-            <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none text-xs">🔍</span>
+            <AppIcon class="absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-muted pointer-events-none text-xs" name="search" :size="16" />
             <input
               v-model="searchKeyword"
               type="text"
-              class="input text-xs py-1.5 pl-7 pr-7 w-full bg-slate-900/90 border border-cyber-line/80 focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/30 text-slate-100 placeholder:text-slate-500 rounded-md transition-all"
+              class="input text-xs py-1.5 pl-7 pr-7 w-full bg-surface-1/90 border border-line-subtle/80 focus:border-action-hover focus:ring-1 focus:ring-action-focus/30 text-fg-primary placeholder:text-fg-muted rounded-md transition-colors"
               placeholder="搜索插件名称、别名、描述、ID 或分类..."
               @keydown.esc="searchKeyword = ''"
             />
             <button
               v-if="searchKeyword"
               type="button"
-              class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 text-xs p-0.5 rounded transition-colors"
+              class="absolute right-2 top-1/2 -translate-y-1/2 text-fg-secondary hover:text-fg-primary text-xs p-0.5 rounded transition-colors"
               title="清空搜索"
               @click="searchKeyword = ''"
-            >
-              ✕
-            </button>
+             aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <!-- 右侧紧凑控制组：收藏/分组快捷直达 + 筛选抽屉开关 + 视图模式切换 + 展开/简洁切换 + 刷新 -->
@@ -578,55 +575,55 @@ export default defineComponent({
               <button
                 type="button"
                 class="px-2 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
-                :class="onlyFavorites ? 'bg-amber-500/20 border-amber-500/40 text-amber-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-amber-500/40'"
+                :class="onlyFavorites ? 'bg-warning/20 border-warning/40 text-warning' : 'bg-surface-1/80 border-line-subtle/60 text-fg-secondary hover:border-warning/40'"
                 title="仅看收藏"
                 @click="onlyFavorites = !onlyFavorites"
               >
-                <span>{{ onlyFavorites ? '★' : '☆' }}</span>
+                <span><AppIcon name="star" :size="14" /></span>
                 <span class="hidden sm:inline">收藏</span>
               </button>
 
               <select
                 v-model="customGroupFilter"
-                class="input select-compact text-xs py-1.5 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md max-w-[116px]"
+                class="input select-compact text-xs py-1.5 px-2 bg-surface-1/90 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-md max-w-[116px]"
                 title="按自定义分组筛选"
               >
                 <option value="all">全部分组</option>
                 <option v-for="g in pluginPrefsStore.groups" :key="'top-g-' + g.id" :value="g.id">{{ g.icon }} {{ g.name }}</option>
-                <option value="__ungrouped__">🧩 未分组</option>
+                <option value="__ungrouped__"> 未分组</option>
               </select>
 
               <button
                 type="button"
                 class="px-2 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
-                :class="pluginPrefsStore.uiPrefs.groupByCustom ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
+                :class="pluginPrefsStore.uiPrefs.groupByCustom ? 'bg-action/20 border-action/40 text-action-soft' : 'bg-surface-1/80 border-line-subtle/60 text-fg-secondary hover:border-action/40'"
                 title="按自定义分组分段展示"
                 @click="setUiPreference('groupByCustom', !pluginPrefsStore.uiPrefs.groupByCustom)"
               >
-                <span>📁</span>
+                <span><AppIcon name="folder" :size="14" /></span>
                 <span class="hidden xl:inline">分组</span>
               </button>
 
               <button
                 type="button"
                 class="px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
-                :class="filterDrawerOpen || activeFilterChips.length > 0 ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
+                :class="filterDrawerOpen || activeFilterChips.length > 0 ? 'bg-action/15 border-action/40 text-action-soft' : 'bg-surface-1/80 border-line-subtle/60 text-fg-secondary hover:border-action/40'"
                 title="展开/收起多维筛选、分组与排序面板"
                 @click="toggleFilterDrawer()"
               >
-                <span>⚙</span>
+                <AppIcon name="settings" :size="14" />
                 <span>筛选</span>
-                <span v-if="activeFilterChips.length > 0" class="px-1.5 py-0.2 rounded-full bg-cyan-500/30 text-cyan-200 text-[10px] font-mono">{{ activeFilterChips.length }}</span>
+                <span v-if="activeFilterChips.length > 0" class="px-1.5 py-0.2 rounded-full bg-action/20 text-action-soft text-xs font-mono">{{ activeFilterChips.length }}</span>
               </button>
             </template>
 
-            <div class="inline-flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-cyber-line/60">
+            <div class="inline-flex items-center bg-surface-1/90 p-0.5 rounded-lg border border-line-subtle/60">
               <button
                 v-for="vm in VIEW_MODE_OPTIONS"
                 :key="'top-' + vm.key"
                 type="button"
                 class="px-2 py-1 rounded text-xs transition-colors flex items-center gap-1"
-                :class="pluginPrefsStore.uiPrefs.viewMode === vm.key ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-slate-200'"
+                :class="pluginPrefsStore.uiPrefs.viewMode === vm.key ? 'bg-action/20 text-action-soft border border-action/40' : 'text-fg-secondary hover:text-fg-primary'"
                 :title="vm.desc"
                 @click="setUiPreference('viewMode', vm.key)"
               >
@@ -638,41 +635,41 @@ export default defineComponent({
             <button
               type="button"
               class="px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1 transition-colors"
-              :class="isHeaderExpanded ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
+              :class="isHeaderExpanded ? 'bg-action/15 border-action/40 text-action-soft' : 'bg-surface-1/80 border-line-subtle/60 text-fg-secondary hover:border-action/40'"
               :title="isHeaderExpanded ? '收起顶部状态卡片与高级过滤区' : '展开顶部状态卡片与完整控制台'"
               @click="toggleHeaderMode()"
             >
-              <span>{{ isHeaderExpanded ? '▴ 简洁' : '▾ 详情' }}</span>
+              <span><AppIcon :name="isHeaderExpanded ? 'chevron-up' : 'chevron-down'" :size="16" />{{ isHeaderExpanded ? ' 简洁' : ' 详情' }}</span>
             </button>
 
             <button
               type="button"
-              class="btn-ghost text-xs p-1.5 text-slate-400 hover:text-white shrink-0"
+              class="btn-ghost text-xs p-1.5 text-fg-secondary hover:text-fg-primary shrink-0"
               title="刷新列表"
               @click="loadPlugins()"
             >
-              <span>🔄</span>
+              <span><AppIcon name="refresh" :size="16" /></span>
             </button>
           </div>
         </div>
 
         <!-- 活跃过滤条件胶囊条（折叠态下防静默过滤陷阱） -->
-        <div v-if="!showAdvancedFilters && activeFilterChips.length > 0" class="flex items-center gap-1.5 flex-wrap text-[11px] pt-1 border-t border-cyber-line/30">
-          <span class="text-slate-500">已选条件:</span>
+        <div v-if="!showAdvancedFilters && activeFilterChips.length > 0" class="flex items-center gap-1.5 flex-wrap text-xs pt-1 border-t border-line-subtle/30">
+          <span class="text-fg-muted">已选条件:</span>
           <button
             v-for="chip in activeFilterChips"
             :key="chip.key"
             type="button"
-            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 hover:bg-rose-500/20 hover:border-rose-500/40 hover:text-rose-200 transition-colors"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-action/15 border border-action/30 text-action-soft hover:bg-danger/20 hover:border-danger/40 hover:text-danger transition-colors"
             title="点击移除该筛选"
             @click="clearFilterChip(chip.key)"
           >
             <span>{{ chip.label }}: {{ chip.valueText }}</span>
-            <span class="opacity-70">✕</span>
+            <span class="opacity-70"><AppIcon name="close" :size="14" /></span>
           </button>
           <button
             type="button"
-            class="text-cyan-400 hover:text-cyan-300 underline ml-1"
+            class="text-action hover:text-action-soft underline ml-1"
             @click="resetFilters()"
           >
             清空全部
@@ -683,40 +680,40 @@ export default defineComponent({
         <div class="lwt-collapse-grid" :class="{ 'is-open': showAdvancedFilters }">
           <div class="lwt-collapse-inner flex flex-col gap-3 pt-1">
             <!-- 双层语义解耦控制台：第 1 层：三大正交工作负载范式 Tabs + 全局管理核心动作组 -->
-            <div class="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 pt-2 border-t border-cyber-line/30">
+            <div class="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 pt-2 border-t border-line-subtle/30">
           <!-- 标签导航切换：三大正交工作负载范式 (自动折行，杜绝小屏横向截断) -->
-          <div class="flex flex-wrap items-center gap-1 bg-slate-900/80 p-1 rounded-lg border border-cyber-line/50">
+          <div class="flex flex-wrap items-center gap-1 bg-surface-1/80 p-1 rounded-lg border border-line-subtle/50">
             <button
               type="button"
               class="px-2.5 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap"
-              :class="profileTab === 'all' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-slate-200'"
+              :class="profileTab === 'all' ? 'bg-action/20 text-action-soft border border-action/40' : 'text-fg-secondary hover:text-fg-primary'"
               @click="profileTab = 'all'"
             >
-              🧩 全部 ({{ stats.total }})
+              <AppIcon name="puzzle" :size="14" /> 全部 ({{ stats.total }})
             </button>
             <button
               type="button"
               class="px-2.5 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap"
-              :class="profileTab === 'service' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'text-slate-400 hover:text-slate-200'"
+              :class="profileTab === 'service' ? 'bg-warning/20 text-warning border border-warning/40' : 'text-fg-secondary hover:text-fg-primary'"
               @click="profileTab = 'service'"
             >
-              🌐 常驻微服务与网关 ({{ stats.service }})
+              <AppIcon name="globe" :size="14" /> 常驻微服务与网关 ({{ stats.service }})
             </button>
             <button
               type="button"
               class="px-2.5 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap"
-              :class="profileTab === 'function' ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40' : 'text-slate-400 hover:text-slate-200'"
+              :class="profileTab === 'function' ? 'bg-accent/20 text-accent-soft border border-accent/40' : 'text-fg-secondary hover:text-fg-primary'"
               @click="profileTab = 'function'"
             >
-              ⚡ 弹性微函数与计算 ({{ stats.function }})
+              <AppIcon name="zap" :size="14" /> 弹性微函数与计算 ({{ stats.function }})
             </button>
             <button
               type="button"
               class="px-2.5 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap"
-              :class="profileTab === 'task' ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'text-slate-400 hover:text-slate-200'"
+              :class="profileTab === 'task' ? 'bg-info/20 text-info border border-info/40' : 'text-fg-secondary hover:text-fg-primary'"
               @click="profileTab = 'task'"
             >
-              🛠️ 运维指令与单次任务 ({{ stats.task }})
+              <AppIcon name="wrench" :size="14" /> 运维指令与单次任务 ({{ stats.task }})
             </button>
           </div>
 
@@ -724,24 +721,24 @@ export default defineComponent({
           <div class="flex items-center gap-1.5 shrink-0 justify-end flex-wrap">
             <button
               type="button"
-              class="btn-secondary text-[11px] sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap text-cyan-300"
+              class="btn-secondary text-xs sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap text-action-soft"
               title="打开微服务与微函数透明反射互调网关"
               @click="openInvokeDrawer(null)"
             >
-              <span>📡</span>
+              <span><AppIcon name="wifi" :size="14" /></span>
               <span>透明互调</span>
             </button>
             <button
               type="button"
-              class="btn-secondary text-[11px] sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap"
+              class="btn-secondary text-xs sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap"
               @click="showImportModal = true"
             >
-              <span>📦</span>
+              <span><AppIcon name="package" :size="14" /></span>
               <span>导入/扫描</span>
             </button>
             <button
               type="button"
-              class="btn-primary text-[11px] sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap"
+              class="btn-primary text-xs sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap"
               @click="showCreateModal = true"
             >
               <span>+</span>
@@ -751,54 +748,54 @@ export default defineComponent({
         </div>
 
         <!-- 第 2 层：全文检索与多维切面过滤工具栏 (多维切面过滤下拉选择组：生命周期、协议、状态、分类 + 重置按钮) -->
-        <div class="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5 pt-2 border-t border-cyber-line/30">
+        <div class="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5 pt-2 border-t border-line-subtle/30">
           <!-- 多维切面过滤下拉选择组 (生命周期、协议、状态、分类) + 重置按钮 -->
           <div class="flex items-center gap-2 flex-wrap shrink-0">
             <!-- 生命周期切面 -->
             <select
               v-model="lifecycleFilter"
-              class="input select-compact text-xs py-1.5 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md shrink-0 w-24 sm:w-28"
+              class="input select-compact text-xs py-1.5 px-2 bg-surface-1/90 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-md shrink-0 w-24 sm:w-28"
               title="按生命周期（解释型/预编译/源码构建）过滤"
             >
               <option value="all">全生命周期</option>
-              <option value="interpreted">⚡ 解释执行</option>
-              <option value="precompiled">📦 预编译模块</option>
-              <option value="sourcecompiled">🔨 源码构建</option>
+              <option value="interpreted"> 解释执行</option>
+              <option value="precompiled"> 预编译模块</option>
+              <option value="sourcecompiled"> 源码构建</option>
             </select>
 
             <!-- 协议切面 -->
             <select
               v-model="protocolFilter"
-              class="input select-compact text-xs py-1.5 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md shrink-0 w-24 sm:w-28"
+              class="input select-compact text-xs py-1.5 px-2 bg-surface-1/90 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-md shrink-0 w-24 sm:w-28"
               title="按通讯协议过滤"
             >
               <option value="all">全通讯协议</option>
-              <option value="http">🌐 HTTP</option>
-              <option value="uds">🔌 UDS</option>
-              <option value="wasmabi">⚡ WasmAbi</option>
-              <option value="cli">💻 CLI</option>
+              <option value="http"> HTTP</option>
+              <option value="uds"> UDS</option>
+              <option value="wasmabi"> WasmAbi</option>
+              <option value="cli"> CLI</option>
             </select>
 
             <!-- 运行状态过滤 -->
             <select
               v-model="stateFilter"
-              class="input select-compact text-xs py-1.5 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md shrink-0 w-24 sm:w-28"
+              class="input select-compact text-xs py-1.5 px-2 bg-surface-1/90 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-md shrink-0 w-24 sm:w-28"
               title="按插件当前运行状态过滤"
             >
               <option value="all">全部状态</option>
-              <option value="running">🟢 运行中</option>
-              <option value="ready">⚡ 待命/就绪</option>
-              <option value="stopped">⏹️ 已停止</option>
-              <option value="disabled">🚫 已禁用</option>
-              <option value="degraded">⚠️ 异常/降级</option>
-              <option value="missing">🧩 缺少依赖</option>
+              <option value="running"> 运行中</option>
+              <option value="ready"> 待命/就绪</option>
+              <option value="stopped"> 已停止</option>
+              <option value="disabled"> 已禁用</option>
+              <option value="degraded"> 异常/降级</option>
+              <option value="missing"> 缺少依赖</option>
             </select>
 
             <!-- 领域分类筛选 -->
             <select
               v-if="categories.length > 0"
               v-model="categoryFilter"
-              class="input select-compact text-xs py-1.5 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md shrink-0 w-24 sm:w-28"
+              class="input select-compact text-xs py-1.5 px-2 bg-surface-1/90 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-md shrink-0 w-24 sm:w-28"
               title="按领域分类筛选"
             >
               <option value="all">全部分类</option>
@@ -811,64 +808,64 @@ export default defineComponent({
             <button
               v-if="profileTab !== 'all' || lifecycleFilter !== 'all' || protocolFilter !== 'all' || stateFilter !== 'all' || categoryFilter !== 'all' || onlyFavorites || customGroupFilter !== 'all' || searchKeyword"
               type="button"
-              class="btn-ghost text-xs py-1 px-2 text-cyan-400 hover:text-cyan-300 hover:bg-cyan-950/40 rounded flex items-center gap-1 transition-colors shrink-0"
+              class="btn-ghost text-xs py-1 px-2 text-action-soft hover:text-action-soft hover:bg-action/15 rounded flex items-center gap-1 transition-colors shrink-0"
               title="重置所有筛选条件"
               @click="resetFilters()"
             >
-              <span>↺</span>
+              <span><AppIcon name="rotateCcw" :size="14" /></span>
               <span class="hidden sm:inline">重置</span>
             </button>
           </div>
         </div>
 
         <!-- 第 3 层：个性化视图切换、收藏/分组过滤与排序工具栏 -->
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-cyber-line/30 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line-subtle/30 text-xs">
           <div class="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               class="px-2.5 py-1 rounded-md border transition-colors flex items-center gap-1"
-              :class="onlyFavorites ? 'bg-amber-500/20 border-amber-500/40 text-amber-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-amber-500/40'"
+              :class="onlyFavorites ? 'bg-warning/20 border-warning/40 text-warning' : 'bg-surface-1/80 border-line-subtle/60 text-fg-secondary hover:border-warning/40'"
               @click="onlyFavorites = !onlyFavorites"
             >
-              <span>{{ onlyFavorites ? '★' : '☆' }}</span>
+              <span><AppIcon name="star" :size="14" /></span>
               <span>仅看收藏</span>
             </button>
 
             <select
               v-model="customGroupFilter"
-              class="input select-compact text-xs py-1 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md"
+              class="input select-compact text-xs py-1 px-2 bg-surface-1/90 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-md"
               title="按自定义分组筛选"
             >
               <option value="all">全部分组</option>
               <option v-for="g in pluginPrefsStore.groups" :key="g.id" :value="g.id">{{ g.icon }} {{ g.name }}</option>
-              <option value="__ungrouped__">🧩 未分组</option>
+              <option value="__ungrouped__"> 未分组</option>
             </select>
 
             <button
               type="button"
               class="px-2.5 py-1 rounded-md border transition-colors flex items-center gap-1"
-              :class="pluginPrefsStore.uiPrefs.groupByCustom ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'bg-slate-900/80 border-cyber-line/60 text-slate-300 hover:border-cyan-500/40'"
+              :class="pluginPrefsStore.uiPrefs.groupByCustom ? 'bg-action/20 border-action/40 text-action-soft' : 'bg-surface-1/80 border-line-subtle/60 text-fg-secondary hover:border-action/40'"
               title="按自定义分组分段折叠展示"
               @click="setUiPreference('groupByCustom', !pluginPrefsStore.uiPrefs.groupByCustom)"
             >
-              <span>📁</span>
+              <span><AppIcon name="folder" :size="14" /></span>
               <span>按分组展示</span>
             </button>
 
             <button
               type="button"
-              class="btn-ghost text-xs py-1 px-2 text-slate-300 hover:text-cyan-300 border border-cyber-line/50 rounded-md"
+              class="btn-ghost text-xs py-1 px-2 text-fg-secondary hover:text-action-soft border border-line-subtle/50 rounded-md"
               title="新建、编辑或删除自定义分组"
               @click="showGroupManagerModal = true"
             >
-              ⚙️ 管理分组
+              <AppIcon name="settings" :size="14" /> 管理分组
             </button>
           </div>
 
           <div class="flex items-center gap-2 flex-wrap">
             <select
               :value="pluginPrefsStore.uiPrefs.sortMode"
-              class="input select-compact text-xs py-1 px-2 bg-slate-900/90 border border-cyber-line/80 text-slate-200 focus:border-cyan-400 rounded-md"
+              class="input select-compact text-xs py-1 px-2 bg-surface-1/90 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-md"
               title="排序方式"
               @change="setUiPreference('sortMode', $event.target.value)"
             >
@@ -881,23 +878,23 @@ export default defineComponent({
       </div>
 
       <!-- 插件卡片网格列表 (加载占位具备视口保底高度与呼吸灯动画，杜绝布局高度断崖抖动) -->
-      <div v-if="loading && plugins.length === 0" class="panel min-h-[45vh] flex flex-col items-center justify-center text-slate-400 text-xs space-y-3">
+      <div v-if="loading && plugins.length === 0" class="panel min-h-[45vh] flex flex-col items-center justify-center text-fg-secondary text-xs space-y-3">
         <div class="relative flex items-center justify-center">
-          <div class="w-12 h-12 rounded-full border-2 border-cyan-500/20 border-t-cyan-400 animate-spin"></div>
+          <div class="w-12 h-12 rounded-full border-2 border-action/20 border-t-action animate-spin"></div>
           <div class="absolute text-lg animate-pulse">🧩</div>
         </div>
-        <div class="text-slate-300 font-medium tracking-wide">加载插件中枢清单中...</div>
-        <div class="text-slate-500 text-[11px]">正在探活微服务与解析拓扑网络...</div>
+        <div class="text-fg-secondary font-medium tracking-wide">加载插件中枢清单中...</div>
+        <div class="text-fg-muted text-xs">正在探活微服务与解析拓扑网络...</div>
       </div>
 
-      <div v-else-if="filteredPlugins.length === 0" class="panel py-16 text-center text-slate-400 text-xs space-y-3">
+      <div v-else-if="filteredPlugins.length === 0" class="panel py-16 text-center text-fg-secondary text-xs space-y-3">
         <div class="text-3xl">🧩</div>
-        <div class="text-slate-300 font-medium">未找到符合条件的插件</div>
-        <div class="text-slate-500">
+        <div class="text-fg-secondary font-medium">未找到符合条件的插件</div>
+        <div class="text-fg-muted">
           当前检索条件无匹配项，可尝试
           <button
             type="button"
-            class="text-cyan-400 hover:text-cyan-300 underline ml-1 cursor-pointer"
+            class="text-action hover:text-action-soft underline ml-1 cursor-pointer"
             @click="resetFilters()"
           >
             重置所有筛选
@@ -913,8 +910,8 @@ export default defineComponent({
             <span class="text-xs px-2 py-0.5 rounded border font-medium" :class="getColorTokenSpec(sec.colorToken).badge">
               {{ sec.icon }} {{ sec.title }}
             </span>
-            <span class="text-[11px] text-slate-500 font-mono">({{ sec.items.length }})</span>
-            <div class="flex-1 h-px bg-cyber-line/40"></div>
+            <span class="text-xs text-fg-muted font-mono">({{ sec.items.length }})</span>
+            <div class="flex-1 h-px bg-surface-3/40"></div>
           </div>
           <div :class="viewGridClass">
             <component

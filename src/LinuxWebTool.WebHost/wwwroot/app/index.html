@@ -1,18 +1,22 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <base href="/app/" />
   <title>LinuxWebTool · Linux 指令控制台</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-  <meta name="theme-color" content="#0b1220" />
+  <meta name="theme-color" content="#070b11" />
   <!-- 全部运行时资源本地自托管（vendor/），内网环境零外网依赖 -->
-  <script src="./vendor/tailwind.js"></script>
-  <script src="./tailwind.config.js"></script>
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./design-system/tokens.primitive.css" />
+  <link rel="stylesheet" href="./design-system/tokens.semantic.css" />
+  <link rel="stylesheet" href="./design-system/foundations.css" />
+  <link rel="stylesheet" href="./design-system/components.css" />
+  <link rel="stylesheet" href="./design-system/shell.css" />
   <link rel="stylesheet" href="./vendor/uplot.min.css" />
   <link rel="stylesheet" href="./vendor/xterm.css" />
+  <script src="./vendor/tailwind.js"></script>
+  <script src="./tailwind.config.js"></script>
   <script src="./vendor/uplot.iife.min.js"></script>
   <script type="importmap">
   {
@@ -26,11 +30,16 @@
   }
   </script>
 </head>
-<body class="bg-cyber-bg text-slate-200 min-h-screen font-sans">
+<body class="bg-surface-0 text-fg-primary min-h-screen font-sans">
   <div id="app">
     <div class="boot-splash">
-      <div class="boot-logo">LWT</div>
-      <div class="boot-title">LinuxWebTool</div>
+      <div class="boot-logo">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m5 7 5 5-5 5" /><path d="M12 17h7" />
+        </svg>
+      </div>
+      <div class="boot-title">LINUXWEBTOOL</div>
       <div class="boot-bar"><span></span></div>
     </div>
   </div>

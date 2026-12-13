@@ -187,6 +187,41 @@ function Invoke-RemoteScriptText([string]$scriptText, [string[]]$arguments = @()
 
 先尝试过「通过 stdin 传脚本」（`ssh host "sh -s -- args"` + 重定向 stdin）。Git Bash 下可行，但在 .NET `ProcessStartInfo` 路径下连 `echo HELLO` 都挂起 —— 顺序 `ReadToEnd(stdout)` 再 `ReadToEnd(stderr)` 会在管道缓冲区满时互锁。改为文件传递后不再有此问题。
 
+### 后续修正：scp 也会被远端 Shell 的 OSC 133 打断
+
+文件传递后来仍然失败过一次，报错是：
+
+```
+scp: Received message too long 459092275
+scp: Ensure the remote shell produces no output for non-interactive sessions.
+```
+
+远端 root 的 `~/.bashrc` 装了 OSC 133 Shell Integration：
+
+```bash
+__osc133_preexec() { printf "\033]133;C\007"; }
+trap '__osc133_preexec' DEBUG
+PROMPT_COMMAND="__osc133_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+```
+
+`trap ... DEBUG` 在每个命令前触发，非交互会话也不例外，于是 scp 的第一行协议响应被 `\e]133;C\a` 污染，客户端按协议长度字段解析后直接中止。`-o LogLevel=ERROR` 与 `Clean-SshOutput` 都救不了：污染发生在 scp 自己的协议层，早于任何输出清洗。
+
+修法回到 stdin，但用 `Start-Process` 的**文件重定向**而非管道：
+
+```powershell
+$proc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs `
+    -RedirectStandardInput $tempLocal `
+    -RedirectStandardOutput $tempOut `
+    -RedirectStandardError  $tempErr `
+    -NoNewWindow -Wait -PassThru
+```
+
+关键差别在 `-RedirectStandardOutput/-Error` 指向**临时文件**而不是 `ProcessStartInfo` 的管道流。`-Wait` 由子进程退出驱动，不再有「先读完 stdout 再读 stderr」的顺序依赖，因此不会互锁。这条路径与 `Direct` / `GitArchive` 同步早就用的 `Start-Process ... -RedirectStandardInput $bundle` 完全一致。
+
+命令行本身退化为固定文本 `sh -s -- <args>`，参数仍以位置参数传给脚本，脚本内容不进命令行。
+
+> 结论：**不要用 scp 传远程脚本**。同一台机器的 `~/.bashrc` 可能随时被 Shell 集成工具改写，而 scp 对任何一行杂散输出零容忍。ssh + stdin 文件重定向对这类污染免疫。
+
 ---
 
 ## 五、可复用的检查顺序
@@ -203,11 +238,12 @@ function Invoke-RemoteScriptText([string]$scriptText, [string[]]$arguments = @()
 2. 检查本地组装的命令字符串，确认插值没有破坏内容。
 3. 换用一个最小命令（`echo HELLO`）走同一条传递路径，确认传递层是否可靠。
 4. 修法优先选「消除参数」而不是「转义参数」：传文件 > 传字符串。
+5. 若传文件用的是 scp，先确认远端 `~/.bashrc`/`~/.profile` 没有输出任何内容（`trap ... DEBUG`、`PROMPT_COMMAND`、`echo` 都算）。有则改用 ssh + stdin 文件重定向。
 
 **跨平台命令传递**：
 
 - 任何含引号、`$`、换行、heredoc 的内容，都不要塞进 `ssh.exe` 的命令参数。
-- 用文件 + 单行命令，或 base64 编码后解码执行。
+- 用 stdin 文件重定向 + `sh -s --`，或 base64 编码后解码执行。**不要用 scp**：它把远端 Shell 的任何一行输出都当成协议数据。
 
 ---
 

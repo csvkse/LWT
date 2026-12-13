@@ -3,11 +3,13 @@ import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { buildFileBreadcrumbs, inferExcludeRuleOptions } from '../utils/filePaths.js';
+import AppIcon from './AppIcon.js';
 
 // 文件/文件夹选择器弹窗：浏览服务器目录并返回所选路径。
 // mode='file' 可选中文件；mode='folder' 可选当前目录；mode='any' 可选文件或文件夹；mode='exclude' 连续点选排除规则。复用 /api/Files 列表。
 export default defineComponent({
   name: 'FilePicker',
+  components: { AppIcon },
   props: {
     show: { type: Boolean, default: false },
     mode: { type: String, default: 'folder' }, // 'file' | 'folder' | 'any' | 'exclude'
@@ -191,59 +193,59 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-[85] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div class="panel w-full max-w-2xl p-5 max-h-[88vh] flex flex-col" style="background: rgba(13, 21, 38, 0.97)">
+    <div v-if="show" class="fixed inset-0 z-sheet flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="文件选择器">
+      <div class="panel w-full max-w-2xl p-5 max-h-[88vh] flex flex-col">
         <div class="flex items-center gap-2 mb-3">
-          <h3 class="font-display text-base text-neon-soft shrink-0">
+          <h3 class="font-display text-base text-action-soft shrink-0">
             {{ title || (mode === 'file' ? '选择文件' : mode === 'any' ? '选择文件 / 文件夹' : mode === 'exclude' ? '点选目录/文件添加排除规则' : '选择文件夹') }}
           </h3>
 
           <!-- 仅在特权容器环境中显示目标环境切换 -->
-          <div v-if="allowTargetSwitch && isPrivilegedContainer" class="flex items-center bg-slate-900 border border-slate-700/60 rounded p-0.5 text-xs ml-2">
+          <div v-if="allowTargetSwitch && isPrivilegedContainer" class="flex items-center bg-surface-1 border border-line-strong/60 rounded p-0.5 text-xs ml-2">
             <button 
               type="button"
               class="px-2 py-0.5 rounded transition-colors flex items-center gap-1 font-medium"
-              :class="currentTarget === 'container' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-slate-200'"
+              :class="currentTarget === 'container' ? 'bg-action/20 text-action-soft border border-action/40' : 'text-fg-secondary hover:text-fg-primary'"
               @click="switchTarget('container')"
             >
-              <span>📦 容器</span>
+              <span><AppIcon name="package" :size="14" /> 容器</span>
             </button>
             <button 
               type="button"
               class="px-2 py-0.5 rounded transition-colors flex items-center gap-1 font-medium"
-              :class="currentTarget === 'host' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'text-slate-400 hover:text-slate-200'"
+              :class="currentTarget === 'host' ? 'bg-warning/20 text-warning border border-warning/40' : 'text-fg-secondary hover:text-fg-primary'"
               @click="switchTarget('host')"
             >
-              <span>🖥️ 宿主</span>
+              <span><AppIcon name="server" :size="14" /> 宿主</span>
             </button>
           </div>
 
-          <span class="text-xs text-slate-500 ml-2 truncate min-w-0 flex-1" :title="currentPath">
-            <span v-if="currentTarget === 'host'" class="text-amber-400 font-mono mr-1">[宿主]</span>
+          <span class="text-xs text-fg-muted ml-2 truncate min-w-0 flex-1" :title="currentPath">
+            <span v-if="currentTarget === 'host'" class="text-warning font-mono mr-1">[宿主]</span>
             {{ currentPath }}
           </span>
-          <button class="btn btn-xs ml-auto shrink-0" @click="close()">✕</button>
+          <button class="btn btn-xs ml-auto shrink-0" @click="close()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
-        <div v-if="mode === 'exclude' && basePath" class="text-xs text-slate-400 bg-slate-900/50 px-2.5 py-1.5 rounded mb-2 flex items-center gap-2">
-          <span class="text-slate-500">相对基准根路径:</span>
-          <span class="font-mono text-cyan-300 truncate" :title="basePath">{{ basePath }}</span>
-          <span class="text-slate-500 ml-auto shrink-0">(点击右侧 ＋ 排除 按钮生成规则)</span>
+        <div v-if="mode === 'exclude' && basePath" class="text-xs text-fg-secondary bg-surface-1/50 px-2.5 py-1.5 rounded mb-2 flex items-center gap-2">
+          <span class="text-fg-muted">相对基准根路径:</span>
+          <span class="font-mono text-action-soft truncate" :title="basePath">{{ basePath }}</span>
+          <span class="text-fg-muted ml-auto shrink-0">(点击右侧 ＋ 排除 按钮生成规则)</span>
         </div>
 
-        <div class="flex items-center gap-2 text-xs text-slate-500 mb-2">
-          <button class="btn btn-xs shrink-0" @click="goUp()">⬆ 上一级</button>
+        <div class="flex items-center gap-2 text-xs text-fg-muted mb-2">
+          <button class="btn btn-xs shrink-0" @click="goUp()"><AppIcon name="arrowUp" :size="14" /> 上一级</button>
           <div class="flex items-center gap-2 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5">
             <template v-for="(crumb, i) in breadcrumbs" :key="crumb.path">
-              <span class="text-slate-600 shrink-0">/</span>
-              <button class="hover:text-cyan-300 whitespace-nowrap shrink-0" @click="goPath(crumb.path)">{{ crumb.name }}</button>
+              <span class="text-fg-muted shrink-0">/</span>
+              <button class="hover:text-action-soft whitespace-nowrap shrink-0" @click="goPath(crumb.path)">{{ crumb.name }}</button>
             </template>
           </div>
           <button class="btn btn-xs ml-auto shrink-0" @click="load()">刷新</button>
         </div>
 
-        <div v-if="error" class="text-rose-300 text-xs mb-2">{{ error }}</div>
-        <div class="border border-cyber-line rounded-lg overflow-hidden flex-1 min-h-[16rem] overflow-y-auto">
+        <div v-if="error" class="text-danger text-xs mb-2">{{ error }}</div>
+        <div class="border border-line-subtle rounded-lg overflow-hidden flex-1 min-h-[16rem] overflow-y-auto">
           <table class="data-table">
             <thead>
               <tr>
@@ -254,29 +256,29 @@ export default defineComponent({
               </tr>
             </thead>
             <tbody>
-              <tr v-if="!entries.length && !loading"><td colspan="4" class="text-slate-600 py-8 text-center">{{ currentPath === '/' ? '根目录为空' : '此目录为空' }}</td></tr>
+              <tr v-if="!entries.length && !loading"><td colspan="4" class="text-fg-muted py-8 text-center">{{ currentPath === '/' ? '根目录为空' : '此目录为空' }}</td></tr>
               <tr v-for="entry in entries" :key="entry.path" @click="openEntry(entry)"
-                  class="cursor-pointer hover:bg-cyan-500/5 transition"
-                  :class="{ 'bg-cyan-500/10': selectedFile === entry.path }">
+                  class="cursor-pointer hover:bg-action/5 transition"
+                  :class="{ 'bg-action/10': selectedFile === entry.path }">
                 <td>
                   <div class="flex items-center gap-1.5 min-w-0">
                     <span class="shrink-0">{{ entry.isDirectory ? '📁' : '📄' }}</span>
-                    <span class="font-mono text-xs truncate" :class="entry.isDirectory ? 'text-cyan-300/80' : 'text-slate-300'">{{ entry.name }}</span>
-                    <span v-if="entry.isSymlink" class="badge !border-slate-600/40 text-slate-400 !text-[0.6rem] !py-0 !px-1 shrink-0">🔗</span>
+                    <span class="font-mono text-xs truncate" :class="entry.isDirectory ? 'text-action-soft' : 'text-fg-secondary'">{{ entry.name }}</span>
+                    <AppIcon v-if="entry.isSymlink" class="badge !border-line-strong/40 text-fg-secondary !text-[0.6rem] !py-0 !px-1 shrink-0" name="link" :size="16" />
                   </div>
                 </td>
-                <td class="text-xs text-slate-500 whitespace-nowrap">{{ entry.isDirectory ? '—' : formatBytes(entry.size) }}</td>
-                <td class="text-xs text-slate-500 whitespace-nowrap">{{ formatTime(entry.modified) }}</td>
+                <td class="text-xs text-fg-muted whitespace-nowrap">{{ entry.isDirectory ? '—' : formatBytes(entry.size) }}</td>
+                <td class="text-xs text-fg-muted whitespace-nowrap">{{ formatTime(entry.modified) }}</td>
                 <td class="text-right text-xs whitespace-nowrap">
-                  <span v-if="mode === 'any' && entry.isDirectory" class="badge border-amber-500/50 text-amber-300 cursor-pointer"
+                  <span v-if="mode === 'any' && entry.isDirectory" class="badge border-warning/50 text-warning cursor-pointer"
                         @click.stop="pickDir(entry)">选文件夹</span>
-                  <span v-if="(mode === 'file' || mode === 'any') && !entry.isDirectory" class="badge border-emerald-500/50 text-emerald-300 cursor-pointer"
+                  <span v-if="(mode === 'file' || mode === 'any') && !entry.isDirectory" class="badge border-success/50 text-success cursor-pointer"
                         @click.stop="pickFile(entry)">选择</span>
                   <button v-if="mode === 'exclude'" type="button"
-                          class="badge border-rose-500/50 text-rose-300 hover:bg-rose-500/20 cursor-pointer transition px-2 py-0.5"
+                          class="badge border-danger/50 text-danger hover:bg-danger/20 cursor-pointer transition px-2 py-0.5"
                           @click.stop="openExcludeMenu(entry)"
                           title="为此项添加排除过滤规则">
-                    ＋ 排除
+                    <AppIcon name="plus" :size="14" /> 排除
                   </button>
                 </td>
               </tr>
@@ -285,10 +287,10 @@ export default defineComponent({
         </div>
 
         <div class="flex items-center justify-end gap-2 mt-4">
-          <span v-if="(mode === 'file' || mode === 'any') && selectedFile" class="text-xs text-emerald-300 truncate min-w-0 flex-1 mr-2" :title="selectedFile">
-            <span v-if="currentTarget === 'host'" class="text-amber-400 font-mono mr-1">[宿主]</span>{{ selectedFile }}
+          <span v-if="(mode === 'file' || mode === 'any') && selectedFile" class="text-xs text-success truncate min-w-0 flex-1 mr-2" :title="selectedFile">
+            <span v-if="currentTarget === 'host'" class="text-warning font-mono mr-1">[宿主]</span>{{ selectedFile }}
           </span>
-          <span v-else-if="mode === 'exclude'" class="text-xs text-slate-400 truncate min-w-0 flex-1 mr-2">可连续点击行右侧「＋ 排除」添加多条规则</span>
+          <span v-else-if="mode === 'exclude'" class="text-xs text-fg-secondary truncate min-w-0 flex-1 mr-2">可连续点击行右侧「＋ 排除」添加多条规则</span>
           <button class="btn shrink-0" @click="close()">{{ mode === 'exclude' ? '完成' : '取消' }}</button>
           <button v-if="mode !== 'exclude'" class="btn btn-primary shrink-0"
                   :disabled="loading || !!error || (mode === 'file' && !selectedFile) || (virtualRoot && !selectedFile)"
@@ -299,26 +301,26 @@ export default defineComponent({
       </div>
 
       <!-- 智能排除规则选择弹出层 -->
-      <div v-if="excludeRuleModal" class="fixed inset-0 z-[90] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-md p-5 border border-rose-500/40 shadow-2xl" style="background: rgba(18, 24, 38, 0.98)">
+      <div v-if="excludeRuleModal" class="fixed inset-0 z-toast flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="文件选择器">
+        <div class="panel w-full max-w-md p-5 border border-danger/40 shadow-2xl">
           <div class="flex items-center gap-2 mb-3">
-            <span class="text-rose-400 text-sm font-bold">🛡️ 添加排除过滤规则</span>
-            <button class="btn btn-xs ml-auto" @click="excludeRuleModal = null">✕</button>
+            <span class="text-danger text-sm font-bold flex items-center gap-1.5"><AppIcon name="shield" :size="16" /> 添加排除过滤规则</span>
+            <button class="btn btn-xs ml-auto" @click="excludeRuleModal = null" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
-          <div class="text-xs text-slate-400 mb-3">
-            目标项: <span class="font-mono text-cyan-300 font-bold">{{ excludeRuleModal.entry.name }}</span>
-            <div v-if="basePath" class="text-slate-500 text-[11px] mt-1 truncate">
+          <div class="text-xs text-fg-secondary mb-3">
+            目标项: <span class="font-mono text-action-soft font-bold">{{ excludeRuleModal.entry.name }}</span>
+            <div v-if="basePath" class="text-fg-muted text-xs mt-1 truncate">
               相对基准: {{ basePath }}
             </div>
           </div>
           <div class="space-y-2 mb-4 max-h-56 overflow-y-auto">
             <label v-for="opt in excludeRuleModal.info.options" :key="opt.pattern"
-                   class="flex items-start gap-2.5 p-2.5 rounded border border-cyber-line/50 hover:border-cyan-500/50 cursor-pointer transition bg-slate-900/60"
-                   :class="{ 'border-cyan-400 bg-cyan-950/20': excludeRuleModal.selectedPattern === opt.pattern }">
+                   class="flex items-start gap-2.5 p-2.5 rounded border border-line-subtle/50 hover:border-action/50 cursor-pointer transition bg-surface-1/60"
+                   :class="{ 'border-action-hover bg-action/15': excludeRuleModal.selectedPattern === opt.pattern }">
               <input type="radio" name="exclude_rule_option" :value="opt.pattern" v-model="excludeRuleModal.selectedPattern" class="mt-0.5" />
               <div class="min-w-0 flex-1">
-                <div class="font-mono text-xs text-cyan-300 font-medium break-all">{{ opt.pattern }}</div>
-                <div class="text-[11px] text-slate-400 mt-0.5">{{ opt.description }}</div>
+                <div class="font-mono text-xs text-action-soft font-medium break-all">{{ opt.pattern }}</div>
+                <div class="text-xs text-fg-secondary mt-0.5">{{ opt.description }}</div>
               </div>
             </label>
           </div>

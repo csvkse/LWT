@@ -175,39 +175,55 @@ try {
 
     # Runs a shell script on the remote host.
     #
-    # The script is copied to a temporary file and executed there rather than
+    # The script is streamed over ssh's stdin and executed there, rather than
     # being embedded in the ssh command string. ssh.exe on Windows re-parses its
     # command argument through the C runtime's quoting rules, so a multi-line
     # script carrying quotes, `$`, or a heredoc reaches the far side mangled
     # (observed as `sh` printing its own usage because the case dispatch had
-    # been rewritten into an empty match). Passing it as a file sidesteps the
+    # been rewritten into an empty match). Streaming the body sidesteps the
     # quoting layer entirely.
+    #
+    # Same-stdin streaming is already used by the Direct/GitArchive sync paths.
+    # `scp` cannot be used here: the remote root `~/.bashrc` installs OSC 133
+    # shell integration (`trap __osc133_preexec DEBUG`), so every non-interactive
+    # session prints `\e]133;C\a`. scp.exe parses that line as its protocol
+    # header and aborts with `Received message too long`. Redirecting to files
+    # (not pipes) on the .NET side also avoids the two-stream read deadlock.
     function Invoke-RemoteScriptText([string]$scriptText, [string[]]$arguments = @()) {
         $normalized = $scriptText.Replace("`r`n", "`n")
+        if (-not $normalized.EndsWith("`n")) { $normalized += "`n" }
+        $argLine = if ($arguments.Count -gt 0) { " $($arguments -join ' ')" } else { "" }
         $tempLocal = [System.IO.Path]::GetTempFileName()
-        $remotePath = "/tmp/lwt-script-$([System.IO.Path]::GetFileNameWithoutExtension($tempLocal)).sh"
+        $tempOut = [System.IO.Path]::GetTempFileName()
+        $tempErr = [System.IO.Path]::GetTempFileName()
         try {
             [System.IO.File]::WriteAllText($tempLocal, $normalized, [System.Text.UTF8Encoding]::new($false))
-            $scpArgs = @(
+            $streamArgs = @(
                 "-i", $tempKeyPath,
-                "-P", "$deployPort",
+                "-p", "$deployPort",
                 "-o", "StrictHostKeyChecking=no",
                 "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "LogLevel=ERROR",
-                $tempLocal,
-                "${deployUser}@${deployHost}:$remotePath"
+                "$deployUser@$deployHost",
+                "sh -s --$argLine"
             )
-            & scp @scpArgs
-            if ($LASTEXITCODE -ne 0) {
-                throw "scp of remote script failed with exit code $LASTEXITCODE"
+            $proc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs `
+                -RedirectStandardInput $tempLocal `
+                -RedirectStandardOutput $tempOut `
+                -RedirectStandardError $tempErr `
+                -NoNewWindow -Wait -PassThru
+            $stdout = Get-Content -LiteralPath $tempOut -Raw -ErrorAction SilentlyContinue
+            $stderr = Get-Content -LiteralPath $tempErr -Raw -ErrorAction SilentlyContinue
+            if ($proc.ExitCode -ne 0) {
+                $detail = Clean-SshOutput (($stdout, $stderr) -join "`n")
+                throw "Remote script failed with exit code $($proc.ExitCode): $detail"
             }
-            $argLine = if ($arguments.Count -gt 0) { " $($arguments -join ' ')" } else { "" }
-            $output = Invoke-RemoteSsh "sh $remotePath$argLine"
-            return $output
+            return (Clean-SshOutput $stdout)
         }
         finally {
-            if (Test-Path $tempLocal) { Remove-Item $tempLocal -Force -ErrorAction SilentlyContinue }
-            try { Invoke-RemoteSsh "rm -f $remotePath" | Out-Null } catch { }
+            foreach ($f in @($tempLocal, $tempOut, $tempErr)) {
+                if ($f -and (Test-Path $f)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+            }
         }
     }
 

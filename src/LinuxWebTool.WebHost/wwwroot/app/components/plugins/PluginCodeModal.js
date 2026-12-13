@@ -5,14 +5,14 @@ import { toast } from '../../store/toast.js';
 import PluginBinaryFileCard from './PluginBinaryFileCard.js';
 import PluginFileTree from './PluginFileTree.js';
 import PluginDebugConsole from './PluginDebugConsole.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginCodeModal',
-  components: {
+  components: { AppIcon,
     PluginBinaryFileCard,
     PluginFileTree,
-    PluginDebugConsole,
-  },
+    PluginDebugConsole, },
   props: {
     show: {
       type: Boolean,
@@ -245,20 +245,20 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show && plugin" class="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/80 backdrop-blur-sm">
-      <div class="panel w-full max-w-6xl h-[90vh] p-0 flex flex-col border border-cyan-500/40 overflow-hidden shadow-2xl">
+    <div v-if="show && plugin" class="fixed inset-0 z-dropdown flex items-center justify-center p-3 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件代码编辑">
+      <div class="panel w-full max-w-6xl h-[90vh] p-0 flex flex-col border border-action/40 overflow-hidden shadow-2xl">
         <input ref="replaceInputRef" type="file" class="hidden" @change="e => handleFileSelected(e, true)" />
         <input ref="newFileInputRef" type="file" class="hidden" @change="e => handleFileSelected(e, false)" />
 
         <!-- 头部 -->
-        <div class="px-4 py-2.5 bg-slate-900 border-b border-cyber-line/60 flex items-center justify-between shrink-0">
+        <div class="px-4 py-2.5 bg-surface-1 border-b border-line-subtle/60 flex items-center justify-between shrink-0">
           <div class="flex items-center gap-2 min-w-0">
-            <span class="text-lg">✏️</span>
+            <AppIcon class="text-lg" name="edit" :size="16" />
             <div>
-              <div class="font-display font-semibold text-slate-100 text-sm truncate">
+              <div class="font-display font-semibold text-fg-primary text-sm truncate">
                 文件动态管理与代码编辑器 - {{ plugin.name }} ({{ plugin.id }})
               </div>
-              <div class="text-[11px] text-slate-400">
+              <div class="text-xs text-fg-secondary">
                 支持源码编辑、二进制免重建容器热更、文件上传/下载/替换与沙箱调试
               </div>
             </div>
@@ -267,11 +267,11 @@ export default defineComponent({
           <div class="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              class="btn-secondary text-xs px-3 py-1 flex items-center gap-1.5 text-amber-300 border-amber-500/40 hover:bg-amber-500/10"
+              class="btn-secondary text-xs px-3 py-1 flex items-center gap-1.5 text-warning border-warning/40 hover:bg-warning/10"
               :disabled="building || saving || loading || debugging || uploading"
               @click="handleBuild()"
             >
-              <span>🔨</span>
+              <span><AppIcon name="wrench" :size="16" /></span>
               <span>{{ building ? '构建中...' : '编译构建' }}</span>
             </button>
             <button
@@ -281,7 +281,7 @@ export default defineComponent({
               :disabled="building || saving || loading || debugging || uploading || !activeFile"
               @click="handleDebug()"
             >
-              <span>🐞</span>
+              <span><AppIcon name="bug" :size="16" /></span>
               <span>{{ debugging ? '运行中...' : '试运行调试' }}</span>
             </button>
             <button
@@ -291,16 +291,14 @@ export default defineComponent({
               :disabled="saving || loading || uploading || !activeFile"
               @click="handleSave()"
             >
-              <span>💾</span>
+              <span><AppIcon name="save" :size="16" /></span>
               <span>{{ saving ? '保存中...' : '保存修改' }}</span>
             </button>
             <button
               type="button"
-              class="btn-ghost text-xs p-1 text-slate-400 hover:text-white shrink-0"
+              class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary shrink-0"
               @click="$emit('close')"
-            >
-              ✕
-            </button>
+             aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
         </div>
 
@@ -316,48 +314,48 @@ export default defineComponent({
           />
 
           <!-- 右侧编辑器 / 二进制卡片与操作区 -->
-          <div class="flex-1 flex flex-col min-w-0 bg-slate-900/60">
-            <div class="px-4 py-1.5 bg-slate-950/70 border-b border-cyber-line/40 text-xs font-mono text-cyan-300 flex items-center justify-between shrink-0">
+          <div class="flex-1 flex flex-col min-w-0 bg-surface-1/60">
+            <div class="px-4 py-1.5 bg-surface-0/70 border-b border-line-subtle/40 text-xs font-mono text-action-soft flex items-center justify-between shrink-0">
               <div class="flex items-center gap-2 min-w-0 truncate">
                 <span class="font-semibold truncate">{{ activeFile || '未选择文件' }}</span>
-                <span v-if="fileSizeBytes" class="text-slate-400 text-[11px] font-sans">
+                <span v-if="fileSizeBytes" class="text-fg-secondary text-xs font-sans">
                   ({{ formatSize(fileSizeBytes) }})
                 </span>
-                <span v-if="isBinary" class="px-1.5 py-0.2 rounded text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                <span v-if="isBinary" class="px-1.5 py-0.2 rounded text-xs bg-accent/20 text-accent-soft border border-accent/30">
                   二进制/库
                 </span>
-                <span v-if="loading" class="text-slate-500 text-[11px] animate-pulse">加载中...</span>
+                <span v-if="loading" class="text-fg-muted text-xs animate-pulse">加载中...</span>
               </div>
 
               <div v-if="activeFile" class="flex items-center gap-1.5 shrink-0 ml-2">
                 <button
                   type="button"
-                  class="btn-ghost text-xs px-2 py-0.5 text-slate-300 hover:text-cyan-300 flex items-center gap-1"
+                  class="btn-ghost text-xs px-2 py-0.5 text-fg-secondary hover:text-action-soft flex items-center gap-1"
                   title="下载当前文件到本地"
                   @click="handleDownloadFile()"
                 >
-                  <span>⬇️</span>
+                  <span><AppIcon name="download" :size="14" /></span>
                   <span class="hidden sm:inline">下载</span>
                 </button>
                 <button
                   type="button"
-                  class="btn-ghost text-xs px-2 py-0.5 text-slate-300 hover:text-amber-300 flex items-center gap-1"
+                  class="btn-ghost text-xs px-2 py-0.5 text-fg-secondary hover:text-warning flex items-center gap-1"
                   title="选择本地新文件上传覆盖替换此文件"
                   :disabled="uploading"
                   @click="replaceInputRef?.click()"
                 >
-                  <span>⬆️</span>
+                  <span><AppIcon name="upload" :size="16" /></span>
                   <span class="hidden sm:inline">{{ uploading ? '上传中...' : '替换' }}</span>
                 </button>
                 <button
                   v-if="!isProtectedFile"
                   type="button"
-                  class="btn-ghost text-xs px-2 py-0.5 text-slate-400 hover:text-red-400 flex items-center gap-1"
+                  class="btn-ghost text-xs px-2 py-0.5 text-fg-secondary hover:text-danger flex items-center gap-1"
                   title="永久删除当前文件"
                   :disabled="deleting"
                   @click="handleDeleteFile()"
                 >
-                  <span>🗑️</span>
+                  <span><AppIcon name="trash" :size="16" /></span>
                   <span class="hidden sm:inline">{{ deleting ? '删除中...' : '删除' }}</span>
                 </button>
               </div>
@@ -377,7 +375,7 @@ export default defineComponent({
             <div v-else class="flex-1 min-h-0 p-3">
               <textarea
                 v-model="codeContent"
-                class="w-full h-full p-3 font-mono text-xs bg-slate-950 text-slate-200 border border-cyber-line/60 rounded focus:outline-none focus:border-cyan-500/60 resize-none leading-relaxed"
+                class="w-full h-full p-3 font-mono text-xs bg-surface-0 text-fg-primary border border-line-subtle/60 rounded focus:outline-none focus:border-action/60 resize-none leading-relaxed"
                 spellcheck="false"
                 :disabled="loading"
               ></textarea>

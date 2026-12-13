@@ -2,9 +2,11 @@ import { defineComponent, ref } from 'vue';
 import { http, httpUpload } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginImportModal',
+  components: { AppIcon },
   props: {
     show: {
       type: Boolean,
@@ -148,54 +150,52 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/80 backdrop-blur-sm">
-      <div class="panel w-full max-w-2xl p-5 border border-cyan-500/40 flex flex-col max-h-[85vh] shadow-2xl">
+    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-3 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="导入与扫描安装插件">
+      <div class="panel w-full max-w-2xl p-5 border border-action/40 flex flex-col max-h-[85vh] shadow-2xl">
         <!-- 弹窗头部 -->
-        <div class="flex items-center justify-between pb-3 border-b border-cyber-line/60">
+        <div class="flex items-center justify-between pb-3 border-b border-line-subtle/60">
           <div class="flex items-center gap-2">
-            <span class="text-xl">📦</span>
+            <AppIcon class="text-xl" name="package" :size="16" />
             <div>
-              <h3 class="font-display font-semibold text-slate-100 text-sm">
+              <h3 class="font-display font-semibold text-fg-primary text-sm">
                 导入与扫描安装插件
               </h3>
-              <div class="text-xs text-slate-400">
+              <div class="text-xs text-fg-secondary">
                 支持单个 Zip 文件导入，或直接从 Git 仓库多模块扫描批量安装
               </div>
             </div>
           </div>
-          <button type="button" class="btn-ghost p-1 text-slate-400 hover:text-white" @click="handleClose()">
-            ✕
-          </button>
+          <button type="button" class="btn-ghost p-1 text-fg-secondary hover:text-fg-primary" @click="handleClose()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
         <!-- 标签页切换 -->
-        <div class="flex border-b border-cyber-line/50 mt-3">
+        <div class="flex border-b border-line-subtle/50 mt-3">
           <button
             type="button"
             class="px-4 py-2 text-xs font-medium border-b-2 transition-colors"
-            :class="activeTab === 'zip' ? 'border-cyan-400 text-cyan-300' : 'border-transparent text-slate-400 hover:text-slate-200'"
+            :class="activeTab === 'zip' ? 'border-action-hover text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'"
             @click="activeTab = 'zip'"
           >
-            📁 Zip 压缩包上传
+            <AppIcon name="folder" :size="14" /> Zip 压缩包上传
           </button>
           <button
             type="button"
             class="px-4 py-2 text-xs font-medium border-b-2 transition-colors"
-            :class="activeTab === 'repo' ? 'border-cyan-400 text-cyan-300' : 'border-transparent text-slate-400 hover:text-slate-200'"
+            :class="activeTab === 'repo' ? 'border-action-hover text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'"
             @click="activeTab = 'repo'"
           >
-            🐙 Git 仓库扫描
+            <AppIcon name="globe" :size="14" /> Git 仓库扫描
           </button>
         </div>
 
         <!-- 标签页 1: Zip 上传 -->
         <div v-if="activeTab === 'zip'" class="py-6 flex flex-col items-center justify-center space-y-4">
-          <div class="w-16 h-16 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-3xl">
+          <div class="w-16 h-16 rounded-2xl bg-action/10 border border-action/30 flex items-center justify-center text-3xl">
             📦
           </div>
           <div class="text-center">
-            <div class="text-sm font-semibold text-slate-200">选择包含 plugin.json 的 Zip 压缩包</div>
-            <div class="text-xs text-slate-400 mt-1">系统将自动解压、安全校验并注册为可用插件</div>
+            <div class="text-sm font-semibold text-fg-primary">选择包含 plugin.json 的 Zip 压缩包</div>
+            <div class="text-xs text-fg-secondary mt-1">系统将自动解压、安全校验并注册为可用插件</div>
           </div>
           <label class="btn-primary text-xs px-4 py-2 cursor-pointer flex items-center gap-2">
             <span v-if="uploadingZip" class="animate-spin">⏳</span>
@@ -214,7 +214,7 @@ export default defineComponent({
         <!-- 标签页 2: Git 扫描 -->
         <div v-else class="py-4 space-y-4 overflow-y-auto flex-1 min-h-0">
           <div class="space-y-2">
-            <label class="text-xs text-slate-300">Git 仓库地址 (HTTPS / Git):</label>
+            <label class="text-xs text-fg-secondary">Git 仓库地址 (HTTPS / Git):</label>
             <div class="flex gap-2">
               <input
                 v-model="repoUrl"
@@ -241,31 +241,31 @@ export default defineComponent({
 
           <!-- 扫描结果列表 -->
           <div v-if="scannedModules.length > 0" class="space-y-2">
-            <div class="flex items-center justify-between text-xs text-slate-400">
+            <div class="flex items-center justify-between text-xs text-fg-secondary">
               <span>发现 {{ scannedModules.length }} 个插件，已选 {{ selectedIds.length }} 个:</span>
-              <button type="button" class="text-cyan-400 hover:underline" @click="toggleSelectAll()">
+              <button type="button" class="text-action hover:underline" @click="toggleSelectAll()">
                 {{ selectedIds.length === scannedModules.length ? '取消全选' : '全选' }}
               </button>
             </div>
 
-            <div class="max-h-48 overflow-y-auto space-y-1.5 p-2 bg-slate-950 rounded border border-cyber-line/50">
+            <div class="max-h-48 overflow-y-auto space-y-1.5 p-2 bg-surface-0 rounded border border-line-subtle/50">
               <div
                 v-for="mod in scannedModules"
                 :key="mod.id"
-                class="flex items-center gap-2.5 p-2 rounded hover:bg-slate-900 transition-colors cursor-pointer text-xs"
+                class="flex items-center gap-2.5 p-2 rounded hover:bg-surface-1 transition-colors cursor-pointer text-xs"
                 @click="toggleSelect(mod.id)"
               >
                 <input
                   type="checkbox"
                   :checked="selectedIds.includes(mod.id)"
-                  class="rounded bg-slate-900 border-slate-700 text-cyan-500"
+                  class="rounded bg-surface-1 border-line-strong text-action"
                   @click.stop="toggleSelect(mod.id)"
                 />
                 <div class="flex-1 min-w-0">
-                  <div class="font-medium text-slate-200 truncate">{{ mod.name }} ({{ mod.id }})</div>
-                  <div class="text-[11px] text-slate-400 truncate">{{ mod.description || '无描述' }}</div>
+                  <div class="font-medium text-fg-primary truncate">{{ mod.name }} ({{ mod.id }})</div>
+                  <div class="text-xs text-fg-secondary truncate">{{ mod.description || '无描述' }}</div>
                 </div>
-                <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0 font-mono">
+                <span class="text-xs px-1.5 py-0.5 rounded bg-surface-2 text-fg-secondary shrink-0 font-mono">
                   {{ mod.profile === 0 ? '⚡常驻' : '🔌脚本' }}
                 </span>
               </div>
@@ -278,7 +278,7 @@ export default defineComponent({
                 :disabled="applying || selectedIds.length === 0"
                 @click="handleApplyRepo()"
               >
-                <span v-if="applying" class="animate-spin">⏳</span>
+                <span v-if="applying" class="animate-spin"><AppIcon name="clock" :size="16" /></span>
                 <span>{{ applying ? '正在导入安装...' : '确认批量安装所选项' }}</span>
               </button>
             </div>
@@ -286,7 +286,7 @@ export default defineComponent({
         </div>
 
         <!-- 底部 -->
-        <div class="pt-3 border-t border-cyber-line/50 flex justify-end">
+        <div class="pt-3 border-t border-line-subtle/50 flex justify-end">
           <button type="button" class="btn-ghost text-xs" @click="handleClose()">
             关闭
           </button>

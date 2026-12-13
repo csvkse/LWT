@@ -10,10 +10,11 @@ import { PluginUrlResolver } from '../utils/pluginUrlResolver.js';
 import { PluginVisualAdapter } from '../utils/pluginVisualAdapter.js';
 import { computeFrecencyScore } from '../utils/pluginViewStrategies.js';
 import PluginWebviewModal from './plugins/PluginWebviewModal.js';
+import AppIcon from './AppIcon.js';
 
 export default defineComponent({
   name: 'CommandPalette',
-  components: { PluginWebviewModal },
+  components: { AppIcon, PluginWebviewModal },
   props: {
     show: { type: Boolean, default: false },
     navGroups: { type: Array, default: () => [] },
@@ -286,40 +287,40 @@ export default defineComponent({
   },
   template: `
     <div>
-      <div v-if="show" class="fixed inset-0 z-[90] flex items-start justify-center pt-[12vh] bg-black/70 backdrop-blur-sm p-4" @click.self="emit('close')">
-        <div class="panel w-full max-w-xl overflow-hidden bg-slate-950/95 border border-cyan-500/40 shadow-2xl">
-          <div class="flex items-center gap-2 px-3.5 py-2.5 border-b border-cyber-line/60">
-            <span class="text-cyan-400 text-sm">⌘</span>
-            <span v-if="fsmState === 'PLUGIN_SUB_ACTIONS' && selectedPluginItem" class="text-[11px] px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 shrink-0">
+      <div v-if="show" class="fixed inset-0 z-toast flex items-start justify-center pt-[12vh] bg-scrim-strong backdrop-blur-sm p-4" @click.self="emit('close')" role="dialog" aria-modal="true" aria-label="全局命令面板">
+        <div class="panel w-full max-w-xl overflow-hidden bg-surface-0/95 border border-action/40 shadow-2xl">
+          <div class="flex items-center gap-2 px-3.5 py-2.5 border-b border-line-subtle/60">
+            <span class="text-action text-sm">⌘</span>
+            <span v-if="fsmState === 'PLUGIN_SUB_ACTIONS' && selectedPluginItem" class="text-xs px-2 py-0.5 rounded bg-action/20 text-action-soft border border-action/30 shrink-0">
               {{ selectedPluginItem.icon }} {{ selectedPluginItem.title }} ›
             </span>
             <input
               ref="inputRef"
               v-model="query"
               type="text"
-              class="w-full bg-transparent text-sm text-slate-100 placeholder:text-slate-500 outline-none"
+              class="w-full bg-transparent text-sm text-fg-primary placeholder:text-fg-muted outline-none"
               :placeholder="fsmState === 'PLUGIN_SUB_ACTIONS' ? '选择操作（Backspace 返回）...' : '搜索插件、别名、分组或页面路由...'"
             />
-            <span v-if="loading" class="text-[11px] text-slate-500 shrink-0">加载中…</span>
-            <button type="button" class="text-[10px] px-1.5 py-0.5 rounded border border-cyber-line text-slate-400 hover:text-white" @click="emit('close')">ESC</button>
+            <span v-if="loading" class="text-xs text-fg-muted shrink-0">加载中…</span>
+            <button type="button" class="text-xs px-1.5 py-0.5 rounded border border-line-subtle text-fg-secondary hover:text-fg-primary" @click="emit('close')">ESC</button>
           </div>
 
-          <div v-if="fsmState === 'ROOT_SEARCH'" class="flex items-center gap-1.5 px-3.5 py-1.5 border-b border-cyber-line/40 bg-slate-900/50 text-[11px]">
-            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'all' ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'border-transparent text-slate-400 hover:text-slate-200'" @click="scope = 'all'; selectedIndex = 0">全部</button>
-            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'plugin' ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'border-transparent text-slate-400 hover:text-slate-200'" @click="scope = 'plugin'; selectedIndex = 0">🧩 扩展工具</button>
-            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'route' ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' : 'border-transparent text-slate-400 hover:text-slate-200'" @click="scope = 'route'; selectedIndex = 0">🧭 系统页面</button>
-            <span class="ml-auto text-[10px] text-slate-500 hidden sm:inline">提示: 输入 / 可直搜页面</span>
+          <div v-if="fsmState === 'ROOT_SEARCH'" class="flex items-center gap-1.5 px-3.5 py-1.5 border-b border-line-subtle/40 bg-surface-1/50 text-xs">
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'all' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'all'; selectedIndex = 0">全部</button>
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'plugin' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'plugin'; selectedIndex = 0"><AppIcon name="puzzle" :size="14" /> 扩展工具</button>
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'route' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'route'; selectedIndex = 0"><AppIcon name="compass" :size="14" /> 系统页面</button>
+            <span class="ml-auto text-xs text-fg-muted hidden sm:inline">提示: 输入 / 可直搜页面</span>
           </div>
 
           <div class="max-h-[52vh] overflow-y-auto p-2 space-y-1">
-            <div v-if="visibleItems.length === 0" class="py-10 text-center text-xs text-slate-500">未找到匹配的工具或页面</div>
+            <div v-if="visibleItems.length === 0" class="py-10 text-center text-xs text-fg-muted">未找到匹配的工具或页面</div>
             <template v-for="(item, idx) in visibleItems" :key="item.id">
-              <div v-if="item.section && (idx === 0 || item.section !== visibleItems[idx - 1].section)" class="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold text-slate-500 tracking-wide">
+              <div v-if="item.section && (idx === 0 || item.section !== visibleItems[idx - 1].section)" class="px-2 pt-1.5 pb-0.5 text-xs font-semibold text-fg-muted tracking-wide">
                 {{ item.section }}
               </div>
               <div
                 class="flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs"
-                :class="idx === selectedIndex ? 'bg-cyan-500/20 border border-cyan-500/40 text-white' : 'border border-transparent hover:bg-slate-800/70 text-slate-300'"
+                :class="idx === selectedIndex ? 'bg-action/20 border border-action/40 text-fg-primary' : 'border border-transparent hover:bg-surface-2/70 text-fg-secondary'"
                 @mouseenter="selectedIndex = idx"
                 @click="executeItem(item)"
               >
@@ -327,19 +328,19 @@ export default defineComponent({
                   <span class="text-base shrink-0">{{ item.icon }}</span>
                   <div class="min-w-0">
                     <div class="font-medium truncate">{{ item.title }}</div>
-                    <div class="text-[11px] text-slate-400 truncate">{{ item.subtitle }}</div>
+                    <div class="text-xs text-fg-secondary truncate">{{ item.subtitle }}</div>
                   </div>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                  <span v-if="item.badgeText" class="text-[10px] px-1.5 py-0.5 rounded-full" :class="item.badgeClass">{{ item.badgeText }}</span>
-                  <span v-else-if="item.kind === 'route'" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">页面</span>
-                  <button v-if="item.kind === 'plugin' && fsmState === 'ROOT_SEARCH'" type="button" class="text-[10px] px-1.5 py-0.5 rounded border border-cyber-line/60 text-slate-400 hover:text-cyan-300" title="更多动作 (Tab)" @click.stop="enterSubActions(item)">动作 ⇥</button>
+                  <span v-if="item.badgeText" class="text-xs px-1.5 py-0.5 rounded-full" :class="item.badgeClass">{{ item.badgeText }}</span>
+                  <span v-else-if="item.kind === 'route'" class="text-xs px-1.5 py-0.5 rounded bg-surface-2 text-fg-secondary border border-line-strong">页面</span>
+                  <button v-if="item.kind === 'plugin' && fsmState === 'ROOT_SEARCH'" type="button" class="text-xs px-1.5 py-0.5 rounded border border-line-subtle/60 text-fg-secondary hover:text-action-soft" title="更多动作 (Tab)" @click.stop="enterSubActions(item)">动作 </button>
                 </div>
               </div>
             </template>
           </div>
 
-          <div class="flex items-center justify-between px-3.5 py-2 border-t border-cyber-line/50 bg-slate-900/60 text-[10px] text-slate-500">
+          <div class="flex items-center justify-between px-3.5 py-2 border-t border-line-subtle/50 bg-surface-1/60 text-xs text-fg-muted">
             <span>↑↓ 选择 · Enter 直达 · Tab 展开二级动作</span>
             <span>Ctrl+K / Cmd+K</span>
           </div>

@@ -2,9 +2,11 @@ import { defineComponent, reactive, ref } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'SambaUsersPanel',
+  components: { AppIcon },
   props: {
     users: {
       type: Array,
@@ -123,10 +125,10 @@ export default defineComponent({
   },
   template: `
     <div>
-      <div v-if="loading" class="panel p-8 text-center text-slate-500 text-xs">
+      <div v-if="loading" class="panel p-8 text-center text-fg-muted text-xs">
         正在读取 Samba 凭据用户...
       </div>
-      <div v-else-if="users.length === 0" class="panel p-8 text-center text-slate-500 text-xs">
+      <div v-else-if="users.length === 0" class="panel p-8 text-center text-fg-muted text-xs">
         当前宿主机暂未配置 Samba 专属凭据用户，点击上方「➕ 新建用户」添加可用于客户端密码认证的账户。
       </div>
       <div v-else class="panel overflow-x-auto list-viewport">
@@ -141,20 +143,20 @@ export default defineComponent({
           </thead>
           <tbody>
             <tr v-for="u in users" :key="u.username">
-              <td class="font-mono font-semibold text-xs text-slate-200">
+              <td class="font-mono font-semibold text-xs text-fg-primary">
                 {{ u.username }}
               </td>
               <td>
-                <span class="badge text-[11px] border-emerald-500/40 text-emerald-300">
+                <span class="badge text-xs border-success/40 text-success">
                   ✓ passdb 凭据就绪
                 </span>
               </td>
-              <td class="text-xs text-slate-400">
+              <td class="text-xs text-fg-secondary">
                 {{ u.comment || 'Samba 专用访问账户' }}
               </td>
               <td class="text-right whitespace-nowrap space-x-1.5">
                 <button type="button" class="btn btn-xs" @click="openEditPasswordModal(u.username)">
-                  🔑 修改密码
+                  <AppIcon name="key" :size="14" /> 修改密码
                 </button>
                 <button type="button" class="btn btn-xs btn-danger" @click="removeUser(u.username)">
                   删除
@@ -166,17 +168,17 @@ export default defineComponent({
       </div>
 
       <!-- 用户新增/修改密码弹窗 -->
-      <div v-if="showUserModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-        <div class="panel max-w-md w-full flex flex-col border-cyan-500/40 shadow-2xl">
-          <div class="p-3.5 border-b border-cyber-line/50 flex items-center justify-between">
-            <span class="font-display font-semibold text-slate-100 text-sm">
+      <div v-if="showUserModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Samba 凭据用户编辑">
+        <div class="panel max-w-md w-full flex flex-col border-action/40 shadow-2xl">
+          <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between">
+            <span class="font-display font-semibold text-fg-primary text-sm">
               {{ isEditingPassword ? '修改 Samba 访问密码' : '新建 Samba 访问用户' }}
             </span>
-            <button type="button" class="btn btn-xs" @click="showUserModal = false">✕ 关闭</button>
+            <button type="button" class="btn btn-xs" @click="showUserModal = false"><AppIcon name="close" :size="14" /> 关闭</button>
           </div>
           <div class="p-4 space-y-3">
             <div>
-              <label class="block text-xs text-slate-400 mb-1">用户名 (Username)</label>
+              <label class="block text-xs text-fg-secondary mb-1">用户名 (Username)</label>
               <input
                 type="text"
                 v-model="userForm.username"
@@ -184,10 +186,10 @@ export default defineComponent({
                 placeholder="如 smbuser, admin"
                 class="input text-xs font-mono w-full"
               />
-              <p v-if="!isEditingPassword" class="text-[11px] text-slate-500 mt-0.5">若宿主机不存在该 Linux 用户，将自动创建受限系统影子账户</p>
+              <p v-if="!isEditingPassword" class="text-xs text-fg-muted mt-0.5">若宿主机不存在该 Linux 用户，将自动创建受限系统影子账户</p>
             </div>
             <div>
-              <label class="block text-xs text-slate-400 mb-1">Samba 访问密码 (Password)</label>
+              <label class="block text-xs text-fg-secondary mb-1">Samba 访问密码 (Password)</label>
               <input
                 type="password"
                 v-model="userForm.password"
@@ -196,7 +198,7 @@ export default defineComponent({
               />
             </div>
             <div>
-              <label class="block text-xs text-slate-400 mb-1">确认密码 (Confirm Password)</label>
+              <label class="block text-xs text-fg-secondary mb-1">确认密码 (Confirm Password)</label>
               <input
                 type="password"
                 v-model="userForm.confirmPassword"
@@ -205,7 +207,7 @@ export default defineComponent({
               />
             </div>
           </div>
-          <div class="p-3 border-t border-cyber-line/50 flex justify-end gap-2">
+          <div class="p-3 border-t border-line-subtle/50 flex justify-end gap-2">
             <button type="button" class="btn btn-xs" @click="showUserModal = false">取消</button>
             <button type="button" class="btn btn-xs btn-primary" :disabled="saving" @click="confirmSaveUser()">
               {{ isEditingPassword ? '确认修改' : '确认创建' }}

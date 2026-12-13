@@ -1,0 +1,177 @@
+/* =============================================================================
+ * LinuxWebTool · Semantic Tokens
+ * -----------------------------------------------------------------------------
+ * 业务代码只允许消费本层与组件层。
+ *
+ * 每个语义色提供两组变量：
+ *   --<name>-rgb   三元组（供 Tailwind 的 /alpha 修饰符与 rgb() 组合使用）
+ *   --<name>       rgb(...) 成品值（供手写 CSS 直接使用）
+ *
+ * 主题切换只重映射本层的 *-rgb，--<name> 的定义保持不变，
+ * 因为自定义属性在计算值阶段才替换 var()，所以无需重复声明。
+ *
+ * 数值来源：docs/ui/interface/ui-interface-design-system-and-switch-plan.md §5
+ * ============================================================================= */
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* ---------- 表面（阶梯：相邻对比 ≥1.08，且相对 surface-0 单调递增） ---------- */
+  --surface-0-rgb: var(--n-0-rgb);   /* 1.00 */
+  --surface-1-rgb: var(--n-1-rgb);   /* 1.08 */
+  --surface-2-rgb: var(--n-2-rgb);   /* 1.20 */
+  --surface-3-rgb: var(--n-3-rgb);   /* 1.34 */
+  --surface-4-rgb: var(--n-4-rgb);   /* 1.54 */
+
+  /* ---------- 边框（subtle 分隔线 / default 卡片 / strong 强调 / control 控件边界） ---------- */
+  --border-subtle-rgb: 27 40 54;     /* #1b2836，1.21 vs surface-1 */
+  --border-default-rgb: 42 58 76;    /* #2a3a4c，1.56 vs surface-1 */
+  --border-strong-rgb: 65 86 109;    /* #41566d，2.40 vs surface-1 */
+  --border-control-rgb: var(--n-8-rgb); /* 4.71 vs surface-1，满足 WCAG 1.4.11 */
+
+  /* ---------- 文字 ---------- */
+  --text-primary-rgb: var(--n-11-rgb);   /* 15.71 vs surface-1 */
+  --text-secondary-rgb: var(--n-10-rgb); /* 10.24 */
+  --text-muted-rgb: var(--n-9-rgb);      /* 7.20；最深表面 surface-4 上 5.08 */
+  --text-disabled-rgb: 90 108 128;       /* #5a6c80，3.37，禁用豁免 */
+  --text-inverse-rgb: 6 18 26;           /* #06121a */
+
+  /* ---------- 主操作（主题色） ---------- */
+  --action-rgb: var(--theme-500-rgb);        /* 6.42 vs surface-1 */
+  --action-hover-rgb: var(--theme-400-rgb);  /* 8.85 */
+  --action-active-rgb: var(--theme-600-rgb); /* 4.31 */
+  --on-action-rgb: var(--theme-950-rgb);     /* 5.50 on action */
+  --action-soft-rgb: var(--theme-300-rgb);   /* 10.88，用于文字/图标 */
+  --action-focus-rgb: var(--theme-400-rgb);  /* 8.85，焦点环 */
+
+  /* ---------- 强调（仅特殊能力） ---------- */
+  --accent-rgb: var(--violet-300-rgb);   /* 暗色下 accent 常作正文/徽章文字，不能用 600（2.36） */
+  --accent-soft-rgb: var(--violet-300-rgb);  /* 7.35 */
+
+  /* ---------- 状态 ---------- */
+  --success-rgb: var(--green-300-rgb);         /* 8.54 */
+  --success-solid-rgb: var(--green-600-rgb);
+  --success-surface-rgb: var(--green-950-rgb);
+  --warning-rgb: var(--amber-300-rgb);         /* 8.51 */
+  --warning-solid-rgb: var(--amber-600-rgb);
+  --warning-surface-rgb: var(--amber-950-rgb);
+  --danger-rgb: var(--red-300-rgb);            /* 8.29 */
+  --danger-solid-rgb: var(--red-600-rgb);
+  --danger-surface-rgb: var(--red-950-rgb);
+  --info-rgb: var(--blue-300-rgb);             /* 8.08 */
+  --info-solid-rgb: var(--blue-600-rgb);
+  --info-surface-rgb: var(--blue-950-rgb);
+
+  /* ---------- 成品值 ---------- */
+  --surface-0: rgb(var(--surface-0-rgb));
+  --surface-1: rgb(var(--surface-1-rgb));
+  --surface-2: rgb(var(--surface-2-rgb));
+  --surface-3: rgb(var(--surface-3-rgb));
+  --surface-4: rgb(var(--surface-4-rgb));
+
+  --border-subtle: rgb(var(--border-subtle-rgb));
+  --border-default: rgb(var(--border-default-rgb));
+  --border-strong: rgb(var(--border-strong-rgb));
+  --border-control: rgb(var(--border-control-rgb));
+
+  --text-primary: rgb(var(--text-primary-rgb));
+  --text-secondary: rgb(var(--text-secondary-rgb));
+  --text-muted: rgb(var(--text-muted-rgb));
+  --text-disabled: rgb(var(--text-disabled-rgb));
+  --text-inverse: rgb(var(--text-inverse-rgb));
+
+  --action: rgb(var(--action-rgb));
+  --action-hover: rgb(var(--action-hover-rgb));
+  --action-active: rgb(var(--action-active-rgb));
+  --on-action: rgb(var(--on-action-rgb));
+  --action-soft: rgb(var(--action-soft-rgb));
+  --action-focus: rgb(var(--action-focus-rgb));
+
+  --accent: rgb(var(--accent-rgb));
+  --accent-soft: rgb(var(--accent-soft-rgb));
+
+  --success: rgb(var(--success-rgb));
+  --success-solid: rgb(var(--success-solid-rgb));
+  --success-surface: rgb(var(--success-surface-rgb));
+  --warning: rgb(var(--warning-rgb));
+  --warning-solid: rgb(var(--warning-solid-rgb));
+  --warning-surface: rgb(var(--warning-surface-rgb));
+  --danger: rgb(var(--danger-rgb));
+  --danger-solid: rgb(var(--danger-solid-rgb));
+  --danger-surface: rgb(var(--danger-surface-rgb));
+  --info: rgb(var(--info-rgb));
+  --info-solid: rgb(var(--info-solid-rgb));
+  --info-surface: rgb(var(--info-surface-rgb));
+
+  /* ---------- 遮罩与导航 ---------- */
+  --overlay-scrim: rgba(0, 0, 0, 0.6);
+  --overlay-scrim-strong: rgba(0, 0, 0, 0.7);
+  --nav-bg: rgba(7, 11, 17, 0.92);
+
+  /* ---------- 代码/终端沉入面 ----------
+     日志、输出、命令预览这类「沉入画布」的容器不能直接用 surface-0：
+     暗色下 surface-0 是页面底色，用它会和面板糊在一起；
+     暗色取 n-0 再压暗一档，亮色取 n-1 的浅灰。 */
+  --sunken-rgb: 4 7 11;              /* #04070b，比 surface-0 (#070b11) 更深 */
+  --sunken-strong-rgb: 0 0 0;        /* 纯黑，终端/日志宿主 */
+}
+
+/* 亮色主题：只重映射 *-rgb，成品值定义自动跟随 */
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* 亮色下层级方向与暗色相反：画布是浅灰，卡片是纯白（凸起），
+     控件与浮层逐级下沉、靠边框与阴影表达海拔。
+     相邻对比受亮色空间压缩限制（实测 1.055~1.087），
+     因此由 border-subtle/default + shadow 共同补偿层级，这是 Material 3 的通行做法。 */
+  --surface-0-rgb: 247 249 252;  /* #f7f9fc 画布 */
+  --surface-1-rgb: 255 255 255;  /* #ffffff 卡片，比画布亮 1.055 */
+  --surface-2-rgb: 242 246 251;  /* #f2f6fb 控件，比卡片暗 1.085 */
+  --surface-3-rgb: 234 240 248;  /* #eaf0f8 hover */
+  --surface-4-rgb: 223 231 242;  /* #dfe7f2 浮层 */
+
+  --border-subtle-rgb: 230 237 246;   /* 1.18 vs surface-1 */
+  --border-default-rgb: 205 216 228;  /* 1.44 vs surface-1 */
+  --border-strong-rgb: 168 184 201;   /* 1.92 vs surface-0 */
+  --border-control-rgb: 110 129 150;  /* 3.21 vs surface-4（最不利） */
+
+  --text-primary-rgb: 11 23 36;       /* 18.07 vs surface-1 */
+  --text-secondary-rgb: 58 76 96;     /* 8.81 */
+  --text-muted-rgb: 80 99 119;        /* 6.19；surface-4 上 4.97 */
+  --text-disabled-rgb: 106 124 144;   /* 3.95 on surface-2 / 4.29 on card；禁用态 WCAG 豁免，但仍保持可辨识 */
+  --text-inverse-rgb: 255 255 255;
+
+  --action-rgb: var(--theme-700-rgb);        /* 6.15，用于填充与边框 */
+  --action-hover-rgb: var(--theme-600-rgb);
+  --action-active-rgb: var(--theme-800-rgb);
+  --on-action-rgb: 255 255 255;
+  /* 亮色下 action-soft 是「自着色底上的正文」，比 action 再深一档：
+     bg-action/20 上 theme-700 只有 4.55，theme-800 为 6.45；/30 上 5.51。 */
+  --action-soft-rgb: var(--theme-800-rgb);
+  --action-focus-rgb: var(--theme-700-rgb);  /* 4.93~6.15，全部表面 ≥3 */
+
+  --accent-rgb: var(--violet-700-rgb);       /* 9.51 */
+  --accent-soft-rgb: var(--violet-700-rgb);
+
+  --success-rgb: var(--green-800-rgb);       /* 7.13 白底；自着色 10~15% 底 ≥5.3 */
+  --success-solid-rgb: var(--green-700-rgb);
+  --success-surface-rgb: 231 245 238;
+  --warning-rgb: var(--amber-800-rgb);       /* 7.09 白底；自着色底 ≥4.7 */
+  --warning-solid-rgb: var(--amber-700-rgb);
+  --warning-surface-rgb: 251 243 226;
+  --danger-rgb: var(--red-800-rgb);          /* 8.31 白底；自着色底 ≥5.1 */
+  --danger-solid-rgb: var(--red-700-rgb);
+  --danger-surface-rgb: 251 234 234;
+  --info-rgb: var(--blue-800-rgb);           /* 8.72 白底；自着色底 ≥5.5 */
+  --info-solid-rgb: var(--blue-700-rgb);
+  --info-surface-rgb: 232 240 252;
+
+  --overlay-scrim: rgba(15, 23, 36, 0.45);
+  --overlay-scrim-strong: rgba(15, 23, 36, 0.6);
+  --nav-bg: rgba(255, 255, 255, 0.94);
+
+  /* 亮色下沉面：比画布 surface-0 (#f7f9fc) 略深，与卡片白形成方向差。 */
+  --sunken-rgb: 234 240 248;         /* #eaf0f8 */
+  --sunken-strong-rgb: 223 231 242;  /* #dfe7f2 */
+}

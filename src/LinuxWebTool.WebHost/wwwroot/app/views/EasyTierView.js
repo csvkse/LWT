@@ -3,9 +3,11 @@ import { http, httpUpload } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { formatBytes } from '../utils/format.js';
+import AppIcon from '../components/AppIcon.js';
 
 export default defineComponent({
   name: 'EasyTierView',
+  components: { AppIcon },
   setup() {
     const nodes = ref([]);
     const loading = ref(false);
@@ -715,11 +717,11 @@ export default defineComponent({
       <!-- 顶部标题与操作栏 -->
       <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
-          <h1 class="text-xl font-semibold text-slate-100 flex items-center gap-2">
+          <h1 class="text-xl font-semibold text-fg-primary flex items-center gap-2">
             EasyTier 虚拟组网管理
-            <span class="badge border-emerald-500/40 text-emerald-400 bg-emerald-950/30">P2P Mesh Overlay</span>
+            <span class="badge border-success/40 text-success bg-success/10">P2P Mesh Overlay</span>
           </h1>
-          <p class="text-xs text-slate-400 mt-1">
+          <p class="text-xs text-fg-secondary mt-1">
             基于 Rust 原生核心驱动的点对点去中心化虚拟局域网。支持全互联拓扑、NAT 打洞直连、运行时配置零丢包热打补丁与内核无感热升级。
           </p>
         </div>
@@ -728,7 +730,7 @@ export default defineComponent({
             <span>刷新状态</span>
           </button>
           <button class="btn btn-xs" @click="showEngineModal = true">
-            <span>⚙️ 内核管理</span>
+            <span><AppIcon name="settings" :size="14" /> 内核管理</span>
           </button>
           <button class="btn btn-xs btn-primary" @click="openCreateNode()">
             <span>+ 新建网络节点</span>
@@ -739,71 +741,71 @@ export default defineComponent({
       <!-- 核心指标大盘 -->
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div class="panel p-3 flex flex-col justify-between">
-          <div class="text-[11px] font-medium text-slate-400">活跃节点 / 总数</div>
-          <div class="text-lg font-bold text-slate-100 mt-1">
-            <span class="text-emerald-400">{{ summary.activeCount }}</span> / {{ summary.totalNodes }}
+          <div class="text-xs font-medium text-fg-secondary">活跃节点 / 总数</div>
+          <div class="text-lg font-bold text-fg-primary mt-1">
+            <span class="text-success">{{ summary.activeCount }}</span> / {{ summary.totalNodes }}
           </div>
-          <div class="text-[10px] text-slate-500 mt-0.5">本地运行实例</div>
+          <div class="text-xs text-fg-muted mt-0.5">本地运行实例</div>
         </div>
 
         <div class="panel p-3 flex flex-col justify-between">
-          <div class="text-[11px] font-medium text-slate-400">P2P 直连对端</div>
-          <div class="text-lg font-bold text-cyan-400 mt-1">
-            {{ summary.directPeers }} <span class="text-xs font-normal text-slate-400">个</span>
+          <div class="text-xs font-medium text-fg-secondary">P2P 直连对端</div>
+          <div class="text-lg font-bold text-action mt-1">
+            {{ summary.directPeers }} <span class="text-xs font-normal text-fg-secondary">个</span>
           </div>
-          <div class="text-[10px] text-slate-500 mt-0.5">STUN NAT 成功穿透</div>
+          <div class="text-xs text-fg-muted mt-0.5">STUN NAT 成功穿透</div>
         </div>
 
         <div class="panel p-3 flex flex-col justify-between">
-          <div class="text-[11px] font-medium text-slate-400">中继节点 (Relay)</div>
-          <div class="text-lg font-bold text-amber-400 mt-1">
-            {{ summary.relayPeers }} <span class="text-xs font-normal text-slate-400">个</span>
+          <div class="text-xs font-medium text-fg-secondary">中继节点 (Relay)</div>
+          <div class="text-lg font-bold text-warning mt-1">
+            {{ summary.relayPeers }} <span class="text-xs font-normal text-fg-secondary">个</span>
           </div>
-          <div class="text-[10px] text-slate-500 mt-0.5">多跳路径保活转发</div>
+          <div class="text-xs text-fg-muted mt-0.5">多跳路径保活转发</div>
         </div>
 
         <div class="panel p-3 flex flex-col justify-between">
-          <div class="text-[11px] font-medium text-slate-400">总对端连接 (Peers)</div>
-          <div class="text-lg font-bold text-indigo-400 mt-1">
-            {{ summary.totalPeers }} <span class="text-xs font-normal text-slate-400">节点</span>
+          <div class="text-xs font-medium text-fg-secondary">总对端连接 (Peers)</div>
+          <div class="text-lg font-bold text-info mt-1">
+            {{ summary.totalPeers }} <span class="text-xs font-normal text-fg-secondary">节点</span>
           </div>
-          <div class="text-[10px] text-slate-500 mt-0.5">Full-Mesh 拓扑规模</div>
+          <div class="text-xs text-fg-muted mt-0.5">Full-Mesh 拓扑规模</div>
         </div>
 
         <div class="panel p-3 flex flex-col justify-between">
-          <div class="text-[11px] font-medium text-slate-400">下行总流量 (RX)</div>
-          <div class="text-lg font-bold text-slate-200 mt-1">
+          <div class="text-xs font-medium text-fg-secondary">下行总流量 (RX)</div>
+          <div class="text-lg font-bold text-fg-primary mt-1">
             {{ formatBytes(summary.totalRx) }}
           </div>
-          <div class="text-[10px] text-slate-500 mt-0.5">虚拟网络入站字节</div>
+          <div class="text-xs text-fg-muted mt-0.5">虚拟网络入站字节</div>
         </div>
 
         <div class="panel p-3 flex flex-col justify-between">
-          <div class="text-[11px] font-medium text-slate-400">内核就绪状态</div>
-          <div class="text-sm font-semibold mt-1 flex items-center gap-1.5" :class="engineStatus?.isInstalled ? 'text-emerald-400' : 'text-rose-400'">
-            <span class="inline-block w-2 h-2 rounded-full" :class="engineStatus?.isInstalled ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'"></span>
+          <div class="text-xs font-medium text-fg-secondary">内核就绪状态</div>
+          <div class="text-sm font-semibold mt-1 flex items-center gap-1.5" :class="engineStatus?.isInstalled ? 'text-success' : 'text-danger'">
+            <span class="inline-block w-2 h-2 rounded-full" :class="engineStatus?.isInstalled ? 'bg-success animate-pulse' : 'bg-danger'"></span>
             {{ engineStatus?.isInstalled ? (engineStatus?.version || '就绪') : '未安装' }}
           </div>
-          <div class="text-[10px] text-slate-500 mt-0.5 truncate" :title="engineStatus?.nativeLibraryPath">
+          <div class="text-xs text-fg-muted mt-0.5 truncate" :title="engineStatus?.nativeLibraryPath">
             {{ engineStatus?.mode || 'Native FFI' }}
           </div>
         </div>
       </div>
 
       <!-- 系统运行权限提醒横幅 (Windows 非管理员 / Linux 非 root) -->
-      <div v-if="engineStatus && !engineStatus.hasAdminPrivilege" class="p-3 rounded-lg bg-amber-950/40 border border-amber-500/50 flex items-start gap-3 text-xs text-amber-200">
-        <span class="text-base leading-none">⚠️</span>
+      <div v-if="engineStatus && !engineStatus.hasAdminPrivilege" class="p-3 rounded-lg bg-warning/10 border border-warning/50 flex items-start gap-3 text-xs text-warning">
+        <AppIcon class="text-base leading-none" name="alert" :size="16" />
         <div class="flex-1">
-          <div class="font-bold text-amber-300 mb-0.5">系统运行权限提示：未获得管理员/特权身份</div>
-          <div class="text-amber-200/90 leading-relaxed">{{ engineStatus.privilegeWarning }}</div>
+          <div class="font-bold text-warning mb-0.5">系统运行权限提示：未获得管理员/特权身份</div>
+          <div class="text-warning leading-relaxed">{{ engineStatus.privilegeWarning }}</div>
         </div>
       </div>
 
       <!-- 节点列表 -->
-      <div v-if="nodes.length === 0" class="panel p-12 text-center text-slate-400">
+      <div v-if="nodes.length === 0" class="panel p-12 text-center text-fg-secondary">
         <div class="text-4xl mb-3">🌐</div>
-        <div class="text-base font-medium text-slate-200">暂无 EasyTier 虚拟网络节点</div>
-        <div class="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+        <div class="text-base font-medium text-fg-primary">暂无 EasyTier 虚拟网络节点</div>
+        <div class="text-xs text-fg-secondary mt-1 max-w-md mx-auto">
           点击右上角“+ 新建网络节点”，填入网络名称与密码，即可一键加入或创建专属去中心化 P2P 虚拟局域网。
         </div>
         <button class="btn btn-primary text-xs mt-4" @click="openCreateNode()">
@@ -812,50 +814,50 @@ export default defineComponent({
       </div>
 
       <div v-else class="grid grid-cols-1 gap-4 list-viewport p-1">
-        <div v-for="node in nodes" :key="node.id" class="panel p-4 transition-all hover:border-slate-600">
-          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-700/60">
+        <div v-for="node in nodes" :key="node.id" class="panel p-4 transition-colors hover:border-line-strong">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-line-strong/60">
             <div class="flex items-center gap-3">
               <span class="relative flex h-3 w-3">
-                <span v-if="node.isRunning" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span class="relative inline-flex rounded-full h-3 w-3" :class="node.isRunning ? 'bg-emerald-500' : 'bg-slate-600'"></span>
+                <span v-if="node.isRunning" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-success opacity-75"></span>
+                <span class="relative inline-flex rounded-full h-3 w-3" :class="node.isRunning ? 'bg-success' : 'bg-surface-3'"></span>
               </span>
               <div>
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-base font-bold text-slate-100">{{ node.instanceName }}</span>
-                  <span v-if="node.hostname" class="text-xs text-indigo-300 bg-indigo-950/50 px-1.5 py-0.5 rounded border border-indigo-800/60 font-mono" :title="'节点主机名: ' + node.hostname">
+                  <span class="text-base font-bold text-fg-primary">{{ node.instanceName }}</span>
+                  <span v-if="node.hostname" class="text-xs text-info bg-info/10 px-1.5 py-0.5 rounded border border-info/40 font-mono" :title="'节点主机名: ' + node.hostname">
                     {{ node.hostname }}
                   </span>
-                  <span class="badge border-slate-700 text-slate-300 bg-slate-800/80 text-[11px]">
+                  <span class="badge border-line-strong text-fg-secondary bg-surface-2/80 text-xs">
                     网段: {{ node.networkName }}
                   </span>
-                  <span v-if="node.routingMode === 'virtual_only'" class="badge border-purple-500/40 text-purple-300 bg-purple-950/30 text-[10px]" title="仅虚拟节点互通 (routes = [])，已阻断外部子网">
+                  <span v-if="node.routingMode === 'virtual_only'" class="badge border-accent/40 text-accent-soft bg-accent-surface30 text-xs" title="仅虚拟节点互通 (routes = [])，已阻断外部子网">
                     仅虚拟互通
                   </span>
-                  <span v-else-if="node.routingMode === 'manual'" class="badge border-cyan-500/40 text-cyan-300 bg-cyan-950/30 text-[10px]" title="指定远端静态路由">
+                  <span v-else-if="node.routingMode === 'manual'" class="badge border-action/40 text-action-soft bg-action/15 text-xs" title="指定远端静态路由">
                     指定路由
                   </span>
-                  <span v-if="node.deviceName" class="text-xs font-mono text-cyan-400 bg-cyan-950/40 px-1.5 py-0.5 rounded border border-cyan-800/50">
+                  <span v-if="node.deviceName" class="text-xs font-mono text-action-soft bg-action/15 px-1.5 py-0.5 rounded border border-action/40">
                     网卡: {{ node.deviceName }}
                   </span>
                 </div>
-                <div class="flex items-center gap-4 text-xs text-slate-400 mt-1 flex-wrap">
+                <div class="flex items-center gap-4 text-xs text-fg-secondary mt-1 flex-wrap">
                   <span>虚拟 IP: 
-                    <strong v-if="node.virtualIpv4" class="text-emerald-400 font-mono">{{ node.virtualIpv4 }}</strong>
-                    <span v-else class="text-amber-400 font-mono" :title="node.lastError || '正在等待对端连接与 DHCP 协商分配'">
+                    <strong v-if="node.virtualIpv4" class="text-success font-mono">{{ node.virtualIpv4 }}</strong>
+                    <span v-else class="text-warning font-mono" :title="node.lastError || '正在等待对端连接与 DHCP 协商分配'">
                       {{ node.lastError ? '待就绪 (见下方提示)' : 'DHCP 分配中...' }}
                     </span>
-                    <span v-if="node.virtualIpv6" class="ml-1 text-slate-400 font-mono text-[11px]" :title="'虚拟 IPv6: ' + node.virtualIpv6">
+                    <span v-if="node.virtualIpv6" class="ml-1 text-fg-secondary font-mono text-xs" :title="'虚拟 IPv6: ' + node.virtualIpv6">
                       ({{ node.virtualIpv6 }})
                     </span>
                   </span>
-                  <span>对端: <strong class="text-cyan-400">{{ node.peerCount }}</strong> 节点 (直连: {{ node.directPeerCount }})</span>
+                  <span>对端: <strong class="text-action">{{ node.peerCount }}</strong> 节点 (直连: {{ node.directPeerCount }})</span>
                   <span>流量: ↓{{ formatBytes(node.totalRxBytes) }} / ↑{{ formatBytes(node.totalTxBytes) }}</span>
                   <span v-if="getNodePortSummary(node)">
-                    监听端口: <span class="font-mono text-cyan-300 font-semibold">{{ getNodePortSummary(node) }}</span>
+                    监听端口: <span class="font-mono text-action-soft font-semibold">{{ getNodePortSummary(node) }}</span>
                   </span>
                 </div>
-                <div v-if="node.lastError" class="mt-2 text-xs text-rose-300 bg-rose-950/40 border border-rose-800/60 rounded px-2 py-1 flex items-center gap-1.5">
-                  <span class="text-rose-400 font-bold">⚠️ 提示:</span>
+                <div v-if="node.lastError" class="mt-2 text-xs text-danger bg-danger/10 border border-danger/40 rounded px-2 py-1 flex items-center gap-1.5">
+                  <span class="text-danger font-bold flex items-center gap-1"><AppIcon name="alert" :size="14" /> 提示:</span>
                   <span>{{ node.lastError }}</span>
                 </div>
               </div>
@@ -881,7 +883,7 @@ export default defineComponent({
                 class="btn btn-xs"
                 title="零断网在线添加对端或路由"
                 @click="openHotPatch(node)">
-                ⚡ 快捷热配
+                <AppIcon name="zap" :size="14" /> 快捷热配
               </button>
 
               <button
@@ -905,25 +907,25 @@ export default defineComponent({
           </div>
 
           <!-- 展开的拓扑详情抽屉/面板 -->
-          <div v-if="activeNodeDetail && activeNodeDetail.config.id === node.id" class="mt-4 pt-3 border-t border-slate-700/60 flex flex-col gap-3">
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs bg-slate-900/60 p-3 rounded border border-slate-800">
+          <div v-if="activeNodeDetail && activeNodeDetail.config.id === node.id" class="mt-4 pt-3 border-t border-line-strong/60 flex flex-col gap-3">
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs bg-surface-1/60 p-3 rounded border border-line-subtle">
               <div>
-                <span class="text-slate-400">物理监听:</span>
-                <span class="text-slate-200 font-mono ml-1">{{ (activeNodeDetail.activeListeners || []).join(', ') || '纯客户端出站' }}</span>
+                <span class="text-fg-secondary">物理监听:</span>
+                <span class="text-fg-primary font-mono ml-1">{{ (activeNodeDetail.activeListeners || []).join(', ') || '纯客户端出站' }}</span>
               </div>
               <div>
-                <span class="text-slate-400">STUN NAT 诊断:</span>
-                <span class="text-emerald-400 font-mono ml-1">{{ activeNodeDetail.stunNatType || '探测中...' }}</span>
+                <span class="text-fg-secondary">STUN NAT 诊断:</span>
+                <span class="text-success font-mono ml-1">{{ activeNodeDetail.stunNatType || '探测中...' }}</span>
               </div>
               <div>
-                <span class="text-slate-400">路由模式:</span>
-                <span class="text-cyan-300 font-mono ml-1">
+                <span class="text-fg-secondary">路由模式:</span>
+                <span class="text-action-soft font-mono ml-1">
                   {{ activeNodeDetail.config.routingMode === 'virtual_only' ? '仅虚拟互通' : (activeNodeDetail.config.routingMode === 'manual' ? '指定路由' : '自动学习') }}
                 </span>
               </div>
               <div>
-                <span class="text-slate-400">子网代理:</span>
-                <span class="text-indigo-300 font-mono ml-1">
+                <span class="text-fg-secondary">子网代理:</span>
+                <span class="text-info font-mono ml-1">
                   {{ (activeNodeDetail.config.proxyNetworkRules || []).length || (activeNodeDetail.config.proxyNetworks || []).length }} 条
                 </span>
               </div>
@@ -931,19 +933,19 @@ export default defineComponent({
 
             <!-- 对端 Peer 表格 -->
             <div>
-              <div class="text-xs font-semibold text-slate-300 mb-2 flex items-center justify-between">
+              <div class="text-xs font-semibold text-fg-secondary mb-2 flex items-center justify-between">
                 <span>在线对端拓扑 ({{ (activeNodeDetail.peers || []).length }} 个 Peer)</span>
-                <span class="text-[11px] text-slate-400 font-normal">动态根据 RTT 择优调度路径</span>
+                <span class="text-xs text-fg-secondary font-normal">动态根据 RTT 择优调度路径</span>
               </div>
 
-              <div v-if="!activeNodeDetail.peers || activeNodeDetail.peers.length === 0" class="text-xs text-slate-500 py-4 text-center">
+              <div v-if="!activeNodeDetail.peers || activeNodeDetail.peers.length === 0" class="text-xs text-fg-muted py-4 text-center">
                 暂无发现的对端节点，请检查对端 Peer 地址配置是否连通
               </div>
 
               <div v-else class="overflow-x-auto list-viewport">
                 <table class="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr class="text-slate-400 border-b border-slate-800 bg-slate-900/40">
+                    <tr class="text-fg-secondary border-b border-line-subtle bg-surface-1/40">
                       <th class="p-2">节点 ID / 主机名</th>
                       <th class="p-2">虚拟 IP</th>
                       <th class="p-2">链路类型</th>
@@ -954,30 +956,30 @@ export default defineComponent({
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="p in activeNodeDetail.peers" :key="p.peerId" class="border-b border-slate-800/50 hover:bg-slate-800/30">
-                      <td class="p-2 font-mono text-slate-200">
-                        <div class="font-medium text-slate-200">{{ p.hostname || '节点' }}</div>
-                        <div class="text-[10px] text-slate-500 font-mono">ID: {{ p.peerId }}</div>
+                    <tr v-for="p in activeNodeDetail.peers" :key="p.peerId" class="border-b border-line-subtle/50 hover:bg-surface-2/30">
+                      <td class="p-2 font-mono text-fg-primary">
+                        <div class="font-medium text-fg-primary">{{ p.hostname || '节点' }}</div>
+                        <div class="text-xs text-fg-muted font-mono">ID: {{ p.peerId }}</div>
                       </td>
                       <td class="p-2 font-mono">
-                        <span v-if="p.virtualIpv4" class="text-emerald-400 font-bold bg-emerald-950/50 px-2 py-0.5 rounded border border-emerald-800/60 inline-block">
+                        <span v-if="p.virtualIpv4" class="text-success font-bold bg-success/10 px-2 py-0.5 rounded border border-success/40 inline-block">
                           {{ p.virtualIpv4 }}
                         </span>
-                        <span v-else class="text-slate-500 text-[11px] italic">
+                        <span v-else class="text-fg-muted text-xs italic">
                           -
                         </span>
                       </td>
                       <td class="p-2">
-                        <span class="badge" :class="p.connectionType.includes('Direct') ? 'border-cyan-500/40 text-cyan-400 bg-cyan-950/20' : (p.connectionType.includes('Local') ? 'border-emerald-500/40 text-emerald-400 bg-emerald-950/20' : 'border-amber-500/40 text-amber-400 bg-amber-950/20')">
+                        <span class="badge" :class="p.connectionType.includes('Direct') ? 'border-action/40 text-action-soft bg-action/15' : (p.connectionType.includes('Local') ? 'border-success/40 text-success bg-success/10' : 'border-warning/40 text-warning bg-warning/10')">
                           {{ p.connectionType }}
                         </span>
                       </td>
-                      <td class="p-2 text-slate-300 font-mono">{{ p.protocol }}</td>
-                      <td class="p-2 text-slate-400 font-mono text-[11px]">{{ p.natType || p.tunnelAddress || '-' }}</td>
-                      <td class="p-2 font-mono" :class="p.connectionType.includes('Local') ? 'text-slate-400' : (p.latencyMs < 50 ? 'text-emerald-400' : (p.latencyMs < 150 ? 'text-amber-400' : 'text-rose-400'))">
+                      <td class="p-2 text-fg-secondary font-mono">{{ p.protocol }}</td>
+                      <td class="p-2 text-fg-secondary font-mono text-xs">{{ p.natType || p.tunnelAddress || '-' }}</td>
+                      <td class="p-2 font-mono" :class="p.connectionType.includes('Local') ? 'text-fg-secondary' : (p.latencyMs < 50 ? 'text-success' : (p.latencyMs < 150 ? 'text-warning' : 'text-danger'))">
                         {{ p.connectionType.includes('Local') ? '< 1 ms (本机)' : (p.latencyMs > 0 ? p.latencyMs + ' ms' : '< 1 ms') }}
                       </td>
-                      <td class="p-2 text-slate-400 font-mono text-[11px]">↓{{ formatBytes(p.rxBytes) }} / ↑{{ formatBytes(p.txBytes) }}</td>
+                      <td class="p-2 text-fg-secondary font-mono text-xs">↓{{ formatBytes(p.rxBytes) }} / ↑{{ formatBytes(p.txBytes) }}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -985,13 +987,13 @@ export default defineComponent({
 
               <!-- 虚拟网段路由表明细 (如果存在) -->
               <div v-if="activeNodeDetail.routes && activeNodeDetail.routes.length > 0" class="mt-3">
-                <div class="text-[11px] font-semibold text-slate-400 mb-1.5 flex items-center gap-1.5">
+                <div class="text-xs font-semibold text-fg-secondary mb-1.5 flex items-center gap-1.5">
                   <span>虚拟网段路由表 ({{ activeNodeDetail.routes.length }} 条)</span>
                 </div>
                 <div class="overflow-x-auto list-viewport">
-                  <table class="w-full text-left text-[11px] border-collapse bg-slate-900/30 rounded border border-slate-800/60">
+                  <table class="w-full text-left text-xs border-collapse bg-surface-1/30 rounded border border-line-subtle/60">
                     <thead>
-                      <tr class="text-slate-500 border-b border-slate-800 bg-slate-900/60">
+                      <tr class="text-fg-muted border-b border-line-subtle bg-surface-1/60">
                         <th class="p-1.5">目标网段 / IP</th>
                         <th class="p-1.5">下一跳</th>
                         <th class="p-1.5">跃点数 (Cost)</th>
@@ -999,11 +1001,11 @@ export default defineComponent({
                       </tr>
                     </thead>
                     <tbody>
-                      <tr v-for="(r, idx) in activeNodeDetail.routes" :key="idx" class="border-b border-slate-800/40 hover:bg-slate-800/20">
-                        <td class="p-1.5 font-mono text-emerald-400 font-semibold">{{ r.destinationCidr }}</td>
-                        <td class="p-1.5 font-mono text-slate-300">{{ r.nextHopPeerId }}</td>
-                        <td class="p-1.5 font-mono text-slate-400">{{ r.cost }}</td>
-                        <td class="p-1.5 font-mono text-cyan-400">{{ r.pathLatencyMs !== '-' ? r.pathLatencyMs + ' ms' : '-' }}</td>
+                      <tr v-for="(r, idx) in activeNodeDetail.routes" :key="idx" class="border-b border-line-subtle/40 hover:bg-surface-2/20">
+                        <td class="p-1.5 font-mono text-success font-semibold">{{ r.destinationCidr }}</td>
+                        <td class="p-1.5 font-mono text-fg-secondary">{{ r.nextHopPeerId }}</td>
+                        <td class="p-1.5 font-mono text-fg-secondary">{{ r.cost }}</td>
+                        <td class="p-1.5 font-mono text-action">{{ r.pathLatencyMs !== '-' ? r.pathLatencyMs + ' ms' : '-' }}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1012,35 +1014,35 @@ export default defineComponent({
             </div>
 
             <!-- 生成的 TOML 预览 -->
-            <details class="text-xs text-slate-400">
-              <summary class="cursor-pointer hover:text-slate-200">查看生成的 EasyTier TOML 配置</summary>
-              <pre class="output-block mt-2 font-mono text-[11px] text-emerald-300">{{ activeNodeDetail.generatedToml }}</pre>
+            <details class="text-xs text-fg-secondary">
+              <summary class="cursor-pointer hover:text-fg-primary">查看生成的 EasyTier TOML 配置</summary>
+              <pre class="output-block mt-2 font-mono text-xs text-success">{{ activeNodeDetail.generatedToml }}</pre>
             </details>
           </div>
         </div>
       </div>
 
       <!-- 模态框：创建 / 编辑节点 -->
-      <div v-if="showNodeModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-2xl p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto" style="background: rgba(13, 21, 38, 0.97)">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base">
+      <div v-if="showNodeModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="EasyTier 组网配置">
+        <div class="panel w-full max-w-2xl p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base">
               {{ isEditNode ? '编辑 EasyTier 节点配置' : '新建 EasyTier 网络节点' }}
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showNodeModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showNodeModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <!-- 模式切换 Tab -->
-          <div class="flex items-center gap-2 border-b border-slate-800 pb-2">
+          <div class="flex items-center gap-2 border-b border-line-subtle pb-2">
             <button
               class="px-3 py-1.5 rounded text-xs font-medium transition-colors"
-              :class="activeTab === 'wizard' ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'"
+              :class="activeTab === 'wizard' ? 'bg-action/15 text-action-soft border border-action/30' : 'text-fg-secondary hover:text-fg-primary hover:bg-surface-2/40'"
               @click="activeTab = 'wizard'">
               可视化表单向导
             </button>
             <button
               class="px-3 py-1.5 rounded text-xs font-medium transition-colors"
-              :class="activeTab === 'toml' ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'"
+              :class="activeTab === 'toml' ? 'bg-action/15 text-action-soft border border-action/30' : 'text-fg-secondary hover:text-fg-primary hover:bg-surface-2/40'"
               @click="activeTab = 'toml'">
               原生 TOML 高级代码模式
             </button>
@@ -1050,30 +1052,30 @@ export default defineComponent({
             <!-- 向导模式 -->
             <div v-if="activeTab === 'wizard'" class="flex flex-col gap-3">
               <!-- 向导子分类 Tab 切换 -->
-              <div class="flex items-center gap-1.5 p-1 bg-slate-900/60 rounded-lg border border-slate-800">
+              <div class="flex items-center gap-1.5 p-1 bg-surface-1/60 rounded-lg border border-line-subtle">
                 <button
                   type="button"
-                  class="flex-1 py-1 px-2.5 rounded text-xs font-medium transition-all text-center flex items-center justify-center gap-1.5"
-                  :class="wizardTab === 'basic' ? 'bg-cyan-950/70 text-cyan-300 border border-cyan-700/60 shadow-sm' : 'text-slate-400 hover:text-slate-200'"
+                  class="flex-1 py-1 px-2.5 rounded text-xs font-medium transition-colors text-center flex items-center justify-center gap-1.5"
+                  :class="wizardTab === 'basic' ? 'bg-action/15 text-action-soft border border-action/50 shadow-sm' : 'text-fg-secondary hover:text-fg-primary'"
                   @click="wizardTab = 'basic'">
-                  <span>🌐</span>
+                  <span><AppIcon name="globe" :size="14" /></span>
                   <span>1. 基础组网</span>
                 </button>
                 <button
                   type="button"
-                  class="flex-1 py-1 px-2.5 rounded text-xs font-medium transition-all text-center flex items-center justify-center gap-1.5"
-                  :class="wizardTab === 'routing' ? 'bg-cyan-950/70 text-cyan-300 border border-cyan-700/60 shadow-sm' : 'text-slate-400 hover:text-slate-200'"
+                  class="flex-1 py-1 px-2.5 rounded text-xs font-medium transition-colors text-center flex items-center justify-center gap-1.5"
+                  :class="wizardTab === 'routing' ? 'bg-action/15 text-action-soft border border-action/50 shadow-sm' : 'text-fg-secondary hover:text-fg-primary'"
                   @click="wizardTab = 'routing'">
-                  <span>🔀</span>
+                  <span><AppIcon name="shuffle" :size="14" /></span>
                   <span>2. 路由与子网代理</span>
-                  <span v-if="nodeForm.routingMode === 'virtual_only'" class="w-1.5 h-1.5 rounded-full bg-purple-400"></span>
+                  <span v-if="nodeForm.routingMode === 'virtual_only'" class="w-1.5 h-1.5 rounded-full bg-accent"></span>
                 </button>
                 <button
                   type="button"
-                  class="flex-1 py-1 px-2.5 rounded text-xs font-medium transition-all text-center flex items-center justify-center gap-1.5"
-                  :class="wizardTab === 'advanced' ? 'bg-cyan-950/70 text-cyan-300 border border-cyan-700/60 shadow-sm' : 'text-slate-400 hover:text-slate-200'"
+                  class="flex-1 py-1 px-2.5 rounded text-xs font-medium transition-colors text-center flex items-center justify-center gap-1.5"
+                  :class="wizardTab === 'advanced' ? 'bg-action/15 text-action-soft border border-action/50 shadow-sm' : 'text-fg-secondary hover:text-fg-primary'"
                   @click="wizardTab = 'advanced'">
-                  <span>⚡</span>
+                  <span><AppIcon name="zap" :size="14" /></span>
                   <span>3. 进阶连接与性能</span>
                 </button>
               </div>
@@ -1082,7 +1084,7 @@ export default defineComponent({
               <div v-show="wizardTab === 'basic'" class="flex flex-col gap-3">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label class="block text-slate-400 mb-1">节点实例名称 (Instance Name) <span class="text-rose-400">*</span></label>
+                    <label class="block text-fg-secondary mb-1">节点实例名称 (Instance Name) <span class="text-danger">*</span></label>
                     <input
                       v-model="nodeForm.instanceName"
                       class="input font-mono"
@@ -1090,7 +1092,7 @@ export default defineComponent({
                       :disabled="isEditNode" />
                   </div>
                   <div>
-                    <label class="block text-slate-400 mb-1">节点显示名称 (Hostname)</label>
+                    <label class="block text-fg-secondary mb-1">节点显示名称 (Hostname)</label>
                     <input
                       v-model="nodeForm.hostname"
                       class="input font-mono"
@@ -1100,14 +1102,14 @@ export default defineComponent({
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label class="block text-slate-400 mb-1">虚拟网络名称 (Network Name) <span class="text-rose-400">*</span></label>
+                    <label class="block text-fg-secondary mb-1">虚拟网络名称 (Network Name) <span class="text-danger">*</span></label>
                     <input
                       v-model="nodeForm.networkName"
                       class="input font-mono"
                       placeholder="如 my_vnet, default" />
                   </div>
                   <div>
-                    <label class="block text-slate-400 mb-1">网络通信密钥 (Network Secret)</label>
+                    <label class="block text-fg-secondary mb-1">网络通信密钥 (Network Secret)</label>
                     <input
                       v-model="nodeForm.networkSecret"
                       type="password"
@@ -1118,53 +1120,53 @@ export default defineComponent({
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label class="block text-slate-400 mb-1">虚拟 IPv4 地址 (可选静态指定)</label>
+                    <label class="block text-fg-secondary mb-1">虚拟 IPv4 地址 (可选静态指定)</label>
                     <input
                       v-model="nodeForm.virtualIpv4"
                       class="input font-mono"
                       placeholder="如 10.126.127.1/24 (填写后使用静态 IP)" />
-                    <p class="mt-1 text-xs text-slate-500">填写地址后禁用 DHCP；留空并启用 DHCP 才会自动分配。原始 TOML 覆盖配置优先。</p>
+                    <p class="mt-1 text-xs text-fg-muted">填写地址后禁用 DHCP；留空并启用 DHCP 才会自动分配。原始 TOML 覆盖配置优先。</p>
                   </div>
                   <div>
-                    <label class="block text-slate-400 mb-1">虚拟 IPv6 地址 (可选静态双栈)</label>
+                    <label class="block text-fg-secondary mb-1">虚拟 IPv6 地址 (可选静态双栈)</label>
                     <input
                       v-model="nodeForm.virtualIpv6"
                       class="input font-mono"
                       placeholder="如 fd00:1::1/64 (留空禁用虚拟 IPv6)" />
-                    <p class="mt-1 text-xs text-slate-500">提供虚拟局域网纯双栈支持，需指定 CIDR 掩码前缀。</p>
+                    <p class="mt-1 text-xs text-fg-muted">提供虚拟局域网纯双栈支持，需指定 CIDR 掩码前缀。</p>
                   </div>
                 </div>
 
-                <div class="border-t border-slate-800/80 pt-2 flex flex-col sm:flex-row items-start sm:items-center gap-4 text-xs">
-                  <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer flex-1 w-full">
-                    <input type="checkbox" v-model="nodeForm.enableDhcp" :disabled="!!nodeForm.virtualIpv4.trim()" class="accent-cyan-500" />
-                    <span class="text-slate-200">{{ nodeForm.virtualIpv4.trim() ? '已指定静态 IP，DHCP 不生效' : '启用 DHCP 自动分配虚拟 IP' }}</span>
+                <div class="border-t border-line-subtle/80 pt-2 flex flex-col sm:flex-row items-start sm:items-center gap-4 text-xs">
+                  <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer flex-1 w-full">
+                    <input type="checkbox" v-model="nodeForm.enableDhcp" :disabled="!!nodeForm.virtualIpv4.trim()" class="accent-action" />
+                    <span class="text-fg-primary">{{ nodeForm.virtualIpv4.trim() ? '已指定静态 IP，DHCP 不生效' : '启用 DHCP 自动分配虚拟 IP' }}</span>
                   </label>
-                  <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer flex-1 w-full">
-                    <input type="checkbox" v-model="nodeForm.autoStart" class="accent-emerald-500" />
-                    <span class="text-slate-200">服务启动时自动拉起本节点</span>
+                  <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer flex-1 w-full">
+                    <input type="checkbox" v-model="nodeForm.autoStart" class="accent-success" />
+                    <span class="text-fg-primary">服务启动时自动拉起本节点</span>
                   </label>
                 </div>
 
-                <div v-if="engineStatus && !engineStatus.hasAdminPrivilege" class="p-2 rounded bg-amber-950/30 border border-amber-800/50 text-[11px] text-amber-300/90 flex items-start gap-1.5">
-                  <span>⚠️</span>
+                <div v-if="engineStatus && !engineStatus.hasAdminPrivilege" class="p-2 rounded bg-warning/10 border border-warning/40 text-xs text-warning flex items-start gap-1.5">
+                  <AppIcon name="alert" :size="16" />
                   <span>提示：当前服务以普通用户权限运行，系统在创建本地 TUN 虚拟网卡时可能会失败。若遇到网卡创建失败，建议以管理员身份重新启动 WebHost 服务。</span>
                 </div>
 
                 <div>
                   <div class="flex items-center justify-between mb-1">
-                    <label class="text-slate-400">对端节点地址列表 (Peers / 每行一个)</label>
+                    <label class="text-fg-secondary">对端节点地址列表 (Peers / 每行一个)</label>
                     <div class="flex items-center gap-1 flex-wrap">
-                      <span class="text-[10px] text-slate-500">快速填入:</span>
-                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-[10px] bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      <span class="text-xs text-fg-muted">快速填入:</span>
+                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-xs bg-surface-2 text-fg-secondary hover:bg-surface-3"
                         @click="applyPeerPreset('public_tcp')">
                         官方 TCP
                       </button>
-                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-[10px] bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-xs bg-surface-2 text-fg-secondary hover:bg-surface-3"
                         @click="applyPeerPreset('public_udp')">
                         官方 UDP
                       </button>
-                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-[10px] bg-indigo-950/40 text-indigo-300 border border-indigo-800/60 hover:bg-indigo-900/60"
+                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-xs bg-info/10 text-info border border-info/40 hover:bg-info/10"
                         @click="applyPeerPreset('worker_wss')">
                         Worker WSS
                       </button>
@@ -1175,44 +1177,44 @@ export default defineComponent({
                     rows="2"
                     class="input font-mono text-xs"
                     placeholder="tcp://public.easytier.top:11010&#10;udp://public.easytier.top:11010&#10;wss://your-domain.workers.dev/"></textarea>
-                  <span class="text-[11px] text-slate-500 mt-0.5 block">连接到公共根节点、自建节点或 Cloudflare Worker 即可全网自动发现并建立 P2P 穿透</span>
+                  <span class="text-xs text-fg-muted mt-0.5 block">连接到公共根节点、自建节点或 Cloudflare Worker 即可全网自动发现并建立 P2P 穿透</span>
                 </div>
 
                 <div>
                   <div class="flex items-center justify-between mb-1">
                     <div class="flex items-center gap-2 flex-wrap">
-                      <label class="text-slate-400">本地监听端口 (Listeners / 全协议双栈)</label>
-                      <span v-if="portIncrementInfo" class="badge text-[10px] bg-emerald-950/60 text-emerald-300 border-emerald-700/50">
+                      <label class="text-fg-secondary">本地监听端口 (Listeners / 全协议双栈)</label>
+                      <span v-if="portIncrementInfo" class="badge text-xs bg-success/10 text-success border-success/50">
                         ⚡ {{ portIncrementInfo }}
                       </span>
                     </div>
                     <div class="flex items-center gap-1 flex-wrap">
-                      <button type="button" class="btn btn-xs py-0.5 px-2 text-[10px] bg-amber-950/40 text-amber-300 border border-amber-700/60 hover:bg-amber-900/60 flex items-center gap-1"
+                      <button type="button" class="btn btn-xs py-0.5 px-2 text-xs bg-warning/10 text-warning border border-warning/50 hover:bg-warning/10 flex items-center gap-1"
                         :disabled="probingPort"
                         title="向宿主机探测系统空闲端口，自动避开已被占用的端口"
                         @click="probeAvailablePorts(activeBasePort)">
-                        <span v-if="probingPort" class="animate-spin text-[10px]">⌛</span>
-                        <span v-else>🔍</span>
+                        <span v-if="probingPort" class="animate-spin text-xs"><AppIcon name="clock" :size="16" /></span>
+                        <AppIcon v-else name="search" :size="14" />
                         <span>{{ probingPort ? '探测中...' : '探测可用端口' }}</span>
                       </button>
-                      <span class="text-[10px] text-slate-500">预设:</span>
-                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-[10px] bg-emerald-950/50 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-900/60"
+                      <span class="text-xs text-fg-muted">预设:</span>
+                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-xs bg-success/10 text-success border border-success/50 hover:bg-success/10"
                         @click="applyListenerPreset('all_dual_stack')">
-                        🌟 全协议双栈
+                        <AppIcon name="star" :size="14" /> 全协议双栈
                       </button>
-                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-[10px] bg-sky-950/40 text-sky-300 border border-sky-800/60 hover:bg-sky-900/60"
+                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-xs bg-info/10 text-info border border-info/40 hover:bg-info/10"
                         @click="applyListenerPreset('all_ipv4')">
                         仅 IPv4
                       </button>
-                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-[10px] bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-xs bg-surface-2 text-fg-secondary hover:bg-surface-3"
                         @click="applyListenerPreset('udp_dual_stack')">
                         UDP 双栈
                       </button>
-                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-[10px] bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-xs bg-surface-2 text-fg-secondary hover:bg-surface-3"
                         @click="applyListenerPreset('tcp_udp_dual')">
                         TCP+UDP
                       </button>
-                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-[10px] bg-slate-800 text-slate-400 hover:bg-slate-700"
+                      <button type="button" class="btn btn-xs py-0.5 px-1.5 text-xs bg-surface-2 text-fg-secondary hover:bg-surface-3"
                         @click="applyListenerPreset('none')">
                         纯客户端(清空)
                       </button>
@@ -1223,7 +1225,7 @@ export default defineComponent({
                     rows="3"
                     class="input font-mono text-xs"
                     placeholder="tcp://0.0.0.0:11010&#10;udp://0.0.0.0:11010&#10;wg://0.0.0.0:11011&#10;tcp://[::]:11010&#10;udp://[::]:11010&#10;wg://[::]:11011"></textarea>
-                  <span class="text-[11px] text-slate-500 mt-0.5 block">
+                  <span class="text-xs text-fg-muted mt-0.5 block">
                     💡 默认开启 <code>tcp</code>、<code>udp</code> 和 <code>wg</code> 的 IPv4 与 IPv6 ([::]) 全量监听。
                   </span>
                 </div>
@@ -1233,103 +1235,103 @@ export default defineComponent({
               <div v-show="wizardTab === 'routing'" class="flex flex-col gap-4">
                 <!-- 路由模式选择卡片 -->
                 <div>
-                  <label class="block text-slate-300 font-semibold mb-2">
+                  <label class="block text-fg-secondary font-semibold mb-2">
                     路由广播与转发模式 (Routing Mode)
                   </label>
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div
-                      class="p-2.5 rounded-lg border cursor-pointer transition-all flex flex-col justify-between"
-                      :class="nodeForm.routingMode === 'auto' ? 'bg-cyan-950/40 border-cyan-500 text-slate-100 shadow' : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:border-slate-700'"
+                      class="p-2.5 rounded-lg border cursor-pointer transition-colors flex flex-col justify-between"
+                      :class="nodeForm.routingMode === 'auto' ? 'bg-action/15 border-action text-fg-primary shadow' : 'bg-surface-1/50 border-line-subtle text-fg-secondary hover:border-line-strong'"
                       @click="nodeForm.routingMode = 'auto'">
                       <div>
                         <div class="flex items-center justify-between mb-1">
-                          <span class="font-bold text-xs" :class="nodeForm.routingMode === 'auto' ? 'text-cyan-300' : 'text-slate-200'">🌐 自动学习全网</span>
-                          <input type="radio" value="auto" v-model="nodeForm.routingMode" class="accent-cyan-500" />
+                          <span class="font-bold text-xs" :class="nodeForm.routingMode === 'auto' ? 'text-action-soft' : 'text-fg-primary'">🌐 自动学习全网</span>
+                          <input type="radio" value="auto" v-model="nodeForm.routingMode" class="accent-action" />
                         </div>
-                        <p class="text-[11px] leading-relaxed text-slate-400">
+                        <p class="text-xs leading-relaxed text-fg-secondary">
                           缺省 routes 配置。自动向所有节点学习并接管其广播的代理子网路由。
                         </p>
                       </div>
-                      <span class="text-[10px] text-slate-500 mt-2 block font-mono">内核缺省行为</span>
+                      <span class="text-xs text-fg-muted mt-2 block font-mono">内核缺省行为</span>
                     </div>
 
                     <div
-                      class="p-2.5 rounded-lg border cursor-pointer transition-all flex flex-col justify-between"
-                      :class="nodeForm.routingMode === 'virtual_only' ? 'bg-purple-950/40 border-purple-500 text-slate-100 shadow' : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:border-slate-700'"
+                      class="p-2.5 rounded-lg border cursor-pointer transition-colors flex flex-col justify-between"
+                      :class="nodeForm.routingMode === 'virtual_only' ? 'bg-accent-surface40 border-accent text-fg-primary shadow' : 'bg-surface-1/50 border-line-subtle text-fg-secondary hover:border-line-strong'"
                       @click="nodeForm.routingMode = 'virtual_only'">
                       <div>
                         <div class="flex items-center justify-between mb-1">
-                          <span class="font-bold text-xs" :class="nodeForm.routingMode === 'virtual_only' ? 'text-purple-300' : 'text-slate-200'">🛡️ 仅虚拟节点互通</span>
-                          <input type="radio" value="virtual_only" v-model="nodeForm.routingMode" class="accent-purple-500" />
+                          <span class="font-bold text-xs" :class="nodeForm.routingMode === 'virtual_only' ? 'text-accent-soft' : 'text-fg-primary'">🛡️ 仅虚拟节点互通</span>
+                          <input type="radio" value="virtual_only" v-model="nodeForm.routingMode" class="accent-accent" />
                         </div>
-                        <p class="text-[11px] leading-relaxed text-slate-400">
+                        <p class="text-xs leading-relaxed text-fg-secondary">
                           显式生成 routes = []。阻断学习任何远端子网，彻底消除局域网网段重叠冲突！
                         </p>
                       </div>
-                      <span class="text-[10px] text-purple-400 mt-2 block font-mono">routes = []</span>
+                      <span class="text-xs text-accent mt-2 block font-mono">routes = []</span>
                     </div>
 
                     <div
-                      class="p-2.5 rounded-lg border cursor-pointer transition-all flex flex-col justify-between"
-                      :class="nodeForm.routingMode === 'manual' ? 'bg-cyan-950/40 border-cyan-500 text-slate-100 shadow' : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:border-slate-700'"
+                      class="p-2.5 rounded-lg border cursor-pointer transition-colors flex flex-col justify-between"
+                      :class="nodeForm.routingMode === 'manual' ? 'bg-action/15 border-action text-fg-primary shadow' : 'bg-surface-1/50 border-line-subtle text-fg-secondary hover:border-line-strong'"
                       @click="nodeForm.routingMode = 'manual'">
                       <div>
                         <div class="flex items-center justify-between mb-1">
-                          <span class="font-bold text-xs" :class="nodeForm.routingMode === 'manual' ? 'text-cyan-300' : 'text-slate-200'">🎯 指定远端路由</span>
-                          <input type="radio" value="manual" v-model="nodeForm.routingMode" class="accent-cyan-500" />
+                          <span class="font-bold text-xs" :class="nodeForm.routingMode === 'manual' ? 'text-action-soft' : 'text-fg-primary'">🎯 指定远端路由</span>
+                          <input type="radio" value="manual" v-model="nodeForm.routingMode" class="accent-action" />
                         </div>
-                        <p class="text-[11px] leading-relaxed text-slate-400">
+                        <p class="text-xs leading-relaxed text-fg-secondary">
                           显式指定远端路由列表。仅由 EasyTier 转发下方手动声明的特定目标子网。
                         </p>
                       </div>
-                      <span class="text-[10px] text-cyan-400 mt-2 block font-mono">routes = [...]</span>
+                      <span class="text-xs text-action mt-2 block font-mono">routes = [...]</span>
                     </div>
                   </div>
                 </div>
 
                 <!-- 手动路由列表 (仅在 manual 模式下呈现) -->
-                <div v-if="nodeForm.routingMode === 'manual'" class="p-3 rounded-lg bg-slate-900/60 border border-slate-800 flex flex-col gap-2">
-                  <label class="block text-slate-300 font-medium">指定承载的远端静态路由列表 (每行一个 CIDR)</label>
+                <div v-if="nodeForm.routingMode === 'manual'" class="p-3 rounded-lg bg-surface-1/60 border border-line-subtle flex flex-col gap-2">
+                  <label class="block text-fg-secondary font-medium">指定承载的远端静态路由列表 (每行一个 CIDR)</label>
                   <textarea
                     v-model="nodeForm.routesText"
                     rows="3"
                     class="input font-mono text-xs"
                     placeholder="如 10.0.0.0/8&#10;192.168.100.0/24"></textarea>
-                  <span class="text-[11px] text-slate-500">仅有此处列出的子网流量才会走虚拟网卡转发，其他远端子网将被忽略。</span>
+                  <span class="text-xs text-fg-muted">仅有此处列出的子网流量才会走虚拟网卡转发，其他远端子网将被忽略。</span>
                 </div>
 
                 <!-- 子网代理与网段映射 -->
-                <div class="p-3 rounded-lg bg-slate-900/60 border border-slate-800 flex flex-col gap-2.5">
+                <div class="p-3 rounded-lg bg-surface-1/60 border border-line-subtle flex flex-col gap-2.5">
                   <div class="flex items-center justify-between">
                     <div>
-                      <div class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                      <div class="text-xs font-semibold text-fg-primary flex items-center gap-1.5">
                         <span>局域网代理与网段映射</span>
-                        <span class="badge border-cyan-800 text-cyan-400 bg-cyan-950/40 text-[10px]">Subnet Proxy</span>
+                        <span class="badge border-action/40 text-action-soft bg-action/15 text-xs">Subnet Proxy</span>
                       </div>
-                      <div class="text-[11px] text-slate-400 mt-0.5">
+                      <div class="text-xs text-fg-secondary mt-0.5">
                         将本地局域网暴露给对端；若出现重叠 LAN，可配置映射网段（两端掩码长度须一致，如 /24 对 /24）。
                       </div>
                     </div>
-                    <button type="button" class="btn btn-xs py-1 px-2.5 bg-slate-800 text-cyan-300 border border-slate-700 hover:bg-slate-700" @click="addProxyRule()">
+                    <button type="button" class="btn btn-xs py-1 px-2.5 bg-surface-2 text-action-soft border border-line-strong hover:bg-surface-3" @click="addProxyRule()">
                       + 新增子网规则
                     </button>
                   </div>
 
-                  <div v-if="!nodeForm.proxyNetworkRules || nodeForm.proxyNetworkRules.length === 0" class="text-xs text-slate-500 py-3 text-center border border-dashed border-slate-800 rounded">
+                  <div v-if="!nodeForm.proxyNetworkRules || nodeForm.proxyNetworkRules.length === 0" class="text-xs text-fg-muted py-3 text-center border border-dashed border-line-subtle rounded">
                     未配置子网代理。如需让其他虚拟节点直接访问本机的物理局域网设备，请点击上方“+ 新增子网规则”。
                   </div>
 
                   <div v-else class="overflow-x-auto list-viewport">
                     <table class="w-full text-left text-xs border-collapse">
                       <thead>
-                        <tr class="text-slate-400 border-b border-slate-800 bg-slate-950/50">
+                        <tr class="text-fg-secondary border-b border-line-subtle bg-surface-0/50">
                           <th class="p-2">本地真实子网 CIDR (必填)</th>
                           <th class="p-2">映射虚拟网段 Mapped CIDR (可选)</th>
                           <th class="p-2 text-right">操作</th>
                         </tr>
                       </thead>
                       <tbody>
-                        <tr v-for="(rule, idx) in nodeForm.proxyNetworkRules" :key="idx" class="border-b border-slate-800/40">
+                        <tr v-for="(rule, idx) in nodeForm.proxyNetworkRules" :key="idx" class="border-b border-line-subtle/40">
                           <td class="p-1.5">
                             <input
                               v-model="rule.cidr"
@@ -1345,7 +1347,7 @@ export default defineComponent({
                           <td class="p-1.5 text-right">
                             <button
                               type="button"
-                              class="btn btn-xs py-0.5 px-2 text-rose-400 hover:bg-rose-950/40 border border-rose-900/40"
+                              class="btn btn-xs py-0.5 px-2 text-danger hover:bg-danger/10 border border-danger/40"
                               @click="removeProxyRule(idx)">
                               删除
                             </button>
@@ -1361,15 +1363,15 @@ export default defineComponent({
               <div v-show="wizardTab === 'advanced'" class="flex flex-col gap-3">
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label class="block text-slate-400 mb-1">TUN 网卡名称 (dev_name)</label>
+                    <label class="block text-fg-secondary mb-1">TUN 网卡名称 (dev_name)</label>
                     <input
                       v-model="nodeForm.advancedConfig.devName"
                       class="input font-mono"
                       placeholder="留空默认 (如 easytier-tun0)" />
-                    <span class="text-[10px] text-slate-500 mt-0.5 block">自定义创建的系统虚拟接口名称</span>
+                    <span class="text-xs text-fg-muted mt-0.5 block">自定义创建的系统虚拟接口名称</span>
                   </div>
                   <div>
-                    <label class="block text-slate-400 mb-1">MTU 大小 (mtu)</label>
+                    <label class="block text-fg-secondary mb-1">MTU 大小 (mtu)</label>
                     <input
                       v-model.number="nodeForm.advancedConfig.mtu"
                       type="number"
@@ -1377,22 +1379,22 @@ export default defineComponent({
                       max="65535"
                       class="input font-mono"
                       placeholder="留空默认 (1400/1420)" />
-                    <span class="text-[10px] text-slate-500 mt-0.5 block">有效范围: 576 ~ 65535</span>
+                    <span class="text-xs text-fg-muted mt-0.5 block">有效范围: 576 ~ 65535</span>
                   </div>
                   <div>
-                    <label class="block text-slate-400 mb-1">绑定物理出口 (bind_device)</label>
+                    <label class="block text-fg-secondary mb-1">绑定物理出口 (bind_device)</label>
                     <select v-model="nodeForm.advancedConfig.bindDevice" class="input font-mono">
                       <option :value="null">继承内核默认 (不绑定)</option>
                       <option :value="true">强制绑定 (bind_device = true)</option>
                       <option :value="false">禁用绑定 (bind_device = false)</option>
                     </select>
-                    <span class="text-[10px] text-slate-500 mt-0.5 block">防止出口套接字形成路由环路</span>
+                    <span class="text-xs text-fg-muted mt-0.5 block">防止出口套接字形成路由环路</span>
                   </div>
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label class="block text-slate-400 mb-1">默认连接协议 (default_protocol)</label>
+                    <label class="block text-fg-secondary mb-1">默认连接协议 (default_protocol)</label>
                     <select v-model="nodeForm.advancedConfig.defaultProtocol" class="input font-mono">
                       <option value="">继承内核默认 (auto)</option>
                       <option value="tcp">TCP</option>
@@ -1401,10 +1403,10 @@ export default defineComponent({
                       <option value="ws">WebSocket (ws)</option>
                       <option value="wss">Secure WebSocket (wss)</option>
                     </select>
-                    <span class="text-[10px] text-slate-500 mt-0.5 block">对端未指明协议前缀时使用的默认协议</span>
+                    <span class="text-xs text-fg-muted mt-0.5 block">对端未指明协议前缀时使用的默认协议</span>
                   </div>
                   <div>
-                    <label class="block text-slate-400 mb-1">P2P 穿透模式 (p2p_mode)</label>
+                    <label class="block text-fg-secondary mb-1">P2P 穿透模式 (p2p_mode)</label>
                     <select v-model="nodeForm.advancedConfig.p2pMode" class="input font-mono">
                       <option value="">继承内核默认 (自动探测并中继)</option>
                       <option value="p2p_only">p2p_only (仅允许直连，禁止中继)</option>
@@ -1412,25 +1414,25 @@ export default defineComponent({
                       <option value="lazy_p2p">lazy_p2p (延迟 P2P，有流量才直连)</option>
                       <option value="need_p2p">need_p2p (强制要求 P2P 直连)</option>
                     </select>
-                    <span class="text-[10px] text-slate-500 mt-0.5 block">调度模式互斥，避免冲突标志</span>
+                    <span class="text-xs text-fg-muted mt-0.5 block">调度模式互斥，避免冲突标志</span>
                   </div>
                 </div>
 
                 <div>
-                  <label class="block text-slate-400 mb-1">对外声明监听地址 (Mapped Listeners / 每行一个)</label>
+                  <label class="block text-fg-secondary mb-1">对外声明监听地址 (Mapped Listeners / 每行一个)</label>
                   <textarea
                     v-model="nodeForm.mappedListenersText"
                     rows="2"
                     class="input font-mono text-xs"
                     placeholder="tcp://203.0.113.1:11010&#10;udp://203.0.113.1:11010"></textarea>
-                  <span class="text-[10px] text-slate-500 mt-0.5 block">在 NAT/端口映射后向对端声明自身可直接访问的公网地址</span>
+                  <span class="text-xs text-fg-muted mt-0.5 block">在 NAT/端口映射后向对端声明自身可直接访问的公网地址</span>
                 </div>
 
-                <div class="p-3 rounded-lg bg-slate-900/50 border border-slate-800 flex flex-col gap-2.5">
-                  <div class="text-xs font-semibold text-slate-300">网络协议与 NAT 打洞微调 (Flags)</div>
+                <div class="p-3 rounded-lg bg-surface-1/50 border border-line-subtle flex flex-col gap-2.5">
+                  <div class="text-xs font-semibold text-fg-secondary">网络协议与 NAT 打洞微调 (Flags)</div>
                   <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
                     <div>
-                      <label class="block text-[11px] text-slate-400 mb-1">IPv6 底层连接能力</label>
+                      <label class="block text-xs text-fg-secondary mb-1">IPv6 底层连接能力</label>
                       <select v-model="nodeForm.advancedConfig.enableIpv6" class="input font-mono text-xs">
                         <option :value="null">继承内核 (启用)</option>
                         <option :value="true">强制启用</option>
@@ -1438,7 +1440,7 @@ export default defineComponent({
                       </select>
                     </div>
                     <div>
-                      <label class="block text-[11px] text-slate-400 mb-1">延迟优先调度</label>
+                      <label class="block text-xs text-fg-secondary mb-1">延迟优先调度</label>
                       <select v-model="nodeForm.advancedConfig.latencyFirst" class="input font-mono text-xs">
                         <option :value="null">继承内核 (关闭)</option>
                         <option :value="true">开启延迟优先</option>
@@ -1446,7 +1448,7 @@ export default defineComponent({
                       </select>
                     </div>
                     <div>
-                      <label class="block text-[11px] text-slate-400 mb-1">UPnP 自动端口映射</label>
+                      <label class="block text-xs text-fg-secondary mb-1">UPnP 自动端口映射</label>
                       <select v-model="nodeForm.advancedConfig.enableUpnp" class="input font-mono text-xs">
                         <option :value="null">继承内核 (开启)</option>
                         <option :value="true">开启 UPnP</option>
@@ -1454,7 +1456,7 @@ export default defineComponent({
                       </select>
                     </div>
                     <div>
-                      <label class="block text-[11px] text-slate-400 mb-1">TCP 打洞</label>
+                      <label class="block text-xs text-fg-secondary mb-1">TCP 打洞</label>
                       <select v-model="nodeForm.advancedConfig.enableTcpHolePunching" class="input font-mono text-xs">
                         <option :value="null">继承内核 (开启)</option>
                         <option :value="true">开启</option>
@@ -1462,7 +1464,7 @@ export default defineComponent({
                       </select>
                     </div>
                     <div>
-                      <label class="block text-[11px] text-slate-400 mb-1">UDP 打洞</label>
+                      <label class="block text-xs text-fg-secondary mb-1">UDP 打洞</label>
                       <select v-model="nodeForm.advancedConfig.enableUdpHolePunching" class="input font-mono text-xs">
                         <option :value="null">继承内核 (开启)</option>
                         <option :value="true">开启</option>
@@ -1470,7 +1472,7 @@ export default defineComponent({
                       </select>
                     </div>
                     <div>
-                      <label class="block text-[11px] text-slate-400 mb-1">对称 NAT 打洞</label>
+                      <label class="block text-xs text-fg-secondary mb-1">对称 NAT 打洞</label>
                       <select v-model="nodeForm.advancedConfig.enableSymHolePunching" class="input font-mono text-xs">
                         <option :value="null">继承内核 (开启)</option>
                         <option :value="true">开启</option>
@@ -1484,16 +1486,16 @@ export default defineComponent({
 
             <!-- 原生 TOML 模式 -->
             <div v-else class="flex flex-col gap-2">
-              <label class="block text-slate-400 mb-1">原生 EasyTier TOML 配置 (覆盖上方向导)</label>
+              <label class="block text-fg-secondary mb-1">原生 EasyTier TOML 配置 (覆盖上方向导)</label>
               <textarea
                 v-model="nodeForm.rawTomlOverride"
                 rows="12"
-                class="input font-mono text-emerald-300 !bg-slate-950/90"
+                class="input font-mono text-success !bg-surface-0/90"
                 placeholder="# 若填写将直接使用此 TOML 内容启动实例&#10;inst_name = &quot;my_node&quot;&#10;network_name = &quot;default&quot;&#10;listeners = [&quot;tcp://0.0.0.0:11010&quot;]"></textarea>
             </div>
           </div>
 
-          <div class="flex items-center justify-end gap-2 border-t border-slate-700/60 pt-3">
+          <div class="flex items-center justify-end gap-2 border-t border-line-strong/60 pt-3">
             <button class="btn" @click="showNodeModal = false">取消</button>
             <button class="btn btn-primary" :disabled="saving" @click="saveNode()">
               {{ saving ? '保存中...' : '确认保存' }}
@@ -1503,23 +1505,23 @@ export default defineComponent({
       </div>
 
       <!-- 抽屉：运行时配置热打补丁 -->
-      <div v-if="showPatchDrawer" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-lg p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto" style="background: rgba(13, 21, 38, 0.97)">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
+      <div v-if="showPatchDrawer" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="EasyTier 组网配置">
+        <div class="panel w-full max-w-lg p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
             <div class="flex items-center gap-2">
-              <span class="text-cyan-400 font-bold text-sm">⚡ 运行时配置原地热补丁</span>
-              <span class="badge border-cyan-500/30 text-cyan-400 bg-cyan-950/20 text-[10px]">免断网</span>
+              <span class="text-action font-bold text-sm flex items-center gap-1.5"><AppIcon name="zap" :size="16" /> 运行时配置原地热补丁</span>
+              <span class="badge border-action/30 text-action-soft bg-action/15 text-xs">免断网</span>
             </div>
-            <button class="text-slate-400 hover:text-slate-200" @click="showPatchDrawer = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showPatchDrawer = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
-            <div class="bg-cyan-950/30 border border-cyan-800/40 p-2.5 rounded text-cyan-300 text-[11px] leading-relaxed">
+            <div class="bg-action/15 border border-action/40 p-2.5 rounded text-action-soft text-xs leading-relaxed">
               💡 <strong>零断网原理</strong>：此操作直接调用 EasyTier <code>PatchConfig</code> RPC 总线注入补丁。无需注销虚拟网卡设备，长连接不断开，瞬间完成对端连接与代理规则同步！
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">动态对端节点 (Connectors / 每行一个)</label>
+              <label class="block text-fg-secondary mb-1">动态对端节点 (Connectors / 每行一个)</label>
               <textarea
                 v-model="patchForm.peersText"
                 rows="3"
@@ -1528,7 +1530,7 @@ export default defineComponent({
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">动态子网代理网段 (Proxy Networks)</label>
+              <label class="block text-fg-secondary mb-1">动态子网代理网段 (Proxy Networks)</label>
               <textarea
                 v-model="patchForm.proxyNetworksText"
                 rows="2"
@@ -1537,7 +1539,7 @@ export default defineComponent({
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">动态路由 (Routes)</label>
+              <label class="block text-fg-secondary mb-1">动态路由 (Routes)</label>
               <textarea
                 v-model="patchForm.routesText"
                 rows="2"
@@ -1546,7 +1548,7 @@ export default defineComponent({
             </div>
           </div>
 
-          <div class="flex items-center justify-end gap-2 border-t border-slate-700/60 pt-3">
+          <div class="flex items-center justify-end gap-2 border-t border-line-strong/60 pt-3">
             <button class="btn" @click="showPatchDrawer = false">取消</button>
             <button class="btn btn-primary" :disabled="saving" @click="submitHotPatch()">
               {{ saving ? '应用中...' : '立即热生效' }}
@@ -1556,64 +1558,64 @@ export default defineComponent({
       </div>
 
       <!-- 模态框：内核管理与平滑热升级 -->
-      <div v-if="showEngineModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-xl p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto" style="background: rgba(13, 21, 38, 0.97)">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base flex items-center gap-2">
+      <div v-if="showEngineModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="EasyTier 内核引擎管理与自动更新">
+        <div class="panel w-full max-w-xl p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base flex items-center gap-2">
               ⚙️ EasyTier 内核引擎管理与自动更新
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showEngineModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showEngineModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <!-- 当前宿主内核状态卡片 -->
-          <div class="bg-slate-900/80 p-3 rounded border border-slate-800 flex flex-col gap-2 text-xs">
+          <div class="bg-surface-1/80 p-3 rounded border border-line-subtle flex flex-col gap-2 text-xs">
             <div class="flex justify-between items-center">
-              <span class="text-slate-400">当前版本:</span>
-              <span class="text-emerald-400 font-bold font-mono">{{ engineStatus?.version || '未安装' }}</span>
+              <span class="text-fg-secondary">当前版本:</span>
+              <span class="text-success font-bold font-mono">{{ engineStatus?.version || '未安装' }}</span>
             </div>
             <div class="flex justify-between items-center">
-              <span class="text-slate-400">调用模式:</span>
-              <span class="text-slate-200 font-mono">{{ engineStatus?.mode || '未就绪' }}</span>
+              <span class="text-fg-secondary">调用模式:</span>
+              <span class="text-fg-primary font-mono">{{ engineStatus?.mode || '未就绪' }}</span>
             </div>
             <div class="flex justify-between items-center">
-              <span class="text-slate-400">宿主进程 PID:</span>
-              <span class="text-slate-200 font-mono">{{ engineStatus?.processId }}</span>
+              <span class="text-fg-secondary">宿主进程 PID:</span>
+              <span class="text-fg-primary font-mono">{{ engineStatus?.processId }}</span>
             </div>
             <div class="flex justify-between items-center">
-              <span class="text-slate-400">核心程序路径:</span>
-              <span class="text-slate-400 font-mono truncate max-w-[300px]" :title="engineStatus?.nativeLibraryPath">{{ engineStatus?.nativeLibraryPath }}</span>
+              <span class="text-fg-secondary">核心程序路径:</span>
+              <span class="text-fg-secondary font-mono truncate max-w-[300px]" :title="engineStatus?.nativeLibraryPath">{{ engineStatus?.nativeLibraryPath }}</span>
             </div>
             <div class="flex justify-between items-center">
-              <span class="text-slate-400">持久化存储根目录:</span>
-              <span class="text-emerald-400/90 font-mono truncate max-w-[300px]" :title="engineStatus?.storageDirectory">{{ engineStatus?.storageDirectory }}</span>
+              <span class="text-fg-secondary">持久化存储根目录:</span>
+              <span class="text-success font-mono truncate max-w-[300px]" :title="engineStatus?.storageDirectory">{{ engineStatus?.storageDirectory }}</span>
             </div>
           </div>
 
           <!-- 模式切换 Tab -->
-          <div class="flex items-center gap-2 border-b border-slate-800 pb-2">
+          <div class="flex items-center gap-2 border-b border-line-subtle pb-2">
             <button
               class="px-3 py-1.5 rounded text-xs font-medium transition-colors"
-              :class="engineTab === 'github' ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'"
+              :class="engineTab === 'github' ? 'bg-action/15 text-action-soft border border-action/30' : 'text-fg-secondary hover:text-fg-primary hover:bg-surface-2/40'"
               @click="engineTab = 'github'">
-              ⚡ GitHub 官方云端拉取更新
+              <AppIcon name="zap" :size="14" /> GitHub 官方云端拉取更新
             </button>
             <button
               class="px-3 py-1.5 rounded text-xs font-medium transition-colors"
-              :class="engineTab === 'local' ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'"
+              :class="engineTab === 'local' ? 'bg-action/15 text-action-soft border border-action/30' : 'text-fg-secondary hover:text-fg-primary hover:bg-surface-2/40'"
               @click="engineTab = 'local'">
-              📦 本地文件上传升级
+              <AppIcon name="package" :size="14" /> 本地文件上传升级
             </button>
           </div>
 
           <!-- Tab 1: GitHub 官方云端拉取 -->
           <div v-if="engineTab === 'github'" class="flex flex-col gap-3 text-xs">
-            <div class="text-slate-400 leading-relaxed text-[11px]">
+            <div class="text-fg-secondary leading-relaxed text-xs">
               🚀 <strong>一键云端自动更新</strong>：直接连接 EasyTier 官方 GitHub Releases 仓库，自动匹配当前操作系统与 CPU 架构下载发布包并完成解压与热重载。
             </div>
 
             <!-- 加速镜像选择 -->
             <div>
-              <label class="block text-slate-400 mb-1">GitHub 网络加速节点</label>
+              <label class="block text-fg-secondary mb-1">GitHub 网络加速节点</label>
               <select v-model="githubProxy" class="input font-mono text-xs">
                 <option value="https://ghproxy.net/">ghproxy.net 代理加速 (国内推荐)</option>
                 <option value="https://ghfast.top/">ghfast.top 代理加速 (国内备用)</option>
@@ -1627,28 +1629,28 @@ export default defineComponent({
                 class="btn btn-xs btn-primary flex-1 py-2"
                 :disabled="checkingRelease || installingGitHub"
                 @click="checkGitHubRelease()">
-                {{ checkingRelease ? '正在连接 GitHub 检测...' : '🔍 检查 GitHub 官方版本' }}
+                {{ checkingRelease ? '正在连接 GitHub 检测...' : '检查 GitHub 官方版本' }}
               </button>
             </div>
 
             <!-- 检测结果展示卡片 -->
-            <div v-if="releaseInfo" class="bg-slate-900/90 border border-slate-800 rounded p-3 flex flex-col gap-2.5">
+            <div v-if="releaseInfo" class="bg-surface-1/90 border border-line-subtle rounded p-3 flex flex-col gap-2.5">
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2">
-                  <span class="font-bold text-slate-100 font-mono text-sm">{{ releaseInfo.tagName }}</span>
-                  <span v-if="releaseInfo.hasUpdate" class="badge border-amber-500/40 text-amber-300 bg-amber-950/30 text-[10px]">
+                  <span class="font-bold text-fg-primary font-mono text-sm">{{ releaseInfo.tagName }}</span>
+                  <span v-if="releaseInfo.hasUpdate" class="badge border-warning/40 text-warning bg-warning/10 text-xs">
                     可更新
                   </span>
-                  <span v-else class="badge border-emerald-500/40 text-emerald-300 bg-emerald-950/30 text-[10px]">
+                  <span v-else class="badge border-success/40 text-success bg-success/10 text-xs">
                     当前最新
                   </span>
                 </div>
-                <span class="text-slate-500 text-[11px]">{{ new Date(releaseInfo.publishedAt).toLocaleDateString() }}</span>
+                <span class="text-fg-muted text-xs">{{ new Date(releaseInfo.publishedAt).toLocaleDateString() }}</span>
               </div>
 
-              <div class="text-[11px] text-slate-400 flex flex-col gap-1 bg-slate-950/60 p-2 rounded font-mono">
-                <div>匹配架构包: <strong class="text-cyan-300">{{ releaseInfo.matchingAssetFileName }}</strong></div>
-                <div>压缩包大小: <strong class="text-slate-200">{{ formatBytes(releaseInfo.matchingAssetSize) }}</strong></div>
+              <div class="text-xs text-fg-secondary flex flex-col gap-1 bg-surface-0/60 p-2 rounded font-mono">
+                <div>匹配架构包: <strong class="text-action-soft">{{ releaseInfo.matchingAssetFileName }}</strong></div>
+                <div>压缩包大小: <strong class="text-fg-primary">{{ formatBytes(releaseInfo.matchingAssetSize) }}</strong></div>
               </div>
 
               <div class="pt-1">
@@ -1656,29 +1658,29 @@ export default defineComponent({
                   class="btn btn-primary w-full py-2 text-xs"
                   :disabled="installingGitHub"
                   @click="installFromGitHub()">
-                  <span v-if="installingGitHub" class="animate-pulse">⏳ 正在从 GitHub 下载并解压安装内核...</span>
-                  <span v-else>⬇️ 一键拉取并自动热升级内核</span>
+                  <span v-if="installingGitHub" class="animate-pulse"><AppIcon name="clock" :size="14" /> 正在从 GitHub 下载并解压安装内核...</span>
+                  <span v-else><AppIcon name="download" :size="14" /> 一键拉取并自动热升级内核</span>
                 </button>
               </div>
             </div>
 
-            <div v-if="installResult" class="p-3 bg-emerald-950/40 border border-emerald-800/50 rounded text-emerald-300 text-xs">
+            <div v-if="installResult" class="p-3 bg-success/10 border border-success/40 rounded text-success text-xs">
               ✅ {{ installResult.message }} (恢复节点: {{ installResult.restoredNodeCount }} 个)
             </div>
           </div>
 
           <!-- Tab 2: 本地文件上传升级 -->
           <div v-else class="flex flex-col gap-3 text-xs">
-            <div class="text-slate-400 leading-relaxed text-[11px]">
+            <div class="text-fg-secondary leading-relaxed text-xs">
               📁 <strong>本地手动升级</strong>：支持从 GitHub 下载的官方 <code>.zip</code> 压缩包，或者编译产物 <code>easytier-core.exe</code>、<code>easytier_ffi.dll</code>、<code>libeasytier_ffi.so</code> 上传。
               宿主 Supervisor 将自动执行解压覆盖与实例热恢复。
             </div>
 
-            <div class="border border-dashed border-slate-700 rounded p-4 text-center hover:border-cyan-500/60 transition-colors bg-slate-950/40">
-              <input type="file" @change="handleFileChange($event)" accept=".zip,.dll,.so,.exe" class="text-xs text-slate-300" />
+            <div class="border border-dashed border-line-strong rounded p-4 text-center hover:border-action/60 transition-colors bg-surface-0/40">
+              <input type="file" @change="handleFileChange($event)" accept=".zip,.dll,.so,.exe" class="text-xs text-fg-secondary" />
             </div>
 
-            <div v-if="upgradeResult" class="p-3 bg-emerald-950/40 border border-emerald-800/50 rounded text-emerald-300 text-xs">
+            <div v-if="upgradeResult" class="p-3 bg-success/10 border border-success/40 rounded text-success text-xs">
               ✅ {{ upgradeResult.message }} (恢复节点: {{ upgradeResult.restoredNodeCount }} 个)
             </div>
 
@@ -1692,7 +1694,7 @@ export default defineComponent({
             </div>
           </div>
 
-          <div class="flex items-center justify-end gap-2 border-t border-slate-700/60 pt-3">
+          <div class="flex items-center justify-end gap-2 border-t border-line-strong/60 pt-3">
             <button class="btn" @click="showEngineModal = false">关闭窗口</button>
           </div>
         </div>

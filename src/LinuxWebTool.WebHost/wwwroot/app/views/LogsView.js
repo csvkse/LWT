@@ -125,16 +125,16 @@ export default defineComponent({
               </tr>
             </thead>
             <tbody>
-              <tr v-if="!items.length && !loading"><td colspan="7" class="text-slate-600 py-8 text-center">暂无操作日志</td></tr>
+              <tr v-if="!items.length && !loading"><td colspan="7" class="text-fg-muted py-8 text-center">暂无操作日志</td></tr>
               <tr v-for="item in items" :key="item.id">
-                <td class="whitespace-nowrap text-slate-400 text-xs">{{ formatTime(item.time) }}</td>
-                <td class="text-slate-200">{{ item.action }}</td>
-                <td class="text-slate-500">{{ item.targetType }}</td>
-                <td class="text-slate-300 max-w-[10rem] truncate" :title="item.targetName">{{ item.targetName }}</td>
-                <td class="text-slate-500 max-w-[18rem] truncate font-mono text-xs" :title="item.detail">{{ item.detail || '—' }}</td>
-                <td class="text-slate-500 text-xs">{{ item.clientIp || '—' }}</td>
+                <td class="whitespace-nowrap text-fg-secondary text-xs">{{ formatTime(item.time) }}</td>
+                <td class="text-fg-primary">{{ item.action }}</td>
+                <td class="text-fg-muted">{{ item.targetType }}</td>
+                <td class="text-fg-secondary max-w-[10rem] truncate" :title="item.targetName">{{ item.targetName }}</td>
+                <td class="text-fg-muted max-w-[18rem] truncate font-mono text-xs" :title="item.detail">{{ item.detail || '—' }}</td>
+                <td class="text-fg-muted text-xs">{{ item.clientIp || '—' }}</td>
                 <td>
-                  <span class="badge" :class="item.success ? 'border-emerald-500/50 text-emerald-300' : 'border-rose-500/50 text-rose-300'">
+                  <span class="badge" :class="item.success ? 'border-success/50 text-success' : 'border-danger/50 text-danger'">
                     {{ item.success ? '成功' : '失败' }}
                   </span>
                 </td>
@@ -142,7 +142,7 @@ export default defineComponent({
             </tbody>
           </table>
         </div>
-        <div class="flex items-center justify-between text-sm text-slate-500">
+        <div class="flex items-center justify-between text-sm text-fg-muted">
           <span>共 {{ total }} 条</span>
           <div class="flex items-center gap-2">
             <button class="btn btn-xs" :disabled="page <= 1" @click="goPage(-1)">上一页</button>
@@ -156,25 +156,25 @@ export default defineComponent({
         <div class="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4 items-start">
           <aside class="panel p-3 flex flex-col gap-1">
             <div class="flex items-center justify-between mb-1">
-              <span class="text-xs text-slate-500 px-1">日志文件（按天滚动）</span>
+              <span class="text-xs text-fg-muted px-1">日志文件（按天滚动）</span>
               <button class="btn btn-xs" @click="loadFiles()">刷新</button>
             </div>
-            <p v-if="!files.length" class="text-slate-600 text-xs px-1 py-2">暂无日志文件</p>
+            <p v-if="!files.length" class="text-fg-muted text-xs px-1 py-2">暂无日志文件</p>
             <div class="flex flex-col gap-1 max-h-[70vh] overflow-y-auto">
               <button v-for="file in files" :key="file.name"
                       class="text-left rounded-lg px-3 py-1.5 transition flex flex-col"
-                      :class="activeFile === file.name ? 'bg-neon/10' : 'hover:bg-white/5'"
+                      :class="activeFile === file.name ? 'bg-action/10' : 'hover:bg-surface-2'"
                       @click="openFile(file.name)">
-                <span class="text-xs font-mono" :class="file.name.startsWith('debug') ? 'text-violet-300' : 'text-cyan-300'">{{ file.name }}</span>
-                <span class="text-[10px] text-slate-600">{{ formatSize(file.lengthBytes) }} · {{ formatTime(file.lastWriteTime) }}</span>
+                <span class="text-xs font-mono" :class="file.name.startsWith('debug') ? 'text-accent-soft' : 'text-action-soft'">{{ file.name }}</span>
+                <span class="text-xs text-fg-muted">{{ formatSize(file.lengthBytes) }} · {{ formatTime(file.lastWriteTime) }}</span>
               </button>
             </div>
           </aside>
           <section class="panel p-4 flex flex-col gap-2 min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="text-sm text-slate-300 font-mono">{{ activeFile || '未选择文件' }}</span>
+              <span class="text-sm text-fg-secondary font-mono">{{ activeFile || '未选择文件' }}</span>
               <div class="ml-auto flex items-center gap-2">
-                <label class="text-xs text-slate-500">末尾</label>
+                <label class="text-xs text-fg-muted">末尾</label>
                 <select class="input !w-24 !py-1" v-model.number="tailLines" @change="reloadFile()">
                   <option :value="100">100 行</option>
                   <option :value="300">300 行</option>

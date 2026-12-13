@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web VS Code 控制台 · LinuxWebTool</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0f172a;
+      --panel-2: #111c30;
+      --border: rgba(56, 189, 248, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      height: 100vh;
+      overflow: hidden;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.12), transparent 60%), var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      font-size: 13px;
+    }
+    .shell { display: flex; flex-direction: column; height: 100vh; min-height: 0; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 14px 20px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+    }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.3px; }
+    header .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+      background: linear-gradient(135deg, rgba(56,189,248,0.25), rgba(167,139,250,0.25));
+      border: 1px solid var(--border); font-size: 16px; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    main { flex: 1 1 auto; min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; padding: 14px 20px; }
+    @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
+    .col { min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding-right: 4px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
+    button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); color: var(--text); padding: 7px 12px; transition: all 0.15s ease; }
+    button:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(16,185,129,0.18)); border-color: rgba(56,189,248,0.5); color: #e0f2fe; }
+    button.danger { border-color: rgba(244,63,94,0.45); color: #fecdd3; }
+    input, select {
+      width: 100%; font: inherit; color: var(--text); background: #0a1220;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px; padding: 7px 10px;
+    }
+    input:focus, select:focus { outline: none; border-color: var(--cyan); }
+    label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; letter-spacing: 0.3px; }
+    .field { margin-bottom: 11px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px rgba(16,185,129,0.7); }
+    .dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,0.6); }
+    .dot.err { background: var(--rose); box-shadow: 0 0 8px rgba(244,63,94,0.6); }
+    .dot.busy { background: var(--cyan); animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .kv { display: grid; grid-template-columns: 148px 1fr; gap: 6px 10px; font-size: 12px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+    .progress { height: 7px; border-radius: 999px; background: rgba(148,163,184,0.18); overflow: hidden; margin: 10px 0 6px; }
+    .progress > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--cyan), var(--emerald)); transition: width 0.3s ease; }
+    pre.log {
+      margin: 0; padding: 10px 12px; background: #050a12; border: 1px solid rgba(148,163,184,0.16); border-radius: 10px;
+      color: #9fb3c8; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.55;
+      height: 220px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+    }
+    .hint { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 8px 0 0; }
+    .hint code { background: rgba(148,163,184,0.14); padding: 1px 5px; border-radius: 4px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; padding: 11px 14px; border-radius: 10px;
+      background: #0b1526; border: 1px solid var(--border); box-shadow: 0 12px 40px rgba(0,0,0,0.55); opacity: 0; transform: translateY(10px);
+      transition: all 0.2s ease; pointer-events: none; font-size: 12px; }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.ok { border-color: rgba(16,185,129,0.5); }
+    .toast.err { border-color: rgba(244,63,94,0.5); }
+    a.link { color: var(--cyan); text-decoration: none; }
+    a.link:hover { text-decoration: underline; }
+    .workspace {
+      position: fixed; inset: 0; z-index: 40; display: none;
+      background: var(--bg); flex-direction: column;
+    }
+    .workspace.open { display: flex; }
+    .workspace-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 8px 14px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+      background: var(--panel);
+    }
+    .workspace-bar .url { color: var(--muted); font-size: 11.5px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .workspace iframe { flex: 1 1 auto; width: 100%; border: 0; background: #1e1e1e; min-height: 0; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">🧑‍💻</div>
+      <div>
+        <h1>Web VS Code 工作台</h1>
+        <div class="sub" id="subtitle">桥接服务连接中…</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="pill"><span class="dot" id="dot-bridge"></span><span id="txt-bridge">桥接</span></span>
+      <span class="pill"><span class="dot" id="dot-runtime"></span><span id="txt-runtime">运行时</span></span>
+      <span class="pill"><span class="dot" id="dot-vscode"></span><span id="txt-vscode">IDE</span></span>
+      <button id="btn-refresh" title="刷新状态">↻</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="col">
+      <div class="card">
+        <h2>运行时与 IDE</h2>
+        <dl class="kv">
+          <dt>Node.js</dt><dd id="v-node">—</dd>
+          <dt>coderaft 版本</dt><dd id="v-version">—</dd>
+          <dt>安装目录</dt><dd id="v-installations">—</dd>
+          <dt>占用空间</dt><dd id="v-size">—</dd>
+          <dt>进程</dt><dd id="v-pid">—</dd>
+          <dt>访问地址</dt><dd id="v-url">—</dd>
+        </dl>
+        <div class="progress" id="install-progress" hidden><i id="install-bar"></i></div>
+        <div class="hint" id="install-hint" hidden></div>
+        <div class="actions">
+          <button id="btn-install" class="primary">📦 安装 / 升级 IDE</button>
+          <button id="btn-start">▶ 启动</button>
+          <button id="btn-restart">⟳ 重启</button>
+          <button id="btn-stop" class="danger">■ 停止</button>
+          <button id="btn-open" class="primary">↗ 打开工作台</button>
+        </div>
+        <p class="hint">
+          首次使用请先点「安装 / 升级 IDE」。安装后会从 npm 拉取 coderaft（约 25MB），
+          耗时 20~60 秒，不需要任何编译工具。
+        </p>
+        <p class="hint">
+          工作台是完整的 VS Code（文件树 / 编辑 / 终端 / 扩展）。它监听独立端口
+          <code id="hint-port">18087</code>，因为平台 Ingress 不转发 WebSocket。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>IDE 日志</h2>
+        <pre class="log" id="vscode-log">（暂无日志）</pre>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="card">
+        <h2>配置</h2>
+        <div class="row">
+          <div class="field">
+            <label>coderaft 版本</label>
+            <input id="f-version" placeholder="0.0.45" />
+          </div>
+          <div class="field">
+            <label>Node.js 版本（仅受管运行时）</label>
+            <input id="f-node-version" placeholder="24.24.0" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>IDE 端口</label>
+            <input id="f-port" type="number" min="1024" max="65535" />
+          </div>
+          <div class="field">
+            <label>监听地址</label>
+            <select id="f-host">
+              <option value="0.0.0.0">0.0.0.0（容器端口发布时可选）</option>
+              <option value="127.0.0.1">127.0.0.1（仅容器内）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>工作区根目录</label>
+          <input id="f-workspaces" />
+        </div>
+        <div class="field">
+          <label>npm Registry</label>
+          <input id="f-registry" />
+        </div>
+        <div class="field">
+          <label>Claude 配置来源（留空则依次探测 cloudcli 卷、/root/.claude）</label>
+          <input id="f-claude-source" placeholder="留空自动探测；或填 settings.json 绝对路径" />
+        </div>
+        <div class="field">
+          <label>向 IDE 终端传递 Claude 凭据</label>
+          <select id="f-inject-claude">
+            <option value="true">开启（从上面的 settings.json 读取 env 块）</option>
+            <option value="false">关闭（IDE 内 claude 需自行登录）</option>
+          </select>
+        </div>
+        <div class="actions">
+          <button id="btn-save" class="primary">💾 保存配置</button>
+          <button id="btn-reload">↺ 重新载入</button>
+        </div>
+        <p class="hint">
+          生产环境建议把监听地址设为 <code>127.0.0.1</code>，经 EasyTier / 防火墙白名单访问。
+          设为 <code>0.0.0.0</code> 时，任何能连到该端口的人都能打开工作台。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>说明</h2>
+        <p class="hint">
+          工作区默认限定在插件数据卷内（<code id="hint-workspace">$VOLUME/workspaces</code>），
+          不会自动挂载宿主根目录。修改前请确认目标路径在你的授权范围内。
+        </p>
+        <p class="hint">
+          凭据只保存在数据卷的 <code>secrets.json</code>（0600），不会出现在清单、日志或界面回显中。
+        </p>
+        <p class="hint">
+          工作台终端里的 <code>claude</code> 凭据来源：<code id="hint-claude">自动探测</code>
+          。插件只读取该文件的 <code>env</code> 块并传给 IDE 进程，不复制文件、不回显密钥。
+        </p>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<div class="workspace" id="workspace">
+  <div class="workspace-bar">
+    <span class="url" id="workspace-url">Web VS Code</span>
+    <div style="display:flex;gap:8px">
+      <button id="btn-ws-reload">⟳ 重新载入</button>
+      <button id="btn-ws-close" class="danger">✕ 关闭</button>
+    </div>
+  </div>
+  <iframe id="workspace-frame" title="Web VS Code" referrerpolicy="no-referrer"></iframe>
+</div>
+
+<script type="module">
+const API_BASE = `${location.origin}/plugins/web-vscode`;
+const token = new URLSearchParams(location.search).get('token') || '';
+let pollTimer = null;
+let installPoll = null;
+
+const $ = (id) => document.getElementById(id);
+const toastEl = $('toast');
+let toastTimer = null;
+
+function toast(message, kind) {
+  toastEl.textContent = message;
+  toastEl.className = `toast show ${kind || ''}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 4200);
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    cache: 'no-store'
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) {
+    const message = (data && (data.error || data.message)) || `HTTP ${res.status}`;
+    const err = new Error(message);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function fmtBytes(value) {
+  if (!value) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let n = value; let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
+  return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function setDot(id, cls) {
+  const el = $(id);
+  el.className = `dot ${cls || ''}`;
+}
+
+function renderStatus(data) {
+  $('subtitle').textContent = `桥接 PID ${data.bridge.pid} · 端口 ${data.bridge.port} · coderaft ${data.config.coderaftVersion}`;
+
+  setDot('dot-bridge', 'ok');
+  $('txt-bridge').textContent = '桥接在线';
+
+  // Three independent states: Node availability, IDE install, IDE process.
+  const nodeOk = Boolean(data.runtime.nodeAvailable);
+  const installed = Boolean(data.runtime.installed);
+  setDot('dot-runtime', nodeOk && installed ? 'ok' : 'warn');
+  $('txt-runtime').textContent = !nodeOk ? '无运行时'
+    : !installed ? '待安装' : `Node ${data.runtime.nodeVersion || ''}`.trim();
+
+  const vs = data.vscode || {};
+  const vsCls = vs.state === 'running' ? 'ok'
+    : (vs.state === 'starting' || vs.state === 'restarting') ? 'busy'
+    : (vs.state === 'degraded' || vs.state === 'backoff') ? 'err' : 'warn';
+  setDot('dot-vscode', vsCls);
+  $('txt-vscode').textContent = `IDE ${vs.state || '未知'}`;
+
+  $('v-node').textContent = nodeOk
+    ? `Node.js ${data.runtime.nodeVersion || ''}（${data.runtime.nodeSource === 'managed' ? '托管' : '系统'}）`
+    : '未检测到 Node.js';
+  $('v-version').textContent = data.runtime.activeVersion || '(未安装)';
+  $('v-installations').textContent = (data.runtime.versions || []).join(', ') || '—';
+  $('v-size').textContent = fmtBytes(data.runtime.sizeBytes);
+  $('v-pid').textContent = vs.pid ? `${vs.pid} @ ${vs.port}` : '未运行';
+  const url = vs.url;
+  $('v-url').innerHTML = url ? `<a class="link" href="#" data-open="${url}">${url}</a>` : '—';
+  $('hint-port').textContent = data.config.vscodePort;
+  $('hint-workspace').textContent = data.config.workspacesRoot;
+  const claudeOn = data.config.injectClaudeEnv !== false;
+  $('hint-claude').textContent = claudeOn
+    ? (data.config.claudeConfigSource || '自动探测 cloudcli 卷 / /root/.claude')
+    : '已关闭（IDE 内 claude 需自行登录）';
+
+  $('vscode-log').textContent = (vs.logTail || []).join('\n') || '（暂无日志）';
+  $('vscode-log').scrollTop = $('vscode-log').scrollHeight;
+
+  $('btn-start').disabled = !nodeOk || !installed || vs.state === 'running' || vs.state === 'starting';
+  $('btn-stop').disabled = vs.state !== 'running' && vs.state !== 'degraded';
+  $('btn-restart').disabled = !nodeOk || !installed;
+  $('btn-open').disabled = vs.state !== 'running';
+  $('btn-install').disabled = !nodeOk || Boolean(data.install && (data.install.state === 'running' || data.install.state === 'queued'));
+
+  if (data.install) renderInstall(data.install);
+}
+
+function renderInstall(job) {
+  const bar = $('install-bar');
+  const wrap = $('install-progress');
+  const hint = $('install-hint');
+  wrap.hidden = false;
+  hint.hidden = false;
+  bar.style.width = `${Math.max(2, job.percent || 0)}%`;
+  const stateText = job.state === 'running' ? `安装中：${job.message || ''}（${job.percent || 0}%）`
+    : job.state === 'queued' ? '排队中'
+    : job.state === 'completed' ? '安装完成'
+    : job.state === 'failed' ? `安装失败：${job.error || ''}`
+    : job.state === 'interrupted' ? '安装被中断（桥接重启）'
+    : job.state;
+  hint.textContent = stateText;
+  if (job.state === 'running' || job.state === 'queued') startInstallPoll();
+}
+
+function applyConfig(config) {
+  $('f-version').value = config.coderaftVersion || '';
+  $('f-node-version').value = config.nodeVersion || '';
+  $('f-port').value = config.vscodePort || '';
+  $('f-host').value = config.listenHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0';
+  $('f-workspaces').value = config.workspacesRoot || '';
+  $('f-registry').value = config.npmRegistry || '';
+  $('f-claude-source').value = config.claudeConfigSource || '';
+  $('f-inject-claude').value = config.injectClaudeEnv === false ? 'false' : 'true';
+}
+
+function collectConfig() {
+  return {
+    coderaftVersion: $('f-version').value.trim(),
+    nodeVersion: $('f-node-version').value.trim(),
+    vscodePort: $('f-port').value,
+    listenHost: $('f-host').value,
+    workspacesRoot: $('f-workspaces').value.trim(),
+    npmRegistry: $('f-registry').value.trim(),
+    claudeConfigSource: $('f-claude-source').value.trim(),
+    injectClaudeEnv: $('f-inject-claude').value === 'true'
+  };
+}
+
+async function refresh(quiet) {
+  try {
+    const data = await api('/status');
+    renderStatus(data);
+    if (!quiet) applyConfig(data.config);
+  } catch (err) {
+    setDot('dot-bridge', 'err');
+    $('txt-bridge').textContent = '桥接离线';
+    if (!quiet) toast(err.message, 'err');
+  }
+}
+
+function startPoll() {
+  if (pollTimer) return;
+  pollTimer = setInterval(() => refresh(true), 4000);
+}
+
+function startInstallPoll() {
+  if (installPoll) return;
+  installPoll = setInterval(async () => {
+    try {
+      const data = await api('/status');
+      renderStatus(data);
+      const job = data.install;
+      if (!job || (job.state !== 'running' && job.state !== 'queued')) {
+        clearInterval(installPoll);
+        installPoll = null;
+        if (job && job.state === 'completed') toast(`IDE 安装完成：${job.message || ''}`, 'ok');
+        if (job && job.state === 'failed') toast(`安装失败：${job.error || ''}`, 'err');
+        await refresh(true);
+      }
+    } catch { /* keep polling */ }
+  }, 1500);
+}
+
+async function withBusy(button, fn) {
+  button.disabled = true;
+  try { await fn(); } finally { button.disabled = false; }
+}
+
+$('btn-refresh').addEventListener('click', () => refresh(false));
+
+$('btn-install').addEventListener('click', () => withBusy($('btn-install'), async () => {
+  try {
+    const result = await api('/install', { method: 'POST', body: collectConfig() });
+    toast(`已提交安装任务：${result.jobId}`, 'ok');
+    startInstallPoll();
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}));
+
+$('btn-save').addEventListener('click', () => withBusy($('btn-save'), async () => {
+  try {
+    await api('/config', { method: 'PUT', body: collectConfig() });
+    toast('配置已保存', 'ok');
+    await refresh(true);
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}));
+
+$('btn-reload').addEventListener('click', () => refresh(false));
+
+$('btn-start').addEventListener('click', () => withBusy($('btn-start'), async () => {
+  try { await api('/start', { method: 'POST' }); toast('IDE 已启动', 'ok'); await refresh(true); }
+  catch (err) { toast(err.message, 'err'); }
+}));
+
+$('btn-stop').addEventListener('click', () => withBusy($('btn-stop'), async () => {
+  try { await api('/stop', { method: 'POST' }); toast('IDE 已停止', 'ok'); await refresh(true); }
+  catch (err) { toast(err.message, 'err'); }
+}));
+
+$('btn-restart').addEventListener('click', () => withBusy($('btn-restart'), async () => {
+  try { await api('/restart', { method: 'POST' }); toast('IDE 已重启', 'ok'); await refresh(true); }
+  catch (err) { toast(err.message, 'err'); }
+}));
+
+$('btn-open').addEventListener('click', async () => {
+  try {
+    const data = await api('/workspace-url');
+    if (!data.url) { toast('IDE 尚未运行', 'err'); return; }
+    openWorkspace(data.url);
+  } catch (err) { toast(err.message, 'err'); }
+});
+
+function openWorkspace(url) {
+  $('workspace-url').textContent = url;
+  $('workspace-frame').src = url;
+  $('workspace').classList.add('open');
+}
+
+$('btn-ws-reload').addEventListener('click', () => {
+  const frame = $('workspace-frame');
+  frame.src = frame.src;
+});
+
+$('btn-ws-close').addEventListener('click', () => {
+  $('workspace').classList.remove('open');
+  $('workspace-frame').src = 'about:blank';
+});
+
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('[data-open]');
+  if (!link) return;
+  event.preventDefault();
+  openWorkspace(link.getAttribute('data-open'));
+});
+
+refresh(false).then(() => startPoll());
+</script>
+</body>
+</html>

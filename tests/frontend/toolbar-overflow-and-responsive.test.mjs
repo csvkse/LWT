@@ -58,7 +58,7 @@ test('TOOLBAR-RESPONSIVE-04: 所有切面下拉框 (Select) 必须遵循暗黑�
   for (const match of selectMatches) {
     const attrs = match[1];
     assert.match(attrs, /\binput\b/, '下拉框必须具备 .input 类');
-    assert.match(attrs, /\bbg-slate-900/, '下拉框必须具备暗黑色底色');
+    assert.match(attrs, /\bbg-surface-/, '下拉框必须具备语义表面底色');
     assert.match(attrs, /\bselect-compact\b/, '下拉框必须具备 select-compact 紧凑类');
   }
 });

@@ -2,9 +2,11 @@ import { defineComponent, onMounted, ref } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'DockerPrunePanel',
+  components: { AppIcon },
   props: {
     formatBytes: { type: Function, required: true },
   },
@@ -82,41 +84,41 @@ export default defineComponent({
   },
   template: `
     <div class="flex flex-col gap-4">
-      <div v-if="diskUsageLoading && !diskUsage" class="panel p-8 text-center text-slate-500 text-xs">
+      <div v-if="diskUsageLoading && !diskUsage" class="panel p-8 text-center text-fg-muted text-xs">
         正在检索 Docker 存储空间占用 (docker system df)...
       </div>
       <div v-else class="flex flex-col gap-4">
         <!-- 总体概览横幅 -->
-        <div class="panel p-4 border-cyan-500/30 bg-cyber-panel/60 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+        <div class="panel p-4 border-action/30 bg-surface-1/60 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
           <div class="flex flex-col gap-1">
             <div class="flex items-center gap-2">
-              <span class="text-base">🧹</span>
-              <span class="font-display font-semibold text-slate-100 text-sm">Docker 存储占用与空间回收</span>
-              <span v-if="diskUsage" class="badge text-[11px] border-cyan-500/50 text-cyan-300 bg-cyan-500/10">
+              <AppIcon class="text-base" name="trash" :size="16" />
+              <span class="font-display font-semibold text-fg-primary text-sm">Docker 存储占用与空间回收</span>
+              <span v-if="diskUsage" class="badge text-xs border-action/50 text-action-soft bg-action/10">
                 可回收空间: {{ formatBytes(diskUsage.totalReclaimableBytes) }}
               </span>
             </div>
-            <p class="text-xs text-slate-400">
+            <p class="text-xs text-fg-secondary">
               支持按构建缓存、闲置镜像、停止容器及数据卷分类按需释放，杜绝宿主机磁盘被 BuildKit 和旧镜像撑满。
             </p>
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              class="btn btn-xs hover:border-cyan-500/40"
+              class="btn btn-xs hover:border-action/40"
               :disabled="diskUsageLoading || pruning"
               @click="loadDiskUsage()"
             >
-              🔄 刷新统计
+              <AppIcon name="refresh" :size="14" /> 刷新统计
             </button>
             <button
               type="button"
-              class="btn btn-xs border-amber-500/50 text-amber-300 hover:bg-amber-500/20"
+              class="btn btn-xs border-warning/50 text-warning hover:bg-warning/20"
               :disabled="pruning"
               @click="executePrune('system', '全系统安全清理 (System Prune)')"
               title="清除所有未被使用的容器、网络和悬空镜像"
             >
-              ⚡ 一键系统清理
+              <AppIcon name="zap" :size="14" /> 一键系统清理
             </button>
           </div>
         </div>
@@ -124,169 +126,169 @@ export default defineComponent({
         <!-- 四分类卡片网格 -->
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
           <!-- 1. 构建缓存 Build Cache -->
-          <div class="panel p-3.5 flex flex-col justify-between gap-3 border-cyber-line/60">
+          <div class="panel p-3.5 flex flex-col justify-between gap-3 border-line-subtle/60">
             <div class="flex flex-col gap-1.5">
               <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                  <span>🔨</span> BuildKit 构建缓存
+                <span class="text-xs font-semibold text-fg-primary flex items-center gap-1.5">
+                  <AppIcon name="wrench" :size="16" /> BuildKit 构建缓存
                 </span>
-                <span class="badge text-[10px] border-amber-500/40 text-amber-300">
+                <span class="badge text-xs border-warning/40 text-warning">
                   {{ diskUsage?.buildCache?.totalCount || 0 }} 缓存层
                 </span>
               </div>
               <div class="flex items-baseline justify-between mt-1">
-                <span class="text-xs text-slate-400">占用大小:</span>
-                <span class="font-mono text-sm font-semibold text-cyan-300">
+                <span class="text-xs text-fg-secondary">占用大小:</span>
+                <span class="font-mono text-sm font-semibold text-action-soft">
                   {{ formatBytes(diskUsage?.buildCache?.totalBytes) }}
                 </span>
               </div>
               <div class="flex items-baseline justify-between">
-                <span class="text-xs text-slate-400">可安全回收:</span>
-                <span class="font-mono text-xs font-semibold text-emerald-400">
+                <span class="text-xs text-fg-secondary">可安全回收:</span>
+                <span class="font-mono text-xs font-semibold text-success">
                   {{ formatBytes(diskUsage?.buildCache?.reclaimableBytes) }}
                 </span>
               </div>
-              <div class="text-[11px] text-slate-500 mt-0.5">
+              <div class="text-xs text-fg-muted mt-0.5">
                 镜像构建产生的中间层缓存，清除不会破坏任何运行中的容器。
               </div>
             </div>
             <button
               type="button"
-              class="btn btn-xs border-amber-500/40 text-amber-300 hover:bg-amber-500/10 w-full"
+              class="btn btn-xs border-warning/40 text-warning hover:bg-warning/10 w-full"
               :disabled="pruning"
               @click="executePrune('builder', '构建缓存清理 (docker builder prune -a)')"
             >
-              ⚡ 清理构建缓存
+              <AppIcon name="zap" :size="14" /> 清理构建缓存
             </button>
           </div>
 
           <!-- 2. 本地镜像 Images -->
-          <div class="panel p-3.5 flex flex-col justify-between gap-3 border-cyber-line/60">
+          <div class="panel p-3.5 flex flex-col justify-between gap-3 border-line-subtle/60">
             <div class="flex flex-col gap-1.5">
               <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                  <span>📦</span> 本地 Docker 镜像
+                <span class="text-xs font-semibold text-fg-primary flex items-center gap-1.5">
+                  <AppIcon name="package" :size="16" /> 本地 Docker 镜像
                 </span>
-                <span class="badge text-[10px] border-cyan-500/40 text-cyan-300">
+                <span class="badge text-xs border-action/40 text-action-soft">
                   {{ diskUsage?.images?.activeCount || 0 }} 活跃 / {{ diskUsage?.images?.totalCount || 0 }} 总数
                 </span>
               </div>
               <div class="flex items-baseline justify-between mt-1">
-                <span class="text-xs text-slate-400">占用大小:</span>
-                <span class="font-mono text-sm font-semibold text-cyan-300">
+                <span class="text-xs text-fg-secondary">占用大小:</span>
+                <span class="font-mono text-sm font-semibold text-action-soft">
                   {{ formatBytes(diskUsage?.images?.totalBytes) }}
                 </span>
               </div>
               <div class="flex items-baseline justify-between">
-                <span class="text-xs text-slate-400">可安全回收:</span>
-                <span class="font-mono text-xs font-semibold text-emerald-400">
+                <span class="text-xs text-fg-secondary">可安全回收:</span>
+                <span class="font-mono text-xs font-semibold text-success">
                   {{ formatBytes(diskUsage?.images?.reclaimableBytes) }}
                 </span>
               </div>
-              <div class="text-[11px] text-slate-500 mt-0.5">
+              <div class="text-xs text-fg-muted mt-0.5">
                 未被任何运行或停止容器引用的历史无用镜像与悬空层。
               </div>
             </div>
             <button
               type="button"
-              class="btn btn-xs hover:border-cyan-500/40 text-cyan-300 w-full"
+              class="btn btn-xs hover:border-action/40 text-action-soft w-full"
               :disabled="pruning"
               @click="executePrune('images', '闲置镜像清理 (docker image prune -a)')"
             >
-              ⚡ 清理闲置镜像
+              <AppIcon name="zap" :size="14" /> 清理闲置镜像
             </button>
           </div>
 
           <!-- 3. 容器实例 Containers -->
-          <div class="panel p-3.5 flex flex-col justify-between gap-3 border-cyber-line/60">
+          <div class="panel p-3.5 flex flex-col justify-between gap-3 border-line-subtle/60">
             <div class="flex flex-col gap-1.5">
               <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                  <span>🐳</span> 容器实例写层
+                <span class="text-xs font-semibold text-fg-primary flex items-center gap-1.5">
+                  <AppIcon name="box" :size="16" /> 容器实例写层
                 </span>
-                <span class="badge text-[10px]" :class="(diskUsage?.containers?.totalCount - diskUsage?.containers?.activeCount) > 0 ? 'border-amber-500/40 text-amber-300' : 'border-slate-700 text-slate-500'">
+                <span class="badge text-xs" :class="(diskUsage?.containers?.totalCount - diskUsage?.containers?.activeCount) > 0 ? 'border-warning/40 text-warning' : 'border-line-strong text-fg-muted'">
                   {{ diskUsage?.containers?.activeCount || 0 }} 运行 / {{ diskUsage?.containers?.totalCount || 0 }} 总数
                 </span>
               </div>
               <div class="flex items-baseline justify-between mt-1">
-                <span class="text-xs text-slate-400">可写层大小:</span>
-                <span class="font-mono text-sm font-semibold text-cyan-300">
+                <span class="text-xs text-fg-secondary">可写层大小:</span>
+                <span class="font-mono text-sm font-semibold text-action-soft">
                   {{ formatBytes(diskUsage?.containers?.totalBytes) }}
                 </span>
               </div>
               <div class="flex items-baseline justify-between">
-                <span class="text-xs text-slate-400">停止容器可回收:</span>
-                <span class="font-mono text-xs font-semibold text-emerald-400">
+                <span class="text-xs text-fg-secondary">停止容器可回收:</span>
+                <span class="font-mono text-xs font-semibold text-success">
                   {{ formatBytes(diskUsage?.containers?.reclaimableBytes) }}
                 </span>
               </div>
-              <div class="text-[11px] text-slate-500 mt-0.5">
+              <div class="text-xs text-fg-muted mt-0.5">
                 已退出（Exited）的历史临时容器写层，清理后不可恢复。
               </div>
             </div>
             <button
               type="button"
-              class="btn btn-xs hover:border-slate-500/40 text-slate-300 w-full"
+              class="btn btn-xs hover:border-line-control/40 text-fg-secondary w-full"
               :disabled="pruning"
               @click="executePrune('containers', '停止容器清理 (docker container prune)')"
             >
-              ⚡ 清理已停止容器
+              <AppIcon name="zap" :size="14" /> 清理已停止容器
             </button>
           </div>
 
           <!-- 4. 本地数据卷 Volumes -->
-          <div class="panel p-3.5 flex flex-col justify-between gap-3 border-cyber-line/60">
+          <div class="panel p-3.5 flex flex-col justify-between gap-3 border-line-subtle/60">
             <div class="flex flex-col gap-1.5">
               <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                  <span>💽</span> 本地数据卷 (Volumes)
+                <span class="text-xs font-semibold text-fg-primary flex items-center gap-1.5">
+                  <AppIcon name="disk" :size="16" /> 本地数据卷 (Volumes)
                 </span>
-                <span class="badge text-[10px] border-slate-700 text-slate-400">
+                <span class="badge text-xs border-line-strong text-fg-secondary">
                   {{ diskUsage?.localVolumes?.activeCount || 0 }} 在用 / {{ diskUsage?.localVolumes?.totalCount || 0 }} 卷
                 </span>
               </div>
               <div class="flex items-baseline justify-between mt-1">
-                <span class="text-xs text-slate-400">数据卷大小:</span>
-                <span class="font-mono text-sm font-semibold text-cyan-300">
+                <span class="text-xs text-fg-secondary">数据卷大小:</span>
+                <span class="font-mono text-sm font-semibold text-action-soft">
                   {{ formatBytes(diskUsage?.localVolumes?.totalBytes) }}
                 </span>
               </div>
               <div class="flex items-baseline justify-between">
-                <span class="text-xs text-slate-400">无主卷可回收:</span>
-                <span class="font-mono text-xs font-semibold text-emerald-400">
+                <span class="text-xs text-fg-secondary">无主卷可回收:</span>
+                <span class="font-mono text-xs font-semibold text-success">
                   {{ formatBytes(diskUsage?.localVolumes?.reclaimableBytes) }}
                 </span>
               </div>
-              <div class="text-[11px] text-slate-500 mt-0.5">
+              <div class="text-xs text-fg-muted mt-0.5">
                 未关联任何容器的孤立数据卷，清理前请确认无持久化数据。
               </div>
             </div>
             <button
               type="button"
-              class="btn btn-xs hover:border-rose-500/40 text-rose-300 w-full"
+              class="btn btn-xs hover:border-danger/40 text-danger w-full"
               :disabled="pruning"
               @click="executePrune('volumes', '无主数据卷清理 (docker volume prune)')"
             >
-              ⚡ 清理无主数据卷
+              <AppIcon name="zap" :size="14" /> 清理无主数据卷
             </button>
           </div>
         </div>
       </div>
 
       <!-- 清理执行日志弹窗 -->
-      <div v-if="showPruneModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-        <div class="panel max-w-2xl w-full max-h-[80vh] flex flex-col border-cyan-500/40 shadow-2xl">
-          <div class="p-3.5 border-b border-cyber-line/50 flex items-center justify-between">
-            <span class="font-display font-semibold text-slate-100 text-sm flex items-center gap-2">
-              <span v-if="pruning" class="inline-block animate-spin">🔄</span>
+      <div v-if="showPruneModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="清理执行日志">
+        <div class="panel max-w-2xl w-full max-h-[80vh] flex flex-col border-action/40 shadow-2xl">
+          <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between">
+            <span class="font-display font-semibold text-fg-primary text-sm flex items-center gap-2">
+              <AppIcon v-if="pruning" class="inline-block animate-spin" name="refresh" :size="16" />
               <span>{{ pruneActionName }} 执行日志</span>
             </span>
-            <button type="button" class="btn btn-xs" :disabled="pruning" @click="showPruneModal = false">✕ 关闭</button>
+            <button type="button" class="btn btn-xs" :disabled="pruning" @click="showPruneModal = false"><AppIcon name="close" :size="14" /> 关闭</button>
           </div>
-          <div class="p-4 flex-1 overflow-auto bg-black/50">
-            <pre class="font-mono text-xs text-slate-300 whitespace-pre-wrap leading-relaxed select-text">{{ pruneOutput }}</pre>
+          <div class="p-4 flex-1 overflow-auto bg-surface-sunken">
+            <pre class="font-mono text-xs text-fg-secondary whitespace-pre-wrap leading-relaxed select-text">{{ pruneOutput }}</pre>
           </div>
-          <div class="p-3 border-t border-cyber-line/50 flex justify-end gap-2">
+          <div class="p-3 border-t border-line-subtle/50 flex justify-end gap-2">
             <button type="button" class="btn btn-xs btn-primary" :disabled="pruning" @click="showPruneModal = false">完成</button>
           </div>
         </div>

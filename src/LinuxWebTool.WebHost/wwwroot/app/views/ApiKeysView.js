@@ -3,9 +3,11 @@ import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { copyText, formatTime } from '../utils/format.js';
+import AppIcon from '../components/AppIcon.js';
 
 export default defineComponent({
   name: 'ApiKeysView',
+  components: { AppIcon },
   setup() {
     const keys = ref([]);
     const availableHosts = ref([]);
@@ -668,8 +670,7 @@ export default defineComponent({
       }
     }
 
-    function openCustomPolicyModal() {
-      Object.assign(customPolicyForm, {
+    function openCustomPolicyModal() { Object.assign(customPolicyForm, {
         id: null,
         name: '',
         description: '',
@@ -984,17 +985,17 @@ export default defineComponent({
     <div class="flex flex-col gap-4">
       <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
-          <h1 class="text-xl font-semibold text-slate-100 flex items-center gap-2">
+          <h1 class="text-xl font-semibold text-fg-primary flex items-center gap-2">
             API Key 与 MCP 权限矩阵
-            <span class="badge border-cyan-500/40 text-cyan-400 bg-cyan-950/30">安全凭据</span>
+            <span class="badge border-action/40 text-action-soft bg-action/15">安全凭据</span>
           </h1>
-          <p class="text-xs text-slate-400 mt-1">
+          <p class="text-xs text-fg-secondary mt-1">
             对外提供原子级 API Key 授权机制，支持精细控制 REST API 与 MCP (Model Context Protocol) 协议通道以及二级工具树状独立勾选。
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button class="btn btn-secondary" @click="openTemplateManager()">
-            <span>🛡️ 策略模板库 ({{ policyTemplates.length }})</span>
+            <span><AppIcon name="shield" :size="14" /> 策略模板库 ({{ policyTemplates.length }})</span>
           </button>
           <button class="btn btn-secondary" @click="openGuide(null)">
             <span>客户端集成指引</span>
@@ -1007,16 +1008,16 @@ export default defineComponent({
 
       <!-- 密钥列表 -->
       <div class="panel p-4 flex flex-col gap-3">
-        <div v-if="loading && keys.length === 0" class="text-sm text-slate-400 py-8 text-center">
+        <div v-if="loading && keys.length === 0" class="text-sm text-fg-secondary py-8 text-center">
           加载中...
         </div>
-        <div v-else-if="keys.length === 0" class="text-sm text-slate-400 py-12 text-center">
+        <div v-else-if="keys.length === 0" class="text-sm text-fg-secondary py-12 text-center">
           暂无 API Key，请点击右上角新建。
         </div>
         <div v-else class="overflow-x-auto list-viewport">
           <table class="w-full text-left text-xs border-collapse min-w-[54rem]">
             <thead>
-              <tr class="border-b border-slate-700/50 text-slate-400 font-medium">
+              <tr class="border-b border-line-strong/50 text-fg-secondary font-medium">
                 <th class="py-2.5 px-3 whitespace-nowrap">名称</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">前缀 / 标识</th>
                 <th class="py-2.5 px-3 whitespace-nowrap">通道权限</th>
@@ -1029,77 +1030,77 @@ export default defineComponent({
                 <th class="py-2.5 px-3 text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-800/60">
-              <tr v-for="k in keys" :key="k.id" class="hover:bg-slate-800/30 transition-colors">
-                <td class="py-2.5 px-3 font-medium text-slate-200">
+            <tbody class="divide-y divide-line-subtle/60">
+              <tr v-for="k in keys" :key="k.id" class="hover:bg-surface-2/30 transition-colors">
+                <td class="py-2.5 px-3 font-medium text-fg-primary">
                   {{ k.name }}
                 </td>
                 <td class="py-2.5 px-3">
-                  <span class="font-mono text-cyan-300 bg-cyan-950/40 px-1.5 py-0.5 rounded border border-cyan-800/40">
+                  <span class="font-mono text-action-soft bg-action/15 px-1.5 py-0.5 rounded border border-action/40">
                     {{ k.keyPrefix }}...
                   </span>
                 </td>
                 <td class="py-2.5 px-3">
                   <div class="flex items-center gap-1.5">
-                    <span v-if="k.allowApi" class="badge border-cyan-500/40 text-cyan-300 bg-cyan-950/30">API</span>
-                    <span v-if="k.allowMcp" class="badge border-purple-500/40 text-purple-300 bg-purple-950/30">MCP</span>
+                    <span v-if="k.allowApi" class="badge border-action/40 text-action-soft bg-action/15">API</span>
+                    <span v-if="k.allowMcp" class="badge border-accent/40 text-accent-soft bg-accent-surface30">MCP</span>
                   </div>
                 </td>
                 <td class="py-2.5 px-3">
                   <div v-if="k.policyTemplateIds && k.policyTemplateIds.length > 0" class="flex flex-wrap items-center gap-1">
                     <span v-for="tid in k.policyTemplateIds" :key="tid"
-                          class="badge border-cyan-500/40 text-cyan-300 bg-cyan-950/40 font-mono text-[11px]"
+                          class="badge border-action/40 text-action-soft bg-action/15 font-mono text-xs"
                           :title="getTemplateDescription(tid)">
                       🛡️ {{ getTemplateName(tid) }}
                     </span>
                   </div>
-                  <span v-else class="text-slate-500 text-[11px]">未挂载</span>
+                  <span v-else class="text-fg-muted text-xs">未挂载</span>
                 </td>
                 <td class="py-2.5 px-3">
                   <div class="flex flex-wrap items-center gap-1">
-                    <span v-if="k.allowTerminal" class="badge border-emerald-500/40 text-emerald-300 bg-emerald-950/30">
+                    <span v-if="k.allowTerminal" class="badge border-success/40 text-success bg-success/10">
                       指令 ({{ getCommandScopeLabel(k) }})
                     </span>
-                    <span v-if="k.allowSchedules" class="badge border-blue-500/40 text-blue-300 bg-blue-950/30">工作流/调度</span>
-                    <span v-if="k.allowFiles" class="badge border-amber-500/40 text-amber-300 bg-amber-950/30">文件</span>
-                    <span v-if="k.allowTranscode" class="badge border-rose-500/40 text-rose-300 bg-rose-950/30">转码</span>
-                    <span v-if="k.allowGateway" class="badge border-indigo-500/40 text-indigo-300 bg-indigo-950/30">网关</span>
-                    <span v-if="k.allowRemoteHosts" class="badge border-teal-500/40 text-teal-300 bg-teal-950/30">
+                    <span v-if="k.allowSchedules" class="badge border-info/40 text-info bg-info/10">工作流/调度</span>
+                    <span v-if="k.allowFiles" class="badge border-warning/40 text-warning bg-warning/10">文件</span>
+                    <span v-if="k.allowTranscode" class="badge border-danger/40 text-danger bg-danger/10">转码</span>
+                    <span v-if="k.allowGateway" class="badge border-info/40 text-info bg-info/10">网关</span>
+                    <span v-if="k.allowRemoteHosts" class="badge border-action/40 text-action-soft bg-action/10">
                       主机 ({{ getHostScopeLabel(k) }})
                     </span>
                   </div>
                 </td>
                 <td class="py-2.5 px-3">
-                  <span v-if="k.allowMcp && k.allowedTools && k.allowedTools.length > 0" class="badge border-purple-500/40 text-purple-300 bg-purple-950/40 font-mono">
+                  <span v-if="k.allowMcp && k.allowedTools && k.allowedTools.length > 0" class="badge border-accent/40 text-accent-soft bg-accent-surface40 font-mono">
                     已勾选 {{ k.allowedTools.length }} 工具
                   </span>
-                  <span v-else-if="k.allowMcp" class="text-slate-400 text-[11px]">
+                  <span v-else-if="k.allowMcp" class="text-fg-secondary text-xs">
                     全部可用工具
                   </span>
-                  <span v-else class="text-slate-600 text-[11px]">
+                  <span v-else class="text-fg-muted text-xs">
                     未开放
                   </span>
                 </td>
                 <td class="py-2.5 px-3">
-                  <span :class="k.isEnabled ? 'text-emerald-400' : 'text-slate-500'">
+                  <span :class="k.isEnabled ? 'text-success' : 'text-fg-muted'">
                     ● {{ k.isEnabled ? '正常' : '已禁用' }}
                   </span>
                 </td>
-                <td class="py-2.5 px-3 text-slate-400">
+                <td class="py-2.5 px-3 text-fg-secondary">
                   {{ k.lastUsedAt ? formatTime(k.lastUsedAt) : '从未使用' }}
                 </td>
-                <td class="py-2.5 px-3 text-slate-400">
+                <td class="py-2.5 px-3 text-fg-secondary">
                   {{ k.expiresAt ? formatTime(k.expiresAt) : '永久有效' }}
                 </td>
                 <td class="py-2.5 px-3 text-right">
                   <div class="flex items-center justify-end gap-1.5">
                     <button class="btn btn-xs" @click="openGuide(k)">集成</button>
                     <button class="btn btn-xs" @click="openEdit(k)">编辑</button>
-                    <button class="btn btn-xs text-cyan-400 hover:text-cyan-300" @click="openClone(k)" title="基于此密钥配置克隆新密钥">克隆</button>
-                    <button class="btn btn-xs" :class="k.isEnabled ? 'text-amber-400' : 'text-emerald-400'" @click="toggleKey(k)">
+                    <button class="btn btn-xs text-action hover:text-action-soft" @click="openClone(k)" title="基于此密钥配置克隆新密钥">克隆</button>
+                    <button class="btn btn-xs" :class="k.isEnabled ? 'text-warning' : 'text-success'" @click="toggleKey(k)">
                       {{ k.isEnabled ? '禁用' : '启用' }}
                     </button>
-                    <button class="btn btn-xs text-rose-400 hover:text-rose-300" @click="removeKey(k)">删除</button>
+                    <button class="btn btn-xs text-danger hover:text-danger" @click="removeKey(k)">删除</button>
                   </div>
                 </td>
               </tr>
@@ -1109,37 +1110,37 @@ export default defineComponent({
       </div>
 
       <!-- 新建 / 编辑弹窗 -->
-      <div v-if="showModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-3xl p-5 flex flex-col gap-4 border-slate-700 max-h-[92vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base flex items-center gap-2">
+      <div v-if="showModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="Unified Permission Matrix">
+        <div class="panel w-full max-w-3xl p-5 flex flex-col gap-4 border-line-strong max-h-[92vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base flex items-center gap-2">
               <span>{{ isEdit ? '编辑 API Key 权限' : (isClone ? '克隆 API Key (复制配置)' : '新建 API Key') }}</span>
-              <span class="text-xs font-normal text-slate-400 font-mono">Unified Permission Matrix</span>
+              <span class="text-xs font-normal text-fg-secondary font-mono">Unified Permission Matrix</span>
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <!-- 克隆提示横幅 -->
-          <div v-if="isClone" class="p-2.5 rounded bg-cyan-950/40 border border-cyan-800/40 text-cyan-300 text-xs flex items-center gap-2">
-            <span>📋 已自动载入原密钥「<strong class="text-cyan-200">{{ clonedFromName }}</strong>」的全部通道、权限矩阵及细粒度工具授权，可直接保存生成新密钥。</span>
+          <div v-if="isClone" class="p-2.5 rounded bg-action/15 border border-action/40 text-action-soft text-xs flex items-center gap-2">
+            <span>📋 已自动载入原密钥「<strong class="text-action-soft">{{ clonedFromName }}</strong>」的全部通道、权限矩阵及细粒度工具授权，可直接保存生成新密钥。</span>
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-400 mb-1">密钥名称 <span class="text-rose-400">*</span></label>
+                <label class="block text-fg-secondary mb-1">密钥名称 <span class="text-danger">*</span></label>
                 <input v-model="form.name" class="input" placeholder="例如：Claude MCP 本地助手 / 外部运维监控" />
               </div>
 
               <div>
                 <div class="flex items-center justify-between mb-1">
-                  <label class="text-slate-400">过期时间（留空表示永久有效）</label>
-                  <div class="flex items-center gap-1 text-[10px]">
-                    <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors" @click="setExpiryPreset(7)">+7天</button>
-                    <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors" @click="setExpiryPreset(30)">+30天</button>
-                    <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors" @click="setExpiryPreset(90)">+90天</button>
-                    <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors" @click="setExpiryPreset(365)">+1年</button>
-                    <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 transition-colors" @click="setExpiryPreset(0)">永久</button>
+                  <label class="text-fg-secondary">过期时间（留空表示永久有效）</label>
+                  <div class="flex items-center gap-1 text-xs">
+                    <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-fg-secondary transition-colors" @click="setExpiryPreset(7)">+7天</button>
+                    <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-fg-secondary transition-colors" @click="setExpiryPreset(30)">+30天</button>
+                    <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-fg-secondary transition-colors" @click="setExpiryPreset(90)">+90天</button>
+                    <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-fg-secondary transition-colors" @click="setExpiryPreset(365)">+1年</button>
+                    <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-action transition-colors" @click="setExpiryPreset(0)">永久</button>
                   </div>
                 </div>
                 <input v-model="form.expiresAt" type="datetime-local" class="input w-full" />
@@ -1147,66 +1148,66 @@ export default defineComponent({
             </div>
 
             <!-- 协议通道权限 -->
-            <div class="border-t border-slate-800/80 pt-3">
-              <label class="block font-medium text-slate-300 mb-2">协议通道权限 (Channel Scope)</label>
+            <div class="border-t border-line-subtle/80 pt-3">
+              <label class="block font-medium text-fg-secondary mb-2">协议通道权限 (Channel Scope)</label>
               <div class="grid grid-cols-2 gap-2">
-                <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                  <input type="checkbox" v-model="form.allowApi" class="accent-cyan-500" />
+                <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                  <input type="checkbox" v-model="form.allowApi" class="accent-action" />
                   <div>
-                    <span class="text-slate-200 font-medium">允许 REST API 访问</span>
-                    <span class="text-slate-500 text-[11px] block">标准 HTTP JSON API 接口调用</span>
+                    <span class="text-fg-primary font-medium">允许 REST API 访问</span>
+                    <span class="text-fg-muted text-xs block">标准 HTTP JSON API 接口调用</span>
                   </div>
                 </label>
-                <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                  <input type="checkbox" v-model="form.allowMcp" class="accent-purple-500" />
+                <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                  <input type="checkbox" v-model="form.allowMcp" class="accent-accent" />
                   <div>
-                    <span class="text-slate-200 font-medium">允许 MCP 协议访问</span>
-                    <span class="text-slate-500 text-[11px] block">用于 Claude / Cursor / AI Agent 工具调用</span>
+                    <span class="text-fg-primary font-medium">允许 MCP 协议访问</span>
+                    <span class="text-fg-muted text-xs block">用于 Claude / Cursor / AI Agent 工具调用</span>
                   </div>
                 </label>
               </div>
             </div>
 
             <!-- 统一安全策略组模板挂载 (Security Policy Firewalls) -->
-            <div class="border-t border-slate-800/80 pt-3 flex flex-col gap-2.5">
+            <div class="border-t border-line-subtle/80 pt-3 flex flex-col gap-2.5">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <label class="block font-medium text-slate-200 text-sm flex items-center gap-2">
+                  <label class="block font-medium text-fg-primary text-sm flex items-center gap-2">
                     <span>🛡️ 安全策略组与防护盾 (Security Policies)</span>
-                    <span class="badge border-cyan-500/40 text-cyan-400 bg-cyan-950/30">Tier 4 防护</span>
+                    <span class="badge border-action/40 text-action-soft bg-action/15">Tier 4 防护</span>
                   </label>
-                  <p class="text-[11px] text-slate-400 mt-0.5">
+                  <p class="text-xs text-fg-secondary mt-0.5">
                     采用类云防火墙/安全组模板机制，对执行指令白名单、子 Shell、命令拼接及高危容器特权进行零信任防御。支持多选组合生效。
                   </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" class="btn btn-xs hover:border-cyan-500/50 text-cyan-300" @click="openCustomPolicyModal()">
+                  <button type="button" class="btn btn-xs hover:border-action/50 text-action-soft" @click="openCustomPolicyModal()">
                     + 新建自定义策略
                   </button>
-                  <button type="button" class="btn btn-xs hover:border-purple-500/50 text-purple-300" @click="openSimulateModal()">
-                    🧪 策略模拟沙箱
+                  <button type="button" class="btn btn-xs hover:border-accent/50 text-accent-soft" @click="openSimulateModal()">
+                    <AppIcon name="activity" :size="14" /> 策略模拟沙箱
                   </button>
                 </div>
               </div>
 
-              <div v-if="policyTemplates.length === 0" class="text-xs text-slate-500 py-2">
+              <div v-if="policyTemplates.length === 0" class="text-xs text-fg-muted py-2">
                 暂无策略模板
               </div>
               <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1">
                 <label v-for="tpl in policyTemplates" :key="tpl.id"
                        class="flex items-start gap-2.5 p-2.5 rounded border transition-colors cursor-pointer select-none text-xs min-w-0 overflow-hidden"
-                       :class="form.policyTemplateIds.includes(tpl.id) ? 'bg-cyan-950/25 border-cyan-500/50' : 'bg-slate-900/40 border-slate-800 hover:border-slate-700'">
-                  <input type="checkbox" :value="tpl.id" v-model="form.policyTemplateIds" @change="onPolicyTemplateToggle(tpl.id)" class="accent-cyan-500 mt-0.5 cursor-pointer" />
+                       :class="form.policyTemplateIds.includes(tpl.id) ? 'bg-action/15 border-action/50' : 'bg-surface-1/40 border-line-subtle hover:border-line-strong'">
+                  <input type="checkbox" :value="tpl.id" v-model="form.policyTemplateIds" @change="onPolicyTemplateToggle(tpl.id)" class="accent-action mt-0.5 cursor-pointer" />
                   <div class="flex flex-col gap-1 flex-1 min-w-0">
                     <div class="flex items-center justify-between gap-1.5">
-                      <span class="font-medium text-slate-200 truncate">{{ tpl.name }}</span>
-                      <span class="badge text-[10px] py-0 px-1" :class="tpl.isBuiltin ? 'border-blue-500/40 text-blue-300 bg-blue-950/30' : 'border-amber-500/40 text-amber-300 bg-amber-950/30'">
+                      <span class="font-medium text-fg-primary truncate">{{ tpl.name }}</span>
+                      <span class="badge text-xs py-0 px-1" :class="tpl.isBuiltin ? 'border-info/40 text-info bg-info/10' : 'border-warning/40 text-warning bg-warning/10'">
                         {{ tpl.isBuiltin ? '官方内置' : '自定义' }}
                       </span>
                     </div>
-                    <p class="text-[11px] text-slate-400 line-clamp-2">{{ tpl.description || '暂无描述' }}</p>
+                    <p class="text-xs text-fg-secondary line-clamp-2">{{ tpl.description || '暂无描述' }}</p>
                     <div class="flex flex-wrap items-center gap-1 mt-0.5">
-                      <span v-for="(ruleTag, idx) in getTemplateTags(tpl)" :key="idx" class="badge text-[10px] py-0.5 px-1.5 border-slate-700 text-slate-300 bg-slate-800/60 font-mono max-w-full whitespace-normal break-all text-left leading-tight">
+                      <span v-for="(ruleTag, idx) in getTemplateTags(tpl)" :key="idx" class="badge text-xs py-0.5 px-1.5 border-line-strong text-fg-secondary bg-surface-2/60 font-mono max-w-full whitespace-normal break-all text-left leading-tight">
                         {{ ruleTag }}
                       </span>
                     </div>
@@ -1216,49 +1217,49 @@ export default defineComponent({
             </div>
 
             <!-- 统一业务模块与 MCP 二级工具树状列表 (Unified Permission Tree) -->
-            <div class="border-t border-slate-800/80 pt-3 flex flex-col gap-2.5">
+            <div class="border-t border-line-subtle/80 pt-3 flex flex-col gap-2.5">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <label class="block font-medium text-slate-200 text-sm">
+                  <label class="block font-medium text-fg-primary text-sm">
                     业务权限与 MCP 工具树状矩阵 (Unified Permission Tree)
                   </label>
-                  <p class="text-[11px] text-slate-400 mt-0.5">
+                  <p class="text-xs text-fg-secondary mt-0.5">
                     采用分级树状模型统一管理各业务模块准入与二级具体工具暴露，支持按协议过滤、关键词检索及快捷安全策略。
                   </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" class="btn btn-xs hover:border-cyan-500/50" @click="selectAll()">全选全部</button>
-                  <button type="button" class="btn btn-xs hover:border-sky-500/50 text-sky-400" @click="selectStandardOps()">标准运维(排除高危)</button>
-                  <button type="button" class="btn btn-xs hover:border-emerald-500/50 text-emerald-400" @click="selectReadOnly()">只读探测</button>
-                  <button type="button" class="btn btn-xs hover:border-slate-600 text-slate-400" @click="clearAll()">清空</button>
-                  <button type="button" class="btn btn-xs text-slate-400" @click="toggleExpandAll()">全部展开/折叠</button>
+                  <button type="button" class="btn btn-xs hover:border-action/50" @click="selectAll()">全选全部</button>
+                  <button type="button" class="btn btn-xs hover:border-info/50 text-info" @click="selectStandardOps()">标准运维(排除高危)</button>
+                  <button type="button" class="btn btn-xs hover:border-success/50 text-success" @click="selectReadOnly()">只读探测</button>
+                  <button type="button" class="btn btn-xs hover:border-line-strong text-fg-secondary" @click="clearAll()">清空</button>
+                  <button type="button" class="btn btn-xs text-fg-secondary" @click="toggleExpandAll()">全部展开/折叠</button>
                 </div>
               </div>
 
               <!-- 树状搜索与协议过滤器栏 -->
-              <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2 rounded-lg bg-slate-950/70 border border-slate-800">
+              <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2 rounded-lg bg-surface-0/70 border border-line-subtle">
                 <div class="flex-1 relative">
                   <input v-model="scopeSearchKeyword"
                          placeholder="搜索模块名称、#code、MCP 工具名或功能描述..."
                          class="input text-xs w-full pl-8" />
-                  <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs">🔍</span>
+                  <AppIcon class="absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-muted text-xs" name="search" :size="16" />
                 </div>
-                <div class="flex items-center gap-1 shrink-0 bg-slate-900 p-0.5 rounded border border-slate-800 text-[11px]">
+                <div class="flex items-center gap-1 shrink-0 bg-surface-1 p-0.5 rounded border border-line-subtle text-xs">
                   <button type="button"
                           class="px-2 py-1 rounded transition-colors"
-                          :class="scopeProtocolFilter === 'all' ? 'bg-cyan-950/80 text-cyan-300 font-medium border border-cyan-800/50' : 'text-slate-400 hover:text-slate-200'"
+                          :class="scopeProtocolFilter === 'all' ? 'bg-action/15 text-action-soft font-medium border border-action/40' : 'text-fg-secondary hover:text-fg-primary'"
                           @click="scopeProtocolFilter = 'all'">
                     全部
                   </button>
                   <button type="button"
                           class="px-2 py-1 rounded transition-colors"
-                          :class="scopeProtocolFilter === 'api' ? 'bg-cyan-950/80 text-cyan-300 font-medium border border-cyan-800/50' : 'text-slate-400 hover:text-slate-200'"
+                          :class="scopeProtocolFilter === 'api' ? 'bg-action/15 text-action-soft font-medium border border-action/40' : 'text-fg-secondary hover:text-fg-primary'"
                           @click="scopeProtocolFilter = 'api'">
                     仅 REST API
                   </button>
                   <button type="button"
                           class="px-2 py-1 rounded transition-colors"
-                          :class="scopeProtocolFilter === 'mcp' ? 'bg-purple-950/80 text-purple-300 font-medium border border-purple-800/50' : 'text-slate-400 hover:text-slate-200'"
+                          :class="scopeProtocolFilter === 'mcp' ? 'bg-accent-surface80 text-accent-soft font-medium border border-accent/40' : 'text-fg-secondary hover:text-fg-primary'"
                           @click="scopeProtocolFilter = 'mcp'">
                     仅 MCP 工具
                   </button>
@@ -1266,21 +1267,21 @@ export default defineComponent({
               </div>
 
               <!-- 树状节点滚动容器 -->
-              <div class="rounded-lg bg-slate-950/70 border border-slate-800/80 p-2.5 max-h-96 overflow-y-auto space-y-2.5">
-                <div v-if="filteredCategories.length === 0" class="text-center py-8 text-slate-500 text-xs font-mono">
+              <div class="rounded-lg bg-surface-0/70 border border-line-subtle/80 p-2.5 max-h-96 overflow-y-auto space-y-2.5">
+                <div v-if="filteredCategories.length === 0" class="text-center py-8 text-fg-muted text-xs font-mono">
                   未找到匹配的业务模块或 MCP 工具节点
                 </div>
 
                 <!-- 顶级分类卡片节点 -->
                 <div v-for="cat in filteredCategories" :key="cat.key"
-                     class="rounded-lg border border-slate-800 bg-slate-900/60 overflow-hidden">
+                     class="rounded-lg border border-line-subtle bg-surface-1/60 overflow-hidden">
                   <!-- 分类卡片标题头 (折叠切换 + 三态勾选) -->
-                  <div class="flex items-start justify-between gap-2 p-2.5 bg-slate-800/40 hover:bg-slate-800/60 transition-colors select-none">
+                  <div class="flex items-start justify-between gap-2 p-2.5 bg-surface-2/40 hover:bg-surface-2/60 transition-colors select-none">
                     <div class="flex items-start gap-2 flex-1">
                       <!-- 折叠展开按钮 -->
                       <button type="button" @click="toggleCategoryCollapse(cat.key)"
-                              class="text-slate-400 hover:text-cyan-400 text-xs mt-0.5 select-none w-4 text-center shrink-0">
-                        {{ isCategoryCollapsed(cat.key) ? '▶' : '▼' }}
+                              class="text-fg-secondary hover:text-action text-xs mt-0.5 select-none w-4 text-center shrink-0">
+                        <AppIcon :name="isCategoryCollapsed(cat.key) ? 'chevron-right' : 'chevron-down'" :size="14" />
                       </button>
 
                       <!-- 分类根节点 Checkbox (三态) -->
@@ -1288,23 +1289,23 @@ export default defineComponent({
                              :checked="isCategoryFullyChecked(cat)"
                              :indeterminate="isCategoryIndeterminate(cat)"
                              @change="toggleCategoryNode(cat)"
-                             class="mt-0.5 accent-cyan-500 cursor-pointer shrink-0" />
+                             class="mt-0.5 accent-action cursor-pointer shrink-0" />
 
                       <div class="flex-1 cursor-pointer" @click="toggleCategoryCollapse(cat.key)">
-                        <div class="font-medium text-slate-200 flex items-center gap-2 flex-wrap">
+                        <div class="font-medium text-fg-primary flex items-center gap-2 flex-wrap">
                           <span>{{ cat.name }}</span>
-                          <span class="text-[10px] font-mono text-cyan-400 bg-cyan-950/40 px-1.5 py-0.2 rounded border border-cyan-800/40">#{{ cat.key }}</span>
-                          <span v-if="cat.moduleCode" class="text-[10px] font-mono text-slate-400 bg-slate-800 px-1.5 py-0.2 rounded">🏷️ {{ cat.moduleCode }}</span>
+                          <span class="text-xs font-mono text-action-soft bg-action/15 px-1.5 py-0.2 rounded border border-action/40">#{{ cat.key }}</span>
+                          <span v-if="cat.moduleCode" class="text-xs font-mono text-fg-secondary bg-surface-2 px-1.5 py-0.2 rounded">🏷️ {{ cat.moduleCode }}</span>
                         </div>
-                        <div class="text-[11px] text-slate-400 mt-0.5 leading-relaxed">{{ cat.description }}</div>
+                        <div class="text-xs text-fg-secondary mt-0.5 leading-relaxed">{{ cat.description }}</div>
                       </div>
                     </div>
 
                     <!-- 协议类型徽标与选中计数 -->
                     <div class="flex items-center gap-1.5 shrink-0">
-                      <span v-if="cat.supportsApi" class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-950/40 text-cyan-300 border border-cyan-800/40">API</span>
-                      <span v-if="cat.supportsMcp" class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-950/40 text-purple-300 border border-purple-800/40">MCP</span>
-                      <span v-if="cat.tools && cat.tools.length > 0" class="text-[10px] font-mono text-slate-400 bg-slate-800/70 px-1.5 py-0.5 rounded ml-1">
+                      <span v-if="cat.supportsApi" class="px-1.5 py-0.5 rounded text-xs font-mono bg-action/15 text-action-soft border border-action/40">API</span>
+                      <span v-if="cat.supportsMcp" class="px-1.5 py-0.5 rounded text-xs font-mono bg-accent-surface40 text-accent-soft border border-accent/40">MCP</span>
+                      <span v-if="cat.tools && cat.tools.length > 0" class="text-xs font-mono text-fg-secondary bg-surface-2/70 px-1.5 py-0.5 rounded ml-1">
                         {{ getCategorySelectedCount(cat) }} / {{ cat.tools.length }}
                       </span>
                     </div>
@@ -1312,28 +1313,28 @@ export default defineComponent({
 
                   <!-- 预设指令专用范围约束嵌入项 (Command Scoping) -->
                   <div v-if="(cat.key === 'terminal' || cat.key === 'commands' || cat.moduleCode === 'terminal' || cat.moduleCode === 'commands') && !isCategoryCollapsed(cat.key)"
-                       class="px-3 py-2 bg-emerald-950/20 border-t border-emerald-800/30 flex flex-col gap-2">
+                       class="px-3 py-2 bg-success/10 border-t border-success/40 flex flex-col gap-2">
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div class="flex flex-wrap items-center gap-2">
-                        <span class="font-medium text-emerald-300 text-xs">⚡ 授权指令范围约束 (Command Scoping)</span>
-                        <span class="badge border-emerald-500/40 text-emerald-300 bg-emerald-950/40 text-[10px] font-mono">
+                        <span class="font-medium text-success text-xs">⚡ 授权指令范围约束 (Command Scoping)</span>
+                        <span class="badge border-success/40 text-success bg-success/10 text-xs font-mono">
                           {{ form.commandScopeMode === 'all' ? '全部可用指令' : '已选 ' + form.selectedCommandIds.length + ' / ' + availableCommands.length + ' 条' }}
                         </span>
                       </div>
                       <div class="flex items-center gap-3 text-xs">
                         <label class="flex items-center gap-1.5 cursor-pointer">
-                          <input type="radio" value="all" v-model="form.commandScopeMode" class="accent-emerald-500" />
-                          <span class="text-slate-300">允许全部指令与快捷执行</span>
+                          <input type="radio" value="all" v-model="form.commandScopeMode" class="accent-success" />
+                          <span class="text-fg-secondary">允许全部指令与快捷执行</span>
                         </label>
                         <label class="flex items-center gap-1.5 cursor-pointer">
-                          <input type="radio" value="custom" v-model="form.commandScopeMode" class="accent-emerald-500" />
-                          <span class="text-slate-300">仅允许指定指令 (禁用任意执行)</span>
+                          <input type="radio" value="custom" v-model="form.commandScopeMode" class="accent-success" />
+                          <span class="text-fg-secondary">仅允许指定指令 (禁用任意执行)</span>
                         </label>
                       </div>
                     </div>
 
                     <!-- 自定义指令选择器面板 -->
-                    <div v-if="form.commandScopeMode === 'custom'" class="flex flex-col gap-2 bg-slate-900/80 p-2.5 rounded border border-slate-800">
+                    <div v-if="form.commandScopeMode === 'custom'" class="flex flex-col gap-2 bg-surface-1/80 p-2.5 rounded border border-line-subtle">
                       <!-- 搜索与分组过滤栏 + 快捷批量操作 -->
                       <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
                         <div class="flex items-center gap-2 flex-1">
@@ -1344,33 +1345,33 @@ export default defineComponent({
                           </select>
                         </div>
                         <div class="flex items-center gap-1.5">
-                          <button type="button" class="btn btn-xs hover:border-emerald-500/50 text-emerald-300" @click="selectAllCommands()">全选过滤项</button>
-                          <button type="button" class="btn btn-xs hover:border-cyan-500/50 text-cyan-300" @click="invertCommandSelection()">反选</button>
-                          <button type="button" class="btn btn-xs hover:border-slate-600 text-slate-400" @click="clearAllCommands()">清空</button>
+                          <button type="button" class="btn btn-xs hover:border-success/50 text-success" @click="selectAllCommands()">全选过滤项</button>
+                          <button type="button" class="btn btn-xs hover:border-action/50 text-action-soft" @click="invertCommandSelection()">反选</button>
+                          <button type="button" class="btn btn-xs hover:border-line-strong text-fg-secondary" @click="clearAllCommands()">清空</button>
                         </div>
                       </div>
 
                       <!-- 指令选择复选框列表 -->
-                      <div v-if="availableCommands.length === 0" class="text-[11px] text-slate-500 py-3 text-center">
+                      <div v-if="availableCommands.length === 0" class="text-xs text-fg-muted py-3 text-center">
                         系统中暂无已配置的预设指令。
                       </div>
-                      <div v-else-if="filteredCommands.length === 0" class="text-[11px] text-slate-500 py-3 text-center">
+                      <div v-else-if="filteredCommands.length === 0" class="text-xs text-fg-muted py-3 text-center">
                         无匹配的指令，请调整搜索条件。
                       </div>
                       <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
                         <label v-for="cmd in filteredCommands" :key="cmd.id"
-                               class="flex items-start gap-2 p-2 rounded bg-slate-950/60 border border-slate-800/80 hover:border-emerald-500/40 cursor-pointer text-xs transition-colors"
-                               :class="form.selectedCommandIds.includes(cmd.id) ? 'bg-emerald-950/20 border-emerald-500/40' : ''">
-                          <input type="checkbox" :value="cmd.id" v-model="form.selectedCommandIds" class="accent-emerald-500 mt-0.5" />
+                               class="flex items-start gap-2 p-2 rounded bg-surface-0/60 border border-line-subtle/80 hover:border-success/40 cursor-pointer text-xs transition-colors"
+                               :class="form.selectedCommandIds.includes(cmd.id) ? 'bg-success/10 border-success/40' : ''">
+                          <input type="checkbox" :value="cmd.id" v-model="form.selectedCommandIds" class="accent-success mt-0.5" />
                           <div class="flex flex-col gap-0.5 flex-1 min-w-0">
                             <div class="flex items-center justify-between gap-1">
-                              <span class="font-medium text-slate-200 truncate">{{ cmd.name }}</span>
-                              <span class="text-[10px] text-slate-400 bg-slate-800 px-1 rounded shrink-0">{{ getGroupName(cmd.groupId) }}</span>
+                              <span class="font-medium text-fg-primary truncate">{{ cmd.name }}</span>
+                              <span class="text-xs text-fg-secondary bg-surface-2 px-1 rounded shrink-0">{{ getGroupName(cmd.groupId) }}</span>
                             </div>
-                            <div class="font-mono text-[11px] text-emerald-300/80 truncate bg-black/40 px-1 py-0.5 rounded">
+                            <div class="font-mono text-xs text-success truncate bg-surface-sunken px-1 py-0.5 rounded">
                               {{ cmd.command }}
                             </div>
-                            <div v-if="cmd.description" class="text-[11px] text-slate-500 line-clamp-1">
+                            <div v-if="cmd.description" class="text-xs text-fg-muted line-clamp-1">
                               {{ cmd.description }}
                             </div>
                           </div>
@@ -1381,31 +1382,31 @@ export default defineComponent({
 
                   <!-- 远程主机专用范围配置嵌入项 -->
                   <div v-if="cat.key === 'remote_hosts' && !isCategoryCollapsed(cat.key)"
-                       class="px-3 py-2 bg-teal-950/20 border-t border-teal-800/30 flex flex-col gap-2">
+                       class="px-3 py-2 bg-action/10 border-t border-action/40 flex flex-col gap-2">
                     <div class="flex items-center justify-between">
-                      <span class="font-medium text-teal-300 text-xs">🌐 远程主机范围约束 (Resource Scope)</span>
+                      <span class="font-medium text-action-soft text-xs">🌐 远程主机范围约束 (Resource Scope)</span>
                       <div class="flex items-center gap-3 text-xs">
                         <label class="flex items-center gap-1.5 cursor-pointer">
-                          <input type="radio" value="all" v-model="form.hostScopeMode" class="accent-teal-500" />
-                          <span class="text-slate-300">允许全部远程主机</span>
+                          <input type="radio" value="all" v-model="form.hostScopeMode" class="accent-success" />
+                          <span class="text-fg-secondary">允许全部远程主机</span>
                         </label>
                         <label class="flex items-center gap-1.5 cursor-pointer">
-                          <input type="radio" value="custom" v-model="form.hostScopeMode" class="accent-teal-500" />
-                          <span class="text-slate-300">仅允许指定服务器</span>
+                          <input type="radio" value="custom" v-model="form.hostScopeMode" class="accent-success" />
+                          <span class="text-fg-secondary">仅允许指定服务器</span>
                         </label>
                       </div>
                     </div>
 
                     <div v-if="form.hostScopeMode === 'custom'" class="flex flex-col gap-1.5">
-                      <div v-if="availableHosts.length === 0" class="text-[11px] text-slate-500 py-1">
+                      <div v-if="availableHosts.length === 0" class="text-xs text-fg-muted py-1">
                         系统中暂无已配置的远程主机。
                       </div>
                       <div v-else class="grid grid-cols-2 gap-1.5 max-h-32 overflow-y-auto pr-1">
                         <label v-for="h in availableHosts" :key="h.id"
-                               class="flex items-center gap-2 p-1.5 rounded bg-slate-900 border border-slate-800 hover:border-slate-700 cursor-pointer text-[11px]">
-                          <input type="checkbox" :value="h.id" v-model="form.selectedHostIds" class="accent-teal-500" />
-                          <span class="truncate text-slate-200 font-mono">{{ h.name }}</span>
-                          <span class="text-slate-500 text-[10px]">({{ h.host }})</span>
+                               class="flex items-center gap-2 p-1.5 rounded bg-surface-1 border border-line-subtle hover:border-line-strong cursor-pointer text-xs">
+                          <input type="checkbox" :value="h.id" v-model="form.selectedHostIds" class="accent-success" />
+                          <span class="truncate text-fg-primary font-mono">{{ h.name }}</span>
+                          <span class="text-fg-muted text-xs">({{ h.host }})</span>
                         </label>
                       </div>
                     </div>
@@ -1413,28 +1414,28 @@ export default defineComponent({
 
                   <!-- 二级 MCP 叶子工具列表 (展开后展示) -->
                   <div v-if="!isCategoryCollapsed(cat.key) && cat.tools && cat.tools.length > 0"
-                       class="p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 bg-slate-950/40 border-t border-slate-800/50">
+                       class="p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 bg-surface-0/40 border-t border-line-subtle/50">
                     <div v-for="t in cat.tools" :key="t.name"
                          @click="toggleToolNode(cat, t.name)"
                          class="flex items-start gap-2 p-2 rounded border transition-colors cursor-pointer select-none text-xs"
-                         :class="isToolChecked(t.name) ? 'bg-purple-950/20 border-purple-500/40' : 'bg-slate-900/40 border-slate-800/70 hover:border-slate-700'">
+                         :class="isToolChecked(t.name) ? 'bg-accent-surface20 border-accent/40' : 'bg-surface-1/40 border-line-subtle/70 hover:border-line-strong'">
                       <input type="checkbox"
                              :checked="isToolChecked(t.name)"
                              @change.stop="toggleToolNode(cat, t.name)"
-                             class="accent-purple-500 mt-0.5 cursor-pointer" />
+                             class="accent-accent mt-0.5 cursor-pointer" />
                       <div class="flex flex-col gap-0.5 flex-1 min-w-0">
                         <div class="flex items-center justify-between gap-1.5">
-                          <span class="font-mono font-medium text-purple-200 truncate">{{ t.name }}</span>
-                          <span class="badge whitespace-nowrap text-[10px] py-0 px-1"
+                          <span class="font-mono font-medium text-accent-soft truncate">{{ t.name }}</span>
+                          <span class="badge whitespace-nowrap text-xs py-0 px-1"
                                 :class="{
-                                  'border-emerald-500/40 text-emerald-300 bg-emerald-950/30': t.riskLevel === 'Read',
-                                  'border-sky-500/40 text-sky-300 bg-sky-950/30': t.riskLevel === 'Execute',
-                                  'border-amber-500/40 text-amber-300 bg-amber-950/30': t.riskLevel === 'Dangerous'
+                                  'border-success/40 text-success bg-success/10': t.riskLevel === 'Read',
+                                  'border-info/40 text-info bg-info/10': t.riskLevel === 'Execute',
+                                  'border-warning/40 text-warning bg-warning/10': t.riskLevel === 'Dangerous'
                                 }">
                             {{ t.riskLevel === 'Read' ? '只读' : (t.riskLevel === 'Execute' ? '执行' : '高危') }}
                           </span>
                         </div>
-                        <p class="text-[11px] text-slate-400 line-clamp-1">{{ t.description }}</p>
+                        <p class="text-xs text-fg-secondary line-clamp-1">{{ t.description }}</p>
                       </div>
                     </div>
                   </div>
@@ -1443,7 +1444,7 @@ export default defineComponent({
             </div>
           </div>
 
-          <div class="flex items-center justify-end gap-2 border-t border-slate-700/60 pt-3">
+          <div class="flex items-center justify-end gap-2 border-t border-line-strong/60 pt-3">
             <button class="btn" @click="showModal = false">取消</button>
             <button class="btn btn-primary" @click="save()">
               {{ isClone ? '立即克隆并生成' : (isEdit ? '保存更新' : '保存') }}
@@ -1453,23 +1454,23 @@ export default defineComponent({
       </div>
 
       <!-- 密钥生成成功单次明文展示弹窗 -->
-      <div v-if="showSecretModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-lg p-5 flex flex-col gap-4 border-cyan-500/50 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-cyan-300 text-base flex items-center gap-2">
+      <div v-if="showSecretModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="API Key 创建成功">
+        <div class="panel w-full max-w-lg p-5 flex flex-col gap-4 border-action/50 max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-action-soft text-base flex items-center gap-2">
               ✓ API Key 创建成功
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showSecretModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showSecretModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
-          <p class="text-xs text-amber-300 bg-amber-950/40 p-3 rounded border border-amber-600/40 leading-relaxed">
+          <p class="text-xs text-warning bg-warning/10 p-3 rounded border border-warning/40 leading-relaxed">
             ⚠️ 请立即复制并妥善保存此密钥！出于零信任安全原则，完整密钥仅在此刻展示一次，系统数据库仅存储单向哈希，后续将无法再次找回。
           </p>
 
           <div class="flex flex-col gap-1">
-            <span class="text-xs text-slate-400 font-medium">密钥名称: {{ createdKeyInfo.name }}</span>
+            <span class="text-xs text-fg-secondary font-medium">密钥名称: {{ createdKeyInfo.name }}</span>
             <div class="flex items-center gap-2 mt-1">
-              <input :value="createdKeyInfo.rawKey" readonly class="input font-mono text-cyan-300 select-all cursor-pointer" @click="$event.target.select()" />
+              <input :value="createdKeyInfo.rawKey" readonly class="input font-mono text-action-soft select-all cursor-pointer" @click="$event.target.select()" />
               <button class="btn btn-primary" @click="copyToClipboard(createdKeyInfo.rawKey)">复制</button>
             </div>
           </div>
@@ -1481,32 +1482,32 @@ export default defineComponent({
       </div>
 
       <!-- 客户端集成指引弹窗 -->
-      <div v-if="showGuideModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-2xl p-5 flex flex-col gap-4 border-slate-700 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base flex items-center gap-2">
+      <div v-if="showGuideModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="客户端接入配置指引">
+        <div class="panel w-full max-w-2xl p-5 flex flex-col gap-4 border-line-strong max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base flex items-center gap-2">
               客户端接入配置指引
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showGuideModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showGuideModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
-          <div class="flex flex-col gap-4 text-xs leading-relaxed text-slate-300">
+          <div class="flex flex-col gap-4 text-xs leading-relaxed text-fg-secondary">
             <div>
               <div class="flex items-center justify-between mb-1">
-                <h4 class="font-semibold text-cyan-300">1. REST API 调用鉴权</h4>
-                <button class="btn btn-xs hover:border-cyan-500/50 text-cyan-400" @click="copyCurlCommand()">复制命令</button>
+                <h4 class="font-semibold text-action-soft">1. REST API 调用鉴权</h4>
+                <button class="btn btn-xs hover:border-action/50 text-action" @click="copyCurlCommand()">复制命令</button>
               </div>
-              <p class="text-slate-400 mb-2">在请求 Header 中附加 <code class="text-slate-200 font-mono">X-Api-Key</code> 或 <code class="text-slate-200 font-mono">Authorization: Bearer &lt;key&gt;</code>：</p>
-              <pre class="bg-slate-950 p-2.5 rounded border border-slate-800 font-mono text-[11px] text-slate-300 overflow-x-auto">curl -H "X-Api-Key: {{ guideKey }}" {{ originUrl }}/api/RemoteHosts</pre>
+              <p class="text-fg-secondary mb-2">在请求 Header 中附加 <code class="text-fg-primary font-mono">X-Api-Key</code> 或 <code class="text-fg-primary font-mono">Authorization: Bearer &lt;key&gt;</code>：</p>
+              <pre class="bg-surface-0 p-2.5 rounded border border-line-subtle font-mono text-xs text-fg-secondary overflow-x-auto">curl -H "X-Api-Key: {{ guideKey }}" {{ originUrl }}/api/RemoteHosts</pre>
             </div>
 
             <div>
               <div class="flex items-center justify-between mb-1">
-                <h4 class="font-semibold text-purple-300">2. AI MCP Server 集成 (Cursor / Claude Desktop)</h4>
-                <button class="btn btn-xs hover:border-purple-500/50 text-purple-400" @click="copyMcpConfig()">复制配置</button>
+                <h4 class="font-semibold text-accent-soft">2. AI MCP Server 集成 (Cursor / Claude Desktop)</h4>
+                <button class="btn btn-xs hover:border-accent/50 text-accent" @click="copyMcpConfig()">复制配置</button>
               </div>
-              <p class="text-slate-400 mb-2">在客户端配置中，指定 SSE 握手端点与请求头 Header：</p>
-              <pre class="bg-slate-950 p-2.5 rounded border border-slate-800 font-mono text-[11px] text-purple-300 overflow-x-auto">{
+              <p class="text-fg-secondary mb-2">在客户端配置中，指定 SSE 握手端点与请求头 Header：</p>
+              <pre class="bg-surface-0 p-2.5 rounded border border-line-subtle font-mono text-xs text-accent-soft overflow-x-auto">{
   "mcpServers": {
     "linuxwebtool": {
       "url": "{{ originUrl }}/mcp/sse",
@@ -1519,24 +1520,24 @@ export default defineComponent({
             </div>
           </div>
 
-          <div class="flex justify-end pt-2 border-t border-slate-700/60">
+          <div class="flex justify-end pt-2 border-t border-line-strong/60">
             <button class="btn" @click="showGuideModal = false">关闭</button>
           </div>
         </div>
       </div>
 
       <!-- 策略模板库管理弹窗 -->
-      <div v-if="showTemplateModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-3xl p-5 flex flex-col gap-4 border-slate-700 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base flex items-center gap-2">
+      <div v-if="showTemplateModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="安全策略模板库 (Security Policy Firewall Templates)">
+        <div class="panel w-full max-w-3xl p-5 flex flex-col gap-4 border-line-strong max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base flex items-center gap-2">
               <span>🛡️ 安全策略模板库 (Security Policy Firewall Templates)</span>
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showTemplateModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showTemplateModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex items-center justify-between">
-            <p class="text-xs text-slate-400">
+            <p class="text-xs text-fg-secondary">
               集中维护可复用的安全防护模板，包括执行命令白名单、禁止子Shell、禁止命令拼接、容器提权拦截等。
             </p>
             <button class="btn btn-sm btn-primary" @click="openCustomPolicyModal()">
@@ -1546,120 +1547,120 @@ export default defineComponent({
 
           <div class="flex flex-col gap-2.5 max-h-[60vh] overflow-y-auto pr-1">
             <div v-for="tpl in policyTemplates" :key="tpl.id"
-                 class="p-3 rounded bg-slate-900/60 border border-slate-800 flex flex-col gap-2">
+                 class="p-3 rounded bg-surface-1/60 border border-line-subtle flex flex-col gap-2">
               <div class="flex items-center justify-between">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="font-semibold text-slate-200 text-sm">{{ tpl.name }}</span>
-                  <span class="badge text-[10px]" :class="tpl.isBuiltin ? 'border-blue-500/40 text-blue-300 bg-blue-950/30' : 'border-amber-500/40 text-amber-300 bg-amber-950/30'">
+                  <span class="font-semibold text-fg-primary text-sm">{{ tpl.name }}</span>
+                  <span class="badge text-xs" :class="tpl.isBuiltin ? 'border-info/40 text-info bg-info/10' : 'border-warning/40 text-warning bg-warning/10'">
                     {{ tpl.isBuiltin ? '官方内置' : '自定义' }}
                   </span>
-                  <span class="text-[11px] text-slate-500 font-mono">引用数: {{ tpl.usageCount || 0 }}</span>
+                  <span class="text-xs text-fg-muted font-mono">引用数: {{ tpl.usageCount || 0 }}</span>
                 </div>
                 <div>
-                  <button v-if="!tpl.isBuiltin" class="btn btn-xs text-rose-400 hover:text-rose-300" @click="deleteTemplate(tpl)">
+                  <button v-if="!tpl.isBuiltin" class="btn btn-xs text-danger hover:text-danger" @click="deleteTemplate(tpl)">
                     删除
                   </button>
-                  <span v-else class="text-[11px] text-slate-500">内置锁定</span>
+                  <span v-else class="text-xs text-fg-muted">内置锁定</span>
                 </div>
               </div>
-              <p class="text-xs text-slate-400">{{ tpl.description || '暂无描述' }}</p>
-              <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800/60">
-                <span v-for="(tag, idx) in getTemplateTags(tpl)" :key="idx" class="badge text-[10px] py-0.5 px-1.5 border-slate-700 text-slate-300 bg-slate-800/80 font-mono">
+              <p class="text-xs text-fg-secondary">{{ tpl.description || '暂无描述' }}</p>
+              <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-line-subtle/60">
+                <span v-for="(tag, idx) in getTemplateTags(tpl)" :key="idx" class="badge text-xs py-0.5 px-1.5 border-line-strong text-fg-secondary bg-surface-2/80 font-mono">
                   {{ tag }}
                 </span>
               </div>
             </div>
           </div>
 
-          <div class="flex justify-end pt-2 border-t border-slate-700/60">
+          <div class="flex justify-end pt-2 border-t border-line-strong/60">
             <button class="btn" @click="showTemplateModal = false">关闭</button>
           </div>
         </div>
       </div>
 
       <!-- 新建自定义策略模板弹窗 -->
-      <div v-if="showCustomPolicyModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-xl p-5 flex flex-col gap-4 border-slate-700 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base flex items-center gap-2">
+      <div v-if="showCustomPolicyModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="新建自定义安全策略模板">
+        <div class="panel w-full max-w-xl p-5 flex flex-col gap-4 border-line-strong max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base flex items-center gap-2">
               新建自定义安全策略模板
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showCustomPolicyModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showCustomPolicyModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
             <div>
-              <label class="block text-slate-400 mb-1">模板名称 <span class="text-rose-400">*</span></label>
+              <label class="block text-fg-secondary mb-1">模板名称 <span class="text-danger">*</span></label>
               <input v-model="customPolicyForm.name" class="input" placeholder="例如：Docker 基础管理只读策略" />
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">策略描述</label>
+              <label class="block text-fg-secondary mb-1">策略描述</label>
               <input v-model="customPolicyForm.description" class="input" placeholder="例如：仅允许查看容器状态与日志，严禁特权与修改" />
             </div>
 
-            <div class="border-t border-slate-800/80 pt-2.5">
-              <label class="block text-slate-300 font-medium mb-1.5">作用领域 (Domain Scope)</label>
+            <div class="border-t border-line-subtle/80 pt-2.5">
+              <label class="block text-fg-secondary font-medium mb-1.5">作用领域 (Domain Scope)</label>
               <div class="grid grid-cols-2 gap-2">
-                <label class="flex items-center gap-2 p-2 rounded bg-slate-900 border border-slate-800 cursor-pointer">
-                  <input type="checkbox" v-model="customPolicyForm.domainLocalCommand" class="accent-cyan-500" />
-                  <span class="text-slate-200">本地命令 (Local Command)</span>
+                <label class="flex items-center gap-2 p-2 rounded bg-surface-1 border border-line-subtle cursor-pointer">
+                  <input type="checkbox" v-model="customPolicyForm.domainLocalCommand" class="accent-action" />
+                  <span class="text-fg-primary">本地命令 (Local Command)</span>
                 </label>
-                <label class="flex items-center gap-2 p-2 rounded bg-slate-900 border border-slate-800 cursor-pointer">
-                  <input type="checkbox" v-model="customPolicyForm.domainRemoteCommand" class="accent-cyan-500" />
-                  <span class="text-slate-200">远程命令 (Remote Command)</span>
+                <label class="flex items-center gap-2 p-2 rounded bg-surface-1 border border-line-subtle cursor-pointer">
+                  <input type="checkbox" v-model="customPolicyForm.domainRemoteCommand" class="accent-action" />
+                  <span class="text-fg-primary">远程命令 (Remote Command)</span>
                 </label>
-                <label class="flex items-center gap-2 p-2 rounded bg-slate-900 border border-slate-800 cursor-pointer">
-                  <input type="checkbox" v-model="customPolicyForm.domainLocalFile" class="accent-cyan-500" />
-                  <span class="text-slate-200">本地文件 (Local File)</span>
+                <label class="flex items-center gap-2 p-2 rounded bg-surface-1 border border-line-subtle cursor-pointer">
+                  <input type="checkbox" v-model="customPolicyForm.domainLocalFile" class="accent-action" />
+                  <span class="text-fg-primary">本地文件 (Local File)</span>
                 </label>
-                <label class="flex items-center gap-2 p-2 rounded bg-slate-900 border border-slate-800 cursor-pointer">
-                  <input type="checkbox" v-model="customPolicyForm.domainRemoteFile" class="accent-cyan-500" />
-                  <span class="text-slate-200">远程文件 (Remote File)</span>
+                <label class="flex items-center gap-2 p-2 rounded bg-surface-1 border border-line-subtle cursor-pointer">
+                  <input type="checkbox" v-model="customPolicyForm.domainRemoteFile" class="accent-action" />
+                  <span class="text-fg-primary">远程文件 (Remote File)</span>
                 </label>
               </div>
             </div>
 
             <!-- 命令安全防御 -->
-            <div class="border-t border-slate-800/80 pt-2.5 flex flex-col gap-2">
-              <label class="block text-slate-300 font-medium">💻 命令安全防护 (Command Guard)</label>
+            <div class="border-t border-line-subtle/80 pt-2.5 flex flex-col gap-2">
+              <label class="block text-fg-secondary font-medium">💻 命令安全防护 (Command Guard)</label>
               <div>
-                <label class="block text-slate-400 mb-1">命令对象白名单 (分号分隔，为空则允许任意命令)</label>
+                <label class="block text-fg-secondary mb-1">命令对象白名单 (分号分隔，为空则允许任意命令)</label>
                 <input v-model="customPolicyForm.commandPatterns" class="input font-mono" placeholder="例如: docker ps; docker logs; git status; systemctl status" />
               </div>
               <div class="flex flex-col gap-1.5 mt-1">
                 <label class="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" v-model="customPolicyForm.disallowSubshells" class="accent-cyan-500" />
-                  <span class="text-slate-300">严禁子 Shell 嵌套调用 (拦截 $(...) 与反引号)</span>
+                  <input type="checkbox" v-model="customPolicyForm.disallowSubshells" class="accent-action" />
+                  <span class="text-fg-secondary">严禁子 Shell 嵌套调用 (拦截 $(...) 与反引号)</span>
                 </label>
                 <label class="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" v-model="customPolicyForm.disallowCommandChaining" class="accent-cyan-500" />
-                  <span class="text-slate-300">严禁命令串联与管道逃逸 (拦截 ;、&&、||、|)</span>
+                  <input type="checkbox" v-model="customPolicyForm.disallowCommandChaining" class="accent-action" />
+                  <span class="text-fg-secondary">严禁命令串联与管道逃逸 (拦截 ;、&&、||、|)</span>
                 </label>
                 <label class="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" v-model="customPolicyForm.blockHighRiskFlags" class="accent-cyan-500" />
-                  <span class="text-slate-300">拦截高危特权容器逃逸 (拦截 --privileged、-v /:、docker.sock)</span>
+                  <input type="checkbox" v-model="customPolicyForm.blockHighRiskFlags" class="accent-action" />
+                  <span class="text-fg-secondary">拦截高危特权容器逃逸 (拦截 --privileged、-v /:、docker.sock)</span>
                 </label>
               </div>
             </div>
 
             <!-- 文件安全防御 -->
-            <div class="border-t border-slate-800/80 pt-2.5 flex flex-col gap-2">
-              <label class="block text-slate-300 font-medium">📁 文件安全防护 (File Guard)</label>
+            <div class="border-t border-line-subtle/80 pt-2.5 flex flex-col gap-2">
+              <label class="block text-fg-secondary font-medium">📁 文件安全防护 (File Guard)</label>
               <div>
-                <label class="block text-slate-400 mb-1">允许访问路径白名单 (分号分隔，支持通配符)</label>
+                <label class="block text-fg-secondary mb-1">允许访问路径白名单 (分号分隔，支持通配符)</label>
                 <input v-model="customPolicyForm.pathPatterns" class="input font-mono" placeholder="例如: /home/user;/var/log;/tmp" />
               </div>
               <div>
                 <label class="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" v-model="customPolicyForm.readOnlyOnly" class="accent-cyan-500" />
-                  <span class="text-slate-300">仅允许只读操作 (禁止写入、删除、创建、重命名)</span>
+                  <input type="checkbox" v-model="customPolicyForm.readOnlyOnly" class="accent-action" />
+                  <span class="text-fg-secondary">仅允许只读操作 (禁止写入、删除、创建、重命名)</span>
                 </label>
               </div>
             </div>
           </div>
 
-          <div class="flex justify-end gap-2 pt-3 border-t border-slate-700/60">
+          <div class="flex justify-end gap-2 pt-3 border-t border-line-strong/60">
             <button class="btn" @click="showCustomPolicyModal = false">取消</button>
             <button class="btn btn-primary" @click="saveCustomPolicy()">创建模板并应用</button>
           </div>
@@ -1667,26 +1668,26 @@ export default defineComponent({
       </div>
 
       <!-- 策略模拟沙箱弹窗 (Dry-Run Simulator) -->
-      <div v-if="showSimulateModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-xl p-5 flex flex-col gap-4 border-purple-500/50 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-purple-300 text-base flex items-center gap-2">
+      <div v-if="showSimulateModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="策略模拟沙箱 (Dry-Run Simulator)">
+        <div class="panel w-full max-w-xl p-5 flex flex-col gap-4 border-accent/50 max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-accent-soft text-base flex items-center gap-2">
               🧪 策略模拟沙箱 (Dry-Run Simulator)
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showSimulateModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showSimulateModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
-            <div class="p-2.5 rounded bg-slate-900 border border-slate-800 text-slate-400 leading-relaxed">
+            <div class="p-2.5 rounded bg-surface-1 border border-line-subtle text-fg-secondary leading-relaxed">
               <span>当前测试挂载: </span>
-              <span v-if="form.policyTemplateIds.length > 0" class="text-cyan-300 font-medium">
+              <span v-if="form.policyTemplateIds.length > 0" class="text-action-soft font-medium">
                 {{ form.policyTemplateIds.map(getTemplateName).join(', ') }}
               </span>
-              <span v-else class="text-amber-400">未选择任何策略模板（默认全局放行）</span>
+              <span v-else class="text-warning">未选择任何策略模板（默认全局放行）</span>
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">测试领域</label>
+              <label class="block text-fg-secondary mb-1">测试领域</label>
               <select v-model="simForm.domain" class="input">
                 <option :value="2">本地命令 (Local Command)</option>
                 <option :value="1">远程命令 (Remote Command)</option>
@@ -1697,41 +1698,41 @@ export default defineComponent({
 
             <div>
               <div class="flex items-center justify-between mb-1">
-                <label class="text-slate-400">测试载荷 (Shell 命令行或文件路径)</label>
-                <div class="flex items-center gap-1 text-[10px]">
-                  <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-rose-300" @click="setSimPreset('privileged')">特权容器</button>
-                  <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300" @click="setSimPreset('chaining')">命令串联</button>
-                  <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-purple-300" @click="setSimPreset('subshell')">子Shell</button>
-                  <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300" @click="setSimPreset('safe')">安全命令</button>
-                  <button type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300" @click="setSimPreset('sensitive_file')">敏感文件</button>
+                <label class="text-fg-secondary">测试载荷 (Shell 命令行或文件路径)</label>
+                <div class="flex items-center gap-1 text-xs">
+                  <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-danger" @click="setSimPreset('privileged')">特权容器</button>
+                  <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-warning" @click="setSimPreset('chaining')">命令串联</button>
+                  <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-accent-soft" @click="setSimPreset('subshell')">子Shell</button>
+                  <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-success" @click="setSimPreset('safe')">安全命令</button>
+                  <button type="button" class="px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 text-info" @click="setSimPreset('sensitive_file')">敏感文件</button>
                 </div>
               </div>
-              <input v-model="simForm.testPayload" class="input font-mono text-cyan-200" placeholder="例如: docker run --privileged ubuntu" />
+              <input v-model="simForm.testPayload" class="input font-mono text-action-soft" placeholder="例如: docker run --privileged ubuntu" />
             </div>
 
             <div class="flex justify-end pt-1">
               <button class="btn btn-primary" :disabled="isSimulating" @click="runSimulation()">
-                <span>{{ isSimulating ? '模拟评估中...' : '▶️ 立即运行沙箱探测' }}</span>
+                <span><AppIcon name="play" :size="16" />{{ isSimulating ? '模拟评估中...' : ' 立即运行沙箱探测' }}</span>
               </button>
             </div>
 
             <!-- 测试结果展示卡片 -->
             <div v-if="simResult" class="p-3 rounded border mt-2 flex flex-col gap-2"
-                 :class="simResult.isAllowed ? 'bg-emerald-950/30 border-emerald-500/50 text-emerald-200' : 'bg-rose-950/30 border-rose-500/50 text-rose-200'">
+                 :class="simResult.isAllowed ? 'bg-success/10 border-success/50 text-success' : 'bg-danger/10 border-danger/50 text-danger'">
               <div class="flex items-center justify-between font-semibold">
                 <span class="flex items-center gap-1.5">
                   <span>{{ simResult.isAllowed ? '✅ 放行通行 (ALLOW)' : '🚫 拦截阻断 (DENY)' }}</span>
                 </span>
                 <span class="text-xs font-mono opacity-80">规则: {{ simResult.ruleTriggered || '默认规则' }}</span>
               </div>
-              <div v-if="!simResult.isAllowed" class="flex flex-col gap-1 text-[11px] text-slate-300 pt-1 border-t border-rose-800/40">
-                <div><strong class="text-rose-400">拦截原因:</strong> {{ simResult.deniedReason }}</div>
-                <div v-if="simResult.suggestion"><strong class="text-cyan-400">改进建议:</strong> {{ simResult.suggestion }}</div>
+              <div v-if="!simResult.isAllowed" class="flex flex-col gap-1 text-xs text-fg-secondary pt-1 border-t border-danger/40">
+                <div><strong class="text-danger">拦截原因:</strong> {{ simResult.deniedReason }}</div>
+                <div v-if="simResult.suggestion"><strong class="text-action">改进建议:</strong> {{ simResult.suggestion }}</div>
               </div>
             </div>
           </div>
 
-          <div class="flex justify-end pt-2 border-t border-slate-700/60">
+          <div class="flex justify-end pt-2 border-t border-line-strong/60">
             <button class="btn" @click="showSimulateModal = false">关闭</button>
           </div>
         </div>

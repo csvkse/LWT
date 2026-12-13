@@ -22,6 +22,31 @@ const routes = [
   { path: '/keys', name: 'keys', component: () => import('../views/ApiKeysView.js') },
   { path: '/history', name: 'history', component: () => import('../views/HistoryView.js') },
   { path: '/logs', name: 'logs', component: () => import('../views/LogsView.js') },
+  // 移动端集合页：一个分组对应一个二级模块列表页
+  {
+    path: '/ops',
+    name: 'ops-collection',
+    component: () => import('../views/CollectionView.js'),
+    props: { groupKey: 'ops' },
+  },
+  {
+    path: '/network',
+    name: 'network-collection',
+    component: () => import('../views/CollectionView.js'),
+    props: { groupKey: 'network' },
+  },
+  {
+    path: '/storage',
+    name: 'storage-collection',
+    component: () => import('../views/CollectionView.js'),
+    props: { groupKey: 'storage' },
+  },
+  {
+    path: '/security',
+    name: 'security-collection',
+    component: () => import('../views/CollectionView.js'),
+    props: { groupKey: 'security' },
+  },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ];
 

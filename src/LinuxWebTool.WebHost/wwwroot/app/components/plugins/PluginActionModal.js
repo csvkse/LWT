@@ -2,9 +2,11 @@ import { computed, defineComponent, ref, watch } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginActionModal',
+  components: { AppIcon },
   props: {
     show: {
       type: Boolean,
@@ -155,53 +157,51 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
-      <div class="panel w-full max-w-xl p-5 border border-cyan-500/30 flex flex-col max-h-[90vh]">
+    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件操作参数">
+      <div class="panel w-full max-w-xl p-5 border border-action/30 flex flex-col max-h-[90vh]">
         <!-- 弹窗头部 -->
-        <div class="flex items-center justify-between pb-3 border-b border-cyber-line/50">
+        <div class="flex items-center justify-between pb-3 border-b border-line-subtle/50">
           <div class="flex items-center gap-2">
             <span class="text-xl">{{ actionDef?.icon || '⚡' }}</span>
             <div>
-              <h3 class="font-display font-semibold text-slate-100 text-sm">
+              <h3 class="font-display font-semibold text-fg-primary text-sm">
                 {{ actionDef?.label || actionDef?.name || actionDef?.action }}
               </h3>
-              <div class="text-xs text-slate-400 font-mono">
+              <div class="text-xs text-fg-secondary font-mono">
                 插件: {{ plugin?.name }} ({{ plugin?.id }}) · 动作: {{ actionDef?.action || actionDef?.name }}
               </div>
             </div>
           </div>
-          <button type="button" class="btn-ghost p-1 text-slate-400 hover:text-white" @click="handleClose()">
-            ✕
-          </button>
+          <button type="button" class="btn-ghost p-1 text-fg-secondary hover:text-fg-primary" @click="handleClose()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
         <!-- 动作描述与参数表单 -->
         <div class="py-4 space-y-4 overflow-y-auto flex-1">
-          <div v-if="actionDef?.description" class="text-xs text-slate-300 bg-slate-900/60 p-2.5 rounded border border-cyber-line/40">
+          <div v-if="actionDef?.description" class="text-xs text-fg-secondary bg-surface-1/60 p-2.5 rounded border border-line-subtle/40">
             {{ actionDef.description }}
           </div>
 
           <!-- 单一必须参数（用于 ban_ip 等动作） -->
           <div v-if="actionDef?.requireParam" class="space-y-1.5">
-            <label class="text-xs text-slate-300 font-semibold flex items-center justify-between">
+            <label class="text-xs text-fg-secondary font-semibold flex items-center justify-between">
               <span>输入参数:</span>
-              <span class="text-amber-400 text-[10px]">* 必需参数</span>
+              <span class="text-warning text-xs">* 必需参数</span>
             </label>
             <input
               v-model="formValues.param"
               type="text"
-              class="input-base text-xs w-full font-mono text-cyan-300"
+              class="input-base text-xs w-full font-mono text-action-soft"
               :placeholder="actionDef?.paramPlaceholder || '请输入执行参数...'"
             />
           </div>
 
           <!-- 多字段参数定义（如果存在） -->
           <div v-else-if="actionDef?.fields && actionDef.fields.length > 0" class="space-y-3">
-            <div class="text-xs font-semibold text-slate-300">参数配置:</div>
+            <div class="text-xs font-semibold text-fg-secondary">参数配置:</div>
             <div v-for="field in actionDef.fields" :key="field.name" class="space-y-1">
-              <label class="text-xs text-slate-300 flex items-center justify-between">
+              <label class="text-xs text-fg-secondary flex items-center justify-between">
                 <span>{{ field.label || field.name }}</span>
-                <span v-if="field.required" class="text-red-400 text-[10px]">* 必填</span>
+                <span v-if="field.required" class="text-danger text-xs">* 必填</span>
               </label>
 
               <!-- 布尔开关 -->
@@ -209,9 +209,9 @@ export default defineComponent({
                 <input
                   v-model="formValues[field.name]"
                   type="checkbox"
-                  class="rounded bg-slate-900 border-slate-700 text-cyan-500 focus:ring-cyan-500"
+                  class="rounded bg-surface-1 border-line-strong text-action focus:ring-action"
                 />
-                <span class="text-xs text-slate-400">{{ field.description || '启用选项' }}</span>
+                <span class="text-xs text-fg-secondary">{{ field.description || '启用选项' }}</span>
               </div>
 
               <!-- 下拉选项 -->
@@ -233,44 +233,44 @@ export default defineComponent({
                 class="input-base text-xs w-full"
                 :placeholder="field.placeholder || ''"
               />
-              <div v-if="field.description && field.type !== 'boolean'" class="text-[11px] text-slate-500">
+              <div v-if="field.description && field.type !== 'boolean'" class="text-xs text-fg-muted">
                 {{ field.description }}
               </div>
             </div>
           </div>
-          <div v-else class="text-xs text-slate-400 italic">
+          <div v-else class="text-xs text-fg-secondary italic">
             此动作无需额外输入参数，点击下方按钮立即触发执行。
           </div>
 
           <!-- 异步操作进度与产物 -->
-          <div v-if="operationStatus" class="p-3 rounded bg-slate-900/80 border border-cyber-line space-y-2">
+          <div v-if="operationStatus" class="p-3 rounded bg-surface-1/80 border border-line-subtle space-y-2">
             <div class="flex items-center justify-between text-xs">
-              <span class="text-slate-400">异步任务状态:</span>
+              <span class="text-fg-secondary">异步任务状态:</span>
               <span class="font-medium"
                 :class="{
-                  'text-emerald-400': operationStatus.status === 'succeeded',
-                  'text-amber-400': operationStatus.status === 'running' || operationStatus.status === 'queued',
-                  'text-red-400': operationStatus.status === 'failed',
-                  'text-slate-400': operationStatus.status === 'canceled',
+                  'text-success': operationStatus.status === 'succeeded',
+                  'text-warning': operationStatus.status === 'running' || operationStatus.status === 'queued',
+                  'text-danger': operationStatus.status === 'failed',
+                  'text-fg-secondary': operationStatus.status === 'canceled',
                 }"
               >
                 {{ operationStatus.status }}
               </span>
             </div>
-            <div v-if="operationStatus.progress !== undefined" class="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
-              <div class="bg-cyan-500 h-1.5 transition-all duration-300" :style="{ width: operationStatus.progress + '%' }"></div>
+            <div v-if="operationStatus.progress !== undefined" class="w-full bg-surface-2 rounded-full h-1.5 overflow-hidden">
+              <div class="bg-action h-1.5 transition-colors duration-300" :style="{ width: operationStatus.progress + '%' }"></div>
             </div>
-            <div v-if="operationStatus.artifactRefs && operationStatus.artifactRefs.length > 0" class="pt-2 border-t border-slate-800">
-              <div class="text-[11px] text-slate-400 mb-1">生成产物:</div>
+            <div v-if="operationStatus.artifactRefs && operationStatus.artifactRefs.length > 0" class="pt-2 border-t border-line-subtle">
+              <div class="text-xs text-fg-secondary mb-1">生成产物:</div>
               <div class="flex flex-wrap gap-1.5">
                 <a
                   v-for="art in operationStatus.artifactRefs"
                   :key="art.id"
                   :href="getArtifactDownloadUrl(art.id)"
                   target="_blank"
-                  class="badge text-[10px] bg-cyan-950/40 border-cyan-700/50 text-cyan-300 hover:underline"
+                  class="badge text-xs bg-action/15 border-action/50 text-action-soft hover:underline"
                 >
-                  📥 {{ art.filename || art.id }}
+                  <AppIcon name="download" :size="16" /> {{ art.filename || art.id }}
                 </a>
               </div>
             </div>
@@ -279,17 +279,17 @@ export default defineComponent({
           <!-- 同步输出日志结果 -->
           <div v-if="executionResult" class="space-y-1">
             <div class="flex items-center justify-between text-xs">
-              <span class="text-slate-400">执行结果:</span>
-              <span class="text-slate-400 font-mono text-[10px]">
+              <span class="text-fg-secondary">执行结果:</span>
+              <span class="text-fg-secondary font-mono text-xs">
                 耗时: {{ executionResult.durationMs || 0 }}ms | 退出码: {{ executionResult.exitCode ?? 0 }}
               </span>
             </div>
-            <pre class="p-2.5 rounded bg-slate-950 border border-cyber-line/60 font-mono text-xs text-slate-300 overflow-x-auto max-h-48 whitespace-pre-wrap">{{ formattedOutput }}</pre>
+            <pre class="p-2.5 rounded bg-surface-0 border border-line-subtle/60 font-mono text-xs text-fg-secondary overflow-x-auto max-h-48 whitespace-pre-wrap">{{ formattedOutput }}</pre>
           </div>
         </div>
 
         <!-- 底部控制按钮 -->
-        <div class="pt-3 border-t border-cyber-line/50 flex items-center justify-end gap-2">
+        <div class="pt-3 border-t border-line-subtle/50 flex items-center justify-end gap-2">
           <button type="button" class="btn-ghost text-xs" :disabled="executing" @click="handleClose()">
             关闭
           </button>
@@ -299,7 +299,7 @@ export default defineComponent({
             :disabled="executing"
             @click="handleExecute()"
           >
-            <span v-if="executing" class="animate-spin">⏳</span>
+            <span v-if="executing" class="animate-spin"><AppIcon name="clock" :size="16" /></span>
             <span>{{ executing ? '执行中...' : '立即执行' }}</span>
           </button>
         </div>

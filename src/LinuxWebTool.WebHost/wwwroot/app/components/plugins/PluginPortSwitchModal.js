@@ -2,9 +2,11 @@ import { defineComponent, ref, watch } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginPortSwitchModal',
+  components: { AppIcon },
   props: {
     show: {
       type: Boolean,
@@ -118,50 +120,50 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-      <div class="panel max-w-md w-full p-5 border border-cyan-500/30 bg-slate-900/95 shadow-2xl animate-fade-in flex flex-col gap-4">
+    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="快速切换微服务端口">
+      <div class="panel max-w-md w-full p-5 border border-action/30 bg-surface-1/95 shadow-2xl animate-fade-in flex flex-col gap-4">
         <!-- 弹窗标题 -->
-        <div class="flex items-center justify-between border-b border-cyber-line/50 pb-3">
+        <div class="flex items-center justify-between border-b border-line-subtle/50 pb-3">
           <div class="flex items-center gap-2">
-            <span class="text-xl">🔀</span>
+            <AppIcon class="text-xl" name="shuffle" :size="16" />
             <div>
-              <h3 class="font-display font-semibold text-slate-100 text-sm">快速切换微服务端口</h3>
-              <p class="text-[11px] text-slate-400 font-mono">{{ plugin?.name }} ({{ plugin?.id }})</p>
+              <h3 class="font-display font-semibold text-fg-primary text-sm">快速切换微服务端口</h3>
+              <p class="text-xs text-fg-secondary font-mono">{{ plugin?.name }} ({{ plugin?.id }})</p>
             </div>
           </div>
-          <button @click="$emit('close')" class="text-slate-400 hover:text-slate-200 text-lg leading-none">&times;</button>
+          <button @click="$emit('close')" class="text-fg-secondary hover:text-fg-primary text-lg leading-none">&times;</button>
         </div>
 
         <!-- 端口状态概览 -->
-        <div class="bg-slate-800/60 p-3 rounded-lg border border-slate-700/50 flex flex-col gap-1.5 text-xs">
+        <div class="bg-surface-2/60 p-3 rounded-lg border border-line-strong/50 flex flex-col gap-1.5 text-xs">
           <div class="flex justify-between items-center">
-            <span class="text-slate-400">预设配置端口:</span>
-            <span class="font-mono text-slate-200 font-medium">:{{ plugin?.manifest?.network?.port || '未定义' }}</span>
+            <span class="text-fg-secondary">预设配置端口:</span>
+            <span class="font-mono text-fg-primary font-medium">:{{ plugin?.manifest?.network?.port || '未定义' }}</span>
           </div>
           <div class="flex justify-between items-center">
-            <span class="text-slate-400">当前运行端口:</span>
-            <span class="font-mono" :class="plugin?.isPortAvoided ? 'text-amber-400 font-semibold' : 'text-cyan-300 font-medium'">
+            <span class="text-fg-secondary">当前运行端口:</span>
+            <span class="font-mono" :class="plugin?.isPortAvoided ? 'text-warning font-semibold' : 'text-action-soft font-medium'">
               {{ plugin?.allocatedPort ? ':' + plugin.allocatedPort : '未分配 (服务已停止)' }}
             </span>
           </div>
-          <div v-if="plugin?.isPortAvoided" class="mt-1 p-2 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px]">
+          <div v-if="plugin?.isPortAvoided" class="mt-1 p-2 rounded bg-warning/10 border border-warning/30 text-warning text-xs">
             ⚠️ {{ plugin.portConflictReason || '声明目标端口被外部进程占用，系统已自动避让启动。' }}
           </div>
         </div>
 
         <!-- 目标端口输入与实时探活 -->
         <div class="flex flex-col gap-1.5">
-          <label class="text-xs font-medium text-slate-300">目标端口 (1024 - 65535)</label>
+          <label class="text-xs font-medium text-fg-secondary">目标端口 (1024 - 65535)</label>
           <div class="flex gap-2">
             <div class="relative flex-1">
-              <span class="absolute left-3 top-1/2 -translate-y-1/2 font-mono text-slate-500 text-xs">:</span>
+              <span class="absolute left-3 top-1/2 -translate-y-1/2 font-mono text-fg-muted text-xs">:</span>
               <input
                 v-model.number="targetPort"
                 @input="onPortInput"
                 type="number"
                 min="1024"
                 max="65535"
-                class="w-full pl-6 pr-3 py-1.5 bg-slate-950 border border-cyber-line/60 rounded text-slate-100 font-mono text-sm focus:border-cyan-500 focus:outline-none"
+                class="w-full pl-6 pr-3 py-1.5 bg-surface-0 border border-line-subtle/60 rounded text-fg-primary font-mono text-sm focus:border-action focus:outline-none"
                 placeholder="例如 18005"
               />
             </div>
@@ -169,46 +171,46 @@ export default defineComponent({
               v-if="checkResult?.recommendedPort && checkResult.recommendedPort !== targetPort"
               @click="applyRecommended()"
               type="button"
-              class="px-2.5 py-1.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 rounded text-xs shrink-0 flex items-center gap-1 transition-colors"
+              class="px-2.5 py-1.5 bg-action/10 hover:bg-action/20 text-action-soft border border-action/30 rounded text-xs shrink-0 flex items-center gap-1 transition-colors"
               title="一键填入系统推荐的下一个完全空闲端口"
             >
-              💡 推荐: {{ checkResult.recommendedPort }}
+              <AppIcon name="bulb" :size="14" /> 推荐: {{ checkResult.recommendedPort }}
             </button>
           </div>
 
           <!-- 实时探针结果指示 -->
-          <div class="text-[11px] min-h-[1.25rem] flex items-center gap-1.5">
-            <span v-if="checking" class="text-slate-400 animate-pulse">正在检测端口可用性...</span>
+          <div class="text-xs min-h-[1.25rem] flex items-center gap-1.5">
+            <span v-if="checking" class="text-fg-secondary animate-pulse">正在检测端口可用性...</span>
             <template v-else-if="checkResult">
-              <span v-if="checkResult.isAvailable" class="text-emerald-400 flex items-center gap-1">
-                <span>✅</span> {{ checkResult.message || '端口空闲可用' }}
+              <span v-if="checkResult.isAvailable" class="text-success flex items-center gap-1">
+                <AppIcon name="checkCircle" :size="16" /> {{ checkResult.message || '端口空闲可用' }}
               </span>
-              <span v-else class="text-rose-400 flex items-center gap-1">
-                <span>❌</span> {{ checkResult.message || '端口不可用' }}
+              <span v-else class="text-danger flex items-center gap-1">
+                <AppIcon name="xCircle" :size="16" /> {{ checkResult.message || '端口不可用' }}
               </span>
             </template>
           </div>
         </div>
 
         <!-- 选项：自动重启 -->
-        <div class="flex items-center gap-2 pt-1 border-t border-cyber-line/30">
+        <div class="flex items-center gap-2 pt-1 border-t border-line-subtle/30">
           <input
             id="restartIfRunning"
             v-model="restartIfRunning"
             type="checkbox"
-            class="rounded bg-slate-950 border-cyber-line/60 text-cyan-500 focus:ring-0 focus:ring-offset-0"
+            class="rounded bg-surface-0 border-line-subtle/60 text-action focus:ring-0 focus:ring-offset-0"
           />
-          <label for="restartIfRunning" class="text-xs text-slate-300 cursor-pointer select-none">
+          <label for="restartIfRunning" class="text-xs text-fg-secondary cursor-pointer select-none">
             保存后自动重启微服务（平滑热重载并同步网关）
           </label>
         </div>
 
         <!-- 操作按钮 -->
-        <div class="flex justify-end gap-2 pt-2 border-t border-cyber-line/50">
+        <div class="flex justify-end gap-2 pt-2 border-t border-line-subtle/50">
           <button
             @click="$emit('close')"
             type="button"
-            class="px-3 py-1.5 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+            class="px-3 py-1.5 rounded text-xs text-fg-secondary hover:text-fg-primary hover:bg-surface-2 transition-colors"
           >
             取消
           </button>
@@ -218,7 +220,7 @@ export default defineComponent({
             type="button"
             class="btn-primary text-xs px-4 py-1.5 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <span v-if="submitting" class="animate-spin text-xs">🌀</span>
+            <span v-if="submitting" class="animate-spin text-xs"><AppIcon name="refresh" :size="16" /></span>
             <span>{{ submitting ? '正在切换...' : '确认切换' }}</span>
           </button>
         </div>

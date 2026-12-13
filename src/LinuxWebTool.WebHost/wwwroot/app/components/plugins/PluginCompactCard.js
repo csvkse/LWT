@@ -4,9 +4,11 @@ import { PluginUrlResolver } from '../../utils/pluginUrlResolver.js';
 import { PluginVisualAdapter } from '../../utils/pluginVisualAdapter.js';
 import { auth } from '../../store/auth.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginCompactCard',
+  components: { AppIcon },
   props: {
     plugin: { type: Object, required: true },
     pref: { type: Object, default: null },
@@ -30,8 +32,7 @@ export default defineComponent({
         emit('webview', props.plugin);
         return;
       }
-      if (hasHttpService.value && isRunning.value) {
-        PluginUrlResolver.openPluginGateway(props.plugin, auth.token, toast);
+      if (hasHttpService.value && isRunning.value) { PluginUrlResolver.openPluginGateway(props.plugin, auth.token, toast);
         return;
       }
       if (isServiceLike.value) {
@@ -59,35 +60,35 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="panel p-3 flex flex-col justify-between gap-2.5 border border-cyber-line/50 hover:border-cyan-500/40 transition-colors" :class="visual.accentBorderClass">
+    <div class="panel p-3 flex flex-col justify-between gap-2.5 border border-line-subtle/50 hover:border-action/40 transition-colors" :class="visual.accentBorderClass">
       <div class="flex items-start justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0">
           <div class="w-8 h-8 rounded-md flex items-center justify-center text-base shrink-0 border" :class="visual.iconBoxClass">
             {{ visual.icon }}
           </div>
           <div class="min-w-0">
-            <div class="text-xs font-semibold text-slate-100 truncate" :title="visual.rawName">{{ visual.displayName }}</div>
-            <div class="text-[10px] text-slate-500 font-mono truncate">{{ plugin.allocatedPort ? ':' + plugin.allocatedPort : runtimeMeta.label }}</div>
+            <div class="text-xs font-semibold text-fg-primary truncate" :title="visual.rawName">{{ visual.displayName }}</div>
+            <div class="text-xs text-fg-muted font-mono truncate">{{ plugin.allocatedPort ? ':' + plugin.allocatedPort : runtimeMeta.label }}</div>
           </div>
         </div>
         <div class="flex items-center gap-1 shrink-0">
-          <button type="button" class="text-xs leading-none" :class="visual.isFavorite ? 'text-amber-400' : 'text-slate-600 hover:text-amber-300'" title="收藏" @click.stop="emit('toggle-favorite', plugin)">{{ visual.isFavorite ? '★' : '☆' }}</button>
-          <span class="text-[9px] px-1.5 py-0.5 rounded-full font-medium" :class="stateMeta.color">{{ stateMeta.label }}</span>
+          <button type="button" class="text-xs leading-none" :class="visual.isFavorite ? 'text-warning' : 'text-fg-muted hover:text-warning'" title="收藏" @click.stop="emit('toggle-favorite', plugin)"><AppIcon name="star" :size="16" /></button>
+          <span class="text-xs px-1.5 py-0.5 rounded-full font-medium" :class="stateMeta.color">{{ stateMeta.label }}</span>
         </div>
       </div>
 
-      <div class="flex items-center justify-between gap-1.5 text-[10px]">
+      <div class="flex items-center justify-between gap-1.5 text-xs">
         <span v-if="visual.group" class="px-1.5 py-0.5 rounded border truncate max-w-[110px]" :class="visual.groupBadgeClass">{{ visual.group.icon }} {{ visual.group.name }}</span>
-        <span v-else class="text-slate-500 truncate">{{ plugin.manifest?.category || 'General' }}</span>
-        <span class="text-slate-500 font-mono shrink-0">{{ runtimeMeta.icon }}</span>
+        <span v-else class="text-fg-muted truncate">{{ plugin.manifest?.category || 'General' }}</span>
+        <span class="text-fg-muted font-mono shrink-0">{{ runtimeMeta.icon }}</span>
       </div>
 
-      <div class="flex items-center justify-between gap-1 pt-2 border-t border-cyber-line/40">
-        <button type="button" class="btn-primary text-[11px] py-1 px-2 flex-1 truncate" @click="handlePrimaryClick()">{{ primaryLabel }}</button>
-        <button v-if="isServiceLike && isRunning && canStop" type="button" class="btn-ghost p-1 text-xs text-orange-400 hover:bg-orange-500/10 rounded" title="停止" @click="emit('stop', plugin)">⏹</button>
-        <button v-else-if="isServiceLike && !isRunning && canStart" type="button" class="btn-ghost p-1 text-xs text-emerald-400 hover:bg-emerald-500/10 rounded" title="启动" @click="emit('start', plugin)">▶</button>
-        <button type="button" class="btn-ghost p-1 text-xs text-slate-400 hover:text-cyan-300 rounded" title="日志" @click="emit('logs', plugin)">📜</button>
-        <button type="button" class="btn-ghost p-1 text-xs text-slate-400 hover:text-violet-300 rounded" title="自定义样式/分组" @click="emit('customize', plugin)">🎨</button>
+      <div class="flex items-center justify-between gap-1 pt-2 border-t border-line-subtle/40">
+        <button type="button" class="btn-primary text-xs py-1 px-2 flex-1 truncate" @click="handlePrimaryClick()">{{ primaryLabel }}</button>
+        <button v-if="isServiceLike && isRunning && canStop" type="button" class="btn-ghost p-1 text-xs text-warning hover:bg-warning/10 rounded" title="停止" @click="emit('stop', plugin)"><AppIcon name="stop" :size="16" /></button>
+        <button v-else-if="isServiceLike && !isRunning && canStart" type="button" class="btn-ghost p-1 text-xs text-success hover:bg-success/10 rounded" title="启动" @click="emit('start', plugin)"><AppIcon name="play" :size="16" /></button>
+        <button type="button" class="btn-ghost p-1 text-xs text-fg-secondary hover:text-action-soft rounded" title="日志" @click="emit('logs', plugin)" aria-label="日志"><AppIcon name="book" :size="16" /></button>
+        <button type="button" class="btn-ghost p-1 text-xs text-fg-secondary hover:text-accent-soft rounded" title="自定义样式/分组" @click="emit('customize', plugin)" aria-label="自定义样式与分组"><AppIcon name="palette" :size="16" /></button>
       </div>
     </div>
   `,

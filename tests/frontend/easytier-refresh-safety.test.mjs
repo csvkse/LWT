@@ -18,6 +18,7 @@ test('FE-EASYTIER-REFRESH: pending polling never creates overlapping node reques
     '../config.js': { API: { easytier: { nodes: '/nodes', engineStatus: '/engine' } } },
     '../store/toast.js': { toast: { error() {}, info() {}, success() {} } },
     '../utils/format.js': { formatBytes: String },
+    '../components/AppIcon.js': { default: defineComponent({ name: 'AppIcon', props: { name: String, size: [Number, String], label: String }, template: '<svg></svg>' }) },
   };
   await view.link(name => {
     const values = dependencies[name];

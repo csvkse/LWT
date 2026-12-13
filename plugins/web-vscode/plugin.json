@@ -1,0 +1,177 @@
+{
+  "manifestVersion": 3,
+  "id": "web-vscode",
+  "name": "Web VS Code 工作台",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "自托管 coderaft（VS Code 服务端）插件：在插件数据卷内安装运行时、管理监听与工作区配置，提供完整浏览器 IDE（文件树、编辑、终端、扩展）",
+  "icon": "🧑‍💻",
+  "profile": "Resident",
+  "runtime": "Bash",
+  "entrypoint": "hooks/boot.sh",
+  "source": "package",
+  "target": "container",
+  "network": {
+    "mode": "port",
+    "port": 18083,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "web-vscode-console",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "http_reverse_proxy",
+          "bufferPolicy": "default"
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Web VS Code 控制台",
+    "icon": "🧑‍💻"
+  },
+  "dependencies": [
+    {
+      "id": "bash",
+      "name": "Bash 解释器",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "常驻镜像已内置 /bin/bash，用于引导桥接进程",
+      "probe": {
+        "command": "bash",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache bash",
+        "debian": "apt update && apt install -y bash",
+        "rhel": "dnf install -y bash"
+      }
+    },
+    {
+      "id": "node-runtime",
+      "name": "Node.js 运行时（优先系统自带）",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "coderaft 需要 Node 24。生产镜像 /usr/local/bin/node、开发镜像 /usr/bin/node 均已满足；仅当两者都缺失时才在数据卷内下载",
+      "probe": {
+        "command": "node",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache nodejs npm",
+        "debian": "apt update && apt install -y nodejs npm",
+        "rhel": "dnf install -y nodejs npm"
+      }
+    }
+  ],
+  "layout": {
+    "sourceEntry": "hooks/boot.sh",
+    "targetArtifact": "lib/bridge.js",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "Interpreted",
+    "protocol": "Http",
+    "language": "sh"
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "web-vscode-bridge": {
+        "description": "coderaft 运行时安装、配置、进程守护与工作区入口",
+        "operations": [
+          "health",
+          "status",
+          "config/get",
+          "config/set",
+          "install",
+          "install/status",
+          "start",
+          "stop",
+          "restart",
+          "logs",
+          "workspace-url"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "2000m",
+      "memory": "1536Mi",
+      "pids": 400
+    },
+    "requests": {
+      "cpu": "200m",
+      "memory": "256Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "customActions": [
+    {
+      "action": "status",
+      "label": "运行时诊断",
+      "icon": "🩺"
+    }
+  ],
+  "permissions": [
+    "network:listen",
+    "process:spawn"
+  ]
+}

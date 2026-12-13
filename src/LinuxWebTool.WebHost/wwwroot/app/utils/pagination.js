@@ -4,8 +4,7 @@
  */
 import { computed, ref, watch } from 'vue';
 
-export const PagingState = {
-  IDLE: 'idle',
+export const PagingState = { IDLE: 'idle',
   FILTERING: 'filtering',
   PAGING: 'paging',
 };

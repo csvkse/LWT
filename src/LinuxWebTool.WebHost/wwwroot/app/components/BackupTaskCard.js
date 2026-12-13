@@ -1,10 +1,11 @@
 import { computed, defineComponent } from 'vue';
 import TaskProgressMonitor from './TaskProgressMonitor.js';
+import AppIcon from './AppIcon.js';
 
 // 移动端专用备份与同步任务赛博卡片组件（响应式触控友好布局）
 export default defineComponent({
   name: 'BackupTaskCard',
-  components: { TaskProgressMonitor },
+  components: { AppIcon, TaskProgressMonitor },
   props: {
     task: { type: Object, required: true },
     progress: { type: Object, default: () => ({}) },
@@ -75,17 +76,17 @@ export default defineComponent({
   },
   template: `
     <div
-      class="panel p-3.5 flex flex-col gap-2.5 transition-all"
-      :class="isRunning ? 'border-cyan-500/50 shadow-[0_0_12px_rgba(34,211,238,0.12)]' : ''"
+      class="panel p-3.5 flex flex-col gap-2.5 transition-colors"
+      :class="isRunning ? 'border-action/50 shadow-[0_0_12px_rgba(34,211,238,0.12)]' : ''"
     >
       <!-- 卡片头部：任务标题、模式与状态徽标 -->
       <div class="flex items-start justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0 flex-1">
-          <span class="font-display font-semibold text-slate-100 text-sm truncate" :title="task.name">
+          <span class="font-display font-semibold text-fg-primary text-sm truncate" :title="task.name">
             {{ task.name }}
           </span>
-          <span v-if="!task.enabled" class="badge border-slate-600/60 text-slate-500 shrink-0">停用</span>
-          <span class="badge border-cyan-500/30 text-cyan-300/80 text-[10px] shrink-0">
+          <span v-if="!task.enabled" class="badge border-line-strong/60 text-fg-muted shrink-0">停用</span>
+          <span class="badge border-action/30 text-action-soft text-xs shrink-0">
             {{ mode === 'sync' ? '直接镜像' : '增量快照' }}
           </span>
         </div>
@@ -94,13 +95,13 @@ export default defineComponent({
         <div class="shrink-0">
           <span
             v-if="isRunning"
-            class="badge border-cyan-500/50 bg-cyan-500/10 text-cyan-300 font-medium animate-pulse"
+            class="badge border-action/50 bg-action/10 text-action-soft font-medium animate-pulse"
           >
             ⚡ 运行中 {{ progress?.filePercent ? '(' + progress.filePercent.toFixed(0) + '%)' : '' }}
           </span>
           <span
             v-else-if="isAutoPaused"
-            class="badge border-amber-500/50 bg-amber-500/10 text-amber-300 font-medium"
+            class="badge border-warning/50 bg-warning/10 text-warning font-medium"
             :title="task.autoPausedReason || task.lastRunMessage"
           >
             ⚠ 自动暂停
@@ -109,8 +110,8 @@ export default defineComponent({
             v-else
             class="badge"
             :class="task.lastRunStatus === 'Success'
-              ? 'border-emerald-500/50 text-emerald-300'
-              : (task.lastRunStatus === 'Failed' ? 'border-rose-500/50 text-rose-300' : 'border-slate-600/50 text-slate-400')"
+              ? 'border-success/50 text-success'
+              : (task.lastRunStatus === 'Failed' ? 'border-danger/50 text-danger' : 'border-line-strong/50 text-fg-secondary')"
           >
             {{ task.lastRunStatus === 'Success' ? '成功' : (task.lastRunStatus === 'Failed' ? '失败' : (task.lastRunStatus || '未运行')) }}
           </span>
@@ -118,50 +119,50 @@ export default defineComponent({
       </div>
 
       <!-- 路径信息：源端 -> 目标端 (支持直达文件管理器) -->
-      <div class="bg-black/25 rounded p-2 text-xs font-mono space-y-1.5 border border-cyber-line/30">
-        <div class="flex items-center justify-between gap-1.5 text-cyan-300">
+      <div class="bg-surface-sunken rounded p-2 text-xs font-mono space-y-1.5 border border-line-subtle/30">
+        <div class="flex items-center justify-between gap-1.5 text-action-soft">
           <div class="flex items-center gap-1.5 min-w-0 truncate" :title="task.sourcePath">
-            <span class="text-slate-500 text-[11px] shrink-0">源端:</span>
+            <span class="text-fg-muted text-xs shrink-0">源端:</span>
             <span class="truncate">{{ task.sourcePath }}</span>
           </div>
           <button
             type="button"
-            class="text-[11px] px-1.5 py-0.5 rounded border border-cyan-500/30 text-cyan-400 hover:bg-cyan-500/20 shrink-0 inline-flex items-center gap-1 transition-colors"
+            class="text-xs px-1.5 py-0.5 rounded border border-action/30 text-action-soft hover:bg-action/20 shrink-0 inline-flex items-center gap-1 transition-colors"
             title="在文件管理器中打开源端目录"
             @click.stop="onJump(task.sourcePath)"
           >
-            📂 打开
+            <AppIcon name="folderOpen" :size="14" /> 打开
           </button>
         </div>
-        <div class="flex items-center justify-between gap-1.5 text-slate-400">
+        <div class="flex items-center justify-between gap-1.5 text-fg-secondary">
           <div class="flex items-center gap-1.5 min-w-0 truncate" :title="task.targetPath">
-            <span class="text-slate-500 text-[11px] shrink-0">目标:</span>
+            <span class="text-fg-muted text-xs shrink-0">目标:</span>
             <span class="truncate">{{ task.targetPath }}</span>
           </div>
           <button
             type="button"
-            class="text-[11px] px-1.5 py-0.5 rounded border border-slate-600/50 text-slate-300 hover:bg-slate-700/50 hover:text-white shrink-0 inline-flex items-center gap-1 transition-colors"
+            class="text-xs px-1.5 py-0.5 rounded border border-line-strong/50 text-fg-secondary hover:bg-surface-3/50 hover:text-fg-primary shrink-0 inline-flex items-center gap-1 transition-colors"
             title="在文件管理器中打开目标目录"
             @click.stop="onJump(task.targetPath)"
           >
-            📂 打开
+            <AppIcon name="folderOpen" :size="14" /> 打开
           </button>
         </div>
       </div>
 
       <!-- 调度与策略标签 -->
-      <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-        <span class="badge border-slate-700 bg-slate-900/60 font-mono text-slate-300 py-0.5">
+      <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
+        <span class="badge border-line-strong bg-surface-1/60 font-mono text-fg-secondary py-0.5">
           🕒 {{ task.cronDescription || task.cronExpression }}
         </span>
-        <span v-if="mode === 'backup'" class="badge border-slate-700 bg-slate-900/60 text-slate-400 py-0.5">
+        <span v-if="mode === 'backup'" class="badge border-line-strong bg-surface-1/60 text-fg-secondary py-0.5">
           GFS: {{ task.keepDays }}天 · {{ task.keepWeeks }}周 · {{ task.keepMonths }}月
         </span>
-        <span v-else class="badge border-slate-700 bg-slate-900/60 text-slate-400 py-0.5">
+        <span v-else class="badge border-line-strong bg-surface-1/60 text-fg-secondary py-0.5">
           {{ task.syncDirection === 1 ? '单向镜像' : '单向累加' }}
           {{ task.syncDirection === 1 && task.deleteHandling === 2 ? '(回收站 ' + task.trashRetentionDays + '天)' : '' }}
         </span>
-        <span v-if="task.lastRunTime" class="text-slate-500 ml-auto">
+        <span v-if="task.lastRunTime" class="text-fg-muted ml-auto">
           {{ formatTime(task.lastRunTime) }}
         </span>
       </div>
@@ -174,12 +175,12 @@ export default defineComponent({
       />
 
       <!-- 移动端触控友好操作按钮条 -->
-      <div class="flex items-center gap-1.5 pt-1 border-t border-cyber-line/40">
+      <div class="flex items-center gap-1.5 pt-1 border-t border-line-subtle/40">
         <!-- 主操作按钮 -->
         <button
           v-if="isAutoPaused"
           type="button"
-          class="btn btn-xs border-amber-500/50 text-amber-300 hover:bg-amber-500/20 flex-1 min-h-[2rem]"
+          class="btn btn-xs border-warning/50 text-warning hover:bg-warning/20 flex-1 min-h-[2rem]"
           @click="onResume()"
         >
           恢复调度
@@ -187,7 +188,7 @@ export default defineComponent({
         <button
           v-else-if="isRunning"
           type="button"
-          class="btn btn-xs border-rose-500/50 text-rose-300 hover:bg-rose-500/20 flex-1 min-h-[2rem]"
+          class="btn btn-xs border-danger/50 text-danger hover:bg-danger/20 flex-1 min-h-[2rem]"
           @click="onCancel()"
         >
           终止任务

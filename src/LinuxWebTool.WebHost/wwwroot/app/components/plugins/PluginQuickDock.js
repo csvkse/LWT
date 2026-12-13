@@ -4,6 +4,7 @@ import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { auth } from '../../store/auth.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 import { loadPluginPreferences, pluginPrefsStore, trackPluginUsage } from '../../store/pluginPrefs.js';
 import { PluginUrlResolver } from '../../utils/pluginUrlResolver.js';
 import { PluginVisualAdapter } from '../../utils/pluginVisualAdapter.js';
@@ -11,7 +12,7 @@ import PluginWebviewModal from './PluginWebviewModal.js';
 
 export default defineComponent({
   name: 'PluginQuickDock',
-  components: { PluginWebviewModal },
+  components: { AppIcon, PluginWebviewModal },
   setup() {
     const router = useRouter();
     const dockRef = ref(null);
@@ -97,8 +98,7 @@ export default defineComponent({
         showWebview.value = true;
         return;
       }
-      if (PluginUrlResolver.hasIndependentHttpGateway(p) && p.state === 2) {
-        PluginUrlResolver.openPluginGateway(p, auth.token, toast);
+      if (PluginUrlResolver.hasIndependentHttpGateway(p) && p.state === 2) { PluginUrlResolver.openPluginGateway(p, auth.token, toast);
         return;
       }
       router.push('/plugins');
@@ -113,37 +113,37 @@ export default defineComponent({
   },
   template: `
     <div ref="dockRef" class="relative shrink-0">
-      <button type="button" class="btn btn-xs flex items-center gap-1" title="常用固定工具快速启动" @click.stop="toggleDock()">
-        <span>📌</span>
+      <button type="button" class="btn btn-xs hit-target flex items-center gap-1" title="常用固定工具快速启动" aria-label="快捷启动" @click.stop="toggleDock()">
+        <AppIcon name="star" :size="16" />
         <span class="hidden xl:inline">快捷</span>
       </button>
 
-      <div v-if="open" class="absolute right-0 top-full mt-1.5 w-64 rounded-xl bg-slate-950 border border-slate-700 shadow-2xl p-2 z-50 space-y-1">
-        <div class="flex items-center justify-between px-2 py-1 text-[11px] text-slate-400 border-b border-cyber-line/40">
-          <span>📌 快速启动工具</span>
-          <button type="button" class="text-cyan-400 hover:text-cyan-300" @click="refresh()">刷新</button>
+      <div v-if="open" class="absolute right-0 top-full mt-1.5 w-64 rounded-xl bg-surface-0 border border-line-strong shadow-2xl p-2 z-dropdown space-y-1">
+        <div class="flex items-center justify-between px-2 py-1 text-xs text-fg-secondary border-b border-line-subtle/40">
+          <span>快速启动工具</span>
+          <button type="button" class="text-action hover:text-action-soft" @click="refresh()">刷新</button>
         </div>
-        <div v-if="loading && dockedItems.length === 0" class="py-4 px-2 text-center text-[11px] text-slate-400">
+        <div v-if="loading && dockedItems.length === 0" class="py-4 px-2 text-center text-xs text-fg-secondary">
           加载固定工具中…
         </div>
-        <div v-else-if="dockedItems.length === 0" class="py-4 px-2 text-center text-[11px] text-slate-500">
+        <div v-else-if="dockedItems.length === 0" class="py-4 px-2 text-center text-xs text-fg-muted">
           暂无固定工具，可在插件中心「🎨 自定义」中勾选「固定到顶部快速栏」
         </div>
         <button
           v-for="item in dockedItems"
           :key="item.plugin.id"
           type="button"
-          class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-800/80 text-left text-xs text-slate-200 transition-colors"
+          class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-surface-2/80 text-left text-xs text-fg-primary transition-colors"
           @click="launch(item)"
         >
           <span class="flex items-center gap-2 min-w-0">
             <span>{{ item.visual.icon }}</span>
             <span class="truncate">{{ item.visual.displayName }}</span>
           </span>
-          <span class="text-[10px] text-cyan-400 shrink-0">打开</span>
+          <span class="text-xs text-action shrink-0">打开</span>
         </button>
-        <div class="pt-1 border-t border-cyber-line/40">
-          <button type="button" class="w-full text-center text-[11px] text-slate-400 hover:text-cyan-300 py-1" @click="goPlugins()">前往插件中心 →</button>
+        <div class="pt-1 border-t border-line-subtle/40">
+          <button type="button" class="w-full text-center text-xs text-fg-secondary hover:text-action-soft py-1" @click="goPlugins()">前往插件中心 </button>
         </div>
       </div>
 

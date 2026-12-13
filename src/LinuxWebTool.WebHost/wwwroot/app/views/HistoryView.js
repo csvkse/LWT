@@ -1,13 +1,15 @@
-import { defineComponent, onMounted, reactive, ref, watch } from 'vue';
+import { computed, defineComponent, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { openConfirm } from '../store/modal.js';
 import { toast } from '../store/toast.js';
 import { SOURCE_OPTIONS, STATUS_OPTIONS, copyText, formatDuration, formatTime, sourceMeta, statusMeta } from '../utils/format.js';
+import AppIcon from '../components/AppIcon.js';
 
 export default defineComponent({
   name: 'HistoryView',
+  components: { AppIcon },
   setup() {
     const route = useRoute();
     const items = ref([]);
@@ -112,7 +114,8 @@ export default defineComponent({
       }
     }
 
-    const totalPages = reactive({ get value() { return Math.max(1, Math.ceil(total.value / query.pageSize)); } });
+    // 必须用 computed：普通 reactive 对象的 getter 在模板中不会自动解包，会渲染成 {"value": N}。
+    const totalPages = computed(() => Math.max(1, Math.ceil(total.value / query.pageSize)));
     function goPage(delta) {
       const next = query.page + delta;
       if (next < 1 || next > totalPages.value) return;
@@ -146,14 +149,14 @@ export default defineComponent({
         <input class="input !w-56" v-model="query.keyword" placeholder="搜索名称 / 指令…" @keyup.enter="search()" />
         <button class="btn btn-primary" @click="search()">查询</button>
         <button class="btn" @click="clearFilters()">重置</button>
-        <span v-if="taskId" class="badge border-violet-500/50 text-violet-300">
-          任务 {{ taskId.slice(0, 8) }}… <button class="ml-1 hover:text-rose-300" @click="clearTaskFilter()">✕</button>
+        <span v-if="taskId" class="badge border-accent/50 text-accent-soft">
+          任务 {{ taskId.slice(0, 8) }}… <button class="ml-1 hover:text-danger" @click="clearTaskFilter()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </span>
-        <span v-if="workflowId" class="badge border-purple-500/50 text-purple-300">
-          工作流 {{ workflowId.slice(0, 8) }}… <button class="ml-1 hover:text-rose-300" @click="clearWorkflowFilter()">✕</button>
+        <span v-if="workflowId" class="badge border-accent/50 text-accent-soft">
+          工作流 {{ workflowId.slice(0, 8) }}… <button class="ml-1 hover:text-danger" @click="clearWorkflowFilter()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </span>
-        <span v-if="batchId" class="badge border-indigo-500/50 text-indigo-300">
-          批次 {{ batchId.slice(0, 10) }}… <button class="ml-1 hover:text-rose-300" @click="clearBatchFilter()">✕</button>
+        <span v-if="batchId" class="badge border-info/50 text-info">
+          批次 {{ batchId.slice(0, 10) }}… <button class="ml-1 hover:text-danger" @click="clearBatchFilter()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </span>
         <div class="ml-auto flex gap-2">
           <button class="btn btn-xs btn-danger" @click="clearOld()">清理 7 天前</button>
@@ -177,30 +180,30 @@ export default defineComponent({
             </tr>
           </thead>
           <tbody>
-            <tr v-if="!items.length && !loading"><td colspan="9" class="text-slate-600 py-8 text-center">没有执行记录</td></tr>
+            <tr v-if="!items.length && !loading"><td colspan="9" class="text-fg-muted py-8 text-center">没有执行记录</td></tr>
             <tr v-for="item in items" :key="item.id" class="cursor-pointer" @click="detail = item">
-              <td class="whitespace-nowrap text-slate-400 text-xs">{{ formatTime(item.startTime) }}</td>
+              <td class="whitespace-nowrap text-fg-secondary text-xs">{{ formatTime(item.startTime) }}</td>
               <td><span class="badge" :class="sourceMeta(item.source).class">{{ sourceMeta(item.source).label }}</span></td>
               <td class="whitespace-nowrap text-xs">
-                <span v-if="item.targetType === 1" class="badge border-cyan-500/50 text-cyan-300" :title="'远端主机 ID: ' + (item.targetHostId || '')">🌐 {{ item.targetHostName || item.targetHostId || '远端主机' }}</span>
-                <span v-else class="badge border-slate-600/50 text-slate-400">🖥️ 本地</span>
+                <span v-if="item.targetType === 1" class="badge border-action/50 text-action-soft" :title="'远端主机 ID: ' + (item.targetHostId || '')">🌐 {{ item.targetHostName || item.targetHostId || '远端主机' }}</span>
+                <span v-else class="badge border-line-strong/50 text-fg-secondary">🖥️ 本地</span>
               </td>
-              <td class="text-slate-200 font-medium">{{ item.commandName }}</td>
-              <td class="max-w-[16rem] truncate font-mono text-xs text-cyan-300/70" :title="item.commandText">{{ item.commandText }}</td>
+              <td class="text-fg-primary font-medium">{{ item.commandName }}</td>
+              <td class="max-w-[16rem] truncate font-mono text-xs text-action-soft" :title="item.commandText">{{ item.commandText }}</td>
               <td>
                 <span class="badge" :class="statusMeta(item.status).class" :title="item.skipReason || (item.status === 4 ? item.errorOutput : '')">
                   {{ statusMeta(item.status).label }}
                 </span>
               </td>
-              <td class="text-slate-400 font-mono">{{ item.exitCode ?? '—' }}</td>
-              <td class="whitespace-nowrap text-slate-400 font-mono text-xs">{{ formatDuration(item.durationMs) }}</td>
-              <td class="text-slate-500 text-xs">{{ item.triggerBy }}</td>
+              <td class="text-fg-secondary font-mono">{{ item.exitCode ?? '—' }}</td>
+              <td class="whitespace-nowrap text-fg-secondary font-mono text-xs">{{ formatDuration(item.durationMs) }}</td>
+              <td class="text-fg-muted text-xs">{{ item.triggerBy }}</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <div class="flex items-center justify-between text-sm text-slate-500">
+      <div class="flex items-center justify-between text-sm text-fg-muted">
         <span>共 {{ total }} 条</span>
         <div class="flex items-center gap-2">
           <button class="btn btn-xs" :disabled="query.page <= 1" @click="goPage(-1)">上一页</button>
@@ -209,25 +212,25 @@ export default defineComponent({
         </div>
       </div>
 
-      <div v-if="detail" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-3xl p-5 max-h-[90vh] flex flex-col overflow-y-auto" style="background: rgba(13, 21, 38, 0.97)">
+      <div v-if="detail" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="执行详情">
+        <div class="panel w-full max-w-3xl p-5 max-h-[90vh] flex flex-col overflow-y-auto">
           <div class="flex items-center gap-2 mb-3 flex-wrap">
-            <h3 class="font-display text-base text-neon-soft truncate min-w-0 max-w-xs" :title="detail.commandName">{{ detail.commandName }}</h3>
+            <h3 class="font-display text-base text-action-soft truncate min-w-0 max-w-xs" :title="detail.commandName">{{ detail.commandName }}</h3>
             <span class="badge shrink-0" :class="sourceMeta(detail.source).class">{{ sourceMeta(detail.source).label }}</span>
-            <span v-if="detail.targetType === 1" class="badge shrink-0 border-cyan-500/50 text-cyan-300">🌐 {{ detail.targetHostName || detail.targetHostId || '远端主机' }}</span>
-            <span v-else class="badge shrink-0 border-slate-600/50 text-slate-400">🖥️ 本地</span>
-            <span v-if="detail.batchId" class="badge shrink-0 border-indigo-500/50 text-indigo-300">批次: {{ detail.batchId.slice(0, 10) }}… (步 {{ detail.stepOrder }})</span>
-            <span v-if="detail.workflowId" class="badge shrink-0 border-purple-500/50 text-purple-300">工作流: {{ detail.workflowId.slice(0, 8) }}…</span>
+            <span v-if="detail.targetType === 1" class="badge shrink-0 border-action/50 text-action-soft">🌐 {{ detail.targetHostName || detail.targetHostId || '远端主机' }}</span>
+            <span v-else class="badge shrink-0 border-line-strong/50 text-fg-secondary">🖥️ 本地</span>
+            <span v-if="detail.batchId" class="badge shrink-0 border-info/50 text-info">批次: {{ detail.batchId.slice(0, 10) }}… (步 {{ detail.stepOrder }})</span>
+            <span v-if="detail.workflowId" class="badge shrink-0 border-accent/50 text-accent-soft">工作流: {{ detail.workflowId.slice(0, 8) }}…</span>
             <span class="badge shrink-0" :class="statusMeta(detail.status).class">{{ statusMeta(detail.status).label }}</span>
-            <span class="text-xs text-slate-500 shrink-0">{{ formatTime(detail.startTime) }} · exit {{ detail.exitCode ?? '—' }} · {{ formatDuration(detail.durationMs) }} · by {{ detail.triggerBy }}</span>
-            <button class="btn btn-xs ml-auto shrink-0" @click="detail = null">✕</button>
+            <span class="text-xs text-fg-muted shrink-0">{{ formatTime(detail.startTime) }} · exit {{ detail.exitCode ?? '—' }} · {{ formatDuration(detail.durationMs) }} · by {{ detail.triggerBy }}</span>
+            <button class="btn btn-xs ml-auto shrink-0" @click="detail = null" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
-          <div v-if="detail.skipReason" class="border border-amber-500/50 bg-amber-950/30 text-amber-200 text-xs rounded-lg p-2.5 mb-3 font-mono">
+          <div v-if="detail.skipReason" class="border border-warning/50 bg-warning/10 text-warning text-xs rounded-lg p-2.5 mb-3 font-mono">
             ⚠️ 任务跳过原因：{{ detail.skipReason }}
           </div>
-          <div class="font-mono text-xs text-slate-400 border border-cyber-line rounded-lg px-3 py-2 mb-3 break-all">{{ detail.commandText }}</div>
+          <div class="font-mono text-xs text-fg-secondary border border-line-subtle rounded-lg px-3 py-2 mb-3 break-all">{{ detail.commandText }}</div>
           <div class="output-block max-h-72 overflow-y-auto whitespace-pre-wrap break-all">{{ detail.output || '(无标准输出)' }}</div>
-          <div v-if="detail.errorOutput" class="output-block mt-2 !border-rose-500/30 text-rose-200/90 max-h-48 overflow-y-auto whitespace-pre-wrap break-all">{{ detail.errorOutput }}</div>
+          <div v-if="detail.errorOutput" class="output-block mt-2 !border-danger/30 text-danger max-h-48 overflow-y-auto whitespace-pre-wrap break-all">{{ detail.errorOutput }}</div>
           <div class="flex justify-end gap-2 mt-4 shrink-0">
             <button class="btn" @click="copyDetail()">复制输出</button>
             <button class="btn btn-primary" @click="detail = null">关闭</button>

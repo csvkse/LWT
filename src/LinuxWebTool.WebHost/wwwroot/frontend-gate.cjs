@@ -7,7 +7,7 @@
  *  FE-API-OWNERSHIP   API 路径字符串只允许出现在 config.js
  *  FE-NO-FETCH        fetch() 只允许出现在 api/client.js
  *  FE-NO-RAW-DOWNLOAD 禁止在业务组件中创建 <a> 标签绕过认证下载，统一使用 api/client.js 的 httpDownload
- *  FE-STORAGE         localStorage / sessionStorage 只允许出现在 api/client.js 与 store/auth.js
+ *  FE-STORAGE         localStorage / sessionStorage 只允许出现在 api/client.js、store/auth.js 与 store/theme.js
  *  FE-IMPORT-BOUNDARY 跨层 import 限制（store→views 禁止、api→views/components 禁止、views 互引禁止）
  *  FE-IMPORT-EXPORT   ESM 模块导入导出完整性检查（禁止导入目标模块未导出的符号）
  *  FE-TEMPLATE-REF    模板事件绑定必须使用内联调用（method()），避免运行时编译提升裸标识符导致 handler 丢失
@@ -31,6 +31,15 @@
  *  FE-TOOLBAR-OVERFLOW-SAFETY 禁止在带横向滚动的 overflow-x-auto 容器内直接放置核心 CTA 按钮，且禁止单行不可折行工具栏控件超载死锁
  *  FE-SCROLLBAR-STABILITY CSS 核心样式必须声明 scrollbar-gutter: stable 与 overflow-y: scroll 锁定视口槽位，根治长列表加载横向跳动
  *  FE-CROSS-MODULE-NAVIGATION 跨模块导航适配器与路径/聚焦解耦门禁（文件/目录解构、聚焦提取、事务 Nonce 与多环境分发）
+ *  FE-TOKEN-ONLY   视图中禁止裸 Hex 色值与 9/10/11px 极小字号，必须使用设计令牌
+ *  FE-TOKEN-COLOR  颜色只能走语义令牌：禁止 Tailwind 默认调色板、旧 cyber/neon 别名、纯白纯黑、任意 z 值与 transition-all
+ *  FE-TOKEN-CONTRAST 语义色文字禁止叠不透明度，语义色底色不得超过 20%（两者都会把 4.5:1 拖破）
+ *  FE-PAGE-HEADING 每个视图必须声明页面标题（<h1> 或 PageHeader 组件）
+ *  FE-EMPTY-STATE  渲染为列表的 v-for 必须有对应空态（EmptyState 或 v-if 空数组分支）
+ *  FE-ICON-EMOJI   业务视图的按钮/链接内禁止 emoji（含嵌套子元素），图标必须走 AppIcon
+ *  FE-ARIA-DIALOG  模态/抽屉根节点必须有 role="dialog" + aria-modal="true" + 可访问名称
+ *  FE-LOGO-REUSE   品牌标必须来自 icons.brand，禁止 "LWT" 文字块充当 Logo
+ *  FE-STYLE-LAYERING 业务模块不得重定义全局组件类（.btn/.input/.panel 等）
  *
  * 基线：frontend-gate-baseline.json 冻结存量债务，只允许删除条目，不允许新增。
  */
@@ -253,13 +262,14 @@ for (const file of files) {
   }
 
   if (file.endsWith('.css')) {
-    // FE-SCROLLBAR-STABILITY: 全局样式必须具备 scrollbar-gutter: stable 与 overflow-y: scroll，杜绝视口宽度突变跳动
-    if (path.basename(file) === 'style.css') {
+    // FE-SCROLLBAR-STABILITY: 全局基础样式必须具备 scrollbar-gutter: stable 与 overflow-y: scroll
+    // 令牌分层后，滚动条基线位于 design-system/foundations.css。
+    if (path.basename(file) === 'foundations.css') {
       if (!content.includes('scrollbar-gutter: stable')) {
-        add('FE-SCROLLBAR-STABILITY', file, 'style.css 必须声明 scrollbar-gutter: stable 锁定滚动条槽位，杜绝长列表加载横向抖动');
+        add('FE-SCROLLBAR-STABILITY', file, 'foundations.css 必须声明 scrollbar-gutter: stable 锁定滚动条槽位，杜绝长列表加载横向抖动');
       }
       if (!content.includes('overflow-y: scroll')) {
-        add('FE-SCROLLBAR-STABILITY', file, 'style.css 必须声明 html 容器 overflow-y: scroll 作为向下兼容兜底');
+        add('FE-SCROLLBAR-STABILITY', file, 'foundations.css 必须声明 html 容器 overflow-y: scroll 作为向下兼容兜底');
       }
     }
   }
@@ -303,8 +313,8 @@ for (const file of files) {
       add('FE-NO-RAW-DOWNLOAD', file, '禁止在业务组件中直接创建 <a> 标签进行文件下载绕过认证体系，必须统一调用 api/client.js 的 httpDownload(...)');
     }
     // FE-STORAGE
-    if (!['client.js', 'auth.js'].includes(path.basename(rel)) && /\blocalStorage\b|\bsessionStorage\b/.test(content)) {
-      add('FE-STORAGE', file, 'Web Storage 只允许在 api/client.js 与 store/auth.js 中访问');
+    if (!['client.js', 'auth.js', 'theme.js'].includes(path.basename(rel)) && /\blocalStorage\b|\bsessionStorage\b/.test(content)) {
+      add('FE-STORAGE', file, 'Web Storage 只允许在 api/client.js、store/auth.js 与 store/theme.js 中访问');
     }
     // FE-WEBVIEW-SANDBOX-MODALS: PluginWebview 弹窗的 iframe sandbox 必须显式声明 allow-modals 权限
     if (rel.includes('PluginWebviewModal.js') && content.includes('<iframe')) {
@@ -444,8 +454,8 @@ for (const file of files) {
         const cls = classMatch ? classMatch[1] : '';
 
         const hasInputClass = /(?:^|\s)(input|input-base|select)(?:$|\s)/.test(cls);
-        const hasDarkBg = /\bbg-(slate|cyber|zinc|gray|neutral)-(700|800|900|950)\b/.test(cls) ||
-                          /\bbg-cyber-(bg|panel|panel-2)\b/.test(cls) ||
+        // 设计令牌化后，暗色底只能来自语义表面令牌；旧 bg-slate-*/bg-cyber-* 已随 Clean-Break 移除。
+        const hasDarkBg = /\bbg-surface-(0|1|2|3|4)\b/.test(cls) ||
                           /\bbg-transparent\b/.test(cls) ||
                           /\bbg-\[#0[0-9a-fA-F]{5}\]/.test(cls);
 
@@ -453,7 +463,7 @@ for (const file of files) {
           add(
             'FE-THEME-FORM-CONTROL-DARK',
             file,
-            `<${ctrl.tag} type="${type}"> 缺少系统暗黑主题类名（.input 或 bg-slate-900 / bg-cyber-*），会导致浏览器回退为刺眼白底默认样式`
+            `<${ctrl.tag} type="${type}"> 缺少系统主题类名（.input 或 bg-surface-*），会导致浏览器回退为刺眼白底默认样式`
           );
         }
       }
@@ -536,6 +546,148 @@ for (const file of files) {
           file,
           'PluginsView 全局数据加载函数禁止传递响应式过滤变量（profileTab/searchKeyword），防止增删改查刷新后冲垮统计卡片与分类树事实源'
         );
+      }
+    }
+
+    // FE-TOKEN-ONLY：视图与组件禁止裸 Hex 与 9/10px 极小字号（必须走设计令牌）
+    // design-system/ 与 tailwind.config.js 是令牌定义处，豁免。
+    if (rel.startsWith('views/') || rel.startsWith('components/')) {
+      const tplOnly = content;
+      const hexMatches = tplOnly.match(/#[0-9a-fA-F]{6}\b/g) || [];
+      // 允许在手写 style 属性中出现的透明叠加色以外的裸色值全部标记
+      if (hexMatches.length > 0) {
+        add('FE-TOKEN-ONLY', file, `禁止裸 Hex 色值（${hexMatches.slice(0, 3).join(', ')}），请使用设计令牌或 Tailwind 语义类`);
+      }
+      const tinyMatches = tplOnly.match(/text-\[(?:9|10)px\]/g) || [];
+      if (tinyMatches.length > 0) {
+        add('FE-TOKEN-ONLY', file, `禁止 ${tinyMatches[0]} 极小字号（最小 12px），请使用 --text-meta 或 text-xs`);
+      }
+    }
+
+    // FE-TOKEN-COLOR：颜色只能走设计系统语义令牌。
+    // Tailwind 默认调色板（slate/cyan/rose/...）与旧 cyber-*/neon 别名均已移除，
+    // 任何残留都意味着颜色绕过了令牌层，深色/亮色主题会失真。
+    // 前缀必须覆盖全部可带色的工具类：早期版本漏掉 accent-* / border-l|t|r|b-* / shadow-*，
+    // 导致 87 处调色板类长期"合规"。
+    if (rel.startsWith('views/') || rel.startsWith('components/') || rel.startsWith('utils/') || rel.startsWith('store/')) {
+      const paletteHit = content.match(
+        /(?<![\w-])(?:[\w-]+:)*(?:text|bg|border|border-[xytrblse]|ring|ring-offset|from|via|to|divide|placeholder|fill|stroke|outline|decoration|caret|accent|shadow)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/\d{1,3})?(?![\w-])/
+      );
+      if (paletteHit) {
+        add('FE-TOKEN-COLOR', file, `禁止 Tailwind 默认调色板类（${paletteHit[0]}），请使用语义令牌（fg-* / surface-* / line-* / action* / success / warning / danger / info）`);
+      }
+      // 纯白/纯黑工具类同样绕过令牌：亮色主题下 text-white 会在浅底上失明，bg-black/* 遮罩不会随主题变化。
+      const bwHit = content.match(
+        /(?<![\w-])(?:[\w-]+:)*(?:text|bg|border|border-[xytrblse]|ring|from|via|to|divide|placeholder|fill|stroke|outline|decoration|caret|accent|shadow)-(?:white|black)(?:\/\d{1,3})?(?![\w-])/
+      );
+      if (bwHit) {
+        add('FE-TOKEN-COLOR', file, `禁止纯白/纯黑工具类（${bwHit[0]}），请使用 text-fg-* / surface-* / --overlay-scrim 等语义令牌`);
+      }
+      const legacyHit = content.match(/(?<![\w-])(?:[\w-]+:)*(?:text|bg|border|ring|divide)-(?:cyber-[a-z0-9-]+|neon-soft|neon)(?![\w-])/);
+      if (legacyHit) {
+        add('FE-TOKEN-COLOR', file, `禁止旧赛博别名（${legacyHit[0]}），请使用语义令牌类`);
+      }
+      const tinyHit = content.match(/(?<![\w-])text-\[(?:9|10|11)px\](?![\w-])/);
+      if (tinyHit) {
+        add('FE-TOKEN-COLOR', file, `禁止 ${tinyHit[0]} 极小字号（最小 12px = text-xs）`);
+      }
+      const arbitraryZ = content.match(/(?<![\w-])z-\[(?:8\d|9\d|100)\](?![\w-])/);
+      if (arbitraryZ) {
+        add('FE-TOKEN-COLOR', file, `禁止任意层级 ${arbitraryZ[0]}，请使用 --z-* 对应的 .z-* 类`);
+      }
+      if (/(?<![\w-])transition-all(?![\w-])/.test(content)) {
+        add('FE-TOKEN-COLOR', file, '禁止 transition-all，请显式声明过渡属性（background-color/border-color/color/box-shadow）');
+      }
+
+      // FE-TOKEN-CONTRAST：语义色文字与自着色底的组合必须保住 4.5:1。
+      // 两条独立约束，均由 token-lint 的实算边界推出：
+      //   1. 语义色文字禁止再叠不透明度（text-action/70 在亮色 surface-0 只有 3.18，
+      //      令牌本身达标，是被 /70 拖垮的）。语义令牌已经按层级调过值，不需要减淡。
+      //   2. 语义色底色不得超过 20%：text-action 在 bg-action/25 上亮色仅 4.22，
+      //      在 /30 仅 3.89。需要更重的底色时用 text-action-soft（亮色为 theme-800）。
+      const opHit = content.match(
+        /(?<![\w-])(?:[\w-]+:)*(?:text-(?:fg-primary|fg-secondary|fg-muted|action|action-soft|accent|accent-soft|success|warning|danger|info))\/(?:\d{1,3})(?![\w-])/
+      );
+      if (opHit) {
+        add('FE-TOKEN-CONTRAST', file, `语义色文字禁止叠加不透明度（${opHit[0]}），会跌破 4.5:1；请直接使用既有语义档位`);
+      }
+      const tintHit = content.match(
+        /(?<![\w-])(?:[\w-]+:)*bg-(?:action|accent|success|warning|danger|info)\/(?:[3-9]\d|\d{3,})(?![\w-])/
+      );
+      if (tintHit) {
+        add('FE-TOKEN-CONTRAST', file, `语义色底色不得超过 20%（${tintHit[0]}），深色底上文字无法保持 4.5:1`);
+      }
+    }
+
+    // FE-PAGE-HEADING：每个路由视图必须有唯一页面标题
+    if (rel.startsWith('views/') && rel !== 'views/LoginView.js' && rel !== 'views/CollectionView.js') {
+      const hasHeading = /<h1\b/.test(content) || /<PageHeader\b/.test(content);
+      if (!hasHeading) {
+        add('FE-PAGE-HEADING', file, '视图缺少页面标题（<h1> 或 <PageHeader>），移动端无法建立视觉层级');
+      }
+    }
+
+    // FE-ARIA-DIALOG：模态/抽屉根节点必须具备 dialog 语义与可访问名称
+    if (rel.startsWith('views/') || rel.startsWith('components/')) {
+      const tpl = (content.match(/template:\s*`([\s\S]*?)`/) || [])[1] || '';
+      const overlays = tpl.match(/<div\b[^>]*class="[^"]*fixed inset-0[^"]*"[^>]*>/g) || [];
+      // 全屏容器（不是模态，例如终端全屏）：其根节点的 fixed inset-0 由 :class 动态切换，不算对话框。
+      const isFullscreenHost = (tag) => /:\s*class=/.test(tag) && /\bfixed inset-0\b/.test(tag) && !/\bbg-scrim/.test(tag);
+      for (const tag of overlays) {
+        if (isFullscreenHost(tag)) continue;
+        if (!/\brole="dialog"/.test(tag)) {
+          add('FE-ARIA-DIALOG', file, '覆盖层根节点缺少 role="dialog"，读屏无法识别模态边界');
+          break;
+        }
+        if (!/\baria-modal="true"/.test(tag)) {
+          add('FE-ARIA-DIALOG', file, '覆盖层根节点缺少 aria-modal="true"');
+          break;
+        }
+        if (!/\baria-label(?:ledby)?=/.test(tag)) {
+          add('FE-ARIA-DIALOG', file, '覆盖层根节点缺少 aria-label / aria-labelledby，读屏没有可播报的名称');
+          break;
+        }
+      }
+    }
+
+    // FE-LOGO-REUSE：品牌标必须来自 icons.brand，禁止文字块充当 Logo
+    if (rel.startsWith('components/')) {
+      if (/(?:>(?:\s*)LWT(?:\s*)<)|class="[^"]*brand-word[^"]*">\s*LWT/.test(content)) {
+        add('FE-LOGO-REUSE', file, '禁止用 "LWT" 文字块充当 Logo，必须渲染 <AppIcon name="brand">');
+      }
+    }
+
+    // FE-STYLE-LAYERING：全局样式只能住在 design-system/，业务模块不得定义跨页组件类
+    if (rel.startsWith('views/') || rel.startsWith('components/')) {
+      const stylesBlock = content.match(/styles:\s*[`'"]([\s\S]*?)[`'"]\s*,?\s*\n/);
+      const cssText = stylesBlock ? stylesBlock[1] : '';
+      const crossPage = cssText.match(/(?:^|\n)\s*\.(?:btn|input|panel|badge|data-table|nav-link|output-block)\b/);
+      if (crossPage) {
+        add('FE-STYLE-LAYERING', file, `禁止在业务模块内重定义全局组件类（${crossPage[0].trim()}），请改用 design-system/ 的既有类`);
+      }
+    }
+
+    // FE-EMPTY-STATE：列表渲染必须有空态分支
+    if (rel.startsWith('views/')) {
+      const tpl = (content.match(/template:\s*`([\s\S]*?)`/) || [])[1] || '';
+      const listLoops = [...tpl.matchAll(/<([a-z0-9-]+)\b[^>]*?v-for\s*=\s*["'][^"']+["'][^>]*>/gi)]
+        .filter((m) => !['option', 'span', 'template', 'label', 'kbd'].includes(m[1].toLowerCase()));
+      if (listLoops.length > 0 && !/EmptyState|empty-state/.test(tpl)) {
+        add('FE-EMPTY-STATE', file, '存在列表渲染但没有空态（EmptyState 组件或 v-if 空数组分支）');
+      }
+    }
+
+    // FE-ICON-EMOJI：SVG 图标体系建立后，禁止在按钮/链接内用 emoji 充当图标。
+    // 覆盖控件内任意层级（含子 span 与 mustache 字符串），不再只匹配紧贴开标签的字符。
+    if (rel.startsWith('views/') || rel.startsWith('components/')) {
+      const templateOnly = (content.match(/template:\s*`([\s\S]*?)`/) || [])[1] || '';
+      const controlRe = /<(button|a|router-link)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+      for (let m; (m = controlRe.exec(templateOnly));) {
+        const emoji = m[2].match(/[\u{1F300}-\u{1FAFF}\u{2190}-\u{21FF}\u{2300}-\u{23FF}\u{25A0}-\u{25FF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2705}\u{274C}]/u);
+        if (emoji) {
+          add('FE-ICON-EMOJI', file, `按钮内禁止用 emoji 充当图标（${emoji[0]}），请改用 <AppIcon>`);
+          break;
+        }
       }
     }
 

@@ -1,0 +1,437 @@
+/* =============================================================================
+ * LinuxWebTool · Component Tokens & Contracts
+ * -----------------------------------------------------------------------------
+ * 跨页复用的控件契约。L2 级：单类选择器 (0,1,0)。
+ * 只消费语义令牌，禁止出现裸 Hex 与 Primitive 引用。
+ * 六态：default / hover / active / focus-visible / disabled / loading。
+ * ============================================================================= */
+
+/* ---------- 表面 ---------- */
+.panel {
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.panel-raised {
+  background: var(--surface-4);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-lg);
+}
+
+/* ---------- 按钮 ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--control-md);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+.btn:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+.btn:active {
+  background: var(--surface-4);
+}
+.btn:disabled {
+  cursor: not-allowed;
+  color: var(--text-disabled);
+  background: var(--surface-2);
+  border-color: var(--border-subtle);
+  opacity: 1;
+}
+
+.btn-primary {
+  background: var(--action);
+  border-color: var(--action);
+  color: var(--on-action);
+}
+.btn-primary:hover {
+  background: var(--action-hover);
+  border-color: var(--action-hover);
+}
+.btn-primary:active {
+  background: var(--action-active);
+  border-color: var(--action-active);
+}
+.btn-primary:disabled {
+  background: var(--surface-2);
+  border-color: var(--border-subtle);
+  color: var(--text-disabled);
+}
+
+/* 遮罩：读主题令牌，暗色近纯黑、亮色为冷灰压暗。禁止在模板里写 bg-black/*。 */
+.scrim { background: var(--overlay-scrim); }
+.scrim-strong { background: var(--overlay-scrim-strong); }
+
+.btn-secondary {
+  background: var(--surface-2);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+.btn-secondary:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+.btn-ghost:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+.btn-danger {
+  background: transparent;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.btn-danger:hover {
+  background: var(--danger-surface);
+}
+
+.btn-xs {
+  height: var(--control-sm);
+  padding: 0 var(--space-2);
+  font-size: var(--font-meta);
+  border-radius: var(--radius-sm);
+}
+.btn-lg {
+  height: var(--control-lg);
+  padding: 0 var(--space-4);
+  font-size: var(--font-body);
+}
+
+/* ---------- 输入控件 ---------- */
+.input,
+.input-base {
+  width: 100%;
+  height: var(--control-md);
+  padding: 0 var(--space-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+.input::placeholder,
+.input-base::placeholder {
+  color: var(--text-muted);
+}
+.input:focus,
+.input-base:focus {
+  border-color: var(--action-focus);
+  box-shadow: 0 0 0 3px rgb(var(--action-rgb) / 0.18);
+}
+.input:disabled,
+.input-base:disabled {
+  color: var(--text-disabled);
+  background: var(--surface-1);
+  border-color: var(--border-subtle);
+  cursor: not-allowed;
+}
+textarea.input,
+textarea.input-base {
+  height: auto;
+  min-height: 72px;
+  padding: var(--space-2) var(--space-3);
+  line-height: var(--leading-body);
+  resize: vertical;
+}
+select.input,
+select.input-base {
+  color-scheme: dark;
+}
+[data-theme='light'] select.input,
+[data-theme='light'] select.input-base {
+  color-scheme: light;
+}
+select.input option,
+select.input-base option {
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+
+.select-compact,
+select.select-compact {
+  width: auto;
+  min-width: 90px;
+}
+
+/* ---------- 徽标 ---------- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: var(--font-meta);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+}
+.badge-success {
+  background: var(--success-surface);
+  border-color: var(--success);
+  color: var(--success);
+}
+.badge-warning {
+  background: var(--warning-surface);
+  border-color: var(--warning);
+  color: var(--warning);
+}
+.badge-danger {
+  background: var(--danger-surface);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.badge-info {
+  background: var(--info-surface);
+  border-color: var(--info);
+  color: var(--info);
+}
+.badge-accent {
+  background: rgb(var(--accent-rgb) / 0.14);
+  border-color: var(--accent);
+  color: var(--accent-soft);
+}
+.badge-action {
+  background: rgb(var(--action-rgb) / 0.14);
+  border-color: var(--action);
+  color: var(--action-soft);
+}
+
+button.badge,
+.badge[role='button'] {
+  cursor: pointer;
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+button.badge:hover,
+.badge[role='button']:hover {
+  opacity: 0.82;
+}
+
+/* ---------- 表格 ---------- */
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.data-table th {
+  text-align: left;
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--font-meta);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.data-table td {
+  padding: 10px var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+.data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.data-table tbody tr {
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+.data-table tbody tr:hover {
+  background: var(--surface-3);
+}
+.data-table .num,
+.data-table th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 导航链接（桌面顶栏） ---------- */
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-decoration: none;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+.nav-link:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+.nav-link.active {
+  background: rgb(var(--action-rgb) / 0.14);
+  color: var(--action-soft);
+}
+
+/* ---------- 输出块 ---------- */
+.output-block {
+  max-height: 22rem;
+  padding: var(--space-3);
+  background: var(--surface-0);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow: auto;
+}
+
+/* ---------- 列表高度约束（FE-CONTAINER-HEIGHT-LIMIT 的公共实现） ---------- */
+.list-viewport {
+  position: relative;
+  max-height: 70vh;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  contain: paint layout;
+  overflow-anchor: none;
+}
+.modal-list-viewport {
+  flex: 1 1 0%;
+  min-height: 0;
+  max-height: 65vh;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  contain: paint layout;
+  overflow-anchor: none;
+}
+.card-list-viewport {
+  max-height: 24rem;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  contain: paint layout;
+  overflow-anchor: none;
+}
+
+/* 横向滑动容器隐藏滚动条（iOS 惯性滚动） */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ---------- 折叠过渡（0fr ↔ 1fr，零 JS 测量） ---------- */
+.lwt-collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows var(--dur-slow) var(--ease-standard),
+    opacity var(--dur-base) var(--ease-standard);
+}
+.lwt-collapse-grid.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+.lwt-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* ---------- 页面骨架 ---------- */
+.page-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--nav-height);
+}
+.page-title {
+  font-size: var(--font-h1);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-h1);
+  color: var(--text-primary);
+}
+.page-section-title {
+  font-size: var(--font-h2);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+
+/* ---------- 空态 ---------- */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: var(--text-secondary);
+}
+.empty-state-icon {
+  color: var(--text-muted);
+}
+.empty-state-title {
+  font-size: var(--font-body);
+  color: var(--text-primary);
+}
+.empty-state-desc {
+  max-width: 24rem;
+  font-size: var(--font-meta);
+  color: var(--text-muted);
+}
+
+/* ---------- 触控命中区 ---------- */
+.hit-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
+}
+@media (min-width: 768px) {
+  .hit-target {
+    min-width: var(--hit-min-desktop);
+    min-height: var(--hit-min-desktop);
+  }
+}
+
+/* ---------- 图标 ---------- */
+.app-icon {
+  display: inline-block;
+  vertical-align: middle;
+}

@@ -1,0 +1,153 @@
+/* =============================================================================
+ * LinuxWebTool · Primitive Tokens
+ * -----------------------------------------------------------------------------
+ * 原始色阶：只被 tokens.semantic.css 引用，业务代码禁止直接消费。
+ * 每个颜色同时提供 hex（供手写 CSS）与 rgb 三元组（供 Tailwind 的 /alpha 修饰符）。
+ *
+ * 数值来源：docs/ui/interface/ui-interface-design-system-and-switch-plan.md §5
+ * 对比度均为 WCAG 2.x 相对亮度实算，基准表面见各段注释。
+ * ============================================================================= */
+
+:root {
+  /* ---------- 中性阶（基准 surface-0 #070b11） ---------- */
+  --n-0: #070b11;   --n-0-rgb: 7 11 17;      /* 1.00 */
+  --n-1: #0e1621;   --n-1-rgb: 14 22 33;     /* 1.08 */
+  --n-2: #15202d;   --n-2-rgb: 21 32 45;     /* 1.20 */
+  --n-3: #1c2939;   --n-3-rgb: 28 41 57;     /* 1.34 */
+  --n-4: #243346;   --n-4-rgb: 36 51 70;     /* 1.54 */
+  --n-5: #2d3d52;   --n-5-rgb: 45 61 82;
+  --n-6: #38495f;   --n-6-rgb: 56 73 95;
+  --n-7: #44576e;   --n-7-rgb: 68 87 110;
+  --n-8: #6b84a1;   --n-8-rgb: 107 132 161;  /* 5.11 vs n-0 / 4.71 vs n-1 / 3.32 vs n-4 */
+  --n-9: #93a5b8;   --n-9-rgb: 147 165 184;  /* 7.81 vs n-0 / 7.20 vs n-1 / 5.08 vs n-4 */
+  --n-10: #b6c4d4;  --n-10-rgb: 182 196 212; /* 10.24 vs n-1 */
+  --n-11: #e9eff7;  --n-11-rgb: 233 239 247; /* 15.71 vs n-1 */
+
+  /* ---------- 主题族 Cyan（基准 surface-1 #0e1621） ---------- */
+  --theme-50: #e8fbff;   --theme-50-rgb: 232 251 255;
+  --theme-100: #c7f4fd;  --theme-100-rgb: 199 244 253;
+  --theme-200: #93e9f7;  --theme-200-rgb: 147 233 247;  /* 13.19 */
+  --theme-300: #57d9ee;  --theme-300-rgb: 87 217 238;   /* 10.88 */
+  --theme-400: #22c6e0;  --theme-400-rgb: 34 198 224;   /*  8.85 */
+  --theme-500: #10a8c4;  --theme-500-rgb: 16 168 196;   /*  6.42 */
+  --theme-600: #0b879f;  --theme-600-rgb: 11 135 159;   /*  4.31 */
+  --theme-700: #0d6b7d;  --theme-700-rgb: 13 107 125;   /*  2.96，亮色主题用（白底 6.15） */
+  --theme-800: #105264;  --theme-800-rgb: 16 82 100;
+  --theme-900: #0f4251;  --theme-900-rgb: 15 66 81;
+  --theme-950: #082733;  --theme-950-rgb: 8 39 51;
+
+  /* ---------- 强调族 Violet ---------- */
+  --violet-50: #f1efff;   --violet-50-rgb: 241 239 255;
+  --violet-100: #e3ddff;  --violet-100-rgb: 227 221 255;
+  --violet-200: #c9beff;  --violet-200-rgb: 201 190 255;
+  --violet-300: #a996ff;  --violet-300-rgb: 169 150 255;  /* 7.35 */
+  --violet-400: #8b72f7;  --violet-400-rgb: 139 114 247;  /* 5.06 */
+  --violet-500: #7052e6;  --violet-500-rgb: 112 82 230;   /* 3.50（白字 5.20） */
+  --violet-600: #5b3cc4;  --violet-600-rgb: 91 60 196;
+  --violet-700: #4a309e;  --violet-700-rgb: 74 48 158;    /* 亮色主题用（白底 9.51） */
+  --violet-800: #3c297d;  --violet-800-rgb: 60 41 125;
+  --violet-900: #322563;  --violet-900-rgb: 50 37 99;
+  --violet-950: #1c1440;  --violet-950-rgb: 28 20 64;
+
+  /* ---------- 状态族 ---------- */
+  /* success：前景 8.54 / 实心 5.34（白字） */
+  --green-300: #34c98a;  --green-300-rgb: 52 201 138;
+  --green-600: #1f8f5f;  --green-600-rgb: 31 143 95;
+  --green-700: #177a50;  --green-700-rgb: 23 122 80;
+  --green-800: #166534;  --green-800-rgb: 22 101 52;   /* 亮色文字/徽章：10~15% 自着色底上仍 ≥5.3 */
+  --green-950: #132e2e;  --green-950-rgb: 19 46 46;
+
+  /* warning：前景 8.51 / 实心 5.35（白字） */
+  --amber-300: #e0a83a;  --amber-300-rgb: 224 168 58;
+  --amber-600: #a5741a;  --amber-600-rgb: 165 116 26;
+  --amber-700: #8f6210;  --amber-700-rgb: 143 98 16;
+  --amber-800: #784e0a;  --amber-800-rgb: 120 78 10;   /* 亮色：自着色底 ≥4.7 */
+  --amber-950: #2a2822;  --amber-950-rgb: 42 40 34;
+
+  /* danger：前景 8.29 / 实心 5.54（白字） */
+  --red-300: #ff8f8f;    --red-300-rgb: 255 143 143;
+  --red-600: #c0343a;    --red-600-rgb: 192 52 58;
+  --red-700: #b5303a;    --red-700-rgb: 181 48 58;
+  --red-800: #991b1b;    --red-800-rgb: 153 27 27;    /* 亮色：自着色底 ≥5.1 */
+  --red-950: #2c1d27;    --red-950-rgb: 44 29 39;
+
+  /* info：前景 8.08 / 实心 4.88（白字） */
+  --blue-300: #6fb0ff;   --blue-300-rgb: 111 176 255;
+  --blue-600: #2f6fd0;   --blue-600-rgb: 47 111 208;
+  --blue-700: #1f5fae;   --blue-700-rgb: 31 95 174;
+  --blue-800: #1e40af;   --blue-800-rgb: 30 64 175;    /* 亮色：自着色底 ≥5.5 */
+  --blue-950: #192a40;   --blue-950-rgb: 25 42 64;
+
+  /* ---------- 字体 ---------- */
+  --font-display: 28px;
+  --font-h1: 20px;
+  --font-h2: 16px;
+  --font-h3: 14px;
+  --font-body: 14px;
+  --font-meta: 12px;
+
+  --leading-display: 1.2;
+  --leading-h1: 1.3;
+  --leading-h2: 1.4;
+  --leading-h3: 1.45;
+  --leading-body: 1.55;
+  --leading-meta: 1.4;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 650;
+
+  --tracking-caps: 0.08em;
+
+  /* ---------- 间距（4pt 基） ---------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  /* ---------- 圆角（父 ≥ 子） ---------- */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+
+  /* ---------- 控件与布局尺寸 ---------- */
+  --control-sm: 28px;
+  --control-md: 36px;
+  --control-lg: 44px;
+  --hit-min: 44px;
+  --hit-min-desktop: 24px;
+  --nav-height: 56px;
+  --tabbar-height: 56px;
+
+  /* ---------- 动效 ---------- */
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 240ms;
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* ---------- 海拔 ---------- */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-nav: 40;
+  --z-fab: 41;
+  --z-overlay: 60;
+  --z-dropdown: 70;
+  --z-modal: 80;
+  --z-sheet: 85;
+  --z-toast: 90;
+  --z-command: 95;
+
+  /* ---------- 阴影（与表面、边框共同表达海拔） ---------- */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.6);
+}

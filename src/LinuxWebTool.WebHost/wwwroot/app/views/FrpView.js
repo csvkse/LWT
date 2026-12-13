@@ -3,9 +3,11 @@ import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { formatBytes, formatDuration, formatTime } from '../utils/format.js';
+import AppIcon from '../components/AppIcon.js';
 
 export default defineComponent({
   name: 'FrpView',
+  components: { AppIcon },
   setup() {
     const lines = ref([]);
     const logs = ref([]);
@@ -287,15 +289,15 @@ export default defineComponent({
     function stateBadge(state) {
       switch (state) {
         case 'Connected':
-          return { label: '● 运行中', class: 'border-emerald-500/60 text-emerald-300 bg-emerald-950/40' };
+          return { label: '● 运行中', class: 'border-success/60 text-success bg-success/10' };
         case 'Connecting':
-          return { label: '◐ 连接中', class: 'border-amber-500/60 text-amber-300 bg-amber-950/40' };
+          return { label: '◐ 连接中', class: 'border-warning/60 text-warning bg-warning/10' };
         case 'Reconnecting':
-          return { label: '⟳ 重连中', class: 'border-cyan-500/60 text-cyan-300 bg-cyan-950/40' };
+          return { label: '⟳ 重连中', class: 'border-action/60 text-action-soft bg-action/15' };
         case 'Displaced':
-          return { label: '✕ 被顶替', class: 'border-rose-500/60 text-rose-300 bg-rose-950/40' };
+          return { label: '✕ 被顶替', class: 'border-danger/60 text-danger bg-danger/10' };
         default:
-          return { label: '○ 已停止', class: 'border-slate-600 text-slate-400 bg-slate-900/60' };
+          return { label: '○ 已停止', class: 'border-line-strong text-fg-secondary bg-surface-1/60' };
       }
     }
 
@@ -344,11 +346,11 @@ export default defineComponent({
       <!-- 顶部标题与操作栏 -->
       <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
-          <h1 class="text-xl font-semibold text-slate-100 flex items-center gap-2">
+          <h1 class="text-xl font-semibold text-fg-primary flex items-center gap-2">
             ProxyByCF FRP 内网穿透客户端
-            <span class="badge border-cyan-500/40 text-cyan-400 bg-cyan-950/30">多线路增强版</span>
+            <span class="badge border-action/40 text-action-soft bg-action/15">多线路增强版</span>
           </h1>
-          <p class="text-xs text-slate-400 mt-1">
+          <p class="text-xs text-fg-secondary mt-1">
             纯 C# 原生 WebSocket 反向穿透隧道，支持多业务线路独立运行、自动代理 302 内网地址 (智能私网代拉 + 公网 CDN 放行) 以及 SOCKS5/HTTP 出网网络代理。
           </p>
         </div>
@@ -365,163 +367,163 @@ export default defineComponent({
       <!-- 顶层汇总状态卡片 -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div class="panel p-4 flex flex-col justify-between">
-          <span class="text-xs text-slate-400">穿透线路总数</span>
-          <div class="mt-2 text-2xl font-mono text-slate-100 flex items-baseline gap-2">
+          <span class="text-xs text-fg-secondary">穿透线路总数</span>
+          <div class="mt-2 text-2xl font-mono text-fg-primary flex items-baseline gap-2">
             <span>{{ summary.totalLines }}</span>
-            <span class="text-xs font-normal text-slate-400">条配置</span>
+            <span class="text-xs font-normal text-fg-secondary">条配置</span>
           </div>
-          <span class="text-[11px] text-slate-500 mt-2 truncate">
-            在线运行: <span class="text-emerald-400 font-semibold">{{ summary.activeCount }}</span> 条
+          <span class="text-xs text-fg-muted mt-2 truncate">
+            在线运行: <span class="text-success font-semibold">{{ summary.activeCount }}</span> 条
           </span>
         </div>
 
         <div class="panel p-4 flex flex-col justify-between">
-          <span class="text-xs text-slate-400">智能 302 内网代理</span>
-          <div class="mt-2 text-sm font-medium text-cyan-300 flex items-center gap-1.5">
-            <span class="inline-block w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
+          <span class="text-xs text-fg-secondary">智能 302 内网代理</span>
+          <div class="mt-2 text-sm font-medium text-action-soft flex items-center gap-1.5">
+            <span class="inline-block w-2 h-2 rounded-full bg-action animate-pulse"></span>
             自适应代拉已就绪
           </div>
-          <span class="text-[11px] text-slate-500 mt-2 truncate">
+          <span class="text-xs text-fg-muted mt-2 truncate">
             自动识别私网 302 拉流 / 公网 CDN 放行
           </span>
         </div>
 
         <div class="panel p-4 flex flex-col justify-between">
-          <span class="text-xs text-slate-400">上行发送流量</span>
-          <div class="mt-2 text-xl font-mono text-cyan-300">
+          <span class="text-xs text-fg-secondary">上行发送流量</span>
+          <div class="mt-2 text-xl font-mono text-action-soft">
             ↑ {{ formatBytes(summary.totalSent) }}
           </div>
-          <span class="text-[11px] text-slate-500 mt-2">双向异步切片流</span>
+          <span class="text-xs text-fg-muted mt-2">双向异步切片流</span>
         </div>
 
         <div class="panel p-4 flex flex-col justify-between">
-          <span class="text-xs text-slate-400">下行接收流量</span>
-          <div class="mt-2 text-xl font-mono text-violet-300">
+          <span class="text-xs text-fg-secondary">下行接收流量</span>
+          <div class="mt-2 text-xl font-mono text-accent-soft">
             ↓ {{ formatBytes(summary.totalReceived) }}
           </div>
-          <span class="text-[11px] text-slate-500 mt-2">包含分片媒体与请求体</span>
+          <span class="text-xs text-fg-muted mt-2">包含分片媒体与请求体</span>
         </div>
       </div>
 
       <!-- 线路列表网格卡片 -->
-      <div v-if="lines.length === 0" class="panel p-12 text-center text-slate-400 text-xs">
+      <div v-if="lines.length === 0" class="panel p-12 text-center text-fg-secondary text-xs">
         <p>暂无配置的穿透线路，请点击右上角「+ 新建穿透线路」添加您的第一个服务映射。</p>
       </div>
 
       <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 list-viewport p-1">
         <div v-for="line in lines" :key="line.id"
-             class="panel p-5 flex flex-col justify-between border-slate-700/60 hover:border-slate-600 transition-colors">
+             class="panel p-5 flex flex-col justify-between border-line-strong/60 hover:border-line-strong transition-colors">
           <!-- 线路卡片头部 -->
           <div>
-            <div class="flex items-start justify-between gap-2 border-b border-slate-700/50 pb-3">
+            <div class="flex items-start justify-between gap-2 border-b border-line-strong/50 pb-3">
               <div class="min-w-0 flex-1">
-                <h3 class="font-semibold text-slate-100 text-sm flex items-center gap-2 truncate" :title="line.name">
+                <h3 class="font-semibold text-fg-primary text-sm flex items-center gap-2 truncate" :title="line.name">
                   {{ line.name }}
                 </h3>
-                <span class="font-mono text-xs text-cyan-400 mt-0.5 block truncate" :title="'Host: ' + line.tunnelHost">
+                <span class="font-mono text-xs text-action mt-0.5 block truncate" :title="'Host: ' + line.tunnelHost">
                   Host: {{ line.tunnelHost }}
                 </span>
               </div>
-              <span class="badge text-[11px] shrink-0" :class="stateBadge(line.state).class">
+              <span class="badge text-xs shrink-0" :class="stateBadge(line.state).class">
                 {{ stateBadge(line.state).label }}
               </span>
             </div>
 
             <!-- 核心参数与特性徽章 -->
             <div class="flex flex-wrap gap-1.5 my-3">
-              <span v-if="line.autoStart" class="badge text-[10px] border-emerald-500/40 text-emerald-300 bg-emerald-950/20">
+              <span v-if="line.autoStart" class="badge text-xs border-success/40 text-success bg-success/10">
                 自启
               </span>
-              <span v-if="line.enableLan302Proxy" class="badge text-[10px] border-cyan-500/40 text-cyan-300 bg-cyan-950/20">
+              <span v-if="line.enableLan302Proxy" class="badge text-xs border-action/40 text-action-soft bg-action/15">
                 302私网代拉
               </span>
-              <span v-if="line.proxyType === 'Socks5'" class="badge text-[10px] border-purple-500/40 text-purple-300 bg-purple-950/20">
+              <span v-if="line.proxyType === 'Socks5'" class="badge text-xs border-accent/40 text-accent-soft bg-accent-surface20">
                 SOCKS5 出网
               </span>
-              <span v-else-if="line.proxyType === 'Http'" class="badge text-[10px] border-amber-500/40 text-amber-300 bg-amber-950/20">
+              <span v-else-if="line.proxyType === 'Http'" class="badge text-xs border-warning/40 text-warning bg-warning/10">
                 HTTP 出网
               </span>
-              <span v-else class="badge text-[10px] border-slate-700 text-slate-400 bg-slate-900">
+              <span v-else class="badge text-xs border-line-strong text-fg-secondary bg-surface-1">
                 直连出网
               </span>
             </div>
 
             <!-- 地址信息展示 -->
-            <div class="flex flex-col gap-2.5 text-xs bg-slate-900/60 p-3 rounded-lg border border-slate-800">
+            <div class="flex flex-col gap-2.5 text-xs bg-surface-1/60 p-3 rounded-lg border border-line-subtle">
               <!-- 独立二级子域名公网入口 -->
               <div>
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-slate-400 text-[11px] flex items-center gap-1 shrink-0">
-                    <span class="text-emerald-400 font-semibold">★</span> 公网入口 (子域名直通):
+                  <span class="text-fg-secondary text-xs flex items-center gap-1 shrink-0">
+                    <span class="text-success font-semibold">★</span> 公网入口 (子域名直通):
                   </span>
-                  <button v-if="line.subdomainUrl" type="button" class="text-[10px] text-cyan-400 hover:text-cyan-300 shrink-0" @click="copyText(line.subdomainUrl)">
+                  <button v-if="line.subdomainUrl" type="button" class="text-xs text-action hover:text-action-soft shrink-0" @click="copyText(line.subdomainUrl)">
                     复制
                   </button>
                 </div>
                 <div class="mt-1">
                   <a v-if="line.subdomainUrl && line.state === 'Connected'" :href="line.subdomainUrl" target="_blank"
                      :title="line.subdomainUrl"
-                     class="font-mono text-emerald-300 hover:underline inline-flex items-center gap-1 min-w-0 max-w-full font-medium">
+                     class="font-mono text-success hover:underline inline-flex items-center gap-1 min-w-0 max-w-full font-medium">
                     <span class="truncate">{{ line.subdomainUrl }}</span>
-                    <span class="shrink-0 text-[10px]">↗</span>
+                    <span class="shrink-0 text-xs"><AppIcon name="external" :size="16" /></span>
                   </a>
-                  <span v-else-if="line.subdomainUrl" class="font-mono text-slate-400 text-[11px] truncate block" :title="'未上线: ' + line.subdomainUrl">
-                    {{ line.subdomainUrl }} <span class="text-slate-500">(待连接)</span>
+                  <span v-else-if="line.subdomainUrl" class="font-mono text-fg-secondary text-xs truncate block" :title="'未上线: ' + line.subdomainUrl">
+                    {{ line.subdomainUrl }} <span class="text-fg-muted">(待连接)</span>
                   </span>
-                  <span v-else class="font-mono text-slate-500 text-[11px]">当前域名不支持子域名</span>
+                  <span v-else class="font-mono text-fg-muted text-xs">当前域名不支持子域名</span>
                 </div>
               </div>
 
               <!-- 兼容路径模式入口 -->
               <div>
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-slate-400 text-[11px] shrink-0">公网备用 (路径模式):</span>
-                  <button v-if="line.publicUrl" type="button" class="text-[10px] text-cyan-400 hover:text-cyan-300 shrink-0" @click="copyText(line.publicUrl)">
+                  <span class="text-fg-secondary text-xs shrink-0">公网备用 (路径模式):</span>
+                  <button v-if="line.publicUrl" type="button" class="text-xs text-action hover:text-action-soft shrink-0" @click="copyText(line.publicUrl)">
                     复制
                   </button>
                 </div>
                 <div class="mt-1">
                   <a v-if="line.publicUrl && line.state === 'Connected'" :href="line.publicUrl" target="_blank"
                      :title="line.publicUrl"
-                     class="font-mono text-cyan-300 hover:underline inline-flex items-center gap-1 min-w-0 max-w-full">
+                     class="font-mono text-action-soft hover:underline inline-flex items-center gap-1 min-w-0 max-w-full">
                     <span class="truncate">{{ line.publicUrl }}</span>
-                    <span class="shrink-0 text-[10px]">↗</span>
+                    <span class="shrink-0 text-xs"><AppIcon name="external" :size="16" /></span>
                   </a>
-                  <span v-else class="font-mono text-slate-500 text-[11px]">等待长连接建立</span>
+                  <span v-else class="font-mono text-fg-muted text-xs">等待长连接建立</span>
                 </div>
               </div>
 
               <div>
-                <span class="text-slate-500 block text-[11px]">本地目标:</span>
-                <span class="font-mono text-slate-300 truncate block mt-0.5" :title="line.localTargetUrl">
+                <span class="text-fg-muted block text-xs">本地目标:</span>
+                <span class="font-mono text-fg-secondary truncate block mt-0.5" :title="line.localTargetUrl">
                   {{ line.localTargetUrl }}
                 </span>
               </div>
 
               <div v-if="line.proxyUrl" class="truncate">
-                <span class="text-slate-500 block text-[11px]">前置代理:</span>
-                <span class="font-mono text-purple-300 text-[11px] truncate block" :title="line.proxyUrl">
+                <span class="text-fg-muted block text-xs">前置代理:</span>
+                <span class="font-mono text-accent-soft text-xs truncate block" :title="line.proxyUrl">
                   {{ line.proxyUrl }}
                 </span>
               </div>
             </div>
 
             <!-- 实时统计数据 -->
-            <div class="grid grid-cols-2 gap-2 mt-3 text-[11px] font-mono text-slate-400 bg-slate-900/50 p-2.5 rounded border border-slate-800/80">
-              <div class="truncate">运行: <span class="text-slate-300">{{ line.uptimeSeconds > 0 ? formatDuration(line.uptimeSeconds) : '--' }}</span></div>
-              <div class="text-right text-cyan-300 truncate" :title="'上行发送: ' + formatBytes(line.sentBytes)">↑ {{ formatBytes(line.sentBytes) }}</div>
-              <div class="truncate">心跳: <span class="text-slate-300">{{ line.heartbeatIntervalSeconds }}s</span></div>
-              <div class="text-right text-violet-300 truncate" :title="'下行接收: ' + formatBytes(line.receivedBytes)">↓ {{ formatBytes(line.receivedBytes) }}</div>
+            <div class="grid grid-cols-2 gap-2 mt-3 text-xs font-mono text-fg-secondary bg-surface-1/50 p-2.5 rounded border border-line-subtle/80">
+              <div class="truncate">运行: <span class="text-fg-secondary">{{ line.uptimeSeconds > 0 ? formatDuration(line.uptimeSeconds) : '--' }}</span></div>
+              <div class="text-right text-action-soft truncate" :title="'上行发送: ' + formatBytes(line.sentBytes)">↑ {{ formatBytes(line.sentBytes) }}</div>
+              <div class="truncate">心跳: <span class="text-fg-secondary">{{ line.heartbeatIntervalSeconds }}s</span></div>
+              <div class="text-right text-accent-soft truncate" :title="'下行接收: ' + formatBytes(line.receivedBytes)">↓ {{ formatBytes(line.receivedBytes) }}</div>
             </div>
 
             <!-- 异常提示条 -->
-            <div v-if="line.lastError" class="mt-2.5 p-2 rounded bg-rose-950/40 border border-rose-500/40 text-[11px] text-rose-300 font-mono truncate" :title="line.lastError">
+            <div v-if="line.lastError" class="mt-2.5 p-2 rounded bg-danger/10 border border-danger/40 text-xs text-danger font-mono truncate" :title="line.lastError">
               ⚠️ {{ line.lastError }}
             </div>
           </div>
 
           <!-- 卡片底部操作按钮 -->
-          <div class="flex items-center justify-between border-t border-slate-700/50 pt-3 mt-3 gap-2">
+          <div class="flex items-center justify-between border-t border-line-strong/50 pt-3 mt-3 gap-2">
             <div class="flex items-center gap-1.5 flex-wrap">
               <button class="btn btn-xs" @click="viewLineLogs(line.id)">日志</button>
               <button class="btn btn-xs" @click="openEdit(line)">编辑</button>
@@ -529,10 +531,10 @@ export default defineComponent({
             </div>
             <div class="shrink-0">
               <button v-if="line.state !== 'Connected'" class="btn btn-xs btn-primary" @click="startLine(line)">
-                ▶ 启动
+                <AppIcon name="play" :size="14" /> 启动
               </button>
               <button v-else class="btn btn-xs btn-danger" @click="stopLine(line)">
-                ■ 断开
+                <AppIcon name="stop" :size="14" /> 断开
               </button>
             </div>
           </div>
@@ -541,9 +543,9 @@ export default defineComponent({
 
       <!-- 实时日志控制台面板 -->
       <div class="panel p-5 flex flex-col gap-3">
-        <div class="border-b border-slate-700/60 pb-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+        <div class="border-b border-line-strong/60 pb-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
           <div class="flex items-center gap-2">
-            <h2 class="font-semibold text-slate-100 text-sm flex items-center gap-2">
+            <h2 class="font-semibold text-fg-primary text-sm flex items-center gap-2">
               穿透引擎实时日志
             </h2>
             <select v-model="selectedLineId" class="input py-0.5 text-xs font-mono" @change="loadLogs()">
@@ -554,75 +556,75 @@ export default defineComponent({
           <button class="btn btn-xs" @click="loadLogs()">刷新日志</button>
         </div>
 
-        <div class="bg-slate-950/90 rounded border border-slate-800 p-3 h-[280px] overflow-y-auto font-mono text-[11px] flex flex-col gap-1.5">
-          <div v-if="logs.length === 0" class="text-slate-500 text-center py-12">
+        <div class="bg-surface-0/90 rounded border border-line-subtle p-3 h-[280px] overflow-y-auto font-mono text-xs flex flex-col gap-1.5">
+          <div v-if="logs.length === 0" class="text-fg-muted text-center py-12">
             暂无日志记录
           </div>
           <div v-for="(log, idx) in logs" :key="idx" class="leading-relaxed flex items-start gap-2">
-            <span class="text-slate-500 shrink-0">{{ formatTime(log.timestamp) }}</span>
-            <span class="badge text-[10px] py-0 shrink-0"
-                  :class="log.level === 'ERR' ? 'border-rose-500/60 text-rose-300' : (log.level === 'WRN' ? 'border-amber-500/60 text-amber-300' : 'border-cyan-500/40 text-cyan-300')">
+            <span class="text-fg-muted shrink-0">{{ formatTime(log.timestamp) }}</span>
+            <span class="badge text-xs py-0 shrink-0"
+                  :class="log.level === 'ERR' ? 'border-danger/60 text-danger' : (log.level === 'WRN' ? 'border-warning/60 text-warning' : 'border-action/40 text-action-soft')">
               {{ log.level }}
             </span>
-            <span class="text-slate-300 break-all">{{ log.message }}</span>
+            <span class="text-fg-secondary break-all">{{ log.message }}</span>
           </div>
         </div>
       </div>
 
       <!-- 新建/编辑线路模态框 -->
-      <div v-if="showModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div v-if="showModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="FRP 穿透配置">
         <div class="panel w-full max-w-lg p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base">
               {{ isEdit ? '编辑穿透线路' : '新建穿透线路' }}
             </h3>
-            <button class="text-slate-400 hover:text-slate-200" @click="showModal = false">✕</button>
+            <button class="text-fg-secondary hover:text-fg-primary" @click="showModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
             <div>
-              <label class="block text-slate-400 mb-1">线路名称 <span class="text-rose-400">*</span></label>
+              <label class="block text-fg-secondary mb-1">线路名称 <span class="text-danger">*</span></label>
               <input v-model="form.name" class="input" placeholder="例如：群晖 DSM / 运维主控 / Emby 影音" />
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-400 mb-1">分配公网 Host <span class="text-rose-400">*</span></label>
+                <label class="block text-fg-secondary mb-1">分配公网 Host <span class="text-danger">*</span></label>
                 <input v-model="form.tunnelHost" class="input font-mono" placeholder="nas / lwt / myapp" />
-                <span class="text-[11px] text-slate-500 mt-0.5 block">小写字母/数字，唯一标识</span>
+                <span class="text-xs text-fg-muted mt-0.5 block">小写字母/数字，唯一标识</span>
               </div>
               <div>
-                <label class="block text-slate-400 mb-1">心跳间隔（秒）</label>
+                <label class="block text-fg-secondary mb-1">心跳间隔（秒）</label>
                 <input v-model.number="form.heartbeatIntervalSeconds" type="number" min="5" max="120" class="input font-mono" />
               </div>
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">服务端 WebSocket 地址 <span class="text-rose-400">*</span></label>
+              <label class="block text-fg-secondary mb-1">服务端 WebSocket 地址 <span class="text-danger">*</span></label>
               <input v-model="form.serverUrl" class="input font-mono" placeholder="wss://p.asairo.de/frp" />
             </div>
 
             <!-- 公网入口实时预览卡片 -->
-            <div class="rounded border border-cyan-500/30 bg-cyan-950/25 p-3 flex flex-col gap-2">
+            <div class="rounded border border-action/30 bg-action/15 p-3 flex flex-col gap-2">
               <div class="flex items-center justify-between">
-                <span class="text-xs font-medium text-cyan-300 flex items-center gap-1.5">
-                  <span class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></span>
+                <span class="text-xs font-medium text-action-soft flex items-center gap-1.5">
+                  <span class="w-1.5 h-1.5 rounded-full bg-action animate-pulse"></span>
                   公网入口预览
                 </span>
-                <span class="text-[11px] text-slate-400">长连接挂载后公网直接访问</span>
+                <span class="text-xs text-fg-secondary">长连接挂载后公网直接访问</span>
               </div>
 
               <div class="flex flex-col gap-1.5 text-xs">
                 <!-- 独立二级子域名直通模式 -->
-                <div class="flex items-center justify-between gap-2 bg-slate-900/90 p-2 rounded border border-slate-800">
+                <div class="flex items-center justify-between gap-2 bg-surface-1/90 p-2 rounded border border-line-subtle">
                   <div class="flex flex-col min-w-0">
-                    <span class="text-[11px] text-emerald-400 font-medium flex items-center gap-1">
+                    <span class="text-xs text-success font-medium flex items-center gap-1">
                       <span>★ 独立子域名直通 (推荐):</span>
                     </span>
-                    <span v-if="previewUrls.subdomain" class="font-mono text-emerald-300 text-xs truncate mt-0.5 select-all font-semibold">
+                    <span v-if="previewUrls.subdomain" class="font-mono text-success text-xs truncate mt-0.5 select-all font-semibold">
                       {{ previewUrls.subdomain }}
                     </span>
-                    <span v-else class="text-[11px] text-slate-500 mt-0.5">
+                    <span v-else class="text-xs text-fg-muted mt-0.5">
                       {{ previewUrls.subdomainNote }}
                     </span>
                   </div>
@@ -632,13 +634,13 @@ export default defineComponent({
                 </div>
 
                 <!-- 兼容路径前缀模式 -->
-                <div class="flex items-center justify-between gap-2 bg-slate-900/90 p-2 rounded border border-slate-800">
+                <div class="flex items-center justify-between gap-2 bg-surface-1/90 p-2 rounded border border-line-subtle">
                   <div class="flex flex-col min-w-0">
-                    <span class="text-[11px] text-cyan-400 font-medium">兼容路径模式:</span>
-                    <span v-if="previewUrls.pathMode" class="font-mono text-cyan-300 text-xs truncate mt-0.5 select-all">
+                    <span class="text-xs text-action font-medium">兼容路径模式:</span>
+                    <span v-if="previewUrls.pathMode" class="font-mono text-action-soft text-xs truncate mt-0.5 select-all">
                       {{ previewUrls.pathMode }}
                     </span>
-                    <span v-else class="text-[11px] text-slate-500 mt-0.5">
+                    <span v-else class="text-xs text-fg-muted mt-0.5">
                       等待输入服务端地址与 Host
                     </span>
                   </div>
@@ -650,68 +652,68 @@ export default defineComponent({
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">客户端鉴权 Token (ApiKey)</label>
+              <label class="block text-fg-secondary mb-1">客户端鉴权 Token (ApiKey)</label>
               <div class="relative">
                 <input v-model="form.apiKey" :type="showApiKey ? 'text' : 'password'" class="input font-mono pr-12" :placeholder="isEdit ? '留空保持原 Token 不变（如需修改请输入新密钥）' : '与边缘网关端保持一致'" />
-                <button type="button" class="absolute right-2 top-2 text-[11px] text-cyan-400 hover:text-cyan-300" @click="showApiKey = !showApiKey">
+                <button type="button" class="absolute right-2 top-2 text-xs text-action hover:text-action-soft" @click="showApiKey = !showApiKey">
                   {{ showApiKey ? '隐藏' : '显示' }}
                 </button>
               </div>
             </div>
 
             <div>
-              <label class="block text-slate-400 mb-1">本地转发目标地址 <span class="text-rose-400">*</span></label>
+              <label class="block text-fg-secondary mb-1">本地转发目标地址 <span class="text-danger">*</span></label>
               <input v-model="form.localTargetUrl" class="input font-mono" placeholder="http://127.0.0.1:8080 或 http://192.168.1.200:5000" />
             </div>
 
             <!-- 高级特性配置：302 代理与自启 -->
-            <div class="border-t border-slate-800/80 pt-3 flex flex-col gap-2">
-              <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                <input type="checkbox" v-model="form.enableLan302Proxy" class="accent-cyan-500" />
+            <div class="border-t border-line-subtle/80 pt-3 flex flex-col gap-2">
+              <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                <input type="checkbox" v-model="form.enableLan302Proxy" class="accent-action" />
                 <div>
-                  <span class="text-slate-200 font-medium block">自动代理 302 重定向内网地址 (智能私网代拉)</span>
-                  <span class="text-[11px] text-slate-400 block">拦截本地返回的私网 302（192.168.x / 容器名）并在内网代拉流；若为公网 CDN 直链则放行</span>
+                  <span class="text-fg-primary font-medium block">自动代理 302 重定向内网地址 (智能私网代拉)</span>
+                  <span class="text-xs text-fg-secondary block">拦截本地返回的私网 302（192.168.x / 容器名）并在内网代拉流；若为公网 CDN 直链则放行</span>
                 </div>
               </label>
 
-              <label class="flex items-center gap-2 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                <input type="checkbox" v-model="form.autoStart" class="accent-emerald-500" />
-                <span class="text-slate-200">随应用开机自启该线路</span>
+              <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                <input type="checkbox" v-model="form.autoStart" class="accent-success" />
+                <span class="text-fg-primary">随应用开机自启该线路</span>
               </label>
             </div>
 
             <!-- 网络出网代理设置 (SOCKS5 / HTTP) -->
-            <div class="border-t border-slate-800/80 pt-3 flex flex-col gap-2">
-              <label class="block font-medium text-slate-300">上游出网代理设置 (Egress Proxy)</label>
+            <div class="border-t border-line-subtle/80 pt-3 flex flex-col gap-2">
+              <label class="block font-medium text-fg-secondary">上游出网代理设置 (Egress Proxy)</label>
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <label class="flex items-center gap-1.5 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                  <input type="radio" v-model="form.proxyType" value="Direct" class="accent-cyan-500" />
-                  <span class="text-slate-300">直连出网</span>
+                <label class="flex items-center gap-1.5 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                  <input type="radio" v-model="form.proxyType" value="Direct" class="accent-action" />
+                  <span class="text-fg-secondary">直连出网</span>
                 </label>
-                <label class="flex items-center gap-1.5 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                  <input type="radio" v-model="form.proxyType" value="Socks5" class="accent-purple-500" />
-                  <span class="text-slate-300">SOCKS5</span>
+                <label class="flex items-center gap-1.5 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                  <input type="radio" v-model="form.proxyType" value="Socks5" class="accent-accent" />
+                  <span class="text-fg-secondary">SOCKS5</span>
                 </label>
-                <label class="flex items-center gap-1.5 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                  <input type="radio" v-model="form.proxyType" value="Http" class="accent-amber-500" />
-                  <span class="text-slate-300">HTTP 代理</span>
+                <label class="flex items-center gap-1.5 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                  <input type="radio" v-model="form.proxyType" value="Http" class="accent-warning" />
+                  <span class="text-fg-secondary">HTTP 代理</span>
                 </label>
-                <label class="flex items-center gap-1.5 p-2 rounded bg-slate-900/60 border border-slate-800 cursor-pointer">
-                  <input type="radio" v-model="form.proxyType" value="System" class="accent-blue-500" />
-                  <span class="text-slate-300">系统环境变量</span>
+                <label class="flex items-center gap-1.5 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
+                  <input type="radio" v-model="form.proxyType" value="System" class="accent-action" />
+                  <span class="text-fg-secondary">系统环境变量</span>
                 </label>
               </div>
 
               <div v-if="form.proxyType === 'Socks5' || form.proxyType === 'Http'">
-                <label class="block text-slate-400 mb-1">代理服务器地址 (包含认证可选)</label>
+                <label class="block text-fg-secondary mb-1">代理服务器地址 (包含认证可选)</label>
                 <input v-model="form.proxyUrl" class="input font-mono"
                        :placeholder="form.proxyType === 'Socks5' ? 'socks5://127.0.0.1:7890' : 'http://user:pass@192.168.1.1:8080'" />
-                <span class="text-[11px] text-slate-500 mt-0.5 block">WebSocket 隧道经此代理中转出网，内网 302 代拉与本地转发强制直连绕过代理</span>
+                <span class="text-xs text-fg-muted mt-0.5 block">WebSocket 隧道经此代理中转出网，内网 302 代拉与本地转发强制直连绕过代理</span>
               </div>
             </div>
           </div>
 
-          <div class="flex items-center justify-end gap-2 border-t border-slate-700/60 pt-3">
+          <div class="flex items-center justify-end gap-2 border-t border-line-strong/60 pt-3">
             <button class="btn" @click="showModal = false">取消</button>
             <button class="btn btn-primary" :disabled="saving" @click="saveLine()">
               {{ saving ? '保存中...' : '保存线路' }}

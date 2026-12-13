@@ -41,23 +41,23 @@ export function formatUptime(seconds) {
 
 // 使用率对应的进度条颜色 class
 export function usageColor(percent) {
-  if (percent >= 85) return { bar: 'bg-rose-500', text: 'text-rose-300' };
-  if (percent >= 60) return { bar: 'bg-amber-400', text: 'text-amber-300' };
-  return { bar: 'bg-emerald-400', text: 'text-emerald-300' };
+  if (percent >= 85) return { bar: 'bg-danger', text: 'text-danger' };
+  if (percent >= 60) return { bar: 'bg-warning', text: 'text-warning' };
+  return { bar: 'bg-success', text: 'text-success' };
 }
 
 export const SOURCE_META = {
-  0: { label: '手动', class: 'border-cyan-500/50 text-cyan-300' },
-  1: { label: '定时', class: 'border-violet-500/50 text-violet-300' },
-  2: { label: '快速', class: 'border-amber-500/50 text-amber-300' },
+  0: { label: '手动', class: 'border-action/50 text-action-soft' },
+  1: { label: '定时', class: 'border-accent/50 text-accent-soft' },
+  2: { label: '快速', class: 'border-warning/50 text-warning' },
 };
 
 export const STATUS_META = {
-  0: { label: '成功', class: 'border-emerald-500/50 text-emerald-300' },
-  1: { label: '失败', class: 'border-rose-500/50 text-rose-300' },
-  2: { label: '超时', class: 'border-orange-500/50 text-orange-300' },
-  3: { label: '取消', class: 'border-slate-500/50 text-slate-400' },
-  4: { label: '已跳过', class: 'border-amber-500/50 text-amber-300' },
+  0: { label: '成功', class: 'border-success/50 text-success' },
+  1: { label: '失败', class: 'border-danger/50 text-danger' },
+  2: { label: '超时', class: 'border-warning/50 text-warning' },
+  3: { label: '取消', class: 'border-line-control/50 text-fg-secondary' },
+  4: { label: '已跳过', class: 'border-warning/50 text-warning' },
 };
 
 export const SOURCE_OPTIONS = [
@@ -68,16 +68,16 @@ export const SOURCE_OPTIONS = [
 ];
 
 export const TRANSCODE_JOB_META = {
-  0: { label: '排队', class: 'border-slate-500/50 text-slate-300' },
-  1: { label: '转码中', class: 'border-cyan-500/50 text-cyan-300' },
-  2: { label: '成功', class: 'border-emerald-500/50 text-emerald-300' },
-  3: { label: '失败', class: 'border-rose-500/50 text-rose-300' },
-  4: { label: '已取消', class: 'border-orange-500/50 text-orange-300' },
-  5: { label: '中断', class: 'border-amber-500/50 text-amber-300' },
+  0: { label: '排队', class: 'border-line-control/50 text-fg-secondary' },
+  1: { label: '转码中', class: 'border-action/50 text-action-soft' },
+  2: { label: '成功', class: 'border-success/50 text-success' },
+  3: { label: '失败', class: 'border-danger/50 text-danger' },
+  4: { label: '已取消', class: 'border-warning/50 text-warning' },
+  5: { label: '中断', class: 'border-warning/50 text-warning' },
 };
 
 export function transcodeStatusMeta(status) {
-  return TRANSCODE_JOB_META[status] || { label: '未知', class: 'border-slate-600/60 text-slate-500' };
+  return TRANSCODE_JOB_META[status] || { label: '未知', class: 'border-line-strong/60 text-fg-muted' };
 }
 
 export function transcodeModeLabel(mode) {
@@ -98,11 +98,11 @@ export const STATUS_OPTIONS = [
 ];
 
 export function sourceMeta(source) {
-  return SOURCE_META[source] || { label: '未知', class: 'border-slate-500/50 text-slate-400' };
+  return SOURCE_META[source] || { label: '未知', class: 'border-line-control/50 text-fg-secondary' };
 }
 
 export function statusMeta(status) {
-  return STATUS_META[status] || { label: '未知', class: 'border-slate-500/50 text-slate-400' };
+  return STATUS_META[status] || { label: '未知', class: 'border-line-control/50 text-fg-secondary' };
 }
 
 export async function copyText(text) {

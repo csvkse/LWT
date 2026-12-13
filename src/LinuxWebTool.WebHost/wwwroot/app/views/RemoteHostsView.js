@@ -1,51 +1,21 @@
-import { defineComponent, ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
-import { Terminal } from 'xterm';
-import { FitAddon } from '@xterm/addon-fit';
+import { defineComponent, ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import { http, httpDownload } from '../api/client.js';
 import { API } from '../config.js';
-import { auth } from '../store/auth.js';
 import { openConfirm } from '../store/modal.js';
 import { toast } from '../store/toast.js';
 import { formatTime, formatBytes } from '../utils/format.js';
-
-const CAMPBELL_THEME = {
-  background: '#0c0c0c',
-  foreground: '#cccccc',
-  cursor: '#38bdf8',
-  cursorAccent: '#0c0c0c',
-  selectionBackground: 'rgba(56, 189, 248, 0.28)',
-  black: '#0c0c0c',
-  red: '#c50f1f',
-  green: '#13a10e',
-  yellow: '#c19c00',
-  blue: '#0037da',
-  magenta: '#881798',
-  cyan: '#3a96dd',
-  white: '#cccccc',
-  brightBlack: '#767676',
-  brightRed: '#e74856',
-  brightGreen: '#16c60c',
-  brightYellow: '#f9f1a5',
-  brightBlue: '#3b78ff',
-  brightMagenta: '#b4009e',
-  brightCyan: '#61d6d6',
-  brightWhite: '#f2f2f2',
-};
+import TerminalKeyBar from '../components/TerminalKeyBar.js';
+import Fab from '../components/Fab.js';
+import EmptyState from '../components/EmptyState.js';
+import PageHeader from '../components/PageHeader.js';
+import { useRemoteTerminalSession } from '../composables/useRemoteTerminalSession.js';
+import AppIcon from '../components/AppIcon.js';
 
 const PROTOCOL_OPTIONS = [
   { value: 'ssh', label: 'SSH (标准终端 & SFTP)', available: true, badge: 'SSH' },
   { value: 'winrm', label: 'WinRM (Windows 远程管理 - 规划中)', available: false, badge: 'WinRM' },
   { value: 'telnet', label: 'Telnet (网络设备协议 - 规划中)', available: false, badge: 'Telnet' },
   { value: 'agent', label: 'LWT Agent (轻量代理 - 规划中)', available: false, badge: 'Agent' },
-];
-
-const QUICK_COMMANDS = [
-  { label: '系统概况', cmd: 'uname -a && uptime\n' },
-  { label: '磁盘占用', cmd: 'df -h\n' },
-  { label: '内存状态', cmd: 'free -h\n' },
-  { label: '网络地址', cmd: 'ip a || ifconfig\n' },
-  { label: 'Docker 容器', cmd: 'docker ps\n' },
-  { label: '清屏', cmd: 'clear\n' },
 ];
 
 const EXEC_PRESETS = [
@@ -76,6 +46,7 @@ function emptyForm() {
 
 export default defineComponent({
   name: 'RemoteHostsView',
+  components: { AppIcon, TerminalKeyBar, Fab, EmptyState, PageHeader },
   setup() {
     const hosts = ref([]);
     const loading = ref(false);
@@ -94,17 +65,27 @@ export default defineComponent({
     const formTestResult = ref(null);
     const showPassword = ref(false);
 
-    // 交互终端状态
-    const showTerminalModal = ref(false);
-    const terminalHost = ref(null);
-    const terminalSessionId = ref(null);
-    const terminalStatus = ref('connecting'); // 'connecting' | 'connected' | 'disconnected' | 'error'
-    const terminalError = ref('');
-    const terminalContainer = ref(null);
-    let termInstance = null;
-    let fitAddonInstance = null;
-    let wsInstance = null;
-    let resizeObserverInstance = null;
+    // 交互终端：会话生命周期与移动端输入由组合式函数统一托管
+    const {
+      showTerminalModal,
+      terminalHost,
+      terminalSessionId,
+      terminalStatus,
+      terminalError,
+      terminalContainer,
+      openTerminal,
+      closeTerminalModal,
+      reconnectTerminal,
+      sendQuickCmd,
+      disposeTerminal,
+      QUICK_COMMANDS,
+      keyModifiers,
+      showKeyBar,
+      toggleKeyModifier,
+      applicationCursorKeysActive,
+      sendKeySequence,
+      pasteToTerminal,
+    } = useRemoteTerminalSession();
 
     // 快捷命令执行状态
     const showExecModal = ref(false);
@@ -411,184 +392,6 @@ export default defineComponent({
           }
         },
       });
-    }
-
-    // ----------------- Web 终端模块 -----------------
-
-    async function openTerminal(host) {
-      terminalHost.value = host;
-      terminalStatus.value = 'connecting';
-      terminalError.value = '';
-      showTerminalModal.value = true;
-      await nextTick();
-      await initTerminalSession();
-    }
-
-    async function initTerminalSession() {
-      cleanupTerminal();
-      if (!terminalHost.value || !terminalContainer.value) return;
-
-      try {
-        termInstance = new Terminal({
-          fontFamily: "'Cascadia Mono', 'SF Mono', 'Consolas', 'JetBrains Mono', monospace",
-          fontSize: 13,
-          lineHeight: 1.25,
-          cursorBlink: true,
-          cursorStyle: 'block',
-          theme: CAMPBELL_THEME,
-          allowTransparency: false,
-          convertEol: true,
-        });
-
-        fitAddonInstance = new FitAddon();
-        termInstance.loadAddon(fitAddonInstance);
-        termInstance.open(terminalContainer.value);
-        fitAddonInstance.fit();
-
-        termInstance.writeln('\x1b[36m>>> 正在建立安全远程终端会话 (' + terminalHost.value.host + ':' + terminalHost.value.port + ')...\x1b[0m');
-
-        const sessionRes = await http(API.remoteHosts.terminalSession(terminalHost.value.id), {
-          method: 'POST',
-          body: {
-            columns: termInstance.cols || 80,
-            rows: termInstance.rows || 24,
-          },
-        });
-
-        if (!sessionRes.ok || !sessionRes.data?.sessionId) {
-          throw new Error(sessionRes.message || '创建终端会话失败');
-        }
-
-        terminalSessionId.value = sessionRes.data.sessionId;
-
-        // 连接 WebSocket
-        const wsUrl = API.remoteHosts.ws(terminalHost.value.id, terminalSessionId.value, auth.token);
-        wsInstance = new WebSocket(wsUrl);
-
-        wsInstance.onopen = () => {
-          terminalStatus.value = 'connected';
-          termInstance.writeln('\x1b[32m>>> 远程会话已就绪。\x1b[0m\r\n');
-          termInstance.focus();
-        };
-
-        wsInstance.onmessage = (event) => {
-          if (termInstance && event.data) {
-            termInstance.write(event.data);
-          }
-        };
-
-        wsInstance.onerror = () => {
-          terminalStatus.value = 'error';
-          terminalError.value = 'WebSocket 终端流连接异常';
-          if (termInstance) {
-            termInstance.writeln('\r\n\x1b[31m>>> 终端网络通道发生异常。\x1b[0m');
-          }
-        };
-
-        wsInstance.onclose = () => {
-          terminalStatus.value = 'disconnected';
-          if (termInstance) {
-            termInstance.writeln('\r\n\x1b[33m>>> 远程终端会话已断开连接。\x1b[0m');
-          }
-        };
-
-        termInstance.onData((data) => {
-          if (wsInstance && wsInstance.readyState === WebSocket.OPEN) {
-            wsInstance.send(data);
-          }
-        });
-
-        // 剪贴板支持
-        termInstance.attachCustomKeyEventHandler((event) => {
-          const mod = event.ctrlKey || event.metaKey;
-          const key = event.key ? event.key.toLowerCase() : '';
-
-          if (mod && key === 'c') {
-            if (termInstance.hasSelection()) {
-              const selectedText = termInstance.getSelection();
-              if (navigator.clipboard && selectedText) {
-                navigator.clipboard.writeText(selectedText).catch(() => {});
-              }
-              termInstance.clearSelection();
-              event.preventDefault();
-              return false;
-            }
-            return true;
-          }
-
-          if (mod && key === 'v') {
-            event.preventDefault();
-            if (navigator.clipboard) {
-              navigator.clipboard.readText().then((text) => {
-                if (text && wsInstance && wsInstance.readyState === WebSocket.OPEN) {
-                  wsInstance.send(text);
-                }
-              }).catch(() => {});
-            }
-            return false;
-          }
-          return true;
-        });
-
-        // 监听尺寸自适应
-        resizeObserverInstance = new ResizeObserver(() => {
-          if (fitAddonInstance && termInstance && terminalContainer.value?.clientWidth > 0) {
-            try {
-              fitAddonInstance.fit();
-            } catch {}
-          }
-        });
-        resizeObserverInstance.observe(terminalContainer.value);
-
-      } catch (err) {
-        terminalStatus.value = 'error';
-        terminalError.value = err?.message || '初始化终端异常';
-        if (termInstance) {
-          termInstance.writeln('\r\n\x1b[31m>>> 错误: ' + terminalError.value + '\x1b[0m');
-        }
-      }
-    }
-
-    function sendQuickCmd(cmd) {
-      if (wsInstance && wsInstance.readyState === WebSocket.OPEN) {
-        wsInstance.send(cmd);
-        if (termInstance) termInstance.focus();
-      } else {
-        toast.info('终端未处于连接状态');
-      }
-    }
-
-    function cleanupTerminal() {
-      if (resizeObserverInstance) {
-        resizeObserverInstance.disconnect();
-        resizeObserverInstance = null;
-      }
-      if (wsInstance) {
-        try { wsInstance.close(); } catch {}
-        wsInstance = null;
-      }
-      if (termInstance) {
-        try { termInstance.dispose(); } catch {}
-        termInstance = null;
-      }
-      fitAddonInstance = null;
-
-      if (terminalHost.value && terminalSessionId.value) {
-        const hid = terminalHost.value.id;
-        const sid = terminalSessionId.value;
-        http(API.remoteHosts.closeTerminalSession(hid, sid), { method: 'DELETE' }).catch(() => {});
-      }
-      terminalSessionId.value = null;
-    }
-
-    function closeTerminalModal() {
-      cleanupTerminal();
-      showTerminalModal.value = false;
-      terminalHost.value = null;
-    }
-
-    async function reconnectTerminal() {
-      await initTerminalSession();
     }
 
     // ----------------- 非交互指令执行模块 -----------------
@@ -1029,7 +832,7 @@ export default defineComponent({
     });
 
     onBeforeUnmount(() => {
-      cleanupTerminal();
+      disposeTerminal();
     });
 
     return {
@@ -1075,6 +878,14 @@ export default defineComponent({
       reconnectTerminal,
       sendQuickCmd,
       QUICK_COMMANDS,
+
+      // 移动端软键栏
+      keyModifiers,
+      showKeyBar,
+      toggleKeyModifier,
+      sendKeySequence,
+      pasteToTerminal,
+      applicationCursorKeysActive,
 
       // 非交互执行
       showExecModal,
@@ -1157,25 +968,24 @@ export default defineComponent({
     <div class="flex flex-col gap-5 p-6 max-w-7xl mx-auto">
       <!-- 顶部标题栏与操作面板 -->
       <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div class="flex items-center gap-3">
-            <h1 class="text-xl font-bold text-slate-100 flex items-center gap-2">
-              <span class="text-cyan-400">🖥</span> 远程主机管理
-            </h1>
-            <span class="badge border-cyan-500/50 text-cyan-300 bg-cyan-950/30">多协议纳管</span>
-          </div>
-          <p class="text-xs text-slate-400 mt-1">
+        <div class="min-w-0 flex-1">
+          <PageHeader title="远程主机管理">
+            <template #actions>
+              <span class="badge border-action/50 text-action-soft bg-action/15">多协议纳管</span>
+            </template>
+          </PageHeader>
+          <p class="text-xs text-fg-secondary mt-1">
             支持 SSH 凭据与公钥认证、Web PTY 终端交互、非交互式自动化运维与 SFTP 远端文件管理
           </p>
         </div>
         <div class="flex items-center gap-3">
-          <button class="btn btn-secondary text-xs" :disabled="loading" @click="loadHosts()">
-            <span v-if="loading" class="animate-spin">↻</span>
-            <span v-else>↻</span>
+          <button class="btn btn-secondary text-xs hit-target" :disabled="loading" aria-label="刷新主机列表" @click="loadHosts()">
+            <span v-if="loading" class="animate-spin"><AppIcon name="refresh" :size="14" /></span>
+            <span v-else><AppIcon name="refresh" :size="14" /></span>
             <span>刷新</span>
           </button>
-          <button class="btn btn-primary text-xs" @click="openAddModal()">
-            <span>＋</span>
+          <button class="btn btn-primary text-xs hit-target hidden md:inline-flex" @click="openAddModal()">
+            <AppIcon name="plus" :size="14" />
             <span>添加远程主机</span>
           </button>
         </div>
@@ -1183,7 +993,7 @@ export default defineComponent({
       <!-- 搜索与协议筛选栏 -->
       <div class="panel p-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
         <div class="flex items-center gap-2 w-full sm:w-auto">
-          <span class="text-slate-400">协议过滤:</span>
+          <span class="text-fg-secondary">协议过滤:</span>
           <select v-model="protocolFilter" class="input w-36 py-1 text-xs">
             <option value="all">全部协议</option>
             <option value="ssh">SSH 协议</option>
@@ -1202,73 +1012,77 @@ export default defineComponent({
         </div>
       </div>
       <!-- 主机资产列表为空状态 -->
-      <div v-if="!loading && filteredHosts.length === 0" class="panel p-12 text-center text-slate-400 flex flex-col items-center gap-3">
-        <div class="text-4xl text-slate-600">🖥</div>
-        <p class="text-sm">暂无匹配的远程主机资产</p>
-        <p class="text-xs text-slate-500">点击右上角「添加远程主机」，配置您的第一台 Linux 或网络服务器</p>
-        <button class="btn btn-primary text-xs mt-2" @click="openAddModal()">立即添加</button>
+      <div v-if="!loading && filteredHosts.length === 0" class="panel">
+        <EmptyState
+          icon="ops"
+          title="暂无匹配的远程主机资产"
+          description="点击「添加远程主机」配置您的第一台 Linux 或网络服务器"
+          action-label="立即添加"
+          @action="openAddModal()"
+        />
       </div>
       <!-- 主机资产卡片网格 -->
       <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 list-viewport p-1">
         <div
           v-for="host in filteredHosts"
           :key="host.id"
-          class="panel p-4 flex flex-col justify-between gap-4 border-slate-700/80 hover:border-cyan-500/50 transition-colors">
+          class="panel p-4 flex flex-col justify-between gap-4 border-line-strong/80 hover:border-action/50 transition-colors">
           <!-- 卡片头部: 状态指示灯、名称与协议标签 -->
           <div class="flex flex-col gap-2">
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2 min-w-0">
                 <span
                   class="w-2.5 h-2.5 rounded-full shrink-0"
-                  :class="latenciesMap[host.id]?.success ? 'bg-emerald-400 shadow-sm shadow-emerald-500/50' : 'bg-cyan-500'"
+                  :class="latenciesMap[host.id]?.success ? 'bg-success shadow-sm shadow-md' : 'bg-action'"
                 ></span>
-                <span class="font-semibold text-slate-100 text-sm truncate" :title="host.name">
+                <span class="font-semibold text-fg-primary text-sm truncate" :title="host.name">
                   {{ host.name }}
                 </span>
               </div>
               <div class="flex items-center gap-1 shrink-0">
-                <span class="badge border-cyan-500/40 text-cyan-300 bg-cyan-950/40 text-[10px] uppercase font-mono">
+                <span class="badge border-action/40 text-action-soft bg-action/15 text-xs uppercase font-mono">
                   {{ host.protocol }}
                 </span>
-                <span class="badge border-slate-700 text-slate-400 text-[10px]">
+                <span class="badge border-line-strong text-fg-secondary text-xs">
                   :{{ host.port }}
                 </span>
               </div>
             </div>
             <!-- 网络地址与登录用户 -->
-            <div class="flex items-center justify-between text-xs text-slate-400 bg-slate-900/50 px-2.5 py-1.5 rounded border border-slate-800">
-              <div class="flex items-center gap-1 font-mono text-slate-300 truncate">
-                <span class="text-cyan-400">@</span>
+            <div class="flex items-center justify-between text-xs text-fg-secondary bg-surface-1/50 px-2.5 py-1.5 rounded border border-line-subtle">
+              <div class="flex items-center gap-1 font-mono text-fg-secondary truncate">
+                <span class="text-action">@</span>
                 <span>{{ host.username }}</span>
-                <span class="text-slate-500">·</span>
+                <span class="text-fg-muted">·</span>
                 <span class="truncate">{{ host.host }}</span>
               </div>
               <button
-                class="text-[11px] text-cyan-400 hover:text-cyan-300 ml-2 shrink-0 cursor-pointer"
+                class="text-xs text-action hover:text-action-soft ml-2 shrink-0 cursor-pointer"
                 title="复制主机地址"
                 @click="copyText(host.host)">
                 复制
               </button>
             </div>
             <!-- 属性元数据: 认证方式、指纹、标签与延迟 -->
-            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span class="badge border-slate-700 text-slate-300">
-                {{ host.authType === 'PrivateKey' ? '🔑 密钥认证' : '🔒 密码认证' }}
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <span class="badge border-line-strong text-fg-secondary">
+                <AppIcon :name="host.authType === 'PrivateKey' ? 'key' : 'lock'" :size="12" />
+                {{ host.authType === 'PrivateKey' ? '密钥认证' : '密码认证' }}
               </span>
               <span
                 v-if="latenciesMap[host.id]?.success"
-                class="badge border-emerald-500/40 text-emerald-300 bg-emerald-950/30">
+                class="badge border-success/40 text-success bg-success/10">
                 ⚡ {{ latenciesMap[host.id].latencyMs }} ms
               </span>
               <span
                 v-else-if="latenciesMap[host.id]?.error"
-                class="badge border-rose-500/40 text-rose-300 bg-rose-950/30 truncate max-w-[120px]"
+                class="badge border-danger/40 text-danger bg-danger/10 truncate max-w-[120px]"
                 :title="latenciesMap[host.id].error">
                 ⚠ 连接异常
               </span>
               <span
                 v-if="host.hostKeyFingerprint"
-                class="badge border-indigo-500/40 text-indigo-300 bg-indigo-950/30 font-mono text-[10px]"
+                class="badge border-info/40 text-info bg-info/10 font-mono text-xs"
                 :title="host.hostKeyFingerprint">
                 ✓ 指纹已存
               </span>
@@ -1276,58 +1090,58 @@ export default defineComponent({
                 v-if="host.tags"
                 v-for="tag in host.tags.split(',').filter(Boolean)"
                 :key="tag"
-                class="badge border-cyan-800/60 text-cyan-400/90 text-[10px]">
+                class="badge border-action/40 text-action text-xs">
                 #{{ tag.trim() }}
               </span>
             </div>
-            <p v-if="host.remark" class="text-xs text-slate-400/80 line-clamp-2 mt-0.5">
+            <p v-if="host.remark" class="text-xs text-fg-secondary line-clamp-2 mt-0.5">
               {{ host.remark }}
             </p>
           </div>
           <!-- 卡片底部操作栏 -->
-          <div class="flex flex-col gap-2 pt-2 border-t border-slate-800/80">
+          <div class="flex flex-col gap-2 pt-2 border-t border-line-subtle/80">
             <!-- 核心功能入口: 终端 / 指令 / 文件 -->
             <div class="grid grid-cols-3 gap-1.5">
               <button
-                class="btn btn-secondary text-xs py-1.5 px-2 flex items-center justify-center gap-1 border-cyan-500/40 hover:bg-cyan-950/40 text-cyan-300"
+                class="btn btn-secondary text-xs py-1.5 px-2 flex items-center justify-center gap-1 border-action/40 hover:bg-action/15 text-action-soft"
                 title="开启交互式 Web 终端"
                 @click="openTerminal(host)">
-                <span>💻</span>
+                <span><AppIcon name="terminal" :size="14" /></span>
                 <span>终端</span>
               </button>
               <button
-                class="btn btn-secondary text-xs py-1.5 px-2 flex items-center justify-center gap-1 hover:text-slate-100"
+                class="btn btn-secondary text-xs py-1.5 px-2 flex items-center justify-center gap-1 hover:text-fg-primary"
                 title="非交互式远程运行 Shell 指令"
                 @click="openExecModal(host)">
-                <span>⚡</span>
+                <span><AppIcon name="zap" :size="14" /></span>
                 <span>指令</span>
               </button>
               <button
-                class="btn btn-secondary text-xs py-1.5 px-2 flex items-center justify-center gap-1 hover:text-slate-100"
+                class="btn btn-secondary text-xs py-1.5 px-2 flex items-center justify-center gap-1 hover:text-fg-primary"
                 title="浏览 SFTP 远程文件系统"
                 @click="openFilesModal(host)">
-                <span>📁</span>
+                <span><AppIcon name="folder" :size="14" /></span>
                 <span>文件</span>
               </button>
             </div>
             <!-- 次要操作: 测速 / 编辑 / 删除 -->
-            <div class="flex items-center justify-between text-xs text-slate-400">
+            <div class="flex items-center justify-between text-xs text-fg-secondary">
               <button
-                class="hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+                class="hover:text-action-soft flex items-center gap-1 cursor-pointer"
                 :disabled="testingMap[host.id]"
                 @click="testHostInline(host)">
-                <span v-if="testingMap[host.id]" class="animate-spin text-cyan-400">↻</span>
-                <span v-else>⚡</span>
+                <span v-if="testingMap[host.id]" class="animate-spin text-action"><AppIcon name="refresh" :size="14" /></span>
+                <span v-else><AppIcon name="zap" :size="14" /></span>
                 <span>测试连接</span>
               </button>
               <div class="flex items-center gap-3">
                 <button
-                  class="hover:text-slate-200 cursor-pointer"
+                  class="hover:text-fg-primary cursor-pointer"
                   @click="openEditModal(host)">
                   编辑
                 </button>
                 <button
-                  class="hover:text-rose-400 cursor-pointer"
+                  class="hover:text-danger cursor-pointer"
                   @click="deleteHost(host)">
                   删除
                 </button>
@@ -1337,20 +1151,20 @@ export default defineComponent({
         </div>
       </div>
       <!-- ==================== 弹窗 1: 添加 / 编辑远程主机 ==================== -->
-      <div v-if="showEditModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-xl p-5 flex flex-col gap-4 border-slate-700 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
-            <h3 class="font-semibold text-slate-100 text-base flex items-center gap-2">
+      <div v-if="showEditModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="AES-256-GCM 保护">
+        <div class="panel w-full max-w-xl p-5 flex flex-col gap-4 border-line-strong max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
+            <h3 class="font-semibold text-fg-primary text-base flex items-center gap-2">
               <span>{{ isEdit ? '编辑远程主机配置' : '添加新的远程主机' }}</span>
-              <span class="badge border-cyan-500/50 text-cyan-300 text-[10px]">AES-256-GCM 保护</span>
+              <span class="badge border-action/50 text-action-soft text-xs">AES-256-GCM 保护</span>
             </h3>
-            <button class="text-slate-400 hover:text-slate-200 text-lg" @click="showEditModal = false">×</button>
+            <button class="text-fg-secondary hover:text-fg-primary text-lg" @click="showEditModal = false">×</button>
           </div>
           <form class="flex flex-col gap-4 text-xs" @submit.prevent="saveHost()">
             <!-- 主机名与协议 -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-300 mb-1 font-medium">主机名称 *</label>
+                <label class="block text-fg-secondary mb-1 font-medium">主机名称 *</label>
                 <input
                   v-model="form.name"
                   type="text"
@@ -1360,7 +1174,7 @@ export default defineComponent({
                 />
               </div>
               <div>
-                <label class="block text-slate-300 mb-1 font-medium">连接协议</label>
+                <label class="block text-fg-secondary mb-1 font-medium">连接协议</label>
                 <select v-model="form.protocol" class="input">
                   <option
                     v-for="opt in PROTOCOL_OPTIONS"
@@ -1375,7 +1189,7 @@ export default defineComponent({
             <!-- 主机 IP 地址与端口 -->
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div class="sm:col-span-2">
-                <label class="block text-slate-300 mb-1 font-medium">主机 IP / 域名 *</label>
+                <label class="block text-fg-secondary mb-1 font-medium">主机 IP / 域名 *</label>
                 <input
                   v-model="form.host"
                   type="text"
@@ -1385,7 +1199,7 @@ export default defineComponent({
                 />
               </div>
               <div>
-                <label class="block text-slate-300 mb-1 font-medium">端口号</label>
+                <label class="block text-fg-secondary mb-1 font-medium">端口号</label>
                 <input
                   v-model.number="form.port"
                   type="number"
@@ -1399,7 +1213,7 @@ export default defineComponent({
             <!-- 登录凭据配置: 用户名与认证类型 -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-300 mb-1 font-medium">登录用户名 *</label>
+                <label class="block text-fg-secondary mb-1 font-medium">登录用户名 *</label>
                 <input
                   v-model="form.username"
                   type="text"
@@ -1409,7 +1223,7 @@ export default defineComponent({
                 />
               </div>
               <div>
-                <label class="block text-slate-300 mb-1 font-medium">认证方式</label>
+                <label class="block text-fg-secondary mb-1 font-medium">认证方式</label>
                 <select v-model="form.authType" class="input">
                   <option value="Password">密码认证 (Password)</option>
                   <option value="PrivateKey">SSH 私钥认证 (Private Key)</option>
@@ -1419,10 +1233,10 @@ export default defineComponent({
             <!-- 凭据输入区 (根据认证方式切换) -->
             <div v-if="form.authType === 'Password'" class="flex flex-col gap-1">
               <div class="flex items-center justify-between">
-                <label class="text-slate-300 font-medium">登录密码 {{ isEdit ? '(留空保留原有密码)' : '*' }}</label>
+                <label class="text-fg-secondary font-medium">登录密码 {{ isEdit ? '(留空保留原有密码)' : '*' }}</label>
                 <button
                   type="button"
-                  class="text-cyan-400 hover:text-cyan-300 text-[11px]"
+                  class="text-action hover:text-action-soft text-xs"
                   @click="showPassword = !showPassword">
                   {{ showPassword ? '隐藏密码' : '显示密码' }}
                 </button>
@@ -1437,17 +1251,17 @@ export default defineComponent({
             </div>
             <div v-else class="flex flex-col gap-3">
               <div>
-                <label class="block text-slate-300 mb-1 font-medium">SSH 私钥内容 {{ isEdit ? '(留空保留原有私钥)' : '*' }}</label>
+                <label class="block text-fg-secondary mb-1 font-medium">SSH 私钥内容 {{ isEdit ? '(留空保留原有私钥)' : '*' }}</label>
                 <textarea
                   v-model="form.credential"
                   rows="4"
-                  class="input font-mono text-[11px] leading-tight"
+                  class="input font-mono text-xs leading-tight"
                   :required="!isEdit"
                   placeholder="-----BEGIN OPENSSH PRIVATE KEY----- 或 -----BEGIN RSA PRIVATE KEY-----"
                 ></textarea>
               </div>
               <div>
-                <label class="block text-slate-300 mb-1 font-medium">私钥口令 Passphrase (若私钥加密请输入)</label>
+                <label class="block text-fg-secondary mb-1 font-medium">私钥口令 Passphrase (若私钥加密请输入)</label>
                 <input
                   v-model="form.passphrase"
                   type="password"
@@ -1459,27 +1273,27 @@ export default defineComponent({
             <!-- 主机公钥指纹 (可选，带探测按钮) -->
             <div>
               <div class="flex items-center justify-between mb-1">
-                <label class="text-slate-300 font-medium">主机公钥指纹 (MITM 防护，可选)</label>
+                <label class="text-fg-secondary font-medium">主机公钥指纹 (MITM 防护，可选)</label>
                 <button
                   type="button"
-                  class="text-cyan-400 hover:text-cyan-300 text-[11px] flex items-center gap-1 cursor-pointer"
+                  class="text-action hover:text-action-soft text-xs flex items-center gap-1 cursor-pointer"
                   :disabled="probingKey"
                   @click="probeFingerprint()">
-                  <span v-if="probingKey" class="animate-spin">↻</span>
+                  <span v-if="probingKey" class="animate-spin"><AppIcon name="refresh" :size="14" /></span>
                   <span>探测指纹</span>
                 </button>
               </div>
               <input
                 v-model="form.hostKeyFingerprint"
                 type="text"
-                class="input font-mono text-[11px]"
+                class="input font-mono text-xs"
                 placeholder="SHA256:4x9j... (支持一键探测自动填充)"
               />
             </div>
             <!-- 标签与备注 -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-300 mb-1 font-medium">标签 (以逗号分隔)</label>
+                <label class="block text-fg-secondary mb-1 font-medium">标签 (以逗号分隔)</label>
                 <input
                   v-model="form.tags"
                   type="text"
@@ -1488,7 +1302,7 @@ export default defineComponent({
                 />
               </div>
               <div>
-                <label class="block text-slate-300 mb-1 font-medium">排序权重</label>
+                <label class="block text-fg-secondary mb-1 font-medium">排序权重</label>
                 <input
                   v-model.number="form.sortOrder"
                   type="number"
@@ -1498,7 +1312,7 @@ export default defineComponent({
               </div>
             </div>
             <div>
-              <label class="block text-slate-300 mb-1 font-medium">备注说明</label>
+              <label class="block text-fg-secondary mb-1 font-medium">备注说明</label>
               <input
                 v-model="form.remark"
                 type="text"
@@ -1507,19 +1321,19 @@ export default defineComponent({
               />
             </div>
             <!-- 连通性测试结果提示区 -->
-            <div v-if="formTestResult" class="p-2.5 rounded text-xs border" :class="formTestResult.success ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-300' : 'bg-rose-950/30 border-rose-500/40 text-rose-300'">
+            <div v-if="formTestResult" class="p-2.5 rounded text-xs border" :class="formTestResult.success ? 'bg-success/10 border-success/40 text-success' : 'bg-danger/10 border-danger/40 text-danger'">
               <span v-if="formTestResult.success">✓ 测试连通正常，响应延迟: {{ formTestResult.latencyMs }} ms</span>
-              <span v-else>✕ 测试连接失败: {{ formTestResult.error }}</span>
+              <span v-else><AppIcon name="xCircle" :size="14" /> 测试连接失败: {{ formTestResult.error }}</span>
             </div>
             <!-- 操作按钮 -->
-            <div class="flex items-center justify-between pt-3 border-t border-slate-700/60 mt-1">
+            <div class="flex items-center justify-between pt-3 border-t border-line-strong/60 mt-1">
               <button
                 type="button"
                 class="btn btn-secondary text-xs flex items-center gap-1"
                 :disabled="testingForm"
                 @click="testFormConnection()">
-                <span v-if="testingForm" class="animate-spin">↻</span>
-                <span v-else>⚡</span>
+                <span v-if="testingForm" class="animate-spin"><AppIcon name="refresh" :size="14" /></span>
+                <span v-else><AppIcon name="zap" :size="14" /></span>
                 <span>测试连接</span>
               </button>
               <div class="flex items-center gap-2">
@@ -1539,83 +1353,95 @@ export default defineComponent({
           </form>
         </div>
       </div>
+      <!-- 移动端主操作：常驻 FAB，避免顶部 CTA 随滚动消失 -->
+      <Fab icon="plus" label="添加远程主机" @click="openAddModal()" />
+
       <!-- ==================== 弹窗 2: 交互式 Web 终端 ==================== -->
-      <div v-if="showTerminalModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
-        <div class="panel w-full max-w-5xl h-[85vh] flex flex-col border-cyan-500/40 shadow-2xl overflow-hidden">
+      <div v-if="showTerminalModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-2 sm:p-4" role="dialog" aria-modal="true" aria-label="交互式 Web 终端">
+        <div class="panel w-full max-w-5xl h-[85vh] flex flex-col border-action/40 shadow-2xl overflow-hidden">
           <!-- 终端标题栏 -->
-          <div class="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-b border-slate-800 shrink-0">
+          <div class="flex items-center justify-between px-4 py-2.5 bg-surface-1 border-b border-line-subtle shrink-0">
             <div class="flex items-center gap-3">
-              <span class="text-cyan-400 font-mono text-sm">⌨</span>
+              <AppIcon name="terminal" :size="16" />
               <div class="flex items-center gap-2 text-xs">
-                <span class="font-semibold text-slate-100">{{ terminalHost?.name }}</span>
-                <span class="font-mono text-slate-400">({{ terminalHost?.username }}@{{ terminalHost?.host }}:{{ terminalHost?.port }})</span>
+                <span class="font-semibold text-fg-primary">{{ terminalHost?.name }}</span>
+                <span class="font-mono text-fg-secondary">({{ terminalHost?.username }}@{{ terminalHost?.host }}:{{ terminalHost?.port }})</span>
               </div>
               <span
-                class="badge text-[10px]"
+                class="badge text-xs"
                 :class="{
-                  'border-cyan-500/50 text-cyan-300 bg-cyan-950/30': terminalStatus === 'connecting',
-                  'border-emerald-500/50 text-emerald-300 bg-emerald-950/30': terminalStatus === 'connected',
-                  'border-amber-500/50 text-amber-300 bg-amber-950/30': terminalStatus === 'disconnected',
-                  'border-rose-500/50 text-rose-300 bg-rose-950/30': terminalStatus === 'error',
+                  'border-action/50 text-action-soft bg-action/15': terminalStatus === 'connecting',
+                  'border-success/50 text-success bg-success/10': terminalStatus === 'connected',
+                  'border-warning/50 text-warning bg-warning/10': terminalStatus === 'disconnected',
+                  'border-danger/50 text-danger bg-danger/10': terminalStatus === 'error',
                 }">
                 {{ terminalStatus === 'connected' ? '● 会话就绪' : terminalStatus === 'connecting' ? '○ 连接中' : terminalStatus === 'disconnected' ? '已断开' : '错误' }}
               </span>
             </div>
             <div class="flex items-center gap-2">
               <button
-                class="btn btn-secondary text-xs py-1 px-2 text-cyan-300 border-cyan-500/30 hover:bg-cyan-950/30"
+                class="btn btn-secondary text-xs py-1 px-2 text-action-soft border-action/30 hover:bg-action/15"
                 @click="reconnectTerminal()">
                 重新连接
               </button>
               <button
-                class="text-slate-400 hover:text-slate-100 text-lg px-2 cursor-pointer"
+                class="text-fg-secondary hover:text-fg-primary text-lg px-2 cursor-pointer"
                 @click="closeTerminalModal()">
                 ×
               </button>
             </div>
           </div>
           <!-- 快捷命令工具条 -->
-          <div class="flex items-center gap-2 px-3 py-1.5 bg-slate-950/80 border-b border-slate-800/80 overflow-x-auto shrink-0 text-xs">
-            <span class="text-slate-500 text-[11px] shrink-0">快捷指令:</span>
+          <div class="flex items-center gap-2 px-3 py-1.5 bg-surface-0/80 border-b border-line-subtle/80 overflow-x-auto shrink-0 text-xs">
+            <span class="text-fg-muted text-xs shrink-0">快捷指令:</span>
             <button
               v-for="cmd in QUICK_COMMANDS"
               :key="cmd.label"
-              class="btn btn-secondary text-[11px] py-0.5 px-2 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/50"
+              class="btn btn-secondary text-xs py-0.5 px-2 text-fg-secondary hover:text-action-soft hover:border-action/50"
               @click="sendQuickCmd(cmd.cmd)">
               {{ cmd.label }}
             </button>
           </div>
-          <!-- xterm 挂载容器 -->
-          <div class="flex-1 bg-[#0c0c0c] p-2 overflow-hidden relative">
+          <!-- xterm 挂载容器：移动端底部留出软键栏高度，避免末行被固定键栏覆盖 -->
+          <div class="flex-1 bg-terminal p-2 overflow-hidden relative min-h-0" :class="{ 'terminal-keybar-space': showKeyBar }">
             <div ref="terminalContainer" class="w-full h-full"></div>
           </div>
+          <!-- 移动端软键栏 -->
+          <TerminalKeyBar
+            v-if="showKeyBar"
+            :modifiers="keyModifiers"
+            :application-cursor-keys-getter="applicationCursorKeysActive"
+            @toggle-modifier="toggleKeyModifier"
+            @key="sendKeySequence"
+            @paste="pasteToTerminal"
+          />
         </div>
       </div>
       <!-- ==================== 弹窗 3: 远程指令非交互式执行 ==================== -->
-      <div v-if="showExecModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-2xl p-5 flex flex-col gap-4 border-slate-700 max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between border-b border-slate-700/60 pb-3">
+      <div v-if="showExecModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="远程运维脚本执行">
+        <div class="panel w-full max-w-2xl p-5 flex flex-col gap-4 border-line-strong max-h-[90vh] overflow-y-auto">
+          <div class="flex items-center justify-between border-b border-line-strong/60 pb-3">
             <div class="flex items-center gap-2">
-              <h3 class="font-semibold text-slate-100 text-base">远程运维脚本执行</h3>
-              <span class="badge border-cyan-500/40 text-cyan-300 text-xs">{{ execHost?.name }}</span>
+              <h3 class="font-semibold text-fg-primary text-base">远程运维脚本执行</h3>
+              <span class="badge border-action/40 text-action-soft text-xs">{{ execHost?.name }}</span>
             </div>
-            <button class="text-slate-400 hover:text-slate-200 text-lg" @click="closeExecModal()">×</button>
+            <button class="text-fg-secondary hover:text-fg-primary text-lg" @click="closeExecModal()">×</button>
           </div>
           <div class="flex flex-col gap-3 text-xs">
             <!-- 预置快捷指令 -->
             <div class="flex flex-wrap items-center gap-1.5">
-              <span class="text-slate-400 text-[11px]">常用预置:</span>
+              <span class="text-fg-secondary text-xs">常用预置:</span>
               <button
                 v-for="preset in EXEC_PRESETS"
                 :key="preset.label"
-                class="badge border-slate-700 hover:border-cyan-500/60 text-slate-300 hover:text-cyan-300 cursor-pointer"
+                class="badge border-line-strong hover:border-action/60 text-fg-secondary hover:text-action-soft cursor-pointer"
                 @click="applyExecPreset(preset.cmd)">
                 {{ preset.label }}
               </button>
             </div>
             <!-- 指令输入框 -->
             <div>
-              <label class="block text-slate-300 mb-1 font-medium">Shell 指令 *</label>
+              <label class="block text-fg-secondary mb-1 font-medium">Shell 指令 *</label>
               <textarea
                 v-model="execCommand"
                 rows="3"
@@ -1626,7 +1452,7 @@ export default defineComponent({
             <!-- 超时设置与执行按钮 -->
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
-                <span class="text-slate-400">超时限制:</span>
+                <span class="text-fg-secondary">超时限制:</span>
                 <input
                   v-model.number="execTimeout"
                   type="number"
@@ -1634,61 +1460,61 @@ export default defineComponent({
                   max="300"
                   class="input w-20 py-1 text-xs"
                 />
-                <span class="text-slate-500">秒</span>
+                <span class="text-fg-muted">秒</span>
               </div>
               <button
                 class="btn btn-primary text-xs flex items-center gap-1 px-4"
                 :disabled="executing"
                 @click="runExecCommand()">
-                <span v-if="executing" class="animate-spin">↻</span>
-                <span v-else>▶</span>
+                <span v-if="executing" class="animate-spin"><AppIcon name="refresh" :size="16" /></span>
+                <span v-else><AppIcon name="play" :size="16" /></span>
                 <span>{{ executing ? '正在远端执行...' : '立即执行' }}</span>
               </button>
             </div>
             <!-- 执行结果展示区 -->
             <div v-if="execResult" class="flex flex-col gap-2 mt-2">
-              <div class="flex items-center justify-between text-xs px-2 py-1 bg-slate-900 rounded border border-slate-800">
+              <div class="flex items-center justify-between text-xs px-2 py-1 bg-surface-1 rounded border border-line-subtle">
                 <div class="flex items-center gap-2">
                   <span>退出码:</span>
                   <span
                     class="font-mono font-bold"
-                    :class="execResult.exitCode === 0 ? 'text-emerald-400' : 'text-rose-400'">
+                    :class="execResult.exitCode === 0 ? 'text-success' : 'text-danger'">
                     {{ execResult.exitCode }}
                   </span>
                 </div>
-                <div class="text-slate-400">
-                  执行耗时: <span class="text-cyan-300 font-mono">{{ execResult.durationMs }} ms</span>
+                <div class="text-fg-secondary">
+                  执行耗时: <span class="text-action-soft font-mono">{{ execResult.durationMs }} ms</span>
                 </div>
               </div>
               <!-- STDOUT 输出 -->
               <div v-if="execResult.output" class="flex flex-col gap-1">
-                <span class="text-slate-400 text-[11px]">标准输出 (STDOUT):</span>
-                <pre class="bg-black/80 text-slate-200 font-mono text-xs p-3 rounded border border-slate-800 max-h-60 overflow-y-auto whitespace-pre-wrap">{{ execResult.output }}</pre>
+                <span class="text-fg-secondary text-xs">标准输出 (STDOUT):</span>
+                <pre class="bg-surface-sunken-strong text-fg-primary font-mono text-xs p-3 rounded border border-line-subtle max-h-60 overflow-y-auto whitespace-pre-wrap">{{ execResult.output }}</pre>
               </div>
               <!-- STDERR 输出 -->
               <div v-if="execResult.errorOutput || execResult.error" class="flex flex-col gap-1">
-                <span class="text-rose-400 text-[11px]">标准错误 (STDERR):</span>
-                <pre class="bg-rose-950/20 text-rose-300 font-mono text-xs p-3 rounded border border-rose-900/40 max-h-40 overflow-y-auto whitespace-pre-wrap">{{ execResult.errorOutput || execResult.error }}</pre>
+                <span class="text-danger text-xs">标准错误 (STDERR):</span>
+                <pre class="bg-danger/10 text-danger font-mono text-xs p-3 rounded border border-danger/40 max-h-40 overflow-y-auto whitespace-pre-wrap">{{ execResult.errorOutput || execResult.error }}</pre>
               </div>
             </div>
           </div>
         </div>
       </div>
       <!-- ==================== 弹窗 4: SFTP 远端文件浏览器 ==================== -->
-      <div v-if="showFilesModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
-        <div class="panel w-full max-w-5xl h-[85vh] flex flex-col border-slate-700 shadow-2xl overflow-hidden">
+      <div v-if="showFilesModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-2 sm:p-4" role="dialog" aria-modal="true" aria-label="远程文件系统 (SFTP)">
+        <div class="panel w-full max-w-5xl h-[85vh] flex flex-col border-line-strong shadow-2xl overflow-hidden">
           <!-- 文件浏览器顶部 -->
-          <div class="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-b border-slate-800 shrink-0">
+          <div class="flex items-center justify-between px-4 py-2.5 bg-surface-1 border-b border-line-subtle shrink-0">
             <div class="flex items-center gap-2 text-xs">
-              <span class="text-cyan-400 text-sm">📁</span>
-              <span class="font-semibold text-slate-100">远程文件系统 (SFTP)</span>
-              <span class="text-slate-500">·</span>
-              <span class="text-cyan-300 font-mono">{{ filesHost?.name }} ({{ filesHost?.host }})</span>
+              <AppIcon class="text-action text-sm" name="folder" :size="16" />
+              <span class="font-semibold text-fg-primary">远程文件系统 (SFTP)</span>
+              <span class="text-fg-muted">·</span>
+              <span class="text-action-soft font-mono">{{ filesHost?.name }} ({{ filesHost?.host }})</span>
             </div>
-            <button class="text-slate-400 hover:text-slate-100 text-lg px-2 cursor-pointer" @click="closeFilesModal()">×</button>
+            <button class="text-fg-secondary hover:text-fg-primary text-lg px-2 cursor-pointer" @click="closeFilesModal()">×</button>
           </div>
           <!-- 导航路径栏与快捷操作 -->
-          <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 px-4 py-2 bg-slate-950/60 border-b border-slate-800/80 text-xs shrink-0">
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 px-4 py-2 bg-surface-0/60 border-b border-line-subtle/80 text-xs shrink-0">
             <!-- 面包屑与快速路径跳转 -->
             <div class="flex items-center gap-2 flex-1 min-w-0">
               <button
@@ -1696,15 +1522,15 @@ export default defineComponent({
                 :disabled="currentPath === '/'"
                 title="返回上一级"
                 @click="goUpDir()">
-                ↑ 上一级
+                 上一级
               </button>
               <div class="flex items-center gap-1 overflow-x-auto py-0.5">
                 <button
                   v-for="(seg, idx) in breadcrumbSegments"
                   :key="seg.path"
-                  class="hover:text-cyan-300 text-slate-300 shrink-0 cursor-pointer"
+                  class="hover:text-action-soft text-fg-secondary shrink-0 cursor-pointer"
                   @click="loadFiles(seg.path)">
-                  <span v-if="idx > 0" class="text-slate-600 mr-1">/</span>
+                  <span v-if="idx > 0" class="text-fg-muted mr-1">/</span>
                   <span>{{ seg.name }}</span>
                 </button>
               </div>
@@ -1736,39 +1562,39 @@ export default defineComponent({
                 :disabled="filesLoading"
                 title="上传文件到当前目录"
                 @click="triggerFileUpload()">
-                <span>↑</span>
+                <span></span>
                 <span>上传</span>
               </button>
               <button class="btn btn-secondary text-xs py-1 px-2.5" @click="openMkdirDialog()">
-                ＋ 新建文件夹
+                <AppIcon name="plus" :size="14" /> 新建文件夹
               </button>
               <button class="btn btn-secondary text-xs py-1 px-2" :disabled="filesLoading" @click="loadFiles(currentPath)">
-                <span v-if="filesLoading" class="animate-spin">↻</span>
-                <span v-else>↻</span>
+                <span v-if="filesLoading" class="animate-spin"><AppIcon name="refresh" :size="16" /></span>
+                <span v-else><AppIcon name="refresh" :size="16" /></span>
               </button>
             </div>
           </div>
           <!-- 错误提示 -->
-          <div v-if="filesError" class="p-3 bg-rose-950/30 border-b border-rose-900/40 text-rose-300 text-xs flex items-center justify-between shrink-0">
+          <div v-if="filesError" class="p-3 bg-danger/10 border-b border-danger/40 text-danger text-xs flex items-center justify-between shrink-0">
             <span>⚠ {{ filesError }}</span>
-            <button class="text-rose-400 hover:text-rose-200 underline" @click="loadFiles('/')">返回根目录</button>
+            <button class="text-danger hover:text-danger underline" @click="loadFiles('/')">返回根目录</button>
           </div>
           <!-- 文件列表区域 -->
-          <div class="flex-1 overflow-y-auto p-4 bg-slate-900/30">
-            <div v-if="filesLoading && fileEntries.length === 0" class="flex flex-col items-center justify-center h-48 text-slate-400 text-xs gap-3">
+          <div class="flex-1 overflow-y-auto p-4 bg-surface-1/30">
+            <div v-if="filesLoading && fileEntries.length === 0" class="flex flex-col items-center justify-center h-48 text-fg-secondary text-xs gap-3">
               <div class="flex items-center gap-2">
-                <span class="animate-spin text-lg text-cyan-400">↻</span>
+                <span class="animate-spin text-lg text-action">↻</span>
                 <span>正在读取远程目录 ({{ currentPath || '/' }})...</span>
               </div>
               <button
                 type="button"
-                class="px-2.5 py-1 text-xs text-rose-400 hover:text-rose-300 border border-rose-800/50 rounded bg-rose-950/20 hover:bg-rose-900/30 transition-colors"
+                class="px-2.5 py-1 text-xs text-danger hover:text-danger border border-danger/40 rounded bg-danger/10 hover:bg-danger/10 transition-colors"
                 @click="filesLoading = false; filesError = '已手动取消目录读取等待'">
                 取消等待
               </button>
             </div>
-            <div v-else-if="fileEntries.length === 0" class="flex flex-col items-center justify-center h-48 text-slate-500 text-xs gap-2">
-              <span class="text-3xl">📂</span>
+            <div v-else-if="fileEntries.length === 0" class="flex flex-col items-center justify-center h-48 text-fg-muted text-xs gap-2">
+              <AppIcon class="text-3xl" name="folderOpen" :size="16" />
               <span>当前目录为空</span>
             </div>
             <table v-else class="data-table">
@@ -1785,58 +1611,58 @@ export default defineComponent({
                 <tr
                   v-for="entry in fileEntries"
                   :key="entry.path"
-                  class="hover:bg-cyan-950/20 cursor-pointer"
+                  class="hover:bg-action/15 cursor-pointer"
                   @click="navigateToFile(entry)">
-                  <td class="font-medium text-slate-200">
+                  <td class="font-medium text-fg-primary">
                     <div class="flex items-center gap-2">
                       <span class="text-sm shrink-0">{{ entry.isDirectory ? '📁' : '📄' }}</span>
-                      <span class="truncate hover:text-cyan-300" :title="entry.name">{{ entry.name }}</span>
+                      <span class="truncate hover:text-action-soft" :title="entry.name">{{ entry.name }}</span>
                     </div>
                   </td>
-                  <td class="font-mono text-slate-400 text-xs">
+                  <td class="font-mono text-fg-secondary text-xs">
                     {{ entry.permissions || '—' }}
                   </td>
-                  <td class="font-mono text-slate-400 text-xs">
+                  <td class="font-mono text-fg-secondary text-xs">
                     {{ entry.isDirectory ? '—' : formatBytes(entry.size) }}
                   </td>
-                  <td class="text-slate-400 text-xs">
+                  <td class="text-fg-secondary text-xs">
                     {{ formatTime(entry.lastModified) }}
                   </td>
                   <td class="text-right" @click.stop="">
                     <div class="flex items-center justify-end gap-2 text-xs">
                       <button
                         v-if="!entry.isDirectory"
-                        class="text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                        class="text-action hover:text-action-soft cursor-pointer"
                         title="查看与编辑文件内容"
                         @click="openFileEditor(entry)">
                         编辑
                       </button>
                       <button
-                        class="text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                        class="text-success hover:text-success cursor-pointer"
                         :title="entry.isDirectory ? '暂不支持直接下载目录，请先压缩' : '下载文件'"
                         @click="downloadEntry(entry)">
                         下载
                       </button>
                       <button
-                        class="text-amber-400 hover:text-amber-300 cursor-pointer"
+                        class="text-warning hover:text-warning cursor-pointer"
                         title="复制副本或复制到指定路径"
                         @click="openCopyDialog(entry)">
                         复制
                       </button>
                       <button
-                        class="text-indigo-400 hover:text-indigo-300 cursor-pointer"
+                        class="text-info hover:text-info cursor-pointer"
                         title="移动到新路径或新目录"
                         @click="openMoveDialog(entry)">
                         移动
                       </button>
                       <button
-                        class="text-slate-400 hover:text-slate-200 cursor-pointer"
+                        class="text-fg-secondary hover:text-fg-primary cursor-pointer"
                         title="重命名"
                         @click="openRenameDialog(entry)">
                         重命名
                       </button>
                       <button
-                        class="text-rose-400 hover:text-rose-300 cursor-pointer"
+                        class="text-danger hover:text-danger cursor-pointer"
                         title="删除"
                         @click="deleteEntry(entry)">
                         删除
@@ -1850,30 +1676,30 @@ export default defineComponent({
         </div>
       </div>
       <!-- ==================== 弹窗 5: 远端文本文件在线编辑 ==================== -->
-      <div v-if="showEditorModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-4xl h-[85vh] flex flex-col border-cyan-500/40 shadow-2xl overflow-hidden">
-          <div class="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-b border-slate-800 shrink-0">
+      <div v-if="showEditorModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="远程文件编辑器">
+        <div class="panel w-full max-w-4xl h-[85vh] flex flex-col border-action/40 shadow-2xl overflow-hidden">
+          <div class="flex items-center justify-between px-4 py-2.5 bg-surface-1 border-b border-line-subtle shrink-0">
             <div class="flex items-center gap-2 text-xs min-w-0">
-              <span class="text-cyan-400">📄</span>
-              <span class="font-semibold text-slate-100 truncate">{{ editorName }}</span>
-              <span class="text-slate-500 font-mono truncate text-[11px]">{{ editorPath }}</span>
+              <AppIcon class="text-action" name="file" :size="16" />
+              <span class="font-semibold text-fg-primary truncate">{{ editorName }}</span>
+              <span class="text-fg-muted font-mono truncate text-xs">{{ editorPath }}</span>
             </div>
-            <button class="text-slate-400 hover:text-slate-100 text-lg px-2 cursor-pointer" @click="closeFileEditor()">×</button>
+            <button class="text-fg-secondary hover:text-fg-primary text-lg px-2 cursor-pointer" @click="closeFileEditor()">×</button>
           </div>
-          <div class="flex-1 bg-black/90 p-3 overflow-hidden flex flex-col">
-            <div v-if="editorLoading" class="flex items-center justify-center h-full text-slate-400 text-xs">
+          <div class="flex-1 bg-surface-sunken-strong p-3 overflow-hidden flex flex-col">
+            <div v-if="editorLoading" class="flex items-center justify-center h-full text-fg-secondary text-xs">
               <span class="animate-spin text-lg mr-2">↻</span>
               <span>正在拉取远程文件内容...</span>
             </div>
             <textarea
               v-else
               v-model="editorContent"
-              class="w-full h-full bg-transparent text-slate-200 font-mono text-xs outline-none resize-none leading-relaxed p-1"
+              class="w-full h-full bg-transparent text-fg-primary font-mono text-xs outline-none resize-none leading-relaxed p-1"
               placeholder="文件为空"
             ></textarea>
           </div>
-          <div class="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-t border-slate-800 shrink-0">
-            <span class="text-xs text-slate-400">
+          <div class="flex items-center justify-between px-4 py-2.5 bg-surface-1 border-t border-line-subtle shrink-0">
+            <span class="text-xs text-fg-secondary">
               字符数: {{ editorContent.length }} · UTF-8
             </span>
             <div class="flex items-center gap-2">
@@ -1882,8 +1708,8 @@ export default defineComponent({
                 class="btn btn-primary text-xs flex items-center gap-1"
                 :disabled="editorSaving"
                 @click="saveFileEditor()">
-                <span v-if="editorSaving" class="animate-spin">↻</span>
-                <span v-else>💾</span>
+                <span v-if="editorSaving" class="animate-spin"><AppIcon name="refresh" :size="16" /></span>
+                <AppIcon v-else name="save" :size="14" />
                 <span>{{ editorSaving ? '保存中...' : '保存更改' }}</span>
               </button>
             </div>
@@ -1891,11 +1717,11 @@ export default defineComponent({
         </div>
       </div>
       <!-- ==================== 弹窗 6: 新建文件夹 ==================== -->
-      <div v-if="showMkdirModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-sm p-5 flex flex-col gap-4 border-slate-700">
-          <h3 class="font-semibold text-slate-100 text-sm">新建远程目录</h3>
+      <div v-if="showMkdirModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="新建远程目录">
+        <div class="panel w-full max-w-sm p-5 flex flex-col gap-4 border-line-strong">
+          <h3 class="font-semibold text-fg-primary text-sm">新建远程目录</h3>
           <div>
-            <label class="block text-slate-300 text-xs mb-1 font-medium">目录名称</label>
+            <label class="block text-fg-secondary text-xs mb-1 font-medium">目录名称</label>
             <input
               v-model="newFolderName"
               type="text"
@@ -1911,11 +1737,11 @@ export default defineComponent({
         </div>
       </div>
       <!-- ==================== 弹窗 7: 重命名 ==================== -->
-      <div v-if="showRenameModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-sm p-5 flex flex-col gap-4 border-slate-700">
-          <h3 class="font-semibold text-slate-100 text-sm">重命名</h3>
+      <div v-if="showRenameModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="重命名">
+        <div class="panel w-full max-w-sm p-5 flex flex-col gap-4 border-line-strong">
+          <h3 class="font-semibold text-fg-primary text-sm">重命名</h3>
           <div>
-            <label class="block text-slate-300 text-xs mb-1 font-medium">新名称</label>
+            <label class="block text-fg-secondary text-xs mb-1 font-medium">新名称</label>
             <input
               v-model="renameDestName"
               type="text"
@@ -1931,12 +1757,12 @@ export default defineComponent({
         </div>
       </div>
       <!-- ==================== 弹窗 8: 复制文件或目录 ==================== -->
-      <div v-if="showCopyModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-sm p-5 flex flex-col gap-4 border-slate-700">
-          <h3 class="font-semibold text-slate-100 text-sm">复制文件 / 目录</h3>
+      <div v-if="showCopyModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="复制文件 / 目录">
+        <div class="panel w-full max-w-sm p-5 flex flex-col gap-4 border-line-strong">
+          <h3 class="font-semibold text-fg-primary text-sm">复制文件 / 目录</h3>
           <div>
-            <label class="block text-slate-400 text-xs mb-1">源文件: <span class="font-mono text-slate-200">{{ copySourceName }}</span></label>
-            <label class="block text-slate-300 text-xs mb-1 font-medium mt-2">目标路径 / 副本名称</label>
+            <label class="block text-fg-secondary text-xs mb-1">源文件: <span class="font-mono text-fg-primary">{{ copySourceName }}</span></label>
+            <label class="block text-fg-secondary text-xs mb-1 font-medium mt-2">目标路径 / 副本名称</label>
             <input
               v-model="copyDestPath"
               type="text"
@@ -1948,19 +1774,19 @@ export default defineComponent({
           <div class="flex items-center justify-end gap-2">
             <button class="btn btn-secondary text-xs" @click="showCopyModal = false">取消</button>
             <button class="btn btn-primary text-xs" :disabled="copySaving" @click="saveCopy()">
-              <span v-if="copySaving" class="animate-spin mr-1">↻</span>
+              <span v-if="copySaving" class="animate-spin mr-1"><AppIcon name="refresh" :size="14" /></span>
               <span>确认复制</span>
             </button>
           </div>
         </div>
       </div>
       <!-- ==================== 弹窗 9: 移动文件或目录 ==================== -->
-      <div v-if="showMoveModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-sm p-5 flex flex-col gap-4 border-slate-700">
-          <h3 class="font-semibold text-slate-100 text-sm">移动文件 / 目录</h3>
+      <div v-if="showMoveModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="移动文件 / 目录">
+        <div class="panel w-full max-w-sm p-5 flex flex-col gap-4 border-line-strong">
+          <h3 class="font-semibold text-fg-primary text-sm">移动文件 / 目录</h3>
           <div>
-            <label class="block text-slate-400 text-xs mb-1">源文件: <span class="font-mono text-slate-200">{{ moveSourceName }}</span></label>
-            <label class="block text-slate-300 text-xs mb-1 font-medium mt-2">目标目录 / 新完整路径</label>
+            <label class="block text-fg-secondary text-xs mb-1">源文件: <span class="font-mono text-fg-primary">{{ moveSourceName }}</span></label>
+            <label class="block text-fg-secondary text-xs mb-1 font-medium mt-2">目标目录 / 新完整路径</label>
             <input
               v-model="moveDestPath"
               type="text"
@@ -1972,7 +1798,7 @@ export default defineComponent({
           <div class="flex items-center justify-end gap-2">
             <button class="btn btn-secondary text-xs" @click="showMoveModal = false">取消</button>
             <button class="btn btn-primary text-xs" :disabled="moveSaving" @click="saveMove()">
-              <span v-if="moveSaving" class="animate-spin mr-1">↻</span>
+              <span v-if="moveSaving" class="animate-spin mr-1"><AppIcon name="refresh" :size="14" /></span>
               <span>确认移动</span>
             </button>
           </div>

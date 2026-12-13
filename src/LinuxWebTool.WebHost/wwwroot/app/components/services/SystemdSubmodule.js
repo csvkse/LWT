@@ -4,10 +4,11 @@ import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
 import { usePagination } from '../../utils/pagination.js';
 import PaginationBar from '../PaginationBar.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'SystemdSubmodule',
-  components: { PaginationBar },
+  components: { AppIcon, PaginationBar },
   props: {
     env: { type: Object, default: () => ({}) },
   },
@@ -77,15 +78,15 @@ export default defineComponent({
     function getCategoryBadge(cat) {
       switch (cat) {
         case 'app':
-          return { label: '应用', cls: 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10' };
+          return { label: '应用', cls: 'border-success/40 text-success bg-success/10' };
         case 'network':
-          return { label: '网络', cls: 'border-cyan-500/40 text-cyan-300 bg-cyan-500/10' };
+          return { label: '网络', cls: 'border-action/40 text-action-soft bg-action/10' };
         case 'storage':
-          return { label: '存储', cls: 'border-amber-500/40 text-amber-300 bg-amber-500/10' };
+          return { label: '存储', cls: 'border-warning/40 text-warning bg-warning/10' };
         case 'system':
-          return { label: '系统', cls: 'border-slate-600 text-slate-400 bg-slate-800/40' };
+          return { label: '系统', cls: 'border-line-strong text-fg-secondary bg-surface-2/40' };
         default:
-          return { label: '其它', cls: 'border-slate-700 text-slate-500 bg-slate-900/40' };
+          return { label: '其它', cls: 'border-line-strong text-fg-muted bg-surface-1/40' };
       }
     }
 
@@ -188,13 +189,13 @@ export default defineComponent({
   template: `
     <div class="flex flex-col gap-3">
       <!-- 顶部服务分类快捷导航栏 -->
-      <div class="panel p-2.5 flex flex-wrap items-center justify-between gap-2.5 bg-cyber-dark/40 border-cyber-line/60">
+      <div class="panel p-2.5 flex flex-wrap items-center justify-between gap-2.5 bg-surface-0/40 border-line-subtle/60">
         <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           <button
             v-for="c in categories"
             :key="c.id"
             type="button"
-            class="btn btn-xs whitespace-nowrap transition-all flex items-center gap-1"
+            class="btn btn-xs whitespace-nowrap transition-colors flex items-center gap-1"
             :class="categoryFilter === c.id ? 'btn-primary shadow-sm font-medium' : 'opacity-70 hover:opacity-100'"
             @click="selectCategory(c.id)"
           >
@@ -203,7 +204,7 @@ export default defineComponent({
           </button>
         </div>
         <div class="flex items-center gap-2">
-          <span class="text-[11px] text-slate-400">层级:</span>
+          <span class="text-xs text-fg-secondary">层级:</span>
           <select v-model="scopeFilter" class="input text-xs py-0.5 px-2 h-7" @change="onSearch()">
             <option value="all">全层级</option>
             <option value="system">系统服务 (System)</option>
@@ -229,22 +230,22 @@ export default defineComponent({
             <option value="failed">异常失败 (Failed)</option>
           </select>
           <button type="button" class="btn btn-xs btn-primary shrink-0" :disabled="loading" @click="onSearch()">
-            🔍 筛选
+            <AppIcon name="search" :size="14" /> 筛选
           </button>
         </div>
         <div class="flex items-center gap-2">
-          <span class="text-xs text-slate-400 font-mono">共 {{ totalItems }} 个服务 ({{ currentPage }}/{{ totalPages }}页)</span>
+          <span class="text-xs text-fg-secondary font-mono">共 {{ totalItems }} 个服务 ({{ currentPage }}/{{ totalPages }}页)</span>
           <button type="button" class="btn btn-xs" :disabled="loading" @click="loadUnits()">
-            🔄 刷新列表
+            <AppIcon name="refresh" :size="14" /> 刷新列表
           </button>
         </div>
       </div>
 
       <!-- 服务列表 -->
-      <div v-if="loading" class="panel p-8 text-center text-slate-500 text-xs">
+      <div v-if="loading" class="panel p-8 text-center text-fg-muted text-xs">
         正在拉取 Systemd 服务单元列表...
       </div>
-      <div v-else-if="units.length === 0" class="panel p-8 text-center text-slate-500 text-xs">
+      <div v-else-if="units.length === 0" class="panel p-8 text-center text-fg-muted text-xs">
         未匹配到符合分类与过滤条件的 Systemd 单元。
       </div>
       <div v-else class="panel overflow-hidden flex flex-col">
@@ -262,32 +263,32 @@ export default defineComponent({
             </thead>
             <tbody>
               <tr v-for="u in pagedUnits" :key="u.unit">
-                <td class="font-mono text-xs font-medium text-slate-200">
+                <td class="font-mono text-xs font-medium text-fg-primary">
                   <div class="flex items-center gap-1.5">
                     <span
                       class="w-2 h-2 rounded-full shrink-0"
-                      :class="u.activeState === 'active' ? 'bg-emerald-400' : (u.activeState === 'failed' ? 'bg-rose-500' : 'bg-slate-600')"
+                      :class="u.activeState === 'active' ? 'bg-success' : (u.activeState === 'failed' ? 'bg-danger' : 'bg-surface-3')"
                     ></span>
                     <span class="truncate max-w-[14rem]" :title="u.unit">{{ u.unit }}</span>
                   </div>
                 </td>
                 <td>
-                  <span class="badge text-[10px] px-1.5 py-0" :class="getCategoryBadge(u.category).cls">
+                  <span class="badge text-xs px-1.5 py-0" :class="getCategoryBadge(u.category).cls">
                     {{ getCategoryBadge(u.category).label }}
                   </span>
                 </td>
-                <td class="text-xs text-slate-400 truncate max-w-[18rem]" :title="u.description">
+                <td class="text-xs text-fg-secondary truncate max-w-[18rem]" :title="u.description">
                   {{ u.description || '-' }}
                 </td>
                 <td>
                   <span
-                    class="badge text-[11px]"
-                    :class="u.activeState === 'active' ? 'border-emerald-500/50 text-emerald-300' : (u.activeState === 'failed' ? 'border-rose-500/50 text-rose-300' : 'border-slate-700 text-slate-500')"
+                    class="badge text-xs"
+                    :class="u.activeState === 'active' ? 'border-success/50 text-success' : (u.activeState === 'failed' ? 'border-danger/50 text-danger' : 'border-line-strong text-fg-muted')"
                   >
                     {{ u.activeState }}
                   </span>
                 </td>
-                <td class="text-xs font-mono text-slate-400">
+                <td class="text-xs font-mono text-fg-secondary">
                   {{ u.subState || '-' }}
                 </td>
                 <td class="text-right whitespace-nowrap">
@@ -295,7 +296,7 @@ export default defineComponent({
                     <button
                       v-if="u.activeState !== 'active'"
                       type="button"
-                      class="btn btn-xs border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20"
+                      class="btn btn-xs border-success/40 text-success hover:bg-success/20"
                       @click="executeAction(u.unit, 1, '启动')"
                     >
                       启动
@@ -303,14 +304,14 @@ export default defineComponent({
                     <button
                       v-else
                       type="button"
-                      class="btn btn-xs border-rose-500/40 text-rose-300 hover:bg-rose-500/20"
+                      class="btn btn-xs border-danger/40 text-danger hover:bg-danger/20"
                       @click="executeAction(u.unit, 2, '停止')"
                     >
                       停止
                     </button>
                     <button
                       type="button"
-                      class="btn btn-xs hover:border-cyan-500/40"
+                      class="btn btn-xs hover:border-action/40"
                       @click="executeAction(u.unit, 3, '重启')"
                     >
                       重启
@@ -354,16 +355,16 @@ export default defineComponent({
       </div>
 
       <!-- 日志与配置模态弹窗 -->
-      <div v-if="showModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-        <div class="panel max-w-4xl w-full max-h-[85vh] flex flex-col border-cyan-500/40 shadow-2xl">
-          <div class="p-3.5 border-b border-cyber-line/50 flex items-center justify-between">
-            <span class="font-display font-semibold text-slate-100 text-sm">{{ modalTitle }}</span>
-            <button type="button" class="btn btn-xs" @click="closeModal()">✕ 关闭</button>
+      <div v-if="showModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="服务日志与配置">
+        <div class="panel max-w-4xl w-full max-h-[85vh] flex flex-col border-action/40 shadow-2xl">
+          <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between">
+            <span class="font-display font-semibold text-fg-primary text-sm">{{ modalTitle }}</span>
+            <button type="button" class="btn btn-xs" @click="closeModal()"><AppIcon name="close" :size="14" /> 关闭</button>
           </div>
-          <div class="p-4 flex-1 overflow-auto bg-black/40">
-            <pre class="font-mono text-xs text-slate-300 whitespace-pre-wrap leading-relaxed select-text">{{ modalContent }}</pre>
+          <div class="p-4 flex-1 overflow-auto bg-surface-sunken">
+            <pre class="font-mono text-xs text-fg-secondary whitespace-pre-wrap leading-relaxed select-text">{{ modalContent }}</pre>
           </div>
-          <div class="p-3 border-t border-cyber-line/50 flex justify-end">
+          <div class="p-3 border-t border-line-subtle/50 flex justify-end">
             <button type="button" class="btn btn-xs btn-primary" @click="closeModal()">我知道了</button>
           </div>
         </div>

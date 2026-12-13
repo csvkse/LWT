@@ -2,9 +2,11 @@ import { defineComponent, onUnmounted, ref, watch } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginLogsDrawer',
+  components: { AppIcon },
   props: {
     show: {
       type: Boolean,
@@ -89,34 +91,34 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show && plugin" class="fixed inset-0 z-50 flex items-center justify-end bg-slate-950/70 backdrop-blur-sm">
-      <div class="panel w-full max-w-2xl h-full p-0 flex flex-col border-l border-cyan-500/40 rounded-none shadow-2xl">
+    <div v-if="show && plugin" class="fixed inset-0 z-dropdown flex items-center justify-end bg-scrim backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件运行日志">
+      <div class="panel w-full max-w-2xl h-full p-0 flex flex-col border-l border-action/40 rounded-none shadow-2xl">
         <!-- 抽屉头部 -->
-        <div class="px-4 py-3 bg-slate-900 border-b border-cyber-line/60 flex items-center justify-between shrink-0">
+        <div class="px-4 py-3 bg-surface-1 border-b border-line-subtle/60 flex items-center justify-between shrink-0">
           <div class="flex items-center gap-2 min-w-0">
-            <span class="text-lg">📜</span>
+            <AppIcon class="text-lg" name="book" :size="16" />
             <div class="min-w-0">
-              <div class="font-display font-semibold text-slate-100 text-sm truncate">
+              <div class="font-display font-semibold text-fg-primary text-sm truncate">
                 运行日志 - {{ plugin.name }}
               </div>
-              <div class="text-[11px] text-slate-400 font-mono truncate">
+              <div class="text-xs text-fg-secondary font-mono truncate">
                 ID: {{ plugin.id }} | 状态: {{ plugin.state === 2 ? '运行中' : '空闲' }}
               </div>
             </div>
           </div>
 
           <div class="flex items-center gap-2">
-            <label class="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer select-none">
+            <label class="flex items-center gap-1.5 text-xs text-fg-secondary cursor-pointer select-none">
               <input
                 v-model="autoRefresh"
                 type="checkbox"
-                class="rounded bg-slate-900 border-slate-700 text-cyan-500"
+                class="rounded bg-surface-1 border-line-strong text-action"
               />
               <span>自动刷新</span>
             </label>
             <button
               type="button"
-              class="btn-ghost text-xs p-1 text-slate-400 hover:text-white"
+              class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary"
               title="清空日志面板"
               @click="clearViewer()"
             >
@@ -124,30 +126,28 @@ export default defineComponent({
             </button>
             <button
               type="button"
-              class="btn-ghost text-xs p-1 text-slate-400 hover:text-white"
+              class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary"
               @click="handleClose()"
-            >
-              ✕
-            </button>
+             aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
         </div>
 
         <!-- 日志内容滚动区 -->
-        <div class="flex-1 p-3 bg-slate-950 overflow-y-auto font-mono text-xs space-y-1 select-text">
-          <div v-if="loading && logs.length === 0" class="text-slate-500 italic py-4 text-center">
+        <div class="flex-1 p-3 bg-surface-0 overflow-y-auto font-mono text-xs space-y-1 select-text">
+          <div v-if="loading && logs.length === 0" class="text-fg-muted italic py-4 text-center">
             正在读取日志...
           </div>
-          <div v-else-if="logs.length === 0" class="text-slate-600 italic py-4 text-center">
+          <div v-else-if="logs.length === 0" class="text-fg-muted italic py-4 text-center">
             暂无日志输出记录
           </div>
           <div
             v-for="(line, idx) in logs"
             :key="idx"
-            class="text-slate-300 leading-relaxed break-all border-b border-slate-900/50 pb-0.5"
+            class="text-fg-secondary leading-relaxed break-all border-b border-line-subtle/50 pb-0.5"
             :class="{
-              'text-red-400': line.includes('[ERR]') || line.includes('Error') || line.includes('Exception'),
-              'text-amber-300': line.includes('[WARN]') || line.includes('Warning'),
-              'text-cyan-300': line.includes('[SYS]'),
+              'text-danger': line.includes('[ERR]') || line.includes('Error') || line.includes('Exception'),
+              'text-warning': line.includes('[WARN]') || line.includes('Warning'),
+              'text-action-soft': line.includes('[SYS]'),
             }"
           >
             {{ line }}
@@ -155,11 +155,11 @@ export default defineComponent({
         </div>
 
         <!-- 底部状态 -->
-        <div class="px-4 py-2 bg-slate-900 border-t border-cyber-line/40 text-xs text-slate-400 flex items-center justify-between shrink-0">
+        <div class="px-4 py-2 bg-surface-1 border-t border-line-subtle/40 text-xs text-fg-secondary flex items-center justify-between shrink-0">
           <span>共 {{ logs.length }} 行日志</span>
           <button
             type="button"
-            class="btn-ghost text-xs text-cyan-400 hover:underline py-0"
+            class="btn-ghost text-xs text-action hover:underline py-0"
             @click="fetchLogs(true)"
           >
             手动刷新

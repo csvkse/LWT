@@ -5,23 +5,23 @@ import { API } from '../config.js';
 import { openConfirm } from '../store/modal.js';
 import { toast } from '../store/toast.js';
 import { formatTime } from '../utils/format.js';
+import AppIcon from '../components/AppIcon.js';
 
 const STATUS_META = {
-  0: { label: '未挂载', class: 'border-slate-600/60 text-slate-400', dot: 'bg-slate-500' },
-  1: { label: '已挂载', class: 'border-emerald-500/50 text-emerald-300', dot: 'bg-emerald-400' },
-  2: { label: '异常占用', class: 'border-rose-500/50 text-rose-300', dot: 'bg-rose-500' },
-  3: { label: '不支持', class: 'border-amber-500/50 text-amber-300', dot: 'bg-amber-400' },
+  0: { label: '未挂载', class: 'border-line-strong/60 text-fg-secondary', dot: 'bg-fg-muted' },
+  1: { label: '已挂载', class: 'border-success/50 text-success', dot: 'bg-success' },
+  2: { label: '异常占用', class: 'border-danger/50 text-danger', dot: 'bg-danger' },
+  3: { label: '不支持', class: 'border-warning/50 text-warning', dot: 'bg-warning' },
 };
 
-const HEALTH_META = {
-  Unknown: { label: '未检测', class: 'border-slate-600/60 text-slate-400', dot: 'bg-slate-500' },
-  Healthy: { label: '可访问', class: 'border-emerald-500/50 text-emerald-300', dot: 'bg-emerald-400' },
-  NotMounted: { label: '未挂载', class: 'border-slate-600/60 text-slate-400', dot: 'bg-slate-500' },
-  ServerUnreachable: { label: '服务器不可达', class: 'border-amber-500/50 text-amber-300', dot: 'bg-amber-400' },
-  Stale: { label: '挂载失效', class: 'border-rose-500/50 text-rose-300', dot: 'bg-rose-500' },
-  Recovering: { label: '恢复中', class: 'border-cyan-500/50 text-cyan-300', dot: 'bg-cyan-400' },
-  RecoveryFailed: { label: '恢复失败', class: 'border-rose-500/50 text-rose-300', dot: 'bg-rose-500' },
-  Unsupported: { label: '不支持', class: 'border-amber-500/50 text-amber-300', dot: 'bg-amber-400' },
+const HEALTH_META = { Unknown: { label: '未检测', class: 'border-line-strong/60 text-fg-secondary', dot: 'bg-fg-muted' },
+  Healthy: { label: '可访问', class: 'border-success/50 text-success', dot: 'bg-success' },
+  NotMounted: { label: '未挂载', class: 'border-line-strong/60 text-fg-secondary', dot: 'bg-fg-muted' },
+  ServerUnreachable: { label: '服务器不可达', class: 'border-warning/50 text-warning', dot: 'bg-warning' },
+  Stale: { label: '挂载失效', class: 'border-danger/50 text-danger', dot: 'bg-danger' },
+  Recovering: { label: '恢复中', class: 'border-action/50 text-action-soft', dot: 'bg-action' },
+  RecoveryFailed: { label: '恢复失败', class: 'border-danger/50 text-danger', dot: 'bg-danger' },
+  Unsupported: { label: '不支持', class: 'border-warning/50 text-warning', dot: 'bg-warning' },
 };
 
 const HEALTH_ENUM = [
@@ -41,6 +41,7 @@ const emptyForm = () => ({
 
 export default defineComponent({
   name: 'SmbMountsView',
+  components: { AppIcon },
   setup() {
     const router = useRouter();
     const items = ref([]);
@@ -369,21 +370,21 @@ export default defineComponent({
   template: `
     <div class="flex flex-col gap-4">
       <div class="flex flex-wrap items-center gap-2">
-        <h2 class="text-sm text-slate-400">磁盘挂载管理 <span class="text-slate-600">（SMB / WebDAV / SFTP / S3 · 需 Linux 挂载权限）</span></h2>
-        <button class="btn btn-primary ml-auto" @click="openCreate()">＋ 新建挂载</button>
+        <h2 class="text-sm text-fg-secondary">磁盘挂载管理 <span class="text-fg-muted">（SMB / WebDAV / SFTP / S3 · 需 Linux 挂载权限）</span></h2>
+        <button class="btn btn-primary ml-auto" @click="openCreate()"><AppIcon name="plus" :size="14" /> 新建挂载</button>
       </div>
 
-      <div v-if="unsupported" class="panel !border-amber-500/40 bg-amber-500/5 text-amber-200/90 text-xs leading-relaxed px-4 py-3">
+      <div v-if="unsupported" class="panel !border-warning/40 bg-warning/5 text-warning text-xs leading-relaxed px-4 py-3">
         当前系统不支持 SMB 挂载。桌面 Windows 部署仅可维护配置；Docker 部署请以
-        <code class="font-mono text-amber-100">--privileged --user root</code> 运行。
+        <code class="font-mono text-warning">--privileged --user root</code> 运行。
       </div>
-      <div v-if="webDavUnsupported" class="panel !border-amber-500/40 bg-amber-500/5 text-amber-200/90 text-xs leading-relaxed px-4 py-3">
+      <div v-if="webDavUnsupported" class="panel !border-warning/40 bg-warning/5 text-warning text-xs leading-relaxed px-4 py-3">
         当前系统不支持 WebDAV 挂载：需要 Linux、rclone、/dev/fuse 和挂载权限。配置仍可保存。
       </div>
-      <div v-if="rcloneUnsupported" class="panel !border-amber-500/40 bg-amber-500/5 text-amber-200/90 text-xs leading-relaxed px-4 py-3">
+      <div v-if="rcloneUnsupported" class="panel !border-warning/40 bg-warning/5 text-warning text-xs leading-relaxed px-4 py-3">
         当前系统不支持 SFTP/S3 挂载：需要 Linux、rclone、/dev/fuse 和挂载权限。配置仍可保存。
       </div>
-      <div v-if="loadError" class="panel !border-rose-500/40 bg-rose-500/5 text-rose-200/90 text-xs px-4 py-3 flex items-center gap-3">
+      <div v-if="loadError" class="panel !border-danger/40 bg-danger/5 text-danger text-xs px-4 py-3 flex items-center gap-3">
         <span>{{ loadError }}</span>
         <button class="btn btn-xs ml-auto" @click="load()">重试</button>
       </div>
@@ -394,7 +395,7 @@ export default defineComponent({
             <tr><th>状态</th><th>类型</th><th>名称</th><th>远端地址</th><th>本地挂载点</th><th>账户</th><th>选项</th><th>自挂</th><th class="text-right">操作</th></tr>
           </thead>
           <tbody>
-            <tr v-if="!items.length && !loading"><td colspan="9" class="text-slate-600 py-8 text-center">暂无挂载配置，点右上角「新建挂载」</td></tr>
+            <tr v-if="!items.length && !loading"><td colspan="9" class="text-fg-muted py-8 text-center">暂无挂载配置，点右上角「新建挂载」</td></tr>
             <tr v-for="mount in items" :key="mount.kind + mount.id">
               <td>
                 <span class="badge" :class="statusMeta(mount.status).class">
@@ -404,33 +405,33 @@ export default defineComponent({
                   <span class="badge" :class="healthMeta(mount.health).class">
                     <span class="inline-block w-1.5 h-1.5 rounded-full mr-1.5 align-middle" :class="healthMeta(mount.health).dot"></span>{{ healthMeta(mount.health).label }}
                   </span>
-                  <div v-if="mount.health?.lastError" class="mt-1 max-w-[12rem] truncate text-rose-300/80 text-[11px]" :title="mount.health.lastError">
+                  <div v-if="mount.health?.lastError" class="mt-1 max-w-[12rem] truncate text-danger text-xs" :title="mount.health.lastError">
                     {{ mount.health.lastError }}
                   </div>
-                  <div v-if="mount.health" class="mt-1 text-slate-400 text-[11px]">{{ modeText(mount.health) }} · {{ phaseText(mount.health) }}</div>
-                  <div v-if="failureText(mount.health)" class="text-rose-300 text-[11px]">{{ failureText(mount.health) }}</div>
-                  <div v-if="mount.health?.nextAttemptAt" class="text-amber-300 text-[11px]">下次尝试 {{ formatTime(mount.health.nextAttemptAt) }}</div>
-                  <div v-if="mount.health?.lastCheckedAt" class="text-slate-500 text-[11px]">检测 {{ formatTime(mount.health.lastCheckedAt) }}</div>
+                  <div v-if="mount.health" class="mt-1 text-fg-secondary text-xs">{{ modeText(mount.health) }} · {{ phaseText(mount.health) }}</div>
+                  <div v-if="failureText(mount.health)" class="text-danger text-xs">{{ failureText(mount.health) }}</div>
+                  <div v-if="mount.health?.nextAttemptAt" class="text-warning text-xs">下次尝试 {{ formatTime(mount.health.nextAttemptAt) }}</div>
+                  <div v-if="mount.health?.lastCheckedAt" class="text-fg-muted text-xs">检测 {{ formatTime(mount.health.lastCheckedAt) }}</div>
                 </div>
               </td>
-              <td class="text-slate-400 text-xs">{{ mount.kind.toUpperCase() }}</td>
-              <td class="text-slate-200">{{ mount.name }}</td>
-              <td class="font-mono text-xs text-cyan-300/80">{{ mount.server || mount.url || (mount.kind === 'sftp' ? mount.host + ':' + mount.remotePath : mount.bucket + (mount.remotePath ? '/' + mount.remotePath : '')) }}</td>
-              <td class="font-mono text-xs text-slate-400">{{ mount.localPath }}</td>
-              <td class="text-slate-500 text-xs">
+              <td class="text-fg-secondary text-xs">{{ mount.kind.toUpperCase() }}</td>
+              <td class="text-fg-primary">{{ mount.name }}</td>
+              <td class="font-mono text-xs text-action-soft">{{ mount.server || mount.url || (mount.kind === 'sftp' ? mount.host + ':' + mount.remotePath : mount.bucket + (mount.remotePath ? '/' + mount.remotePath : '')) }}</td>
+              <td class="font-mono text-xs text-fg-secondary">{{ mount.localPath }}</td>
+              <td class="text-fg-muted text-xs">
                 {{ mount.username || mount.accessKeyId || '访客' }}
-                <span v-if="mount.hasPassword || mount.hasSecretAccessKey || mount.hasPrivateKey" class="text-slate-600"> · <span class="text-emerald-500/70">密钥已存</span></span>
+                <span v-if="mount.hasPassword || mount.hasSecretAccessKey || mount.hasPrivateKey" class="text-fg-muted"> · <span class="text-success">密钥已存</span></span>
               </td>
-              <td class="max-w-[10rem] truncate text-slate-600 text-xs" :title="mount.options">{{ mount.kind === 'smb' ? (mount.options || '—') : '写缓存' }}</td>
-              <td class="text-slate-500 text-xs">{{ mount.autoMount ? '是' : '否' }}</td>
+              <td class="max-w-[10rem] truncate text-fg-muted text-xs" :title="mount.options">{{ mount.kind === 'smb' ? (mount.options || '—') : '写缓存' }}</td>
+              <td class="text-fg-muted text-xs">{{ mount.autoMount ? '是' : '否' }}</td>
               <td class="text-right whitespace-nowrap">
                 <template v-if="mount.status !== 3">
                   <button v-if="mount.status !== 1" class="btn btn-xs btn-primary" :disabled="actingId === mount.id" @click="mountNow(mount)">
-                    {{ actingId === mount.id ? '挂载中…' : '⏏ 挂载' }}
+                    <AppIcon name="plug" :size="16" />{{ actingId === mount.id ? '挂载中…' : ' 挂载' }}
                   </button>
                   <template v-else>
-                    <button class="btn btn-xs btn-primary" @click="browse(mount)">📂 浏览</button>
-                    <button class="btn btn-xs btn-danger" @click="unmount(mount)">⏐ 卸载</button>
+                    <button class="btn btn-xs btn-primary" @click="browse(mount)"><AppIcon name="folderOpen" :size="14" /> 浏览</button>
+                    <button class="btn btn-xs btn-danger" @click="unmount(mount)"> 卸载</button>
                   </template>
                 </template>
                 <button class="btn btn-xs" @click="openEdit(mount)">编辑</button>
@@ -441,141 +442,141 @@ export default defineComponent({
         </table>
       </div>
 
-      <div v-if="showEditor" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-lg p-5 max-h-[90vh] overflow-auto" style="background: rgba(13, 21, 38, 0.97)">
-          <h3 class="font-display text-base text-neon-soft mb-4">{{ editingId ? '编辑挂载' : '新建挂载' }}</h3>
+      <div v-if="showEditor" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="磁盘挂载编辑器">
+        <div class="panel w-full max-w-lg p-5 max-h-[90vh] overflow-auto">
+          <h3 class="font-display text-base text-action-soft mb-4">{{ editingId ? '编辑挂载' : '新建挂载' }}</h3>
           <div class="flex flex-col gap-3">
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">协议 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">协议 *</span>
               <select class="input" v-model="form.kind" :disabled="!!editingId">
                 <option value="smb">SMB (网络共享)</option><option value="webdav">WebDAV</option>
                 <option value="sftp">SFTP (SSH 远端主机)</option><option value="s3">S3 (对象存储)</option>
               </select>
             </label>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">名称 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">名称 *</span>
               <input class="input" v-model="form.name" placeholder="例如：NAS 影视盘" />
             </label>
             <div v-if="form.kind === 'smb' || form.kind === 'webdav'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">{{ form.kind === 'smb' ? '共享地址' : 'WebDAV 地址' }} *</span>
+                <span class="text-xs text-fg-muted mb-1 block">{{ form.kind === 'smb' ? '共享地址' : 'WebDAV 地址' }} *</span>
                 <input v-if="form.kind === 'smb'" class="input font-mono" v-model="form.server" placeholder="//192.168.1.10/media" />
                 <input v-else class="input font-mono" v-model="form.url" placeholder="https://example.com/dav/ 或 http://192.168.1.10:5244/dav/" />
               </label>
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">本地挂载点 *</span>
+                <span class="text-xs text-fg-muted mb-1 block">本地挂载点 *</span>
                 <input class="input font-mono" v-model="form.localPath" placeholder="/mnt/media" />
               </label>
             </div>
             <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">本地挂载点 *</span>
+                <span class="text-xs text-fg-muted mb-1 block">本地挂载点 *</span>
                 <input class="input font-mono" v-model="form.localPath" placeholder="/mnt/remote" />
               </label>
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">{{ form.kind === 'sftp' ? '远端目录' : '桶内前缀' }}</span>
+                <span class="text-xs text-fg-muted mb-1 block">{{ form.kind === 'sftp' ? '远端目录' : '桶内前缀' }}</span>
                 <input class="input font-mono" v-model="form.remotePath" :placeholder="form.kind === 'sftp' ? '/data' : 'optional/prefix'" />
               </label>
             </div>
             <div v-if="form.kind === 'sftp'" class="flex flex-col gap-3">
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label class="block sm:col-span-2">
-                  <span class="text-xs text-slate-500 mb-1 block">SFTP / SSH 主机 *</span>
+                  <span class="text-xs text-fg-muted mb-1 block">SFTP / SSH 主机 *</span>
                   <input class="input font-mono" v-model="form.host" placeholder="例如：192.168.1.50 或 sftp.example.com" />
                 </label>
                 <label class="block">
-                  <span class="text-xs text-slate-500 mb-1 block">端口 *</span>
+                  <span class="text-xs text-fg-muted mb-1 block">端口 *</span>
                   <div class="flex gap-2">
                     <input class="input font-mono w-24" type="number" min="1" max="65535" v-model.number="form.port" />
                     <button type="button" class="btn btn-xs self-center whitespace-nowrap" :disabled="probingHostKey" @click="probeHostKey()">
-                      {{ probingHostKey ? '探测中…' : '🔍 探测公钥' }}
+                      <AppIcon name="search" :size="14" /><span>{{ probingHostKey ? '探测中…' : '探测公钥' }}</span>
                     </button>
                   </div>
                 </label>
               </div>
               <label class="block">
                 <div class="flex items-center justify-between mb-1">
-                  <span class="text-xs text-slate-500">SSH 主机公钥 *（算法 + Base64 公钥）</span>
-                  <span v-if="probedFingerprint" class="text-[11px] text-cyan-300 font-mono">指纹: {{ probedFingerprint }}</span>
+                  <span class="text-xs text-fg-muted">SSH 主机公钥 *（算法 + Base64 公钥）</span>
+                  <span v-if="probedFingerprint" class="text-xs text-action-soft font-mono">指纹: {{ probedFingerprint }}</span>
                 </div>
                 <input class="input font-mono text-xs" v-model="form.hostKey" placeholder="ssh-ed25519 AAAAC3... 或点击上方「探测公钥」自动抓取" />
               </label>
-              <div class="flex items-center gap-4 text-xs text-slate-400 mt-1">
+              <div class="flex items-center gap-4 text-xs text-fg-secondary mt-1">
                 <span>认证模式：</span>
                 <label class="inline-flex items-center gap-1 cursor-pointer">
-                  <input type="radio" value="password" v-model="form.authType" class="accent-cyan-400" /> 密码认证
+                  <input type="radio" value="password" v-model="form.authType" class="accent-action" /> 密码认证
                 </label>
                 <label class="inline-flex items-center gap-1 cursor-pointer">
-                  <input type="radio" value="privateKey" v-model="form.authType" class="accent-cyan-400" /> 粘贴私钥
+                  <input type="radio" value="privateKey" v-model="form.authType" class="accent-action" /> 粘贴私钥
                 </label>
                 <label class="inline-flex items-center gap-1 cursor-pointer">
-                  <input type="radio" value="keyFile" v-model="form.authType" class="accent-cyan-400" /> 容器私钥路径
+                  <input type="radio" value="keyFile" v-model="form.authType" class="accent-action" /> 容器私钥路径
                 </label>
               </div>
               <div v-if="form.authType === 'privateKey'" class="block">
-                <span class="text-xs text-slate-500 mb-1 block">SSH 私钥内容（OpenSSH / PEM 格式，自动以 600 权限隔离落地）</span>
+                <span class="text-xs text-fg-muted mb-1 block">SSH 私钥内容（OpenSSH / PEM 格式，自动以 600 权限隔离落地）</span>
                 <textarea class="input font-mono text-xs h-24 resize-y" v-model="form.privateKeyContent" :placeholder="editingId ? '留空=保持既有私钥不变' : '-----BEGIN OPENSSH PRIVATE KEY----- ... -----END OPENSSH PRIVATE KEY-----'"></textarea>
               </div>
               <div v-if="form.authType === 'keyFile'" class="block">
-                <span class="text-xs text-slate-500 mb-1 block">容器内私钥文件绝对路径</span>
+                <span class="text-xs text-fg-muted mb-1 block">容器内私钥文件绝对路径</span>
                 <input class="input font-mono" v-model="form.keyFile" placeholder="/app/data/ssh/id_ed25519" />
               </div>
             </div>
             <div v-if="form.kind === 's3'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label class="block"><span class="text-xs text-slate-500 mb-1 block">存储桶 *</span><input class="input font-mono" v-model="form.bucket" placeholder="my-bucket" /></label>
-              <label class="block"><span class="text-xs text-slate-500 mb-1 block">区域（AWS 必填）</span><input class="input font-mono" v-model="form.region" placeholder="us-east-1" /></label>
-              <label class="block sm:col-span-2"><span class="text-xs text-slate-500 mb-1 block">自定义 HTTPS 端点（兼容 S3 时填写）</span><input class="input font-mono" v-model="form.endpoint" placeholder="https://s3.example.com" /></label>
-              <label class="block"><span class="text-xs text-slate-500 mb-1 block">Access Key ID *</span><input class="input font-mono" v-model="form.accessKeyId" autocomplete="off" /></label>
-              <label class="block"><span class="text-xs text-slate-500 mb-1 block">Secret Access Key *</span><input class="input" type="password" v-model="form.secretAccessKey" :placeholder="editingId ? '留空=保持不变' : ''" autocomplete="new-password" /></label>
+              <label class="block"><span class="text-xs text-fg-muted mb-1 block">存储桶 *</span><input class="input font-mono" v-model="form.bucket" placeholder="my-bucket" /></label>
+              <label class="block"><span class="text-xs text-fg-muted mb-1 block">区域（AWS 必填）</span><input class="input font-mono" v-model="form.region" placeholder="us-east-1" /></label>
+              <label class="block sm:col-span-2"><span class="text-xs text-fg-muted mb-1 block">自定义 HTTPS 端点（兼容 S3 时填写）</span><input class="input font-mono" v-model="form.endpoint" placeholder="https://s3.example.com" /></label>
+              <label class="block"><span class="text-xs text-fg-muted mb-1 block">Access Key ID *</span><input class="input font-mono" v-model="form.accessKeyId" autocomplete="off" /></label>
+              <label class="block"><span class="text-xs text-fg-muted mb-1 block">Secret Access Key *</span><input class="input" type="password" v-model="form.secretAccessKey" :placeholder="editingId ? '留空=保持不变' : ''" autocomplete="new-password" /></label>
             </div>
             <div v-if="form.kind === 'smb' || form.kind === 'webdav' || form.kind === 'sftp'" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">用户名{{ form.kind === 'sftp' ? ' *' : '' }}</span>
+                <span class="text-xs text-fg-muted mb-1 block">用户名{{ form.kind === 'sftp' ? ' *' : '' }}</span>
                 <input class="input" v-model="form.username" :placeholder="form.kind === 'sftp' ? 'SFTP 用户名' : '留空=访客'" />
               </label>
               <label v-if="form.kind !== 'sftp' || form.authType === 'password'" class="block">
-                <span class="text-xs text-slate-500 mb-1 block">密码</span>
+                <span class="text-xs text-fg-muted mb-1 block">密码</span>
                 <input class="input" type="password" v-model="form.password" :placeholder="editingId ? '留空=保持不变' : ''" autocomplete="new-password" />
               </label>
               <label v-if="form.kind === 'smb'" class="block">
-                <span class="text-xs text-slate-500 mb-1 block">域</span>
+                <span class="text-xs text-fg-muted mb-1 block">域</span>
                 <input class="input" v-model="form.domain" placeholder="可选" />
               </label>
             </div>
             <label v-if="form.kind === 'smb'" class="block">
-              <span class="text-xs text-slate-500 mb-1 block">附加挂载选项（逗号分隔）</span>
+              <span class="text-xs text-fg-muted mb-1 block">附加挂载选项（逗号分隔）</span>
               <input class="input font-mono" v-model="form.options" placeholder="vers=3.0,uid=1001,gid=1001" />
-              <p class="text-[11px] text-slate-600 mt-1 leading-relaxed">
+              <p class="text-xs text-fg-muted mt-1 leading-relaxed">
                 常见：<code class="font-mono">vers=3.0</code> 强制 SMB3；容器内建议
                 <code class="font-mono">uid=1001,gid=1001</code> 使文件对应用户可读写；<code class="font-mono">ro</code> 只读。
                 密码不会出现在命令行，自动写入 data/mount-creds 凭据文件（600 权限）。
               </p>
             </label>
-            <p v-if="form.kind === 'webdav'" class="text-[11px] text-slate-500 leading-relaxed">
+            <p v-if="form.kind === 'webdav'" class="text-xs text-fg-muted leading-relaxed">
               WebDAV 使用 rclone FUSE 挂载与写缓存；支持 HTTP（内网）与 HTTPS（公网推荐 HTTPS 和应用密码）。缓存中的待上传文件在卸载后仍会保留。
             </p>
-            <p v-if="form.kind === 'sftp'" class="text-[11px] text-slate-500 leading-relaxed">
+            <p v-if="form.kind === 'sftp'" class="text-xs text-fg-muted leading-relaxed">
               SFTP 挂载通过 SSH 安全传输；可点击「探测公钥」自动验证远端服务器身份，支持密码或 OpenSSH 私钥认证。
             </p>
-            <p v-if="form.kind === 's3'" class="text-[11px] text-slate-500 leading-relaxed">
+            <p v-if="form.kind === 's3'" class="text-xs text-fg-muted leading-relaxed">
               S3 挂载使用 rclone FUSE 写缓存。自定义兼容服务仅接受 HTTPS 端点；卸载前请确认待上传文件已同步。
             </p>
             <div class="flex gap-5">
-              <label class="flex items-center gap-2 text-sm text-slate-400">
-                <input type="checkbox" v-model="form.enabled" class="accent-cyan-400" /> 启用配置
+              <label class="flex items-center gap-2 text-sm text-fg-secondary">
+                <input type="checkbox" v-model="form.enabled" class="accent-action" /> 启用配置
               </label>
-              <label class="flex items-center gap-2 text-sm text-slate-400">
-                <input type="checkbox" v-model="form.autoMount" class="accent-cyan-400" /> 自动挂载与故障恢复
+              <label class="flex items-center gap-2 text-sm text-fg-secondary">
+                <input type="checkbox" v-model="form.autoMount" class="accent-action" /> 自动挂载与故障恢复
               </label>
             </div>
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">备注</span>
+              <span class="text-xs text-fg-muted mb-1 block">备注</span>
               <input class="input" v-model="form.description" placeholder="可选" />
             </label>
           </div>
           <div class="flex items-center justify-between mt-5">
             <button v-if="form.kind === 'sftp'" type="button" class="btn btn-xs" :disabled="testingConn" @click="testConnection()">
-              {{ testingConn ? '测试中…' : '⚡ 测试连通性' }}
+              <AppIcon name="zap" :size="16" />{{ testingConn ? '测试中…' : ' 测试连通性' }}
             </button>
             <div v-else></div>
             <div class="flex gap-2">

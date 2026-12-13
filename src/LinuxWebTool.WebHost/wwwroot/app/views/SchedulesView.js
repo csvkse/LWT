@@ -5,6 +5,7 @@ import { API } from '../config.js';
 import { openConfirm } from '../store/modal.js';
 import { toast } from '../store/toast.js';
 import { formatTime } from '../utils/format.js';
+import AppIcon from '../components/AppIcon.js';
 
 const NEW_GROUP = '__new__';
 
@@ -22,6 +23,7 @@ const CRON_PRESETS = [
 
 export default defineComponent({
   name: 'SchedulesView',
+  components: { AppIcon },
   setup() {
     const router = useRouter();
     const tasks = ref([]);
@@ -64,12 +66,12 @@ export default defineComponent({
     });
 
     function getHostStatus(hostId) {
-      if (!hostId) return { label: '未指定', dot: 'bg-slate-500', isDeleted: false };
+      if (!hostId) return { label: '未指定', dot: 'bg-fg-muted', isDeleted: false };
       const host = remoteHosts.value.find((h) => h.id === hostId);
-      if (!host) return { label: '已删除主机', dot: 'bg-rose-500', isDeleted: true };
+      if (!host) return { label: '已删除主机', dot: 'bg-danger', isDeleted: true };
       return {
         label: `🌐 ${host.name || host.host}`,
-        dot: 'bg-emerald-400',
+        dot: 'bg-success',
         isDeleted: false,
       };
     }
@@ -332,16 +334,16 @@ export default defineComponent({
     <div class="flex flex-col gap-4">
       <!-- 孤儿主机一键改派横幅 -->
       <div v-if="orphanedTasks.length > 0"
-           class="panel p-3.5 border-amber-500/50 bg-amber-950/20 flex items-center justify-between gap-3 text-sm">
-        <div class="flex items-center gap-2 text-amber-200">
+           class="panel p-3.5 border-warning/50 bg-warning/10 flex items-center justify-between gap-3 text-sm">
+        <div class="flex items-center gap-2 text-warning">
           <span>⚠️ 检测到 {{ orphanedTasks.length }} 个定时任务关联的远端主机已被删除，调度已触发自动跳过防护。</span>
         </div>
         <button class="btn btn-sm btn-primary" @click="rerouteOrphanedToLocal()">一键改派本地执行</button>
       </div>
 
       <div class="flex items-center gap-2">
-        <h2 class="text-sm text-slate-400">定时任务 <span class="text-slate-600">（支持单机、远端主机分发与工作流编排，具备熔断与缺失自动跳过）</span></h2>
-        <button class="btn btn-primary ml-auto" @click="openCreate()">＋ 新建任务</button>
+        <h2 class="text-sm text-fg-secondary">定时任务 <span class="text-fg-muted">（支持单机、远端主机分发与工作流编排，具备熔断与缺失自动跳过）</span></h2>
+        <button class="btn btn-primary ml-auto" @click="openCreate()"><AppIcon name="plus" :size="14" /> 新建任务</button>
       </div>
 
       <div class="panel overflow-x-auto list-viewport">
@@ -361,46 +363,46 @@ export default defineComponent({
             </tr>
           </thead>
           <tbody>
-            <tr v-if="!tasks.length && !loading"><td colspan="10" class="text-slate-600 py-8 text-center">暂无定时任务，点右上角「新建任务」</td></tr>
+            <tr v-if="!tasks.length && !loading"><td colspan="10" class="text-fg-muted py-8 text-center">暂无定时任务，点右上角「新建任务」</td></tr>
             <tr v-for="task in tasks" :key="task.id">
               <td>
-                <button class="w-5 h-5 inline-flex items-center justify-center text-sm transition-colors" :class="task.isPinned ? 'text-amber-300' : 'text-slate-600 hover:text-amber-300'" @click="togglePin(task)">★</button>
+                <button class="w-5 h-5 inline-flex items-center justify-center text-sm transition-colors" :class="task.isPinned ? 'text-warning' : 'text-fg-muted hover:text-warning'" @click="togglePin(task)" aria-label="收藏"><AppIcon name="star" :size="16" /></button>
               </td>
-              <td class="text-slate-200 font-medium">{{ task.name }}</td>
+              <td class="text-fg-primary font-medium">{{ task.name }}</td>
               <td class="max-w-[12rem]">
-                <div class="truncate text-cyan-300/80 font-mono text-xs flex items-center gap-1.5" :title="task.commandText">
+                <div class="truncate text-action-soft font-mono text-xs flex items-center gap-1.5" :title="task.commandText">
                   <span class="truncate">{{ task.commandName }}</span>
-                  <span v-if="task.targetBizType === 1" class="badge border-fuchsia-500/50 text-fuchsia-300 !text-[0.625rem] shrink-0">工作流</span>
-                  <span v-else-if="task.scriptType === 1" class="badge border-violet-500/50 text-violet-300 !text-[0.625rem] shrink-0">脚本</span>
+                  <span v-if="task.targetBizType === 1" class="badge border-accent/50 text-accent-soft !text-[0.625rem] shrink-0">工作流</span>
+                  <span v-else-if="task.scriptType === 1" class="badge border-accent/50 text-accent-soft !text-[0.625rem] shrink-0">脚本</span>
                 </div>
               </td>
               <td class="whitespace-nowrap text-xs">
                 <template v-if="task.targetHostMode === 1">
-                  <span class="badge" :class="getHostStatus(task.targetHostId).isDeleted ? 'border-rose-500/60 text-rose-300' : 'border-cyan-500/50 text-cyan-300'">
+                  <span class="badge" :class="getHostStatus(task.targetHostId).isDeleted ? 'border-danger/60 text-danger' : 'border-action/50 text-action-soft'">
                     <span class="inline-block w-1.5 h-1.5 rounded-full mr-1" :class="getHostStatus(task.targetHostId).dot"></span>
                     {{ getHostStatus(task.targetHostId).label }}
                   </span>
                 </template>
                 <template v-else-if="task.targetHostMode === 2">
-                  <span class="badge border-indigo-500/50 text-indigo-300">🌐 多主机分发</span>
+                  <span class="badge border-info/50 text-info">🌐 多主机分发</span>
                 </template>
                 <template v-else>
-                  <span v-if="task.executionTarget === 'host'" class="badge border-amber-500/50 text-amber-300">🖥️ 宿主主机</span>
-                  <span v-else class="badge border-slate-600/50 text-slate-400">📦 当前容器</span>
+                  <span v-if="task.executionTarget === 'host'" class="badge border-warning/50 text-warning">🖥️ 宿主主机</span>
+                  <span v-else class="badge border-line-strong/50 text-fg-secondary">📦 当前容器</span>
                 </template>
               </td>
-              <td><span class="badge border-violet-500/50 text-violet-300 font-mono">{{ task.cronExpression }}</span></td>
-              <td class="text-slate-500">{{ task.groupName || '—' }}</td>
+              <td><span class="badge border-accent/50 text-accent-soft font-mono">{{ task.cronExpression }}</span></td>
+              <td class="text-fg-muted">{{ task.groupName || '—' }}</td>
               <td>
-                <button class="badge" :class="task.enabled ? 'border-emerald-500/50 text-emerald-300' : 'border-slate-600/60 text-slate-500'"
-                        @click="toggleEnabled(task)">{{ task.enabled ? '● 启用' : '○ 停用' }}</button>
+                <button class="badge" :class="task.enabled ? 'border-success/50 text-success' : 'border-line-strong/60 text-fg-muted'"
+                        @click="toggleEnabled(task)"><AppIcon name="dot" :size="16" />{{ task.enabled ? ' 启用' : ' 停用' }}</button>
               </td>
-              <td class="whitespace-nowrap text-slate-400 text-xs">{{ formatTime(task.lastRunTime) }}</td>
-              <td class="whitespace-nowrap text-xs" :class="task.enabled ? 'text-cyan-300/80' : 'text-slate-600'">{{ formatTime(task.nextRunTime) }}</td>
+              <td class="whitespace-nowrap text-fg-secondary text-xs">{{ formatTime(task.lastRunTime) }}</td>
+              <td class="whitespace-nowrap text-xs" :class="task.enabled ? 'text-action-soft' : 'text-fg-muted'">{{ formatTime(task.nextRunTime) }}</td>
               <td class="text-right whitespace-nowrap">
                 <div class="inline-flex items-center gap-1.5">
                   <button class="btn btn-xs btn-primary" :disabled="runningId === task.id || !task.enabled" @click="runNow(task)">
-                    {{ runningId === task.id ? '触发中…' : '▶ 运行' }}
+                    <AppIcon name="play" :size="16" />{{ runningId === task.id ? '触发中…' : ' 运行' }}
                   </button>
                   <button class="btn btn-xs" @click="goRecords(task)">记录</button>
                   <button class="btn btn-xs" @click="openEdit(task)">编辑</button>
@@ -413,27 +415,27 @@ export default defineComponent({
       </div>
 
       <!-- 编辑任务弹窗 -->
-      <div v-if="showEditor" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div class="panel w-full max-w-lg p-5 max-h-[90vh] overflow-y-auto" style="background: rgba(13, 21, 38, 0.97)">
-          <h3 class="font-display text-base text-neon-soft mb-4">{{ editingId ? '编辑任务' : '新建任务' }}</h3>
+      <div v-if="showEditor" class="fixed inset-0 z-modal flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="定时任务编辑器">
+        <div class="panel w-full max-w-lg p-5 max-h-[90vh] overflow-y-auto">
+          <h3 class="font-display text-base text-action-soft mb-4">{{ editingId ? '编辑任务' : '新建任务' }}</h3>
           <div class="flex flex-col gap-3">
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">任务名称 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">任务名称 *</span>
               <input class="input" v-model="form.name" placeholder="例如：每日清理临时目录" />
             </label>
 
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">调度对象类型</span>
+              <span class="text-xs text-fg-muted mb-1 block">调度对象类型</span>
               <div class="flex gap-2">
-                <button class="btn flex-1" :class="Number(form.targetBizType) === 0 ? 'btn-primary' : ''" @click="form.targetBizType = 0">⌨ 单指令 / 脚本</button>
-                <button class="btn flex-1" :class="Number(form.targetBizType) === 1 ? 'btn-primary' : ''" @click="form.targetBizType = 1">🔀 工作流管道</button>
+                <button class="btn flex-1" :class="Number(form.targetBizType) === 0 ? 'btn-primary' : ''" @click="form.targetBizType = 0"><AppIcon name="terminal" :size="14" /> 单指令 / 脚本</button>
+                <button class="btn flex-1" :class="Number(form.targetBizType) === 1 ? 'btn-primary' : ''" @click="form.targetBizType = 1"><AppIcon name="shuffle" :size="14" /> 工作流管道</button>
               </div>
             </label>
 
             <!-- 指令模式 -->
             <template v-if="Number(form.targetBizType) === 0">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">执行指令 / 脚本 *</span>
+                <span class="text-xs text-fg-muted mb-1 block">执行指令 / 脚本 *</span>
                 <select class="input" :value="form.commandId" @change="onCommandSelectChange($event)">
                   <option value="" disabled>请选择指令</option>
                   <option v-for="command in commands" :key="command.id" :value="command.id">{{ optionLabel(command) }}</option>
@@ -442,7 +444,7 @@ export default defineComponent({
                   <div class="output-block !max-h-24 !text-[0.7rem] mt-1.5 overflow-x-auto whitespace-pre-wrap break-all">{{ selectedCommand.commandText }}</div>
                   <template v-if="selectedCommand.scriptType === 1">
                     <label class="block mt-1.5">
-                      <span class="text-xs text-slate-500 mb-1 block">脚本位置参数</span>
+                      <span class="text-xs text-fg-muted mb-1 block">脚本位置参数</span>
                       <input class="input font-mono" v-model="form.arguments" placeholder="例如：/var/log 20" />
                     </label>
                   </template>
@@ -450,25 +452,25 @@ export default defineComponent({
               </label>
 
               <!-- 执行目标节点选择 -->
-              <div class="panel p-3 border-cyber-line/60 bg-slate-900/50 flex flex-col gap-2">
-                <span class="text-xs text-cyan-300 font-medium">执行目标节点绑定</span>
+              <div class="panel p-3 border-line-subtle/60 bg-surface-1/50 flex flex-col gap-2">
+                <span class="text-xs text-action-soft font-medium">执行目标节点绑定</span>
                 <div class="flex gap-2">
-                  <button class="btn btn-xs flex-1" :class="Number(form.targetHostMode) === 0 ? 'btn-primary' : ''" @click="form.targetHostMode = 0">🖥️ 本地主机</button>
-                  <button class="btn btn-xs flex-1" :class="Number(form.targetHostMode) === 1 ? 'btn-primary' : ''" @click="form.targetHostMode = 1">🌐 远端单主机</button>
-                  <button class="btn btn-xs flex-1" :class="Number(form.targetHostMode) === 2 ? 'btn-primary' : ''" @click="form.targetHostMode = 2">🌐 多主机分发</button>
+                  <button class="btn btn-xs flex-1" :class="Number(form.targetHostMode) === 0 ? 'btn-primary' : ''" @click="form.targetHostMode = 0"><AppIcon name="server" :size="14" /> 本地主机</button>
+                  <button class="btn btn-xs flex-1" :class="Number(form.targetHostMode) === 1 ? 'btn-primary' : ''" @click="form.targetHostMode = 1"><AppIcon name="globe" :size="14" /> 远端单主机</button>
+                  <button class="btn btn-xs flex-1" :class="Number(form.targetHostMode) === 2 ? 'btn-primary' : ''" @click="form.targetHostMode = 2"><AppIcon name="globe" :size="14" /> 多主机分发</button>
                 </div>
-                <div v-if="Number(form.targetHostMode) === 0 && isPrivilegedContainer" class="flex flex-col gap-1 p-2 rounded bg-slate-950/60 border border-cyber-line/40 text-xs">
+                <div v-if="Number(form.targetHostMode) === 0 && isPrivilegedContainer" class="flex flex-col gap-1 p-2 rounded bg-surface-0/60 border border-line-subtle/40 text-xs">
                   <div class="flex items-center justify-between">
-                    <span class="text-slate-400 font-medium">执行目标 (Target):</span>
-                    <span class="text-[10px] text-cyan-400 font-mono">特权容器穿透</span>
+                    <span class="text-fg-secondary font-medium">执行目标 (Target):</span>
+                    <span class="text-xs text-action font-mono">特权容器穿透</span>
                   </div>
                   <div class="flex items-center gap-4 mt-0.5">
-                    <label class="flex items-center gap-1.5 cursor-pointer text-slate-300">
-                      <input type="radio" v-model="form.executionTarget" value="container" class="accent-cyan-400" />
+                    <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary">
+                      <input type="radio" v-model="form.executionTarget" value="container" class="accent-action" />
                       <span>📦 当前容器</span>
                     </label>
-                    <label class="flex items-center gap-1.5 cursor-pointer text-slate-300">
-                      <input type="radio" v-model="form.executionTarget" value="host" class="accent-cyan-400" />
+                    <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary">
+                      <input type="radio" v-model="form.executionTarget" value="host" class="accent-action" />
                       <span>🖥️ 宿主主机 (nsenter穿透)</span>
                     </label>
                   </div>
@@ -476,7 +478,7 @@ export default defineComponent({
                 <div v-if="Number(form.targetHostMode) === 1" class="mt-1">
                   <select class="input text-xs" v-model="form.targetHostId">
                     <option value="" disabled>请选择目标远端主机</option>
-                    <option v-for="h in remoteHosts" :key="h.id" :value="h.id">🌐 {{ h.name || h.host }} ({{ h.host }}:{{ h.port }})</option>
+                    <option v-for="h in remoteHosts" :key="h.id" :value="h.id"> {{ h.name || h.host }} ({{ h.host }}:{{ h.port }})</option>
                   </select>
                 </div>
                 <div v-if="Number(form.targetHostMode) === 2" class="mt-1">
@@ -488,19 +490,19 @@ export default defineComponent({
             <!-- 工作流模式 -->
             <template v-else>
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">工作流定义 *</span>
+                <span class="text-xs text-fg-muted mb-1 block">工作流定义 *</span>
                 <select class="input" v-model="form.workflowId">
                   <option value="" disabled>请选择工作流</option>
-                  <option v-for="wf in workflows" :key="wf.id" :value="wf.id">🔀 {{ wf.name }}</option>
+                  <option v-for="wf in workflows" :key="wf.id" :value="wf.id"> {{ wf.name }}</option>
                 </select>
-                <div v-if="selectedWorkflow" class="text-xs text-slate-400 mt-1">
+                <div v-if="selectedWorkflow" class="text-xs text-fg-secondary mt-1">
                   {{ selectedWorkflow.description || '无工作流描述' }}
                 </div>
               </label>
             </template>
 
             <label class="block">
-              <span class="text-xs text-slate-500 mb-1 block">Cron 表达式 *</span>
+              <span class="text-xs text-fg-muted mb-1 block">Cron 表达式 *</span>
               <input class="input font-mono" v-model="form.cronExpression" placeholder="*/5 * * * *" />
               <div class="flex flex-wrap gap-1.5 mt-1.5">
                 <button v-for="preset in CRON_PRESETS" :key="preset.value" class="btn btn-xs font-mono"
@@ -511,7 +513,7 @@ export default defineComponent({
 
             <div class="grid grid-cols-2 gap-3">
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">分组</span>
+                <span class="text-xs text-fg-muted mb-1 block">分组</span>
                 <select class="input" v-model="form.groupId">
                   <option value="">不分组</option>
                   <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
@@ -519,18 +521,18 @@ export default defineComponent({
                 </select>
               </label>
               <label class="block">
-                <span class="text-xs text-slate-500 mb-1 block">超时（秒）</span>
+                <span class="text-xs text-fg-muted mb-1 block">超时（秒）</span>
                 <input class="input" type="number" min="1" max="86400" v-model="form.timeoutSeconds" />
               </label>
             </div>
 
             <input v-if="form.groupId === NEW_GROUP" class="input" v-model="form.newGroupName" placeholder="新分组名称" />
             <div class="flex gap-5">
-              <label class="flex items-center gap-2 text-sm text-slate-400">
-                <input type="checkbox" v-model="form.enabled" class="accent-cyan-400" /> 创建后启用
+              <label class="flex items-center gap-2 text-sm text-fg-secondary">
+                <input type="checkbox" v-model="form.enabled" class="accent-action" /> 创建后启用
               </label>
-              <label class="flex items-center gap-2 text-sm text-slate-400">
-                <input type="checkbox" v-model="form.isPinned" class="accent-cyan-400" /> 置顶显示
+              <label class="flex items-center gap-2 text-sm text-fg-secondary">
+                <input type="checkbox" v-model="form.isPinned" class="accent-action" /> 置顶显示
               </label>
             </div>
           </div>

@@ -10,36 +10,36 @@ import DockerSubmodule from '../components/services/DockerSubmodule.js';
 import SshSubmodule from '../components/services/SshSubmodule.js';
 import SambaSubmodule from '../components/services/SambaSubmodule.js';
 import NetworkFirewallSubmodule from '../components/services/NetworkFirewallSubmodule.js';
+import AppIcon from '../components/AppIcon.js';
 
 // 子模块元数据定义清单
 const MODULE_CATALOG = [
   {
     group: '基础运行引擎',
     items: [
-      { id: 'docker', name: 'Docker 容器服务', icon: '🐳', desc: '容器生命周期、日志与本地镜像' },
-      { id: 'systemd', name: 'Systemd 系统服务', icon: '⚙️', desc: '系统服务单元控制与 journalctl 日志' },
+      { id: 'docker', name: 'Docker 容器服务', icon: 'box', desc: '容器生命周期、日志与本地镜像' },
+      { id: 'systemd', name: 'Systemd 系统服务', icon: 'settings', desc: '系统服务单元控制与 journalctl 日志' },
     ],
   },
   {
     group: '系统与网络服务',
     items: [
-      { id: 'ssh', name: 'OpenSSH 服务配置', icon: '🔒', desc: 'sshd 安全配置与 authorized_keys 维护' },
-      { id: 'samba', name: 'Samba 共享管理', icon: '📁', desc: 'smb.conf 局域网文件夹共享与权限' },
-      { id: 'network', name: '网络网卡与防火墙', icon: '🌐', desc: 'IP 拓扑、DNS 与 UFW 端口规则放行' },
+      { id: 'ssh', name: 'OpenSSH 服务配置', icon: 'lock', desc: 'sshd 安全配置与 authorized_keys 维护' },
+      { id: 'samba', name: 'Samba 共享管理', icon: 'folder', desc: 'smb.conf 局域网文件夹共享与权限' },
+      { id: 'network', name: '网络网卡与防火墙', icon: 'globe', desc: 'IP 拓扑、DNS 与 UFW 端口规则放行' },
     ],
   },
 ];
 
 export default defineComponent({
   name: 'ServicesView',
-  components: {
+  components: { AppIcon,
     EnvironmentBanner,
     SystemdSubmodule,
     DockerSubmodule,
     SshSubmodule,
     SambaSubmodule,
-    NetworkFirewallSubmodule,
-  },
+    NetworkFirewallSubmodule, },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -126,25 +126,25 @@ export default defineComponent({
       <div class="flex flex-col lg:flex-row gap-4 items-start">
         <!-- 左侧二级子模块导航栏 (桌面端) -->
         <div class="hidden lg:flex flex-col gap-3 w-64 shrink-0 panel p-3">
-          <div class="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider pb-1 border-b border-cyber-line/50">
+          <div class="font-display font-semibold text-xs text-fg-secondary uppercase tracking-wider pb-1 border-b border-line-subtle/50">
             服务中枢模块导航
           </div>
 
           <div v-for="grp in moduleCatalog" :key="grp.group" class="space-y-1">
-            <div class="text-[11px] font-medium text-slate-500 px-2 pt-1">{{ grp.group }}</div>
+            <div class="text-xs font-medium text-fg-muted px-2 pt-1">{{ grp.group }}</div>
             <button
               v-for="item in grp.items"
               :key="item.id"
               type="button"
               class="w-full text-left px-2.5 py-2 rounded text-xs flex items-center justify-between transition-colors group"
-              :class="activeModuleId === item.id ? 'bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-medium' : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'"
+              :class="activeModuleId === item.id ? 'bg-action/15 border border-action/40 text-action-soft font-medium' : 'text-fg-secondary hover:bg-surface-2/60 hover:text-fg-primary'"
               @click="selectModule(item.id)"
             >
               <div class="flex items-center gap-2 min-w-0">
-                <span class="text-sm shrink-0">{{ item.icon }}</span>
+                <AppIcon :name="item.icon" :size="14" class="shrink-0" />
                 <span class="truncate">{{ item.name }}</span>
               </div>
-              <span v-if="activeModuleId === item.id" class="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0"></span>
+              <span v-if="activeModuleId === item.id" class="w-1.5 h-1.5 rounded-full bg-action shrink-0"></span>
             </button>
           </div>
         </div>
@@ -156,10 +156,10 @@ export default defineComponent({
             :key="item.id"
             type="button"
             class="badge text-xs py-1.5 px-3 whitespace-nowrap shrink-0 transition-colors"
-            :class="activeModuleId === item.id ? 'border-cyan-400 bg-cyan-500/20 text-cyan-300 font-medium' : 'border-slate-700 bg-slate-900/60 text-slate-400'"
+            :class="activeModuleId === item.id ? 'border-action-hover bg-action/20 text-action-soft font-medium' : 'border-line-strong bg-surface-1/60 text-fg-secondary'"
             @click="selectModule(item.id)"
           >
-            {{ item.icon }} {{ item.name }}
+            <AppIcon :name="item.icon" :size="12" /> {{ item.name }}
           </button>
         </div>
 
@@ -168,12 +168,12 @@ export default defineComponent({
           <!-- 子模块头部标题与描述 -->
           <div class="flex items-center justify-between mb-3">
             <div class="flex items-center gap-2">
-              <span class="text-xl">{{ activeModuleMeta.icon }}</span>
+              <AppIcon :name="activeModuleMeta.icon" :size="22" />
               <div>
-                <h2 class="font-display font-semibold text-slate-100 text-sm tracking-wide">
+                <h2 class="font-display font-semibold text-fg-primary text-sm tracking-wide">
                   {{ activeModuleMeta.name }}
                 </h2>
-                <div class="text-xs text-slate-400">
+                <div class="text-xs text-fg-secondary">
                   {{ activeModuleMeta.desc }}
                 </div>
               </div>
