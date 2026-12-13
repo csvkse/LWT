@@ -49,7 +49,13 @@ const DEFAULT_CONFIG = {
   agentShimDir: '/usr/local/sbin',
   // Provider credentials live in secrets.json, not here; extraEnv is only for
   // non-sensitive process-level settings.
-  extraEnv: {}
+  //
+  // IS_SANDBOX is the CLI's own acknowledgement that it runs inside a
+  // disposable sandbox. Without it, when the process is root (which this
+  // container always is), Claude Code refuses --dangerously-skip-permissions and
+  // every bypassPermissions run fails. Only set when the operator has not
+  // already chosen a value.
+  extraEnv: { IS_SANDBOX: '1' }
 };
 
 /** Fields the API never returns in clear text. */
@@ -102,6 +108,12 @@ function sanitizeConfig(raw) {
   }
   if (!merged.extraEnv || typeof merged.extraEnv !== 'object') {
     merged.extraEnv = {};
+  }
+  // A config saved before IS_SANDBOX existed has extraEnv without it, so the
+  // new default would otherwise never reach an upgraded install. The operator's
+  // own value always wins.
+  if (!Object.prototype.hasOwnProperty.call(merged.extraEnv, 'IS_SANDBOX')) {
+    merged.extraEnv = { ...merged.extraEnv, IS_SANDBOX: DEFAULT_CONFIG.extraEnv.IS_SANDBOX };
   }
   // Secrets must never travel through config.json.
   for (const field of SECRET_FIELDS) delete merged[field];

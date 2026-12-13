@@ -150,6 +150,11 @@
           首次使用请先安装运行时（约 1~3 分钟，取决于网络）。安装完成后启动 CloudCLI，
           在 CloudCLI 页面完成账号初始化，并到 Settings → API Keys 创建密钥后填回下方「Agent 密钥」。
         </p>
+        <p class="hint">
+          容器以 root 运行，Claude Code 会拒绝 <code>--dangerously-skip-permissions</code>。
+          插件默认注入 <code>IS_SANDBOX=1</code>（CLI 认可的沙箱声明），否则 CloudCLI 的
+          bypassPermissions 任务会以退出码 1 失败。
+        </p>
       </div>
 
       <div class="card">
@@ -231,7 +236,7 @@
           <input id="f-claude-cli" placeholder="留空则使用 CloudCLI 自带 SDK 内的 claude" />
         </div>
         <div class="field">
-          <label>ANTHROPIC_API_KEY（写入 extraEnv，留空则沿用 CLI 登录态）</label>
+          <label>ANTHROPIC_API_KEY（写入 secrets.json，留空则沿用 CLI 登录态或 Provider 配置）</label>
           <input id="f-anthropic-key" type="password" placeholder="sk-ant-..." autocomplete="off" />
           <div class="secret-flag" id="flag-anthropic-key">未设置</div>
         </div>
