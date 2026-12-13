@@ -45,4 +45,6 @@ dist/
 *.zip
 __pycache__/
 .playwright-mcp/
+# Worktree 与本地会话状态：由工具生成，不属于源码
+.claude/
 
