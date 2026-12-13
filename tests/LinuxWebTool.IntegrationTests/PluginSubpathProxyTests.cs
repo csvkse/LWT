@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
@@ -110,6 +111,10 @@ public sealed class PluginSubpathProxyTests : IClassFixture<PluginSubpathProxyTe
     {
         using var timeout = new CancellationTokenSource(NetworkTimeout);
         using var request = new HttpRequestMessage(HttpMethod.Get, "/plugins/probe/api/sse");
+
+        // 上游首块立即 flush 后保持 10s。若代理整体缓冲，首块只能在响应结束时到达（约 10s），
+        // 因此「首块到达耗时 < 5s」可以在缓冲回归时真实失败，而不是任何实现都能通过。
+        var startedAt = Stopwatch.GetTimestamp();
         using var res = await _fixture.Harness.Client.SendAsync(
             request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
 
@@ -118,8 +123,13 @@ public sealed class PluginSubpathProxyTests : IClassFixture<PluginSubpathProxyTe
         var stream = await res.Content.ReadAsStreamAsync(timeout.Token);
         var firstChunk = new byte[64];
         var read = await stream.ReadAsync(firstChunk, timeout.Token);
+        var timeToFirstByte = Stopwatch.GetElapsedTime(startedAt);
+
         Assert.True(read > 0, "SSE 首块数据必须在响应结束前到达（未被平台或转发器缓冲）");
         Assert.StartsWith("data: 1", Encoding.UTF8.GetString(firstChunk, 0, read));
+        Assert.True(
+            timeToFirstByte < TimeSpan.FromSeconds(5),
+            $"SSE 首块字节到达耗时 {timeToFirstByte.TotalSeconds:F2}s，超过 5s 说明响应被整体缓冲");
     }
 
     [Fact]

@@ -52,10 +52,9 @@ public sealed class FakeSubpathUpstream : IAsyncDisposable
         throw new InvalidOperationException("无法预留互不冲突的回环测试端口");
     }
 
-    /// <summary>启动假上游。</summary>
+    /// <summary>启动假上游。Kestrel 以 0 端口监听，实际端口在启动后从地址特性回读，避免预留端口的竞态。</summary>
     public static async Task<FakeSubpathUpstream> StartAsync()
     {
-        var port = ReserveFreePort();
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             ApplicationName = typeof(FakeSubpathUpstream).Assembly.GetName().Name,
@@ -65,14 +64,32 @@ public sealed class FakeSubpathUpstream : IAsyncDisposable
 
         // 测试输出目录带有生产 appsettings.json（Urls=0.0.0.0:5270），必须清空以免与生产端口或同进程其他宿主冲突。
         builder.WebHost.UseSetting(WebHostDefaults.ServerUrlsKey, string.Empty);
-        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, port));
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         builder.Logging.ClearProviders();
 
         var app = builder.Build();
         app.UseWebSockets();
         MapEndpoints(app);
-        await app.StartAsync();
+
+        try
+        {
+            await app.StartAsync();
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
+
+        var port = GetBoundPort(app);
         return new FakeSubpathUpstream(app, port);
+    }
+
+    private static int GetBoundPort(WebApplication app)
+    {
+        var address = app.Urls.FirstOrDefault()
+            ?? throw new InvalidOperationException("假上游启动后未报告监听地址");
+        return new Uri(address).Port;
     }
 
     private static void MapEndpoints(WebApplication app)
@@ -109,7 +126,8 @@ public sealed class FakeSubpathUpstream : IAsyncDisposable
             await context.Response.Body.FlushAsync();
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(3), context.RequestAborted);
+                // 保持 10 秒：若代理整体缓冲响应，客户端首块字节只能等响应结束才拿到，测试的 TTFB 断言据此失败。
+                await Task.Delay(TimeSpan.FromSeconds(10), context.RequestAborted);
             }
             catch (OperationCanceledException)
             {

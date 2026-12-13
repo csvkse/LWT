@@ -51,8 +51,6 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
     /// <param name="deadPort">已释放且无人监听的端口，供 <c>dead</c> 插件触发连接失败。</param>
     public static async Task<PluginSubpathProxyHarness> StartAsync(int upstreamPort, int deadPort)
     {
-        var port = FakeSubpathUpstream.ReserveFreePort(upstreamPort, deadPort);
-
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             ApplicationName = typeof(PluginSubpathProxyHarness).Assembly.GetName().Name,
@@ -62,7 +60,7 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
 
         // 测试输出目录包含生产 appsettings.json（Urls=0.0.0.0:5270），必须清空以免误绑生产端口或抢占测试端口。
         builder.WebHost.UseSetting(WebHostDefaults.ServerUrlsKey, string.Empty);
-        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, port));
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         builder.Logging.ClearProviders();
 
         builder.Services.AddHttpForwarder();
@@ -81,8 +79,25 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
             return context.Response.WriteAsync("no plugin ingress matched");
         });
 
-        await app.StartAsync();
+        try
+        {
+            await app.StartAsync();
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
+
+        var port = GetBoundPort(app);
         return new PluginSubpathProxyHarness(app, port);
+    }
+
+    private static int GetBoundPort(WebApplication app)
+    {
+        var address = app.Urls.FirstOrDefault()
+            ?? throw new InvalidOperationException("测试宿主启动后未报告监听地址");
+        return new Uri(address).Port;
     }
 
     private static List<ActiveIngressRoute> BuildRoutes(int upstreamPort, int deadPort) =>
@@ -106,6 +121,9 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
                     {
                         Name = id,
                         Match = new IngressMatchConfig { Path = "/", PathType = "Prefix" },
+                        // 说明：StripPrefix / BufferPolicy 不是 subpath_proxy 路径的消费字段——
+                        // 剥前缀由 PluginSubpathProxyTransformer 无条件完成，缓冲由转发器的
+                        // ForwarderRequestConfig.AllowResponseBuffering=false 固定关闭。此处保留仅为贴近真实清单形状。
                         Target = new IngressTargetConfig { Destination = "127.0.0.1:{port}", StripPrefix = true },
                         Transport = new IngressTransportConfig { Mode = "subpath_proxy", BufferPolicy = "unbuffered" },
                         Rewrite = new IngressRewriteConfig { CookiePath = true, Location = true },
