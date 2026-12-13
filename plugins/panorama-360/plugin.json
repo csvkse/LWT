@@ -43,6 +43,7 @@
         "security": {
           "auth": "none"
         },
+        "fallback": {},
         "transport": {
           "mode": "http_reverse_proxy",
           "bufferPolicy": "default"
@@ -64,6 +65,7 @@
         "security": {
           "auth": "platform_session"
         },
+        "fallback": {},
         "transport": {
           "mode": "http_reverse_proxy",
           "bufferPolicy": "default"
