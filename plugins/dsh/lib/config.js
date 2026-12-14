@@ -27,10 +27,6 @@ const DEFAULT_CONFIG = {
   // dsh web data plane. Reached by the browser through subpath_proxy, which is
   // why no separate published port is needed.
   dshPort: 18082,
-  // Start dsh web together with the bridge. A bridge restart (plugin restart,
-  // hot update, crash recovery) takes the child process with it; leaving this
-  // off means the workbench answers 502 until someone presses Start.
-  autoStartDsh: true,
   workspacesRoot: path.join(VOLUME_DIR, 'workspaces'),
   // dsh keeps profiles, sessions and the browser session key under DSH_HOME.
   dshHome: path.join(VOLUME_DIR, 'home'),
@@ -57,10 +53,6 @@ function pickKnown(input) {
     if (key === 'dshPort') {
       const port = Number.parseInt(value, 10);
       if (Number.isInteger(port) && port >= 1024 && port <= 65535) out[key] = port;
-      continue;
-    }
-    if (key === 'autoStartDsh') {
-      out[key] = value === true || value === 'true';
       continue;
     }
     if (key === 'extraEnv') {

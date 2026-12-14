@@ -141,12 +141,15 @@ test('DSH-12: model override args precede --profile in both surfaces', () => {
   }
 });
 
-test('DSH-13: autoStart defaults on, and only an explicit false disables it', () => {
-  assert.strictEqual(config.DEFAULT_CONFIG.autoStartDsh, true,
-    'a bridge restart must recover the workbench instead of answering 502');
+test('DSH-13: dsh web is started by the bridge without a persisted switch', () => {
+  // It cannot be a setting: a bridge restart takes the child with it, and the
+  // plugin card serves the workbench from that child's port.
+  assert.strictEqual(
+    Object.prototype.hasOwnProperty.call(config.DEFAULT_CONFIG, 'autoStartDsh'), false,
+    'autoStartDsh must not be a persisted setting'
+  );
 
-  // The bridge reads `!== false`, so an absent key keeps the workbench alive.
   const bridgeSource = fs.readFileSync(path.resolve(__dirname, '../lib/bridge.js'), 'utf8');
-  assert.match(bridgeSource, /autoStartDsh !== false/,
-    'bridge must auto-start unless the operator explicitly opted out');
+  assert.match(bridgeSource, /supervisor\.start\(\)/, 'bridge must start dsh web on boot');
+  assert.ok(!bridgeSource.includes('autoStartDsh'), 'bridge must not gate startup on a config flag');
 });

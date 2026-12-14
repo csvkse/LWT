@@ -202,13 +202,10 @@ server.listen(PORT, HOST, () => {
   }
   // A bridge restart takes the dsh web child with it, and the workbench is
   // served straight from that child's port — leaving it down means the plugin
-  // card answers 502 until someone presses Start. Recover it whenever the
-  // operator has not explicitly turned autoStart off.
-  if (configStore.loadConfig().autoStartDsh !== false) {
-    supervisor.start()
-      .then((r) => { if (!r.ok) console.log(`[dsh-bridge] auto-start: ${r.error || 'not started'}`); })
-      .catch((err) => console.log(`[dsh-bridge] auto-start failed: ${err.message}`));
-  }
+  // card answers 502 until someone presses Start. Recovery is not optional.
+  supervisor.start()
+    .then((r) => { if (!r.ok) console.log(`[dsh-bridge] auto-start: ${r.error || 'not started'}`); })
+    .catch((err) => console.log(`[dsh-bridge] auto-start failed: ${err.message}`));
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {
