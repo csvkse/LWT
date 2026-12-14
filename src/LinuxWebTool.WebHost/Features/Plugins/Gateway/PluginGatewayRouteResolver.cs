@@ -44,6 +44,14 @@ public static class PluginGatewayRouteResolver
         var mountPrefix = $"/plugins/{plugin.Id}";
         var effectiveRequestPath = string.IsNullOrEmpty(requestPath) ? "/" : requestPath;
 
+        // Pick the most specific matching route rather than the first one
+        // declared: the ingress middleware already arbitrates by longest prefix
+        // (and Exact over Prefix), so a plugin that splits its control plane
+        // (/status, /config -> the bridge) from its data plane (/ -> the GUI
+        // child process) must resolve to the same route the middleware chose.
+        PluginIngressRoute? best = null;
+        var bestScore = -1;
+
         foreach (var route in ingress.Routes)
         {
             if (route is null)
@@ -62,39 +70,62 @@ public static class PluginGatewayRouteResolver
                 continue;
             }
 
-            // 契约 getter 已兜底，仍按外部输入防御：目标/改写块为 null 时退化为缺省值。
-            var target = route.Target ?? new IngressTargetConfig();
-
-            // customPort 路由自带固定端口（插件内部的第二个监听，例如 GUI 子进程），
-            // 不依赖平台分配的端口；因此未分配端口只对 allocatedPort 路由是拒绝条件。
-            var usesCustomPort = string.Equals(target.Type, "customPort", StringComparison.OrdinalIgnoreCase);
-            if (!usesCustomPort && allocatedPort <= 0)
+            var score = RouteSpecificity(route.Match, mountPrefix);
+            if (score > bestScore)
             {
-                rejectReason = "unknown_port";
-                return false;
+                bestScore = score;
+                best = route;
             }
-
-            var destination = BuildDestination(target.Destination, allocatedPort);
-
-            // 固定端口却不能展开出可用端口时，宁可显式拒绝也不静默打回插件自己的端口。
-            if (usesCustomPort && !HasUsablePort(destination))
-            {
-                rejectReason = "unknown_port";
-                return false;
-            }
-
-            policy = new PluginProxyPolicy(
-                plugin.Id,
-                mountPrefix,
-                destination,
-                string.IsNullOrWhiteSpace(target.UpstreamHost) ? "loopback" : target.UpstreamHost,
-                route.Rewrite ?? new IngressRewriteConfig());
-            rejectReason = null;
-            return true;
         }
 
-        rejectReason = "no_route_match";
-        return false;
+        if (best is null)
+        {
+            rejectReason = "no_route_match";
+            return false;
+        }
+
+        var chosen = best;
+        // 契约 getter 已兜底，仍按外部输入防御：目标/改写块为 null 时退化为缺省值。
+        var target = chosen.Target ?? new IngressTargetConfig();
+
+        // customPort 路由自带固定端口（插件内部的第二个监听，例如 GUI 子进程），
+        // 不依赖平台分配的端口；因此未分配端口只对 allocatedPort 路由是拒绝条件。
+        var usesCustomPort = string.Equals(target.Type, "customPort", StringComparison.OrdinalIgnoreCase);
+        if (!usesCustomPort && allocatedPort <= 0)
+        {
+            rejectReason = "unknown_port";
+            return false;
+        }
+
+        var destination = BuildDestination(target.Destination, allocatedPort);
+
+        // 固定端口却不能展开出可用端口时，宁可显式拒绝也不静默打回插件自己的端口。
+        if (usesCustomPort && !HasUsablePort(destination))
+        {
+            rejectReason = "unknown_port";
+            return false;
+        }
+
+        policy = new PluginProxyPolicy(
+            plugin.Id,
+            mountPrefix,
+            destination,
+            string.IsNullOrWhiteSpace(target.UpstreamHost) ? "loopback" : target.UpstreamHost,
+            chosen.Rewrite ?? new IngressRewriteConfig());
+        rejectReason = null;
+        return true;
+    }
+
+    /// <summary>
+    /// 路由特异性评分：与中间件仲裁同序——Exact 高于 Prefix，长前缀高于短前缀。
+    /// 该值只用于在本插件内部比较，绝对值无意义。
+    /// </summary>
+    private static int RouteSpecificity(IngressMatchConfig? match, string mountPrefix)
+    {
+        var relative = (match?.Path ?? "/").Trim().Trim('/');
+        var path = relative.Length == 0 ? mountPrefix : $"{mountPrefix}/{relative}";
+        var exact = string.Equals(match?.PathType, "Exact", StringComparison.OrdinalIgnoreCase);
+        return (exact ? 1000 : 0) + Math.Min(path.Length, 500);
     }
 
     /// <summary>

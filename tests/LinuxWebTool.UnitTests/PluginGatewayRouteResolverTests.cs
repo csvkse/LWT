@@ -303,6 +303,53 @@ public class PluginGatewayRouteResolverTests
         Assert.Equal("no_route_match", reason);
     }
 
+    [Fact]
+    public void Resolver_PicksTheMostSpecificRoute_SoControlAndDataPlaneCanSplit()
+    {
+        // A plugin whose control plane lives on the bridge and whose data plane
+        // is a child process on another port declares both. The middleware
+        // arbitrates by longest prefix, so the resolver must agree — otherwise
+        // /status is forwarded to the GUI and answers 404.
+        var manifest = new PluginManifest
+        {
+            ManifestVersion = 3,
+            Id = "dsh",
+            Name = "DSH Harness",
+            Ingress = new PluginIngressConfig
+            {
+                Enabled = true,
+                Routes =
+                [
+                    // Declared first on purpose: the broad route must not win.
+                    new PluginIngressRoute
+                    {
+                        Name = "web",
+                        Match = new IngressMatchConfig { Path = "/", PathType = "Prefix" },
+                        Target = new IngressTargetConfig { Type = "customPort", Destination = "127.0.0.1:18082", UpstreamHost = "preserve" },
+                        Transport = new IngressTransportConfig { Mode = "subpath_proxy" },
+                        Rewrite = new IngressRewriteConfig()
+                    },
+                    new PluginIngressRoute
+                    {
+                        Name = "status",
+                        Match = new IngressMatchConfig { Path = "/status", PathType = "Exact" },
+                        Target = new IngressTargetConfig { Destination = "127.0.0.1:{port}" },
+                        Transport = new IngressTransportConfig { Mode = "subpath_proxy" },
+                        Rewrite = new IngressRewriteConfig()
+                    }
+                ]
+            }
+        };
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18081 };
+
+        Assert.True(PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh/status", 18081, out var statusPolicy, out var r1), r1);
+        Assert.Equal("http://127.0.0.1:18081", statusPolicy.Destination);
+
+        Assert.True(PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh/", 18081, out var webPolicy, out var r2), r2);
+        Assert.Equal("http://127.0.0.1:18082", webPolicy.Destination);
+        Assert.Equal("preserve", webPolicy.UpstreamHost);
+    }
+
     private static PluginManifest ManifestWith(
         IngressTargetConfig target,
         IngressTransportConfig transport,

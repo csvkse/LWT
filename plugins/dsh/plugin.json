@@ -23,6 +23,60 @@
     "scope": "standard",
     "routes": [
       {
+        "name": "dsh-console-api",
+        "match": {
+          "path": "/status",
+          "pathType": "Exact",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true,
+          "upstreamHost": "loopback"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "fallback": {}
+      },
+      {
+        "name": "dsh-console-config",
+        "match": {
+          "path": "/config",
+          "pathType": "Exact",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true,
+          "upstreamHost": "loopback"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "fallback": {}
+      },
+      {
         "name": "dsh-web",
         "match": {
           "path": "/",
