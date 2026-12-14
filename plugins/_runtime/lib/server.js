@@ -76,16 +76,26 @@ function looksLikeJwt(value) {
 }
 
 /**
- * Build the default authorizer: a matching bridge token, or a platform session
- * presented as Authorization, an explicit token header, or the session cookie.
+ * Build the default authorizer: a matching bridge token, the platform-injected
+ * internal secret, or a platform session presented as Authorization, an explicit
+ * token header, or the session cookie.
+ *
+ * The internal secret is the platform's own per-plugin value (injected as
+ * `LWT_INTERNAL_SECRET` at spawn and as `X-LWT-Internal-Secret` on proxied
+ * requests). Accepting it lets the platform call control-plane endpoints that
+ * must not be reachable by a browser, without the platform ever reading the
+ * bridge token persisted in the plugin volume.
  *
  * @param {object} opts
  * @param {() => string} opts.getBridgeToken
+ * @param {() => string} [opts.getInternalSecret]
  * @param {string} [opts.bridgeTokenHeader]
+ * @param {string} [opts.internalSecretHeader]
  * @param {string} [opts.tokenHeader]
  */
 function createAuthorizer(opts) {
   const bridgeTokenHeader = (opts.bridgeTokenHeader || 'x-lwt-bridge-token').toLowerCase();
+  const internalSecretHeader = (opts.internalSecretHeader || 'x-lwt-internal-secret').toLowerCase();
   const tokenHeader = (opts.tokenHeader || 'x-lwt-token').toLowerCase();
 
   return function authorized(req) {
@@ -94,6 +104,12 @@ function createAuthorizer(opts) {
     const bridge = header(bridgeTokenHeader);
     const expected = typeof opts.getBridgeToken === 'function' ? opts.getBridgeToken() : opts.getBridgeToken;
     if (bridge && expected && bridge === expected) return true;
+
+    const internal = header(internalSecretHeader);
+    const expectedInternal = typeof opts.getInternalSecret === 'function'
+      ? opts.getInternalSecret()
+      : opts.getInternalSecret;
+    if (internal && expectedInternal && internal === expectedInternal) return true;
 
     const candidates = [bearer(req), header(tokenHeader), sessionCookie(req)];
     return candidates.some(looksLikeJwt);

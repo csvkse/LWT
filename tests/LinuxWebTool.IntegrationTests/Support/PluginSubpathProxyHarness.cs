@@ -49,7 +49,11 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
     /// <summary>启动测试宿主。</summary>
     /// <param name="upstreamPort">假上游端口，供 <c>probe</c> 插件使用。</param>
     /// <param name="deadPort">已释放且无人监听的端口，供 <c>dead</c> 插件触发连接失败。</param>
-    public static async Task<PluginSubpathProxyHarness> StartAsync(int upstreamPort, int deadPort)
+    /// <param name="gatePort">
+    /// 一次性引导令牌型上游端口；提供时额外注册 <c>gate</c> 插件，其路由声明 <c>entry</c> 引导，
+    /// 且控制面端口与数据面同端口（假上游自身提供 <c>/entry</c>）。
+    /// </param>
+    public static async Task<PluginSubpathProxyHarness> StartAsync(int upstreamPort, int deadPort, int? gatePort = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -67,8 +71,9 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
         builder.Services.AddHttpClient();
         builder.Services.AddSingleton<IDuplexStreamForwarder, DuplexStreamForwarder>();
         builder.Services.AddSingleton<PluginSubpathForwarder>();
+        builder.Services.AddSingleton<PluginEntryBootstrapper>();
         builder.Services.AddSingleton<IIngressRoutingTable>(new StaticIngressRoutingTable(
-            BuildRoutes(upstreamPort, deadPort)));
+            BuildRoutes(upstreamPort, deadPort, gatePort)));
 
         var app = builder.Build();
         app.UseWebSockets();
@@ -100,13 +105,28 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
         return new Uri(address).Port;
     }
 
-    private static List<ActiveIngressRoute> BuildRoutes(int upstreamPort, int deadPort) =>
-    [
-        Route("probe", "Probe", upstreamPort),
-        Route("dead", "Dead", deadPort),
-    ];
+    private static List<ActiveIngressRoute> BuildRoutes(int upstreamPort, int deadPort, int? gatePort)
+    {
+        var routes = new List<ActiveIngressRoute>
+        {
+            Route("probe", "Probe", upstreamPort),
+            Route("dead", "Dead", deadPort),
+        };
 
-    private static ActiveIngressRoute Route(string id, string name, int port)
+        if (gatePort is { } port)
+        {
+            routes.Add(Route("gate", "Gate", port, entry: new IngressEntryConfig
+            {
+                Enabled = true,
+                BootstrapPath = "/entry",
+                TimeoutMs = 2000
+            }));
+        }
+
+        return routes;
+    }
+
+    private static ActiveIngressRoute Route(string id, string name, int port, IngressEntryConfig? entry = null)
     {
         var manifest = new PluginManifest
         {
@@ -128,6 +148,7 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
                         Transport = new IngressTransportConfig { Mode = "subpath_proxy", BufferPolicy = "unbuffered" },
                         Rewrite = new IngressRewriteConfig { CookiePath = true, Location = true },
                         Security = new IngressSecurityConfig { Auth = "none" },
+                        Entry = entry ?? new IngressEntryConfig(),
                     },
                 ],
             },

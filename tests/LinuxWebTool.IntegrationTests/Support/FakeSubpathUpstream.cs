@@ -55,6 +55,48 @@ public sealed class FakeSubpathUpstream : IAsyncDisposable
     /// <summary>启动假上游。Kestrel 以 0 端口监听，实际端口在启动后从地址特性回读，避免预留端口的竞态。</summary>
     public static async Task<FakeSubpathUpstream> StartAsync()
     {
+        return await StartAsync(MapEndpoints);
+    }
+
+    /// <summary>
+    /// 启动一个「一次性引导令牌」型假上游：源码与 dsh 的 browser-auth 同形。
+    /// <c>GET /</c> 无令牌时 401；带正确 <c>?token=</c> 时 303 到 <c>./</c> 并下发 Cookie；
+    /// <c>GET /entry</c> 返回平台入口引导所需的 <c>{ "url": "/?token=…" }</c>。
+    /// </summary>
+    public static Task<FakeSubpathUpstream> StartBootstrapGateAsync()
+    {
+        return StartAsync(app =>
+        {
+            app.MapGet("/", (HttpContext context) =>
+            {
+                var token = context.Request.Query["token"].ToString();
+                if (string.Equals(token, "bootstrap-token", StringComparison.Ordinal))
+                {
+                    context.Response.StatusCode = StatusCodes.Status303SeeOther;
+                    context.Response.Headers.Location = "./";
+                    context.Response.Headers.Append("Set-Cookie", "gate=v1.abc; Path=/; HttpOnly; SameSite=Strict");
+                    return Task.CompletedTask;
+                }
+
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.ContentType = "text/plain; charset=utf-8";
+                return context.Response.WriteAsync("authentication required; reopen the URL printed at startup");
+            });
+
+            // Deliberately answers 401, so "non-root paths are never bootstrapped" is
+            // asserted against a real upstream 401 rather than a 404 routing miss.
+            app.MapGet("/api/thing", (HttpContext context) =>
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return Task.CompletedTask;
+            });
+
+            app.MapGet("/entry", () => Results.Json(new { ok = true, url = "/?token=bootstrap-token" }));
+        });
+    }
+
+    private static async Task<FakeSubpathUpstream> StartAsync(Action<WebApplication> map)
+    {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             ApplicationName = typeof(FakeSubpathUpstream).Assembly.GetName().Name,
@@ -69,7 +111,7 @@ public sealed class FakeSubpathUpstream : IAsyncDisposable
 
         var app = builder.Build();
         app.UseWebSockets();
-        MapEndpoints(app);
+        map(app);
 
         try
         {

@@ -117,6 +117,29 @@ test('authorizer rejects an unauthenticated request', () => {
   assert.strictEqual(authorize({ headers: {} }), false);
 });
 
+test('authorizer accepts the platform-injected internal secret', () => {
+  // The platform must be able to call control-plane endpoints (e.g. /entry) without
+  // ever reading the bridge token persisted in the plugin volume.
+  const authorize = createAuthorizer({
+    getBridgeToken: () => 'tok',
+    getInternalSecret: () => 'platform-secret',
+    internalSecretHeader: 'x-lwt-test-internal'
+  });
+  assert.strictEqual(authorize({ headers: { 'x-lwt-test-internal': 'platform-secret' } }), true);
+  assert.strictEqual(authorize({ headers: { 'x-lwt-test-internal': 'forged' } }), false);
+});
+
+test('authorizer ignores the internal secret when the platform never supplied one', () => {
+  const authorize = createAuthorizer({
+    getBridgeToken: () => 'tok',
+    getInternalSecret: () => '',
+    internalSecretHeader: 'x-lwt-test-internal'
+  });
+  // An empty expected value must not make an empty header a credential.
+  assert.strictEqual(authorize({ headers: { 'x-lwt-test-internal': '' } }), false);
+  assert.strictEqual(authorize({ headers: {} }), false);
+});
+
 // --------------------------------------------------------------------- server
 
 async function withServer(opts, fn) {

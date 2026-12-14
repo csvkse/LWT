@@ -208,3 +208,58 @@ test('supervisor: start is a no-op while already running', async () => {
     await closeServer(server);
   }
 });
+
+test('supervisor: onLog observes every child line', async () => {
+  // Some sidecars print a one-time value (a launch URL with a per-process token)
+  // that only exists in stdout. The observer is how a plugin captures it.
+  const { server, port } = await healthServer();
+  const seen = [];
+  const sup = createSupervisor({
+    name: 'probe',
+    port,
+    pollIntervalMs: 50,
+    onLog: (line) => seen.push(line),
+    strategy: {
+      spawn: () => ({
+        command: NODE,
+        args: ['-e', 'console.log("startup: http://127.0.0.1:1/?token=abc"); setInterval(()=>{},1000)'],
+        cwd: process.cwd(),
+        env: process.env
+      })
+    }
+  });
+  try {
+    await sup.start();
+    // Readiness is an HTTP probe on a separate server and can be satisfied before
+    // the child's first stdout chunk is delivered, so wait for the line itself.
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !seen.some((line) => line.includes('token=abc'))) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(seen.some((line) => line.includes('token=abc')), `observer saw: ${seen.join(' | ')}`);
+  } finally {
+    await sup.stop();
+    await closeServer(server);
+  }
+});
+
+test('supervisor: a throwing onLog observer does not break supervision', async () => {
+  const { server, port } = await healthServer();
+  const sup = createSupervisor({
+    name: 'probe',
+    port,
+    pollIntervalMs: 50,
+    onLog: () => { throw new Error('observer bug'); },
+    strategy: {
+      spawn: () => ({ command: NODE, args: ['-e', 'console.log("noise"); setInterval(()=>{},1000)'], cwd: process.cwd(), env: process.env })
+    }
+  });
+  try {
+    const result = await sup.start();
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(sup.state, 'running');
+  } finally {
+    await sup.stop();
+    await closeServer(server);
+  }
+});

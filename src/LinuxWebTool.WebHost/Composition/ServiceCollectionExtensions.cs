@@ -297,6 +297,7 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<IProxyConfigProvider>(sp => sp.GetRequiredService<DatabaseProxyConfigProvider>());
         builder.Services.AddHttpForwarder();
         builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Plugins.Gateway.PluginSubpathForwarder>();
+        builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Plugins.Gateway.PluginEntryBootstrapper>();
         builder.Services.AddReverseProxy().AddTransforms<WebsiteProxyTransformProvider>();
         builder.Services.AddSingleton<TcpProxyEngine>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<TcpProxyEngine>());

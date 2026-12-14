@@ -10,6 +10,7 @@
  *
  * Routes:
  *   GET  /health                    public readiness probe
+ *   GET  /entry                     launch-token entry URL for the platform ingress
  *   GET  /status                    runtime, install job, dsh process, config
  *   GET  /config                    redacted configuration
  *   PUT  /config                    update configuration
@@ -39,7 +40,11 @@ const supervisor = createDshSupervisor(configStore.loadConfig);
 
 const authorized = serverLib.createAuthorizer({
   getBridgeToken: () => configStore.loadSecrets().bridgeToken,
-  bridgeTokenHeader: 'x-lwt-dsh-token'
+  bridgeTokenHeader: 'x-lwt-dsh-token',
+  // The platform injects this on every proxied request and on its own control-plane
+  // calls; accepting it is what lets /entry stay authenticated without the platform
+  // ever holding the plugin's persisted bridge token.
+  getInternalSecret: () => process.env.LWT_INTERNAL_SECRET || ''
 });
 
 function statusPayload() {
@@ -67,6 +72,38 @@ function statusPayload() {
   };
 }
 
+/**
+ * Turn the launch URL dsh printed into a browser path under the mount prefix.
+ *
+ * dsh's URL is `http://<bind>:<port>/?token=…`. The platform serves the same
+ * listener at `/plugins/dsh/`, so only the path and query survive; the authority
+ * is the platform's own and must not be advertised. A missing token (child not
+ * up yet, or restarted a moment ago) is reported as "not ready" so the platform
+ * falls back to the upstream 401 instead of redirecting into another 401.
+ */
+function entryPayload() {
+  const launch = supervisor.entryUrl();
+  if (!launch) {
+    return null;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(launch);
+  } catch {
+    return null;
+  }
+
+  if (!parsed.searchParams.get('token')) {
+    return null;
+  }
+
+  return {
+    ok: true,
+    url: `${parsed.pathname || '/'}${parsed.search}`
+  };
+}
+
 const routes = {
   'GET /health': (_req, res) => serverLib.json(res, 200, {
     ok: true,
@@ -76,6 +113,16 @@ const routes = {
   }),
 
   'GET /status': (_req, res) => serverLib.json(res, 200, statusPayload()),
+
+  // The platform ingress asks for this when dsh answers 401 on the mount root.
+  // It is authenticated (not in publicPaths): only the platform, which holds the
+  // bridge token / internal secret, may learn the launch token.
+  'GET /entry': (_req, res) => {
+    const payload = entryPayload();
+    return payload
+      ? serverLib.json(res, 200, payload)
+      : serverLib.json(res, 503, { ok: false, error: 'dsh web is not ready; no launch URL yet' });
+  },
 
   'GET /config': (_req, res) => {
     const config = configStore.loadConfig();

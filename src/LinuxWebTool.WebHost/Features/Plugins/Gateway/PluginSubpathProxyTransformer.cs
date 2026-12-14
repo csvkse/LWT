@@ -15,12 +15,14 @@ namespace LinuxWebTool.WebHost.Features.Plugins.Gateway;
 /// <param name="Destination">上游基地址，如 <c>http://127.0.0.1:18088</c>（端口已展开）。</param>
 /// <param name="UpstreamHost">上游 Host 策略：<c>loopback</c> 覆盖为目标 authority，<c>preserve</c> 透传浏览器 Host。</param>
 /// <param name="Rewrite">响应改写开关（Cookie Path / Location / 响应体根相对路径）。</param>
+/// <param name="Entry">入口引导策略；关闭时保持上游 401 原样。</param>
 public sealed record PluginProxyPolicy(
     string PluginId,
     string MountPrefix,
     string Destination,
     string UpstreamHost,
-    IngressRewriteConfig Rewrite);
+    IngressRewriteConfig Rewrite,
+    IngressEntryConfig? Entry = null);
 
 /// <summary>
 /// 子路径反向代理的 YARP <see cref="HttpTransformer"/>：剥前缀、内部头隔离、Host 策略，以及 Set-Cookie / Location 改写。
@@ -30,18 +32,27 @@ public sealed partial class PluginSubpathProxyTransformer : HttpTransformer
 {
     private const string InternalSecretHeader = "X-LWT-Internal-Secret";
     private const string InternalHeaderPrefix = "X-LWT-";
+    private const string TokenQueryName = "token";
 
     private readonly PluginProxyPolicy _policy;
     private readonly string? _internalSecret;
     private readonly string? _destinationAuthority;
+    private readonly Func<HttpContext, Task<bool>>? _onUnauthorized;
 
     /// <summary>创建转换器。</summary>
     /// <param name="policy">本次请求的转发策略快照。</param>
     /// <param name="internalSecret">平台内部密钥；null 或空时不注入 <c>X-LWT-Internal-Secret</c>。</param>
-    public PluginSubpathProxyTransformer(PluginProxyPolicy policy, string? internalSecret)
+    /// <param name="onUnauthorized">
+    /// 上游对挂载根返回 401 时的入口引导回调；返回 true 表示已写出重定向，上游响应不再复制。
+    /// </param>
+    public PluginSubpathProxyTransformer(
+        PluginProxyPolicy policy,
+        string? internalSecret,
+        Func<HttpContext, Task<bool>>? onUnauthorized = null)
     {
         _policy = policy;
         _internalSecret = string.IsNullOrEmpty(internalSecret) ? null : internalSecret;
+        _onUnauthorized = onUnauthorized;
         _destinationAuthority = Uri.TryCreate(policy.Destination, UriKind.Absolute, out var destination)
             ? destination.Authority
             : null;
@@ -98,6 +109,16 @@ public sealed partial class PluginSubpathProxyTransformer : HttpTransformer
         if (httpContext.Response.HasStarted)
         {
             return true;
+        }
+
+        // 上游以 401 拒绝挂载根时，交给入口引导回调处理；回调写出重定向后返回 false，
+        // YARP 便不再复制上游响应（否则 303 会与上游 401 争夺同一响应）。
+        if (proxyResponse is not null
+            && proxyResponse.StatusCode == System.Net.HttpStatusCode.Unauthorized
+            && _onUnauthorized is not null
+            && await _onUnauthorized(httpContext))
+        {
+            return false;
         }
 
         var proxied = await base.TransformResponseAsync(httpContext, proxyResponse, cancellationToken);

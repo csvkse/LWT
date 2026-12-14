@@ -47,6 +47,19 @@ public sealed record PluginIngressRoute
         get => _fallback ?? new();
         init => _fallback = value;
     }
+
+    private IngressEntryConfig? _entry;
+
+    /// <summary>
+    /// 上游入口引导：上游用一次性引导令牌（随机、仅进程内可知）保护首页时，
+    /// 平台在首页收到 401 后向插件控制面索取带令牌的入口 URL 并重定向浏览器。
+    /// 缺省为关闭，保持既有行为。
+    /// </summary>
+    public IngressEntryConfig Entry
+    {
+        get => _entry ?? new();
+        init => _entry = value;
+    }
 }
 
 public sealed record IngressMatchConfig
@@ -109,4 +122,25 @@ public sealed record IngressFallbackConfig
 {
     public string OnUnauthorized { get; init; } = "reject_json"; // "reject_json" | "passthrough_to_default_spa" | "status_code_404"
     public string OnFailure { get; init; } = "status_code_502";
+}
+
+/// <summary>
+/// 上游入口引导契约（Entry Bootstrap）。
+/// 有些上游工作台（如 dsh）只接受一次性引导令牌：令牌随机生成、仅父进程从子进程
+/// stdout 得知，且不可配置。平台因此在首页被上游以 401 拒绝时，可以向插件声明
+/// 的控制面端点索取带令牌的入口 URL，并重定向浏览器，使浏览器以正确凭据进入。
+/// </summary>
+public sealed record IngressEntryConfig
+{
+    /// <summary>是否启用入口引导。缺省关闭。</summary>
+    public bool Enabled { get; init; }
+
+    /// <summary>
+    /// 平台向插件控制面查询入口 URL 的路径（相对插件分配端口），如 <c>/entry</c>。
+    /// 该端点在插件内部，因此由平台注入 <c>X-LWT-Internal-Secret</c> 标识可信来源。
+    /// </summary>
+    public string BootstrapPath { get; init; } = "/entry";
+
+    /// <summary>查询超时（毫秒）；超时按不可用处理，回落到上游原始 401。</summary>
+    public int TimeoutMs { get; init; } = 3000;
 }

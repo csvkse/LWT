@@ -3,7 +3,7 @@
 > **文档标识**：`LWT-PLUGIN-LESSONS-2026-12-14`
 > **状态**：经验沉淀（源自 `cloudcli`、`web-vscode`、`dsh` 三个真实桥接插件的开发与验收）
 > **日期**：2026-12-14
-> **关联**：[插件开发全景指南](../plugin-development-guide/README.md)、[11 运行时自准备](../plugin-development-guide/11-runtime-provisioning-and-external-service-integration.md)、[13 桥接共享库](../plugin-development-guide/13-bridge-shared-runtime-library.md)、[子路径反代方案](../dsh-harness-plugin-and-ingress-capability-gap-diagnosis-and-architecture-plan.md)、[共享库方案](../plugin-bridge-runtime-shared-library-feasibility-and-architecture-plan.md)
+> **关联**：[插件开发全景指南](../plugin-development-guide/README.md)、[11 运行时自准备](../plugin-development-guide/11-runtime-provisioning-and-external-service-integration.md)、[13 桥接共享库](../plugin-development-guide/13-bridge-shared-runtime-library.md)、[子路径反代方案](../dsh-harness-plugin-and-ingress-capability-gap-diagnosis-and-architecture-plan.md)、[共享库方案](../plugin-bridge-runtime-shared-library-feasibility-and-architecture-plan.md)、[入口引导与路由仲裁一致性方案](../plugin-ingress-entry-bootstrap-and-route-arbitration-alignment-plan.md)
 
 ---
 
@@ -43,12 +43,14 @@
 | **解析器取「第一条匹配」而非「最具体路由」** | 中间件按最长前缀/Exact 仲裁，解析器却按声明顺序返回第一条。控制面与数据面分属不同端口的插件（`/status` → 桥接，`/` → 子进程），控制面请求被转发到 GUI，返回 404 | 解析器改用与中间件同序的评分（Exact +1000、前缀长度），选最具体的那条 |
 | **插件重启后子进程不恢复** | 桥接重启会带走子进程，而插件卡片直接由子进程端口提供内容；`autoStart` 可配置导致热更后页面 502 | 去掉该配置项，桥接启动时无条件拉起 dsh web；「恢复」不是可选行为 |
 | **`dsh` 的 launcher flag 顺序** | `--patch` 放在 `--profile <name>` 之后会被当作 app 参数，报 `unknown option '--patch'` 退出 | argv 固定为 `[cli, --patch <file>, --profile <name>, …app args]` |
+| **解析器与中间件的路径仲裁分叉** | 中间件按生效路径仲裁，解析器自拼 `/plugins/{id}`；`scope: stealth` 与别名路由必然 `no_route_match` → 502 | 解析器改为接收胜出路由与 `MatchedPath`，`MountPrefix` 恒等于生效路径 |
+| **上游一次性引导令牌无法抵达浏览器** | 上游 401 保护首页，平台透明转发导致永久 401（详见 §1.3） | `entry` 契约 + `PluginEntryBootstrapper` 在观察到 401 时完成一次 303 引导 |
 
 ### 1.2 仍存在（按影响排序）
 
 | # | 缺口 | 影响 | 建议优先度 |
 | :--- | :--- | :--- | :---: |
-| 1 | **`subpath_proxy` 不感知 `scope: "stealth"` 与 `match.aliases`** | 解析器硬编码 `/plugins/{id}`，stealth 轨与别名匹配的 subpath 路由**必然解析失败**，直接 502。目前无插件使用该组合，但一旦有人用就会踩坑 | 高 |
+| 1 | ~~**`subpath_proxy` 不感知 `scope: "stealth"` 与 `match.aliases`**~~ | **已修复**：解析器改为复用中间件的 `ResolveEffectivePaths` 与胜出的 `MatchedPath`，两条口径合一 | ✅ |
 | 1b | **控制面与数据面共用一个挂载前缀时无声明式表达** | 现在靠「多条路由 + Exact 优先」间接实现（`/status`/`/config` → 桥接，`/` → 子进程）。能工作，但需要插件作者理解评分规则；更好的形态是 `targets` 数组按路径分流 | 中 |
 | 2 | **无「插件声明内部第二端口」的正规表达** | 现在靠 `customPort` 写死端口号。端口若被平台避让或改为可配置，清单无法跟随 | 中 |
 | 3 | **无通用「上游产出校验」契约** | 每个插件自己判 2xx 是否真成功（CloudCLI 判 `messages` 空、dsh 判退出码与事件）。这类判断**不应**进平台，但平台可以提供一个可选的「NDJSON 流式回传」通道减少重复 | 中 |
@@ -57,6 +59,14 @@
 | 6 | **热更新不会同步到运行中的插件目录** | 部署更新 `/app/plugins/<id>`，运行时读 `/app/data/plugins/<id>`，二者是**独立副本**（inode 不同）。改完必须显式同步，否则「代码改了行为没变」 | 高（高频踩坑） |
 
 > 第 6 条已在 `-HotUpdatePlugin` 脚本里处理，但普通部署仍需注意；它是运维陷阱而非契约缺陷。
+
+### 1.3 本轮新增并已修复：上游一次性引导令牌
+
+| 缺口 | 表现 | 修复 |
+| :--- | :--- | :--- |
+| **平台无法把上游的一次性引导令牌带给浏览器** | 上游（dsh 实测）用每进程随机、不可配置的令牌保护首页；平台透明转发时浏览器永远拿不到令牌，裸访问 `/plugins/{id}/` **永久 401**（`dsh web authentication required`）。这不是 502，而是"插件能用、入口进不去" | 新增 `entry` 路由契约（缺省关闭）+ `PluginEntryBootstrapper`：观察到上游对挂载根返回 401 时，向插件控制面的 `bootstrapPath` 索取 `{ "url": "/?token=…" }` 并 303 重定向；失败即放行原始 401；带 `token` 的请求不再引导（防环） |
+
+**关键判据**：插件**不能**自己在平台的反代链路里插重定向——它只能返回自己的响应，改不了平台对 `/plugins/{id}/` 的转发结果。这正是"平台缺能力"而非"插件该做的差异"。
 
 ---
 
@@ -167,19 +177,20 @@ dsh 插件的真实故障**没有一个**被单元测试或构建发现，全部
 
 按「收益 ÷ 成本」排序：
 
-1. **让 `subpath_proxy` 感知 scope 与 aliases**（缺口 1）
-   解析器改为复用中间件已算出的 `EffectivePath`，而不是自己拼 `/plugins/{id}`。收益明确：消灭一类「配置对了却 502」。成本中等，需要动解析器签名。
+1. **让 `subpath_proxy` 感知 scope 与 aliases**（缺口 1）— **本轮已完成**。解析器改为复用中间件的 `ResolveEffectivePaths` 与胜出的 `MatchedPath`，`MountPrefix` 恒等于生效路径。
 
-2. **把「插件内部第二端口」变成正规契约**（缺口 2）
+2. **补上「上游引导令牌」的平台能力**（缺口 1.3）— **本轮已完成**。`entry` 契约缺省关闭；观察到挂载根 401 时向插件控制面索取令牌化入口并 303；失败放行原始 401；带 `token` 不重复引导。
+
+3. **把「插件内部第二端口」变成正规契约**（缺口 2）
    在 `network` 块声明额外监听端口，由端口池分配，`subpath_proxy` 用 `{port:name}` 引用。收益：不再写死端口号。成本中高，涉及端口池与清单 Schema。
 
-3. **提供可选的 NDJSON 流式回传通道**（缺口 3）
+4. **提供可选的 NDJSON 流式回传通道**（缺口 3）
    平台只负责传输，不做语义判断。收益中等，成本中等。
 
-4. **把桥接控制面做成平台端点**（缺口 4）
+5. **把桥接控制面做成平台端点**（缺口 4）
    收益大但改动面也大（C# + 前端 + 所有桥接插件），且现有共享库已缓解。建议等第四个桥接插件出现再评估。
 
-5. **不推荐**：统一 `PluginOperationCoordinator`（缺口 5）。三方同步改动，收益不足以支撑。
+6. **不推荐**：统一 `PluginOperationCoordinator`（缺口 5）。三方同步改动，收益不足以支撑。
 
 ---
 

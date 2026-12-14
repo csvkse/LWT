@@ -45,6 +45,9 @@ public sealed class PluginSubpathForwarder(
     /// <param name="policy">由 <see cref="PluginGatewayRouteResolver"/> 解析出的不可变转发策略。</param>
     /// <param name="internalSecret">插件内部密钥；null 或空时不注入内部头。</param>
     /// <param name="ct">取消令牌。</param>
+    /// <param name="onUnauthorized">
+    /// 上游对挂载根返回 401 时的入口引导回调；返回 true 表示已写出重定向，上游响应不再复制。
+    /// </param>
     /// <returns>
     /// 转发成功时为 <see cref="PluginForwardResult.Forwarded"/> 为 true 的结果，状态码取上游响应；
     /// 转发失败时为 false 且状态码为 <see cref="StatusCodes.Status502BadGateway"/>。
@@ -53,9 +56,10 @@ public sealed class PluginSubpathForwarder(
         HttpContext context,
         PluginProxyPolicy policy,
         string? internalSecret,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<HttpContext, Task<bool>>? onUnauthorized = null)
     {
-        var transformer = new PluginSubpathProxyTransformer(policy, internalSecret);
+        var transformer = new PluginSubpathProxyTransformer(policy, internalSecret, onUnauthorized);
 
         var error = await forwarder.SendAsync(context, policy.Destination, Client, RequestConfig, transformer, ct);
         if (error == ForwarderError.None)

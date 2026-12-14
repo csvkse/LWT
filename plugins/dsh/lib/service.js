@@ -130,7 +130,13 @@ function writeModelPatch(patchPath, config) {
 }
 
 function createDshSupervisor(getConfig) {
-  return supervisorLib.createSupervisor({
+  // dsh prints its launch URL (with a per-process random token) on stdout once at
+  // startup. The token is not configurable and cannot be disabled, so the bridge
+  // must capture it: the platform ingress asks /entry for it and redirects the
+  // browser, because a bare /plugins/dsh/ request gets a 401 from dsh.
+  let launchUrl = null;
+
+  const supervisor = supervisorLib.createSupervisor({
     name: 'dsh web',
     port: () => getConfig().dshPort,
     healthPath: '/',
@@ -139,6 +145,8 @@ function createDshSupervisor(getConfig) {
     strategy: {
       health: () => probeDsh(getConfig().dshPort),
       spawn: () => {
+        // A new process means a new token: drop the stale URL before spawning.
+        launchUrl = null;
         const config = getConfig();
         const cli = runtime.dshCli();
         if (!cli) {
@@ -182,8 +190,33 @@ function createDshSupervisor(getConfig) {
           port: config.dshPort
         };
       }
+    },
+    // dsh prints `dsh web: http://<host>:<port>/?token=<launch token>` exactly once
+    // per process; capture that line so /entry can hand the platform a working
+    // URL without re-deriving a token it can never read from disk.
+    onLog: (line) => {
+      const match = /^dsh web:\s+(\S+)/.exec(line);
+      if (match) launchUrl = match[1];
     }
   });
+
+  return {
+    // Explicit delegation, not a spread: `state`/`port`/`pid` are live getters and
+    // spreading would snapshot them once at construction.
+    API_VERSION: supervisor.API_VERSION,
+    start: supervisor.start,
+    stop: supervisor.stop,
+    restart: supervisor.restart,
+    describe: supervisor.describe,
+    log: supervisor.log,
+    tail: supervisor.tail,
+    health: supervisor.health,
+    get state() { return supervisor.state; },
+    get port() { return supervisor.port; },
+    get pid() { return supervisor.pid; },
+    /** Latest launch URL printed by the running child, or null before it is known. */
+    entryUrl: () => launchUrl
+  };
 }
 
 /**

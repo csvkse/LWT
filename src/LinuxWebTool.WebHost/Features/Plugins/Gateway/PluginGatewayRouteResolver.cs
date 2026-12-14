@@ -1,5 +1,7 @@
 using System.Globalization;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
+using LinuxWebTool.WebHost.Features.Plugins.Ingress;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LinuxWebTool.WebHost.Features.Plugins.Gateway;
 
@@ -13,8 +15,45 @@ public static class PluginGatewayRouteResolver
     private const string SubpathProxyMode = "subpath_proxy";
 
     /// <summary>
-    /// 尝试为一个请求解析子路径反代策略。
-    /// 仅当插件声明了启用中的 Ingress、端口已分配，且存在 <c>subpath_proxy</c> 模式且路径匹配的路由时成功。
+    /// 为一个已由中间件仲裁胜出的路由解析策略。
+    /// 中间件已经算出正确的生效路径（标准轨挂载前缀 / stealth 轨全局路径 / 别名），
+    /// 这里直接复用，避免解析器自行拼 <c>/plugins/{id}</c> 造成「配置对了却 502」。
+    /// </summary>
+    /// <param name="plugin">插件实例（只读取标识；不使用 <see cref="PluginInstanceDto.AllocatedPort"/>）。</param>
+    /// <param name="route">中间件仲裁胜出的路由。</param>
+    /// <param name="effectivePath">该路由的生效路径，如 <c>/plugins/dsh/status</c> 或 stealth 轨的 <c>/stream/live</c>。</param>
+    /// <param name="allocatedPort">本次请求生效的上游端口；必须由调用方显式给出且大于 0（customPort 除外）。</param>
+    /// <param name="policy">成功时为解析出的转发策略快照；失败时为 null。</param>
+    /// <param name="rejectReason">失败原因：<c>unknown_port</c> 或 <c>transport_mismatch</c>；成功时为 null。</param>
+    public static bool TryResolve(
+        PluginInstanceDto plugin,
+        PluginIngressRoute route,
+        string effectivePath,
+        int allocatedPort,
+        out PluginProxyPolicy policy,
+        out string? rejectReason)
+    {
+        policy = null!;
+
+        if (!string.Equals(route.Transport?.Mode, SubpathProxyMode, StringComparison.OrdinalIgnoreCase))
+        {
+            rejectReason = "transport_mismatch";
+            return false;
+        }
+
+        // 剥前缀基准是「命名空间根」，不是「路由匹配路径」：
+        //   standard 轨：命名空间根恒为 /plugins/{id}，路由的 match.path 只是它下面的子路径
+        //                （否则 /plugins/dsh/status 会被剥成 "/"，桥接侧 GET /status 变成 404）。
+        //   stealth 轨：没有 /plugins/{id} 前缀，声明的全局路径（或别名）本身就是挂载点。
+        var mountPrefix = ResolveMountPrefix(plugin, effectivePath);
+
+        return BuildPolicy(plugin, route, mountPrefix, allocatedPort, out policy, out rejectReason);
+    }
+
+    /// <summary>
+    /// 尝试为一个请求解析子路径反代策略（无需中间件仲裁的入口）。
+    /// 生效路径按清单的 <c>scope</c> 与 <c>match.aliases</c> 展开，再取最具体的一条匹配，
+    /// 与 <see cref="PluginIngressMiddleware"/> 的路径仲裁口径一致。
     /// </summary>
     /// <param name="plugin">插件实例（只读取其清单与标识；不使用 <see cref="PluginInstanceDto.AllocatedPort"/>）。</param>
     /// <param name="requestPath">入站请求路径，如 <c>/plugins/dsh/api/x</c>。</param>
@@ -41,15 +80,13 @@ public static class PluginGatewayRouteResolver
             return false;
         }
 
-        var mountPrefix = $"/plugins/{plugin.Id}";
         var effectiveRequestPath = string.IsNullOrEmpty(requestPath) ? "/" : requestPath;
+        var isStealth = string.Equals(ingress.Scope, "stealth", StringComparison.OrdinalIgnoreCase);
 
-        // Pick the most specific matching route rather than the first one
-        // declared: the ingress middleware already arbitrates by longest prefix
-        // (and Exact over Prefix), so a plugin that splits its control plane
-        // (/status, /config -> the bridge) from its data plane (/ -> the GUI
-        // child process) must resolve to the same route the middleware chose.
+        // 生效路径展开复用中间件的唯一实现：scope 与 aliases 因此天然一致，
+        // 解析器不必也不会再自行拼 /plugins/{id}。
         PluginIngressRoute? best = null;
+        var bestPath = string.Empty;
         var bestScore = -1;
 
         foreach (var route in ingress.Routes)
@@ -65,16 +102,21 @@ public static class PluginGatewayRouteResolver
                 continue;
             }
 
-            if (!PathMatches(route.Match, mountPrefix, effectiveRequestPath))
+            foreach (var (path, isExact) in PluginIngressMiddleware.ResolveEffectivePaths(
+                         plugin.Id, route.Match, isStealth, NullLogger.Instance))
             {
-                continue;
-            }
+                if (!PathMatches(path, isExact, effectiveRequestPath))
+                {
+                    continue;
+                }
 
-            var score = RouteSpecificity(route.Match, mountPrefix);
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = route;
+                var score = (isExact ? 1000 : 0) + Math.Min(path.Length, 500);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = route;
+                    bestPath = path;
+                }
             }
         }
 
@@ -84,9 +126,23 @@ public static class PluginGatewayRouteResolver
             return false;
         }
 
-        var chosen = best;
+        return BuildPolicy(plugin, best, ResolveMountPrefix(plugin, bestPath), allocatedPort, out policy, out rejectReason);
+    }
+
+    /// <summary>
+    /// 由路由与生效路径构造不可变策略快照，并统一处理端口语义。
+    /// </summary>
+    private static bool BuildPolicy(
+        PluginInstanceDto plugin,
+        PluginIngressRoute route,
+        string mountPrefix,
+        int allocatedPort,
+        out PluginProxyPolicy policy,
+        out string? rejectReason)
+    {
+        policy = null!;
         // 契约 getter 已兜底，仍按外部输入防御：目标/改写块为 null 时退化为缺省值。
-        var target = chosen.Target ?? new IngressTargetConfig();
+        var target = route.Target ?? new IngressTargetConfig();
 
         // customPort 路由自带固定端口（插件内部的第二个监听，例如 GUI 子进程），
         // 不依赖平台分配的端口；因此未分配端口只对 allocatedPort 路由是拒绝条件。
@@ -111,25 +167,31 @@ public static class PluginGatewayRouteResolver
             mountPrefix,
             destination,
             string.IsNullOrWhiteSpace(target.UpstreamHost) ? "loopback" : target.UpstreamHost,
-            chosen.Rewrite ?? new IngressRewriteConfig());
+            route.Rewrite ?? new IngressRewriteConfig(),
+            route.Entry);
         rejectReason = null;
         return true;
     }
 
     /// <summary>
-    /// 路由特异性评分：与中间件仲裁同序——Exact 高于 Prefix，长前缀高于短前缀。
-    /// 该值只用于在本插件内部比较，绝对值无意义。
+    /// 计算剥前缀基准（命名空间根）。
+    /// standard 轨的命名空间根固定为 <c>/plugins/{id}</c>：同一插件的所有路由共享它，
+    /// 子路由（如 <c>/plugins/dsh/status</c>）不能把自身匹配路径当作根，否则请求会被剥成 <c>/</c>。
+    /// stealth 轨没有插件前缀，声明的全局路径（或别名）本身就是挂载点。
     /// </summary>
-    private static int RouteSpecificity(IngressMatchConfig? match, string mountPrefix)
+    private static string ResolveMountPrefix(PluginInstanceDto plugin, string effectivePath)
     {
-        var relative = (match?.Path ?? "/").Trim().Trim('/');
-        var path = relative.Length == 0 ? mountPrefix : $"{mountPrefix}/{relative}";
-        var exact = string.Equals(match?.PathType, "Exact", StringComparison.OrdinalIgnoreCase);
-        return (exact ? 1000 : 0) + Math.Min(path.Length, 500);
+        var isStealth = string.Equals(plugin.Manifest.Ingress?.Scope, "stealth", StringComparison.OrdinalIgnoreCase);
+        if (isStealth)
+        {
+            var path = (effectivePath ?? string.Empty).TrimEnd('/');
+            return path.Length == 0 ? "/" : path;
+        }
+
+        return $"/plugins/{plugin.Id}";
     }
 
-    /// <summary>
-    /// 判定固定端口目标是否真的带上了可用端口：残留 <c>{port}</c> 占位符、
+    /// <summary>判定固定端口目标是否真的带上了可用端口：残留 <c>{port}</c> 占位符、
     /// URI 非法或端口越界都视为不可用。
     /// </summary>
     private static bool HasUsablePort(string destination)
@@ -144,27 +206,17 @@ public static class PluginGatewayRouteResolver
     }
 
     /// <summary>
-    /// 把路由的 <c>Match.Path</c> 拼到挂载前缀后做 Prefix / Exact 匹配。
-    /// 别名（Aliases）不参与解析；<c>"/"</c> 作为根前缀视为匹配挂载下全部路径。
+    /// 对已展开的生效路径做 Prefix / Exact 匹配（与中间件同口径）。
     /// </summary>
-    private static bool PathMatches(IngressMatchConfig? match, string mountPrefix, string requestPath)
+    private static bool PathMatches(string pattern, bool isExact, string requestPath)
     {
-        var relative = (match?.Path ?? "/").Trim().Trim('/');
-        var path = relative.Length == 0 ? mountPrefix : $"{mountPrefix}/{relative}";
-
-        if (string.Equals(match?.PathType, "Exact", StringComparison.OrdinalIgnoreCase))
+        if (isExact)
         {
-            return string.Equals(requestPath, path, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(requestPath, pattern, StringComparison.OrdinalIgnoreCase);
         }
 
-        // 防御：挂载前缀始终形如 /plugins/{id}，故该分支实际不可达；保留以覆盖空前缀等边界。
-        if (string.Equals(path, "/", StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        return string.Equals(requestPath, path, StringComparison.OrdinalIgnoreCase)
-            || requestPath.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase);
+        return string.Equals(requestPath, pattern, StringComparison.OrdinalIgnoreCase)
+            || requestPath.StartsWith(pattern + "/", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

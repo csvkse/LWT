@@ -305,8 +305,7 @@ public class PluginGatewayRouteResolverTests
 
     [Fact]
     public void Resolver_PicksTheMostSpecificRoute_SoControlAndDataPlaneCanSplit()
-    {
-        // A plugin whose control plane lives on the bridge and whose data plane
+    {        // A plugin whose control plane lives on the bridge and whose data plane
         // is a child process on another port declares both. The middleware
         // arbitrates by longest prefix, so the resolver must agree — otherwise
         // /status is forwarded to the GUI and answers 404.
@@ -348,6 +347,134 @@ public class PluginGatewayRouteResolverTests
         Assert.True(PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh/", 18081, out var webPolicy, out var r2), r2);
         Assert.Equal("http://127.0.0.1:18082", webPolicy.Destination);
         Assert.Equal("preserve", webPolicy.UpstreamHost);
+    }
+
+    [Fact]
+    public void Resolver_StealthScope_ResolvesDeclaredGlobalPath_NotThePluginPrefix()
+    {
+        // Stealth routes mount at their declared global path, with no /plugins/{id}
+        // prefix. Deriving the prefix from the id made every such route resolve to
+        // an unmatched path and answer 502 despite a correct manifest.
+        var manifest = ManifestWith(new IngressTargetConfig(), new IngressTransportConfig { Mode = "subpath_proxy" },
+                                    new IngressRewriteConfig(), matchPath: "/stream/live");
+        manifest = manifest with
+        {
+            Ingress = manifest.Ingress! with { Scope = "stealth" }
+        };
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18088 };
+
+        var ok = PluginGatewayRouteResolver.TryResolve(plugin, "/stream/live/x", 18088, out var policy, out var reason);
+
+        Assert.True(ok, reason);
+        Assert.Equal("/stream/live", policy.MountPrefix);
+        Assert.Equal("http://127.0.0.1:18088", policy.Destination);
+    }
+
+    [Fact]
+    public void Resolver_AliasRoute_MatchesTheAliasPath()
+    {
+        // An alias is an independent mount path; the resolver must accept it or the
+        // router and the resolver disagree and the response is a synthetic 502.
+        var route = new PluginIngressRoute
+        {
+            Name = "r",
+            Match = new IngressMatchConfig
+            {
+                Path = "/stream/live",
+                PathType = "Prefix",
+                Aliases = ["/telemetry/metrics"]
+            },
+            Target = new IngressTargetConfig(),
+            Transport = new IngressTransportConfig { Mode = "subpath_proxy" },
+            Rewrite = new IngressRewriteConfig()
+        };
+        var manifest = new PluginManifest
+        {
+            Id = "stealthy",
+            Name = "Stealthy",
+            Ingress = new PluginIngressConfig { Enabled = true, Scope = "stealth", Routes = [route] }
+        };
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18088 };
+
+        var ok = PluginGatewayRouteResolver.TryResolve(plugin, "/telemetry/metrics/up", 18088, out var policy, out var reason);
+
+        Assert.True(ok, reason);
+        Assert.Equal("/telemetry/metrics", policy.MountPrefix);
+    }
+
+    [Fact]
+    public void Resolver_FromWinningRoute_UsesTheMiddlewareEffectivePath()
+    {
+        // The middleware already resolved scope/aliases into MatchedPath; the
+        // resolver must use exactly that path as the strip base.
+        var route = new PluginIngressRoute
+        {
+            Name = "r",
+            Match = new IngressMatchConfig { Path = "/metrics", PathType = "Prefix" },
+            Target = new IngressTargetConfig { UpstreamHost = "preserve" },
+            Transport = new IngressTransportConfig { Mode = "subpath_proxy" },
+            Rewrite = new IngressRewriteConfig { CookiePath = true },
+            Entry = new IngressEntryConfig { Enabled = true, BootstrapPath = "/entry" }
+        };
+        var manifest = new PluginManifest
+        {
+            Id = "stealthy",
+            Name = "Stealthy",
+            Ingress = new PluginIngressConfig { Enabled = true, Scope = "stealth", Routes = [route] }
+        };
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18088 };
+
+        var ok = PluginGatewayRouteResolver.TryResolve(plugin, route, "/metrics", 18088, out var policy, out var reason);
+
+        Assert.True(ok, reason);
+        Assert.Equal("/metrics", policy.MountPrefix);
+        Assert.Equal("preserve", policy.UpstreamHost);
+        Assert.True(policy.Rewrite.CookiePath);
+        Assert.True(policy.Entry!.Enabled);
+        Assert.Equal("/entry", policy.Entry.BootstrapPath);
+    }
+
+    [Fact]
+    public void Resolver_FromWinningRoute_RejectsNonSubpathTransport()
+    {
+        var route = new PluginIngressRoute
+        {
+            Name = "r",
+            Match = new IngressMatchConfig(),
+            Target = new IngressTargetConfig(),
+            Transport = new IngressTransportConfig { Mode = "http_reverse_proxy" }
+        };
+        var manifest = new PluginManifest { Id = "dsh", Name = "DSH", Ingress = new PluginIngressConfig { Routes = [route] } };
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18088 };
+
+        Assert.False(PluginGatewayRouteResolver.TryResolve(plugin, route, "/plugins/dsh", 18088, out _, out var reason));
+        Assert.Equal("transport_mismatch", reason);
+    }
+
+    [Fact]
+    public void Resolver_FromWinningRoute_KeepsNamespaceRoot_ForSubRoutes()
+    {
+        // A control-plane sub-route (/status) must still strip only /plugins/dsh:
+        // stripping the matched path would send "/" upstream and 404 the bridge.
+        var route = new PluginIngressRoute
+        {
+            Name = "status",
+            Match = new IngressMatchConfig { Path = "/status", PathType = "Exact" },
+            Target = new IngressTargetConfig(),
+            Transport = new IngressTransportConfig { Mode = "subpath_proxy" }
+        };
+        var manifest = new PluginManifest
+        {
+            Id = "dsh",
+            Name = "DSH",
+            Ingress = new PluginIngressConfig { Enabled = true, Routes = [route] }
+        };
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18081 };
+
+        var ok = PluginGatewayRouteResolver.TryResolve(plugin, route, "/plugins/dsh/status", 18081, out var policy, out var reason);
+
+        Assert.True(ok, reason);
+        Assert.Equal("/plugins/dsh", policy.MountPrefix);
     }
 
     private static PluginManifest ManifestWith(

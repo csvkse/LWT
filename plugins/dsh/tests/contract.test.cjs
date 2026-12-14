@@ -153,3 +153,22 @@ test('DSH-13: dsh web is started by the bridge without a persisted switch', () =
   assert.match(bridgeSource, /supervisor\.start\(\)/, 'bridge must start dsh web on boot');
   assert.ok(!bridgeSource.includes('autoStartDsh'), 'bridge must not gate startup on a config flag');
 });
+
+test('DSH-14: the manifest declares the entry bootstrap so the platform can redirect', () => {
+  // dsh answers 401 on a bare /plugins/dsh/ because its launch token is per-process.
+  // Without an entry declaration the platform has no way to obtain that token.
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../dsh/plugin.json'), 'utf8'));
+  const web = manifest.ingress.routes.find((r) => r.name === 'dsh-web');
+  assert.ok(web, 'dsh-web route must exist');
+  assert.strictEqual(web.entry.enabled, true);
+  assert.strictEqual(web.entry.bootstrapPath, '/entry');
+});
+
+test('DSH-15: the bridge exposes an authenticated /entry that only reports a tokenized URL', () => {
+  const source = fs.readFileSync(path.resolve(__dirname, '../lib/bridge.js'), 'utf8');
+  assert.match(source, /'GET \/entry'/);
+  // It must not be public: the launch token is the only thing protecting dsh web.
+  const publicPaths = /publicPaths:\s*\[([^\]]*)\]/.exec(source);
+  assert.ok(publicPaths, 'bridge must declare publicPaths');
+  assert.strictEqual(publicPaths[1].includes('/entry'), false, '/entry must not be public');
+});

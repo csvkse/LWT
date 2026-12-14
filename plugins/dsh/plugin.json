@@ -101,6 +101,11 @@
         "security": {
           "auth": "platform_session"
         },
+        "entry": {
+          "enabled": true,
+          "bootstrapPath": "/entry",
+          "timeoutMs": 3000
+        },
         "fallback": {}
       }
     ]

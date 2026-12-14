@@ -140,7 +140,9 @@ public sealed class PluginIngressMiddleware(
         if (mode == "subpath_proxy")
         {
             // 子路径反代：复用 YARP 转发器完成剥前缀、Host 策略与 Set-Cookie / Location 改写。
-            if (!PluginGatewayRouteResolver.TryResolve(winningPlugin, requestPath, port, out var subpathPolicy, out var rejectReason))
+            // 直接复用中间件已仲裁出的路由与生效路径：stealth 轨与别名路由因此不会被
+            // 解析器自行拼出的 /plugins/{id} 覆盖掉（那是「配置对了却 502」的根因）。
+            if (!PluginGatewayRouteResolver.TryResolve(winningPlugin, winningRoute, winner.MatchedPath, port, out var subpathPolicy, out var rejectReason))
             {
                 // 胜出路由声明为 subpath_proxy 却无法解析策略：显式 502，严禁落回旧 http_reverse_proxy 路径丢失改写语义。
                 logger.LogWarning("[PluginIngress] 插件 '{PluginId}' 的 subpath_proxy 路由无法解析策略: {Reason} (Path: {Path})",
@@ -153,8 +155,14 @@ public sealed class PluginIngressMiddleware(
                 return;
             }
 
+            // 上游用一次性引导令牌保护首页时，裸访问挂载根必然 401。转换器在观察到该 401 后
+            // 完成一次入口重定向，让浏览器持令牌进入，再由上游自己换成会话 Cookie 跳回干净地址。
+            var bootstrapper = context.RequestServices.GetRequiredService<PluginEntryBootstrapper>();
+            Func<HttpContext, Task<bool>> onUnauthorized =
+                (ctx) => bootstrapper.TryBootstrapAsync(ctx, subpathPolicy, port, winningPlugin.InternalSecret, ct);
+
             var subpathForwarder = context.RequestServices.GetRequiredService<PluginSubpathForwarder>();
-            var result = await subpathForwarder.ForwardAsync(context, subpathPolicy, winningPlugin.InternalSecret, ct);
+            var result = await subpathForwarder.ForwardAsync(context, subpathPolicy, winningPlugin.InternalSecret, ct, onUnauthorized);
             if (!result.Forwarded && !context.Response.HasStarted)
             {
                 // 仅真正的转发失败才覆盖响应；上游自身的 502 及响应头保持原样。

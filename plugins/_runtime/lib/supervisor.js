@@ -52,6 +52,8 @@ function isSettled(child) {
  * @param {number} [opts.readyTimeoutMs]
  * @param {number} [opts.maxAutoRestarts]
  * @param {number} [opts.stopGraceMs]
+ * @param {(line: string) => void} [opts.onLog]  Observer for each log line (e.g. to
+ *   capture a one-time startup URL the child prints and rotates on every restart).
  */
 function createSupervisor(opts) {
   const strategy = opts.strategy || {};
@@ -60,6 +62,7 @@ function createSupervisor(opts) {
   }
   const name = opts.name || 'sidecar';
   const settings = { ...DEFAULTS, ...opts };
+  const onLog = typeof opts.onLog === 'function' ? opts.onLog : null;
 
   let child = null;
   let state = 'stopped';
@@ -72,7 +75,13 @@ function createSupervisor(opts) {
 
   function log(text) {
     const lines = String(text).split(/\r?\n/).filter((line) => line.length > 0);
-    logs.push(...lines.map((line) => `[${new Date().toISOString()}] ${line}`));
+    for (const line of lines) {
+      const entry = `[${new Date().toISOString()}] ${line}`;
+      logs.push(entry);
+      if (onLog) {
+        try { onLog(line); } catch { /* an observer must not break supervision */ }
+      }
+    }
     if (logs.length > settings.maxLogLines) logs.splice(0, logs.length - settings.maxLogLines);
   }
 

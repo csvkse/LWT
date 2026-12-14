@@ -154,9 +154,42 @@ public static void RegisterRoute(string pathPrefix, IngressRouteEntry entry)
 
 - `transport.mode: "subpath_proxy"` 是该传输的唯一入口标识；未声明此 mode 的旧清单行为完全不变。
 - `rewrite` 缺省全关：`cookiePath` 控制 `Set-Cookie` 的 `Path` 改写，`location` 控制 3xx 跳转前缀化。
-- 子路径反代**始终**按 `/plugins/{plugin-id}` 剥离前缀，`target.stripPrefix` 对该 transport 不产生额外效果。
+- 子路径反代**始终**按中间件仲裁出的生效路径剥离前缀，`target.stripPrefix` 对该 transport 不产生额外效果。生效路径由 `scope` 决定：`standard` 是 `/plugins/{id}/...`，`stealth` 是插件声明的全局路径；`match.aliases` 也是独立的生效路径。
 - `target.type` 决定端口来源，见 §4.3。
 - **不要省略 `fallback` 块**：源生成反序列化器会把缺失的引用类型属性写成 `null`，模型虽已在读取时兜底为空配置，但显式写 `"fallback": {}` 是最安全的模板。
+
+### 4.2b 入口引导（`entry`）：上游用一次性令牌保护首页时
+
+有些上游工作台（实测 `dsh`）只接受带**一次性引导令牌**的首页请求：令牌每进程随机生成、不可配置、不可关闭，且只出现在子进程 stdout 的一行里。平台透明转发时浏览器永远拿不到令牌，裸访问 `/plugins/{id}/` 会永久 401。
+
+平台为此提供可选契约：
+
+```jsonc
+"entry": {
+  "enabled": true,           // 缺省 false，老清单行为不变
+  "bootstrapPath": "/entry", // 相对插件分配端口（即控制面）
+  "timeoutMs": 3000
+}
+```
+
+工作方式：
+
+1. 平台转发到挂载根，上游返回 **401**；
+2. 平台向插件控制面 `GET http://127.0.0.1:<分配端口><bootstrapPath>`，带 `X-LWT-Internal-Secret`；
+3. 插件返回 `{ "ok": true, "url": "/?token=…" }`；
+4. 平台以 **303** 重定向到 `<挂载前缀>/?token=…`；
+5. 上游自己用令牌换会话 Cookie，再 303 回 `./`（平台保留裸相对地址，浏览器按已挂载目录解析）。
+
+约束（平台已实现，插件无需关心）：
+
+| 约束 | 原因 |
+| :--- | :--- |
+| 只引导挂载根、只 GET | 其他路径的 401 是真实接口鉴权结果 |
+| 请求已带 `token` 时不再引导 | 防无限重定向环 |
+| 目标与当前请求相同则不重定向 | 第二道防环 |
+| 控制面未实现 / 超时 / 格式非法 → 放行原始 401 | 平台故障不得伪装成鉴权失败 |
+
+> **`bootstrapPath` 必须留在鉴权内**（不要加入 `publicPaths`）：它返回的令牌就是该上游的唯一凭据。
 
 ### 4.3 `target.type` 端口来源与 `upstreamHost` 判定表
 
@@ -199,20 +232,20 @@ public static void RegisterRoute(string pathPrefix, IngressRouteEntry entry)
 
 ### 4.5 已知边界（明确不支持）
 
-- **仅解析标准命名空间**：策略解析器固定按 `/plugins/{id}` 构造挂载前缀，只解析 `subpath_proxy` 路由；`scope: "stealth"` 的混淆别名路径不会命中。
-- **`match.aliases` / `match.headers` 不参与解析**：子路径反代只按 `match.path` + `match.pathType`（`Prefix` / `Exact`）匹配，别名与请求头条件被忽略。
+- **解析器与中间件同口径**：策略解析器复用中间件的 `ResolveEffectivePaths` 与仲裁胜出的 `MatchedPath`，因此 `scope: "stealth"` 的全局路径、`match.aliases` 的别名路径都会正确解析为剥前缀基准；两条规则不再各自推断。
+- **`match.headers` 不参与解析**：子路径反代只按生效路径匹配（`Prefix` / `Exact`），请求头条件由中间件在仲裁阶段使用，解析器不再重复判断。
 - **策略解析失败显式 502，绝不静默回退**：胜出路由已是 `subpath_proxy`，但插件未声明 Ingress、端口未分配或无匹配路由时，平台返回 502 与 JSON 错误体，**不会**落回普通反代——否则会静默丢失剥前缀与改写语义。
 - **非 http(s) 目标降级**：`target.destination` 的 scheme 仅接受 `http://` / `https://`；`ftp://`、`ws://`、`file://` 等一律降级为 `http://127.0.0.1:{port}`，未写 scheme 时补全为 `http://`。
 - **`rewrite.bodyRootRelative` 为保留字段**：当前无实现，写死根相对路径的上游不能靠它补救。
 - **默认 100 秒空闲超时**：YARP 的 `ActivityTimeout` 默认为 100s，完全空闲（无任何字节）的 SSE 长连接会被取消；需要更长空闲窗口的插件必须自行发送心跳注释帧。
 - **响应已开始写出时跳过改写**：响应不缓冲（`AllowResponseBuffering = false`），SSE 与流式响应逐块透传；一旦头部已提交，`Set-Cookie` / `Location` 不再改写。
-- **裸相对 `Location` 被移除而非重定基**：形如 `next`、`../x` 的裸相对跳转无法证明仍位于挂载前缀之下，实现会直接移除该 `Location` 头，而不是尝试拼接或重定基。
+- **裸相对 `Location` 原样保留**：形如 `.`、`./`、`next`、`../x` 的裸相对跳转由浏览器以当前（已挂载）目录为基址解析，本身就是正确的；删除它会让页面停在原处（dsh 的启动令牌交换返回 `Location: ./`）。绝对 URI 若 authority 与目标不符则移除该头。
 
 ### 4.6 与 `http_reverse_proxy` 的差异
 
 | 维度 | `http_reverse_proxy` | `subpath_proxy` |
 | :--- | :--- | :--- |
-| 前缀剥离 | 无剥离保证（`stripPrefix` 仅在部分分支生效） | 总是剥离 `/plugins/{id}` 挂载前缀 |
+| 前缀剥离 | 无剥离保证（`stripPrefix` 仅在部分分支生效） | 总是剥离中间件仲裁出的生效路径（standard / stealth / alias） |
 | WebSocket | 不支持 Upgrade 升级 | 原生转发 101，HTTP 与 WS 共用同一路由 |
 | 响应改写 | 不改写任何响应头或响应体 | 可按声明改写 `Set-Cookie` 的 `Path` 与 `Location` |
 
