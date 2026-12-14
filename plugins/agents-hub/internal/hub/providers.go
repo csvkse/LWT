@@ -239,6 +239,17 @@ func (s *Server) handleProviderActivate(w http.ResponseWriter, r *http.Request) 
 				failures = append(failures, agent+": "+err.Error())
 				continue
 			}
+			if agent == provider.AgentClaude && keys[profile.ID] != "" {
+				_ = provider.EnsureClaudeOnboarding(path)
+			}
+			// dsh keeps its key in a separate secrets.json, so the rendered
+			// config carries no credential and the secret needs its own write.
+			if agent == provider.AgentDsh && keys[profile.ID] != "" {
+				if err := provider.WriteDshSecret(path, keys[profile.ID]); err != nil {
+					failures = append(failures, agent+": secrets.json: "+err.Error())
+					continue
+				}
+			}
 			applied = append(applied, path)
 		}
 
@@ -329,6 +340,25 @@ func (s *Server) resolveTargets() provider.TargetSet {
 	targets := provider.DefaultTargets(os.Getenv("HOME"))
 
 	volume := strings.TrimSpace(cfg.CloudcliVolume)
+	if volume == "" {
+		// The platform projects the referenced volume's path, so a plugin that
+		// declares cloudcli in storage.volumeRefs needs no manual setting.
+		volume = strings.TrimSpace(os.Getenv("LWT_VOLUME_CLOUDCLI"))
+	}
+	if volume == "" && s.cfg.VolumeDir != "" {
+		// Auto-detect sibling CloudCLI volume inside the same LWT container so
+		// operators do not have to configure cloudcliVolume manually before
+		// CloudCLI's Claude Code can see activated provider credentials.
+		for _, candidate := range []string{
+			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "cloudcli"),
+			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "cloudcli"),
+		} {
+			if info, err := os.Stat(filepath.Join(candidate, "home")); err == nil && info.IsDir() {
+				volume = candidate
+				break
+			}
+		}
+	}
 	if volume != "" {
 		// Mirror the layout the CloudCLI plugin actually launches with:
 		// home/.claude (CLAUDE_CONFIG_DIR), home/.codex (CODEX_HOME),
@@ -338,6 +368,27 @@ func (s *Server) resolveTargets() provider.TargetSet {
 			targets[provider.AgentClaude] = filepath.Join(home, ".claude", "settings.json")
 			targets[provider.AgentCodex] = filepath.Join(home, ".codex", "config.toml")
 			targets[provider.AgentOpencode] = filepath.Join(home, ".config", "opencode", "opencode.json")
+		}
+	}
+
+	// dsh keeps its config inside the plugin volume. The platform-projected path
+	// is authoritative; the sibling lookup covers a container where the env var
+	// was not projected (older host, manual launch).
+	dshVolume := strings.TrimSpace(os.Getenv("LWT_VOLUME_DSH"))
+	if dshVolume == "" && s.cfg.VolumeDir != "" {
+		for _, candidate := range []string{
+			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "dsh"),
+			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "dsh"),
+		} {
+			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+				dshVolume = candidate
+				break
+			}
+		}
+	}
+	if dshVolume != "" {
+		if info, err := os.Stat(dshVolume); err == nil && info.IsDir() {
+			targets[provider.AgentDsh] = filepath.Join(dshVolume, "config.json")
 		}
 	}
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
@@ -16,6 +17,51 @@ public static class PluginStandardEnvBuilder
         string pluginDir,
         int? port,
         IReadOnlyDictionary<string, string>? extraEnv)
+        => BuildStandardEnv(manifest, pluginDir, port, extraEnv, extraPorts: null);
+
+    /// <summary>
+    /// 把平台分配好的具名内部端口投影为环境变量字典，供调用方并入 <c>extraEnv</c>。
+    /// 键名：声明了 <c>env</c> 用声明值，否则为 <c>PORT_&lt;NAME 大写&gt;</c>；
+    /// 同时提供带命名空间的稳定别名 <c>LWT_PLUGIN_PORT_&lt;NAME 大写&gt;</c>。
+    /// </summary>
+    /// <param name="manifest">插件清单，用于读取每个端口的自定义 <c>env</c> 名。</param>
+    /// <param name="extraPorts">具名内部端口的实际端口值；null 或空时返回空字典。</param>
+    public static Dictionary<string, string> BuildExtraPortEnv(
+        PluginManifest manifest,
+        IReadOnlyDictionary<string, int>? extraPorts)
+    {
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (extraPorts is not { Count: > 0 })
+        {
+            return env;
+        }
+
+        foreach (var (name, value) in extraPorts)
+        {
+            var upper = name.ToUpperInvariant();
+            var declared = manifest.Network?.ExtraPorts?
+                .FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            var key = string.IsNullOrWhiteSpace(declared?.Env) ? $"PORT_{upper}" : declared!.Env!;
+            var text = value.ToString(CultureInfo.InvariantCulture);
+            env[key] = text;
+            env[$"LWT_PLUGIN_PORT_{upper}"] = text;
+        }
+
+        return env;
+    }
+
+    /// <summary>
+    /// 构建标准环境变量，并把平台分配好的具名内部端口注入环境。
+    /// 键名：声明了 <c>env</c> 用声明值，否则为 <c>PORT_&lt;NAME 大写&gt;</c>。
+    /// 同时注入 <c>LWT_PLUGIN_PORT_&lt;NAME 大写&gt;</c> 作为带命名空间的稳定别名。
+    /// </summary>
+    /// <param name="extraPorts">具名内部端口的实际分配；null 或空表示插件未声明。</param>
+    public static Dictionary<string, string> BuildStandardEnv(
+        PluginManifest manifest,
+        string pluginDir,
+        int? port,
+        IReadOnlyDictionary<string, string>? extraEnv,
+        IReadOnlyDictionary<string, int>? extraPorts)
     {
         // 跨语言通用持久化架构：物理隔离数据卷与代码目录 (Code vs Volume Separation)
         string volumeDir;
@@ -34,6 +80,13 @@ public static class PluginStandardEnvBuilder
         }
 
         var stateDir = Path.Combine(volumeDir, "state");
+        // 数据卷父目录：同级插件的卷都住在这里，VolumeRefs 与 LWT_VOLUMES_ROOT 都以它为基。
+        var volumesRoot = Path.GetDirectoryName(volumeDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (string.IsNullOrEmpty(volumesRoot))
+        {
+            volumesRoot = "/app/data/plugins_data/volumes";
+        }
+
         try
         {
             Directory.CreateDirectory(volumeDir);
@@ -53,10 +106,38 @@ public static class PluginStandardEnvBuilder
             ["LWT_DATA_DIR"] = volumeDir, // 兼容历史别名
             ["LWT_SQLITE_PATH"] = Path.Combine(volumeDir, "data.db"),
             ["LWT_KV_PATH"] = Path.Combine(volumeDir, "kv.db"),
+            ["LWT_VOLUMES_ROOT"] = volumesRoot,
             ["HOST"] = "127.0.0.1",
             ["BIND_IP"] = "127.0.0.1",
             ["BIND_ADDRESS"] = "127.0.0.1"
         };
+
+        // 数据根族：宿主统一数据根下的共享目录约定（works / .agents）。
+        var sharedDataRoot = Environment.GetEnvironmentVariable("LWT_DATA_ROOT");
+        if (string.IsNullOrWhiteSpace(sharedDataRoot))
+        {
+            sharedDataRoot = "/data/lwt";
+        }
+
+        dict["LWT_DATA_ROOT"] = sharedDataRoot;
+        dict["LWT_WORKSPACES_ROOT"] = WithDefault(
+            Environment.GetEnvironmentVariable("LWT_WORKSPACES_ROOT"),
+            Path.Combine(sharedDataRoot, "works"));
+        dict["LWT_AGENTS_ROOT"] = WithDefault(
+            Environment.GetEnvironmentVariable("LWT_AGENTS_ROOT"),
+            Path.Combine(sharedDataRoot, ".agents"));
+
+        // 同级插件卷引用：cloudcli -> LWT_VOLUME_CLOUDCLI。
+        foreach (var refId in manifest.Storage?.VolumeRefs ?? [])
+        {
+            var sanitized = SanitizeVolumeRefId(refId);
+            if (sanitized is null)
+            {
+                continue;
+            }
+
+            dict[$"LWT_VOLUME_{sanitized.ToUpperInvariant()}"] = Path.Combine(volumesRoot, sanitized);
+        }
 
         if (manifest.Layout != null)
         {
@@ -98,6 +179,9 @@ public static class PluginStandardEnvBuilder
         dict["LWT_PLUGIN_INGRESS_PREFIX"] = $"/plugins/{manifest.Id}";
         dict["LWT_INGRESS_PREFIX"] = $"/plugins/{manifest.Id}"; // 兼容标准别名
 
+        // 可信 Host 列表：插件内嵌服务（Vite/Next/Go 等）常按 Host 校验，需知道宿主的三种入口形态。
+        dict["LWT_TRUSTED_HOSTS"] = BuildTrustedHosts(hostPublicIp, hostExternalPort, hostInternalPort);
+
         // 维度 3: 硬件与操作系统特权能力
         dict["LWT_HOST_OS"] = OperatingSystem.IsLinux() ? "linux" : (OperatingSystem.IsWindows() ? "windows" : "macos");
         dict["LWT_HOST_DISTRO"] = PluginManager.DetectCurrentDistroKey();
@@ -118,6 +202,12 @@ public static class PluginStandardEnvBuilder
             dict["ASPNETCORE_URLS"] = $"http://127.0.0.1:{port.Value}";
         }
 
+        // 具名内部端口（插件自报的第二/第三监听，如子进程数据面）。
+        foreach (var (key, value) in BuildExtraPortEnv(manifest, extraPorts))
+        {
+            dict[key] = value;
+        }
+
         if (manifest.Environment != null)
         {
             foreach (var (k, v) in manifest.Environment) dict[k] = v;
@@ -128,6 +218,84 @@ public static class PluginStandardEnvBuilder
             foreach (var (k, v) in extraEnv) dict[k] = v;
         }
 
+        // 让所有插件子进程都能找到平台发布的 agent shim（claude/codex 等）。
+        PrependAgentShimPath(dict);
+
         return dict;
     }
+
+    /// <summary>Linux 上把 <c>/root/.local/bin</c> 前插到 <c>PATH</c>；已有该段或非 Linux 时保持原样。</summary>
+    private static void PrependAgentShimPath(Dictionary<string, string> env)
+    {
+        const string shimDir = "/root/.local/bin";
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        var path = env.TryGetValue("PATH", out var declared) && !string.IsNullOrWhiteSpace(declared)
+            ? declared
+            : Environment.GetEnvironmentVariable("PATH") ?? "";
+
+        var parts = path.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Any(p => string.Equals(p, shimDir, StringComparison.Ordinal)))
+        {
+            env["PATH"] = path;
+            return;
+        }
+
+        env["PATH"] = path.Length == 0 ? shimDir : shimDir + ":" + path;
+    }
+
+    /// <summary>去重后拼装 <c>host:port</c> 形式的可信 Host 列表，空段直接跳过。</summary>
+    private static string BuildTrustedHosts(string publicIp, string externalPort, string internalPort)
+    {
+        var hosts = new List<string>(4);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Add(string host, string port)
+        {
+            if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(port))
+            {
+                return;
+            }
+
+            var entry = $"{host}:{port}";
+            if (seen.Add(entry))
+            {
+                hosts.Add(entry);
+            }
+        }
+
+        Add(publicIp, externalPort);
+        Add(publicIp, internalPort);
+        Add("127.0.0.1", externalPort);
+        Add("localhost", externalPort);
+
+        return string.Join(',', hosts);
+    }
+
+    /// <summary>清洗卷引用 ID：仅保留字母、数字、<c>-</c>、<c>_</c>；清洗后为空则返回 null。</summary>
+    private static string? SanitizeVolumeRefId(string? refId)
+    {
+        if (string.IsNullOrWhiteSpace(refId))
+        {
+            return null;
+        }
+
+        var buffer = new System.Text.StringBuilder(refId.Length);
+        foreach (var ch in refId)
+        {
+            if (char.IsLetterOrDigit(ch) || ch == '-' || ch == '_')
+            {
+                buffer.Append(ch);
+            }
+        }
+
+        return buffer.Length == 0 ? null : buffer.ToString();
+    }
+
+    /// <summary>返回非空的环境值，否则返回默认值。</summary>
+    private static string WithDefault(string? value, string fallback)
+        => string.IsNullOrWhiteSpace(value) ? fallback : value;
 }

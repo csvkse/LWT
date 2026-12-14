@@ -60,17 +60,40 @@ export const NAV_GROUPS = [
 ];
 
 /**
- * 移动端底部导航（5 个一级目的地，Hick 定律：24 项导航降为 5 项）。
+ * 移动端底部导航（4 个一级目的地，Hick 定律：21 项导航降为 4 项）。
  *
- * collection 型条目进入分组集合页（/ops、/network 等），集合页再列出该组 children；
- * direct 型条目直接进入对应视图。
+ * direct 型条目直达对应视图；matches 列出该目的地收纳的二级路径，
+ * 保证在子页面时底部 Tab 仍保持激活。collection 型条目进入分组集合页。
  */
 export const PRIMARY_TABS = [
   { key: 'overview', label: '概览', icon: 'home', path: '/', kind: 'direct' },
-  { key: 'terminal', label: '终端', icon: 'terminal', path: '/terminal', kind: 'direct' },
-  { key: 'files', label: '文件', icon: 'folder', path: '/files', kind: 'direct' },
-  { key: 'ops', label: '运维', icon: 'ops', path: '/ops', kind: 'collection', groupKey: 'ops' },
-  { key: 'network', label: '网络', icon: 'network', path: '/network', kind: 'collection', groupKey: 'network' },
+  {
+    key: 'apps',
+    label: '应用',
+    icon: 'puzzle',
+    path: '/plugins',
+    kind: 'direct',
+    matches: ['/plugins', '/workflows', '/schedules', '/transcode'],
+  },
+  {
+    key: 'terminal',
+    label: '终端',
+    icon: 'terminal',
+    path: '/terminal',
+    kind: 'direct',
+    matches: ['/terminal', '/files', '/commands', '/remote-hosts'],
+  },
+  {
+    key: 'system',
+    label: '系统',
+    icon: 'sliders',
+    path: '/system',
+    kind: 'direct',
+    matches: [
+      '/system', '/services', '/gateway', '/frp', '/easytier', '/keys', '/history', '/logs',
+      '/mounts', '/backup-sync', '/ops', '/network', '/storage', '/security',
+    ],
+  },
 ];
 
 /** 按 key 查找导航分组。 */
@@ -94,7 +117,10 @@ export function findParentGroup(path) {
 /** 判断移动端 tab 是否为当前激活项。 */
 export function isTabActive(tab, path) {
   if (!tab) return false;
-  if (tab.kind === 'direct') return path === tab.path;
+  if (tab.kind === 'direct') {
+    if (path === tab.path) return true;
+    return Array.isArray(tab.matches) ? tab.matches.includes(path) : false;
+  }
   if (path === tab.path) return true;
   return groupContainsPath(findGroup(tab.groupKey), path);
 }

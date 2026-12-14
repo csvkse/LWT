@@ -17,6 +17,7 @@ namespace LinuxWebTool.Infrastructure.Features.Plugins.Adapters;
 [JsonSerializable(typeof(PluginOperationDto))]
 [JsonSerializable(typeof(NativeProcessResult))]
 [JsonSerializable(typeof(List<PluginOperationDto>))]
+[JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(Dictionary<string, object>))]
 [JsonSerializable(typeof(PluginSystemModeDto))]
@@ -28,7 +29,10 @@ namespace LinuxWebTool.Infrastructure.Features.Plugins.Adapters;
 [JsonSerializable(typeof(PluginRuntime))]
 [JsonSerializable(typeof(PluginState))]
 [JsonSerializable(typeof(PluginNetworkConfig))]
+[JsonSerializable(typeof(PluginExtraPortConfig))]
+[JsonSerializable(typeof(IReadOnlyList<PluginExtraPortConfig>))]
 [JsonSerializable(typeof(PluginIngressConfig))]
+[JsonSerializable(typeof(IngressControlPlaneConfig))]
 [JsonSerializable(typeof(PluginIngressRoute))]
 [JsonSerializable(typeof(List<PluginIngressRoute>))]
 [JsonSerializable(typeof(IReadOnlyList<PluginIngressRoute>))]
@@ -100,6 +104,14 @@ namespace LinuxWebTool.Infrastructure.Features.Plugins.Adapters;
 [JsonSerializable(typeof(PluginUserPrefUpdateRequest))]
 [JsonSerializable(typeof(WorkspaceUiPrefUpdateRequest))]
 [JsonSerializable(typeof(PluginPreferencesBundleDto))]
+[JsonSerializable(typeof(PluginConfigDocumentDto))]
+[JsonSerializable(typeof(PluginConfigUpdateRequest))]
+[JsonSerializable(typeof(PluginConfigUpdateResponse))]
+[JsonSerializable(typeof(PluginEnvProfileSummaryDto))]
+[JsonSerializable(typeof(List<PluginEnvProfileSummaryDto>))]
+[JsonSerializable(typeof(PluginEnvProfileUpsertRequest))]
+[JsonSerializable(typeof(Dictionary<string, bool>))]
+[JsonSerializable(typeof(Dictionary<string, System.Text.Json.JsonElement>))]
 internal partial class PluginJsonContext : JsonSerializerContext
 {
 }

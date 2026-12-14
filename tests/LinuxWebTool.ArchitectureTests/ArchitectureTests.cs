@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
+using LinuxWebTool.Contracts.Features.Plugins.Contracts;
+using LinuxWebTool.Infrastructure.Features.Plugins.Adapters;
 using Xunit;
 
 namespace LinuxWebTool.ArchitectureTests;
@@ -1276,9 +1278,29 @@ public class ArchitectureTests
         // 3. GoRuntimeAdapter 必须实现 IRuntimeAdapter 并采用 JIT 增量编译，严禁直接使用导致子进程泄漏的 go run
         Assert.Contains("class GoRuntimeAdapter : IRuntimeAdapter", adaptersContent);
         Assert.Contains(".source.stamp", adaptersContent);
-        Assert.Contains("build -ldflags", adaptersContent);
         Assert.Contains("FindGoExecutable", adaptersContent);
         Assert.DoesNotContain("\"run\"", adaptersContent.Split("class GoRuntimeAdapter")[1]);
+
+        // 3.1 strip 档位改为行为断言：开发态保留符号，发布态才 strip（不再锁死源码字符串）
+        var devArgs = GoRuntimeAdapter.BuildGoBuildArguments("/cache/out", "./cmd/demo", GoBuildProfile.Development);
+        var relArgs = GoRuntimeAdapter.BuildGoBuildArguments("/cache/out", "./cmd/demo", GoBuildProfile.Release);
+        Assert.DoesNotContain("-s", devArgs);
+        Assert.DoesNotContain("-w", devArgs);
+        Assert.DoesNotContain("-ldflags", devArgs);
+        Assert.Contains("-ldflags \"-s -w\"", relArgs);
+
+        // 3.2 目标平台守卫必须在编译路径上被实际调用（行为断言，跨平台默认拒绝）
+        Assert.Contains("EnsureLocalBuildSupported(manifest)", adaptersContent);
+        Assert.False(GoRuntimeAdapter.CanBuildLocally("linux", "windows"));
+        Assert.Throws<PluginTargetPlatformUnsupportedException>(() =>
+            GoRuntimeAdapter.EnsureLocalBuildSupported(new PluginManifest
+            {
+                Id = "arch042-cross-platform",
+                Name = "arch042-cross-platform",
+                Runtime = PluginRuntime.Go,
+                Entrypoint = "cmd/main.go",
+                Build = new PluginBuildSpec { TargetOs = "linux" }
+            }));
 
         // 4. 单文件扩展头部解析器必须支持 .go 扩展名与 go/golang 运行时标识
         Assert.Contains("\".go\"", parserContent);
@@ -1421,9 +1443,14 @@ public class ArchitectureTests
         var goAdapterFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins", "Adapters", "GoRuntimeAdapter.cs");
         Assert.True(File.Exists(goAdapterFile), "GoRuntimeAdapter.cs 必须存在");
         var goAdapterContent = File.ReadAllText(goAdapterFile);
-        Assert.Contains("buildTarget = string.IsNullOrEmpty(targetDir) || targetDir == \".\" ? \"./.\" : $\"./{targetDir}\"", goAdapterContent);
-        Assert.Contains("Arguments = $\"build -ldflags \\\"-s -w\\\" -o \\\"{targetBinary}\\\" {buildTarget}\"", goAdapterContent);
+        // 语义断言：编译目标必须是相对包目录（以 ./ 开头），禁止单文件编译丢失兄弟符号。
+        Assert.Contains("buildTarget = string.IsNullOrEmpty(relDir) || relDir == \".\" ? \"./.\" : $\"./{relDir}\"", goAdapterContent);
         Assert.DoesNotContain("buildTarget = entry", goAdapterContent);
+
+        // 行为断言：构造出的参数必须携带 ./ 前缀的包目录，且不再对本门禁绑定 strip 标志语义。
+        var buildArgs = GoRuntimeAdapter.BuildGoBuildArguments("/cache/out", "./cmd/socks5-proxy", GoBuildProfile.Release);
+        Assert.Contains("-o \"/cache/out\" ./cmd/socks5-proxy", buildArgs);
+        Assert.DoesNotContain(".go", buildArgs);
 
         // 2. SOCKS5 代理微服务核心实现检验 (三维安全架构)
         var socksDir = Path.Combine(RepoRoot, "plugins", "socks5-proxy");
@@ -1570,14 +1597,21 @@ public class ArchitectureTests
         Assert.Contains("[HttpGet(\"{id}/Port/Check\")]", ctrlContent);
         Assert.Contains("[HttpPost(\"{id}/Port/Switch\")]", ctrlContent);
 
-        // 4. 验证前端组件具备快速切换端口交互
+        // 4. 验证前端组件具备快速切换端口交互（按钮在 PluginCard，换端动作由 PluginsView 统一编排）
         var cardFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "components", "plugins", "PluginCard.js");
         var modalFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "components", "plugins", "PluginPortSwitchModal.js");
         Assert.True(File.Exists(modalFile), "PluginPortSwitchModal.js 必须存在");
         var cardContent = File.ReadAllText(cardFile);
         var modalContent = File.ReadAllText(modalFile);
         Assert.Contains("'switch-port'", cardContent);
-        Assert.Contains("handleSwitchPort", cardContent);
+        Assert.Contains("切换监听端口", cardContent);
+
+        var pluginsViewFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "views", "PluginsView.js");
+        Assert.True(File.Exists(pluginsViewFile), "PluginsView.js 必须存在");
+        var pluginsViewContent = File.ReadAllText(pluginsViewFile);
+        Assert.Contains("function openPortSwitch(", pluginsViewContent);
+        Assert.Contains("@switch-port=\"openPortSwitch(", pluginsViewContent);
+
         Assert.Contains("applyRecommended", modalContent);
         Assert.Contains("checkResult", modalContent);
     }
@@ -2058,12 +2092,26 @@ public class ArchitectureTests
         var configContent = File.ReadAllText(configFile);
         Assert.Contains("setEnabled: (id, enabled) => `/Plugins/${encodeURIComponent(id)}/SetEnabled${typeof enabled === 'boolean' ? `?enabled=${enabled}` : ''}`", configContent);
 
-        // 6. 前端 PluginCard.js 必须为 OneShot 脚本提供专属运行按钮 handleExecute
+        // 6. 前端必须为 OneShot 脚本提供专属运行入口：
+        //    PluginCard 只负责主 CTA（kind: 'run'）并 emit action，执行动作由 PluginActionModal.handleExecute 承载
         var cardFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "components", "plugins", "PluginCard.js");
         Assert.True(File.Exists(cardFile), "PluginCard.js 必须存在");
         var cardContent = File.ReadAllText(cardFile);
-        Assert.Contains("handleExecute", cardContent);
-        Assert.Contains("<span>运行</span>", cardContent);
+        Assert.Contains("isOneShot", cardContent);
+        Assert.Contains("kind: 'run'", cardContent);
+        Assert.Contains("emit('action', { plugin: props.plugin, action: act })", cardContent);
+
+        var actionModalFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "components", "plugins", "PluginActionModal.js");
+        Assert.True(File.Exists(actionModalFile), "PluginActionModal.js 必须存在");
+        var actionModalContent = File.ReadAllText(actionModalFile);
+        Assert.Contains("function handleExecute()", actionModalContent);
+        Assert.Contains("@click=\"handleExecute()\"", actionModalContent);
+
+        // 视图必须真正接线 action 事件，防止门禁假绿
+        var pluginsViewFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "views", "PluginsView.js");
+        var pluginsViewContent = File.ReadAllText(pluginsViewFile);
+        Assert.Contains("function openAction(", pluginsViewContent);
+        Assert.Contains("@action=\"openAction(", pluginsViewContent);
 
         // 7. MCP Bridge 编译器 policy.go 必须支持 Opt-Out 自动选择全部工具
         var policyFile = Path.Combine(RepoRoot, "plugins", "mcp-bridge", "internal", "catalog", "policy.go");
@@ -2247,10 +2295,18 @@ public class ArchitectureTests
         Assert.Contains("finalManifest.Network == null && oldManifest?.Network != null", pmContent);
 
         // 5. 验证 PluginWebviewModal.js 具备 postMessage 广播通道下发
+        //    广播载荷由 usePluginIframeBridge composable 统一投递，Modal 只负责在 iframe load 时调用
         var webviewModalFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "components", "plugins", "PluginWebviewModal.js");
         var webviewContent = File.ReadAllText(webviewModalFile);
-        Assert.Contains("LWT_PLUGIN_ENV", webviewContent);
+        Assert.Contains("usePluginIframeBridge", webviewContent);
         Assert.Contains("handleIframeLoad", webviewContent);
+        Assert.Contains("postPluginEnv(", webviewContent);
+
+        var bridgeFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "composables", "usePluginIframeBridge.js");
+        Assert.True(File.Exists(bridgeFile), "usePluginIframeBridge.js 必须存在");
+        var bridgeContent = File.ReadAllText(bridgeFile);
+        Assert.Contains("LWT_PLUGIN_ENV", bridgeContent);
+        Assert.Contains("iframeWindow.postMessage(", bridgeContent);
     }
 
     [Fact]
@@ -2319,10 +2375,15 @@ public class ArchitectureTests
         Assert.Contains("id=\"pill-all\" onclick=\"applyPreset('all')\"", uiContent);
         Assert.Contains("id=\"client-pill-lan\" onclick=\"applyClientPreset('lan')\"", uiContent);
 
-        // 4. 验证 PluginWebviewModal.js 下发宿主主机名
+        // 4. 验证 PluginWebviewModal.js 下发宿主主机名（载荷由 usePluginIframeBridge composable 组装）
         var webviewModalFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "components", "plugins", "PluginWebviewModal.js");
         var webviewContent = File.ReadAllText(webviewModalFile);
-        Assert.Contains("hostname: window.location.hostname", webviewContent);
+        Assert.Contains("usePluginIframeBridge", webviewContent);
+
+        var bridgeFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "composables", "usePluginIframeBridge.js");
+        Assert.True(File.Exists(bridgeFile), "usePluginIframeBridge.js 必须存在");
+        var bridgeContent = File.ReadAllText(bridgeFile);
+        Assert.Contains("hostname: window.location.hostname", bridgeContent);
     }
 
     [Fact]
@@ -2901,5 +2962,150 @@ public class ArchitectureTests
         Assert.Contains("幽灵遥测", docText);
         Assert.Contains("15888", docText);
         Assert.Contains("IsPortAvailable", docText);
+    }
+
+    // §12.2 防回归门禁：杀软误报（socks5-forwarder）根因的行为级锁，替代源码字符串锁。
+    [Fact]
+    public void LinuxArch086_Go构建目标平台守卫与跨平台本地编译拒绝门禁()
+    {
+        var goAdapterFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins", "Adapters", "GoRuntimeAdapter.cs");
+        var goAdapterContent = File.ReadAllText(goAdapterFile);
+
+        // 1. 行为断言：targetOs=linux + hostOs=windows，未开逃生门时必须拒绝本地编译
+        Assert.False(GoRuntimeAdapter.CanBuildLocally("linux", "windows"), "跨平台目标默认禁止本地编译");
+        Assert.False(GoRuntimeAdapter.CanBuildLocally("linux", "darwin", allowCrossPlatformBuild: false));
+        Assert.True(GoRuntimeAdapter.CanBuildLocally("linux", "linux"));
+        Assert.True(GoRuntimeAdapter.CanBuildLocally("linux", "windows", allowCrossPlatformBuild: true));
+
+        // 2. 守卫必须抛专用异常且不落盘（异常发生在任何 directory/file 创建之前）
+        var crossManifest = new PluginManifest
+        {
+            Id = "arch086-cross-platform",
+            Name = "arch086-cross-platform",
+            Runtime = PluginRuntime.Go,
+            Entrypoint = "cmd/main.go",
+            Build = new PluginBuildSpec { TargetOs = "linux" }
+        };
+        if (!string.Equals(GoRuntimeAdapter.ResolveHostOs(), "linux", StringComparison.OrdinalIgnoreCase))
+        {
+            var ex = Assert.Throws<PluginTargetPlatformUnsupportedException>(() => GoRuntimeAdapter.EnsureLocalBuildSupported(crossManifest));
+            Assert.Equal("linux", ex.TargetOs);
+            Assert.Equal(GoRuntimeAdapter.ResolveHostOs(), ex.HostOs);
+        }
+
+        // 3. 逃生门只来自显式环境变量/参数，源码不得静默放开
+        Assert.Contains("LWT_ALLOW_CROSS_PLATFORM_PLUGIN_BUILD", goAdapterContent);
+        Assert.Contains("EnsureLocalBuildSupported(manifest)", goAdapterContent);
+    }
+
+    [Fact]
+    public void LinuxArch087_Go产物命名必须锚定插件ID而非泛名app()
+    {
+        var goAdapterFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins", "Adapters", "GoRuntimeAdapter.cs");
+        var goAdapterContent = File.ReadAllText(goAdapterFile);
+
+        var manifest = new PluginManifest { Id = "socks5-forwarder", Name = "socks5-forwarder", Runtime = PluginRuntime.Go, Entrypoint = "cmd/main.go" };
+
+        // 1. Windows 产物必须是 {manifest.Id}.exe，不得为 app.exe
+        Assert.Equal("socks5-forwarder.exe", GoRuntimeAdapter.ResolveBinaryFileName(manifest, isWindows: true));
+        Assert.Equal("socks5-forwarder", GoRuntimeAdapter.ResolveBinaryFileName(manifest, isWindows: false));
+        Assert.NotEqual("app.exe", GoRuntimeAdapter.ResolveBinaryFileName(manifest, isWindows: true));
+
+        // 2. 非法 ID 归一化后仍有确定文件名（不得回落为空串）
+        Assert.Equal("plugin.exe", GoRuntimeAdapter.ResolveBinaryFileName(new PluginManifest { Id = "///", Name = "invalid" }, isWindows: true));
+
+        // 3. 源码不得再硬编码 app.exe / "app"
+        Assert.DoesNotContain("\"app.exe\"", goAdapterContent);
+        Assert.Contains("ResolveBinaryFileName(manifest,", goAdapterContent);
+
+        // 4. 缓存目录必须按平台分片，避免多平台产物互相覆盖
+        Assert.Equal("linux-amd64", GoRuntimeAdapter.ResolveCacheDirectoryName("Linux", "AMD64"));
+        Assert.Contains("ResolveCacheDirectoryName(targetOs, goarch)", goAdapterContent);
+    }
+
+    [Fact]
+    public void LinuxArch088_Go构建缓存戳必须包含Sha256与Size完整性字段()
+    {
+        var goAdapterFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins", "Adapters", "GoRuntimeAdapter.cs");
+        var goAdapterContent = File.ReadAllText(goAdapterFile);
+
+        var sha = new string('b', 64);
+        var stamp = GoRuntimeAdapter.FormatStamp(987654321, sha, 4096);
+
+        // 1. 正例：三段式戳可解析，sha256 与 size 齐全
+        Assert.True(GoRuntimeAdapter.TryParseStamp(stamp, out var combined, out var parsedSha, out var size));
+        Assert.Equal(987654321, combined);
+        Assert.Equal(sha, parsedSha);
+        Assert.Equal(4096, size);
+
+        // 2. 反例：旧版仅 mtime 的单段戳、缺字段、坏 sha 长度都必须判定未命中
+        Assert.False(GoRuntimeAdapter.TryParseStamp("987654321", out _, out _, out _));
+        Assert.False(GoRuntimeAdapter.TryParseStamp($"987654321|{sha}|", out _, out _, out _));
+        Assert.False(GoRuntimeAdapter.TryParseStamp($"987654321|not-a-sha|4096", out _, out _, out _));
+        Assert.False(GoRuntimeAdapter.TryParseStamp(null, out _, out _, out _));
+
+        // 3. 缓存命中必须校验 SHA256（不能只看时间戳/长度）
+        Assert.Contains("ComputeFileSha256(targetBinary)", goAdapterContent);
+        Assert.Contains("recordedLength != length", goAdapterContent);
+    }
+
+    [Fact]
+    public void LinuxArch089_插件根目录必须来自配置或DataPaths且禁止硬编码()
+    {
+        var pluginMgrFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins", "PluginManager.cs");
+        var compositionFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "Composition", "ServiceCollectionExtensions.cs");
+        var pluginMgrContent = File.ReadAllText(pluginMgrFile);
+        var compositionContent = File.ReadAllText(compositionFile);
+
+        // 1. 组合根必须优先读取 Plugins:Root，并锚定到 DataPaths 根目录
+        Assert.Contains("configuration[\"Plugins:Root\"]", compositionContent);
+        Assert.Contains("ResolvePluginsRoot(configuration, dataPaths)", compositionContent);
+        Assert.Contains("dataPaths.Resolve(configured)", compositionContent);
+
+        // 2. PluginManager 必须接受显式注入的 pluginsRoot，并使用注入值
+        Assert.Contains("string? pluginsRoot", pluginMgrContent);
+        Assert.Contains("_pluginsRoot = string.IsNullOrWhiteSpace(pluginsRoot)", pluginMgrContent);
+        Assert.Contains("public string PluginsRoot => _pluginsRoot;", pluginMgrContent);
+
+        // 3. 禁止再以 contentRoot 拼 "data/plugins" 绕过配置（仅允许单点兜底构造函数，不得在组合根出现）
+        Assert.DoesNotContain("Path.Combine(contentRoot, \"data\", \"plugins\")", compositionContent);
+        Assert.DoesNotContain("Path.Combine(baseDir, \"data\", \"plugins\")", compositionContent);
+    }
+
+    [Fact]
+    public void LinuxArch090_仓库零追踪PE二进制与Go插件目标平台声明门禁()
+    {
+        // 1. 仓库内不得存在被 git 跟踪的 *.exe（防止再次提交 Windows PE 产物）
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "git",
+            ArgumentList = { "ls-files", "*.exe" },
+            WorkingDirectory = RepoRoot,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        string tracked;
+        try
+        {
+            using var proc = System.Diagnostics.Process.Start(psi);
+            Assert.NotNull(proc);
+            tracked = proc!.StandardOutput.ReadToEnd();
+            proc.WaitForExit(15000);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            // git 不可用的环境（离线压缩包/CI 沙箱）跳过该条，避免误报。
+            return;
+        }
+
+        var offenders = tracked
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(p => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        Assert.True(offenders.Length == 0,
+            "仓库不得追踪 *.exe（Windows PE 产物会触发杀软误报），请 git rm --cached 并加入 .gitignore: " + string.Join(", ", offenders));
     }
 }

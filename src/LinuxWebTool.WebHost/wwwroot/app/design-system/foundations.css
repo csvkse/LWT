@@ -97,3 +97,24 @@ code, kbd, pre, samp {
 .z-sheet { z-index: var(--z-sheet); }
 .z-toast { z-index: var(--z-toast); }
 .z-command { z-index: var(--z-command); }
+
+/* ---------- 全屏/模态固定定位防偏移（免疫父级 space-y/space-x 注入的 margin，FE-FIXED-OVERLAY-MARGIN） ---------- */
+.fixed.inset-0 {
+  margin: 0 !important;
+}
+
+/* ---------- 全屏独占/移动端抽屉锁定宿主滚动条，消除双滚动条与背景穿透 ---------- */
+html:has([data-fullscreen-overlay="true"]),
+html[data-fullscreen-overlay="true"],
+html:has([data-scroll-lock="true"]),
+html[data-scroll-lock="true"] {
+  overflow: hidden !important;
+  scrollbar-gutter: auto !important;
+}
+
+html:has([data-fullscreen-overlay="true"]) body,
+html[data-fullscreen-overlay="true"] body,
+html:has([data-scroll-lock="true"]) body,
+html[data-scroll-lock="true"] body {
+  overflow: hidden !important;
+}

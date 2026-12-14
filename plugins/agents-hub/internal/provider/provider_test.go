@@ -2,6 +2,9 @@ package provider
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -42,8 +45,8 @@ func TestNormalizeDefaultsAgentsAndKind(t *testing.T) {
 	if got.Kind != "anthropic" {
 		t.Errorf("kind = %q, want anthropic", got.Kind)
 	}
-	if len(got.Agents) != 3 {
-		t.Errorf("agents = %v, want all three", got.Agents)
+	if len(got.Agents) != 4 {
+		t.Errorf("agents = %v, want all four", got.Agents)
 	}
 }
 
@@ -254,5 +257,115 @@ func TestRenderOpenCodeKeepsVersionSegment(t *testing.T) {
 	}
 	if !strings.Contains(string(out), `"baseURL": "https://example.com/v1"`) {
 		t.Errorf("opencode baseURL must keep /v1:\n%s", out)
+	}
+}
+
+// dsh merges into config.json and never carries the key in that file.
+func TestRenderDshMergesAndOmitsKey(t *testing.T) {
+	existing := []byte(`{"workspacesRoot":"/data/lwt/works","trustedHosts":"example.com:5270"}`)
+	out, err := Render(AgentDsh, baseProfile(), "sk-test-key", existing)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(out, &root); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+	if root["workspacesRoot"] != "/data/lwt/works" {
+		t.Error("unrelated key lost")
+	}
+	if root["trustedHosts"] != "example.com:5270" {
+		t.Error("trustedHosts lost")
+	}
+	if root["deepseekBaseUrl"] != "https://example.com" {
+		t.Errorf("base url = %v, want https://example.com for an anthropic profile", root["deepseekBaseUrl"])
+	}
+	if root["defaultModel"] != "stable-code-latest" {
+		t.Errorf("defaultModel = %v", root["defaultModel"])
+	}
+	if root["modelProtocol"] != "anthropic" {
+		t.Errorf("modelProtocol = %v", root["modelProtocol"])
+	}
+	if strings.Contains(string(out), "sk-test-key") {
+		t.Error("api key written into config.json")
+	}
+}
+
+// An OpenAI-kind profile keeps the /v1 suffix its client appends itself.
+func TestRenderDshOpenAIKindKeepsVersion(t *testing.T) {
+	p := baseProfile()
+	p.Kind = "openai"
+	out, err := Render(AgentDsh, p, "", nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(out, &root); err != nil {
+		t.Fatal(err)
+	}
+	if root["deepseekBaseUrl"] != "https://example.com/v1" {
+		t.Errorf("base url = %v, want the /v1 suffix kept", root["deepseekBaseUrl"])
+	}
+	if root["modelProtocol"] != "openai" {
+		t.Errorf("modelProtocol = %v", root["modelProtocol"])
+	}
+}
+
+func TestRenderDshRejectsInvalidJSON(t *testing.T) {
+	if _, err := Render(AgentDsh, baseProfile(), "", []byte("{bad")); err == nil {
+		t.Fatal("invalid config.json accepted")
+	}
+}
+
+// The key lands in secrets.json, which also holds unrelated secrets.
+func TestWriteDshSecretMergesAndKeepsOtherKeys(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	secretPath := filepath.Join(dir, "secrets.json")
+	if err := os.WriteFile(secretPath, []byte(`{"bridgeToken":"keep-me"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteDshSecret(configPath, "sk-test-key"); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	raw, err := os.ReadFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("secrets.json is not JSON: %v", err)
+	}
+	if doc["bridgeToken"] != "keep-me" {
+		t.Error("bridgeToken lost")
+	}
+	if doc["deepseekApiKey"] != "sk-test-key" {
+		t.Errorf("deepseekApiKey = %v", doc["deepseekApiKey"])
+	}
+	info, err := os.Stat(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows has no POSIX permission bits; os.Chmod there only toggles the
+	// read-only attribute and the reported mode stays 0666.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("mode = %o, want 600", perm)
+		}
+	}
+}
+
+func TestWriteDshSecretCreatesFile(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "nested", "config.json")
+	if err := WriteDshSecret(configPath, "sk-test-key"); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "nested", "secrets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "sk-test-key") {
+		t.Errorf("key not written:\n%s", raw)
 	}
 }

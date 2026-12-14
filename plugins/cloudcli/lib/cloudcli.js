@@ -91,8 +91,22 @@ class CloudcliSupervisor {
       NODE_ENV: 'production'
     };
 
-    // CloudCLI shells out to `claude`; prefer the binary bundled with its own
-    // SDK so the container image needs no global CLI install.
+    // CloudCLI shells out to `claude` (both SDK subprocesses and the built-in
+    // Shell tab's `claude --resume`). Ensure the published shim directories
+    // (e.g. /root/.local/bin) are on PATH so `bash -c "claude ..."` always finds
+    // them, and set CLAUDE_CLI_PATH to the bundled binary.
+    const { SHIM_DIR_CANDIDATES } = require('./agents');
+    const userLocalBin = path.join(process.env.HOME || '/root', '.local', 'bin');
+    const pathEntries = (env.PATH || '').split(path.delimiter).filter(Boolean);
+    const prepend = [];
+    for (const dir of [userLocalBin, ...(SHIM_DIR_CANDIDATES || [])]) {
+      if (dir && !pathEntries.includes(dir) && fs.existsSync(dir)) {
+        prepend.push(dir);
+      }
+    }
+    if (prepend.length > 0) {
+      env.PATH = [...prepend, ...pathEntries].join(path.delimiter);
+    }
     const override = (config.claudeCliPathOverride || '').trim();
     const bundled = override ? (fs.existsSync(override) ? override : null) : runtime.findBundledClaude();
     if (bundled) {

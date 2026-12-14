@@ -520,25 +520,25 @@ export default defineComponent({
   },
   template: `
     <div class="flex flex-col gap-4">
-      <div class="flex items-center gap-2">
-        <PageHeader title="文件管理器" class="flex-1 min-w-0" />
+      <div class="flex items-center gap-2 flex-wrap">
+        <PageHeader title="文件管理器" class="hidden md:flex flex-1 min-w-0" />
 
         <!-- 仅在特权容器环境中显示目标切换开关 -->
-        <div v-if="isPrivilegedContainer" class="flex items-center bg-surface-1/80 border border-line-strong/60 rounded p-0.5 shrink-0 text-xs ml-2">
-          <button 
+        <div v-if="isPrivilegedContainer" class="flex items-center h-[var(--control-sm)] bg-surface-1/80 border border-line-strong/60 rounded-lg p-0.5 shrink-0 text-xs">
+          <button
             type="button"
-            class="px-2 py-1 rounded transition-colors flex items-center gap-1 font-medium"
-            :class="activeTarget === 'container' ? 'bg-action/20 text-action-soft border border-action/40' : 'text-fg-secondary hover:text-fg-primary'"
+            class="h-full px-2.5 rounded-md transition-colors flex items-center gap-1 font-medium whitespace-nowrap"
+            :class="activeTarget === 'container' ? 'bg-action/20 text-action-soft border border-action/40' : 'text-fg-secondary hover:text-fg-primary border border-transparent'"
             @click="switchTarget('container')"
             title="浏览当前容器内部文件"
           >
             <AppIcon name="box" :size="14" />
             <span>当前容器</span>
           </button>
-          <button 
+          <button
             type="button"
-            class="px-2 py-1 rounded transition-colors flex items-center gap-1 font-medium"
-            :class="activeTarget === 'host' ? 'bg-warning/20 text-warning border border-warning/40 shadow-sm shadow-md' : 'text-fg-secondary hover:text-fg-primary'"
+            class="h-full px-2.5 rounded-md transition-colors flex items-center gap-1 font-medium whitespace-nowrap"
+            :class="activeTarget === 'host' ? 'bg-warning/20 text-warning border border-warning/40 shadow-sm' : 'text-fg-secondary hover:text-fg-primary border border-transparent'"
             @click="switchTarget('host')"
             title="穿透至物理宿主机根文件系统 (nsenter)"
           >
@@ -547,11 +547,13 @@ export default defineComponent({
           </button>
         </div>
 
-        <div class="ml-auto flex gap-1">
+        <span v-if="isPrivilegedContainer" class="hidden md:block w-px h-5 bg-line-subtle/70 shrink-0" aria-hidden="true"></span>
+
+        <div class="flex flex-wrap items-center gap-1.5 min-w-0">
           <button type="button" class="btn btn-xs hit-target" :disabled="!directoryReady || virtualRoot || loading || !!loadError" @click="openTerminal()">在此打开终端</button>
           <button type="button" class="btn btn-xs hit-target" :disabled="!directoryReady || virtualRoot || isRoot || loading || !!loadError || isDownloadingCurrent" @click="downloadCurrent()">{{ isDownloadingCurrent ? '打包中…' : '打包当前目录' }}</button>
           <button type="button" class="hidden md:inline-flex btn btn-xs hit-target" :disabled="virtualRoot" @click="openMkdir()"><AppIcon name="plus" :size="14" /> 新建文件夹</button>
-          <button type="button" class="hidden md:inline-flex btn btn-xs hit-target" :disabled="virtualRoot" @click="triggerUpload()">上传</button>
+          <button type="button" class="hidden md:inline-flex btn btn-xs btn-primary hit-target" :disabled="virtualRoot" @click="triggerUpload()"><AppIcon name="upload" :size="14" /> 上传</button>
         </div>
       </div>
 
@@ -579,7 +581,7 @@ export default defineComponent({
         <button class="btn btn-xs shrink-0" @click="goUp()" :disabled="isRoot"><AppIcon name="arrowUp" :size="14" /> 上一级</button>
         <div class="text-xs text-action-soft font-mono flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto no-scrollbar py-0.5">
           <template v-for="(crumb, i) in breadcrumbs" :key="crumb.path">
-            <span class="text-fg-muted shrink-0">/</span>
+            <span v-if="i > 0 && breadcrumbs[i - 1]?.name !== '/'" class="text-fg-muted shrink-0">/</span>
             <button class="hover:text-action-soft whitespace-nowrap shrink-0" @click="goPath(crumb.path)">{{ crumb.name }}</button>
           </template>
         </div>
@@ -591,7 +593,7 @@ export default defineComponent({
         <button class="btn btn-xs ml-auto" @click="load()">重试</button>
       </div>
 
-      <div class="panel overflow-x-auto list-viewport">
+      <div class="panel overflow-x-auto list-viewport pb-16 sm:pb-0">
         <table class="data-table min-w-[48rem]">
           <thead>
             <tr>

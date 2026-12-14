@@ -58,6 +58,15 @@
   opacity: 1;
 }
 
+/* 变体类可脱离 .btn 基类单独使用（模板里常见 class="btn-primary ..."），
+ * 因此每个变体自持圆角，避免出现直角大方块。 */
+.btn-primary,
+.btn-secondary,
+.btn-ghost,
+.btn-danger {
+  border-radius: var(--radius-md);
+}
+
 .btn-primary {
   background: var(--action);
   border-color: var(--action);
@@ -316,11 +325,11 @@ button.badge:hover,
   overflow: auto;
 }
 
-/* ---------- 列表高度约束（FE-CONTAINER-HEIGHT-LIMIT 的公共实现） ---------- */
+/* ---------- 列表高度约束（FE-CONTAINER-HEIGHT-LIMIT / FE-SCROLL-VIEWPORT-CONFLICT 的公共实现） ---------- */
 .list-viewport {
   position: relative;
   max-height: 70vh;
-  overflow-y: auto;
+  overflow-y: auto !important;
   scrollbar-gutter: stable;
   contain: paint layout;
   overflow-anchor: none;
@@ -329,14 +338,14 @@ button.badge:hover,
   flex: 1 1 0%;
   min-height: 0;
   max-height: 65vh;
-  overflow-y: auto;
+  overflow-y: auto !important;
   scrollbar-gutter: stable;
   contain: paint layout;
   overflow-anchor: none;
 }
 .card-list-viewport {
   max-height: 24rem;
-  overflow-y: auto;
+  overflow-y: auto !important;
   scrollbar-gutter: stable;
   contain: paint layout;
   overflow-anchor: none;
@@ -377,7 +386,7 @@ button.badge:hover,
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: var(--nav-height);
+  min-height: var(--control-md);
 }
 .page-title {
   font-size: var(--font-h1);
@@ -415,13 +424,18 @@ button.badge:hover,
   color: var(--text-muted);
 }
 
-/* ---------- 触控命中区 ---------- */
+/* ---------- 触控命中区 ----------
+ * 移动端硬性 44×44 热区；桌面端回落到紧凑档，禁止在模板里手写无断点 min-h-[44px]。 */
 .hit-target {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: var(--hit-min);
-  min-height: var(--hit-min);
+}
+@media (max-width: 767px) {
+  .hit-target {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 @media (min-width: 768px) {
   .hit-target {

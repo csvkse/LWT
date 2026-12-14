@@ -70,6 +70,7 @@
     "routes": [
       {
         "name": "pano-stitcher-api",
+        "purpose": "api",
         "match": {
           "path": "/",
           "pathType": "Prefix",

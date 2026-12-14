@@ -10,11 +10,36 @@
  * @module web-vscode/config
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { resolveLib } = require('./runtime-lib');
 const { createConfigStore } = resolveLib('config');
 
 const VOLUME_DIR = process.env.WEBVSCODE_VOLUME_DIR || path.join(__dirname, '..', 'storage');
+
+function defaultWorkspacesRoot() {
+  for (const candidate of ['/data/lwt/works', '/workspaces', '/var/works']) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) return candidate;
+    } catch { /* try next */ }
+  }
+  return path.join(VOLUME_DIR, 'workspaces');
+}
+
+/**
+ * Port the platform assigned to the named `web` extra port.
+ *
+ * The manifest declares `network.extraPorts: [{ name: "web", env: "VSCODE_WEB_PORT" }]`.
+ * The platform injects the allocated value (which may differ from 18087 after
+ * conflict avoidance), so the IDE listener must follow it.
+ *
+ * @returns {number|null} Assigned port, or null when the platform did not inject one.
+ */
+function platformWebPort() {
+  const raw = process.env.VSCODE_WEB_PORT || process.env.LWT_PLUGIN_PORT_WEB || '';
+  const port = Number.parseInt(raw, 10);
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null;
+}
 
 const DEFAULT_CONFIG = {
   // coderaft version installed from npm. It bundles the VS Code server, so this
@@ -30,11 +55,11 @@ const DEFAULT_CONFIG = {
   // 18080-18090 / 10801-10815 are published. Production should narrow this to
   // 127.0.0.1 and reach it through EasyTier or the bridge reverse proxy.
   listenHost: '0.0.0.0',
-  vscodePort: 18087,
+  vscodePort: platformWebPort() || 18087,
   autoStartVscode: false,
   // Default workspace opened when the IDE starts. Scoped to the plugin volume
   // so an accidental start can never expose the host root.
-  workspacesRoot: path.join(VOLUME_DIR, 'workspaces'),
+  workspacesRoot: defaultWorkspacesRoot(),
   // Passed through to coderaft. Deliberately no connection token: the console
   // and ingress already carry the platform session, and a token in a URL would
   // be logged by the bridge and by browser history.
@@ -81,11 +106,29 @@ function pickKnown(input) {
   return out;
 }
 
+/**
+ * Normalise the config that is in effect.
+ *
+ * A platform-assigned port outranks whatever is persisted: the ingress target
+ * ({port:web}) already points at the assigned value, so a stale config.json
+ * must not drag the IDE listener somewhere else.
+ */
+function sanitizeConfig(merged) {
+  const next = { ...merged };
+  const port = Number.parseInt(next.vscodePort, 10);
+  next.vscodePort = platformWebPort()
+    || (Number.isFinite(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_CONFIG.vscodePort);
+  next.listenHost = next.listenHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0';
+  if (!Array.isArray(next.extraArgs)) next.extraArgs = [];
+  return next;
+}
+
 const store = createConfigStore({
   volumeDir: VOLUME_DIR,
   defaults: DEFAULT_CONFIG,
   secretFields: SECRET_FIELDS,
-  pick: pickKnown
+  pick: pickKnown,
+  validate: sanitizeConfig
 });
 
 // Named exports are listed explicitly (rather than only via `module.exports =

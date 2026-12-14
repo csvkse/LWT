@@ -55,4 +55,18 @@ public class PluginGatewayAuthenticationTests
         var decision = await evaluator.EvaluateAsync(context, new PluginManifest { Id = "sample", Name = "Sample", Network = new PluginNetworkConfig { AuthMode = "inherit" } });
         Assert.True(decision.IsAllowed);
     }
+
+    [Fact]
+    public async Task Plugin_cookie_takes_precedence_over_third_party_authorization_header()
+    {
+        var token = await TestServerFixture.GetAdminTokenAsync();
+        var client = await TestServerFixture.CreateAnonymousClientAsync();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/plugins/auth-test/identity");
+        request.Headers.Add("Cookie", "lwt_token=" + token);
+        request.Headers.Add("Authorization", "Bearer third-party-upstream-jwt-not-issued-by-lwt");
+
+        using var response = await client.SendAsync(request);
+        using var json = await response.Content.ReadFromJsonAsync<JsonDocument>();
+        Assert.True(json!.RootElement.GetProperty("authenticated").GetBoolean());
+    }
 }

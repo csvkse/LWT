@@ -189,6 +189,8 @@ func defaultListen() string {
 func defaultRoot() string {
 	candidates := []string{
 		os.Getenv("AGENTS_ROOT"),
+		os.Getenv("LWT_AGENTS_ROOT"),
+		"/data/lwt/.agents",
 		"/lwt/agents",
 		"/host-root/root/.agents",
 		"/root/.agents",
@@ -202,5 +204,5 @@ func defaultRoot() string {
 			return candidate
 		}
 	}
-	return "/lwt/agents"
+	return "/data/lwt/.agents"
 }

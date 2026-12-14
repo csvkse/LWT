@@ -236,3 +236,34 @@ function triggerDownload(blob, filename) {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+
+/// 工作台增强偏好读写垫片（localStorage 白名单集中在本文件，供 utils/workbenchEnhancer.js 调用）。
+export function readEnhancerPrefs(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeEnhancerPrefs(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/// 轻量静态文本资产读取（自定义 CSS/JS 等）；失败或空响应一律返回空串，由调用方静默降级。
+export async function fetchTextAsset(url) {
+  if (!url) return '';
+  try {
+    const response = await fetch(url, { credentials: 'include' });
+    if (!response.ok) return '';
+    return await response.text();
+  } catch {
+    return '';
+  }
+}

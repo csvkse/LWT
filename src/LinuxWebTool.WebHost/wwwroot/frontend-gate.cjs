@@ -26,9 +26,18 @@
  *  FE-PLUGIN-DATA-PURITY PluginsView 全局数据加载禁止传递响应式过滤参数，防止刷新冲垮宏观统计卡片与分类树事实源
  *  FE-PLUGIN-FILTER-FSM 插件中心策略模式多维过滤、有限状态机与暗黑搜索框契约行为门禁
  *  FE-PLUGIN-FILE-TREE 插件代码编辑文件树适配器与折叠状态机行为门禁（树状展开/折叠、Folders-First 排序与祖先自动聚焦）
+ *  FE-KEEPALIVE-ROUTE AppLayout 必须渲染 <KeepAlive>，且 /plugins 路由必须声明 keepAlive: true（防工作台返回整页重刷）
+ *  FE-IFRAME-DRAG-GUARD 同文件既有 iframe 又有浮层拖拽时，iframe 必须绑定 pointer-events-none（防 iframe 吞事件拖拽卡死）
+ *  FE-IFRAME-MSG-SOURCE 视图与组件禁止裸注册 window.addEventListener('message')，必须走 usePluginIframeBridge 统一校验 source 与失活态
+ *  FE-POPOVER-TELEPORT *Popover.js 含面板 fixed/absolute 定位时必须 Teleport 到 body（防祖先 overflow-hidden 裁切）
  *  FE-PLUGIN-GATEWAY-FALLBACK 插件网关与页面 URL 必须通过 PluginUrlResolver 解析，禁止组件裸读 gatewayUrl 造成坏死
  *  FE-NO-HARDCODED-NETWORK-MOCK 插件与组件生产视图中禁止硬编码静态私网 IP 与假数据，确保运行时元数据由后端 API 动态驱动
  *  FE-TOOLBAR-OVERFLOW-SAFETY 禁止在带横向滚动的 overflow-x-auto 容器内直接放置核心 CTA 按钮，且禁止单行不可折行工具栏控件超载死锁
+ *  FE-STICKY-ANCESTOR-OVERFLOW 布局组件存在 sticky 时根容器禁止 overflow-x-hidden（须用 overflow-x-clip）
+ *  FE-TAILWIND-SEMANTIC-BG bg-surface-* / bg-scrim* 必须对应 tailwind.config.js 已注册色阶
+ *  FE-FLEX-WRAP-NO-SHRINK0 同一元素禁止 flex-wrap 与 shrink-0 并存（未配 w-full/max-w-full）
+ *  FE-MOBILE-FIXED-BOTTOM-STACK .terminal-keybar bottom 必须计入 --tabbar-height，且 foundations.css 声明 data-scroll-lock 滚动锁
+ *  FE-NAV-MOBILE-UI-GUARDS 上述四条桌面/移动端导航与布局门禁的行为验证（tests/frontend/navigation-and-mobile-ui-gates.test.mjs）
  *  FE-SCROLLBAR-STABILITY CSS 核心样式必须声明 scrollbar-gutter: stable 与 overflow-y: scroll 锁定视口槽位，根治长列表加载横向跳动
  *  FE-CROSS-MODULE-NAVIGATION 跨模块导航适配器与路径/聚焦解耦门禁（文件/目录解构、聚焦提取、事务 Nonce 与多环境分发）
  *  FE-TOKEN-ONLY   视图中禁止裸 Hex 色值与 9/10/11px 极小字号，必须使用设计令牌
@@ -40,6 +49,9 @@
  *  FE-ARIA-DIALOG  模态/抽屉根节点必须有 role="dialog" + aria-modal="true" + 可访问名称
  *  FE-LOGO-REUSE   品牌标必须来自 icons.brand，禁止 "LWT" 文字块充当 Logo
  *  FE-STYLE-LAYERING 业务模块不得重定义全局组件类（.btn/.input/.panel 等）
+ *  FE-MODAL-BACKDROP-DISMISS components/ 下 role="dialog" 的 fixed inset-0 遮罩必须绑定 @click.self
+ *                    （经 closeOnBackdrop prop 或脏态保护 handler）或显式 data-backdrop-dismiss="locked"
+ *  PLUGIN-INGRESS-PURPOSE-GATE 带静态 ui.entry 的插件根 "/" 反代路由必须显式声明 purpose("web"|"api")
  *
  * 基线：frontend-gate-baseline.json 冻结存量债务，只允许删除条目，不允许新增。
  */
@@ -236,6 +248,18 @@ function loadBackendRouteTable(mapperFile) {
   return routes;
 }
 
+// FE-TAILWIND-SEMANTIC-BG：从 tailwind.config.js 读取已注册的 surface/scrim 色阶，
+// 未注册类名（如 bg-surface-sunken-strong）在运行时静默透明，只能靠静态校验兜住。
+function loadSemanticColorRegistry() {
+  const sandbox = { window: {} };
+  vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'tailwind.config.js'), 'utf8')}\n;`, sandbox);
+  const colors = sandbox.window?.tailwind?.config?.theme?.extend?.colors || {};
+  const toKeys = (group) => new Set(Object.keys(colors[group] || {}).map((key) => key.toLowerCase()));
+  return { surface: toKeys('surface'), scrim: toKeys('scrim') };
+}
+const semanticColors = loadSemanticColorRegistry();
+const SEMANTIC_BG_RE = /\b(?:[\w-]+:)*bg-(surface|scrim)(?:-([a-z0-9-]+))?(?:\/\d{1,3})?\b/g;
+
 const files = walk(appDir);
 const violations = [];
 const add = (rule, file, detail) => violations.push({ rule, file: path.relative(appDir, file).replace(/\\/g, '/'), detail });
@@ -384,11 +408,50 @@ for (const file of files) {
       add('FE-TAILWIND-CLASS', file, `存在无效非标 Tailwind 类名 "${invalidTailwind[0]}"，请使用标准阶梯（如 p-4, p-5）或自定义方括号尺寸`);
     }
 
+    // FE-TAILWIND-SEMANTIC-BG：bg-surface-* / bg-scrim* 必须对应 tailwind.config.js 已注册色阶
+    if (rel !== 'tailwind.config.js') {
+      for (const [raw, group, rawKey] of content.matchAll(SEMANTIC_BG_RE)) {
+        const key = (rawKey || 'default').toLowerCase();
+        if (!semanticColors[group].has(key)) {
+          add('FE-TAILWIND-SEMANTIC-BG', file, `未注册语义底色类 "${raw}"（${group} 无 "${key}" 色阶，运行时静默透明）`);
+        }
+      }
+    }
+
+    // FE-FLEX-WRAP-NO-SHRINK0：同一元素禁止 flex-wrap 与 shrink-0 并存（未配 w-full/max-w-full 时子项永不收缩）
+    for (const [, cls] of content.matchAll(/class\s*=\s*["']([^"']*)["']/g)) {
+      if (/\bflex-wrap\b/.test(cls) && /\bshrink-0\b/.test(cls) && !/\bw-full\b/.test(cls) && !/\bmax-w-full\b/.test(cls)) {
+        add('FE-FLEX-WRAP-NO-SHRINK0', file, `同一元素的 flex-wrap 与 shrink-0 冲突（"${cls}"），请移除 shrink-0 或补 w-full/max-w-full`);
+      }
+    }
+
     // FE-OVERFLOW-CONFLICT：同一 class 属性禁止混用 truncate 与 overflow-(auto|scroll)
-    const classMatches = content.matchAll(/class\s*=\s*["']([^"']*)["']/g);
+    const classMatches = [...content.matchAll(/class\s*=\s*["']([^"']*)["']/g)];
     for (const [, cls] of classMatches) {
       if (/\btruncate\b/.test(cls) && /\boverflow-(?:x-|y-)?(?:auto|scroll)\b/.test(cls)) {
         add('FE-OVERFLOW-CONFLICT', file, `同一元素混用了 truncate 与 overflow-auto/scroll，两者 CSS 冲突导致横向滚动失效`);
+      }
+      if (/\b(?:list-viewport|modal-list-viewport|card-list-viewport|overflow-y-auto|overflow-y-scroll)\b/.test(cls) && /\boverflow-(?:hidden|y-hidden)\b/.test(cls)) {
+        add('FE-SCROLL-VIEWPORT-CONFLICT', file, `同一纵向滚动容器混用了 overflow-hidden/overflow-y-hidden（"${cls}"），会覆盖纵向滚动导致列表无法滑动，请改用 overflow-x-hidden`);
+      }
+    }
+
+    // FE-FIXED-OVERLAY-MARGIN：fixed inset-0 弹窗/抽屉/全屏层禁止声明非零外边距，且必须具备有效海拔类
+    for (const [, cls] of classMatches) {
+      if (/\bfixed\b/.test(cls) && /\binset-0\b/.test(cls)) {
+        if (/(?:^|\s)!?-?m(?:[trblxy])?-(?!0(?:\s|$))[^\s]+/.test(cls)) {
+          add('FE-FIXED-OVERLAY-MARGIN', file, `fixed inset-0 覆盖层禁止声明非零外边距类（"${cls}"），否则会导致顶部/边缘空隙`);
+        }
+        if (!/\bz-(?:overlay|dropdown|modal|sheet|toast|command)\b/.test(cls)) {
+          add('FE-FIXED-OVERLAY-MARGIN', file, `fixed inset-0 覆盖层必须声明有效海拔类 (z-overlay..z-command)`);
+        }
+      }
+    }
+
+    // FE-FULLSCREEN-SCROLL-LOCK：所有全屏覆盖层（isFullscreen + fixed inset-0）必须绑定 data-fullscreen-overlay 锁定宿主滚动条
+    if (/\bisFullscreen\b/.test(content) && /\bfixed\b/.test(content) && /\binset-0\b/.test(content)) {
+      if (!/data-fullscreen-overlay/.test(content)) {
+        add('FE-FULLSCREEN-SCROLL-LOCK', file, '全屏覆盖层必须绑定 :data-fullscreen-overlay="isFullscreen ? \'true\' : undefined" 以隐藏宿主全局滚动条');
       }
     }
 
@@ -650,6 +713,23 @@ for (const file of files) {
       }
     }
 
+    // FE-MODAL-BACKDROP-DISMISS：模态遮罩必须可点击关闭，或显式声明锁定
+    // 只读/引导/日志/选择器类弹窗：遮罩绑定 @click.self="closeOnBackdrop && handleClose()"，
+    // 由 closeOnBackdrop prop（默认 true）控制是否允许遮罩关闭；
+    // 敏感/脏态弹窗：可绑定经脏态保护（!isDirty/!saving）的 handleBackdropClick()，
+    // 或直接标注 data-backdrop-dismiss="locked" 表示遮罩永不关闭。
+    if (rel.startsWith('components/')) {
+      const tpl = (content.match(/template:\s*`([\s\S]*?)`/) || [])[1] || '';
+      const overlays = tpl.match(/<div\b[^>]*class="[^"]*fixed inset-0[^"]*"[^>]*>/g) || [];
+      for (const tag of overlays) {
+        if (!/\brole="dialog"/.test(tag)) continue;
+        if (/@click\.self=/.test(tag) || /data-backdrop-dismiss="locked"/.test(tag)) continue;
+        add('FE-MODAL-BACKDROP-DISMISS', file,
+          '模态遮罩未绑定 @click.self（遮罩点击无法关闭）。只读/引导/日志/选择器类请补 closeOnBackdrop prop 并绑定 @click.self="closeOnBackdrop && handleClose()"；敏感或脏态弹窗请绑定经脏态保护的 handleBackdropClick()，或显式标注 data-backdrop-dismiss="locked"');
+        break;
+      }
+    }
+
     // FE-LOGO-REUSE：品牌标必须来自 icons.brand，禁止文字块充当 Logo
     if (rel.startsWith('components/')) {
       if (/(?:>(?:\s*)LWT(?:\s*)<)|class="[^"]*brand-word[^"]*">\s*LWT/.test(content)) {
@@ -702,6 +782,62 @@ for (const file of files) {
         add('FE-FILE-SIZE-LIMIT', file, `非视图模块行数 (${lineCount}) 超过上限 400 行，请拆分为单一职责子模块`);
       }
     }
+  }
+}
+
+// FE-KEEPALIVE-ROUTE：工作台关闭返回插件中心时必须命中 KeepAlive 缓存，
+// 否则整页重建会丢失筛选、搜索与滚动位置（AppLayout 渲染 <KeepAlive> + 路由 meta.keepAlive 缺一不可）。
+const appLayoutFile = path.join(appDir, 'components', 'AppLayout.js');
+if (fs.existsSync(appLayoutFile) && !/<keep-?alive\b/i.test(fs.readFileSync(appLayoutFile, 'utf8'))) {
+  add('FE-KEEPALIVE-ROUTE', appLayoutFile, 'AppLayout 必须渲染 <KeepAlive>，否则 keepAlive 路由无法缓存，返回插件页会整页重刷');
+}
+const routerFile = [path.join(appDir, 'router.js'), path.join(appDir, 'router', 'index.js')].find((file) => fs.existsSync(file));
+if (routerFile) {
+  const routerContent = fs.readFileSync(routerFile, 'utf8');
+  const pluginsIndex = routerContent.search(/path\s*:\s*["']\/plugins["']/);
+  if (pluginsIndex === -1) {
+    add('FE-KEEPALIVE-ROUTE', routerFile, '路由表缺少 /plugins 路由声明');
+  } else {
+    // 路由对象可能跨多行：截到下一条 path 声明为止，避免读到相邻路由的配置。
+    const rest = routerContent.slice(pluginsIndex);
+    const nextRoute = rest.slice(1).search(/path\s*:\s*["']/);
+    const routeBlock = nextRoute === -1 ? rest : rest.slice(0, nextRoute + 1);
+    if (!/\bkeepAlive\s*:\s*true\b/.test(routeBlock)) {
+      add('FE-KEEPALIVE-ROUTE', routerFile, '/plugins 路由必须声明 meta.keepAlive: true，防止工作台返回插件页时整页重刷');
+    }
+  }
+}
+
+for (const file of files) {
+  if (!file.endsWith('.js')) continue;
+  const rel = path.relative(appDir, file).replace(/\\/g, '/');
+  if (!rel.startsWith('components/') && !rel.startsWith('views/')) continue;
+  const content = fs.readFileSync(file, 'utf8');
+
+  // FE-IFRAME-DRAG-GUARD：同一文件既有 iframe 又有浮层拖拽事件时，
+  // iframe 会吞掉 pointer 事件导致拖拽卡死，必须给 <iframe> 绑定 pointer-events-none。
+  if (/<iframe\b/i.test(content) && /@pointerdown\b|useFloatingDrag\b/.test(content)) {
+    for (const [tag] of content.matchAll(/<iframe\b[^>]*>/gi)) {
+      if (!/pointer-events-none/.test(tag)) {
+        add('FE-IFRAME-DRAG-GUARD', file, '<iframe> 未绑定 pointer-events-none，iframe 会吞掉拖拽的 pointer 事件导致浮层卡死');
+        break;
+      }
+    }
+  }
+
+  // FE-POPOVER-TELEPORT：含定位面板的 *Popover.js 必须 Teleport 到 body，
+  // 否则祖先 overflow-hidden 会在窄屏裁切浮层。
+  if (path.basename(file).endsWith('Popover.js') && /\bfixed\b|\babsolute\b/.test(content)
+    && !/<teleport\s+to\s*=\s*["']body["']/i.test(content)) {
+    add('FE-POPOVER-TELEPORT', file, 'Popover 面板使用了 fixed/absolute 定位但未 <Teleport to="body">，会被祖先 overflow-hidden 裁切');
+  }
+
+  // FE-IFRAME-MSG-SOURCE：插件 iframe 的 message 监听必须集中在 usePluginIframeBridge，
+  // 由它统一校验 event.source 与失活态；裸注册会接受同页任意 frame 伪造的消息。
+  if (/window\.addEventListener\s*\(\s*['"]message['"]/.test(content)
+    && !/usePluginIframeBridge/.test(content)) {
+    add('FE-IFRAME-MSG-SOURCE', file,
+      '禁止在此裸注册 window.addEventListener("message")，必须使用 composables/usePluginIframeBridge.js 统一校验 event.source 与 isActiveRef');
   }
 }
 
@@ -832,6 +968,37 @@ if (fs.existsSync(lxcUiDir)) {
         if (pattern.test(content)) {
           add('FE-NO-HARDCODED-NETWORK-MOCK', filePath, `检测到硬编码测试私网伪数据 ${pattern}，必须由后端 Discovery 动态提供`);
         }
+      }
+    }
+  }
+}
+
+// PLUGIN-INGRESS-PURPOSE-GATE：同时声明静态 ui.entry（非 "web"）与根 "/" HTTP 反代路由的插件清单，
+// 必须显式声明该路由的 purpose("web" | "api")，禁止隐式歧义路由导致「访问微服务」按钮死链。
+const pluginsRoot = path.resolve(__dirname, '../../../../plugins');
+if (fs.existsSync(pluginsRoot)) {
+  for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const manifestFile = path.join(pluginsRoot, entry.name, 'plugin.json');
+    if (!fs.existsSync(manifestFile)) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    } catch (e) {
+      add('PLUGIN-INGRESS-PURPOSE-GATE', manifestFile, `plugin.json 解析失败：${e.message}`);
+      continue;
+    }
+    const uiEntry = manifest.ui && manifest.ui.entry;
+    if (!uiEntry || uiEntry === 'web') continue;
+    const routes = (manifest.ingress && Array.isArray(manifest.ingress.routes)) ? manifest.ingress.routes : [];
+    for (const route of routes) {
+      const routePath = route.match && route.match.path;
+      const mode = route.transport && typeof route.transport.mode === 'string' ? route.transport.mode.toLowerCase() : '';
+      if (routePath !== '/' || (mode !== 'http_reverse_proxy' && mode !== 'subpath_proxy')) continue;
+      const purpose = typeof route.purpose === 'string' ? route.purpose.toLowerCase() : '';
+      if (purpose !== 'web' && purpose !== 'api') {
+        add('PLUGIN-INGRESS-PURPOSE-GATE', manifestFile,
+          `路由 ${route.name || '(unnamed)'} 的 match.path="/" HTTP 反代必须显式声明 purpose: "web" 或 "api"`);
       }
     }
   }
@@ -971,5 +1138,27 @@ if (navResult.error || navResult.status !== 0) {
   process.exit(1);
 }
 console.log('✅ FE-CROSS-MODULE-NAVIGATION：跨模块导航适配器与路径/聚焦解耦门禁通过');
+
+const fixedOverlayTests = path.resolve(__dirname, '../../../tests/frontend/fixed-overlay-margin-guard.test.mjs');
+const fixedOverlayResult = spawnSync(process.execPath, ['--test', fixedOverlayTests], {
+  encoding: 'utf8', timeout: 30000, windowsHide: true,
+});
+if (fixedOverlayResult.error || fixedOverlayResult.status !== 0) {
+  console.error('[FE-FIXED-OVERLAY-MARGIN] 固定定位覆盖层防偏移门禁失败');
+  console.error(fixedOverlayResult.stdout || fixedOverlayResult.stderr || fixedOverlayResult.error?.message);
+  process.exit(1);
+}
+console.log('✅ FE-FIXED-OVERLAY-MARGIN：固定定位覆盖层防偏移与海拔契约门禁通过');
+
+const navMobileUiTests = path.resolve(__dirname, '../../../tests/frontend/navigation-and-mobile-ui-gates.test.mjs');
+const navMobileUiResult = spawnSync(process.execPath, ['--test', navMobileUiTests], {
+  encoding: 'utf8', timeout: 30000, windowsHide: true,
+});
+if (navMobileUiResult.error || navMobileUiResult.status !== 0) {
+  console.error('[FE-NAV-MOBILE-UI-GUARDS] 桌面/移动端导航与布局防回归门禁失败');
+  console.error(navMobileUiResult.stdout || navMobileUiResult.stderr || navMobileUiResult.error?.message);
+  process.exit(1);
+}
+console.log('✅ FE-NAV-MOBILE-UI-GUARDS：sticky 祖先溢出、语义底色、flex-wrap 收缩与移动端底部堆叠门禁通过');
 
 console.log('✅ 前端架构门禁通过');

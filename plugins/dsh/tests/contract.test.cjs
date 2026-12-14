@@ -52,7 +52,17 @@ test('DSH-03: the manifest declares the subpath proxy transport with rewriting',
 });
 
 test('DSH-04: the manifest carries no credentials', () => {
-  const raw = fs.readFileSync(path.resolve(__dirname, '../../dsh/plugin.json'), 'utf8');
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../dsh/plugin.json'), 'utf8'));
+  // Schema declarations may name x-secret fields, but must never embed default/secret values.
+  if (manifest.configSchema && manifest.configSchema.properties) {
+    for (const [key, prop] of Object.entries(manifest.configSchema.properties)) {
+      if (prop && prop['x-secret'] === true) {
+        assert.strictEqual(Object.prototype.hasOwnProperty.call(prop, 'default'), false, `secret schema field ${key} must not have a default value`);
+      }
+    }
+  }
+  const withoutSchema = { ...manifest, configSchema: undefined };
+  const raw = JSON.stringify(withoutSchema);
   for (const needle of ['bridgeToken', 'password', 'apiKey', 'deepseekApiKey']) {
     assert.strictEqual(raw.includes(needle), false, `manifest must not contain ${needle}`);
   }
@@ -171,4 +181,124 @@ test('DSH-15: the bridge exposes an authenticated /entry that only reports a tok
   const publicPaths = /publicPaths:\s*\[([^\]]*)\]/.exec(source);
   assert.ok(publicPaths, 'bridge must declare publicPaths');
   assert.strictEqual(publicPaths[1].includes('/entry'), false, '/entry must not be public');
+});
+
+test('DSH-16: the web manifest is served without a platform session', () => {
+  // Browsers fetch a manifest with credentials omitted, by spec, so a
+  // platform_session fence answers 401 no matter what the user is doing. dsh
+  // itself serves the file unauthenticated, so the route must be auth:none and
+  // must be an Exact match so it wins over the Prefix "/" web route.
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../dsh/plugin.json'), 'utf8'));
+  const route = manifest.ingress.routes.find((r) => r.name === 'dsh-manifest');
+  assert.ok(route, 'dsh-manifest route must exist');
+  assert.strictEqual(route.match.path, '/manifest.webmanifest');
+  assert.strictEqual(route.match.pathType, 'Exact');
+  assert.strictEqual(route.security.auth, 'none');
+});
+
+test('DSH-17: the web data plane is a named extra port, never a hardcoded one', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../dsh/plugin.json'), 'utf8'));
+  const declared = manifest.network.extraPorts;
+  assert.ok(Array.isArray(declared) && declared.length === 1, 'exactly one extra port is declared');
+  assert.strictEqual(declared[0].name, 'web');
+  assert.strictEqual(declared[0].port, 18082);
+  assert.strictEqual(declared[0].env, 'DSH_WEB_PORT');
+
+  for (const name of ['dsh-web', 'dsh-manifest']) {
+    const route = manifest.ingress.routes.find((r) => r.name === name);
+    assert.ok(route, `${name} route must exist`);
+    assert.strictEqual(route.target.destination, '127.0.0.1:{port:web}');
+    // customPort would skip the named-port resolution entirely.
+    assert.notStrictEqual(route.target.type, 'customPort');
+  }
+
+  const raw = fs.readFileSync(path.resolve(__dirname, '../../dsh/plugin.json'), 'utf8');
+  assert.strictEqual(raw.includes('127.0.0.1:18082'), false, 'no route may hardcode the web port');
+});
+
+test('DSH-18: the control plane is a reserved prefix, not enumerated Exact routes', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../dsh/plugin.json'), 'utf8'));
+  const control = manifest.ingress.controlPlane;
+  assert.ok(control, 'ingress.controlPlane must be declared');
+  assert.strictEqual(control.enabled, true);
+  assert.strictEqual(control.prefix, '/_control');
+  assert.strictEqual(control.stripControlPrefix, true);
+  assert.strictEqual(control.auth, 'platform_session');
+
+  const names = manifest.ingress.routes.map((r) => r.name);
+  assert.ok(!names.includes('dsh-console-api'), 'no manual /status control route');
+  assert.ok(!names.includes('dsh-console-config'), 'no manual /config control route');
+  for (const route of manifest.ingress.routes) {
+    assert.notStrictEqual(route.match.path, '/status', 'control paths belong to /_control');
+    assert.notStrictEqual(route.match.path, '/config', 'control paths belong to /_control');
+  }
+});
+
+test('DSH-19: the console UI calls every control endpoint through /_control', () => {
+  const html = fs.readFileSync(path.resolve(__dirname, '../ui/index.html'), 'utf8');
+  assert.match(html, /API_BASE\s*=\s*`\$\{location\.origin\}\/plugins\/dsh\/_control`/);
+  for (const path of ['/status', '/config', '/install', '/start', '/stop', '/restart', '/agent/run']) {
+    assert.ok(html.includes(`'${path}'`) || html.includes(`"${path}"`) || html.includes(`\`${path}\``),
+      `console must call ${path} through API_BASE`);
+  }
+  // The workbench itself stays on the plugin mount, not on the control prefix.
+  assert.match(html, /location\.href\s*=\s*'\/plugins\/dsh\/'/);
+});
+
+test('DSH-20: a platform-assigned DSH_WEB_PORT overrides the persisted dshPort', () => {
+  const previous = process.env.DSH_WEB_PORT;
+  try {
+    // The platform injects the allocated port when 18082 was occupied. The
+    // ingress target ({port:web}) already uses that value, so the listener must
+    // follow it instead of the stored/default one.
+    config.saveConfig({ dshPort: 18082 });
+    process.env.DSH_WEB_PORT = '19099';
+    assert.strictEqual(config.loadConfig().dshPort, 19099);
+
+    delete process.env.DSH_WEB_PORT;
+    process.env.LWT_PLUGIN_PORT_WEB = '19098';
+    assert.strictEqual(config.loadConfig().dshPort, 19098);
+
+    delete process.env.LWT_PLUGIN_PORT_WEB;
+    assert.strictEqual(config.loadConfig().dshPort, 18082);
+  } finally {
+    if (previous === undefined) delete process.env.DSH_WEB_PORT;
+    else process.env.DSH_WEB_PORT = previous;
+    delete process.env.LWT_PLUGIN_PORT_WEB;
+  }
+});
+
+test('DSH-21: the bridge authorizer rejects forged credentials despite server.js hardening', () => {
+  const serverLib = require(path.resolve(__dirname, '..', '..', '_runtime', 'lib', 'server.js'));
+  const authorized = serverLib.createAuthorizer({
+    getBridgeToken: () => 'real-bridge-token-placeholder',
+    getInternalSecret: () => 'real-internal-secret-placeholder',
+    bridgeTokenHeader: 'x-lwt-dsh-token'
+  });
+
+  const withHeaders = (headers) => ({ headers });
+  assert.strictEqual(authorized(withHeaders({})), false, 'no credentials must not pass');
+  // The legacy looksLikeJwt fallback is sandboxed off by default: a forged
+  // three-segment string must never become a credential.
+  assert.strictEqual(
+    authorized(withHeaders({ authorization: 'Bearer aaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccc' })),
+    false);
+  assert.strictEqual(
+    authorized(withHeaders({ cookie: 'lwt_token=aaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccc' })),
+    false);
+  assert.strictEqual(authorized(withHeaders({ 'x-lwt-dsh-token': 'wrong' })), false);
+  assert.strictEqual(authorized(withHeaders({ 'x-lwt-dsh-token': 'real-bridge-token-placeholder' })), true);
+  assert.strictEqual(authorized(withHeaders({ 'x-lwt-internal-secret': 'real-internal-secret-placeholder' })), true);
+
+  // The bridge may not opt back into the unsafe fallback.
+  const bridgeSource = fs.readFileSync(path.resolve(__dirname, '../lib/bridge.js'), 'utf8');
+  assert.ok(!bridgeSource.includes('allowLegacyJwtFallback'), 'bridge must not re-enable the legacy JWT fallback');
+  assert.match(bridgeSource, /getInternalSecret/);
+});
+
+test('DSH-22: installing a tree invalidates the runtime probe cache', () => {
+  const installerSource = fs.readFileSync(path.resolve(__dirname, '../lib/installer.js'), 'utf8');
+  assert.match(installerSource, /runtime\.invalidateCache\(\)/);
+  const runtimeSource = fs.readFileSync(path.resolve(__dirname, '../lib/runtime.js'), 'utf8');
+  assert.match(runtimeSource, /invalidateCache/);
 });

@@ -480,6 +480,15 @@ namespace LinuxWebTool.WebHost.Composition;
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginUserPrefUpdateRequest))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.WorkspaceUiPrefUpdateRequest))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginPreferencesBundleDto))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginConfigDocumentDto))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginConfigUpdateRequest))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginConfigUpdateResponse))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginEnvProfileSummaryDto))]
+[JsonSerializable(typeof(List<LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginEnvProfileSummaryDto>))]
+[JsonSerializable(typeof(IReadOnlyList<LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginEnvProfileSummaryDto>))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginEnvProfileUpsertRequest))]
+[JsonSerializable(typeof(Dictionary<string, bool>))]
+[JsonSerializable(typeof(Dictionary<string, System.Text.Json.JsonElement>))]
 
 public partial class AppJsonSerializerContext
  : JsonSerializerContext

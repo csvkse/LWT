@@ -112,11 +112,23 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.ISystemServiceConfigAdapter, LinuxWebTool.Infrastructure.Features.Services.Adapters.Config.SystemServiceConfigAdapter>();
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IServicesHubOrchestrator, LinuxWebTool.Application.Features.Services.ServicesHubOrchestrator>();
 
+        // 插件根目录：Plugins:Root 显式配置优先，否则锚定到数据目录下的 plugins（避免 contentRoot 硬编码绕过 Data:Directory）
+        var pluginsRoot = ResolvePluginsRoot(configuration, dataPaths);
+
         // 统一插件平台中枢 (Plugin Platform: Resident Services & OneShot Extensions)
         builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>(sp =>
-            new LinuxWebTool.Infrastructure.Features.Plugins.PluginManager(
+        {
+            // Testing 宿主默认不自启插件（等价 LWT_PLUGINS_DISABLE_AUTO_START=true），除非显式 Plugins:AutoStart=true
+            var suppressAutoStart =
+                builder.Environment.IsEnvironment("Testing") &&
+                !string.Equals(configuration["Plugins:AutoStart"], "true", StringComparison.OrdinalIgnoreCase);
+
+            return new LinuxWebTool.Infrastructure.Features.Plugins.PluginManager(
                 contentRoot,
-                sp.GetRequiredService<ILogger<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>>()));
+                pluginsRoot,
+                sp.GetRequiredService<ILogger<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>>(),
+                suppressAutoStart);
+        });
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Plugins.Contracts.IPluginManager>(sp =>
             sp.GetRequiredService<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>());
         builder.Services.AddHostedService(sp =>
@@ -150,7 +162,7 @@ public static class ServiceCollectionExtensions
                 executor,
                 pluginIdentity =>
                 {
-                    var pluginDir = Path.Combine(contentRoot, "data", "plugins", pluginIdentity);
+                    var pluginDir = Path.Combine(pluginsRoot, pluginIdentity);
                     return Directory.Exists(pluginDir) ? pluginDir : null;
                 },
                 (pluginIdentity, actionName) =>
@@ -217,22 +229,34 @@ public static class ServiceCollectionExtensions
                     {
                         if (string.IsNullOrEmpty(context.Token))
                         {
-                            var token = context.Request.Query["token"].ToString();
-                            if (string.IsNullOrEmpty(token))
+                            if (context.Request.Path.StartsWithSegments("/plugins"))
                             {
-                                token = context.Request.Query["access_token"].ToString();
-                            }
-                            if (string.IsNullOrEmpty(token) && context.Request.Path.StartsWithSegments("/plugins"))
-                            {
-                                token = context.Request.Query["lwt_token"].ToString();
-                                if (string.IsNullOrEmpty(token) && !context.Request.Headers.ContainsKey("Authorization"))
+                                // 插件路径下 Authorization 头与 ?token= 均可能是上游第三方应用自身的业务令牌
+                                // （如 CloudCLI / OpenWebUI 的 Bearer JWT 或 dsh 的一次性引导令牌），
+                                // 优先使用平台专属的 lwt_token 参数或会话 Cookie；未提供时再回退读取 Authorization 头。
+                                var pluginToken = context.Request.Query["lwt_token"].ToString();
+                                if (string.IsNullOrEmpty(pluginToken))
                                 {
-                                    token = context.Request.Cookies["lwt_token"] ?? "";
+                                    pluginToken = context.Request.Cookies["lwt_token"] ?? "";
+                                }
+                                if (!string.IsNullOrEmpty(pluginToken))
+                                {
+                                    context.Token = pluginToken;
+                                    return Task.CompletedTask;
                                 }
                             }
-                            if (!string.IsNullOrEmpty(token))
+
+                            if (!context.Request.Headers.ContainsKey("Authorization"))
                             {
-                                context.Token = token;
+                                var token = context.Request.Query["token"].ToString();
+                                if (string.IsNullOrEmpty(token))
+                                {
+                                    token = context.Request.Query["access_token"].ToString();
+                                }
+                                if (!string.IsNullOrEmpty(token))
+                                {
+                                    context.Token = token;
+                                }
                             }
                         }
                         return Task.CompletedTask;
@@ -322,6 +346,20 @@ public static class ServiceCollectionExtensions
 
     private static int ReadPositiveInt(IConfiguration configuration, string key, int fallback) =>
         int.TryParse(configuration[key], out var value) && value > 0 ? value : fallback;
+
+    /// <summary>
+    /// 解析插件根目录：<c>Plugins:Root</c>（绝对或相对数据目录）优先，其次 <c>{DataPaths.Root}/plugins</c>。
+    /// 相对路径锚定到数据根目录，确保 <c>Data:Directory</c> 不会被绕过。
+    /// </summary>
+    internal static string ResolvePluginsRoot(IConfiguration configuration, DataPaths dataPaths)
+    {
+        var configured = configuration["Plugins:Root"];
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return dataPaths.Resolve(configured);
+        }
+        return Path.Combine(dataPaths.Root, "plugins");
+    }
 }
 
 /// <summary>为 OpenAPI 文档注入 JWT Bearer 安全方案。</summary>

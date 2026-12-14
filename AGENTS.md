@@ -9,7 +9,7 @@
 - **后端**：.NET 10 WebHost (C# 14)，标准生产目标为 Alpine Linux Native AOT 独立无解释器 ELF 二进制。
 - **前端**：纯原生 ESM 架构（Vanilla JS + CSS Variables），零构建打包工具（无需 Webpack/Vite/npm run build），按需动态路由加载。
 - **系统底座**：宿主特权 Docker 容器，托管 PTY 伪终端动态库（C 语言原生 `liblinuxwebtool_pty.so`）、FRP、EasyTier、端口转发、Samba 共享、定时任务与插件微服务。
-- **凭据隔离**：开发配置使用 `env/.envdev`，生产配置使用 `env/.envprod`。两份文件均由 `.gitignore` 忽略，**严禁提交至 Git**。
+- **凭据隔离**：开发配置使用 `env/.envdev`，生产配置使用 `env/.envprod`，Dev70 正式开发用 Pro 配置使用 `env/.envprodfordev`。三份文件均由 `.gitignore` 忽略，**严禁提交至 Git**。
 
 ---
 
@@ -39,6 +39,7 @@ AI Agent 在日常开发与修复排障时，**必须依据修改范围精准选
 | **插件微服务逻辑/代码/配置** (`plugins/<id>/`) | MCP 智能安全网关、SOCKS5 代理、插件专属 webview 页面、`plugin.json`、Go/Node 业务代码修复 | **插件在线热更新** (`-HotUpdatePlugin <id>` 或 [`scripts/hot-update-mcp-bridge.ps1`](file:///e:/WorkProject/CSharp/PrivateProject/Web/WebToolForLinux/scripts/hot-update-mcp-bridge.ps1)) | **~5-8 秒** | **0 秒（零容器停机）** |
 | **主系统前端静态资源** (`src/.../wwwroot/`) | 页面样式、前端 Vue/ESM 组件、主系统视图布局 | **前端静态热更** (`-FrontendOnly`，自动区分 Dev/Official) | **~4-5 秒** | **0 秒（零容器停机）** |
 | **开发环境全量验证** | C# 控制器、中间件、PtyNative、EasyTier、主数据库结构在 5271 验证 | **开发镜像快速重建** (`-Mode Dev`) | **~40-50 秒** | 重启 `linuxwebtool-dev` |
+| **ProdForDev（正式开发用 Pro 容器）** | 仅在**用户明确要求**时更新 Dev70 的 `linuxwebtool-prodfordev` (`10.126.1.70:5272`，共享挂载 `/data/lwt:/data/lwt:rshared` 含 `/data/lwt/works` 与 `/data/lwt/.agents`，及 `/root` 持久化卷) | **显式指定更新** (`-Mode Official -ProdForDev -Source Direct`) | **~45 秒** | 原子热切换 < 1.5 秒（默认不随正式 Pro 更新） |
 | **生产环境极速发布** | 缺陷修复完成交付生产 `10.126.1.60:5270` | **生产直推发布** (`-Mode Official -Source Direct`) | **~45 秒** | **原子热切换 < 1.5 秒** (失败自动回滚) |
 | **正式云端 AOT 发版** | 功能全量回归、准备发布 GitHub 正式 Tag | **官方云端部署** (`-Mode Official -Source Ghcr`) | **~8-15 分钟** | **原子热切换 < 1.5 秒** (失败自动回滚) |
 | **生产紧急灾备自愈** | 生产容器异常需秒级恢复上一稳定版本 | **灾备一键回滚** (`-Mode Official -Rollback`) | **~2-3 秒** | 重启 `linuxwebtool:previous` |
@@ -158,6 +159,24 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Officia
 powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -Rollback
 ```
 
+#### 5. ProdForDev 正式开发用 Pro 容器 (`linuxwebtool-prodfordev`, `10.126.1.70:5272`) — 默认隔离、显式触发
+
+> [!IMPORTANT]
+> **默认不更新红线**：Dev70 服务器上的 `linuxwebtool-prodfordev` 容器标记为 `lwt.role=prod-for-dev`、`lwt.purpose=official-dev`、`lwt.auto_update_with_official=false`（独立配置文件 `env/.envprodfordev`，独立数据卷 `linuxwebtool-prodfordev-data`，统一共享挂载 `/data/lwt:/data/lwt:rshared` 与持久化开发目录 `linuxwebtool-prodfordev-root:/root`，端口 `5272`，推荐始终用 `-Source Direct` 保留完整 SDK 工具链）。执行常规 `-Mode Official` 更新正式 Pro（`10.126.1.60:5270`）时**默认跳过该容器，除非用户明确要求更新**！
+
+```powershell
+# 仅在用户明确要求时：单独更新 ProdForDev 容器（自动读取 env/.envprodfordev，推荐 -Source Direct 保留完整 SDK 工具链）
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Source Direct
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Source Ghcr
+
+# 仅在用户明确要求时：发布正式 Pro (10.126.1.60:5270) 后顺带同步更新 ProdForDev (10.126.1.70:5272)
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -Source Direct -IncludeProdForDev
+
+# ProdForDev 容器前端热更 / 回滚
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -FrontendOnly
+powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Rollback
+```
+
 ---
 
 ## 4. 远程主机诊断与辅助命令
@@ -195,6 +214,40 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
    - 页面不得产生未捕获的 Console Error（`pageerror`）。
    - 列表容器不得突破逻辑视口高度限制（遵循 `FE-CONTAINER-HEIGHT-LIMIT` 门禁）。
    - 搜索框输入与一键清空不得破坏插件原始列表状态。
+
+### 5.1 核心功能真机/在线自动化验收（声明式快检）与回归门禁
+
+所有核心功能改动、插件新增或发版前，优先使用声明式真机/在线验收脚本与前端/契约回归门禁（详参 `docs/testing/live-acceptance-sop.md`）：
+
+- **核心资产**：
+  - 执行脚本：`scripts/accept-live.ps1`（只测不改、单项失败不中断、自动 `cleanup`、凭据全脱敏）
+  - 声明式用例表：`scripts/acceptance-cases.json`（覆盖 `SYS-*` / `PLG-*` / `FE-*` / `CLI-*` / `UI-*`）
+  - UI & Agent 契约回归：`scripts/verify-ui-and-agent-contracts.mjs`
+  - 前端静态门禁：`src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs`（含 `FE-KEEPALIVE-ROUTE`、`FE-IFRAME-DRAG-GUARD`、`FE-POPOVER-TELEPORT` 等）
+
+- **快速执行命令**：
+  ```powershell
+  # 1. 本地静态与契约回归门禁（秒级）
+  node scripts/verify-ui-and-agent-contracts.mjs
+  node scripts/token-lint.cjs
+
+  # 2. 离线校验验收用例表（不发网络请求，改完用例必跑）
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -DryRun
+
+  # 3. Dev 主机全自动在线快检（HTTP/API + Ingress 负例 + 前端 ESM + 容器与 claude shim）
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode AutoOnly
+
+  # 4. 定向抽检（按 Case ID 前缀）或全量验收（含真机浏览器 UI 引导）
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode AutoOnly -CaseFilter "PLG-*"
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode Full
+  ```
+
+- **新增验收项目约定（零代码扩展）**：
+  - 只需向 `scripts/acceptance-cases.json` 追加条目，**无需修改 `accept-live.ps1`**：
+    - 接口/资产/安全负例用 `"runner": "http-probe"`（写探针须使用 `qa-smoke-*` 命名并在 `cleanup` 中删除）；
+    - 容器/CLI 核验用 `"runner": "container-check"`（使用 `{{CONTAINER}}` 占位符自动适配 Dev/Official）；
+    - 视觉与手势留证用 `"runner": "ui-guided"`。
+  - 每轮验收产物自动落盘至 `artifacts/live-acceptance/acceptance-<yyyyMMdd-HHmmss>/`（`report.md` / `report.json`，已被 `.gitignore` 忽略）。
 
 ---
 

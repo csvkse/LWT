@@ -17,6 +17,10 @@ public sealed partial class PluginManager : IHostedService
         {
             _logger?.LogInformation("🛡️ [NO_AUTO_START] 检测到环境变量禁用插件自启 (LWT_PLUGINS_DISABLE_AUTO_START=true)！跳过开机自启动。");
         }
+        else if (_suppressAutoStart)
+        {
+            _logger?.LogInformation("🛡️ [TESTING] 测试宿主未显式开启 Plugins:AutoStart，已跳过插件开机自启动。");
+        }
         else
         {
             await ExecuteStartupAutoStartAsync(cancellationToken);

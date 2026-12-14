@@ -477,6 +477,61 @@ public class PluginGatewayRouteResolverTests
         Assert.Equal("/plugins/dsh", policy.MountPrefix);
     }
 
+    [Fact]
+    public void Resolver_NamedPort_ExpandsToTheAllocatedValue_NotThePluginPort()
+    {
+        // A child-process data plane declared as network.extraPorts, referenced by
+        // name: the platform owns the number, so the manifest never hardcodes one.
+        var manifest = ManifestWith(
+            new IngressTargetConfig { Destination = "127.0.0.1:{port:dshweb}" },
+            new IngressTransportConfig { Mode = "subpath_proxy" },
+            new IngressRewriteConfig());
+        var plugin = new PluginInstanceDto
+        {
+            Manifest = manifest,
+            AllocatedPort = 18081,
+            AllocatedExtraPorts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["dshweb"] = 18321 }
+        };
+
+        var ok = PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh/", 18081, out var policy, out var reason);
+
+        Assert.True(ok, reason);
+        Assert.Equal("http://127.0.0.1:18321", policy.Destination);
+    }
+
+    [Fact]
+    public void Resolver_NamedPort_WithoutAllocation_IsRejectedExplicitly()
+    {
+        // Unexpanded {port:name} must never silently fall back to the plugin port:
+        // that would forward the data plane to the control plane.
+        var manifest = ManifestWith(
+            new IngressTargetConfig { Destination = "127.0.0.1:{port:dshweb}" },
+            new IngressTransportConfig { Mode = "subpath_proxy" },
+            new IngressRewriteConfig());
+        var plugin = new PluginInstanceDto { Manifest = manifest, AllocatedPort = 18081 };
+
+        Assert.False(PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh/", 18081, out _, out var reason));
+        Assert.Equal("unknown_port", reason);
+    }
+
+    [Fact]
+    public void Resolver_NamedPort_WorksEvenWhenNoMainPortWasAllocated()
+    {
+        var manifest = ManifestWith(
+            new IngressTargetConfig { Destination = "127.0.0.1:{port:dshweb}" },
+            new IngressTransportConfig { Mode = "subpath_proxy" },
+            new IngressRewriteConfig());
+        var plugin = new PluginInstanceDto
+        {
+            Manifest = manifest,
+            AllocatedPort = null,
+            AllocatedExtraPorts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["dshweb"] = 18321 }
+        };
+
+        Assert.True(PluginGatewayRouteResolver.TryResolve(plugin, "/plugins/dsh/", 0, out var policy, out var reason), reason);
+        Assert.Equal("http://127.0.0.1:18321", policy.Destination);
+    }
+
     private static PluginManifest ManifestWith(
         IngressTargetConfig target,
         IngressTransportConfig transport,

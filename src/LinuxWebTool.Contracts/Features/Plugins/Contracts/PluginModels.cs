@@ -63,12 +63,24 @@ public sealed record PluginNetworkConfig
     public string AuthMode { get; init; } = "inherit"; // "inherit" | "hybrid" | "apikey" | "anonymous"
     public IReadOnlyList<string> PublicPaths { get; init; } = [];
     public bool RequireInternalSecret { get; init; } = false;
+
+    /// <summary>
+    /// 插件内部具名额外端口声明（见 <see cref="PluginExtraPortConfig"/>）。
+    /// 本属性只持有引用；分配、环境变量注入与占用回收由平台负责。
+    /// </summary>
+    public IReadOnlyList<PluginExtraPortConfig> ExtraPorts { get; init; } = [];
 }
 
 public sealed record PluginStorageConfig
 {
     public bool EnableSqlite { get; init; }
     public bool EnableKv { get; init; }
+
+    /// <summary>
+    /// 需要只读共享其数据卷路径的同级插件 ID 列表。每个引用注入
+    /// <c>LWT_VOLUME_&lt;ID 大写&gt;</c>（指向该插件的数据卷目录），供跨插件路径协作。
+    /// </summary>
+    public IReadOnlyList<string> VolumeRefs { get; init; } = [];
 }
 
 public sealed record PluginSupervisionConfig
@@ -85,6 +97,9 @@ public sealed record PluginUiConfig
     public string? Entry { get; init; }
     public string? Title { get; init; }
     public string? Icon { get; init; }
+
+    /// <summary>可选工作台增强声明（scrollbar/enhancers/custom*Asset），由平台原样透传至前端。</summary>
+    public System.Text.Json.JsonElement? Workbench { get; init; }
 }
 
 public sealed record PluginCustomAction
@@ -107,52 +122,8 @@ public sealed record PluginConfigField
     public string? DefaultValue { get; init; }
 }
 
-public sealed record PluginDependencyProbeConfig
-{
-    public string Command { get; init; } = "";
-    public IReadOnlyList<string> Args { get; init; } = [];
-}
-
-public sealed record PluginDependencyConfig
-{
-    public required string Id { get; init; }
-    public required string Name { get; init; }
-    public string Scope { get; init; } = "container";
-    public string Kind { get; init; } = "binary";
-    public string? InstallDocumentationUrl { get; init; }
-    public string ProbeStatus { get; init; } = "Unknown";
-    public bool Required { get; init; }
-    public bool Recommended { get; init; } = true;
-    public string Description { get; init; } = "";
-    public PluginDependencyProbeConfig? Probe { get; init; }
-    public IReadOnlyDictionary<string, string>? InstallGuide { get; init; }
-    public bool IsInstalled { get; init; }
-}
-
-public static class PluginDependencyScopeRules
-{
-    public static string Normalize(string? scope) => scope?.Trim().ToLowerInvariant() switch
-    {
-        null or "" => "container",
-        "container" => "container",
-        "host" => "host",
-        "external" => "external",
-        _ => "unknown"
-    };
-
-    public static bool ShouldProbeInCurrentProcess(string? scope) => Normalize(scope) == "container";
-
-    public static bool BlocksPluginReadiness(string? scope, bool required, bool isInstalled) =>
-        Normalize(scope) == "container" && required && !isInstalled;
-}
-
-[System.Text.Json.Serialization.JsonConverter(typeof(PluginDependenciesJsonConverter))]
-public sealed record PluginDependencies
-{
-    public IReadOnlyList<string> Runners { get; init; } = [];
-    public IReadOnlyList<string> Binaries { get; init; } = [];
-    public IReadOnlyList<PluginDependencyConfig> Items { get; init; } = [];
-}
+// 依赖相关契约（PluginDependencyProbeConfig / PluginDependencyConfig /
+// PluginDependencyScopeRules / PluginDependencies）已按领域拆分至 PluginDependencyModels.cs。
 
 public sealed record PluginManifest
 {
@@ -182,6 +153,13 @@ public sealed record PluginManifest
     public PluginUiConfig? Ui { get; init; }
     public IReadOnlyList<PluginCustomAction> CustomActions { get; init; } = [];
     public IReadOnlyList<PluginConfigField> ConfigForm { get; init; } = [];
+
+    /// <summary>
+    /// 平台级共享环境配置集引用（Phase 3）。按声明顺序合并，后出现的 profile 覆盖先出现的；
+    /// <see cref="Environment"/> 显式声明的键与平台保留键始终优先，不被共享配置集覆盖。
+    /// </summary>
+    public IReadOnlyList<string> EnvRefs { get; init; } = [];
+
     public PluginDependencies? Dependencies { get; init; }
     public IReadOnlyList<PluginDependencyConfig>? OptionalDependencies { get; init; }
     public IReadOnlyDictionary<string, string>? InstallGuide { get; init; }
@@ -243,6 +221,18 @@ public sealed record PluginInstanceDto
     public int? AllocatedPort { get; init; }
     public bool IsPortAvoided { get; init; }
     public int? ConfiguredPort { get; init; }
+
+    private IReadOnlyDictionary<string, int>? _allocatedExtraPorts;
+
+    /// <summary>
+    /// 平台分配给插件具名内部端口的实际值（名称 → 端口）。
+    /// Ingress 的 <c>destination</c> 用 <c>{port:名称}</c> 引用，从而无需写死端口号。
+    /// </summary>
+    public IReadOnlyDictionary<string, int> AllocatedExtraPorts
+    {
+        get => _allocatedExtraPorts ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        init => _allocatedExtraPorts = value;
+    }
 
     /// <summary>
     /// 兼容性运行端口：优先取运行时分配端口，未启动时取预设配置端口。

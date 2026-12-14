@@ -193,17 +193,53 @@ public static void RegisterRoute(string pathPrefix, IngressRouteEntry entry)
 
 ### 4.3 `target.type` 端口来源与 `upstreamHost` 判定表
 
-反代目标端口有两种来源，由 `target.type` 选择：
+反代目标端口有三种来源，由 `target.type` 与 `destination` 语法选择：
 
-| `target.type` | `destination` 写法 | 端口来源 | 适用场景 |
+| 端口来源 | `destination` 写法 | 端口从哪来 | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| `allocatedPort`（默认） | `127.0.0.1:{port}` | 平台分配给本插件的端口 | 插件本身就是被反代的服务 |
-| `customPort` | `127.0.0.1:18082`（写死端口） | 插件自己声明的固定端口 | 插件的真实数据面是它的**子进程**，监听在另一个端口；桥接进程只做控制面 |
+| 平台分配（默认） | `127.0.0.1:{port}` | 平台分配给本插件的端口 | 插件本身就是被反代的服务 |
+| 写死固定端口 | `127.0.0.1:18082`（`type: customPort`） | 插件自己声明的固定端口 | 数据面端口固定且无需平台避让 |
+| **具名内部端口** | `127.0.0.1:{port:dshweb}` | 清单 `network.extraPorts` 声明 + 平台端口池分配 | **推荐**：插件拉起的子进程监听另一个端口，且不希望写死端口号 |
 
 `customPort` 的两个行为要点：
 
 1. **不依赖平台分配的端口**。因此插件即使未分配端口（例如桥接尚未进入 Running），路由依然可用；此时中间件的端口守卫不会拦截该路由。
 2. **`{port}` 仍可展开**。写成 `127.0.0.1:{port}` 时展开为分配端口；写成固定端口时原样使用。若两者都拿不到可用端口，解析器返回 `unknown_port` 并显式 502，绝不静默打回插件自身端口。
+
+#### 具名内部端口（`network.extraPorts`，推荐）
+
+当插件的真实数据面是它拉起的**子进程**（而不是插件进程本身），用具名端口表达，避免写死数字：
+
+```jsonc
+"network": {
+  "mode": "port",
+  "port": 18081,
+  "portEnv": "PORT",
+  "portConflictPolicy": "avoid",
+  "extraPorts": [
+    { "name": "dshweb", "port": 18082 }   // port 只是期望值，被占用时按 avoid 避让
+  ]
+},
+"ingress": {
+  "routes": [{
+    "name": "dsh-web",
+    "match": { "path": "/", "pathType": "Prefix" },
+    "target": { "type": "allocatedPort", "destination": "127.0.0.1:{port:dshweb}", "stripPrefix": true, "upstreamHost": "preserve" },
+    "transport": { "mode": "subpath_proxy" },
+    "rewrite": { "cookiePath": true, "location": true }
+  }]
+}
+```
+
+平台行为：
+
+1. 与主端口**共用同一个端口池**分配，因此不会与任何插件（含自己）撞车；`avoid` 时自动避让，`strict` 时直接失败。
+2. **全有或全无**：任一声明端口分配失败，本次已分配的整组端口立即释放，插件不会半启动。
+3. 实际端口注入环境变量：默认 `PORT_<NAME 大写>`，可用 `env` 字段改名；另提供稳定别名 `LWT_PLUGIN_PORT_<NAME 大写>`。插件应读取该环境变量监听，而不是相信清单里的期望值。
+4. Ingress 的 `{port:名称}` 在转发时展开为**平台实际分配值**；名称大小写不敏感。
+5. 未分配同名端口时保持占位符原样，解析器显式 `unknown_port` 502——绝不静默回落到插件主端口（那会把数据面流量打到控制面）。
+
+> **判断准则**：端口**可能被避让或需要可配置** → 用具名端口；端口**天然固定且不参与避让** → 用 `customPort`。两者都优于在插件代码里硬编码端口监听。
 
 > 典型用例：`plugins/dsh` 的桥接监听 `18081`（控制面），dsh web 子进程监听 `18082`（数据面）。清单声明 `customPort` + `127.0.0.1:18082`，浏览器访问 `/plugins/dsh/` 直接落到 dsh web，不需要插件自己写反向代理。
 

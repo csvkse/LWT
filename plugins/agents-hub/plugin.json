@@ -31,6 +31,7 @@
     "routes": [
       {
         "name": "agents-hub-api",
+        "purpose": "api",
         "match": {
           "path": "/",
           "pathType": "Prefix",
@@ -57,7 +58,11 @@
     ]
   },
   "storage": {
-    "enableKv": true
+    "enableKv": true,
+    "volumeRefs": [
+      "cloudcli",
+      "dsh"
+    ]
   },
   "supervision": {
     "autoRestart": true,

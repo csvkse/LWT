@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency UI / agent contract regression script.
+ *
+ * Guards three behaviours that static styling gates cannot see:
+ *   1. WorkbenchEnhancePopover must never overwrite the whole preference
+ *      snapshot with a stale in-memory copy (per-plugin patches get reverted).
+ *   2. workbenchEnhancer must keep L2 behaviour atoms independent from the
+ *      scrollbar decision, and must surface cross-origin frames honestly.
+ *   3. CloudCLI agent PATH shims must inherit the persisted config home,
+ *      stay LF-only, and be removable by unpublish().
+ *
+ * Usage: node scripts/verify-ui-and-agent-contracts.mjs
+ * Exit 0 when every contract holds, 1 with a reason otherwise.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const APP = path.join(ROOT, 'src', 'LinuxWebTool.WebHost', 'wwwroot', 'app');
+
+const failures = [];
+const pass = (label) => console.log(`  ok  ${label}`);
+const fail = (label, reason) => {
+  failures.push(`${label}: ${reason}`);
+  console.error(`  FAIL ${label} — ${reason}`);
+};
+const check = (label, condition, reason) => (condition ? pass(label) : fail(label, reason));
+
+function readApp(rel) {
+  const file = path.join(APP, rel);
+  if (!fs.existsSync(file)) {
+    fail(rel, '文件不存在');
+    return null;
+  }
+  return fs.readFileSync(file, 'utf8');
+}
+
+// ---------------------------------------------------------------- 1. popover
+function verifyPopoverPersistence() {
+  console.log('[1] WorkbenchEnhancePopover 偏好快照');
+  const source = readApp(path.join('components', 'plugins', 'WorkbenchEnhancePopover.js'));
+  if (!source) return;
+
+  const persistBlock = source.match(/const persist\s*=\s*\([^)]*\)\s*=>\s*\{([\s\S]*?)\n\s*\};/);
+  check('persist() 存在', Boolean(persistBlock), '未找到 const persist = () => { ... }');
+  const body = persistBlock ? persistBlock[1] : '';
+
+  check(
+    'persist() 不使用整份旧快照覆写',
+    !/saveWorkbenchPrefs\s*\(\s*prefs\.value\s*\)/.test(body),
+    '检测到 saveWorkbenchPrefs(prefs.value)：会把单插件补丁覆盖回内存旧快照',
+  );
+  check(
+    'persist() 通过 loadWorkbenchPrefs() 回填',
+    /loadWorkbenchPrefs\s*\(\s*\)/.test(body),
+    'persist() 必须重新读取持久化状态，而不是信任内存 prefs.value',
+  );
+  check(
+    '模块内不存在 saveWorkbenchPrefs 反模式',
+    !/saveWorkbenchPrefs\s*\(/.test(source),
+    '组件层不应整份写入偏好，写入者只能是 workbenchEnhancer 的 setPluginWorkbenchPref 等增量 API',
+  );
+}
+
+// --------------------------------------------------------------- 2. enhancer
+function verifyEnhancerAtoms() {
+  console.log('[2] workbenchEnhancer L2 原子与跨域状态');
+  const source = readApp(path.join('utils', 'workbenchEnhancer.js'));
+  if (!source) return;
+
+  check(
+    'suppressScrollbar 与整体验证解耦',
+    /const suppressScrollbar = upstreamOwnsScrollbar && !explicit;/.test(source)
+      && /suppressScrollbar && enhancerIds\.size === 0/.test(source)
+      && /wantApply && !suppressScrollbar \? SCROLLBAR_CSS/.test(source),
+    '上游自绘滚动条只能抑制滚动条 CSS；若连带跳过 L2 原子增强即为退化',
+  );
+  check(
+    '行为原子先于 CSS 兜底绑定',
+    /if \(id === 'behavior:hotkey-bridge'\) bindHotkeys[\s\S]{0,400}?if \(ATOM_CSS\[id\]\)/.test(source)
+      && /if \(id === 'behavior:mobile-viewport'\) bindViewport/.test(source),
+    'bindHotkeys/bindViewport 必须先于 ATOM_CSS 分支执行，否则行为原子会被 CSS 兜底吞掉',
+  );
+  check(
+    'cross-origin 状态被显式处理',
+    /result\.status = 'cross-origin'/.test(source) && /跨域/.test(source),
+    '无法访问 contentDocument 时必须标记 cross-origin 并给出原因，而不是静默 applied',
+  );
+}
+
+// ------------------------------------------------------------- 3. agent shim
+function verifyAgentShims() {
+  console.log('[3] CloudCLI agent PATH shim');
+  const agentsPath = path.join(ROOT, 'plugins', 'cloudcli', 'lib', 'agents.js');
+  if (!fs.existsSync(agentsPath)) {
+    fail('agents.js', '文件不存在');
+    return;
+  }
+  const agents = require(agentsPath);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lwt-agent-contract-'));
+  const home = path.join(tmpRoot, 'home');
+  const tree = path.join(tmpRoot, 'tree');
+  const shimDir = path.join(tmpRoot, 'shim');
+  const configHome = path.join(tmpRoot, 'persisted');
+  const nodeBin = path.join(tmpRoot, 'node', 'bin', 'node');
+  const previousHome = process.env.HOME;
+
+  try {
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(path.join(configHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(configHome, '.codex'), { recursive: true });
+    fs.mkdirSync(path.dirname(nodeBin), { recursive: true });
+    fs.writeFileSync(nodeBin, '#!/bin/sh\n', { mode: 0o755 });
+    // The shims are written for the container; HOME only decides where the
+    // PATH block lands, so it is redirected into the sandbox.
+    process.env.HOME = home;
+
+    const claudeBin = path.join(tree, 'node_modules', '@anthropic-ai', 'claude-agent-sdk-linux-x64-musl', 'claude');
+    const codexJs = path.join(tree, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    for (const [file, size] of [[claudeBin, 2 * 1024 * 1024], [codexJs, 4096]]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '#'.repeat(size));
+    }
+
+    const published = agents.publishToPath({ root: tree, shimDir, nodeBin, configHome });
+    const linkedIds = published.linked.map((item) => item.id).sort();
+    check('publishToPath 发布 claude/codex', linkedIds.join(',') === 'claude,codex', `实际发布: ${linkedIds.join(',') || '(none)'}`);
+
+    const claudeShim = path.join(shimDir, 'claude');
+    const codexShim = path.join(shimDir, 'codex');
+    const claudeText = fs.existsSync(claudeShim) ? fs.readFileSync(claudeShim, 'utf8') : '';
+    const codexText = fs.existsSync(codexShim) ? fs.readFileSync(codexShim, 'utf8') : '';
+
+    check('claude shim 存在', Boolean(claudeText), 'publishToPath 未生成 claude shim');
+    // Paths are emitted verbatim inside single quotes; compare slash-normalised
+    // so the same assertions hold on a Windows checkout and in the container.
+    const slash = (value) => value.replace(/\\/g, '/');
+    check(
+      'claude shim 继承 CLAUDE_CONFIG_DIR',
+      /\[ -z "\$CLAUDE_CONFIG_DIR" \]/.test(claudeText) && slash(claudeText).includes(`${slash(configHome)}/.claude`),
+      'shim 必须仅在 CLAUDE_CONFIG_DIR 为空时回退到持久化目录，不得覆盖用户自定义',
+    );
+    check('claude shim 仅使用 LF', claudeText.length > 0 && !claudeText.includes('\r'), 'shim 含 CR，容器内 /bin/sh 会报语法错误');
+    check(
+      'codex shim 继承 CODEX_HOME',
+      /\[ -z "\$CODEX_HOME" \]/.test(codexText) && slash(codexText).includes(`${slash(configHome)}/.codex`),
+      'codex shim 缺少 CODEX_HOME 回退逻辑',
+    );
+    check(
+      'codex shim 使用托管 Node 执行',
+      slash(codexText).includes(slash(nodeBin)) && codexText.includes('codex.js'),
+      'codex 是 JS 入口，shim 必须通过托管 Node 二进制执行',
+    );
+    check('codex shim 仅使用 LF', codexText.length > 0 && !codexText.includes('\r'), 'shim 含 CR');
+
+    const removed = agents.unpublish(shimDir).map((file) => path.basename(file)).sort();
+    check('unpublish 精确移除 claude/codex', removed.join(',') === 'claude,codex', `实际移除: ${removed.join(',') || '(none)'}`);
+    check(
+      'unpublish 后 shim 已消失',
+      !fs.existsSync(claudeShim) && !fs.existsSync(codexShim),
+      'unpublish 返回成功但文件仍存在',
+    );
+  } catch (error) {
+    fail('agent shim 实测', error && error.message ? error.message : String(error));
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+// ------------------------------------------------------- 4. iframe bridge
+function verifyPluginIframeBridge() {
+  console.log('[4] usePluginIframeBridge 统一消息桥');
+  const source = readApp(path.join('composables', 'usePluginIframeBridge.js'));
+  if (!source) return;
+
+  check(
+    '校验 event.source 与 iframe contentWindow 一致',
+    /event\.source\s*!==\s*iframeWindow/.test(source) || /event\.source\s*!==\s*iframeRef\?\.value\?\.contentWindow/.test(source),
+    '必须拒绝非本 iframe 发出的 message（伪造来源）',
+  );
+  check(
+    '校验 isActiveRef 失活态',
+    /isActiveRef\s*&&\s*!isActiveRef\.value/.test(source) || /!isActiveRef\.value/.test(source),
+    '失活（弹窗关闭/视图切走）时必须丢弃 message',
+  );
+  check(
+    '挂载/卸载成对注册 message 监听',
+    /onMounted\(\s*\(\)\s*=>\s*\{[\s\S]{0,200}?window\.addEventListener\('message'/.test(source)
+      && /onBeforeUnmount\(\s*\(\)\s*=>\s*\{[\s\S]{0,200}?window\.removeEventListener\('message'/.test(source),
+    'addEventListener 必须与 removeEventListener 成对，否则组件反复挂载会泄漏监听',
+  );
+  check(
+    '导出 postPluginEnv 且投递 LWT_PLUGIN_ENV',
+    /(?:export\s+)?function\s+postPluginEnv\s*\(/.test(source) && /LWT_PLUGIN_ENV/.test(source)
+      && /return\s*\{[^}]*postPluginEnv/.test(source),
+    'postPluginEnv 必须存在、经 composable 返回，并投递 LWT_PLUGIN_ENV',
+  );
+
+  for (const rel of [
+    path.join('components', 'plugins', 'PluginWebviewModal.js'),
+    path.join('views', 'WorkbenchView.js'),
+  ]) {
+    const consumer = readApp(rel);
+    if (!consumer) continue;
+    const label = rel.replace(/\\/g, '/');
+    check(
+      `${label} 使用 usePluginIframeBridge`,
+      /import\s*\{[^}]*usePluginIframeBridge[^}]*\}\s*from\s*['"][^'"]*usePluginIframeBridge\.js['"]/.test(consumer),
+      '必须 import usePluginIframeBridge 并停止裸注册 message 监听',
+    );
+    check(
+      `${label} 不再裸注册 message`,
+      !/window\.addEventListener\s*\(\s*['"]message['"]/.test(consumer),
+      'window.addEventListener("message") 必须收敛到 usePluginIframeBridge',
+    );
+  }
+}
+
+// ------------------------------------------- 5. plugin module load smoke
+const PLUGIN_LOAD_SMOKE = [
+  ['plugins', 'cloudcli', 'lib', 'cloudcli.js'],
+  ['plugins', 'cloudcli', 'lib', 'config.js'],
+  ['plugins', 'dsh', 'lib', 'config.js'],
+  ['plugins', 'dsh', 'lib', 'service.js'],
+  ['plugins', 'web-vscode', 'lib', 'config.js'],
+];
+
+function verifyPluginModuleLoads() {
+  console.log('[5] 插件模块 require() 静态加载冒烟');
+  for (const segments of PLUGIN_LOAD_SMOKE) {
+    const file = path.join(ROOT, ...segments);
+    const label = segments.join('/');
+    if (!fs.existsSync(file)) {
+      fail(label, '文件不存在');
+      continue;
+    }
+    try {
+      const mod = require(file);
+      check(`${label} 导出可用`, Boolean(mod) && Object.keys(mod).length > 0, 'require() 成功但模块没有任何导出');
+    } catch (error) {
+      fail(label, `require() 失败（语法或依赖破损，热更前必须拦截）：${error && error.message ? error.message : String(error)}`);
+    }
+  }
+}
+
+// The agents module is CommonJS and resolves the shared runtime library from
+// the repo; importing it is enough, no container runtime is started.
+
+verifyPopoverPersistence();
+verifyEnhancerAtoms();
+verifyAgentShims();
+verifyPluginIframeBridge();
+verifyPluginModuleLoads();
+
+if (failures.length > 0) {
+  console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);
+  process.exit(1);
+}
+console.log('\n✅ UI / agent 契约校验通过');

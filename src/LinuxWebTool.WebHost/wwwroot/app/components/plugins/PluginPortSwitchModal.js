@@ -8,6 +8,7 @@ export default defineComponent({
   name: 'PluginPortSwitchModal',
   components: { AppIcon },
   props: {
+    closeOnBackdrop: { type: Boolean, default: true },
     show: {
       type: Boolean,
       default: false,
@@ -108,7 +109,13 @@ export default defineComponent({
       }
     }
 
+    function handleBackdropClick() {
+      if (!props.closeOnBackdrop) return;
+      if (!submitting.value && !checking.value) emit('close');
+    }
+
     return {
+      handleBackdropClick,
       targetPort,
       restartIfRunning,
       checking,
@@ -120,7 +127,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="快速切换微服务端口">
+    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="快速切换微服务端口" @click.self="handleBackdropClick()">
       <div class="panel max-w-md w-full p-5 border border-action/30 bg-surface-1/95 shadow-2xl animate-fade-in flex flex-col gap-4">
         <!-- 弹窗标题 -->
         <div class="flex items-center justify-between border-b border-line-subtle/50 pb-3">

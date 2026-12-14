@@ -112,7 +112,13 @@ export default defineComponent({
       }
     }
 
+    function handleBackdropClick() {
+      if (saving.value) return;
+      showUserModal.value = false;
+    }
+
     return {
+      handleBackdropClick,
       saving,
       showUserModal,
       isEditingPassword,
@@ -168,7 +174,7 @@ export default defineComponent({
       </div>
 
       <!-- 用户新增/修改密码弹窗 -->
-      <div v-if="showUserModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Samba 凭据用户编辑">
+      <div v-if="showUserModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Samba 凭据用户编辑" @click.self="handleBackdropClick()">
         <div class="panel max-w-md w-full flex flex-col border-action/40 shadow-2xl">
           <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between">
             <span class="font-display font-semibold text-fg-primary text-sm">

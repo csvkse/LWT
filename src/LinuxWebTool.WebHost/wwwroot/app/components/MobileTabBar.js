@@ -3,7 +3,8 @@ import AppIcon from './AppIcon.js';
 import { isTabActive } from '../utils/navGroups.js';
 
 /**
- * 移动端底部导航：5 个一级目的地，高 56px + 安全区（Material Navigation Bar 规格）。
+ * 移动端底部导航：4 个一级目的地（概览 / 应用 / 终端 / 系统），
+ * 高度 --tabbar-height (64px) + env(safe-area-inset-bottom)，每个 Tab ≥48×48 触控。
  * 仅紧凑视口显示；桌面端保留顶栏下拉导航，避免牺牲桌面效率。
  */
 export default defineComponent({

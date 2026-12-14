@@ -39,13 +39,21 @@ export const PluginUrlResolver = {
     if (net.mode === 'path') return true;
 
     // 3. 检查是否有明确的 HTTP 反向代理 Ingress 规则 (排除纯 WebSocket 双工流或非 HTTP 代理)
+    //    仅当路由显式声明 purpose: "web"（返回 HTML 页面），或未声明 purpose 且插件没有静态
+    //    ui.entry（纯服务）时才认定为可直访网页；purpose: "api" 的纯 JSON/API 路由不构成网页入口。
     const ingress = manifest.ingress;
     if (ingress && ingress.enabled && Array.isArray(ingress.routes)) {
-      const hasHttpRoute = ingress.routes.some(r => {
+      const hasStaticEntry = Boolean(ui.entry && ui.entry !== 'web');
+      const hasWebRoute = ingress.routes.some(r => {
         const mode = r.transport?.mode?.toLowerCase();
-        return mode === 'http_reverse_proxy';
+        if (mode !== 'http_reverse_proxy' && mode !== 'subpath_proxy') return false;
+        const purpose = typeof r.purpose === 'string' ? r.purpose.toLowerCase() : '';
+        if (purpose === 'web') return true;
+        if (purpose === 'api') return false;
+        // 未声明 purpose：仅对无静态控制台的纯服务保留旧行为
+        return !hasStaticEntry;
       });
-      if (hasHttpRoute) return true;
+      if (hasWebRoute) return true;
     }
 
     // 4. 若插件已拥有专门的静态 Webview 控制台 (如 socks5-proxy 的 ui/index.html)，

@@ -8,6 +8,7 @@ export default defineComponent({
   name: 'PluginLogsDrawer',
   components: { AppIcon },
   props: {
+    closeOnBackdrop: { type: Boolean, default: true },
     show: {
       type: Boolean,
       default: false,
@@ -91,7 +92,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show && plugin" class="fixed inset-0 z-dropdown flex items-center justify-end bg-scrim backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件运行日志">
+    <div v-if="show && plugin" class="fixed inset-0 z-dropdown flex items-center justify-end bg-scrim backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件运行日志" @click.self="closeOnBackdrop && handleClose()">
       <div class="panel w-full max-w-2xl h-full p-0 flex flex-col border-l border-action/40 rounded-none shadow-2xl">
         <!-- 抽屉头部 -->
         <div class="px-4 py-3 bg-surface-1 border-b border-line-subtle/60 flex items-center justify-between shrink-0">

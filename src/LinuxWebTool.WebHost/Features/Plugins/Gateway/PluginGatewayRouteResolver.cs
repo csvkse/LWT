@@ -144,19 +144,21 @@ public static class PluginGatewayRouteResolver
         // 契约 getter 已兜底，仍按外部输入防御：目标/改写块为 null 时退化为缺省值。
         var target = route.Target ?? new IngressTargetConfig();
 
-        // customPort 路由自带固定端口（插件内部的第二个监听，例如 GUI 子进程），
+        // customPort 路由自带端口（插件内部的第二个监听，例如 GUI 子进程），
         // 不依赖平台分配的端口；因此未分配端口只对 allocatedPort 路由是拒绝条件。
+        // 具名端口（{port:name}）同样自带来源：插件清单声明 + 平台分配。
         var usesCustomPort = string.Equals(target.Type, "customPort", StringComparison.OrdinalIgnoreCase);
-        if (!usesCustomPort && allocatedPort <= 0)
+        var hasNamedPort = ContainsNamedPortPlaceholder(target.Destination);
+        if (!usesCustomPort && !hasNamedPort && allocatedPort <= 0)
         {
             rejectReason = "unknown_port";
             return false;
         }
 
-        var destination = BuildDestination(target.Destination, allocatedPort);
+        var destination = BuildDestination(target.Destination, allocatedPort, plugin.AllocatedExtraPorts);
 
         // 固定端口却不能展开出可用端口时，宁可显式拒绝也不静默打回插件自己的端口。
-        if (usesCustomPort && !HasUsablePort(destination))
+        if ((usesCustomPort || hasNamedPort) && !HasUsablePort(destination))
         {
             rejectReason = "unknown_port";
             return false;
@@ -219,17 +221,38 @@ public static class PluginGatewayRouteResolver
             || requestPath.StartsWith(pattern + "/", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>判定目标是否含具名端口占位符 <c>{port:name}</c>。</summary>
+    private static bool ContainsNamedPortPlaceholder(string? destination)
+        => destination is not null && destination.Contains("{port:", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// 展开端口并确保目标是绝对 HTTP(S) URI：仅接受 <c>http://</c> / <c>https://</c>（大小写不敏感），
     /// 其余 scheme（如 <c>ftp://</c>、<c>ws://</c>、<c>file://</c>）一律回退到默认回环目标；
     /// 未携带 scheme 的配置补全为 <c>http://</c>。
+    /// <c>{port}</c> 展开为平台分配端口，<c>{port:名称}</c> 展开为清单声明的具名端口。
     /// </summary>
-    private static string BuildDestination(string? configured, int allocatedPort)
+    private static string BuildDestination(
+        string? configured,
+        int allocatedPort,
+        IReadOnlyDictionary<string, int>? extraPorts)
     {
         var configuredValue = string.IsNullOrWhiteSpace(configured) ? null : configured.Trim();
         // customPort 路由自带端口，不能被分配的端口顶替：只有显式给了 {port} 才展开。
         var destination = configuredValue ?? "127.0.0.1:{port}";
         destination = destination.Replace("{port}", allocatedPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+
+        // 具名端口占位符：只有平台确实分配过同名端口才展开；否则保持原样，
+        // 由 HasUsablePort 判定为不可用并显式拒绝，避免静默指向错误端口。
+        if (extraPorts is { Count: > 0 })
+        {
+            foreach (var (name, value) in extraPorts)
+            {
+                destination = destination.Replace(
+                    $"{{port:{name}}}",
+                    value.ToString(CultureInfo.InvariantCulture),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+        }
 
         if (IsHttpScheme(destination))
         {

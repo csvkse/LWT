@@ -257,7 +257,7 @@ export default defineComponent({
       />
 
       <!-- 智能探测排除规则推荐审核弹窗 (零隐藏逻辑，用户显式勾选采纳) -->
-      <div v-if="probeResultModal" class="fixed inset-0 z-sheet flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="排除规则嗅探结果">
+      <div v-if="probeResultModal" class="fixed inset-0 z-sheet flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="排除规则嗅探结果" @click.self="closeProbeModal()">
         <div class="panel w-full max-w-2xl p-5 max-h-[85vh] flex flex-col border border-action/40 shadow-2xl">
           <div class="flex items-center gap-2 mb-3">
             <span class="text-base text-action-soft font-bold flex items-center gap-1.5"><AppIcon name="bot" :size="16" /> 智能排除规则嗅探分析</span>
@@ -289,7 +289,7 @@ export default defineComponent({
           </div>
 
           <!-- 推荐项列表 -->
-          <div class="border border-line-subtle rounded-lg overflow-hidden flex-1 min-h-[12rem] overflow-y-auto mb-3">
+          <div class="border border-line-subtle rounded-lg overflow-x-hidden flex-1 min-h-[12rem] overflow-y-auto mb-3">
             <div v-if="!probeResult?.recommendations?.length" class="text-center py-10 text-fg-muted text-xs">
               源目录未发现典型临时文件、缓存或巨型第三方依赖库
             </div>

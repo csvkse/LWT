@@ -149,7 +149,7 @@ func (c *Client) Status(ctx context.Context) Status {
 	// bare exit status, since the fix is a real bind mount.
 	if strings.HasPrefix(filepath.Clean(c.Dir), "/proc/") {
 		st.Available = false
-		st.Error = "root is under /proc, which git cannot use as a working directory; mount .agents into the container (for example /lwt/agents) and set the root there"
+		st.Error = "root is under /proc, which git cannot use as a working directory; mount .agents into the container (for example /data/lwt/.agents) and set the root there"
 		return st
 	}
 

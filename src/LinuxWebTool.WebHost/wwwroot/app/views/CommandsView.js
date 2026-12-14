@@ -27,6 +27,7 @@ export default defineComponent({
     const loading = ref(false);
 
     // 快速执行
+    const showQuickExec = ref(false);
     const quickText = ref('');
     const quickTimeout = ref(60);
     const quickTargetHostId = ref('');
@@ -401,7 +402,7 @@ export default defineComponent({
 
     return {
       groups, commands, remoteHosts, activeGroupId, keyword, loading,
-      quickText, quickTimeout, quickTargetHostId, quickExecutionTarget, isPrivilegedContainer, quickRunning, quickResult,
+      quickText, quickTimeout, quickTargetHostId, quickExecutionTarget, isPrivilegedContainer, quickRunning, quickResult, showQuickExec,
       showEditor, editingId, saving, form,
       selectedIds, showBatchModal, batchRunning, batchResult, batchForm,
       execModal, runningId, argModal, argText, argHostId, argRunning,
@@ -440,47 +441,60 @@ export default defineComponent({
       </aside>
 
       <section class="flex flex-col gap-4 min-w-0">
-        <div class="panel p-4">
-          <div class="flex items-center justify-between mb-2">
-            <h3 class="text-sm text-fg-secondary font-medium flex items-center gap-1.5"><AppIcon name="zap" :size="16" /> 快速执行 <span class="text-xs text-fg-muted font-normal">（临时指令，自动记入历史，支持本地与远端）</span></h3>
-            <button v-if="quickText || quickResult" class="btn btn-xs" @click="confirmQuickClear()">清空</button>
+        <div class="panel p-3 sm:p-4">
+          <div class="flex items-center justify-between gap-2 mb-2 flex-wrap min-w-0">
+            <h3 class="text-sm text-fg-secondary font-medium flex items-center gap-1.5 min-w-0">
+              <AppIcon name="zap" :size="16" />
+              <span class="whitespace-nowrap">快速执行</span>
+              <span class="text-xs text-fg-muted font-normal hidden sm:inline">（临时指令，自动记入历史，支持本地与远端）</span>
+            </h3>
+            <div class="flex items-center gap-2">
+              <button type="button" class="btn btn-xs sm:hidden" :aria-expanded="showQuickExec" aria-controls="quick-exec-panel" @click="showQuickExec = !showQuickExec">
+                <span class="whitespace-nowrap">快速执行 {{ showQuickExec ? '▴' : '▾' }}</span>
+              </button>
+              <button v-if="quickText || quickResult" class="btn btn-xs" @click="confirmQuickClear()">清空</button>
+            </div>
           </div>
-          <textarea class="input font-mono !text-[0.8rem]" rows="2" v-model="quickText"
-                    placeholder="例如：df -h /home  或  tail -n 50 /var/log/syslog"></textarea>
-          <div class="flex items-center gap-2 mt-2 flex-wrap">
-            <select class="input !w-40 !py-1 text-xs" v-model="quickTargetHostId">
-              <option value=""> 本地主机</option>
-              <option v-for="h in remoteHosts" :key="h.id" :value="h.id"> {{ h.name || h.host }}</option>
-            </select>
-            <select v-if="!quickTargetHostId && isPrivilegedContainer" class="input !w-32 !py-1 text-xs text-warning border-warning/40" v-model="quickExecutionTarget">
-              <option value="container"> 当前容器</option>
-              <option value="host"> 宿主主机</option>
-            </select>
-            <label class="text-xs text-fg-muted">超时(秒)</label>
-            <input class="input !w-20 !py-1" type="number" min="1" max="86400" v-model="quickTimeout" />
-            <button class="btn btn-primary" :disabled="quickRunning" @click="runQuick()">
-              <AppIcon name="play" :size="16" />{{ quickRunning ? '执行中…' : ' 执行' }}
-            </button>
-            <span v-if="quickResult" class="badge ml-1"
-                  :class="quickResult.status === 0 ? 'border-success/50 text-success' : 'border-danger/50 text-danger'">
-              exit {{ quickResult.exitCode ?? '—' }} · {{ formatDuration(quickResult.durationMs) }}
-            </span>
+          <div id="quick-exec-panel" :class="showQuickExec ? 'block' : 'hidden sm:block'">
+            <textarea class="input font-mono !text-[0.8rem]" rows="2" v-model="quickText"
+                      placeholder="例如：df -h /home  或  tail -n 50 /var/log/syslog"></textarea>
+            <div class="flex items-center gap-2 mt-2 flex-wrap">
+              <select class="input !w-40 !py-1 text-xs" v-model="quickTargetHostId">
+                <option value=""> 本地主机</option>
+                <option v-for="h in remoteHosts" :key="h.id" :value="h.id"> {{ h.name || h.host }}</option>
+              </select>
+              <select v-if="!quickTargetHostId && isPrivilegedContainer" class="input !w-32 !py-1 text-xs text-warning border-warning/40" v-model="quickExecutionTarget">
+                <option value="container"> 当前容器</option>
+                <option value="host"> 宿主主机</option>
+              </select>
+              <label class="text-xs text-fg-muted">超时(秒)</label>
+              <input class="input !w-20 !py-1" type="number" min="1" max="86400" v-model="quickTimeout" />
+              <button class="btn btn-primary" :disabled="quickRunning" @click="runQuick()">
+                <AppIcon name="play" :size="16" />{{ quickRunning ? '执行中…' : ' 执行' }}
+              </button>
+              <span v-if="quickResult" class="badge ml-1"
+                    :class="quickResult.status === 0 ? 'border-success/50 text-success' : 'border-danger/50 text-danger'">
+                exit {{ quickResult.exitCode ?? '—' }} · {{ formatDuration(quickResult.durationMs) }}
+              </span>
+            </div>
+            <div v-if="quickResult" class="output-block mt-2">{{ quickResult.standardOutput }}{{ quickResult.errorOutput }}</div>
           </div>
-          <div v-if="quickResult" class="output-block mt-2">{{ quickResult.standardOutput }}{{ quickResult.errorOutput }}</div>
         </div>
 
-        <div class="flex items-center gap-2 flex-wrap">
-          <button class="btn btn-xs" @click="toggleSelectAll()">
-            {{ selectedIds.size === filteredCommands.length && filteredCommands.length > 0 ? '取消全选' : '全选' }}
-          </button>
-          <input class="input !w-full sm:!w-64" v-model="keyword" placeholder="搜索名称 / 指令 / 脚本…" @keyup.enter="loadCommands()" />
-          <button class="btn" @click="loadCommands()">搜索</button>
-          <button class="btn btn-primary sm:ml-auto" @click="openCreate()"><AppIcon name="plus" :size="14" /> 新建</button>
+        <div class="flex flex-col sm:flex-row sm:items-center gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <button class="btn btn-xs shrink-0" @click="toggleSelectAll()">
+              {{ selectedIds.size === filteredCommands.length && filteredCommands.length > 0 ? '取消全选' : '全选' }}
+            </button>
+            <input class="input flex-1 min-w-0 sm:!w-64" v-model="keyword" placeholder="搜索名称 / 指令 / 脚本…" @keyup.enter="loadCommands()" />
+            <button class="btn btn-xs sm:!text-sm shrink-0" @click="loadCommands()">搜索</button>
+            <button class="btn btn-xs btn-primary sm:!text-sm sm:ml-auto shrink-0" @click="openCreate()"><AppIcon name="plus" :size="14" /> 新建</button>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 list-viewport p-1">
           <p v-if="!filteredCommands.length && !loading" class="text-fg-muted text-sm panel p-6 text-center">
-            {{ keyword ? '没有匹配的指令' : '还没有保存指令，点右上角「新建」开始' }}
+            {{ keyword ? '没有匹配的指令' : '还没有保存指令，点击「新建」开始' }}
           </p>
           <div v-for="command in filteredCommands" :key="command.id"
                class="panel p-4 flex flex-col gap-2 border-action/40 transition group relative"

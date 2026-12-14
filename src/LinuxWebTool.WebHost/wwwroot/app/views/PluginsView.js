@@ -1,4 +1,5 @@
-import { computed, defineComponent, onMounted, ref } from 'vue';
+import { computed, defineComponent, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
@@ -29,15 +30,17 @@ import PluginCodeModal from '../components/plugins/PluginCodeModal.js';
 import PluginImportModal from '../components/plugins/PluginImportModal.js';
 import PluginLogsDrawer from '../components/plugins/PluginLogsDrawer.js';
 import PluginKvDrawer from '../components/plugins/PluginKvDrawer.js';
+import PluginConfigDrawer from '../components/plugins/PluginConfigDrawer.js';
 import PluginCreateModal from '../components/plugins/PluginCreateModal.js';
 import PluginInstallGuideModal from '../components/plugins/PluginInstallGuideModal.js';
 import PluginPortSwitchModal from '../components/plugins/PluginPortSwitchModal.js';
 import PluginInvokeDrawer from '../components/plugins/PluginInvokeDrawer.js';
+import PluginInspectorSheet from '../components/plugins/PluginInspectorSheet.js';
 import AppIcon from '../components/AppIcon.js';
+import Fab from '../components/Fab.js';
 
 export default defineComponent({
-  name: 'PluginsView',
-  components: { AppIcon,
+  name: 'PluginsView',  components: { AppIcon, Fab,
     PluginCard,
     PluginCompactCard,
     PluginListRow,
@@ -49,11 +52,14 @@ export default defineComponent({
     PluginImportModal,
     PluginLogsDrawer,
     PluginKvDrawer,
+    PluginConfigDrawer,
     PluginCreateModal,
     PluginInstallGuideModal,
     PluginPortSwitchModal,
-    PluginInvokeDrawer, },
+    PluginInvokeDrawer,
+    PluginInspectorSheet, },
   setup() {
+    const router = useRouter();
     const plugins = ref([]);
     const loading = ref(false);
     const profileTab = ref('all'); // 'all' | 'service' | 'function' | 'task'
@@ -65,6 +71,7 @@ export default defineComponent({
     const customGroupFilter = ref('all');
     const searchKeyword = ref('');
     const filterDrawerOpen = ref(false);
+    const mobileToolsOpen = ref(false);
     const isSafeMode = ref(false);
     const safeModeMessage = ref('');
 
@@ -78,12 +85,68 @@ export default defineComponent({
     const showCodeModal = ref(false);
     const showLogsDrawer = ref(false);
     const showKvDrawer = ref(false);
+    const showConfigDrawer = ref(false);
     const showGuideModal = ref(false);
     const showPortSwitchModal = ref(false);
     const showInvokeDrawer = ref(false);
+    const showInspector = ref(false);
+    const inspectorId = ref('');
     const selectedGuidePlugin = ref(null);
     const selectedInvokePlugin = ref(null);
     const envInfo = ref({});
+
+    // 保活视图的滚动位置记忆与陈旧数据静默刷新（不阻塞、不骨架屏）
+    const rootEl = ref(null);
+    const STALE_REFRESH_MS = 30_000;
+    const savedScroll = { viewport: 0, window: 0 };
+    let deactivatedAt = 0;
+
+    function findListViewport() {
+      return rootEl.value ? rootEl.value.querySelector('.list-viewport') : null;
+    }
+
+    // scroll 事件不冒泡，但捕获阶段可命中内层 .list-viewport
+    function captureScroll(event) {
+      const target = event.target;
+      if (target instanceof Element && target.classList.contains('list-viewport')) {
+        savedScroll.viewport = target.scrollTop;
+      }
+    }
+
+    function captureWindowScroll() {
+      savedScroll.window = window.scrollY || 0;
+    }
+
+    async function refreshPluginsSilently() {
+      try {
+        const res = await http(API.plugins.list('all', ''), { method: 'GET' });
+        if (res.ok && Array.isArray(res.data)) {
+          plugins.value = res.data;
+        }
+      } catch {
+        // 静默保留缓存数据，不打断用户
+      }
+    }
+
+    onActivated(async () => {
+      await nextTick();
+      const viewport = findListViewport();
+      if (viewport && savedScroll.viewport) viewport.scrollTop = savedScroll.viewport;
+      if (savedScroll.window) window.scrollTo({ top: savedScroll.window });
+      if (deactivatedAt && Date.now() - deactivatedAt > STALE_REFRESH_MS) {
+        refreshPluginsSilently();
+      }
+      deactivatedAt = 0;
+    });
+
+    onDeactivated(() => {
+      deactivatedAt = Date.now();
+    });
+
+    onUnmounted(() => {
+      if (rootEl.value) rootEl.value.removeEventListener('scroll', captureScroll, true);
+      window.removeEventListener('scroll', captureWindowScroll);
+    });
 
     const activePlugin = ref(null);
     const activeActionDef = ref(null);
@@ -134,9 +197,9 @@ export default defineComponent({
 
     const viewGridClass = computed(() => {
       const mode = pluginPrefsStore.uiPrefs.viewMode;
-      if (mode === 'compact') return 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3';
-      if (mode === 'list') return 'flex flex-col gap-2';
-      return 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4';
+      if (mode === 'compact') return 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3';
+      if (mode === 'list') return 'panel divide-y divide-line-subtle/40 overflow-x-hidden';
+      return 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5';
     });
 
     const isHeaderExpanded = computed(() => HeaderPanelFSM.isExpanded(pluginPrefsStore.uiPrefs.headerMode));
@@ -336,6 +399,11 @@ export default defineComponent({
       showKvDrawer.value = true;
     }
 
+    function openConfig(p) {
+      activePlugin.value = p;
+      showConfigDrawer.value = true;
+    }
+
     function openInstallGuide(p) {
       selectedGuidePlugin.value = p;
       showGuideModal.value = true;
@@ -355,6 +423,26 @@ export default defineComponent({
     async function handlePortSwitched() {
       await loadPlugins();
     }
+
+    function openInspector(p) {
+      inspectorId.value = p?.id || '';
+      showInspector.value = true;
+      if (p?.id) trackPluginUsage(p.id);
+    }
+
+    function closeInspector() {
+      showInspector.value = false;
+    }
+
+    function openWorkbench(p) {
+      if (!p?.id) return;
+      const target = p;
+      showInspector.value = false;
+      trackPluginUsage(target.id);
+      router.push('/workbench/' + encodeURIComponent(target.id));
+    }
+
+    const inspectorPlugin = computed(() => plugins.value.find((p) => p.id === inspectorId.value) || null);
 
     async function loadEnvironment() {
       try {
@@ -384,9 +472,12 @@ export default defineComponent({
       loadPluginPreferences();
       loadSystemMode();
       loadEnvironment();
+      if (rootEl.value) rootEl.value.addEventListener('scroll', captureScroll, { capture: true, passive: true });
+      window.addEventListener('scroll', captureWindowScroll, { passive: true });
     });
 
     return {
+      rootEl,
       plugins,
       loading,
       profileTab,
@@ -413,9 +504,15 @@ export default defineComponent({
       showCodeModal,
       showLogsDrawer,
       showKvDrawer,
+      showConfigDrawer,
       showGuideModal,
       showPortSwitchModal,
       showInvokeDrawer,
+      showInspector,
+      inspectorPlugin,
+      openInspector,
+      closeInspector,
+      openWorkbench,
       selectedGuidePlugin,
       selectedInvokePlugin,
       envInfo,
@@ -427,6 +524,7 @@ export default defineComponent({
       groupedSections,
       viewGridClass,
       filterDrawerOpen,
+      mobileToolsOpen,
       isHeaderExpanded,
       showAdvancedFilters,
       activeFilterChips,
@@ -451,6 +549,7 @@ export default defineComponent({
       openCode,
       openLogs,
       openKv,
+      openConfig,
       openInstallGuide,
       openPortSwitch,
       openInvokeDrawer,
@@ -458,7 +557,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="space-y-4">
+    <div ref="rootEl" class="space-y-2.5 sm:space-y-4">
       <!-- 纯净/安全模式通告 -->
       <div
         v-if="isSafeMode"
@@ -537,10 +636,10 @@ export default defineComponent({
 
       <!-- 核心控制区：支持折叠简洁模式（Mini KPI + 单行快搜 + 活跃条件胶囊）与展开详情模式（双层语义解耦控制台） -->
       <div class="panel p-2.5 sm:p-3 flex flex-col gap-2.5">
-        <!-- 简洁模式常驻顶行：Mini KPI 状态条 + 弹性搜索框 + 筛选抽屉开关 + 视图切换 + 展开/收起 -->
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <!-- Mini KPI 状态胶囊条（仅在折叠简洁模式下显示，替代 4 张大卡片） -->
-          <div v-if="!isHeaderExpanded" class="flex items-center gap-1 flex-wrap text-xs bg-surface-1/80 px-2 py-1 rounded-lg border border-line-subtle/50 shrink-0">
+        <!-- 简洁模式常驻顶行：移动端固定为 1 行「搜索框 + 紧凑筛选/工具开关」，桌面端保持 Mini KPI + 搜索 + 视图切换 + 刷新 -->
+        <div class="flex items-center gap-2">
+          <!-- Mini KPI 状态胶囊条（桌面端折叠态常驻；移动端收纳进按需展开面板） -->
+          <div v-if="!isHeaderExpanded" class="hidden sm:flex items-center gap-1 flex-wrap text-xs bg-surface-1/80 px-2 py-1 rounded-lg border border-line-subtle/50 min-w-0 max-w-full">
             <button type="button" class="px-1.5 py-0.5 rounded hover:bg-surface-2 text-action-soft font-semibold" title="全部插件" @click="filterByTotal()"><AppIcon name="puzzle" :size="16" /> {{ stats.total }}</button>
             <span class="text-fg-muted">|</span>
             <button type="button" class="px-1.5 py-0.5 rounded hover:bg-surface-2 text-warning font-semibold" title="运行中常驻微服务" @click="filterByRunning()"><AppIcon name="globe" :size="16" /> {{ stats.running }}/{{ stats.service }}</button>
@@ -550,8 +649,8 @@ export default defineComponent({
             <button type="button" class="hidden sm:inline-flex px-1.5 py-0.5 rounded hover:bg-surface-2 text-info font-semibold" title="运维指令与任务" @click="filterByTask()"><AppIcon name="wrench" :size="16" /> {{ stats.task }}</button>
           </div>
 
-          <!-- 全文检索输入框 (flex-1 弹性填补剩余空间，告别原本拥挤狭窄的固定宽度) -->
-          <div class="relative flex-1 min-w-[180px]">
+          <!-- 全文检索输入框 (移动端与开关同行、桌面端 flex-1 弹性填补剩余空间) -->
+          <div class="relative flex-1 min-w-0 sm:flex-1 sm:min-w-[180px]">
             <AppIcon class="absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-muted pointer-events-none text-xs" name="search" :size="16" />
             <input
               v-model="searchKeyword"
@@ -569,8 +668,8 @@ export default defineComponent({
              aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
-          <!-- 右侧紧凑控制组：收藏/分组快捷直达 + 筛选抽屉开关 + 视图模式切换 + 展开/简洁切换 + 刷新 -->
-          <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+          <!-- 右侧紧凑控制组：桌面端常驻；移动端只留单行「工具」开关，其余收纳到按需展开面板 -->
+          <div class="hidden sm:flex items-center gap-1.5 flex-wrap min-w-0 max-w-full">
             <template v-if="!isHeaderExpanded">
               <button
                 type="button"
@@ -651,6 +750,90 @@ export default defineComponent({
               <span><AppIcon name="refresh" :size="16" /></span>
             </button>
           </div>
+
+          <!-- 移动端单行工具开关：展开/收起 Mini KPI、分组、视图切换、刷新与高级筛选 -->
+          <button
+            type="button"
+            class="sm:hidden rounded-lg border px-2.5 py-1.5 text-xs flex items-center gap-1 shrink-0 transition-colors"
+            :class="mobileToolsOpen || activeFilterChips.length > 0 ? 'bg-action/15 border-action/40 text-action-soft' : 'bg-surface-1/80 border-line-subtle/60 text-fg-secondary'"
+            title="展开/收起移动端工具面板"
+            aria-label="展开或收起移动端工具面板"
+            :aria-expanded="mobileToolsOpen ? 'true' : 'false'"
+            data-testid="plugins-mobile-tools-toggle"
+            @click="mobileToolsOpen = !mobileToolsOpen"
+          >
+            <AppIcon name="settings" :size="14" />
+            <span v-if="activeFilterChips.length > 0" class="px-1.5 py-0.2 rounded-full bg-action/20 text-action-soft font-mono">{{ activeFilterChips.length }}</span>
+            <AppIcon :name="mobileToolsOpen ? 'chevron-up' : 'chevron-down'" :size="14" />
+          </button>
+        </div>
+
+        <!-- 移动端按需展开工具面板（默认收起，避免控制区常态占 4 行） -->
+        <div
+          v-if="mobileToolsOpen"
+          class="sm:hidden border-t border-line-subtle/30 pt-2 flex flex-col gap-2 text-xs"
+          data-testid="plugins-mobile-tools-panel"
+        >
+          <div class="flex items-center gap-1 flex-wrap">
+            <span class="text-fg-muted">总览:</span>
+            <button type="button" class="px-1.5 py-0.5 rounded-md border border-line-subtle/50 bg-surface-1/80 text-action-soft font-semibold" @click="filterByTotal()"><AppIcon name="puzzle" :size="14" /> {{ stats.total }}</button>
+            <button type="button" class="px-1.5 py-0.5 rounded-md border border-line-subtle/50 bg-surface-1/80 text-warning font-semibold" @click="filterByRunning()"><AppIcon name="globe" :size="14" /> {{ stats.running }}/{{ stats.service }}</button>
+            <button type="button" class="px-1.5 py-0.5 rounded-md border border-line-subtle/50 bg-surface-1/80 text-accent-soft font-semibold" @click="profileTab = 'function'"><AppIcon name="zap" :size="14" /> {{ stats.function }}</button>
+            <button type="button" class="px-1.5 py-0.5 rounded-md border border-line-subtle/50 bg-surface-1/80 text-info font-semibold" @click="filterByTask()"><AppIcon name="wrench" :size="14" /> {{ stats.task }}</button>
+          </div>
+
+          <div class="flex items-center gap-1.5 flex-wrap min-w-0 max-w-full">
+            <button
+              type="button"
+              class="px-2 py-1.5 rounded-lg border text-xs flex items-center gap-1 transition-colors"
+              :class="onlyFavorites ? 'bg-warning/20 border-warning/40 text-warning' : 'bg-surface-1/80 border-line-subtle/60 text-fg-secondary'"
+              @click="onlyFavorites = !onlyFavorites"
+            >
+              <AppIcon name="star" :size="14" /><span>收藏</span>
+            </button>
+
+            <select
+              v-model="customGroupFilter"
+              class="input select-compact text-xs py-1.5 px-2 bg-surface-1/90 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-lg max-w-[116px]"
+              title="按自定义分组筛选"
+            >
+              <option value="all">全部分组</option>
+              <option v-for="g in pluginPrefsStore.groups" :key="'m-g-' + g.id" :value="g.id">{{ g.icon }} {{ g.name }}</option>
+              <option value="__ungrouped__"> 未分组</option>
+            </select>
+
+            <div class="inline-flex items-center bg-surface-1/90 p-0.5 rounded-lg border border-line-subtle/60">
+              <button
+                v-for="vm in VIEW_MODE_OPTIONS"
+                :key="'m-' + vm.key"
+                type="button"
+                class="px-2 py-1 rounded-md text-xs flex items-center gap-1 transition-colors"
+                :class="pluginPrefsStore.uiPrefs.viewMode === vm.key ? 'bg-action/20 text-action-soft border border-action/40' : 'text-fg-secondary'"
+                :title="vm.desc"
+                @click="setUiPreference('viewMode', vm.key)"
+              >
+                <span>{{ vm.icon }}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="px-2 py-1.5 rounded-lg border text-xs flex items-center gap-1 transition-colors"
+              :class="isHeaderExpanded ? 'bg-action/15 border-action/40 text-action-soft' : 'bg-surface-1/80 border-line-subtle/60 text-fg-secondary'"
+              @click="toggleHeaderMode()"
+            >
+              <AppIcon :name="isHeaderExpanded ? 'chevron-up' : 'chevron-down'" :size="14" /><span>{{ isHeaderExpanded ? '简洁' : '详情' }}</span>
+            </button>
+
+            <button
+              type="button"
+              class="btn-ghost text-xs p-1.5 text-fg-secondary shrink-0"
+              title="刷新列表"
+              @click="loadPlugins()"
+            >
+              <AppIcon name="refresh" :size="16" />
+            </button>
+          </div>
         </div>
 
         <!-- 活跃过滤条件胶囊条（折叠态下防静默过滤陷阱） -->
@@ -718,7 +901,7 @@ export default defineComponent({
           </div>
 
           <!-- 全局操作动作组：透明互调、导入、新建 (自动折行且保留文字标签) -->
-          <div class="flex items-center gap-1.5 shrink-0 justify-end flex-wrap">
+          <div class="flex items-center gap-1.5 justify-end flex-wrap min-w-0 max-w-full">
             <button
               type="button"
               class="btn-secondary text-xs sm:text-xs py-1.5 px-2.5 flex items-center gap-1 shrink-0 whitespace-nowrap text-action-soft"
@@ -750,7 +933,7 @@ export default defineComponent({
         <!-- 第 2 层：全文检索与多维切面过滤工具栏 (多维切面过滤下拉选择组：生命周期、协议、状态、分类 + 重置按钮) -->
         <div class="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5 pt-2 border-t border-line-subtle/30">
           <!-- 多维切面过滤下拉选择组 (生命周期、协议、状态、分类) + 重置按钮 -->
-          <div class="flex items-center gap-2 flex-wrap shrink-0">
+          <div class="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
             <!-- 生命周期切面 -->
             <select
               v-model="lifecycleFilter"
@@ -904,7 +1087,7 @@ export default defineComponent({
       </div>
 
       <!-- 分组折叠模式 -->
-      <div v-else-if="pluginPrefsStore.uiPrefs.groupByCustom" class="space-y-5 list-viewport p-1">
+      <div v-else-if="pluginPrefsStore.uiPrefs.groupByCustom" class="space-y-5 list-viewport p-1 pb-16 sm:pb-1">
         <div v-for="sec in groupedSections" :key="sec.key" class="space-y-2.5">
           <div class="flex items-center gap-2 px-1">
             <span class="text-xs px-2 py-0.5 rounded border font-medium" :class="getColorTokenSpec(sec.colorToken).badge">
@@ -924,25 +1107,28 @@ export default defineComponent({
               @start="startPlugin(p)"
               @stop="stopPlugin(p)"
               @restart="restartPlugin(p)"
-              @toggle-enabled="toggleEnabled(p)"
-              @delete="deletePlugin(p)"
               @action="openAction($event)"
               @webview="openWebview(p)"
+              @toggle-favorite="handleToggleFavorite(p)"
+              @inspect="openInspector(p)"
+              @open-workbench="openWorkbench(p)"
+              @toggle-enabled="toggleEnabled(p)"
+              @delete="deletePlugin(p)"
               @code="openCode(p)"
               @logs="openLogs(p)"
               @kv="openKv(p)"
               @install-guide="openInstallGuide(p)"
               @switch-port="openPortSwitch(p)"
               @invoke="openInvokeDrawer(p)"
-              @toggle-favorite="handleToggleFavorite(p)"
               @customize="openCustomize(p)"
+              @open-config="openConfig(p)"
             />
           </div>
         </div>
       </div>
 
       <!-- 平铺多视图模式（卡片 / 紧凑瓷砖 / 高密度列表） -->
-      <div v-else class="list-viewport p-1" :class="viewGridClass">
+      <div v-else class="list-viewport pb-16 sm:pb-1" :class="[viewGridClass, pluginPrefsStore.uiPrefs.viewMode === 'list' ? 'p-0' : 'p-1']">
         <component
           :is="pluginPrefsStore.uiPrefs.viewMode === 'compact' ? 'PluginCompactCard' : (pluginPrefsStore.uiPrefs.viewMode === 'list' ? 'PluginListRow' : 'PluginCard')"
           v-for="p in filteredPlugins"
@@ -953,18 +1139,21 @@ export default defineComponent({
           @start="startPlugin(p)"
           @stop="stopPlugin(p)"
           @restart="restartPlugin(p)"
-          @toggle-enabled="toggleEnabled(p)"
-          @delete="deletePlugin(p)"
           @action="openAction($event)"
           @webview="openWebview(p)"
+          @toggle-favorite="handleToggleFavorite(p)"
+          @inspect="openInspector(p)"
+          @open-workbench="openWorkbench(p)"
+          @toggle-enabled="toggleEnabled(p)"
+          @delete="deletePlugin(p)"
           @code="openCode(p)"
           @logs="openLogs(p)"
           @kv="openKv(p)"
           @install-guide="openInstallGuide(p)"
           @switch-port="openPortSwitch(p)"
           @invoke="openInvokeDrawer(p)"
-          @toggle-favorite="handleToggleFavorite(p)"
           @customize="openCustomize(p)"
+          @open-config="openConfig(p)"
         />
       </div>
 
@@ -1022,6 +1211,13 @@ export default defineComponent({
         @close="showKvDrawer = false"
       />
 
+      <PluginConfigDrawer
+        :show="showConfigDrawer"
+        :plugin="activePlugin"
+        @close="showConfigDrawer = false"
+        @saved="loadPlugins()"
+      />
+
       <PluginCreateModal
         :show="showCreateModal"
         @close="showCreateModal = false"
@@ -1049,6 +1245,33 @@ export default defineComponent({
         :show="showGroupManagerModal"
         @close="showGroupManagerModal = false"
       />
+
+      <!-- 统一插件检查器：桌面右侧 Side-Sheet / 移动端 Bottom-Sheet（Rule of One 收口入口） -->
+      <PluginInspectorSheet
+        :show="showInspector"
+        :plugin="inspectorPlugin"
+        initial-tab="概览"
+        @close="closeInspector()"
+        @start="startPlugin($event)"
+        @stop="stopPlugin($event)"
+        @restart="restartPlugin($event)"
+        @delete="deletePlugin($event)"
+        @open-config="openConfig($event)"
+        @open-logs="openLogs($event)"
+        @open-code="openCode($event)"
+        @open-kv="openKv($event)"
+        @open-invoke="openInvokeDrawer($event)"
+        @open-customize="openCustomize($event)"
+        @open-port-switch="openPortSwitch($event)"
+        @open-workbench="openWorkbench($event)"
+        @open-guide="openInstallGuide(inspectorPlugin)"
+        @action="openAction($event)"
+        @toggle-enabled="toggleEnabled(inspectorPlugin)"
+        @open-webview="openWebview(inspectorPlugin)"
+      />
+
+      <!-- 移动端拇指区 FAB：新建/导入应用（桌面端由 .fab 媒体查询隐藏） -->
+      <Fab icon="plus" label="新建插件" @click="showCreateModal = true" />
     </div>
   `,
 });

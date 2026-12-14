@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   KEY_ROWS,
@@ -104,4 +107,18 @@ test('KEYBAR-14: 软键盘遮挡高度计算忽略捏合缩放并设置阈值', 
   assert.equal(computeKeyboardInset({ height: 600, offsetTop: 0, scale: 2 }, 800), 0);
   assert.equal(computeKeyboardInset({ height: 790, offsetTop: 0, scale: 1 }, 800), 0, '小于阈值视为浏览器工具栏');
   assert.equal(computeKeyboardInset(null, 800), 0);
+});
+
+test('KEYBAR-15: TerminalKeyBar 默认单行显示常用键 + 更多/收起详情开关，扩展键与粘贴收纳在详情区', () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const keybarSource = fs.readFileSync(
+    path.resolve(__dirname, '../../src/LinuxWebTool.WebHost/wwwroot/app/components/TerminalKeyBar.js'),
+    'utf8',
+  );
+  assert.match(keybarSource, /const expanded = ref\(false\)/);
+  assert.match(keybarSource, /data-testid="keybar-primary-row"/);
+  assert.match(keybarSource, /data-testid="keybar-toggle-detail"/);
+  assert.match(keybarSource, /v-if="expanded"/);
+  assert.match(keybarSource, /data-testid="keybar-detail-row"/);
+  assert.match(keybarSource, /@click="toggleExpanded\(\)"/);
 });

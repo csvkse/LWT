@@ -82,7 +82,27 @@ export default defineComponent({
     }
     const initialTabId = 'tab-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     const isFullscreen = ref(false);
+    const showMobileTools = ref(false);
+    const editingSessionId = ref(null);
     const terminalHost = ref(null);
+
+    function startRename(session) {
+      if (!session?.sessionId) return;
+      renameDrafts[session.sessionId] = renameDrafts[session.sessionId] || session.name || session.sessionId;
+      editingSessionId.value = session.sessionId;
+    }
+
+    async function commitRename(session) {
+      await renameSession(session);
+      editingSessionId.value = null;
+    }
+
+    function formatShortTime(ts) {
+      if (!ts) return '未输入';
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) return '—';
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
     const activeCommandSet = ref(isWindowsClient ? 'windows' : 'linux');
     const tabs = ref([
       {
@@ -703,6 +723,11 @@ export default defineComponent({
 
     return {
       isFullscreen,
+      showMobileTools,
+      editingSessionId,
+      startRename,
+      commitRename,
+      formatShortTime,
       terminalHost,
       tabs,
       activeTabId,
@@ -730,16 +755,16 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="space-y-3" :class="{ 'fixed inset-0 z-dropdown p-3 bg-surface-0 flex flex-col space-y-2': isFullscreen }">
-      <!-- 顶部控制栏与标签页 -->
-      <div class="flex flex-wrap items-center justify-between gap-2 bg-surface-1/90 border border-line-subtle p-2.5 rounded-lg">
+    <div class="space-y-1.5 sm:space-y-3" :data-fullscreen-overlay="isFullscreen ? 'true' : undefined" :class="{ 'fixed inset-0 z-dropdown p-1.5 sm:p-3 bg-surface-0 flex flex-col space-y-1.5 sm:space-y-2': isFullscreen }">
+      <!-- 顶部控制栏与标签页（移动端收口为单行：标签 + 全屏 + 工具折叠，消除三行边框堆叠） -->
+      <div class="flex items-center justify-between gap-1.5 sm:flex-wrap sm:gap-2 bg-transparent border-0 p-0 sm:bg-surface-1/90 sm:border sm:border-line-subtle sm:p-2.5 sm:rounded-lg">
         <!-- 标签页列表 -->
-        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5">
+        <div class="scroll-fade-x flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5">
           <button
             v-for="tab in tabs"
             :key="tab.id"
             type="button"
-            class="flex items-center gap-2 px-3 py-1.5 text-xs font-mono rounded border transition-colors cursor-pointer shrink-0"
+            class="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 sm:py-1.5 text-xs font-mono rounded border transition-colors cursor-pointer shrink-0"
             :class="tab.id === activeTabId ? 'bg-surface-2 text-action-soft border-action/50 shadow-sm' : 'bg-surface-0/60 text-fg-secondary border-line-subtle hover:border-line-strong'"
             @click="switchTab(tab.id)"
           >
@@ -757,22 +782,6 @@ export default defineComponent({
               title="关闭标签页"
             >&times;</span>
           </button>
-          <button
-            type="button"
-            class="btn btn-xs font-bold text-fg-secondary text-action-soft px-2.5 py-1 shrink-0"
-            @click="addTab()"
-            title="新建容器终端"
-          >+ 新建</button>
-          <button
-            v-if="isPrivilegedContainer"
-            type="button"
-            class="btn btn-xs font-semibold border-warning/40 hover:border-warning text-warning px-2.5 py-1 shrink-0 flex items-center gap-1"
-            @click="addTab(undefined, 'host')"
-            title="新建宿主透明穿透终端 (nsenter)"
-          >
-            <AppIcon name="server" :size="14" />
-            <span>+ 宿主终端</span>
-          </button>
 
           <!-- 交互式等待输入提示徽章（参考 AITool） -->
           <span
@@ -784,61 +793,185 @@ export default defineComponent({
           </span>
         </div>
 
-        <!-- 操作按钮组 -->
-        <div class="flex items-center gap-1.5 flex-wrap shrink-0">
-          <button type="button" class="btn btn-xs" @click="showBackground = !showBackground; refreshSessions()">后台终端 ({{ backgroundSessions.length }})</button>
-          <button v-if="activeTab && activeTab.currentWorkingDirectory" type="button" class="btn btn-xs" @click="openCurrentDirectory()" :title="activeTab.currentWorkingDirectory">打开当前目录</button>
-          <button v-if="activeTab && activeTab.sessionId" type="button" class="btn btn-xs btn-danger" @click="endSession(activeTab.sessionId, activeTab.id)">结束会话</button>
-          <button v-if="activeTab && activeTab.isConnected" type="button" class="btn btn-xs" @click="closeTab(activeTab.id)">仅断开</button>
-          <button type="button" class="btn btn-xs" @click="sendCtrlC()" title="发送 SIGINT 中断信号">^C</button>
-          <button type="button" class="btn btn-xs" @click="clearOutput()" title="清屏">清屏</button>
-          <button type="button" class="btn btn-xs" :disabled="!activeTab" @click="reconnectCurrent()" title="接回同一个终端会话">重连</button>
+        <!-- 常驻新建入口（固定在标签滚动区右侧，多开标签时永不被挤出视野） -->
+        <div class="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            class="btn btn-xs"
-            :class="{ 'btn-primary': isFullscreen }"
-            @click="toggleFullscreen()"
+            class="btn btn-xs font-bold text-action-soft px-2 sm:px-2.5 py-1 shrink-0 whitespace-nowrap"
+            @click="addTab()"
+            title="新建容器终端"
+            aria-label="新建终端"
+          >+<span class="hidden sm:inline"> 新建</span></button>
+          <button
+            v-if="isPrivilegedContainer"
+            type="button"
+            class="hidden sm:inline-flex btn btn-xs font-semibold border-warning/40 hover:border-warning text-warning px-2.5 py-1 shrink-0 items-center gap-1 whitespace-nowrap"
+            @click="addTab(undefined, 'host')"
+            title="新建宿主透明穿透终端 (nsenter)"
           >
-            {{ isFullscreen ? '还原窗口' : '全屏' }}
+            <AppIcon name="server" :size="13" />
+            <span>+ 宿主终端</span>
           </button>
         </div>
-      </div>
 
-      <div v-if="showBackground" class="panel p-3 space-y-2 card-list-viewport">
-        <div class="flex justify-between items-center"><span>后台终端</span><button class="btn btn-xs" :disabled="listBusy" @click="refreshSessions()">{{ listBusy ? '加载中…' : '刷新' }}</button></div>
-        <p class="text-xs text-fg-secondary">已使用终端断开后继续运行；未使用且空闲的终端会自动清理。服务或容器重启后会话结束。</p>
-        <p v-if="listError" class="text-xs text-danger">{{ listError }}</p>
-        <p v-if="!backgroundSessions.length" class="text-xs text-fg-secondary">没有后台会话</p>
-        <div v-for="session in backgroundSessions" :key="session.sessionId" class="flex flex-wrap items-center gap-2 border-t border-line-strong py-2 text-xs">
-          <input class="input !w-36 !text-xs" v-model="renameDrafts[session.sessionId]" maxlength="80" aria-label="会话名称" @keyup.enter="renameSession(session)" />
-          <button class="btn btn-xs" :disabled="sessionBusy" @click="renameSession(session)">保存名称</button>
-          <span>{{ stateText(session.state) }} · PID {{ session.processId }}</span>
-          <span v-if="!session.nativePty" class="text-warning">管道回退 · 全屏与中断受限</span>
-          <span class="font-mono break-all text-fg-secondary">{{ session.workingDirectory || session.initialWorkingDirectory || '目录未知' }}{{ session.workingDirectory ? '' : '（初始目录）' }}</span>
-          <span>创建 {{ new Date(session.createdAt).toLocaleString() }} · 最近输入 {{ session.lastInputAt ? new Date(session.lastInputAt).toLocaleString() : '未输入' }}</span>
-          <span v-if="session.state === 'Exited'">退出码 {{ session.exitCode ?? '未知' }}</span>
-          <span v-if="session.bufferTruncated" class="text-warning">历史输出已截断</span>
-          <button class="btn btn-xs" :disabled="session.state === 'Exited'" @click="attachBackground(session)">重新连接</button>
-          <span v-if="session.hasUserInput && session.state !== 'Exited'" class="text-fg-secondary">自动保留</span>
-          <button v-else-if="!session.hasUserInput" class="btn btn-xs" :disabled="sessionBusy || session.state === 'Exited'" @click="retainSession(session)">{{ session.keepAlive ? '取消保留' : '保留空会话' }}</button>
-          <button class="btn btn-xs btn-danger" @click="endSession(session.sessionId)">结束</button>
+        <!-- 移动端右侧紧凑操作：仅常驻「全屏」与「工具」折叠入口 -->
+        <div class="flex sm:hidden items-center gap-1 shrink-0">
+          <button
+            type="button"
+            class="btn btn-xs px-2 shrink-0 whitespace-nowrap"
+            :class="{ 'btn-primary': isFullscreen }"
+            @click="toggleFullscreen()"
+          >{{ isFullscreen ? '还原' : '全屏' }}</button>
+          <button
+            type="button"
+            data-testid="terminal-mobile-tools-toggle"
+            class="btn btn-xs px-2 shrink-0 whitespace-nowrap flex items-center gap-1"
+            :class="{ 'btn-primary': showMobileTools }"
+            :aria-expanded="showMobileTools ? 'true' : 'false'"
+            @click="showMobileTools = !showMobileTools"
+          >
+            <span>工具</span>
+            <AppIcon :name="showMobileTools ? 'chevron-up' : 'chevron-down'" :size="12" />
+          </button>
+        </div>
+
+        <!-- 桌面端完整操作按钮组 -->
+        <div class="hidden sm:flex items-center gap-1.5 flex-wrap min-w-0 max-w-full">
+          <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" :class="{ 'btn-primary': isFullscreen }" @click="toggleFullscreen()">{{ isFullscreen ? '还原窗口' : '全屏' }}</button>
+          <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="sendCtrlC()" title="发送 SIGINT 中断信号">^C</button>
+          <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="clearOutput()" title="清屏">清屏</button>
+          <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" :disabled="!activeTab" @click="reconnectCurrent()" title="接回同一个终端会话">重连</button>
+          <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="showBackground = !showBackground; refreshSessions()">后台终端 ({{ backgroundSessions.length }})</button>
+          <button v-if="activeTab && activeTab.currentWorkingDirectory" type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="openCurrentDirectory()" :title="activeTab.currentWorkingDirectory">打开当前目录</button>
+          <button v-if="activeTab && activeTab.sessionId" type="button" class="btn btn-xs btn-danger shrink-0 whitespace-nowrap" @click="endSession(activeTab.sessionId, activeTab.id)">结束会话</button>
+          <button v-if="activeTab && activeTab.isConnected" type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="closeTab(activeTab.id)">仅断开</button>
         </div>
       </div>
 
-      <div class="panel p-3 text-xs space-y-2">
+      <!-- 移动端按需展开的工具与快捷指令抽屉（点击「工具」切换，常态零占位） -->
+      <div v-if="showMobileTools" data-testid="terminal-mobile-tools-panel" class="sm:hidden panel p-2 space-y-2 text-xs">
+        <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+          <button v-if="isPrivilegedContainer" type="button" class="btn btn-xs border-warning/40 text-warning flex items-center gap-1" @click="addTab(undefined, 'host'); showMobileTools = false"><AppIcon name="server" :size="12" /> + 宿主终端</button>
+          <button type="button" class="btn btn-xs" @click="sendCtrlC(); showMobileTools = false">^C</button>
+          <button type="button" class="btn btn-xs" @click="clearOutput(); showMobileTools = false">清屏</button>
+          <button type="button" class="btn btn-xs" :disabled="!activeTab" @click="reconnectCurrent(); showMobileTools = false">重连</button>
+          <button type="button" class="btn btn-xs" @click="showBackground = !showBackground; refreshSessions(); showMobileTools = false">后台 ({{ backgroundSessions.length }})</button>
+          <button v-if="activeTab && activeTab.currentWorkingDirectory" type="button" class="btn btn-xs" @click="openCurrentDirectory(); showMobileTools = false">当前目录</button>
+          <button v-if="activeTab && activeTab.isConnected" type="button" class="btn btn-xs" @click="closeTab(activeTab.id); showMobileTools = false">仅断开</button>
+          <button v-if="activeTab && activeTab.sessionId" type="button" class="btn btn-xs btn-danger" @click="endSession(activeTab.sessionId, activeTab.id); showMobileTools = false">结束会话</button>
+        </div>
+        <div class="pt-1.5 border-t border-line-subtle/50 flex items-center gap-1.5 flex-wrap min-w-0">
+          <button
+            type="button"
+            class="px-2 py-0.5 rounded bg-surface-2 text-fg-secondary border border-line-strong text-xs inline-flex items-center gap-1"
+            @click="toggleCommandSet()"
+          >
+            <AppIcon name="settings" :size="12" />{{ activeCommandSet === 'windows' ? 'Win' : 'Linux' }}<AppIcon name="shuffle" :size="11" />
+          </button>
+          <button
+            v-for="item in displayedCommands"
+            :key="'m-' + item.label"
+            type="button"
+            class="px-2 py-0.5 rounded bg-surface-2/80 border border-line-strong/60 text-fg-secondary font-mono text-xs"
+            @click="runQuickCommand(item.cmd); showMobileTools = false"
+          >{{ item.label }}</button>
+        </div>
+      </div>
+
+      <!-- 后台终端管理抽屉/弹层：独立覆盖，不挤压下方实时终端画布 -->
+      <Teleport to="body">
+        <div
+          v-if="showBackground"
+          class="fixed inset-0 z-modal bg-scrim-strong backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          data-scroll-lock="true"
+          role="dialog"
+          aria-modal="true"
+          aria-label="后台终端管理"
+          @click.self="showBackground = false"
+        >
+          <div class="w-full sm:max-w-lg max-h-[80dvh] bg-surface-0 border-t sm:border border-line-subtle sm:rounded-xl shadow-2xl flex flex-col overflow-hidden">
+            <div class="px-3.5 py-2.5 bg-surface-1 border-b border-line-subtle/60 flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <AppIcon name="terminal" :size="15" class="text-action-soft shrink-0" />
+                <span class="font-semibold text-sm text-fg-primary truncate">后台终端 ({{ backgroundSessions.length }})</span>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" class="btn btn-xs" :disabled="listBusy" @click="refreshSessions()">{{ listBusy ? '刷新中…' : '刷新' }}</button>
+                <button type="button" class="btn btn-xs !p-1 text-fg-secondary hover:text-fg-primary" aria-label="关闭后台终端" @click="showBackground = false"><AppIcon name="close" :size="15" /></button>
+              </div>
+            </div>
+
+            <div class="px-3.5 py-2 text-xs text-fg-muted border-b border-line-subtle/40 shrink-0">
+              已使用终端断开后继续后台运行；空会话超时自动清理。
+            </div>
+
+            <div class="p-3 overflow-y-auto overscroll-contain space-y-2 flex-1 min-h-0">
+              <p v-if="listError" class="text-xs text-danger">{{ listError }}</p>
+              <p v-if="!backgroundSessions.length && !listBusy" class="text-xs text-fg-secondary text-center py-6">暂无后台会话</p>
+
+              <div
+                v-for="session in backgroundSessions"
+                :key="session.sessionId"
+                class="rounded-lg bg-surface-1/70 border border-line-subtle/60 p-2.5 space-y-1.5 text-xs"
+              >
+                <!-- 第 1 行：状态点 + 名称（按需编辑）+ PID + 主操作 -->
+                <div class="flex items-center justify-between gap-2">
+                  <div v-if="editingSessionId === session.sessionId" class="flex items-center gap-1 flex-1 min-w-0">
+                    <input class="input !h-7 !text-xs flex-1 min-w-0" v-model="renameDrafts[session.sessionId]" maxlength="80" aria-label="会话名称" @keyup.enter="commitRename(session)" />
+                    <button type="button" class="btn btn-xs btn-primary shrink-0" :disabled="sessionBusy" @click="commitRename(session)">保存</button>
+                    <button type="button" class="btn btn-xs shrink-0" @click="editingSessionId = null">取消</button>
+                  </div>
+                  <div v-else class="flex items-center gap-1.5 min-w-0 flex-1">
+                    <span class="w-2 h-2 rounded-full shrink-0" :class="session.state === 'Exited' ? 'bg-fg-muted' : (session.state === 'Connected' ? 'bg-success' : 'bg-action')"></span>
+                    <span class="font-medium text-fg-primary truncate">{{ renameDrafts[session.sessionId] || session.name || session.sessionId }}</span>
+                    <button type="button" class="text-fg-muted hover:text-fg-primary p-0.5 shrink-0" title="重命名" aria-label="重命名" @click="startRename(session)"><AppIcon name="edit" :size="12" /></button>
+                    <span class="text-fg-muted font-mono shrink-0">#{{ session.processId }}</span>
+                  </div>
+
+                  <div v-if="editingSessionId !== session.sessionId" class="flex items-center gap-1 shrink-0">
+                    <button type="button" class="btn btn-xs btn-primary" :disabled="session.state === 'Exited'" @click="attachBackground(session); showBackground = false">连接</button>
+                    <button type="button" class="btn btn-xs btn-danger" @click="endSession(session.sessionId)">结束</button>
+                  </div>
+                </div>
+
+                <!-- 第 2 行：目录 + 状态 + 精简时间 + 保留切换 -->
+                <div class="flex items-center justify-between gap-2 text-fg-secondary">
+                  <div class="flex items-center gap-1.5 min-w-0 truncate font-mono">
+                    <span class="truncate">{{ session.workingDirectory || session.initialWorkingDirectory || '/' }}</span>
+                    <span class="text-fg-muted shrink-0">· {{ stateText(session.state) }}</span>
+                    <span class="text-fg-muted shrink-0">· {{ formatShortTime(session.createdAt) }}</span>
+                    <span v-if="!session.nativePty" class="text-warning shrink-0">· 管道</span>
+                    <span v-if="session.bufferTruncated" class="text-warning shrink-0">· 已截断</span>
+                  </div>
+                  <span v-if="session.hasUserInput && session.state !== 'Exited'" class="text-fg-muted shrink-0">自动保留</span>
+                  <button
+                    v-else-if="!session.hasUserInput && session.state !== 'Exited'"
+                    type="button"
+                    class="text-action-soft hover:underline shrink-0"
+                    :disabled="sessionBusy"
+                    @click="retainSession(session)"
+                  >{{ session.keepAlive ? '取消保留' : '保留' }}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </Teleport>
+
+      <div v-if="!isFullscreen" class="panel p-2.5 sm:p-3 text-xs space-y-2" :class="{ 'hidden md:block': capabilities && capabilities.nativePty && !supportError }">
         <div class="flex flex-wrap items-center gap-2"><span>终端环境<span v-if="capabilities"> · {{ capabilities.platform }} · {{ capabilities.nativePty ? '支持原生 PTY' : '管道模式' }}</span></span>
           <button class="btn btn-xs" :disabled="supportBusy" @click="refreshSupport(true)">{{ supportBusy ? '检测中…' : '检测环境' }}</button>
           <span v-if="supportCheckedAt" class="text-fg-secondary">上次成功检测 {{ supportCheckedAt }}</span>
         </div>
         <p v-if="supportError" role="alert" class="text-danger">{{ supportError }}</p>
-        <p v-if="capabilities" class="text-fg-secondary">{{ capabilities.message }}</p>
+        <p v-if="capabilities" class="hidden md:block text-fg-secondary">{{ capabilities.message }}</p>
       </div>
 
-      <!-- 快捷常用指令按钮栏（根据宿主环境可切换 Windows/Linux 指令） -->
-      <div class="flex items-center gap-1.5 flex-wrap text-xs text-fg-secondary px-1">
+      <!-- 桌面端快捷常用指令按钮栏（移动端已收纳进「工具」折叠面板） -->
+      <div v-if="!isFullscreen" class="hidden sm:flex items-center gap-1.5 flex-wrap text-xs text-fg-secondary px-1">
         <button
           type="button"
-          class="text-xs px-2 py-0.5 rounded bg-surface-2 text-fg-secondary border border-line-strong hover:border-action transition-colors cursor-pointer"
+          class="shrink-0 whitespace-nowrap text-xs px-2 py-0.5 rounded bg-surface-2 text-fg-secondary border border-line-strong hover:border-action transition-colors cursor-pointer"
           @click="toggleCommandSet()"
           :title="'点击切换快捷指令集（当前：' + (activeCommandSet === 'windows' ? 'Windows' : 'Linux') + '）'"
         >
@@ -848,14 +981,14 @@ export default defineComponent({
           v-for="item in displayedCommands"
           :key="item.label"
           type="button"
-          class="px-2 py-0.5 rounded bg-surface-2/80 hover:bg-surface-3/80 border border-line-strong/60 text-fg-secondary font-mono text-xs transition-colors cursor-pointer"
+          class="shrink-0 whitespace-nowrap px-2 py-0.5 rounded bg-surface-2/80 hover:bg-surface-3/80 border border-line-strong/60 text-fg-secondary font-mono text-xs transition-colors cursor-pointer"
           @click="runQuickCommand(item.cmd)"
         >
           {{ item.label }}
         </button>
         <button
           type="button"
-          class="px-2 py-0.5 rounded bg-surface-2/80 hover:bg-surface-3/80 border border-line-strong/60 text-fg-secondary font-mono text-xs transition-colors cursor-pointer"
+          class="shrink-0 whitespace-nowrap px-2 py-0.5 rounded bg-surface-2/80 hover:bg-surface-3/80 border border-line-strong/60 text-fg-secondary font-mono text-xs transition-colors cursor-pointer"
           title="清除当前显示和滚动历史，保留当前光标所在行"
           @click="clearOutput()"
         >清理屏幕</button>
@@ -863,8 +996,8 @@ export default defineComponent({
 
       <!-- 终端主显示区域 -->
       <div
-        class="border border-line-subtle rounded-lg overflow-hidden p-2 bg-terminal shadow-inner cursor-text"
-        :class="[isFullscreen ? 'flex-1 w-full min-h-0' : 'h-[min(650px,65dvh)]', { 'terminal-keybar-space': showKeyBar }]"
+        class="border border-line-subtle/80 rounded-lg overflow-hidden p-1.5 sm:p-2 bg-terminal shadow-inner cursor-text"
+        :class="[isFullscreen ? 'flex-1 w-full min-h-0' : 'h-[max(260px,calc(100dvh-142px))] sm:h-[min(650px,65dvh)]', { 'terminal-keybar-space': showKeyBar }]"
         @click="focusCurrentTerm()"
       >
         <div ref="terminalHost" class="w-full h-full"></div>

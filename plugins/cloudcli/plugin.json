@@ -16,14 +16,24 @@
     "port": 18085,
     "portEnv": "PORT",
     "portConflictPolicy": "avoid",
-    "authMode": "inherit"
+    "authMode": "inherit",
+    "extraPorts": [
+      { "name": "web", "port": 18086, "env": "CLOUDCLI_WEB_PORT" }
+    ]
   },
   "ingress": {
     "enabled": true,
     "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
     "routes": [
       {
-        "name": "cloudcli-bridge",
+        "name": "cloudcli-web",
+        "purpose": "web",
         "match": {
           "path": "/",
           "pathType": "Prefix",
@@ -39,8 +49,12 @@
           "auth": "platform_session"
         },
         "transport": {
-          "mode": "http_reverse_proxy",
+          "mode": "subpath_proxy",
           "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
         },
         "fallback": {
           "onUnauthorized": "reject_json",
@@ -174,5 +188,18 @@
   "permissions": [
     "network:listen",
     "process:spawn"
-  ]
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "cloudcliVersion": { "type": "string", "title": "CloudCLI 版本", "default": "1.37.13" },
+      "npmRegistry": { "type": "string", "title": "NPM 镜像源", "default": "https://registry.npmmirror.com" },
+      "listenHost": { "type": "string", "title": "监听地址", "enum": ["127.0.0.1", "0.0.0.0"], "default": "0.0.0.0", "x-restart-required": true },
+      "provider": { "type": "string", "title": "默认 Agent 提供方", "enum": ["claude", "codex", "opencode"], "default": "claude" },
+      "autoStartCloudcli": { "type": "boolean", "title": "随桥接自动启动工作台", "default": true },
+      "exposeAgentsOnPath": { "type": "boolean", "title": "向宿主终端暴露 Agent CLI", "default": true },
+      "agentApiKey": { "type": "string", "title": "Agent API Key", "x-secret": true, "x-restart-required": true },
+      "anthropicApiKey": { "type": "string", "title": "Anthropic API Key", "x-secret": true, "x-restart-required": true }
+    }
+  }
 }

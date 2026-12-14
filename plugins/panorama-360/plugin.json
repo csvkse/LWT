@@ -51,6 +51,7 @@
       },
       {
         "name": "panorama-ui-and-api",
+        "purpose": "web",
         "match": {
           "path": "/",
           "pathType": "Prefix",

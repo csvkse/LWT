@@ -28,6 +28,13 @@ public sealed record PluginBuildSpec
     public IReadOnlyList<string> CleanTargets { get; init; } = [];
     public IReadOnlyList<string>? Artifacts { get; init; }
     public IReadOnlyDictionary<string, string>? Env { get; init; }
+
+    /// <summary>
+    /// 构建产物的目标操作系统（GOOS 语义：<c>linux</c> / <c>windows</c> / <c>darwin</c>）。
+    /// 缺省或留空视为 <c>linux</c>；宿主 OS 不匹配时禁止本地编译，避免产出跨平台 PE/ELF。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetOs")]
+    public string? TargetOs { get; init; }
 }
 
 public sealed record PluginServiceDefinition

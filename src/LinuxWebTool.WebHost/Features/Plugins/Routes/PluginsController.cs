@@ -135,8 +135,57 @@ public partial class PluginsController(IPluginManager pluginManager) : MinimalAp
         return Ok(item);
     }
 
-    [HttpPost("{id}/SetEnabled")]
-    public async Task<IResult> SetEnabled(string id, [FromQuery] bool? enabled, CancellationToken ct)
+    [HttpGet("{id}/Config")]
+    public async Task<IResult> GetConfig(string id, CancellationToken ct)
+    {
+        if (!PluginSecurityGuard.IsValidPluginId(id)) return BadRequest(new MessageResponse("非法插件 ID"));
+        var document = await pluginManager.GetPluginConfigAsync(id, ct);
+        return document is not null ? Ok(document) : NotFound(new MessageResponse($"未找到插件: {id}"));
+    }
+
+    [HttpPut("{id}/Config")]
+    public async Task<IResult> SaveConfig(
+        string id,
+        [FromBody] PluginConfigUpdateRequest request,
+        CancellationToken ct)
+    {
+        if (!PluginSecurityGuard.IsValidPluginId(id)) return BadRequest(new MessageResponse("非法插件 ID"));
+        var result = await pluginManager.SavePluginConfigAsync(id, request, ct);
+        return result.Ok ? Ok(result) : BadRequest(result);
+    }
+
+    /// <summary>列出平台级共享环境配置集（脱敏：只返回变量名，永不回显明文值）。</summary>
+    [HttpGet("EnvProfiles")]
+    public async Task<IResult> GetEnvProfiles(CancellationToken ct)
+    {
+        var profiles = await pluginManager.ListEnvProfilesAsync(ct);
+        return Ok(profiles);
+    }
+
+    /// <summary>创建或覆盖共享环境配置集。</summary>
+    [HttpPut("EnvProfiles/{name}")]
+    public async Task<IResult> UpsertEnvProfile(
+        string name,
+        [FromBody] PluginEnvProfileUpsertRequest request,
+        CancellationToken ct)
+    {
+        var (profile, error) = await pluginManager.UpsertEnvProfileAsync(name, request, ct);
+        return error is null
+            ? Ok(profile)
+            : BadRequest(new MessageResponse(error));
+    }
+
+    /// <summary>删除共享环境配置集。</summary>
+    [HttpDelete("EnvProfiles/{name}")]
+    public async Task<IResult> DeleteEnvProfile(string name, CancellationToken ct)
+    {
+        var (success, error) = await pluginManager.DeleteEnvProfileAsync(name, ct);
+        return success
+            ? Ok(new MessageResponse("共享环境配置集已删除"))
+            : NotFound(new MessageResponse(error ?? "共享环境配置集不存在"));
+    }
+
+    [HttpPost("{id}/SetEnabled")]    public async Task<IResult> SetEnabled(string id, [FromQuery] bool? enabled, CancellationToken ct)
     {
         var plugin = await pluginManager.GetByIdAsync(id, ct);
         var targetEnabled = enabled ?? !(plugin?.Manifest.IsEnabled ?? true);

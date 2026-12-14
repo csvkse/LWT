@@ -142,7 +142,9 @@ public sealed class FakeSubpathUpstream : IAsyncDisposable
 
         app.MapGet("/api/echo", async (HttpContext context) =>
         {
-            var payload = $"{{\"path\":\"{context.Request.Path.Value}\",\"host\":\"{context.Request.Host.Value}\"}}";
+            var secret = context.Request.Headers["X-LWT-Internal-Secret"].ToString();
+            var origin = context.Request.Headers["Origin"].ToString();
+            var payload = $"{{\"path\":\"{context.Request.Path.Value}\",\"host\":\"{context.Request.Host.Value}\",\"origin\":\"{origin}\",\"secret\":\"{secret}\"}}";
             context.Response.ContentType = "application/json; charset=utf-8";
             await context.Response.WriteAsync(payload);
         });
@@ -186,6 +188,18 @@ public sealed class FakeSubpathUpstream : IAsyncDisposable
         });
 
         app.Map("/ws", EchoWebSocketAsync);
+
+        // 控制面契约端点：平台 /_control 隔离后应把 /install、/status 原样送达，
+        // 并带上平台注入的内部密钥。回声便于断言「已剥前缀」与「已验内部头」。
+        app.Map("/install", ControlPlaneEcho);
+        app.Map("/status", ControlPlaneEcho);
+    }
+
+    private static async Task ControlPlaneEcho(HttpContext context)
+    {
+        var payload = $"{{\"path\":\"{context.Request.Path.Value}\",\"secret\":\"{context.Request.Headers["X-LWT-Internal-Secret"]}\"}}";
+        context.Response.ContentType = "application/json; charset=utf-8";
+        await context.Response.WriteAsync(payload);
     }
 
     private static async Task EchoWebSocketAsync(HttpContext context)

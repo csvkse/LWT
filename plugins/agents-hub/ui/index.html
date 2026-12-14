@@ -217,10 +217,14 @@
             <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text);margin:0">
               <input type="checkbox" data-agent="opencode" style="width:auto" /><span>opencode</span>
             </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text);margin:0">
+              <input type="checkbox" data-agent="dsh" style="width:auto" /><span>dsh</span>
+            </label>
           </div>
         </div>
         <div class="actions">
-          <button id="btn-provider-save" class="primary">💾 保存 Provider</button>
+          <button id="btn-provider-save-activate" class="primary">⚡ 保存并激活</button>
+          <button id="btn-provider-save">💾 仅保存</button>
           <button id="btn-provider-preview">👁 预览写入</button>
         </div>
         <pre id="provider-out" style="margin-top:10px">（尚未预览）</pre>
@@ -490,6 +494,7 @@ function renderProviders() {
       <td class="mono">${esc((p.agents || []).join(', '))}</td>
       <td>${p.active ? '<span class="tag ok">已激活</span>' : ''}${p.hasKey ? ' <span class="tag info">有 Key</span>' : ' <span class="tag warn">无 Key</span>'}</td>
       <td>
+        <button data-act="edit" data-id="${esc(p.id)}">编辑</button>
         <button data-act="activate" data-id="${esc(p.id)}">激活</button>
         <button data-act="delete" data-id="${esc(p.id)}" class="danger">删除</button>
       </td>
@@ -497,7 +502,7 @@ function renderProviders() {
   }</tbody></table>`;
 }
 
-async function saveProvider() {
+async function saveProvider(autoActivate = false) {
   const agents = [...$('p-agents').querySelectorAll('input[data-agent]')]
     .filter((cb) => cb.checked).map((cb) => cb.dataset.agent);
   const body = {
@@ -515,8 +520,14 @@ async function saveProvider() {
   try {
     await api(`/providers/${encodeURIComponent(body.id)}`, { method: 'PUT', body });
     $('p-key').value = '';
-    toast('Provider 已保存', 'ok');
-    await loadProviders();
+    if (autoActivate) {
+      const act = await api(`/providers/${encodeURIComponent(body.id)}/activate`, { method: 'POST', body: { confirm: true } });
+      toast(`Provider 已保存并提交激活任务 ${act.jobId}`, 'ok');
+      setTimeout(refresh, 1500);
+    } else {
+      toast('Provider 已保存（需点击「激活」才会写入各 Agent 配置）', 'ok');
+      await loadProviders();
+    }
   } catch (err) {
     toast(`保存失败：${err.message}`, 'err');
   }
@@ -535,7 +546,30 @@ async function previewProvider() {
   }
 }
 
+function editProvider(id) {
+  const p = providerState.items.find((item) => item.id === id);
+  if (!p) return;
+  $('p-id').value = p.id || '';
+  $('p-label').value = p.label || '';
+  $('p-kind').value = p.kind || 'anthropic';
+  $('p-baseurl').value = p.baseUrl || '';
+  $('p-model').value = p.model || '';
+  $('p-small').value = p.smallModel || '';
+  $('p-context').value = p.contextWindow ? String(p.contextWindow) : '';
+  $('p-key').value = '';
+  const selected = new Set(p.agents || []);
+  for (const cb of $('p-agents').querySelectorAll('input[data-agent]')) {
+    cb.checked = selected.has(cb.dataset.agent);
+  }
+  $('p-id').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  toast(`已载入 ${p.id}，修改后点「保存并激活」或「仅保存」（Key 留空将保留原密钥）`, 'ok');
+}
+
 async function providerAction(action, id) {
+  if (action === 'edit') {
+    editProvider(id);
+    return;
+  }
   try {
     if (action === 'activate') {
       const data = await api(`/providers/${encodeURIComponent(id)}/activate`, { method: 'POST', body: { confirm: true } });
@@ -666,7 +700,8 @@ $('btn-apply').onclick = apply;
 $('btn-git-pull').onclick = gitPull;
 $('btn-git-commit').onclick = gitCommit;
 $('btn-sync').onclick = syncCloudcli;
-$('btn-provider-save').onclick = saveProvider;
+$('btn-provider-save-activate').onclick = () => saveProvider(true);
+$('btn-provider-save').onclick = () => saveProvider(false);
 $('btn-provider-preview').onclick = previewProvider;
 
 $('provider-list').addEventListener('click', (event) => {

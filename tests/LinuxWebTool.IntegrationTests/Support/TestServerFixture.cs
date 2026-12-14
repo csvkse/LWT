@@ -30,6 +30,8 @@ public static class TestServerFixture
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Data:Directory"] = _dataDir,
+            // 插件根目录隔离到测试临时目录，避免向 tests/**/bin 写入插件数据与 .cache 构建产物
+            ["Plugins:Root"] = Path.Combine(_dataDir, "plugins"),
             ["Admin:UserName"] = "admin",
             ["Admin:Password"] = "integration-test-password",
             ["Swagger:Enabled"] = "false",

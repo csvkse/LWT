@@ -18,6 +18,7 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
 {
     private readonly string _pluginsRoot;
     private readonly ILogger<PluginManager>? _logger;
+    private readonly bool _suppressAutoStart;
     private readonly ConcurrentDictionary<PluginRuntime, IRuntimeAdapter> _adapters = new();
     private readonly ConcurrentDictionary<string, PluginStateMachine> _stateMachines = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, PluginProcessRingBuffer> _logBuffers = new(StringComparer.OrdinalIgnoreCase);
@@ -47,19 +48,30 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
     private Task? _supervisorTask;
 
     public PluginManager(IHostEnvironment hostEnv, ILogger<PluginManager>? logger = null)
-        : this(hostEnv.ContentRootPath, logger)
+        : this(hostEnv.ContentRootPath, null, logger)
     {
     }
 
     public PluginManager(ILogger<PluginManager>? logger, string baseDir)
-        : this(baseDir, logger)
+        : this(baseDir, null, logger)
     {
     }
 
     public PluginManager(string baseDir, ILogger<PluginManager>? logger = null)
+        : this(baseDir, null, logger)
     {
-        _pluginsRoot = Path.Combine(baseDir, "data", "plugins");
+    }
+
+    /// <summary>
+    /// 插件根目录可显式注入（<c>Plugins:Root</c>）。未显式传入时回退到 <c>{baseDir}/data/plugins</c>。
+    /// </summary>
+    public PluginManager(string baseDir, string? pluginsRoot, ILogger<PluginManager>? logger = null, bool suppressAutoStart = false)
+    {
+        _pluginsRoot = string.IsNullOrWhiteSpace(pluginsRoot)
+            ? Path.Combine(baseDir, "data", "plugins")
+            : pluginsRoot;
         _logger = logger;
+        _suppressAutoStart = suppressAutoStart;
 
         RegisterAdapter(new NodeRuntimeAdapter());
         RegisterAdapter(new PythonRuntimeAdapter());
@@ -74,8 +86,10 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         EnsureDefaultPluginsCreated();
     }
 
-    private void RegisterAdapter(IRuntimeAdapter adapter)
-    {
+    /// <summary>实际生效的插件根目录（<c>Plugins:Root</c> 显式配置优先，其次数据根目录下的 plugins）。</summary>
+    public string PluginsRoot => _pluginsRoot;
+
+    private void RegisterAdapter(IRuntimeAdapter adapter)    {
         _adapters[adapter.RuntimeType] = adapter;
     }
 
@@ -164,6 +178,10 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         var ringBuffer = GetOrCreateLogBuffer(id);
         var strategy = GetStrategy(manifest.Profile);
 
+        // Phase 3：共享环境配置集只读注入。优先级低于 manifest.Environment（显式声明）
+        // 与平台保留键，故这里先铺共享值、再由清单声明覆盖。
+        manifest = ApplySharedEnvToManifest(manifest);
+
         // 清理人工停止标记
         var manualStopFlag = Path.Combine(dir, ".manual_stop");
         if (File.Exists(manualStopFlag))
@@ -241,7 +259,7 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
 
         _stateMachines.TryRemove(id, out _);
         _logBuffers.TryRemove(id, out _);
-        _portManager.ReleasePort(id);
+        _portManager.ReleaseAllPorts(id);
 
         NotifyPluginStateOrManifestChanged();
         return true;
@@ -413,6 +431,8 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
 
         var portAlloc = _portManager.GetAllocation(manifest.Id);
         int? allocatedPort = portAlloc?.Port ?? _portManager.GetPort(manifest.Id);
+        var allocatedExtraPorts = _portManager.GetExtraAllocations(manifest.Id)
+            .ToDictionary(kv => kv.Key, kv => kv.Value.Port, StringComparer.OrdinalIgnoreCase);
         int? pid = manifest.Profile switch
         {
             PluginProfile.Resident => _residentStrategy.GetProcessId(manifest.Id),
@@ -441,6 +461,7 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
             Manifest = manifest with { IsEnabled = !isDisabled },
             State = state,
             AllocatedPort = allocatedPort,
+            AllocatedExtraPorts = allocatedExtraPorts,
             IsPortAvoided = portAlloc?.WasAvoided ?? false,
             ConfiguredPort = manifest.Network?.Port,
             PortConflictReason = portAlloc?.ConflictReason,

@@ -23,6 +23,19 @@ function cleanup(dir) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
+/** Directory symlinks need Developer Mode or elevation on Windows. */
+function symlinksSupported() {
+  const probe = tmpVolume();
+  try {
+    fs.symlinkSync('target', path.join(probe, 'link'), 'dir');
+    return true;
+  } catch {
+    return false;
+  } finally { cleanup(probe); }
+}
+
+const SYMLINKS = symlinksSupported();
+
 // ---------------------------------------------------------------- config store
 
 test('config: defaults apply when the file is absent', () => {
@@ -179,7 +192,7 @@ test('runtime: no tree installed resolves to null without throwing', () => {
   } finally { cleanup(volume); }
 });
 
-test('runtime: activateVersion flips the link and refuses a missing tree', () => {
+test('runtime: activateVersion flips the link and refuses a missing tree', { skip: !SYMLINKS && 'directory symlinks not permitted' }, () => {
   const volume = tmpVolume();
   try {
     const rt = createRuntime({ volumeDir: volume });
@@ -198,7 +211,7 @@ test('runtime: activateVersion flips the link and refuses a missing tree', () =>
   } finally { cleanup(volume); }
 });
 
-test('runtime: pruneVersions keeps the active tree and the named one', () => {
+test('runtime: pruneVersions keeps the active tree and the named one', { skip: !SYMLINKS && 'directory symlinks not permitted' }, () => {
   const volume = tmpVolume();
   try {
     const rt = createRuntime({ volumeDir: volume });
@@ -235,5 +248,84 @@ test('runtime: resolveNode prefers the managed copy', () => {
     assert.strictEqual(node.managed, true);
     assert.strictEqual(node.bin, rt.managedNode);
     assert.strictEqual(node.version, 'v99.0.0');
+  } finally { cleanup(volume); }
+});
+
+test('runtime: dirSize is cached within the TTL', () => {
+  const volume = tmpVolume();
+  try {
+    const rt = createRuntime({ volumeDir: volume, cacheTtlMs: 60000 });
+    const dir = path.join(volume, 'sized');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'a.bin'), Buffer.alloc(100));
+    assert.strictEqual(rt.dirSize(dir), 100);
+
+    fs.writeFileSync(path.join(dir, 'b.bin'), Buffer.alloc(25));
+    assert.strictEqual(rt.dirSize(dir), 100, 'second call must hit the cache');
+
+    rt.invalidateCache();
+    assert.strictEqual(rt.dirSize(dir), 125, 'invalidateCache must force a rescan');
+  } finally { cleanup(volume); }
+});
+
+test('runtime: resolveNode is cached and invalidated explicitly', () => {
+  const volume = tmpVolume();
+  try {
+    let version = 'v1.0.0';
+    const rt = createRuntime({ volumeDir: volume, versionOf: () => version, cacheTtlMs: 60000 });
+    fs.mkdirSync(path.dirname(rt.managedNode), { recursive: true });
+    fs.writeFileSync(rt.managedNode, '');
+    assert.strictEqual(rt.resolveNode().version, 'v1.0.0');
+
+    version = 'v2.0.0';
+    assert.strictEqual(rt.resolveNode().version, 'v1.0.0', 'second call must hit the cache');
+    rt.invalidateCache();
+    assert.strictEqual(rt.resolveNode().version, 'v2.0.0');
+  } finally { cleanup(volume); }
+});
+
+test('runtime: cacheTtlMs 0 disables caching', () => {
+  const volume = tmpVolume();
+  try {
+    let version = 'v1.0.0';
+    const rt = createRuntime({ volumeDir: volume, versionOf: () => version, cacheTtlMs: 0 });
+    fs.mkdirSync(path.dirname(rt.managedNode), { recursive: true });
+    fs.writeFileSync(rt.managedNode, '');
+    assert.strictEqual(rt.resolveNode().version, 'v1.0.0');
+    version = 'v2.0.0';
+    assert.strictEqual(rt.resolveNode().version, 'v2.0.0');
+  } finally { cleanup(volume); }
+});
+
+test('runtime: activateVersion invalidates the cache', { skip: !SYMLINKS && 'directory symlinks not permitted' }, () => {
+  const volume = tmpVolume();
+  try {
+    let version = 'v1.0.0';
+    const rt = createRuntime({ volumeDir: volume, versionOf: () => version, cacheTtlMs: 60000 });
+    fs.mkdirSync(path.dirname(rt.managedNode), { recursive: true });
+    fs.writeFileSync(rt.managedNode, '');
+    assert.strictEqual(rt.resolveNode().version, 'v1.0.0');
+
+    fs.mkdirSync(rt.versionDir('1.0.0'), { recursive: true });
+    version = 'v2.0.0';
+    rt.activateVersion('1.0.0');
+    assert.strictEqual(rt.resolveNode().version, 'v2.0.0', 'activateVersion must invalidate');
+  } finally { cleanup(volume); }
+});
+
+test('runtime: pruneVersions invalidates the cache', () => {
+  const volume = tmpVolume();
+  try {
+    let version = 'v1.0.0';
+    const rt = createRuntime({ volumeDir: volume, versionOf: () => version, cacheTtlMs: 60000 });
+    fs.mkdirSync(path.dirname(rt.managedNode), { recursive: true });
+    fs.writeFileSync(rt.managedNode, '');
+    assert.strictEqual(rt.resolveNode().version, 'v1.0.0');
+
+    fs.mkdirSync(rt.versionDir('1.0.0'), { recursive: true });
+    fs.mkdirSync(rt.versionDir('2.0.0'), { recursive: true });
+    version = 'v2.0.0';
+    rt.pruneVersions('1.0.0');
+    assert.strictEqual(rt.resolveNode().version, 'v2.0.0', 'pruneVersions must invalidate');
   } finally { cleanup(volume); }
 });

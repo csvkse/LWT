@@ -244,7 +244,7 @@ export default defineComponent({
       </div>
 
       <!-- 4. 容器日志弹窗 -->
-      <div v-if="showLogsModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="容器实时日志">
+      <div v-if="showLogsModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="容器实时日志" @click.self="closeLogs()">
         <div class="panel max-w-4xl w-full max-h-[85vh] flex flex-col border-action/40 shadow-2xl">
           <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between">
             <span class="font-display font-semibold text-fg-primary text-sm">容器实时日志 ({{ logsContainerId.slice(0, 12) }})</span>

@@ -30,17 +30,17 @@ export const RUNTIME_MAP = {
 };
 
 export const STATE_META_MAP = {
-  0: { label: '已停止', color: 'bg-surface-3 text-fg-secondary', isAnimated: false },
-  1: { label: '启动中', color: 'bg-warning/20 text-warning border border-warning/40 animate-pulse', isAnimated: true },
-  2: { label: '运行中', color: 'bg-success/20 text-success border border-success/40', isAnimated: false },
-  3: { label: '异常崩溃', color: 'bg-danger/20 text-danger border border-danger/40', isAnimated: false },
-  4: { label: '重试等待', color: 'bg-warning/20 text-warning border border-warning/50', isAnimated: false },
-  5: { label: '降级', color: 'bg-warning/20 text-warning border border-warning/50', isAnimated: false },
-  6: { label: '已禁用', color: 'bg-surface-3 text-fg-secondary', isAnimated: false },
-  7: { label: '缺少环境', color: 'bg-warning/20 text-warning border border-warning/40', isAnimated: false },
-  8: { label: '缺少依赖', color: 'bg-danger/20 text-danger border border-danger/40', isAnimated: false },
-  9: { label: '探测中', color: 'bg-info/20 text-info border border-info/40 animate-pulse', isAnimated: true },
-  10: { label: '排空中', color: 'bg-warning/20 text-warning border border-warning/40 animate-pulse', isAnimated: true },
+  0: { label: '已停止', color: 'bg-surface-3 text-fg-secondary', dotClass: 'bg-fg-muted', textClass: 'text-fg-muted', isAnimated: false },
+  1: { label: '启动中', color: 'bg-warning/20 text-warning border border-warning/40 animate-pulse', dotClass: 'bg-warning', textClass: 'text-warning', isAnimated: true },
+  2: { label: '运行中', color: 'bg-success/20 text-success border border-success/40', dotClass: 'bg-success', textClass: 'text-success', isAnimated: false },
+  3: { label: '异常崩溃', color: 'bg-danger/20 text-danger border border-danger/40', dotClass: 'bg-danger', textClass: 'text-danger', isAnimated: false },
+  4: { label: '重试等待', color: 'bg-warning/20 text-warning border border-warning/50', dotClass: 'bg-warning', textClass: 'text-warning', isAnimated: false },
+  5: { label: '降级', color: 'bg-warning/20 text-warning border border-warning/50', dotClass: 'bg-warning', textClass: 'text-warning', isAnimated: false },
+  6: { label: '已禁用', color: 'bg-surface-3 text-fg-secondary', dotClass: 'bg-fg-muted', textClass: 'text-fg-muted', isAnimated: false },
+  7: { label: '缺少环境', color: 'bg-warning/20 text-warning border border-warning/40', dotClass: 'bg-warning', textClass: 'text-warning', isAnimated: false },
+  8: { label: '缺少依赖', color: 'bg-danger/20 text-danger border border-danger/40', dotClass: 'bg-danger', textClass: 'text-danger', isAnimated: false },
+  9: { label: '探测中', color: 'bg-info/20 text-info border border-info/40 animate-pulse', dotClass: 'bg-info', textClass: 'text-info', isAnimated: true },
+  10: { label: '排空中', color: 'bg-warning/20 text-warning border border-warning/40 animate-pulse', dotClass: 'bg-warning', textClass: 'text-warning', isAnimated: true },
 };
 
 export class PluginStateMachine {
@@ -112,7 +112,7 @@ export class PluginStateMachine {
     // 一次性脚本类
     if (plugin.profile !== 0) {
       return plugin.manifest?.enabled !== false
-        ? { label: '已就绪', color: 'bg-info/20 text-info border border-info/40', isAnimated: false }
+        ? { label: '已就绪', color: 'bg-info/20 text-info border border-info/40', dotClass: 'bg-info', textClass: 'text-fg-secondary', isAnimated: false }
         : STATE_META_MAP[PLUGIN_STATE.DISABLED];
     }
 

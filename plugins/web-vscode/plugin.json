@@ -16,14 +16,24 @@
     "port": 18083,
     "portEnv": "PORT",
     "portConflictPolicy": "avoid",
-    "authMode": "inherit"
+    "authMode": "inherit",
+    "extraPorts": [
+      { "name": "web", "port": 18087, "env": "VSCODE_WEB_PORT" }
+    ]
   },
   "ingress": {
     "enabled": true,
     "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
     "routes": [
       {
-        "name": "web-vscode-console",
+        "name": "web-vscode-web",
+        "purpose": "web",
         "match": {
           "path": "/",
           "pathType": "Prefix",
@@ -31,16 +41,21 @@
           "headers": {}
         },
         "target": {
-          "type": "allocatedPort",
-          "destination": "127.0.0.1:{port}",
-          "stripPrefix": true
+          "type": "namedPort",
+          "destination": "127.0.0.1:{port:web}",
+          "stripPrefix": true,
+          "upstreamHost": "preserve"
         },
         "security": {
           "auth": "platform_session"
         },
         "transport": {
-          "mode": "http_reverse_proxy",
+          "mode": "subpath_proxy",
           "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
         },
         "fallback": {
           "onUnauthorized": "reject_json",
@@ -52,6 +67,7 @@
   "storage": {
     "enableKv": true
   },
+  "envRefs": ["claude-gateway"],
   "supervision": {
     "autoRestart": true,
     "autoStart": false,
@@ -173,5 +189,16 @@
   "permissions": [
     "network:listen",
     "process:spawn"
-  ]
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "coderaftVersion": { "type": "string", "title": "coderaft 版本", "default": "0.0.45" },
+      "npmRegistry": { "type": "string", "title": "NPM 镜像源", "default": "https://registry.npmmirror.com" },
+      "listenHost": { "type": "string", "title": "监听地址", "enum": ["127.0.0.1", "0.0.0.0"], "default": "0.0.0.0", "x-restart-required": true },
+      "autoStartVscode": { "type": "boolean", "title": "随桥接自动启动 IDE", "default": false },
+      "injectClaudeEnv": { "type": "boolean", "title": "注入 Claude Code 环境变量", "default": true, "x-restart-required": true },
+      "claudeConfigSource": { "type": "string", "title": "Claude settings.json 覆盖路径", "default": "", "x-restart-required": true }
+    }
+  }
 }

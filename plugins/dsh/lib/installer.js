@@ -121,6 +121,8 @@ async function installDsh(registry, jobId) {
       private: true,
       version: '1.0.0'
     }, 0o600);
+    // The tree was rewritten from scratch; cached size/version probes are stale.
+    runtime.invalidateCache();
 
     registry.update(jobId, { percent: 15, step: 'npm install', message: 'npm install @deepseek-ai/dsh' });
     const install = await invokeNpm(
@@ -129,6 +131,34 @@ async function installDsh(registry, jobId) {
       versionRoot
     );
     if (install.code !== 0) throw new Error(`npm install failed with exit code ${install.code}`);
+
+    // On Alpine (musl), node-pty's glibc prebuild triggers SIGSEGV (exit 139)
+    // when dsh opens a terminal. Rebuild node-pty from source against musl.
+    const nodePtyDir = path.join(versionRoot, 'node_modules', 'node-pty');
+    if (fs.existsSync('/etc/alpine-release') && fs.existsSync(nodePtyDir)) {
+      registry.update(jobId, { percent: 75, step: 'rebuild node-pty', message: 'rebuilding node-pty for musl' });
+      try {
+        const prebuildsDir = path.join(nodePtyDir, 'prebuilds');
+        if (fs.existsSync(prebuildsDir)) {
+          for (const entry of fs.readdirSync(prebuildsDir)) {
+            if (entry.startsWith('linux-')) {
+              fs.rmSync(path.join(prebuildsDir, entry), { recursive: true, force: true });
+            }
+          }
+        }
+        const rebuild = await jobsLib.run('node-gyp', ['rebuild'], {
+          cwd: nodePtyDir,
+          env: npmEnv(config),
+          timeoutMs: 10 * 60 * 1000,
+          onLog: (text) => registry.log(jobId, text)
+        });
+        if (rebuild.code !== 0) {
+          registry.log(jobId, `[warn] node-pty musl rebuild exited with code ${rebuild.code}`);
+        }
+      } catch (err) {
+        registry.log(jobId, `[warn] node-pty musl rebuild skipped: ${err && err.message ? err.message : err}`);
+      }
+    }
 
     registry.update(jobId, { percent: 85, step: 'verify', message: 'verifying install' });
     await verifyTree(registry, jobId, versionRoot);

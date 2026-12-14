@@ -207,15 +207,28 @@ PluginEntryBootstrapper
 
 ---
 
-## 7. 仍未处理（需用户确认后再动）
+## 7. 后续已补齐（第二轮）
 
-| # | 缺口 | 建议 |
+| # | 缺口 | 处理 |
 | :--- | :--- | :--- |
-| 2 | 插件内部第二端口无正规表达 | 独立立项：端口池 + Schema 改动，`customPort` 当前可用 |
-| 4 | 桥接控制面无平台抽象 | 共享库已缓解；等第四个桥接插件 |
-| 5 | 作业模型双轨 | 不建议做 |
-| — | `manifest.webmanifest` 401（PWA 抓取时序） | 无功能影响；若要做，应在 entry 引导中放行该静态资源 |
+| 2 | 插件内部第二端口无正规表达 | **已补齐**：`network.extraPorts` 声明具名端口，平台端口池分配并注入 `PORT_<NAME>`；Ingress 用 `{port:名称}` 引用。全有或全无回滚，未分配时显式 `unknown_port` |
+| — | `manifest.webmanifest` 401 | **已修复**：根因不是上游，而是浏览器按规范以 `credentials: omit` 抓取 manifest，平台 `platform_session` 栅栏因此 401。用既有契约加 Exact 子路由 `auth: "none"` 即可，不需改平台 |
+| 4 | 桥接控制面无平台抽象 | 不做 |
+| 5 | 作业模型双轨 | 不做 |
 
-### 7.1 关于 `manifest.webmanifest` 的说明
+### 7.1 具名端口设计要点
 
-该 401 与入口引导同源：dsh 对所有路径都要求会话 Cookie。浏览器在拿到 Cookie 前抓取 manifest 会 401。由于这不是挂载根，入口引导不会介入，符合"只引导挂载根"的设计。功能上无影响（页面已正常渲染），因此本轮不改。
+- 与主端口共用 `PluginPortManager` 分配表（键 `id#name`），天然互斥。
+- 分配失败整组释放，避免「一半端口已占、插件没起来」。
+- 环境变量默认 `PORT_<NAME>`，可声明 `env` 改名；稳定别名 `LWT_PLUGIN_PORT_<NAME>`。
+- 占位符未展开时显式拒绝：回落到主端口会把数据面流量打到控制面，比 502 更糟。
+
+### 7.2 webmanifest 的证据
+
+| 观测 | 结论 |
+| :--- | :--- |
+| 容器内直连 `18082/manifest.webmanifest` 无 cookie → **200** | 上游不要求凭据 |
+| 浏览器请求头只有 `user-agent`、`referer`，**无 cookie** | 符合 Manifest 规范的匿名抓取 |
+| 平台 `/plugins/dsh/manifest.webmanifest` → **401**（平台 JSON） | 是平台 `platform_session` 栅栏，不是上游 |
+
+因此修复在插件清单而非平台：新增 `/manifest.webmanifest` Exact 路由、`auth: "none"`，精确匹配优先于 `"/"` Prefix 路由。

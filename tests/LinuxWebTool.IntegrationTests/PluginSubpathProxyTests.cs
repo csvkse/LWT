@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using LinuxWebTool.Contracts.Features.Plugins.Contracts;
+using LinuxWebTool.Infrastructure.Features.Plugins.Adapters;
 using LinuxWebTool.IntegrationTests.Support;
 using Xunit;
 
@@ -146,20 +148,177 @@ public sealed class PluginSubpathProxyTests : IClassFixture<PluginSubpathProxyTe
         Assert.Contains("插件后端服务访问失败", doc.RootElement.GetProperty("message").GetString());
     }
 
+    [Fact]
+    public async Task HttpReverseProxy_IsCollapsedIntoYarp_AndInjectsInternalSecret()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+
+        // http_reverse_proxy 旧路径从不注入内部密钥；统一 YARP 后必须注入，并完成剥前缀。
+        var body = await _fixture.Harness.Client.GetStringAsync("/plugins/legacy/api/echo", timeout.Token);
+        using var doc = JsonDocument.Parse(body);
+
+        Assert.Equal("/api/echo", doc.RootElement.GetProperty("path").GetString());
+        Assert.Equal("test-internal-secret", doc.RootElement.GetProperty("secret").GetString());
+    }
+
+    [Fact]
+    public async Task ForgedCredentials_OnPlatformSessionRoute_Return401()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+
+        using var forgedCookie = new HttpRequestMessage(HttpMethod.Get, "/plugins/secured/api/echo");
+        forgedCookie.Headers.Add("Cookie", "lwt_token=fake.jwt.token");
+        using var cookieRes = await _fixture.Harness.Client.SendAsync(forgedCookie, timeout.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, cookieRes.StatusCode);
+
+        using var forgedBearer = new HttpRequestMessage(HttpMethod.Get, "/plugins/secured/api/echo");
+        forgedBearer.Headers.TryAddWithoutValidation(
+            "Authorization", "Bearer aaaaaaaaaaaaaaa.bbbbbbbbbbbbbbb.ccccccccccccccc");
+        using var bearerRes = await _fixture.Harness.Client.SendAsync(forgedBearer, timeout.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, bearerRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task AuthenticatedSession_OnPlatformSessionRoute_IsForwarded()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/plugins/secured/api/echo");
+        request.Headers.Add("X-Test-Authenticated", "true");
+        using var res = await _fixture.Harness.Client.SendAsync(request, timeout.Token);
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task ControlPlane_StripsPrefix_AndInjectsInternalSecret()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/plugins/cp/_control/install");
+        request.Headers.Add("X-Test-Authenticated", "true");
+        using var res = await _fixture.Harness.Client.SendAsync(request, timeout.Token);
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(timeout.Token));
+        Assert.Equal("/install", doc.RootElement.GetProperty("path").GetString());
+        Assert.Equal("test-internal-secret", doc.RootElement.GetProperty("secret").GetString());
+    }
+
+    [Fact]
+    public async Task ControlPlane_WithoutVerifiedSession_Returns401()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/plugins/cp/_control/status");
+        request.Headers.Add("Cookie", "lwt_token=fake.jwt.token");
+        using var res = await _fixture.Harness.Client.SendAsync(request, timeout.Token);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task DataPlaneRoot_StillRoutesToWebPort()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/plugins/cp/");
+        request.Headers.Add("X-Test-Authenticated", "true");
+        using var res = await _fixture.Harness.Client.SendAsync(request, timeout.Token);
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("text/html", res.Content.Headers.ContentType?.MediaType);
+        var body = await res.Content.ReadAsStringAsync(timeout.Token);
+        Assert.Contains("fake upstream", body);
+    }
+
+    [Fact]
+    public async Task Origin_IsRewrittenToUpstreamAuthority_InLoopbackMode()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/plugins/probe/api/echo");
+        request.Headers.TryAddWithoutValidation("Origin", "http://10.126.1.70:5271");
+        using var res = await _fixture.Harness.Client.SendAsync(request, timeout.Token);
+
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(timeout.Token));
+        Assert.Equal($"http://127.0.0.1:{_fixture.UpstreamPort}", doc.RootElement.GetProperty("origin").GetString());
+    }
+
+    [Fact]
+    public async Task Origin_IsPreserved_InPreserveMode()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/plugins/origin-preserve/api/echo");
+        request.Headers.TryAddWithoutValidation("Origin", "http://10.126.1.70:5271");
+        using var res = await _fixture.Harness.Client.SendAsync(request, timeout.Token);
+
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(timeout.Token));
+        Assert.Equal("http://10.126.1.70:5271", doc.RootElement.GetProperty("origin").GetString());
+    }
+
+    [Fact]
+    public async Task Origin_IsNotAdded_WhenIncomingRequestHasNone()
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        var body = await _fixture.Harness.Client.GetStringAsync("/plugins/probe/api/echo", timeout.Token);
+
+        using var doc = JsonDocument.Parse(body);
+        Assert.Equal(string.Empty, doc.RootElement.GetProperty("origin").GetString());
+    }
+
+    [Fact]
+    public void StandardEnv_InjectsDataRootsAndVolumeRefs()
+    {
+        var pluginDir = Path.Combine(Path.GetTempPath(), "lwt-env-tests", Guid.NewGuid().ToString("N"), "plugins", "probe-plugin");
+        var manifest = new PluginManifest
+        {
+            Id = "probe-plugin",
+            Name = "Probe",
+            Storage = new PluginStorageConfig { VolumeRefs = ["cloudcli", "dsh", "bad id!"] },
+        };
+
+        var env = PluginStandardEnvBuilder.BuildStandardEnv(manifest, pluginDir, port: null, extraEnv: null);
+
+        Assert.Equal("/data/lwt", env["LWT_DATA_ROOT"]);
+        Assert.Equal(Path.Combine("/data/lwt", "works"), env["LWT_WORKSPACES_ROOT"]);
+        Assert.Equal(Path.Combine("/data/lwt", ".agents"), env["LWT_AGENTS_ROOT"]);
+
+        var volumesRoot = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(pluginDir)!)!, "plugins_data", "volumes");
+        Assert.Equal(volumesRoot, env["LWT_VOLUMES_ROOT"]);
+        Assert.Equal(Path.Combine(volumesRoot, "cloudcli"), env["LWT_VOLUME_CLOUDCLI"]);
+        Assert.Equal(Path.Combine(volumesRoot, "dsh"), env["LWT_VOLUME_DSH"]);
+        Assert.Equal(Path.Combine(volumesRoot, "badid"), env["LWT_VOLUME_BADID"]);
+
+        var trusted = env["LWT_TRUSTED_HOSTS"].Split(',');
+        Assert.All(trusted, entry => Assert.Contains(':', entry));
+        Assert.Equal(trusted.Length, trusted.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
     /// <summary>共享夹具：一个假上游 + 一个已释放端口 + 一个只装配生产数据面的测试宿主。</summary>
     public sealed class Fixture : IAsyncLifetime
     {
         private FakeSubpathUpstream? _upstream;
+        private FakeSubpathUpstream? _web;
         private PluginSubpathProxyHarness? _harness;
 
         public PluginSubpathProxyHarness Harness =>
             _harness ?? throw new InvalidOperationException("夹具尚未初始化");
 
+        /// <summary>假上游监听端口，用于断言 loopback 模式下的 Host / Origin 改写结果。</summary>
+        public int UpstreamPort =>
+            _upstream?.Port ?? throw new InvalidOperationException("夹具尚未初始化");
+
         public async Task InitializeAsync()
         {
             _upstream = await FakeSubpathUpstream.StartAsync();
-            var deadPort = FakeSubpathUpstream.ReserveFreePort(_upstream.Port);
-            _harness = await PluginSubpathProxyHarness.StartAsync(_upstream.Port, deadPort);
+            _web = await FakeSubpathUpstream.StartAsync();
+            var deadPort = FakeSubpathUpstream.ReserveFreePort(_upstream.Port, _web.Port);
+            _harness = await PluginSubpathProxyHarness.StartAsync(
+                _upstream.Port,
+                deadPort,
+                controlPort: _upstream.Port,
+                webPort: _web.Port,
+                securedPort: _upstream.Port);
         }
 
         public async Task DisposeAsync()
@@ -167,6 +326,11 @@ public sealed class PluginSubpathProxyTests : IClassFixture<PluginSubpathProxyTe
             if (_harness is not null)
             {
                 await _harness.DisposeAsync();
+            }
+
+            if (_web is not null)
+            {
+                await _web.DisposeAsync();
             }
 
             if (_upstream is not null)

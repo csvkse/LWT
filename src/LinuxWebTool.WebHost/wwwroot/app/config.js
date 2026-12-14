@@ -247,6 +247,7 @@ export const API = {
       return `/Plugins${qs ? '?' + qs : ''}`;
     },
     item: (id) => `/Plugins/${encodeURIComponent(id)}`,
+    config: (id) => `/Plugins/${encodeURIComponent(id)}/Config`,
     start: (id) => `/Plugins/${encodeURIComponent(id)}/Start`,
     stop: (id, manual = true) => `/Plugins/${encodeURIComponent(id)}/Stop?manual=${Boolean(manual)}`,
     restart: (id) => `/Plugins/${encodeURIComponent(id)}/Restart`,

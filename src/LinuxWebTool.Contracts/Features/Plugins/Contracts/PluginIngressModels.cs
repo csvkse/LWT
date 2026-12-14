@@ -15,7 +15,39 @@ public sealed record PluginIngressConfig
     /// </summary>
     public string Scope { get; init; } = "standard"; // "standard" | "stealth"
 
+    private IngressControlPlaneConfig? _controlPlane;
+
+    /// <summary>
+    /// 控制面命名空间隔离（<c>/plugins/{id}/_control/*</c>）：把安装、启停、状态查询等
+    /// 平台-插件控制指令与工作台数据面路由分开，避免开发者逐条枚举 Exact 路由。
+    /// 缺省为关闭，保持旧清单行为。
+    /// </summary>
+    public IngressControlPlaneConfig ControlPlane
+    {
+        get => _controlPlane ?? new();
+        init => _controlPlane = value;
+    }
+
     public IReadOnlyList<PluginIngressRoute> Routes { get; init; } = [];
+}
+
+/// <summary>
+/// 控制面保留前缀配置。启用后平台把 <c>/plugins/{id}{prefix}</c> 下的请求
+/// 定向转发到插件主端口（<c>allocatedPort</c>，即 Bridge），并注入 <c>X-LWT-Internal-Secret</c>。
+/// </summary>
+public sealed record IngressControlPlaneConfig
+{
+    /// <summary>是否启用控制面路由。缺省关闭。</summary>
+    public bool Enabled { get; init; }
+
+    /// <summary>保留前缀；规范化为前导 <c>/</c>、无尾 <c>/</c>。</summary>
+    public string Prefix { get; init; } = "/_control";
+
+    /// <summary>是否剥离控制前缀：true 时上游收到 <c>/status</c>；false 时收到 <c>/_control/status</c>。</summary>
+    public bool StripControlPrefix { get; init; } = true;
+
+    /// <summary>控制面鉴权模式，取值同 <see cref="IngressSecurityConfig.Auth"/>；默认要求平台登录会话。</summary>
+    public string Auth { get; init; } = "platform_session";
 }
 
 /// <summary>
@@ -24,6 +56,13 @@ public sealed record PluginIngressConfig
 public sealed record PluginIngressRoute
 {
     public string Name { get; init; } = "";
+
+    /// <summary>
+    /// 路由用途语义：<c>"web"</c> 表示浏览器可直接访问并返回 HTML 页面；
+    /// <c>"api"</c>（默认）表示纯 JSON/接口代理，不构成可打开的网页入口。
+    /// </summary>
+    public string Purpose { get; init; } = "api";
+
     public IngressMatchConfig Match { get; init; } = new();
     public IngressTargetConfig Target { get; init; } = new();
     public IngressTransportConfig Transport { get; init; } = new();
@@ -104,7 +143,12 @@ public sealed record IngressRewriteConfig
     /// <summary>是否把 3xx Location 响应头改写为插件挂载前缀。</summary>
     public bool Location { get; init; }
 
-    /// <summary>是否改写响应体中引用站点根的相对 URL。</summary>
+    /// <summary>
+    /// 是否改写响应体中引用站点根的相对 URL。
+    /// <para>当前未实现（预留/暂不支持）：子路径反代转换器仅处理
+    /// Set-Cookie 与 Location。现代打包产物的动态 import / Worker / WebSocket URL 无法安全正则重写，
+    /// 因此该开关为无效字段，请勿依赖。</para>
+    /// </summary>
     public bool BodyRootRelative { get; init; }
 }
 

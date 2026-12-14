@@ -72,6 +72,11 @@ function dirSize(dir) {
   return rt.dirSize(dir);
 }
 
+/** Drop the shared TTL caches after an install/version switch writes files. */
+function invalidateCache() {
+  rt.invalidateCache();
+}
+
 module.exports = {
   RUNTIME_DIR,
   VERSIONS_DIR,
@@ -88,5 +93,6 @@ module.exports = {
   readState,
   writeState,
   dirSize,
+  invalidateCache,
   nodeInstalled: () => rt.nodeInstalled()
 };

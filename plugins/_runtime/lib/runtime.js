@@ -28,10 +28,38 @@ const API_VERSION = 1;
  * @param {object} opts
  * @param {string} opts.volumeDir  Plugin data volume root.
  * @param {(bin: string) => string|null} [opts.versionOf]  Override the version probe (tests).
+ * @param {number} [opts.cacheTtlMs]  TTL for `resolveNode` / `dirSize` results. Default 60000; 0 disables.
  */
 function createRuntime(opts) {
   if (!opts || typeof opts.volumeDir !== 'string' || opts.volumeDir.length === 0) {
     throw new TypeError('createRuntime: volumeDir is required');
+  }
+
+  const cacheTtlMs = Number.isFinite(opts.cacheTtlMs) && opts.cacheTtlMs >= 0
+    ? Number(opts.cacheTtlMs)
+    : 60000;
+  const nodeCache = { at: 0, value: null };
+  const dirSizeCache = new Map();
+
+  /**
+   * Console pages poll `GET /status` every few seconds; without this cache each
+   * poll walks thousands of `node_modules` files and spawns a shell, blocking the
+   * single Node.js event loop that also serves the liveness probe.
+   */
+  function cacheGet(entry, compute) {
+    if (cacheTtlMs === 0) return compute();
+    const now = Date.now();
+    if (entry.value !== null && now - entry.at < cacheTtlMs) return entry.value;
+    entry.value = compute();
+    entry.at = now;
+    return entry.value;
+  }
+
+  /** Drop every cached probe; call after install, uninstall or version switch. */
+  function invalidateCache() {
+    nodeCache.value = null;
+    nodeCache.at = 0;
+    dirSizeCache.clear();
   }
 
   const runtimeDir = path.join(opts.volumeDir, 'runtime');
@@ -61,6 +89,10 @@ function createRuntime(opts) {
    * @returns {{ bin: string|null, version: string|null, managed: boolean }}
    */
   function resolveNode() {
+    return cacheGet(nodeCache, probeNode);
+  }
+
+  function probeNode() {
     if (nodeInstalled()) {
       return { bin: managedNode, version: versionOf(managedNode), managed: true };
     }
@@ -134,6 +166,7 @@ function createRuntime(opts) {
       fs.renameSync(tmpLink, currentLink);
     }
     writeState({ currentVersion: version, switchedAt: new Date().toISOString() });
+    invalidateCache();
     return version;
   }
 
@@ -148,11 +181,23 @@ function createRuntime(opts) {
         removed.push(version);
       } catch { /* in use or read-only; leave it for the next pass */ }
     }
+    invalidateCache();
     return removed;
   }
 
-  /** Recursive byte size, used by console status panels. */
+  /** Recursive byte size, used by console status panels. Results are TTL-cached. */
   function dirSize(dir) {
+    if (cacheTtlMs === 0) return scanDirSize(dir);
+    const key = path.resolve(dir);
+    let entry = dirSizeCache.get(key);
+    if (!entry) {
+      entry = { at: 0, value: null };
+      dirSizeCache.set(key, entry);
+    }
+    return cacheGet(entry, () => scanDirSize(dir));
+  }
+
+  function scanDirSize(dir) {
     let total = 0;
     let entries;
     try {
@@ -164,7 +209,7 @@ function createRuntime(opts) {
       const full = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        total += dirSize(full);
+        total += scanDirSize(full);
       } else {
         try { total += fs.statSync(full).size; } catch { /* vanished mid-scan */ }
       }
@@ -188,7 +233,8 @@ function createRuntime(opts) {
     readState,
     writeState,
     pruneVersions,
-    dirSize
+    dirSize,
+    invalidateCache
   };
 }
 

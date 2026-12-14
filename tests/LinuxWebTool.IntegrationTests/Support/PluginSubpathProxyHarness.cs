@@ -46,14 +46,28 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
     /// <summary>不自动跟随重定向、不保留 Cookie 的测试客户端，便于断言原始 3xx 与 Set-Cookie。</summary>
     public HttpClient Client { get; }
 
-    /// <summary>启动测试宿主。</summary>
+    /// <summary>
+    /// 启动测试宿主。
+    /// </summary>
     /// <param name="upstreamPort">假上游端口，供 <c>probe</c> 插件使用。</param>
     /// <param name="deadPort">已释放且无人监听的端口，供 <c>dead</c> 插件触发连接失败。</param>
     /// <param name="gatePort">
     /// 一次性引导令牌型上游端口；提供时额外注册 <c>gate</c> 插件，其路由声明 <c>entry</c> 引导，
     /// 且控制面端口与数据面同端口（假上游自身提供 <c>/entry</c>）。
     /// </param>
-    public static async Task<PluginSubpathProxyHarness> StartAsync(int upstreamPort, int deadPort, int? gatePort = null)
+    /// <param name="controlPort">
+    /// 控制面（Bridge）端口；提供时额外注册启用 <c>controlPlane</c> 的 <c>cp</c> 插件，
+    /// 其数据面路由指向 <paramref name="webPort"/>。
+    /// </param>
+    /// <param name="webPort"><c>cp</c> 插件的数据面（工作台）端口，通常同为一个假上游。</param>
+    /// <param name="securedPort">提供时额外注册 <c>secured</c> 插件，路由声明 <c>auth: platform_session</c>。</param>
+    public static async Task<PluginSubpathProxyHarness> StartAsync(
+        int upstreamPort,
+        int deadPort,
+        int? gatePort = null,
+        int? controlPort = null,
+        int? webPort = null,
+        int? securedPort = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -73,10 +87,25 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
         builder.Services.AddSingleton<PluginSubpathForwarder>();
         builder.Services.AddSingleton<PluginEntryBootstrapper>();
         builder.Services.AddSingleton<IIngressRoutingTable>(new StaticIngressRoutingTable(
-            BuildRoutes(upstreamPort, deadPort, gatePort)));
+            BuildRoutes(upstreamPort, deadPort, gatePort, controlPort, webPort, securedPort)));
 
         var app = builder.Build();
         app.UseWebSockets();
+
+        // 测试宿主不装配生产的 JWT 管线；用显式测试头模拟 UseAuthentication() 的验签结果。
+        // 生产中间件只信任 IsAuthenticated，因此这里注入的 Principal 才是「已验签」的唯一等价物。
+        app.Use((context, next) =>
+        {
+            if (string.Equals(context.Request.Headers["X-Test-Authenticated"], "true", StringComparison.Ordinal))
+            {
+                context.User = new System.Security.Claims.ClaimsPrincipal(
+                    new System.Security.Claims.ClaimsIdentity(
+                        [new System.Security.Claims.Claim("sub", "test-admin")], "TestScheme"));
+            }
+
+            return next(context);
+        });
+
         app.UseMiddleware<PluginIngressMiddleware>();
         app.Run(context =>
         {
@@ -105,12 +134,22 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
         return new Uri(address).Port;
     }
 
-    private static List<ActiveIngressRoute> BuildRoutes(int upstreamPort, int deadPort, int? gatePort)
+    private static List<ActiveIngressRoute> BuildRoutes(
+        int upstreamPort,
+        int deadPort,
+        int? gatePort,
+        int? controlPort,
+        int? webPort,
+        int? securedPort)
     {
         var routes = new List<ActiveIngressRoute>
         {
             Route("probe", "Probe", upstreamPort),
             Route("dead", "Dead", deadPort),
+            // http_reverse_proxy 必须与 subpath_proxy 一样经 YARP 转发并注入内部密钥。
+            Route("legacy", "Legacy", upstreamPort, mode: "http_reverse_proxy"),
+            // preserve 策略：Host / Origin 原样透传，用于对照 loopback 的改写行为。
+            Route("origin-preserve", "OriginPreserve", upstreamPort, upstreamHost: "preserve"),
         };
 
         if (gatePort is { } port)
@@ -123,10 +162,70 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
             }));
         }
 
+        if (controlPort is { } control && webPort is { } web)
+        {
+            // 控制面与数据面同插件：/_control/* 走 Bridge（controlPort），其余走工作台（{port:web}）。
+            routes.Add(ControlPlaneRoute("cp", control, web));
+        }
+
+        if (securedPort is { } secured)
+        {
+            routes.Add(Route("secured", "Secured", secured, auth: "platform_session"));
+        }
+
         return routes;
     }
 
-    private static ActiveIngressRoute Route(string id, string name, int port, IngressEntryConfig? entry = null)
+    private static ActiveIngressRoute ControlPlaneRoute(string id, int controlPort, int webPort)
+    {
+        var manifest = new PluginManifest
+        {
+            Id = id,
+            Name = id,
+            Ingress = new PluginIngressConfig
+            {
+                Enabled = true,
+                ControlPlane = new IngressControlPlaneConfig
+                {
+                    Enabled = true,
+                    Prefix = "/_control",
+                    StripControlPrefix = true,
+                    Auth = "platform_session",
+                },
+                Routes =
+                [
+                    new PluginIngressRoute
+                    {
+                        Name = id + "-web",
+                        Match = new IngressMatchConfig { Path = "/", PathType = "Prefix" },
+                        Target = new IngressTargetConfig { Destination = "127.0.0.1:{port:web}" },
+                        Transport = new IngressTransportConfig { Mode = "subpath_proxy" },
+                        Security = new IngressSecurityConfig { Auth = "platform_session" },
+                    },
+                ],
+            },
+        };
+
+        var plugin = new PluginInstanceDto
+        {
+            Manifest = manifest,
+            State = PluginState.Running,
+            AllocatedPort = controlPort,
+            AllocatedExtraPorts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["web"] = webPort },
+            InternalSecret = "test-internal-secret",
+        };
+
+        return new ActiveIngressRoute(plugin, manifest.Ingress!.Routes[0], $"/plugins/{id}", IsExact: false);
+    }
+
+    private static ActiveIngressRoute Route(
+        string id,
+        string name,
+        int port,
+        IngressEntryConfig? entry = null,
+        string auth = "none",
+        string mode = "subpath_proxy",
+        string? upstreamHost = null)
     {
         var manifest = new PluginManifest
         {
@@ -144,10 +243,15 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
                         // 说明：StripPrefix / BufferPolicy 不是 subpath_proxy 路径的消费字段——
                         // 剥前缀由 PluginSubpathProxyTransformer 无条件完成，缓冲由转发器的
                         // ForwarderRequestConfig.AllowResponseBuffering=false 固定关闭。此处保留仅为贴近真实清单形状。
-                        Target = new IngressTargetConfig { Destination = "127.0.0.1:{port}", StripPrefix = true },
-                        Transport = new IngressTransportConfig { Mode = "subpath_proxy", BufferPolicy = "unbuffered" },
+                        Target = new IngressTargetConfig
+                        {
+                            Destination = "127.0.0.1:{port}",
+                            StripPrefix = true,
+                            UpstreamHost = upstreamHost ?? "loopback",
+                        },
+                        Transport = new IngressTransportConfig { Mode = mode, BufferPolicy = "unbuffered" },
                         Rewrite = new IngressRewriteConfig { CookiePath = true, Location = true },
-                        Security = new IngressSecurityConfig { Auth = "none" },
+                        Security = new IngressSecurityConfig { Auth = auth },
                         Entry = entry ?? new IngressEntryConfig(),
                     },
                 ],
@@ -159,6 +263,7 @@ public sealed class PluginSubpathProxyHarness : IAsyncDisposable
             Manifest = manifest,
             State = PluginState.Running,
             AllocatedPort = port,
+            InternalSecret = "test-internal-secret",
         };
 
         return new ActiveIngressRoute(plugin, manifest.Ingress!.Routes[0], $"/plugins/{id}", IsExact: false);

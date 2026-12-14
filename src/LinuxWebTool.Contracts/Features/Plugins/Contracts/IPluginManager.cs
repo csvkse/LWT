@@ -37,6 +37,21 @@ public interface IPluginManager
     ValueTask<IReadOnlyList<ServiceDescriptorDto>> DiscoverServicesAsync(CancellationToken ct = default);
     ValueTask<PluginInvokeResponse> InvokeServiceAsync(PluginInvokeRequest request, CancellationToken ct = default);
     ValueTask<PluginBuildResult> BuildPluginAsync(string id, CancellationToken ct = default);
+    ValueTask<PluginConfigDocumentDto?> GetPluginConfigAsync(string id, CancellationToken ct = default);
+    ValueTask<PluginConfigUpdateResponse> SavePluginConfigAsync(string id, PluginConfigUpdateRequest request, CancellationToken ct = default);
+
+    /// <summary>列出平台级共享环境配置集（只返回变量名与更新时间，永不回显明文值）。</summary>
+    ValueTask<IReadOnlyList<PluginEnvProfileSummaryDto>> ListEnvProfilesAsync(CancellationToken ct = default);
+
+    /// <summary>创建或覆盖共享环境配置集；名或不合法时返回错误。</summary>
+    ValueTask<(PluginEnvProfileSummaryDto? Profile, string? Error)> UpsertEnvProfileAsync(
+        string name,
+        PluginEnvProfileUpsertRequest request,
+        CancellationToken ct = default);
+
+    /// <summary>删除共享环境配置集。</summary>
+    ValueTask<(bool Success, string? Error)> DeleteEnvProfileAsync(string name, CancellationToken ct = default);
+
     string? GetInternalSecret(string id);
     event Action? OnPluginStateOrManifestChanged;
 }

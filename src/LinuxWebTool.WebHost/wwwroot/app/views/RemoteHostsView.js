@@ -965,35 +965,29 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="flex flex-col gap-5 p-6 max-w-7xl mx-auto">
-      <!-- 顶部标题栏与操作面板 -->
-      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div class="flex flex-col gap-4">
+      <!-- 顶部标题栏与操作面板（移动端标题与顶栏重复，仅桌面展示） -->
+      <div class="hidden md:flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div class="min-w-0 flex-1">
-          <PageHeader title="远程主机管理">
-            <template #actions>
-              <span class="badge border-action/50 text-action-soft bg-action/15">多协议纳管</span>
-            </template>
-          </PageHeader>
+          <div class="flex items-center gap-2.5 flex-wrap">
+            <h1 class="page-title truncate">远程主机管理</h1>
+            <span class="badge border-action/50 text-action-soft bg-action/15 shrink-0">多协议纳管</span>
+          </div>
           <p class="text-xs text-fg-secondary mt-1">
             支持 SSH 凭据与公钥认证、Web PTY 终端交互、非交互式自动化运维与 SFTP 远端文件管理
           </p>
         </div>
-        <div class="flex items-center gap-3">
-          <button class="btn btn-secondary text-xs hit-target" :disabled="loading" aria-label="刷新主机列表" @click="loadHosts()">
-            <span v-if="loading" class="animate-spin"><AppIcon name="refresh" :size="14" /></span>
-            <span v-else><AppIcon name="refresh" :size="14" /></span>
-            <span>刷新</span>
-          </button>
-          <button class="btn btn-primary text-xs hit-target hidden md:inline-flex" @click="openAddModal()">
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" class="btn btn-xs btn-primary hit-target" @click="openAddModal()">
             <AppIcon name="plus" :size="14" />
             <span>添加远程主机</span>
           </button>
         </div>
       </div>
       <!-- 搜索与协议筛选栏 -->
-      <div class="panel p-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-        <div class="flex items-center gap-2 w-full sm:w-auto">
-          <span class="text-fg-secondary">协议过滤:</span>
+      <div class="panel p-3 flex flex-col sm:flex-row sm:items-center gap-3 text-xs">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="text-fg-secondary whitespace-nowrap">协议过滤:</span>
           <select v-model="protocolFilter" class="input w-36 py-1 text-xs">
             <option value="all">全部协议</option>
             <option value="ssh">SSH 协议</option>
@@ -1001,14 +995,27 @@ export default defineComponent({
             <option value="telnet" disabled>Telnet (规划中)</option>
             <option value="agent" disabled>LWT Agent (规划中)</option>
           </select>
+          <button type="button" class="btn btn-xs btn-secondary hit-target ml-auto shrink-0" :disabled="loading" aria-label="刷新主机列表" @click="loadHosts()">
+            <span :class="{ 'animate-spin': loading }"><AppIcon name="refresh" :size="14" /></span>
+            <span>刷新</span>
+          </button>
         </div>
-        <div class="w-full sm:w-80">
+        <div class="relative w-full sm:flex-1 sm:max-w-md">
+          <AppIcon class="absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-muted pointer-events-none" name="search" :size="14" />
           <input
             v-model="searchQuery"
             type="text"
-            class="input py-1 text-xs"
+            class="input py-1 pl-8 pr-7 text-xs w-full"
             placeholder="搜索名称、IP、端口、标签、备注..."
+            @keydown.esc="searchQuery = ''"
           />
+          <button
+            v-if="searchQuery"
+            type="button"
+            class="absolute right-2 top-1/2 -translate-y-1/2 text-fg-muted hover:text-fg-primary"
+            aria-label="清空搜索"
+            @click="searchQuery = ''"
+          ><AppIcon name="close" :size="14" /></button>
         </div>
       </div>
       <!-- 主机资产列表为空状态 -->
@@ -1353,8 +1360,8 @@ export default defineComponent({
           </form>
         </div>
       </div>
-      <!-- 移动端主操作：常驻 FAB，避免顶部 CTA 随滚动消失 -->
-      <Fab icon="plus" label="添加远程主机" @click="openAddModal()" />
+      <!-- 移动端主操作：常驻 FAB，空态已有「立即添加」时隐藏 -->
+      <Fab v-if="filteredHosts.length > 0" icon="plus" label="添加远程主机" @click="openAddModal()" />
 
       <!-- ==================== 弹窗 2: 交互式 Web 终端 ==================== -->
       <div v-if="showTerminalModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-2 sm:p-4" role="dialog" aria-modal="true" aria-label="交互式 Web 终端">
@@ -1489,7 +1496,7 @@ export default defineComponent({
               <!-- STDOUT 输出 -->
               <div v-if="execResult.output" class="flex flex-col gap-1">
                 <span class="text-fg-secondary text-xs">标准输出 (STDOUT):</span>
-                <pre class="bg-surface-sunken-strong text-fg-primary font-mono text-xs p-3 rounded border border-line-subtle max-h-60 overflow-y-auto whitespace-pre-wrap">{{ execResult.output }}</pre>
+                <pre class="bg-surface-sunken text-fg-primary font-mono text-xs p-3 rounded border border-line-subtle max-h-60 overflow-y-auto whitespace-pre-wrap">{{ execResult.output }}</pre>
               </div>
               <!-- STDERR 输出 -->
               <div v-if="execResult.errorOutput || execResult.error" class="flex flex-col gap-1">
@@ -1686,7 +1693,7 @@ export default defineComponent({
             </div>
             <button class="text-fg-secondary hover:text-fg-primary text-lg px-2 cursor-pointer" @click="closeFileEditor()">×</button>
           </div>
-          <div class="flex-1 bg-surface-sunken-strong p-3 overflow-hidden flex flex-col">
+          <div class="flex-1 bg-surface-sunken p-3 overflow-hidden flex flex-col">
             <div v-if="editorLoading" class="flex items-center justify-center h-full text-fg-secondary text-xs">
               <span class="animate-spin text-lg mr-2">↻</span>
               <span>正在拉取远程文件内容...</span>

@@ -10,11 +10,37 @@
  * @module cloudcli/config
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { resolveLib } = require('./runtime-lib');
 const { createConfigStore } = resolveLib('config');
 
 const VOLUME_DIR = process.env.CLOUDCLI_VOLUME_DIR || path.join(__dirname, '..', 'storage');
+
+function defaultWorkspacesRoot() {
+  for (const candidate of ['/data/lwt/works', '/workspaces', '/var/works']) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) return candidate;
+    } catch { /* try next */ }
+  }
+  return path.join(VOLUME_DIR, 'workspaces');
+}
+
+/**
+ * Port the platform assigned to the named `web` extra port.
+ *
+ * The manifest declares `network.extraPorts: [{ name: "web", env: "CLOUDCLI_WEB_PORT" }]`.
+ * The platform injects the allocated value (which may differ from 18086 after
+ * conflict avoidance), so the listener must follow it rather than a stale
+ * config.json.
+ *
+ * @returns {number|null} Assigned port, or null when the platform did not inject one.
+ */
+function platformWebPort() {
+  const raw = process.env.CLOUDCLI_WEB_PORT || process.env.LWT_PLUGIN_PORT_WEB || '';
+  const port = Number.parseInt(raw, 10);
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null;
+}
 
 const DEFAULT_CONFIG = {
   cloudcliVersion: '1.37.13',
@@ -31,10 +57,11 @@ const DEFAULT_CONFIG = {
   listenHost: '0.0.0.0',
   // Must stay inside the development container's published range
   // (18080-18090) so the browser can reach CloudCLI without a rewrite proxy.
-  cloudcliPort: 18086,
+  // The platform's named port wins whenever it injected one.
+  cloudcliPort: platformWebPort() || 18086,
   autoStartCloudcli: true,
   provider: 'claude',
-  workspacesRoot: path.join(VOLUME_DIR, 'workspaces'),
+  workspacesRoot: defaultWorkspacesRoot(),
   claudeConfigDir: path.join(VOLUME_DIR, 'home', '.claude'),
   codexHome: path.join(VOLUME_DIR, 'home', '.codex'),
   opencodeConfigDir: path.join(VOLUME_DIR, 'home', '.config', 'opencode'),
@@ -75,9 +102,10 @@ function sanitizeConfig(merged) {
   const next = { ...merged };
   // Guard the two values whose wrong type breaks startup.
   const port = Number.parseInt(next.cloudcliPort, 10);
-  next.cloudcliPort = Number.isFinite(port) && port >= 1024 && port <= 65535
-    ? port
-    : DEFAULT_CONFIG.cloudcliPort;
+  // A platform-assigned port outranks whatever is persisted: the `web` extra
+  // port and the ingress target already point at the assigned value.
+  next.cloudcliPort = platformWebPort()
+    || (Number.isFinite(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_CONFIG.cloudcliPort);
   // Only two binds are meaningful: loopback (container-only) or all interfaces
   // (needed when the browser connects through a published container port).
   next.listenHost = next.listenHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0';
@@ -118,7 +146,15 @@ module.exports = {
   saveConfig: store.saveConfig,
   loadSecrets: store.loadSecrets,
   saveSecrets: store.saveSecrets,
-  publicView: (config, secrets) => ({ config, secrets: store.publicView(config, secrets) }),
+  // The bridge exposes config and secret-presence flags side by side. `redacted`
+  // is the flat view (config keys plus `<field>Set` booleans); `secrets` mirrors
+  // only those booleans so the UI never receives a config value in `secrets`.
+  publicView: (config, secrets) => {
+    const redacted = store.publicView(config, secrets);
+    const flags = {};
+    for (const field of SECRET_FIELDS) flags[field] = Boolean(redacted[`${field}Set`]);
+    return { config: redacted, secrets: flags };
+  },
   writeJsonAtomic: store.writeJsonAtomic,
   ensureDir: store.ensureDir,
   readJson: store.readJson

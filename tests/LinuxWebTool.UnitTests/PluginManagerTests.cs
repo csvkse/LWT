@@ -105,6 +105,45 @@ public class PluginManagerTests : IDisposable
     }
 
     [Fact]
+    public void PluginPortManager_ExtraPorts_AreDistinctFromTheMainPort_AndReleasedTogether()
+    {
+        var pm = new PluginPortManager();
+        var main = pm.AllocatePort("bridge", 18030);
+        var extras = pm.AllocateExtraPorts("bridge", [("dshweb", (int?)18031), ("metrics", null)]);
+
+        Assert.Equal(18030, main);
+        Assert.Equal(2, extras.Count);
+        Assert.Equal(18031, extras["dshweb"].Port);
+        Assert.InRange(extras["metrics"].Port, PluginPortManager.MinPort, PluginPortManager.MaxPort);
+        Assert.NotEqual(main, extras["dshweb"].Port);
+        Assert.NotEqual(extras["dshweb"].Port, extras["metrics"].Port);
+
+        // A second plugin must not be able to take an already-allocated named port.
+        var other = pm.AllocateExtraPorts("other", [("dshweb", (int?)18031)]);
+        Assert.NotEqual(18031, other["dshweb"].Port);
+
+        pm.ReleaseAllPorts("bridge");
+        Assert.Null(pm.GetPort("bridge"));
+        Assert.Empty(pm.GetExtraAllocations("bridge"));
+    }
+
+    [Fact]
+    public void PluginPortManager_ExtraPorts_RollBackAllWhenOneIsImpossible()
+    {
+        var pm = new PluginPortManager();
+        // Strict + an occupied preferred port fails the whole group: no half-started
+        // plugin may keep a dangling named port allocated.
+        pm.AllocatePortWithDetails("occupant", 18040);
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            pm.AllocateExtraPorts("bridge", [("a", (int?)null), ("b", (int?)18040)], "strict"));
+
+        Assert.Contains("严格冲突策略", ex.Message);
+        Assert.Empty(pm.GetExtraAllocations("bridge"));
+        Assert.Null(pm.GetPort("bridge#a"));
+    }
+
+    [Fact]
     public void PluginPortManager_CheckPortAndRecommend_ShouldWorkReliably()
     {
         var pm = new PluginPortManager();

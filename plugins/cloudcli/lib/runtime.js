@@ -51,6 +51,15 @@ function resolveNpm(node) {
   return { kind: 'command', path: process.platform === 'win32' ? 'npm.cmd' : 'npm' };
 }
 
+/**
+ * Volume-scoped HOME holding the persisted agent configuration (.claude,
+ * .codex). CloudCLI runs with this as HOME; the PATH shims fall back to it when
+ * the caller's HOME has no configuration of its own.
+ */
+function cloudcliHome() {
+  return path.join(process.env.CLOUDCLI_VOLUME_DIR || RUNTIME_DIR, 'home');
+}
+
 function versionsRoot(version) {
   return rt.versionDir(version);
 }
@@ -126,6 +135,11 @@ function dirSize(dir) {
   return rt.dirSize(dir);
 }
 
+/** Drop the shared runtime's cached `resolveNode` / `dirSize` results. */
+function invalidateCache() {
+  return typeof rt.invalidateCache === 'function' ? rt.invalidateCache() : undefined;
+}
+
 /** Patch the loader of a glibc-only native module to use a musl prebuild. */
 function replacePtyBinary(versionRoot, muslBinaryPath) {
   const candidates = [
@@ -150,6 +164,7 @@ module.exports = {
   NPM_CLI,
   VERSIONS_DIR,
   CURRENT_LINK,
+  cloudcliHome,
   versionsRoot,
   currentRoot,
   currentVersionRoot,
@@ -167,5 +182,6 @@ module.exports = {
   listVersions,
   pruneVersions,
   dirSize,
+  invalidateCache,
   replacePtyBinary
 };

@@ -11,7 +11,9 @@ const routes = [
   { path: '/schedules', name: 'schedules', component: () => import('../views/SchedulesView.js') },
   { path: '/system', name: 'system', component: () => import('../views/SystemStatusView.js') },
   { path: '/services', name: 'services', component: () => import('../views/ServicesView.js') },
-  { path: '/plugins', name: 'plugins', component: () => import('../views/PluginsView.js') },
+  // keepAlive: 往返工作台 / 详情页时保留筛选、搜索与滚动位置，避免列表重建闪烁
+  { path: '/plugins', name: 'plugins', component: () => import('../views/PluginsView.js'), meta: { keepAlive: true } },
+  { path: '/workbench/:id', name: 'workbench', component: () => import('../views/WorkbenchView.js'), meta: { title: '应用工作台', fullscreen: true } },
   { path: '/files', name: 'files', component: () => import('../views/FilesView.js') },
   { path: '/mounts', name: 'mounts', component: () => import('../views/SmbMountsView.js') },
   { path: '/backup-sync', name: 'backup-sync', component: () => import('../views/BackupSyncView.js') },

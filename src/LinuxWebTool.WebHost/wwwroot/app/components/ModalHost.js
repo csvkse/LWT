@@ -18,7 +18,7 @@ export default defineComponent({
     },
   },
   template: `
-    <div v-if="modalState.current" class="fixed inset-0 z-toast flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="确认对话框">
+    <div v-if="modalState.current" class="fixed inset-0 z-toast flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="确认对话框" @click.self="closeModal()">
       <div class="panel w-full max-w-md p-5">
         <h3 class="font-display text-base mb-3" :class="modalState.current.danger ? 'text-danger' : 'text-action-soft'">
           {{ modalState.current.title }}

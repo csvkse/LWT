@@ -6,6 +6,7 @@ export default defineComponent({
   name: 'SambaShareModal',
   components: { AppIcon },
   props: {
+    closeOnBackdrop: { type: Boolean, default: true },
     visible: { type: Boolean, default: false },
     editingShare: { type: Object, default: null },
     users: { type: Array, default: () => [] },
@@ -114,10 +115,16 @@ export default defineComponent({
       });
     }
 
-    return { form, showAdvanced, toggleUser, confirmSave };
+    function handleBackdropClick() {
+      if (!props.closeOnBackdrop) return;
+      if (!props.saving) emit('close');
+    }
+
+    return {
+      handleBackdropClick, form, showAdvanced, toggleUser, confirmSave };
   },
   template: `
-    <div v-if="visible" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Samba 共享文件夹编辑">
+    <div v-if="visible" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Samba 共享文件夹编辑" @click.self="handleBackdropClick()">
       <div class="panel max-w-lg w-full flex flex-col border-action/40 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between sticky top-0 bg-surface-1/90 backdrop-blur z-10">
           <span class="font-display font-semibold text-fg-primary text-sm">

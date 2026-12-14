@@ -273,6 +273,10 @@ function publishAgents(config, registry, jobId) {
     root: runtime.currentVersionRoot(),
     shimDir: config.agentShimDir,
     nodeBin: node.bin,
+    // Shims run from the PTY, whose HOME is not the volume. Hand them the
+    // persisted agent configuration so a direct `claude` / `codex` invocation
+    // inherits the credentials and settings stored there.
+    configHome: runtime.cloudcliHome(),
     log: (text) => registry?.log?.(jobId, text)
   });
   return result;

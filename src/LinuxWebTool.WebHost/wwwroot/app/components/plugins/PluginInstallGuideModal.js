@@ -14,6 +14,7 @@ export default defineComponent({
   name: 'PluginInstallGuideModal',
   components: { AppIcon },
   props: {
+    closeOnBackdrop: { type: Boolean, default: true },
     show: { type: Boolean, default: false },
     plugin: { type: Object, default: () => ({}) },
     env: { type: Object, default: () => ({}) },
@@ -177,7 +178,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm animate-fade-in" role="dialog" aria-modal="true" aria-label="插件安装引导">
+    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm animate-fade-in" role="dialog" aria-modal="true" aria-label="插件安装引导" @click.self="closeOnBackdrop && closeModal()">
       <div class="panel max-w-2xl w-full p-5 flex flex-col gap-4 border-warning/40 animate-scale-up max-h-[92vh] overflow-y-auto">
         <!-- 弹窗标题栏 -->
         <div class="flex items-center justify-between border-b border-line-subtle/50 pb-3">

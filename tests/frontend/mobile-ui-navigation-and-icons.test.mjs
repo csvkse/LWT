@@ -106,9 +106,8 @@ test('ICON-05: 不允许用字母缩写充当图标（路径数据中不含纯�
 });
 
 // ==================== P2：移动端导航结构 ====================
-test('NAV-01: 底部导航最多 5 个一级目的地', () => {
-  assert.ok(PRIMARY_TABS.length > 0);
-  assert.ok(PRIMARY_TABS.length <= 5, `底部导航 ${PRIMARY_TABS.length} 项，超过 5 项上限`);
+test('NAV-01: 底部导航收敛为 4 个一级目的地', () => {
+  assert.equal(PRIMARY_TABS.length, 4);
 });
 
 test('NAV-02: 每个底部导航项都有 label、icon 与唯一 key', () => {
@@ -122,13 +121,10 @@ test('NAV-02: 每个底部导航项都有 label、icon 与唯一 key', () => {
   }
 });
 
-test('NAV-03: 集合型 tab 必须指向存在的分组', () => {
-  for (const tab of PRIMARY_TABS.filter((t) => t.kind === 'collection')) {
-    const group = findGroup(tab.groupKey);
-    assert.ok(group, `tab ${tab.key} 引用了不存在的分组 ${tab.groupKey}`);
-    assert.ok(Array.isArray(group.children) && group.children.length > 0, `分组 ${tab.groupKey} 没有子模块`);
-    assert.equal(tab.path, group.collectionPath, `tab ${tab.key} 路径与分组 collectionPath 不一致`);
-  }
+test('NAV-03: 4 个目的地覆盖概览、应用、终端与系统', () => {
+  assert.deepEqual(PRIMARY_TABS.map((t) => t.key), ['overview', 'apps', 'terminal', 'system']);
+  assert.equal(PRIMARY_TABS.find((t) => t.key === 'apps')?.path, '/plugins');
+  assert.equal(PRIMARY_TABS.find((t) => t.key === 'system')?.path, '/system');
 });
 
 test('NAV-04: 桌面端分组保留原有 5 大入口与 18 个子模块', () => {
@@ -153,12 +149,15 @@ test('NAV-06: findParentGroup 能定位一级分组', () => {
   assert.equal(findParentGroup('/not-a-route'), null);
 });
 
-test('NAV-07: tab 激活判定覆盖直达与集合两类', () => {
+test('NAV-07: tab 激活判定覆盖主路径与其收纳的二级页面', () => {
   const terminal = PRIMARY_TABS.find((t) => t.key === 'terminal');
-  const ops = PRIMARY_TABS.find((t) => t.key === 'ops');
+  const apps = PRIMARY_TABS.find((t) => t.key === 'apps');
+  const system = PRIMARY_TABS.find((t) => t.key === 'system');
   assert.equal(isTabActive(terminal, '/terminal'), true);
-  assert.equal(isTabActive(terminal, '/files'), false);
-  assert.equal(isTabActive(ops, '/ops'), true);
-  assert.equal(isTabActive(ops, '/remote-hosts'), true);
-  assert.equal(isTabActive(ops, '/easytier'), false);
+  assert.equal(isTabActive(terminal, '/files'), true);
+  assert.equal(isTabActive(apps, '/plugins'), true);
+  assert.equal(isTabActive(apps, '/schedules'), true);
+  assert.equal(isTabActive(apps, '/terminal'), false);
+  assert.equal(isTabActive(system, '/ops'), true);
+  assert.equal(isTabActive(system, '/easytier'), true);
 });

@@ -94,6 +94,17 @@ public sealed partial class PluginSubpathProxyTransformer : HttpTransformer
         {
             proxyRequest.Headers.Remove("Host");
             proxyRequest.Headers.TryAddWithoutValidation("Host", _destinationAuthority);
+
+            // 上游若做同源校验（Origin != 自身 authority 即拒绝），必须连同 Origin 一起改写到目标 authority。
+            // 仅当入站请求原本带有 Origin 时才改写；无 Origin 的请求（同源 GET / curl）不得凭空补一个。
+            if (proxyRequest.Headers.Contains("Origin"))
+            {
+                var scheme = Uri.TryCreate(_policy.Destination, UriKind.Absolute, out var originDestination)
+                    ? originDestination.Scheme
+                    : "http";
+                proxyRequest.Headers.Remove("Origin");
+                proxyRequest.Headers.TryAddWithoutValidation("Origin", $"{scheme}://{_destinationAuthority}");
+            }
         }
     }
 

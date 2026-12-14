@@ -1,4 +1,4 @@
-import { computed, defineComponent, onMounted, onUnmounted, ref } from 'vue';
+import { computed, defineComponent, KeepAlive, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { auth, logout } from '../store/auth.js';
 import ToastHost from './ToastHost.js';
@@ -14,7 +14,7 @@ import { getTheme, toggleTheme } from '../store/theme.js';
 
 export default defineComponent({
   name: 'AppLayout',
-  components: { ToastHost, ModalHost, CommandPalette, PluginQuickDock, AppIcon, MobileTabBar, CredentialDialog, ActionSheetHost },
+  components: { KeepAlive, ToastHost, ModalHost, CommandPalette, PluginQuickDock, AppIcon, MobileTabBar, CredentialDialog, ActionSheetHost },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -34,6 +34,20 @@ export default defineComponent({
     const showCredential = ref(false);
     const showPalette = ref(false);
 
+    // 移动端顶栏标题：优先路由 meta.title，其次导航元数据，兜底品牌名
+    const currentPageTitle = computed(() => {
+      if (route.meta && route.meta.title) return route.meta.title;
+      for (const group of NAV_GROUPS) {
+        if (group.isDirect && group.path === route.path) return group.label;
+        if (group.collectionPath && group.collectionPath === route.path) return group.label;
+        if (Array.isArray(group.children)) {
+          const sub = group.children.find((child) => child.path === route.path);
+          if (sub) return sub.label;
+        }
+      }
+      return 'LinuxWebTool';
+    });
+
     function isGroupActive(group) {
       if (group.isDirect) return route.path === group.path;
       if (group.collectionPath && group.collectionPath === route.path) return true;
@@ -51,6 +65,10 @@ export default defineComponent({
     }
 
     let closeTimer = null;
+
+    // 视图保活：仅缓存 meta.keepAlive 路由；token 变更（登录/退出）时销毁缓存实例，防旧账号数据残留。
+    const keepAliveEpoch = ref(0);
+    watch(() => auth.token, (next, prev) => { if (next !== prev) keepAliveEpoch.value += 1; });
 
     function toggleMenu(key) {
       if (closeTimer) {
@@ -113,9 +131,7 @@ export default defineComponent({
 
     // 主题：模板只读 getTheme()，切换后由 setup 内 ref 驱动重渲染
     const theme = ref(getTheme());
-    function onToggleTheme() {
-      theme.value = toggleTheme();
-    }
+    function onToggleTheme() { theme.value = toggleTheme(); }
 
     function handleGlobalShortcut(e) {
       if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'k') {
@@ -142,7 +158,9 @@ export default defineComponent({
     return {
       isPublic,
       auth,
+      keepAliveEpoch,
       NAV_GROUPS,
+      currentPageTitle,
       primaryTabs,
       showBottomNav,
       navigateTab,
@@ -168,14 +186,17 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="min-h-screen flex flex-col max-w-full overflow-x-hidden">
+    <div class="min-h-screen flex flex-col max-w-full overflow-x-clip">
       <header v-if="!isPublic" class="sticky top-0 z-nav border-b border-line-subtle bg-surface-0/90 backdrop-blur">
-        <div class="max-w-7xl mx-auto px-2.5 sm:px-4 h-14 flex items-center justify-between gap-1.5 sm:gap-6">
+        <div class="relative max-w-7xl mx-auto px-2 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-1.5 sm:gap-6">
           <!-- Logo 与标题 -->
           <router-link to="/" class="flex items-center gap-2 shrink-0 hover:opacity-90 transition-opacity">
             <div class="w-8 h-8 rounded-lg border border-action/40 flex items-center justify-center text-action-soft shadow-sm"><AppIcon name="brand" :size="18" /></div>
             <span class="hidden sm:inline font-display text-sm tracking-widest text-fg-primary font-semibold">LinuxWebTool</span>
           </router-link>
+
+          <!-- 移动端当前页面标题：视口绝对居中，避免因左右按钮宽度不对称偏移 -->
+          <span class="md:hidden absolute left-1/2 -translate-x-1/2 max-w-[46%] text-xs font-semibold text-fg-primary truncate text-center pointer-events-none">{{ currentPageTitle }}</span>
 
           <!-- 桌面端逻辑分组导航 -->
           <nav class="hidden md:flex items-center gap-1.5 flex-1 min-w-0">
@@ -235,16 +256,17 @@ export default defineComponent({
           </nav>
 
           <!-- 右侧用户信息与操作栏 -->
-          <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 text-sm text-fg-secondary">
-            <button type="button" class="btn btn-xs hit-target flex items-center gap-1 text-fg-secondary" title="全局快速检索与启动 (Ctrl+K / Cmd+K)" aria-label="全局搜索" @click="showPalette = true">
+          <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0 text-sm text-fg-secondary">
+            <button type="button" class="btn btn-xs max-md:!h-9 max-md:!w-9 max-md:!p-0 flex items-center justify-center gap-1 text-fg-secondary" title="全局快速检索与启动 (Ctrl+K / Cmd+K)" aria-label="全局搜索" @click="showPalette = true">
               <AppIcon name="search" :size="16" />
               <span class="hidden lg:inline text-xs text-fg-secondary">快搜</span>
               <kbd class="hidden sm:inline text-xs px-1 py-0.5 rounded bg-surface-2 border border-line-strong text-fg-secondary font-mono">K</kbd>
             </button>
-            <PluginQuickDock />
+            <!-- 快捷工具坞在移动端收起，避免顶栏横向挤压（低频入口收敛进抽屉与底部导航） -->
+            <span class="hidden md:inline-flex shrink-0"><PluginQuickDock /></span>
             <!-- 移动端抽屉菜单：收纳低频入口与账号操作 -->
-            <button type="button" class="md:hidden btn btn-xs hit-target" :aria-expanded="mobileMenuOpen" aria-label="更多菜单" @click.stop="toggleMobileMenu()">
-              <AppIcon :name="mobileMenuOpen ? 'close' : 'more'" :size="20" />
+            <button type="button" class="md:hidden btn btn-xs !h-9 !w-9 !min-h-[36px] !min-w-[36px] !p-0 flex items-center justify-center" :aria-expanded="mobileMenuOpen" aria-label="更多菜单" @click.stop="toggleMobileMenu()">
+              <AppIcon :name="mobileMenuOpen ? 'close' : 'more'" :size="18" />
             </button>
 
             <span class="hidden lg:inline text-xs">
@@ -262,70 +284,94 @@ export default defineComponent({
 
       </header>
 
-      <!-- 移动端抽屉手风琴菜单（置于 header 外部，避免 backdrop-blur 截断 fixed 视口遮罩） -->
-      <div
-        v-if="mobileMenuOpen"
-        class="md:hidden fixed inset-x-0 top-14 bottom-0 z-nav bg-surface-sunken-strong backdrop-blur-sm"
-        @click.self="closeMobileMenu()"
-      >
-        <div class="border-t border-b border-line-subtle bg-surface-0/95 shadow-2xl p-3 flex flex-col gap-2 max-h-[78vh] overflow-y-auto">
-          <template v-for="group in NAV_GROUPS" :key="'m-' + group.key">
-            <router-link
-              v-if="group.isDirect"
-              :to="group.path"
-              class="flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors"
-              :class="isActive(group.path) ? 'text-action-soft bg-action/15 border-action/40' : 'text-fg-primary bg-surface-1/60 border-line-subtle/40 hover:border-action/30'"
-              @click="closeMobileMenu()"
-            >
-              <span>{{ group.label }}</span>
-              <span v-if="isActive(group.path)" class="w-1.5 h-1.5 rounded-full bg-action"></span>
-            </router-link>
-
-            <div v-else class="rounded-lg border border-line-subtle/40 bg-surface-1/50 overflow-hidden">
-              <button
-                type="button"
-                class="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold transition-colors"
-                :class="isGroupActive(group) ? 'text-action-soft bg-action/15' : 'text-fg-secondary hover:bg-surface-2/50'"
-                @click="toggleMobileGroup(group.key)"
-              >
-                <span class="flex items-center gap-2">
-                  <span>{{ group.label }}</span>
-                  <span class="text-xs px-1.5 py-0.2 rounded-full bg-surface-2 text-fg-secondary font-mono">{{ group.children.length }}</span>
-                </span>
-                <span class="text-xs text-fg-secondary transition-transform duration-200" :class="{ 'rotate-180': mobileExpandedGroup === group.key }"><AppIcon name="chevron-down" :size="16" /></span>
+      <!-- 移动端抽屉手风琴菜单：Teleport 到 body，完全覆盖视口并锁定宿主滚动 -->
+      <Teleport to="body">
+        <div
+          v-if="mobileMenuOpen"
+          class="md:hidden fixed inset-0 z-sheet bg-scrim-strong backdrop-blur-sm flex flex-col"
+          data-scroll-lock="true"
+          role="dialog"
+          aria-modal="true"
+          aria-label="菜单导航"
+          @click.self="closeMobileMenu()"
+        >
+          <div class="bg-surface-0/95 border-b border-line-subtle shadow-2xl max-h-[85dvh] overflow-y-auto overscroll-contain flex flex-col">
+            <!-- 紧凑标题栏：明确关闭入口 -->
+            <div class="flex items-center justify-between px-3 py-2 border-b border-line-subtle/70">
+              <span class="text-xs font-semibold text-fg-primary">菜单导航</span>
+              <button type="button" class="btn btn-xs hit-target" aria-label="关闭菜单" @click="closeMobileMenu()">
+                <AppIcon name="close" :size="16" />
               </button>
-              <div v-if="mobileExpandedGroup === group.key" class="p-1.5 pt-0.5 flex flex-col gap-1 border-t border-line-subtle/70">
+            </div>
+            <div class="p-3 flex flex-col gap-2">
+              <template v-for="group in NAV_GROUPS" :key="'m-' + group.key">
                 <router-link
-                  v-for="sub in group.children"
-                  :key="'m-' + sub.path"
-                  :to="sub.path"
-                  class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs transition-colors"
-                  :class="isActive(sub.path) ? 'text-action-soft bg-action/15 border border-action/30 font-medium' : 'text-fg-secondary hover:bg-surface-2/60'"
+                  v-if="group.isDirect"
+                  :to="group.path"
+                  class="flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors"
+                  :class="isActive(group.path) ? 'text-action-soft bg-action/15 border-action/40' : 'text-fg-primary bg-surface-1/60 border-line-subtle/40 hover:border-action/30'"
                   @click="closeMobileMenu()"
                 >
-                  <span class="shrink-0">{{ sub.label }}</span>
-                  <span class="text-xs text-fg-muted truncate">{{ sub.desc }}</span>
+                  <span>{{ group.label }}</span>
+                  <span v-if="isActive(group.path)" class="w-1.5 h-1.5 rounded-full bg-action"></span>
                 </router-link>
+
+                <div v-else class="rounded-lg border border-line-subtle/40 bg-surface-1/50 overflow-hidden">
+                  <button
+                    type="button"
+                    class="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold transition-colors"
+                    :class="isGroupActive(group) ? 'text-action-soft bg-action/15' : 'text-fg-secondary hover:bg-surface-2/50'"
+                    @click="toggleMobileGroup(group.key)"
+                  >
+                    <span class="flex items-center gap-2">
+                      <span>{{ group.label }}</span>
+                      <span class="text-xs px-1.5 py-0.2 rounded-full bg-surface-2 text-fg-secondary font-mono">{{ group.children.length }}</span>
+                    </span>
+                    <span class="text-xs text-fg-secondary transition-transform duration-200" :class="{ 'rotate-180': mobileExpandedGroup === group.key }"><AppIcon name="chevron-down" :size="16" /></span>
+                  </button>
+                  <div v-if="mobileExpandedGroup === group.key" class="p-1.5 pt-0.5 flex flex-col gap-1 border-t border-line-subtle/70">
+                    <router-link
+                      v-for="sub in group.children"
+                      :key="'m-' + sub.path"
+                      :to="sub.path"
+                      class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs transition-colors"
+                      :class="isActive(sub.path) ? 'text-action-soft bg-action/15 border border-action/30 font-medium' : 'text-fg-secondary hover:bg-surface-2/60'"
+                      @click="closeMobileMenu()"
+                    >
+                      <span class="shrink-0">{{ sub.label }}</span>
+                      <span class="text-xs text-fg-muted truncate">{{ sub.desc }}</span>
+                    </router-link>
+                  </div>
+                </div>
+              </template>
+
+              <!-- 账号与低频操作：原先挤在 57px 顶栏里的入口收纳于此 -->
+              <div class="mt-1 pt-2 border-t border-line-subtle/50 flex flex-col gap-1">
+                <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-fg-secondary bg-surface-1/60 border border-line-subtle/40" @click="openCredential(); closeMobileMenu()">
+                  <AppIcon name="settings" :size="16" />
+                  <span>修改用户名 / 密码</span>
+                </button>
+                <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-fg-secondary bg-surface-1/60 border border-line-subtle/40" :aria-label="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'" @click="onToggleTheme()">
+                  <AppIcon :name="theme === 'dark' ? 'bulb' : 'eye'" :size="16" />
+                  <span>{{ theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题' }}</span>
+                </button>
+                <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-danger bg-surface-1/60 border border-danger/30" @click="handleLogout()">
+                  <AppIcon name="close" :size="16" />
+                  <span>退出登录（{{ auth.userName || 'admin' }}）</span>
+                </button>
               </div>
             </div>
-          </template>
-
-          <!-- 账号与低频操作：原先挤在 57px 顶栏里的入口收纳于此 -->
-          <div class="mt-1 pt-2 border-t border-line-subtle/50 flex flex-col gap-1">
-            <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-fg-secondary bg-surface-1/60 border border-line-subtle/40" @click="openCredential(); closeMobileMenu()">
-              <AppIcon name="settings" :size="16" />
-              <span>修改用户名 / 密码</span>
-            </button>
-            <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-danger bg-surface-1/60 border border-danger/30" @click="handleLogout()">
-              <AppIcon name="close" :size="16" />
-              <span>退出登录（{{ auth.userName || 'admin' }}）</span>
-            </button>
           </div>
         </div>
-      </div>
+      </Teleport>
 
-      <main class="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-5 overflow-x-hidden" :class="{ 'mobile-tabbar-space': showBottomNav }">
-        <router-view />
+      <main class="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 py-2.5 sm:py-3.5 overflow-x-hidden" :class="{ 'mobile-tabbar-space': showBottomNav }">
+        <router-view v-slot="{ Component, route: currentRoute }">
+          <KeepAlive :key="keepAliveEpoch" :max="4">
+            <component :is="Component" v-if="currentRoute.meta.keepAlive" :key="currentRoute.name" />
+          </KeepAlive>
+          <component :is="Component" v-if="!currentRoute.meta.keepAlive" />
+        </router-view>
       </main>
 
       <!-- 移动端底部导航：5 个一级目的地（桌面端由 md:hidden 隐藏） -->

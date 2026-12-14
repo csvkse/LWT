@@ -22,7 +22,100 @@ public sealed class PluginPortManager
     }
 
     private readonly ConcurrentDictionary<string, PortAllocationResult> _allocations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, PortAllocationResult>> _extraAllocations = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
+
+    /// <summary>
+    /// 合成端口分配记录键：插件主端口用裸 id，具名内部端口用 <c>id#name</c>。
+    /// 共用一张分配表意味着具名端口与主端口、以及不同插件的具名端口之间自动互斥。
+    /// </summary>
+    private static string ExtraKey(string pluginId, string name) => $"{pluginId}#{name}";
+
+    /// <summary>
+    /// 为插件声明的一组具名内部端口分配实际端口。
+    /// 全有或全无：任何一个分配失败都会释放本次已分配的端口并抛出，避免半启动状态。
+    /// </summary>
+    /// <param name="pluginId">插件标识。</param>
+    /// <param name="ports">声明的具名端口（名称 + 期望端口）。</param>
+    /// <param name="conflictPolicy">冲突策略：<c>avoid</c> 自动避让，<c>strict</c> 直接报错。</param>
+    /// <returns>名称到分配结果的映射（名称大小写不敏感）。</returns>
+    public IReadOnlyDictionary<string, PortAllocationResult> AllocateExtraPorts(
+        string pluginId,
+        IEnumerable<(string Name, int? PreferredPort)> ports,
+        string? conflictPolicy = "avoid")
+    {
+        var allocated = new Dictionary<string, PortAllocationResult>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, preferred) in ports)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                throw new InvalidOperationException("内部端口名称不能为空");
+            }
+
+            try
+            {
+                allocated[name] = AllocatePortWithDetails(ExtraKey(pluginId, name), preferred, conflictPolicy);
+            }
+            catch
+            {
+                foreach (var done in allocated.Keys)
+                {
+                    ReleaseExtraPort(pluginId, done);
+                }
+
+                throw;
+            }
+        }
+
+        var bag = _extraAllocations.GetOrAdd(pluginId, _ => new ConcurrentDictionary<string, PortAllocationResult>(StringComparer.OrdinalIgnoreCase));
+        foreach (var (name, result) in allocated)
+        {
+            bag[name] = result;
+        }
+
+        return allocated;
+    }
+
+    /// <summary>释放某个具名内部端口（同时清空端口池中的占用记录）。</summary>
+    public void ReleaseExtraPort(string pluginId, string name)
+    {
+        if (_extraAllocations.TryGetValue(pluginId, out var bag))
+        {
+            bag.TryRemove(name, out _);
+            if (bag.IsEmpty)
+            {
+                _extraAllocations.TryRemove(pluginId, out _);
+            }
+        }
+
+        ReleasePort(ExtraKey(pluginId, name));
+    }
+
+    /// <summary>释放某插件声明的全部具名内部端口。</summary>
+    public void ReleaseExtraPorts(string pluginId)
+    {
+        if (!_extraAllocations.TryRemove(pluginId, out var bag))
+        {
+            return;
+        }
+
+        foreach (var name in bag.Keys)
+        {
+            ReleasePort(ExtraKey(pluginId, name));
+        }
+    }
+
+    /// <summary>读取某个具名内部端口的当前分配。</summary>
+    public PortAllocationResult? GetExtraAllocation(string pluginId, string name)
+        => _extraAllocations.TryGetValue(pluginId, out var bag) && bag.TryGetValue(name, out var result)
+            ? result
+            : null;
+
+    /// <summary>读取某插件全部具名内部端口分配。</summary>
+    public IReadOnlyDictionary<string, PortAllocationResult> GetExtraAllocations(string pluginId)
+        => _extraAllocations.TryGetValue(pluginId, out var bag)
+            ? new Dictionary<string, PortAllocationResult>(bag, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, PortAllocationResult>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// 兼容旧调用入口：直接获取端口数字。
@@ -117,6 +210,23 @@ public sealed class PluginPortManager
     public void ReleasePort(string pluginId)
     {
         _allocations.TryRemove(pluginId, out _);
+    }
+
+    /// <summary>
+    /// 释放插件占用的全部端口：主端口与所有具名内部端口。
+    /// 停止/崩溃清理统一调用它，避免具名端口在插件重启后仍被视为占用。
+    /// </summary>
+    public void ReleaseAllPorts(string pluginId)
+    {
+        if (_extraAllocations.TryRemove(pluginId, out var bag))
+        {
+            foreach (var name in bag.Keys)
+            {
+                ReleasePort(ExtraKey(pluginId, name));
+            }
+        }
+
+        ReleasePort(pluginId);
     }
 
     public int? GetPort(string pluginId)

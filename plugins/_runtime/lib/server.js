@@ -16,6 +16,7 @@
  */
 
 const http = require('node:http');
+const crypto = require('node:crypto');
 
 const API_VERSION = 1;
 
@@ -70,15 +71,33 @@ function sessionCookie(req) {
   return match ? decodeURIComponent(match[1]) : '';
 }
 
-/** A JWT is three dot-separated segments above a minimum length. */
+/**
+ * A JWT is three dot-separated segments above a minimum length.
+ *
+ * Kept for backwards compatibility with existing callers, but it proves nothing:
+ * a forged `aaa.bbb.ccc` passes. Never use it as a credential check.
+ */
 function looksLikeJwt(value) {
   return typeof value === 'string' && value.split('.').length === 3 && value.length > 40;
 }
 
 /**
- * Build the default authorizer: a matching bridge token, the platform-injected
- * internal secret, or a platform session presented as Authorization, an explicit
- * token header, or the session cookie.
+ * Constant-time string comparison. Both sides are SHA-256 hashed first so the
+ * compared buffers always share a length (timingSafeEqual throws otherwise) and
+ * the comparison time does not leak the secret length. Empty values never match,
+ * so a missing header cannot become a credential.
+ */
+function constantTimeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  if (a.length === 0 || b.length === 0) return false;
+  const left = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const right = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(left, right);
+}
+
+/**
+ * Build the default authorizer: a matching bridge token or the platform-injected
+ * internal secret.
  *
  * The internal secret is the platform's own per-plugin value (injected as
  * `LWT_INTERNAL_SECRET` at spawn and as `X-LWT-Internal-Secret` on proxied
@@ -86,30 +105,39 @@ function looksLikeJwt(value) {
  * must not be reachable by a browser, without the platform ever reading the
  * bridge token persisted in the plugin volume.
  *
+ * `allowLegacyJwtFallback` restores the old, unsafe behaviour of trusting any
+ * three-segment string in Authorization / token header / session cookie. It is
+ * off by default; enable it only for a caller that cannot yet route through the
+ * platform proxy (which injects the internal secret).
+ *
  * @param {object} opts
- * @param {() => string} opts.getBridgeToken
+ * @param {() => string} [opts.getBridgeToken]
  * @param {() => string} [opts.getInternalSecret]
  * @param {string} [opts.bridgeTokenHeader]
  * @param {string} [opts.internalSecretHeader]
  * @param {string} [opts.tokenHeader]
+ * @param {boolean} [opts.allowLegacyJwtFallback=false]
  */
 function createAuthorizer(opts) {
   const bridgeTokenHeader = (opts.bridgeTokenHeader || 'x-lwt-bridge-token').toLowerCase();
   const internalSecretHeader = (opts.internalSecretHeader || 'x-lwt-internal-secret').toLowerCase();
   const tokenHeader = (opts.tokenHeader || 'x-lwt-token').toLowerCase();
+  const allowLegacyJwtFallback = opts.allowLegacyJwtFallback === true;
 
   return function authorized(req) {
     const header = (name) => (req.headers[name] || '').toString().trim();
 
     const bridge = header(bridgeTokenHeader);
     const expected = typeof opts.getBridgeToken === 'function' ? opts.getBridgeToken() : opts.getBridgeToken;
-    if (bridge && expected && bridge === expected) return true;
+    if (constantTimeEqual(bridge, expected)) return true;
 
     const internal = header(internalSecretHeader);
     const expectedInternal = typeof opts.getInternalSecret === 'function'
       ? opts.getInternalSecret()
       : opts.getInternalSecret;
-    if (internal && expectedInternal && internal === expectedInternal) return true;
+    if (constantTimeEqual(internal, expectedInternal)) return true;
+
+    if (!allowLegacyJwtFallback) return false;
 
     const candidates = [bearer(req), header(tokenHeader), sessionCookie(req)];
     return candidates.some(looksLikeJwt);
@@ -173,6 +201,7 @@ module.exports = {
   bearer,
   sessionCookie,
   looksLikeJwt,
+  constantTimeEqual,
   createAuthorizer,
   createBridgeServer
 };

@@ -77,10 +77,10 @@ Git 已内置在镜像（`Dockerfile` / `Dockerfile.dev` 的 `git` 包）。
 **`.agents` 必须是真实挂载，不能只靠 `/proc/1/root` 可见**：git 在该路径下无法取得稳定工作目录，会报 `Unable to read current working directory`。部署时把宿主目录挂到容器内，例如：
 
 ```bash
--v /root/.agents:/lwt/agents
+-v /root/.agents:/data/lwt/.agents
 ```
 
-`deploy-remote.ps1` 已把 `/lwt` 以 `rshared` 挂载，因此宿主 `/lwt/agents` 与容器 `/lwt/agents` 是同一目录。插件按 `AGENTS_ROOT` → `/lwt/agents` → `/host-root/...` → `/root/.agents` → `/proc/1/root/...` 顺序探测。
+`deploy-remote.ps1` 已把 `/data/lwt` 以 `rshared` 挂载，因此宿主 `/data/lwt/.agents` 与容器 `/data/lwt/.agents` 是同一目录。插件按 `AGENTS_ROOT` → `/data/lwt/.agents` → `/lwt/agents` → `/host-root/...` → `/root/.agents` → `/proc/1/root/...` 顺序探测。
 
 提交身份由插件逐命令注入（`-c user.name=agents-hub -c user.email=agents-hub@localhost`），不改容器或宿主的全局 git 配置。
 

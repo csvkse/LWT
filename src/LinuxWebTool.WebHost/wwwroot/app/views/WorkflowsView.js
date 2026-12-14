@@ -651,8 +651,8 @@ export default defineComponent({
     </div>
 
     <!-- 工作流创建/编辑弹窗 -->
-    <div v-if="showEditor" class="fixed inset-0 z-dropdown bg-scrim-strong flex items-center justify-center p-3 sm:p-6 overflow-y-auto" role="dialog" aria-modal="true" aria-label="工作流编辑器">
-      <div class="panel max-w-4xl w-full max-h-[90vh] flex flex-col p-5 bg-surface-0 border border-action/40 shadow-2xl rounded-xl">
+    <div v-if="showEditor" class="fixed inset-0 z-dropdown bg-scrim-strong flex items-center justify-center p-1.5 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="工作流编辑器">
+      <div class="panel max-w-4xl w-full max-h-[90vh] flex flex-col p-3 sm:p-5 bg-surface-0 border border-action/40 shadow-2xl rounded-xl min-w-0">
         <div class="flex items-center justify-between pb-3 border-b border-line-subtle">
           <h3 class="text-base font-medium text-fg-primary">
             {{ editingId ? '编辑工作流' : '新建工作流' }}
@@ -660,49 +660,49 @@ export default defineComponent({
           <button class="text-fg-secondary hover:text-fg-primary text-lg" @click="showEditor = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
-        <div class="flex-1 overflow-y-auto py-4 space-y-4 pr-1">
+        <div class="flex-1 overflow-y-auto overflow-x-hidden py-4 space-y-4 pr-1 min-w-0">
           <!-- 基础信息 -->
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
+            <div class="min-w-0">
               <label class="block text-xs text-fg-secondary mb-1">工作流名称 *</label>
-              <input class="input text-xs w-full" v-model="form.name" placeholder="例如：全自动多服务发布流水线" />
+              <input class="input text-xs w-full max-w-full min-w-0" v-model="form.name" placeholder="例如：全自动多服务发布流水线" />
             </div>
-            <div>
+            <div class="min-w-0">
               <label class="block text-xs text-fg-secondary mb-1">所属分组</label>
-              <select class="input text-xs w-full" v-model="form.groupId">
+              <select class="input text-xs w-full max-w-full min-w-0" v-model="form.groupId">
                 <option value="">未分组</option>
                 <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
                 <option :value="NEW_GROUP">＋ 新建分组…</option>
               </select>
-              <input v-if="form.groupId === NEW_GROUP" class="input text-xs w-full mt-1.5" v-model="form.newGroupName" placeholder="输入新分组名称" />
+              <input v-if="form.groupId === NEW_GROUP" class="input text-xs w-full max-w-full min-w-0 mt-1.5" v-model="form.newGroupName" placeholder="输入新分组名称" />
             </div>
           </div>
 
-          <div>
+          <div class="min-w-0">
             <label class="block text-xs text-fg-secondary mb-1">工作流描述</label>
-            <input class="input text-xs w-full" v-model="form.description" placeholder="简要描述流水线用途与主要环节" />
+            <input class="input text-xs w-full max-w-full min-w-0" v-model="form.description" placeholder="简要描述流水线用途与主要环节" />
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
+            <div class="min-w-0">
               <label class="block text-xs text-fg-secondary mb-1">默认执行目标</label>
-              <select class="input text-xs w-full" v-model="form.defaultTargetHostId">
+              <select class="input text-xs w-full max-w-full min-w-0" v-model="form.defaultTargetHostId">
                 <option value="">本地主机 (Local)</option>
                 <option v-for="h in remoteHosts" :key="h.id" :value="h.id">
                   {{ h.name }} ({{ h.host }})
                 </option>
               </select>
             </div>
-            <div>
+            <div class="min-w-0">
               <label class="block text-xs text-fg-secondary mb-1">全局调度模式</label>
-              <select class="input text-xs w-full" v-model="form.executionMode">
+              <select class="input text-xs w-full max-w-full min-w-0" v-model="form.executionMode">
                 <option :value="0">阶段串行 (按顺序依次执行各阶段)</option>
                 <option :value="1">阶段并行 (所有阶段同时并发执行)</option>
               </select>
             </div>
-            <div>
+            <div class="min-w-0">
               <label class="block text-xs text-fg-secondary mb-1">全局故障熔断策略</label>
-              <select class="input text-xs w-full" v-model="form.failurePolicy">
+              <select class="input text-xs w-full max-w-full min-w-0" v-model="form.failurePolicy">
                 <option :value="0">遇错中止 (FailFast, 步骤失败立即跳过后续)</option>
                 <option :value="1">遇错忽略 (Continue, 无论成败继续执行后续)</option>
               </select>
@@ -718,41 +718,41 @@ export default defineComponent({
 
             <div class="space-y-4">
               <div v-for="(stage, sIdx) in form.stages" :key="sIdx"
-                   class="panel p-3.5 bg-surface-1/60 border border-line-strong/80 rounded-lg">
+                   class="panel p-3 sm:p-3.5 bg-surface-1/60 border border-line-strong/80 rounded-lg min-w-0">
                 <!-- 阶段标题栏 -->
-                <div class="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-line-subtle">
-                  <div class="flex items-center gap-2 flex-1">
-                    <span class="px-2 py-0.5 rounded bg-action/10 text-action-soft text-xs font-mono font-bold">
+                <div class="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-line-subtle flex-wrap min-w-0">
+                  <div class="flex items-center gap-2 flex-1 flex-wrap min-w-0">
+                    <span class="px-2 py-0.5 rounded bg-action/10 text-action-soft text-xs font-mono font-bold whitespace-nowrap">
                       STAGE {{ sIdx + 1 }}
                     </span>
-                    <input class="input !py-1 text-xs w-48 font-medium" v-model="stage.name" placeholder="阶段名称" />
-                    <select class="input !py-1 text-xs w-36" v-model="stage.executionMode">
+                    <input class="input !py-1 text-xs w-48 max-w-full min-w-0 font-medium" v-model="stage.name" placeholder="阶段名称" />
+                    <select class="input !py-1 text-xs w-36 max-w-full min-w-0" v-model="stage.executionMode">
                       <option :value="0">步骤串行</option>
                       <option :value="1">步骤并行</option>
                     </select>
                   </div>
-                  <div class="flex items-center gap-1.5">
+                  <div class="flex items-center gap-1.5 shrink-0">
                     <button class="btn btn-xs" @click="addStep(stage)"><AppIcon name="plus" :size="14" /> 添加步骤</button>
                     <button class="text-danger hover:text-danger text-xs px-1.5" title="删除该阶段" @click="removeStage(sIdx)" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
                   </div>
                 </div>
 
                 <!-- 阶段内的步骤列表 -->
-                <div class="space-y-2.5 pl-2 border-l-2 border-action/30">
+                <div class="space-y-2.5 pl-1.5 sm:pl-2 border-l-2 border-action/30 min-w-0">
                   <div v-for="(step, pIdx) in stage.steps" :key="pIdx"
-                       class="p-2.5 bg-surface-0/60 rounded border border-line-subtle/80 space-y-2">
+                       class="p-2 sm:p-2.5 bg-surface-0/60 rounded border border-line-subtle/80 space-y-2 min-w-0">
                     <!-- 步骤第一行：名称与类型 -->
-                    <div class="flex items-center justify-between gap-2 flex-wrap">
-                      <div class="flex items-center gap-2 flex-1 min-w-[12rem]">
+                    <div class="flex items-center justify-between gap-2 flex-wrap min-w-0">
+                      <div class="flex items-center gap-2 flex-1 min-w-0">
                         <span class="text-fg-muted text-xs font-mono">{{ sIdx + 1 }}.{{ pIdx + 1 }}</span>
-                        <input class="input !py-0.5 text-xs flex-1" v-model="step.name" placeholder="步骤名称" />
+                        <input class="input !py-0.5 text-xs flex-1 min-w-0 max-w-full" v-model="step.name" placeholder="步骤名称" />
                       </div>
-                      <div class="flex items-center gap-1.5">
-                        <select class="input !py-0.5 text-xs w-32" v-model="step.activityType">
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <select class="input !py-0.5 text-xs w-32 max-w-full min-w-0" v-model="step.activityType">
                           <option value="shell">Shell 指令 / 脚本</option>
                           <option value="http">HTTP Webhook</option>
                         </select>
-                        <select class="input !py-0.5 text-xs w-32" v-model="step.targetHostId">
+                        <select class="input !py-0.5 text-xs w-32 max-w-full min-w-0" v-model="step.targetHostId">
                           <option value="">遵循工作流默认</option>
                           <option v-for="h in remoteHosts" :key="h.id" :value="h.id">{{ h.name }}</option>
                         </select>
@@ -763,47 +763,47 @@ export default defineComponent({
                     </div>
 
                     <!-- Shell 活动特有字段 -->
-                    <div v-if="step.activityType === 'shell'" class="space-y-1.5">
-                      <div class="flex items-center gap-2">
+                    <div v-if="step.activityType === 'shell'" class="space-y-1.5 min-w-0">
+                      <div class="flex items-center gap-2 flex-wrap min-w-0">
                         <label class="text-[0.7rem] text-fg-secondary shrink-0">指令来源:</label>
-                        <select class="input !py-0.5 text-xs w-36" v-model="step.stepType">
+                        <select class="input !py-0.5 text-xs w-36 max-w-full min-w-0" v-model="step.stepType">
                           <option value="CommandRef">引用已有指令库</option>
                           <option value="InlineScript">自定义内联指令</option>
                         </select>
-                        <select v-if="step.stepType === 'CommandRef'" class="input !py-0.5 text-xs flex-1"
+                        <select v-if="step.stepType === 'CommandRef'" class="input !py-0.5 text-xs flex-1 min-w-0 max-w-full"
                                 v-model="step.commandId" @change="onStepCommandChange(step)">
                           <option value="">-- 请选择指令 --</option>
                           <option v-for="c in commands" :key="c.id" :value="c.id">{{ c.name }}</option>
                         </select>
-                        <div class="flex items-center gap-1 text-[0.7rem] text-fg-secondary ml-auto">
+                        <div class="flex items-center gap-1 text-[0.7rem] text-fg-secondary ml-auto shrink-0">
                           <span>超时(秒):</span>
                           <input type="number" class="input !py-0.5 !w-16 text-xs text-center" v-model.number="step.timeoutSeconds" />
                         </div>
                       </div>
-                      <div v-if="step.stepType === 'InlineScript'">
-                        <textarea class="input font-mono !text-[0.75rem] w-full" rows="2"
+                      <div v-if="step.stepType === 'InlineScript'" class="min-w-0">
+                        <textarea class="input font-mono !text-[0.75rem] w-full max-w-full min-w-0" rows="2"
                                   v-model="step.commandText" placeholder="请输入要执行的 Shell 指令或脚本内容…"></textarea>
                       </div>
                     </div>
 
                     <!-- HTTP 活动特有字段 -->
-                    <div v-else-if="step.activityType === 'http'" class="space-y-1.5">
-                      <div class="flex items-center gap-2">
+                    <div v-else-if="step.activityType === 'http'" class="space-y-1.5 min-w-0">
+                      <div class="flex items-center gap-2 flex-wrap min-w-0">
                         <select class="input !py-0.5 text-xs w-24 shrink-0 font-mono" v-model="step.httpMethod">
                           <option value="GET">GET</option>
                           <option value="POST">POST</option>
                           <option value="PUT">PUT</option>
                           <option value="DELETE">DELETE</option>
                         </select>
-                        <input class="input !py-0.5 text-xs flex-1 font-mono" v-model="step.httpUrl"
+                        <input class="input !py-0.5 text-xs flex-1 min-w-0 max-w-full font-mono" v-model="step.httpUrl"
                                placeholder="https://oapi.dingtalk.com/robot/send?access_token=... 或内网 Webhook" />
                         <div class="flex items-center gap-1 text-[0.7rem] text-fg-secondary shrink-0">
                           <span>超时(秒):</span>
                           <input type="number" class="input !py-0.5 !w-16 text-xs text-center" v-model.number="step.timeoutSeconds" />
                         </div>
                       </div>
-                      <div v-if="step.httpMethod !== 'GET'">
-                        <textarea class="input font-mono !text-[0.75rem] w-full" rows="2"
+                      <div v-if="step.httpMethod !== 'GET'" class="min-w-0">
+                        <textarea class="input font-mono !text-[0.75rem] w-full max-w-full min-w-0" rows="2"
                                   v-model="step.httpBody" placeholder='JSON 请求载荷，例如：{"msgtype":"text","text":{"content":"发布完成"}}'></textarea>
                       </div>
                     </div>
@@ -912,7 +912,7 @@ export default defineComponent({
                   ⚠️ 跳过原因: {{ activeStepDetail.skipReason }}
                 </div>
 
-                <div class="flex-1 overflow-y-auto font-mono text-xs p-2 rounded bg-surface-sunken-strong border border-line-subtle/80 text-fg-primary whitespace-pre-wrap max-h-[35vh]">
+                <div class="flex-1 overflow-y-auto font-mono text-xs p-2 rounded bg-surface-sunken border border-line-subtle/80 text-fg-primary whitespace-pre-wrap max-h-[35vh]">
                   <template v-if="activeStepDetail.standardOutput || activeStepDetail.errorOutput">
                     <div v-if="activeStepDetail.standardOutput">{{ activeStepDetail.standardOutput }}</div>
                     <div v-if="activeStepDetail.errorOutput" class="text-danger mt-1">{{ activeStepDetail.errorOutput }}</div>
@@ -1021,7 +1021,7 @@ export default defineComponent({
                   ⚠️ 跳过原因: {{ historyStepDetail.skipReason || historyStepDetail.errorOutput }}
                 </div>
 
-                <div class="flex-1 overflow-y-auto font-mono text-xs p-2.5 rounded bg-surface-sunken-strong border border-line-subtle/80 text-fg-primary whitespace-pre-wrap max-h-[30vh]">
+                <div class="flex-1 overflow-y-auto font-mono text-xs p-2.5 rounded bg-surface-sunken border border-line-subtle/80 text-fg-primary whitespace-pre-wrap max-h-[30vh]">
                   <template v-if="historyStepDetail.output || historyStepDetail.errorOutput">
                     <div v-if="historyStepDetail.output">{{ historyStepDetail.output }}</div>
                     <div v-if="historyStepDetail.errorOutput" class="text-danger mt-1">{{ historyStepDetail.errorOutput }}</div>

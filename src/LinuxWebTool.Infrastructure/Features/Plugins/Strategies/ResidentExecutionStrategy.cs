@@ -88,6 +88,37 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
             }
         }
 
+        // 具名内部端口：插件声明的第二/第三监听（如桥接拉起的子进程数据面）。
+        // 与主端口共用端口池分配，因此不会撞车；任一声明失败则整组回滚，避免半启动。
+        IReadOnlyDictionary<string, int> extraPorts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (manifest.Network?.ExtraPorts is { Count: > 0 } declaredPorts)
+        {
+            try
+            {
+                var allocated = portManager.AllocateExtraPorts(
+                    manifest.Id,
+                    declaredPorts.Select(p => (p.Name, p.Port)),
+                    manifest.Network.PortConflictPolicy);
+                extraPorts = allocated.ToDictionary(kv => kv.Key, kv => kv.Value.Port, StringComparer.OrdinalIgnoreCase);
+                foreach (var (name, result) in allocated)
+                {
+                    if (result.WasAvoided && !string.IsNullOrEmpty(result.ConflictReason))
+                    {
+                        ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [WARN] 内部端口 '{name}': {result.ConflictReason}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (allocatedPort.HasValue)
+                {
+                    portManager.ReleasePort(manifest.Id);
+                }
+
+                return ValueTask.FromResult((false, (string?)$"分配内部端口失败: {ex.Message}"));
+            }
+        }
+
         // 启动前探测并清理历史遗留孤儿进程
         var runtimeDir = Path.Combine(pluginDir, ".runtime");
         var pidFile = Path.Combine(runtimeDir, "process.pid");
@@ -130,7 +161,28 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
         {
             _internalSecrets.TryRemove(manifest.Id, out _);
             if (allocatedPort.HasValue) portManager.ReleasePort(manifest.Id);
+            portManager.ReleaseExtraPorts(manifest.Id);
             var err = $"原生程序文件不存在: {ex.Message}";
+            stateMachine.MarkMissingRuntime(err);
+            ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [ERROR] {err}");
+            return ValueTask.FromResult((false, (string?)err));
+        }
+        catch (PluginTargetPlatformUnsupportedException ex)
+        {
+            // 目标平台与宿主不匹配：不编译、不重试，直接标记缺失运行时（不进入崩溃退避）。
+            _internalSecrets.TryRemove(manifest.Id, out _);
+            if (allocatedPort.HasValue) portManager.ReleasePort(manifest.Id);
+            portManager.ReleaseExtraPorts(manifest.Id);
+            stateMachine.MarkMissingRuntime(ex.Message);
+            ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [WARN] {ex.Message}");
+            return ValueTask.FromResult((false, (string?)ex.Message));
+        }
+        catch (BuildArtifactVanishedException ex)
+        {
+            _internalSecrets.TryRemove(manifest.Id, out _);
+            if (allocatedPort.HasValue) portManager.ReleasePort(manifest.Id);
+            portManager.ReleaseExtraPorts(manifest.Id);
+            var err = $"编译产物消失（可能被杀软或外部进程删除）: {ex.Message}";
             stateMachine.MarkMissingRuntime(err);
             ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [ERROR] {err}");
             return ValueTask.FromResult((false, (string?)err));
@@ -139,9 +191,24 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
         {
             _internalSecrets.TryRemove(manifest.Id, out _);
             if (allocatedPort.HasValue) portManager.ReleasePort(manifest.Id);
+            portManager.ReleaseExtraPorts(manifest.Id);
             stateMachine.RecordExit(-1, runId, ex.Message);
             ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [ERROR] 构造启动参数异常: {ex.Message}");
             return ValueTask.FromResult((false, (string?)$"构造启动参数异常: {ex.Message}"));
+        }
+
+        // 具名内部端口：适配器按清单声明的顺序构建标准环境变量，平台分配的实际端口
+        // 再覆盖进去。写成覆盖而非传参，既保持适配器签名稳定，也保证平台是唯一事实源
+        // （插件即使自己在 environment 里写了同名变量，也会被实际分配值取代）。
+        if (extraPorts.Count > 0)
+        {
+            var merged = new Dictionary<string, string>(spec.EnvironmentVariables, StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, value) in PluginStandardEnvBuilder.BuildExtraPortEnv(manifest, extraPorts))
+            {
+                merged[key] = value;
+            }
+
+            spec = spec with { EnvironmentVariables = merged };
         }
 
         var psi = new ProcessStartInfo
@@ -266,6 +333,7 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
         stateMachine.NotifyDraining();
         PluginCgroupManager.CleanupCgroup(manifest.Id);
         portManager.ReleasePort(manifest.Id);
+        portManager.ReleaseExtraPorts(manifest.Id);
         _internalSecrets.TryRemove(manifest.Id, out _);
 
         var pidFile = Path.Combine(pluginDir, ".runtime", "process.pid");

@@ -16,25 +16,34 @@
     "port": 18081,
     "portEnv": "PORT",
     "portConflictPolicy": "avoid",
-    "authMode": "inherit"
+    "authMode": "inherit",
+    "extraPorts": [
+      { "name": "web", "port": 18082, "env": "DSH_WEB_PORT" }
+    ]
   },
   "ingress": {
     "enabled": true,
     "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
     "routes": [
       {
-        "name": "dsh-console-api",
+        "name": "dsh-manifest",
         "match": {
-          "path": "/status",
+          "path": "/manifest.webmanifest",
           "pathType": "Exact",
           "aliases": [],
           "headers": {}
         },
         "target": {
-          "type": "allocatedPort",
-          "destination": "127.0.0.1:{port}",
+          "type": "namedPort",
+          "destination": "127.0.0.1:{port:web}",
           "stripPrefix": true,
-          "upstreamHost": "loopback"
+          "upstreamHost": "preserve"
         },
         "transport": {
           "mode": "subpath_proxy",
@@ -45,39 +54,13 @@
           "location": true
         },
         "security": {
-          "auth": "platform_session"
-        },
-        "fallback": {}
-      },
-      {
-        "name": "dsh-console-config",
-        "match": {
-          "path": "/config",
-          "pathType": "Exact",
-          "aliases": [],
-          "headers": {}
-        },
-        "target": {
-          "type": "allocatedPort",
-          "destination": "127.0.0.1:{port}",
-          "stripPrefix": true,
-          "upstreamHost": "loopback"
-        },
-        "transport": {
-          "mode": "subpath_proxy",
-          "bufferPolicy": "default"
-        },
-        "rewrite": {
-          "cookiePath": true,
-          "location": true
-        },
-        "security": {
-          "auth": "platform_session"
+          "auth": "none"
         },
         "fallback": {}
       },
       {
         "name": "dsh-web",
+        "purpose": "web",
         "match": {
           "path": "/",
           "pathType": "Prefix",
@@ -85,8 +68,8 @@
           "headers": {}
         },
         "target": {
-          "type": "customPort",
-          "destination": "127.0.0.1:18082",
+          "type": "namedPort",
+          "destination": "127.0.0.1:{port:web}",
           "stripPrefix": true,
           "upstreamHost": "preserve"
         },
@@ -202,5 +185,17 @@
   "customActions": [
     { "action": "status", "label": "运行时诊断", "icon": "🩺" }
   ],
-  "permissions": ["network:listen", "process:spawn"]
+  "permissions": ["network:listen", "process:spawn"],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "dshVersion": { "type": "string", "title": "dsh 版本", "default": "0.2.2-rc.5" },
+      "npmRegistry": { "type": "string", "title": "NPM 镜像源", "default": "https://registry.npmmirror.com" },
+      "listenHost": { "type": "string", "title": "监听地址", "enum": ["127.0.0.1", "0.0.0.0"], "default": "0.0.0.0", "x-restart-required": true },
+      "defaultModel": { "type": "string", "title": "默认模型", "default": "deepseek-v4-flash", "x-restart-required": true },
+      "deepseekBaseUrl": { "type": "string", "title": "模型 API Base URL", "default": "", "x-restart-required": true },
+      "trustedHosts": { "type": "string", "title": "信任 Host 列表（逗号分隔）", "default": "", "x-restart-required": true },
+      "deepseekApiKey": { "type": "string", "title": "DeepSeek API Key", "x-secret": true, "x-restart-required": true }
+    }
+  }
 }

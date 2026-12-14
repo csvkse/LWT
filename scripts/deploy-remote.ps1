@@ -22,7 +22,9 @@ param(
     [switch]$StartExisting,
     [ValidateSet("unless-stopped", "always", "no")]
     [string]$RestartPolicy = "unless-stopped",
-    [string]$RemoteExec = ""
+    [string]$RemoteExec = "",
+    [switch]$ProdForDev,
+    [switch]$IncludeProdForDev
 )
 
 $ErrorActionPreference = "Stop"
@@ -40,12 +42,19 @@ function Write-Warn([string]$msg) {
 }
 
 # Resolve the deployment mode before selecting its credential file.
-if (-not $PSBoundParameters.ContainsKey('Mode') -and ($FrontendOnly -or $HotUpdatePlugin)) {
+if ($ProdForDev) {
+    $Mode = 'Official'
+} elseif (-not $PSBoundParameters.ContainsKey('Mode') -and ($FrontendOnly -or $HotUpdatePlugin)) {
     $Mode = 'Dev'
 }
 if (-not $EnvFile) {
-    $configName = if ($Mode -eq 'Dev') { '.envdev' } else { '.envprod' }
-    $EnvFile = Join-Path $PSScriptRoot "../env/$configName"
+    if ($ProdForDev) {
+        $prodForDevEnv = Join-Path $PSScriptRoot "../env/.envprodfordev"
+        $EnvFile = if (Test-Path $prodForDevEnv) { $prodForDevEnv } else { Join-Path $PSScriptRoot "../env/.envdev" }
+    } else {
+        $configName = if ($Mode -eq 'Dev') { '.envdev' } else { '.envprod' }
+        $EnvFile = Join-Path $PSScriptRoot "../env/$configName"
+    }
 }
 
 # 1. Verify config file exists
@@ -124,19 +133,31 @@ if ($Mode -eq "Dev") {
         Write-Success "Adapter [LinuxFastDevAdapter] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $devPort), SyncMethod: $SyncMethod"
     }
 } else {
-    $devPort = $webPort
-    $devImage = "${containerName}:official"
-    $devWorkdir = "/opt/lwt-release"
-    $devWebUrl = "http://${deployHost}:${webPort}/"
+    if ($ProdForDev) {
+        if ($containerName -eq "linuxwebtool") { $containerName = "linuxwebtool-prodfordev" }
+        $webPort = if ($envMap["WEB_PORT"] -and $envMap["WEB_PORT"] -ne "5270") { $envMap["WEB_PORT"] } else { "5272" }
+        $devPort = $webPort
+        $devImage = "${containerName}:official"
+        $devWorkdir = "/opt/lwt-prodfordev"
+        $webBaseUrl = if ($envMap["WEB_BASE_URL"] -and $envMap["WEB_BASE_URL"] -notmatch ':5270/?$') { $envMap["WEB_BASE_URL"] } else { "http://${deployHost}:${webPort}/" }
+        $devWebUrl = $webBaseUrl
+        $adapterTag = "OfficialProductionFsmAdapter [ProdForDev / 正式开发用]"
+    } else {
+        $devPort = $webPort
+        $devImage = "${containerName}:official"
+        $devWorkdir = "/opt/lwt-release"
+        $devWebUrl = "http://${deployHost}:${webPort}/"
+        $adapterTag = "OfficialProductionFsmAdapter"
+    }
     if ($Rollback) {
-        Write-Success "Adapter [OfficialProductionFsmAdapter - Rollback] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort)"
+        Write-Success "Adapter [$adapterTag - Rollback] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort)"
     } elseif ($FrontendOnly) {
-        Write-Success "Adapter [OfficialProductionFsmAdapter - FrontendHotSync] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort)"
+        Write-Success "Adapter [$adapterTag - FrontendHotSync] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort)"
     } elseif ($HotUpdatePlugin) {
-        Write-Success "Adapter [OfficialProductionFsmAdapter - PluginHotUpdate] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName, plugin $HotUpdatePlugin"
+        Write-Success "Adapter [$adapterTag - PluginHotUpdate] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName, plugin $HotUpdatePlugin"
     } else {
         $effectiveProdSource = if ($Source -ne "Auto") { $Source } elseif ($SyncMethod -eq "Ghcr") { "Ghcr" } else { "Direct" }
-        Write-Success "Adapter [OfficialProductionFsmAdapter] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort), Source: $effectiveProdSource"
+        Write-Success "Adapter [$adapterTag] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort), Source: $effectiveProdSource"
     }
 }
 
@@ -236,11 +257,21 @@ try {
         Invoke-RemoteScript (Join-Path $PSScriptRoot 'start-existing-containers.sh') ($arguments -split ' ')
     }
 
-    $hostMountSources = @('/lwt', '/var/docker', '/var/lib/incus')
-    $sharedMountSources = if ($Mode -eq 'Dev') { @('/lwt') } else { $hostMountSources }
+    $hostMountSources = @('/data/lwt', '/var/docker', '/var/lib/incus')
+    $sharedMountSources = if ($Mode -eq 'Dev') { @('/data/lwt') } else { $hostMountSources }
 
     function Initialize-ContainerMounts {
         Invoke-ContainerStartupHelper "prepare $($sharedMountSources -join ' ')"
+        Invoke-RemoteSsh "mkdir -p /data/lwt/works /data/lwt/.agents"
+        if ($ProdForDev) {
+            $rawExtra = if ($envMap['EXTRA_MOUNTS']) { $envMap['EXTRA_MOUNTS'] } else { 'linuxwebtool-prodfordev-root:/root' }
+            foreach ($m in ($rawExtra -split '[,;]' | Where-Object { $_.Trim() })) {
+                $hostDir = ($m.Trim() -split ':')[0]
+                if ($hostDir -and $hostDir.StartsWith('/')) {
+                    Invoke-RemoteSsh "mkdir -p $hostDir"
+                }
+            }
+        }
     }
 
     function New-ContainerRunCommand([string]$image) {
@@ -250,15 +281,28 @@ try {
         }
         $internalPort = $webPort
         $network = '--net=host'
-        $dataVolume = 'linuxwebtool-data'
+        $dataVolume = if ($envMap['DOCKER_DATA_VOLUME']) { $envMap['DOCKER_DATA_VOLUME'] } else { 'linuxwebtool-data' }
         $assets = ''
+        $labels = ''
+        $extraMounts = @()
         if ($Mode -eq 'Dev') {
             $internalPort = '5270'
             $network = "-p ${devPort}:${internalPort} -p 18080-18090:18080-18090 -p 10801-10815:10801-10815"
             $dataVolume = "${containerName}-data"
             $assets = "-v ${devWorkdir}/src/LinuxWebTool.WebHost/wwwroot:/app/wwwroot -v ${devWorkdir}/plugins:/app/plugins"
+            $labels = "--label lwt.role=dev --label lwt.purpose=fast-dev"
+        } elseif ($ProdForDev) {
+            $internalPort = '5270'
+            $network = "-p ${devPort}:${internalPort}"
+            $dataVolume = if ($envMap['DOCKER_DATA_VOLUME']) { $envMap['DOCKER_DATA_VOLUME'] } else { "${containerName}-data" }
+            $labels = "--label lwt.role=prod-for-dev --label lwt.purpose=official-dev --label lwt.auto_update_with_official=false"
+            $rawExtra = if ($envMap['EXTRA_MOUNTS']) { $envMap['EXTRA_MOUNTS'] } else { 'linuxwebtool-prodfordev-root:/root' }
+            foreach ($m in ($rawExtra -split '[,;]' | Where-Object { $_.Trim() })) {
+                $extraMounts += "-v $($m.Trim())"
+            }
         }
-        return "docker run -d --pull=never --name $containerName --restart $RestartPolicy --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun $network -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v /var/run/docker.sock:/var/run/docker.sock -v ${dataVolume}:/app/data $assets $($hostVolumes -join ' ') -v /usr/local/bin:/usr/local/bin:ro $image"
+        $extraMountStr = if ($extraMounts.Count -gt 0) { " $($extraMounts -join ' ')" } else { '' }
+        return "docker run -d --pull=never --name $containerName $labels --restart $RestartPolicy --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun $network -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v /var/run/docker.sock:/var/run/docker.sock -v ${dataVolume}:/app/data $assets $($hostVolumes -join ' ')$extraMountStr -v /usr/local/bin:/usr/local/bin:ro $image"
     }
 
     function Wait-ContainerHealth([int]$timeoutSeconds) {
@@ -527,6 +571,10 @@ incus version
             }
 
             Write-Step "Executing in-place atomic hot-swap inside container $containerName..."
+            if ($Mode -ne "Dev") {
+                # Official / ProdForDev 容器的 /app/plugins 固化在镜像内，需先同步到容器 /app/plugins 再原子切替
+                Invoke-RemoteSsh "docker exec $containerName mkdir -p /app/plugins/$HotUpdatePlugin && docker cp $devWorkdir/plugins/$HotUpdatePlugin/. ${containerName}:/app/plugins/$HotUpdatePlugin/"
+            }
             $rawOldPid = (Invoke-RemoteSsh "docker exec $containerName sh -c 'cat /app/data/plugins/$HotUpdatePlugin/.runtime/process.pid 2>/dev/null || true'").Trim()
             $oldPid = [regex]::Match($rawOldPid, '\d+').Value
             Write-Host "Current microservice PID: $(if ($oldPid) { $oldPid } else { 'Not running' })" -ForegroundColor DarkYellow
@@ -971,6 +1019,15 @@ git -C "$devWorkdir" log -1 --oneline
 
     Write-Step "Official deployment finished successfully!"
     Write-Host "Web URL: $webBaseUrl" -ForegroundColor Green
+
+    if (-not $ProdForDev) {
+        if ($IncludeProdForDev) {
+            Write-Step "[Official -> ProdForDev] Explicit -IncludeProdForDev requested: updating ProdForDev container (linuxwebtool-prodfordev)..."
+            & $PSCommandPath -Mode Official -ProdForDev -Source $effectiveProdSource -RestartPolicy $RestartPolicy
+        } else {
+            Write-Host " [i] ProdForDev container (linuxwebtool-prodfordev, 正式开发用) skipped by default. Pass -IncludeProdForDev or -Mode Official -ProdForDev only when explicitly requested." -ForegroundColor DarkGray
+        }
+    }
 }
 finally {
     if (Test-Path $tempKeyPath) {

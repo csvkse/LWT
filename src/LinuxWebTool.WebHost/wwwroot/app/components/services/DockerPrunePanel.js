@@ -71,7 +71,13 @@ export default defineComponent({
       loadDiskUsage();
     });
 
+    function handleBackdropClick() {
+      if (pruning.value) return;
+      showPruneModal.value = false;
+    }
+
     return {
+      handleBackdropClick,
       diskUsage,
       diskUsageLoading,
       pruning,
@@ -276,7 +282,7 @@ export default defineComponent({
       </div>
 
       <!-- 清理执行日志弹窗 -->
-      <div v-if="showPruneModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="清理执行日志">
+      <div v-if="showPruneModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="清理执行日志" @click.self="handleBackdropClick()">
         <div class="panel max-w-2xl w-full max-h-[80vh] flex flex-col border-action/40 shadow-2xl">
           <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between">
             <span class="font-display font-semibold text-fg-primary text-sm flex items-center gap-2">

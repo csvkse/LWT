@@ -67,6 +67,11 @@ function directorySize(dir) {
   return rt.dirSize(dir);
 }
 
+/** Drop the shared runtime's TTL caches after an install or switch. */
+function invalidateCache() {
+  rt.invalidateCache();
+}
+
 module.exports = {
   RUNTIME_DIR,
   VERSIONS_DIR,
@@ -82,5 +87,6 @@ module.exports = {
   readState,
   writeState,
   pruneVersions,
-  directorySize
+  directorySize,
+  invalidateCache
 };

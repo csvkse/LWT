@@ -1,5 +1,6 @@
-import { defineComponent, ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { defineComponent, ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { KEY_ROWS, resolveKeySequence, isModifierItem } from '../utils/terminalKeys.js';
+import AppIcon from './AppIcon.js';
 
 /**
  * 移动端终端软键栏：纯展示组件。
@@ -8,6 +9,7 @@ import { KEY_ROWS, resolveKeySequence, isModifierItem } from '../utils/terminalK
  */
 export default defineComponent({
   name: 'TerminalKeyBar',
+  components: { AppIcon },
   props: {
     modifiers: {
       type: Object,
@@ -20,11 +22,13 @@ export default defineComponent({
   emits: ['key', 'toggle-modifier', 'paste'],
   setup(props, { emit }) {
     const showPaste = ref(false);
+    const expanded = ref(false);
     const pasteDraft = ref('');
     const rootEl = ref(null);
     let sizeObserver = null;
 
-    const rows = KEY_ROWS;
+    const primaryRow = KEY_ROWS[0] || [];
+    const detailRows = KEY_ROWS.slice(1);
 
     const modifierState = computed(() => props.modifiers || {});
 
@@ -88,9 +92,19 @@ export default defineComponent({
 
     onBeforeUnmount(stopRepeat);
 
+    function toggleExpanded() {
+      expanded.value = !expanded.value;
+      if (!expanded.value) {
+        showPaste.value = false;
+        pasteDraft.value = '';
+      }
+      nextTick(publishHeight);
+    }
+
     function togglePaste() {
       showPaste.value = !showPaste.value;
       if (!showPaste.value) pasteDraft.value = '';
+      nextTick(publishHeight);
     }
 
     function commitPaste() {
@@ -124,19 +138,22 @@ export default defineComponent({
 
     return {
       rootEl,
-      rows,
+      primaryRow,
+      detailRows,
+      expanded,
       showPaste,
       pasteDraft,
       isActive,
       press,
       onKeyDown,
       onKeyUp,
+      toggleExpanded,
       togglePaste,
       commitPaste,
     };
   },
   template: `
-    <div ref="rootEl" class="terminal-keybar">
+    <div ref="rootEl" class="terminal-keybar" :data-expanded="expanded ? 'true' : 'false'">
       <div v-if="showPaste" class="terminal-keybar-paste">
         <textarea
           v-model="pasteDraft"
@@ -152,10 +169,11 @@ export default defineComponent({
       </div>
 
       <div class="terminal-keybar-rows">
-        <template v-for="(row, rowIndex) in rows" :key="'kr-' + rowIndex">
-          <div class="terminal-keybar-row">
+        <!-- 默认单行：10 个高频常用键 + 右侧固定详情开关（375px 零裁切） -->
+        <div class="flex items-center gap-1" data-testid="keybar-primary-row">
+          <div class="terminal-keybar-row flex-1 min-w-0">
             <button
-              v-for="item in row"
+              v-for="item in primaryRow"
               :key="item.id"
               type="button"
               class="terminal-key"
@@ -175,10 +193,58 @@ export default defineComponent({
               @keyup.space="onKeyUp()"
             >{{ item.label }}</button>
           </div>
-        </template>
-        <div class="terminal-keybar-row">
-          <button type="button" class="terminal-key terminal-key-wide" :disabled="disabled" @mousedown.prevent @click="togglePaste()">粘贴</button>
-          <slot name="extra"></slot>
+          <button
+            type="button"
+            data-testid="keybar-toggle-detail"
+            class="terminal-key terminal-key-modifier !flex-none !min-w-0 w-7 shrink-0 whitespace-nowrap"
+            :class="{ 'terminal-key-active': expanded }"
+            :aria-expanded="expanded ? 'true' : 'false'"
+            :title="expanded ? '收起扩展键位' : '展开更多键位与粘贴'"
+            :aria-label="expanded ? '收起扩展键位' : '展开更多键位与粘贴'"
+            @mousedown.prevent
+            @click="toggleExpanded()"
+          ><AppIcon :name="expanded ? 'chevron-down' : 'more'" :size="14" /></button>
+        </div>
+
+        <!-- 详情展开区：6 列自适应网格，10 个扩展键 + 2 列宽「粘贴」完整排满、零横向裁切 -->
+        <div v-if="expanded" class="max-h-[40vh] overflow-y-auto pt-0.5">
+          <div
+            v-for="(row, rowIndex) in detailRows"
+            :key="'kd-' + rowIndex"
+            class="grid grid-cols-6 gap-1"
+            data-testid="keybar-detail-row"
+          >
+            <button
+              v-for="item in row"
+              :key="item.id"
+              type="button"
+              class="terminal-key !min-w-0 w-full"
+              :class="{ 'terminal-key-active': isActive(item), 'terminal-key-modifier': item.kind === 'modifier' }"
+              :disabled="disabled"
+              :aria-pressed="isActive(item) ? 'true' : 'false'"
+              :title="item.title || item.label"
+              :aria-label="item.title || item.label"
+              :data-key="item.id"
+              @pointerdown.prevent="onKeyDown(item, $event)"
+              @pointerup="onKeyUp()"
+              @pointercancel="onKeyUp()"
+              @pointerleave="onKeyUp()"
+              @keydown.enter.prevent="onKeyDown(item, $event)"
+              @keyup.enter="onKeyUp()"
+              @keydown.space.prevent="onKeyDown(item, $event)"
+              @keyup.space="onKeyUp()"
+            >{{ item.label }}</button>
+            <button
+              v-if="rowIndex === detailRows.length - 1"
+              type="button"
+              class="terminal-key col-span-2 !min-w-0 w-full"
+              :class="{ 'terminal-key-active': showPaste }"
+              :disabled="disabled"
+              @mousedown.prevent
+              @click="togglePaste()"
+            >粘贴</button>
+            <slot v-if="rowIndex === detailRows.length - 1" name="extra"></slot>
+          </div>
         </div>
       </div>
     </div>

@@ -124,8 +124,10 @@
   --control-lg: 44px;
   --hit-min: 44px;
   --hit-min-desktop: 24px;
+  /* 移动端硬性触控热区（Material 3）：主导航与主操作 ≥ 48×48 */
+  --touch-target-min: 48px;
   --nav-height: 56px;
-  --tabbar-height: 56px;
+  --tabbar-height: 64px;
 
   /* ---------- 动效 ---------- */
   --dur-fast: 120ms;

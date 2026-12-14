@@ -88,18 +88,6 @@
     .toast.err { border-color: rgba(244,63,94,0.5); }
     a.link { color: var(--cyan); text-decoration: none; }
     a.link:hover { text-decoration: underline; }
-    .workspace {
-      position: fixed; inset: 0; z-index: 40; display: none;
-      background: var(--bg); flex-direction: column;
-    }
-    .workspace.open { display: flex; }
-    .workspace-bar {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 8px 14px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
-      background: var(--panel);
-    }
-    .workspace-bar .url { color: var(--muted); font-size: 11.5px; font-family: ui-monospace, Menlo, Consolas, monospace; }
-    .workspace iframe { flex: 1 1 auto; width: 100%; border: 0; background: #1e1e1e; min-height: 0; }
   </style>
 </head>
 <body>
@@ -231,19 +219,11 @@
 </div>
 <div class="toast" id="toast"></div>
 
-<div class="workspace" id="workspace">
-  <div class="workspace-bar">
-    <span class="url" id="workspace-url">Web VS Code</span>
-    <div style="display:flex;gap:8px">
-      <button id="btn-ws-reload">⟳ 重新载入</button>
-      <button id="btn-ws-close" class="danger">✕ 关闭</button>
-    </div>
-  </div>
-  <iframe id="workspace-frame" title="Web VS Code" referrerpolicy="no-referrer"></iframe>
-</div>
-
 <script type="module">
-const API_BASE = `${location.origin}/plugins/web-vscode`;
+// Control plane lives under the plugin's reserved control namespace; the
+// platform strips /_control and forwards to the bridge with the internal
+// secret attached.
+const API_BASE = `${location.origin}/plugins/web-vscode/_control`;
 const token = new URLSearchParams(location.search).get('token') || '';
 let pollTimer = null;
 let installPoll = null;
@@ -467,31 +447,25 @@ $('btn-open').addEventListener('click', async () => {
   try {
     const data = await api('/workspace-url');
     if (!data.url) { toast('IDE 尚未运行', 'err'); return; }
-    openWorkspace(data.url);
+    // 默认通过当前 LWT 容器同源子路径反代打开，避免多容器端口串台并启用同源工作台增强
+    openWorkspace('/plugins/web-vscode/');
   } catch (err) { toast(err.message, 'err'); }
 });
 
 function openWorkspace(url) {
-  $('workspace-url').textContent = url;
-  $('workspace-frame').src = url;
-  $('workspace').classList.add('open');
+  if (!url) { toast('IDE 尚未运行', 'err'); return; }
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'LWT_OPEN_WORKBENCH', pluginId: 'web-vscode', url, title: 'Web VS Code 工作台' }, '*');
+    return;
+  }
+  window.location.href = url;
 }
-
-$('btn-ws-reload').addEventListener('click', () => {
-  const frame = $('workspace-frame');
-  frame.src = frame.src;
-});
-
-$('btn-ws-close').addEventListener('click', () => {
-  $('workspace').classList.remove('open');
-  $('workspace-frame').src = 'about:blank';
-});
 
 document.addEventListener('click', (event) => {
   const link = event.target.closest('[data-open]');
   if (!link) return;
   event.preventDefault();
-  openWorkspace(link.getAttribute('data-open'));
+  openWorkspace('/plugins/web-vscode/');
 });
 
 refresh(false).then(() => startPoll());

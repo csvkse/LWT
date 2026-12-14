@@ -96,8 +96,9 @@
   position: fixed;
   left: 0;
   right: 0;
-  bottom: calc(var(--kb-inset, 0px) + env(safe-area-inset-bottom, 0px));
-  z-index: var(--z-nav);
+  /* 软键盘收起时抬到 MobileTabBar 之上，弹起时贴合键盘顶缘，零重叠 */
+  bottom: calc(max(var(--kb-inset, 0px), var(--tabbar-height)) + env(safe-area-inset-bottom, 0px));
+  z-index: var(--z-fab);
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
@@ -123,6 +124,7 @@
 .terminal-keybar-row {
   display: flex;
   gap: 0.2rem;
+  padding: 1px 0;
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
@@ -208,7 +210,9 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-width: 0;
+  /* Material 3：每个一级目的的触控热区硬性 ≥ 48×48 */
+  min-width: var(--touch-target-min);
+  min-height: var(--touch-target-min);
   padding: 4px 2px;
   color: var(--text-muted);
   font-size: var(--font-meta);
@@ -279,5 +283,68 @@
 @media (min-width: 768px) {
   .fab {
     display: none;
+  }
+}
+
+/* ---------- 低宽 / 低高紧凑视口适配（如 iPhone SE3 375×667 及软键盘弹起态） ---------- */
+html:has([data-fullscreen-overlay="true"]) .terminal-keybar {
+  bottom: calc(var(--kb-inset, 0px) + env(safe-area-inset-bottom, 0px));
+  z-index: var(--z-modal);
+}
+
+@media (max-width: 390px), (max-height: 700px) {
+  :root {
+    --tabbar-height: 52px;
+  }
+  .mobile-tabbar-item {
+    gap: 1px;
+    padding: 2px;
+  }
+  .terminal-keybar {
+    gap: 0.25rem;
+    padding: 0.3rem 0.5rem;
+  }
+  .terminal-keybar-rows {
+    gap: 0.2rem;
+  }
+  .terminal-key {
+    min-width: 1.65rem;
+    height: 1.95rem;
+    padding: 0 0.12rem;
+    font-size: 0.72rem;
+  }
+  .fab {
+    width: 48px;
+    height: 48px;
+    right: var(--space-3);
+    bottom: calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + var(--space-3));
+  }
+}
+
+/* 低高度视口（含 iPhone SE3 667px、横屏与软键盘弹起态）自动隐藏底部导航，把垂直空间完全还给内容区；导航统一走顶栏菜单 */
+@media (max-height: 700px) and (max-width: 767px) {
+  :root {
+    --tabbar-height: 0px;
+  }
+  .mobile-tabbar {
+    display: none;
+  }
+  .terminal-keybar {
+    bottom: calc(var(--kb-inset, 0px) + env(safe-area-inset-bottom, 0px));
+  }
+  .mobile-tabbar-space.mobile-tabbar-space {
+    padding-bottom: var(--space-2);
+  }
+  .fab {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + var(--space-3));
+  }
+}
+
+/* 移动端横向滚动条右缘渐隐提示，消除“硬切断”视觉 */
+@media (max-width: 639px) {
+  .scroll-fade-x {
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 90%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 0%, #000 90%, transparent 100%);
+    padding-right: 1rem;
   }
 }

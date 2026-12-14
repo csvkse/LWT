@@ -11,6 +11,7 @@ export default defineComponent({
   name: 'FilePicker',
   components: { AppIcon },
   props: {
+    closeOnBackdrop: { type: Boolean, default: true },
     show: { type: Boolean, default: false },
     mode: { type: String, default: 'folder' }, // 'file' | 'folder' | 'any' | 'exclude'
     startPath: { type: String, default: '/' },
@@ -193,7 +194,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-sheet flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="文件选择器">
+    <div v-if="show" class="fixed inset-0 z-sheet flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="文件选择器" @click.self="closeOnBackdrop && close()">
       <div class="panel w-full max-w-2xl p-5 max-h-[88vh] flex flex-col">
         <div class="flex items-center gap-2 mb-3">
           <h3 class="font-display text-base text-action-soft shrink-0">
@@ -245,7 +246,7 @@ export default defineComponent({
         </div>
 
         <div v-if="error" class="text-danger text-xs mb-2">{{ error }}</div>
-        <div class="border border-line-subtle rounded-lg overflow-hidden flex-1 min-h-[16rem] overflow-y-auto">
+        <div class="border border-line-subtle rounded-lg overflow-x-hidden flex-1 min-h-[16rem] overflow-y-auto">
           <table class="data-table">
             <thead>
               <tr>
@@ -301,7 +302,7 @@ export default defineComponent({
       </div>
 
       <!-- 智能排除规则选择弹出层 -->
-      <div v-if="excludeRuleModal" class="fixed inset-0 z-toast flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="文件选择器">
+      <div v-if="excludeRuleModal" @click.self="excludeRuleModal = null" class="fixed inset-0 z-toast flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="文件选择器">
         <div class="panel w-full max-w-md p-5 border border-danger/40 shadow-2xl">
           <div class="flex items-center gap-2 mb-3">
             <span class="text-danger text-sm font-bold flex items-center gap-1.5"><AppIcon name="shield" :size="16" /> 添加排除过滤规则</span>

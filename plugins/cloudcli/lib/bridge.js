@@ -12,14 +12,17 @@
  *   - agent orchestration    POST /agent/run, GET /agent/{capabilities,session}
  *
  * Listen address: the platform always reaches the plugin on 127.0.0.1:$PORT, so
- * the bridge binds loopback only. The CloudCLI web UI itself is reached through
- * the plugin card's external link (or an explicit opt-in bind in /config).
+ * the bridge binds loopback only. The CloudCLI web UI itself listens on the
+ * `web` extra port (network.extraPorts) and is reached through the platform's
+ * subpath_proxy, which is why the control plane lives under
+ * `/plugins/cloudcli/_control`.
+ *
+ * HTTP scaffolding (JSON responses, bounded body reader, credential check,
+ * route table) comes from the shared runtime library.
  */
 
-const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const configStore = require('./config');
 const runtime = require('./runtime');
@@ -27,10 +30,15 @@ const agents = require('./agents');
 const { JobRegistry, installCloudcli, publishAgents, npmEnv } = require('./installer');
 const { CloudcliSupervisor } = require('./cloudcli');
 const { CloudcliApi } = require('./agent-api');
+const { createWebProxy, isWebPath, MOUNT } = require('./web-proxy');
+const { resolveLib } = require('./runtime-lib');
+
+const serverLib = resolveLib('server');
 
 const PORT = Number.parseInt(process.env.PORT || '18085', 10);
 const HOST = '127.0.0.1';
 const MAX_BODY_BYTES = 1024 * 1024;
+const { json, readBody } = serverLib;
 
 const jobs = new JobRegistry();
 const supervisor = new CloudcliSupervisor(configStore.loadConfig);
@@ -39,63 +47,35 @@ const api = new CloudcliApi(
   () => configStore.loadSecrets().agentApiKey
 );
 
-const PUBLIC_PATHS = new Set(['/health']);
-
-function json(res, status, body) {
-  const payload = JSON.stringify(body);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(payload),
-    'Cache-Control': 'no-store'
-  });
-  res.end(payload);
-}
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    const chunks = [];
-    req.on('data', (chunk) => {
-      size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        reject(Object.assign(new Error('request body too large'), { status: 413 }));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (chunks.length === 0) return resolve({});
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      } catch (err) {
-        reject(Object.assign(new Error(`invalid JSON body: ${err.message}`), { status: 400 }));
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
 /**
  * Two accepted credentials:
- *   - the platform session forwarded as `X-LWT-Token` / `Authorization`
- *   - the bridge token, for workflow steps and other plugins
- * Anything else is rejected before it can reach CloudCLI.
+ *   - the platform-injected `X-LWT-Internal-Secret` (control plane via YARP)
+ *   - the bridge token `x-cloudcli-bridge-token`, for workflow steps and plugins
+ *
+ * No JWT-shape fallback: a forged three-segment string must never authenticate.
  */
-function authorized(req) {
-  const secrets = configStore.loadSecrets();
-  const header = (name) => (req.headers[name] || '').toString();
-  const bearer = header('authorization').replace(/^Bearer\s+/i, '').trim();
-  const direct = header('x-lwt-token').trim();
-  const bridge = header('x-cloudcli-bridge-token').trim();
+const authorized = serverLib.createAuthorizer({
+  getBridgeToken: () => configStore.loadSecrets().bridgeToken,
+  bridgeTokenHeader: 'x-cloudcli-bridge-token',
+  getInternalSecret: () => process.env.LWT_INTERNAL_SECRET || ''
+});
 
-  if (bridge && secrets.bridgeToken && bridge === secrets.bridgeToken) return true;
+/**
+ * Same-origin web console proxy: the platform mounts this bridge at
+ * `/plugins/cloudcli`, so `/plugins/cloudcli/web/*` arrives here as `/web/*`.
+ * The `/web` namespace is disjoint from every control-plane route below, which
+ * keeps `/status`, `/config`, `/health` and CloudCLI's own `/api`, `/assets`,
+ * `/ws`, `/shell` from ever colliding. Direct port access is untouched.
+ */
+const webProxy = createWebProxy({
+  getPort: () => (supervisor.state === 'running' ? supervisor.port : 0),
+  authorized
+});
 
-  // The plugin UI is same-origin with the platform, so its fetch carries the
-  // platform session cookie. Direct callers may forward the same JWT instead.
-  const cookieToken = /(?:^|;\s*)lwt_token=([^;]+)/.exec(header('cookie'));
-  const candidates = [bearer, direct, cookieToken ? decodeURIComponent(cookieToken[1]) : ''];
-  return candidates.some((value) => value.split('.').length === 3 && value.length > 40);
+/** Bare mount root is only ever a browser typed URL: send it to the console. */
+function redirectToWebConsole(res) {
+  res.writeHead(302, { Location: `${MOUNT}/`, 'Cache-Control': 'no-store' });
+  res.end();
 }
 
 function statusPayload() {
@@ -135,10 +115,29 @@ function statusPayload() {
  * Agent state for the UI and for callers that want to know whether the terminal
  * can use `claude` / `codex`. `onPath` is a plain stat, so it stays honest when
  * the volume was recreated but the shims were not yet republished.
+ *
+ * `probeVersion` spawns the agent synchronously, so the result is cached for a
+ * minute: the UI polls `/status` every few seconds and a cold probe would
+ * otherwise block the event loop repeatedly. Installing, repairing or
+ * re-publishing agents calls `invalidateAgentCache()`.
  */
+const AGENT_CACHE_TTL_MS = 60 * 1000;
+let agentCache = { key: '', at: 0, value: null };
+
+function invalidateAgentCache() {
+  agentCache = { key: '', at: 0, value: null };
+}
+
 function describeAgents(config, nodeBin) {
-  const installed = Boolean(runtime.currentVersionFromLink());
+  const activeVersion = runtime.currentVersionFromLink();
+  const installed = Boolean(activeVersion);
   if (!installed) return { installed: false, items: [] };
+
+  const key = [activeVersion, nodeBin || '', config.agentShimDir, config.exposeAgentsOnPath].join('|');
+  const now = Date.now();
+  if (agentCache.key === key && now - agentCache.at < AGENT_CACHE_TTL_MS) {
+    return agentCache.value;
+  }
 
   const shimDir = config.agentShimDir;
   const userBin = path.join(process.env.HOME || '/root', '.local', 'bin');
@@ -160,7 +159,9 @@ function describeAgents(config, nodeBin) {
       version: agent.state === 'ok' ? agents.probeVersion(agent.path, nodeBin) : null
     };
   });
-  return { installed: true, shimDir, exposed: config.exposeAgentsOnPath !== false, items };
+  const value = { installed: true, shimDir, exposed: config.exposeAgentsOnPath !== false, items };
+  agentCache = { key, at: now, value };
+  return value;
 }
 
 const routes = {
@@ -176,11 +177,11 @@ const routes = {
   'GET /config': (_req, res) => {
     const config = configStore.loadConfig();
     const secrets = configStore.loadSecrets();
-    json(res, 200, configStore.publicView(config, secrets));
+    json(res, 200, { ok: true, ...configStore.publicView(config, secrets) });
   },
 
   'PUT /config': async (req, res) => {
-    const body = await readBody(req);
+    const body = await readBody(req, MAX_BODY_BYTES);
     const patch = body && typeof body.config === 'object' ? body.config : body;
     const config = configStore.saveConfig(patch || {});
     let secretsChanged = false;
@@ -209,6 +210,19 @@ const routes = {
     const job = jobs.create('install');
     jobs.active = job.id;
     installCloudcli(jobs, job.id)
+      .then(() => {
+        // The version tree changed: drop the shared runtime's cached resolution
+        // and the agent probe cache so /status reports the new install.
+        runtime.invalidateCache?.();
+        invalidateAgentCache();
+        const config = configStore.loadConfig();
+        // The bridge's boot-time auto-start ran before this version existed.
+        if (config.autoStartCloudcli) {
+          supervisor.start().catch((err) => {
+            console.log(`[cloudcli-bridge] post-install auto-start failed: ${err && err.message}`);
+          });
+        }
+      })
       .catch((err) => {
         jobs.update(job.id, {
           state: 'failed',
@@ -255,7 +269,7 @@ const routes = {
   },
 
   'POST /agent/run': async (req, res) => {
-    const body = await readBody(req);
+    const body = await readBody(req, MAX_BODY_BYTES);
     const message = typeof body.message === 'string' ? body.message.trim() : '';
     if (!message) {
       return json(res, 400, { ok: false, error: 'message is required' });
@@ -339,6 +353,7 @@ const routes = {
       return result.status == null ? -1 : result.status;
     }, (text) => console.log(`[agents] ${text}`));
     const published = config.exposeAgentsOnPath !== false ? publishAgents(config) : { linked: [] };
+    invalidateAgentCache();
     json(res, 200, {
       ok: true,
       message: report.repaired.length
@@ -357,6 +372,7 @@ const routes = {
     }
     const config = configStore.loadConfig();
     const published = publishAgents(config);
+    invalidateAgentCache();
     json(res, 200, {
       ok: true,
       message: published.linked.length ? `已发布: ${published.linked.map((l) => l.id).join(', ')}` : '没有可发布的可用 Agent',
@@ -367,6 +383,13 @@ const routes = {
 };
 /** Normalise `/install/<jobId>` into the `/install` handler with an id. */
 function resolveRoute(method, urlPath) {
+  // The same-origin web console proxy owns all of `/web*`; no control-plane
+  // route shares that prefix.
+  if (isWebPath(urlPath)) return webProxy.handle;
+  if ((method === 'GET' || method === 'HEAD') && (urlPath === '/' || urlPath === '')) {
+    return (_req, res) => redirectToWebConsole(res);
+  }
+
   const exact = `${method} ${urlPath}`;
   if (routes[exact]) return routes[exact];
 
@@ -389,28 +412,24 @@ function resolveRoute(method, urlPath) {
   return null;
 }
 
-const server = http.createServer(async (req, res) => {
-  const urlPath = (req.url || '/').split('?')[0];
-  const handler = resolveRoute(req.method || 'GET', urlPath);
-
-  if (!handler) {
-    return json(res, 404, { ok: false, error: `no route for ${req.method} ${urlPath}` });
-  }
-
-  if (!PUBLIC_PATHS.has(urlPath) && !authorized(req)) {
-    return json(res, 401, { ok: false, error: 'unauthorized: platform session or bridge token required' });
-  }
-
-  try {
-    await handler(req, res);
-  } catch (err) {
-    const status = err && err.status ? err.status : 500;
-    if (!res.headersSent) json(res, status, { ok: false, error: err && err.message ? err.message : 'internal error' });
-  }
+const { server } = serverLib.createBridgeServer({
+  routes,
+  resolve: resolveRoute,
+  authorized,
+  publicPaths: ['/health'],
+  maxBodyBytes: MAX_BODY_BYTES
 });
 
-server.on('clientError', (err, socket) => {
-  if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+// HTTP Upgrade / WebSocket pass-through for the web console: CloudCLI's `/ws`
+// chat stream and `/shell` terminal only work if the bridge relays the upgrade
+// verbatim to the loopback port. Nothing else in this bridge upgrades.
+server.on('upgrade', (req, socket, head) => {
+  const urlPath = (req.url || '/').split('?')[0];
+  if (!isWebPath(urlPath)) {
+    socket.end('HTTP/1.1 404 Not Found\r\n\r\n');
+    return;
+  }
+  webProxy.handleUpgrade(req, socket, head);
 });
 
 server.listen(PORT, HOST, () => {

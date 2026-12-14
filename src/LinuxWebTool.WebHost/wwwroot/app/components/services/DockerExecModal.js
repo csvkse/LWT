@@ -8,6 +8,7 @@ export default defineComponent({
   name: 'DockerExecModal',
   components: { AppIcon },
   props: {
+    closeOnBackdrop: { type: Boolean, default: true },
     container: { type: Object, default: null },
     visible: { type: Boolean, default: false },
   },
@@ -85,7 +86,13 @@ export default defineComponent({
       emit('close');
     }
 
+    function handleBackdropClick() {
+      if (!props.closeOnBackdrop) return;
+      if (!executing.value) close();
+    }
+
     return {
+      handleBackdropClick,
       command,
       workingDir,
       executing,
@@ -98,7 +105,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="visible" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="容器命令执行">
+    <div v-if="visible" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="容器命令执行" @click.self="handleBackdropClick()">
       <div class="panel max-w-4xl w-full max-h-[90vh] flex flex-col border-action/40 shadow-2xl">
         <!-- Header -->
         <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between">
@@ -161,7 +168,7 @@ export default defineComponent({
           </div>
 
           <!-- Result Area -->
-          <div class="flex-1 flex flex-col border border-line-subtle/60 rounded bg-surface-sunken-strong overflow-hidden min-h-[200px]">
+          <div class="flex-1 flex flex-col border border-line-subtle/60 rounded bg-surface-sunken overflow-hidden min-h-[200px]">
             <div class="px-3 py-1.5 bg-surface-1/80 border-b border-line-subtle/40 flex items-center justify-between text-xs">
               <div class="flex items-center gap-2">
                 <span class="text-fg-secondary font-mono">执行结果</span>

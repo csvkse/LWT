@@ -9,11 +9,44 @@
  * @module dsh/config
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { resolveLib } = require('./runtime-lib');
 const { createConfigStore } = resolveLib('config');
 
 const VOLUME_DIR = process.env.DSH_VOLUME_DIR || path.join(__dirname, '..', 'storage');
+
+function defaultWorkspacesRoot() {
+  // The platform projects the shared workspaces root, so it wins over probing.
+  const projected = (process.env.LWT_WORKSPACES_ROOT || '').trim();
+  if (projected) {
+    try {
+      if (fs.existsSync(projected) && fs.statSync(projected).isDirectory()) return projected;
+    } catch { /* fall through to probing */ }
+  }
+  for (const candidate of ['/data/lwt/works', '/workspaces', '/var/works']) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) return candidate;
+    } catch { /* try next */ }
+  }
+  return path.join(VOLUME_DIR, 'workspaces');
+}
+
+/**
+ * Port the platform assigned to the named `web` extra port.
+ *
+ * The manifest declares `network.extraPorts: [{ name: "web", env: "DSH_WEB_PORT" }]`
+ * and the ingress target is `127.0.0.1:{port:web}`. The platform injects the
+ * allocated value (which may differ from 18082 after conflict avoidance), so the
+ * listener must follow it or the workbench route points at a dead port.
+ *
+ * @returns {number|null} Assigned port, or null when the platform did not inject one.
+ */
+function platformWebPort() {
+  const raw = process.env.DSH_WEB_PORT || process.env.LWT_PLUGIN_PORT_WEB || '';
+  const port = Number.parseInt(raw, 10);
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null;
+}
 
 const DEFAULT_CONFIG = {
   // dsh version installed from npm. It pins every @deepseek-ai package.
@@ -25,14 +58,18 @@ const DEFAULT_CONFIG = {
   // the ingress always reach dsh over loopback.
   listenHost: '0.0.0.0',
   // dsh web data plane. Reached by the browser through subpath_proxy, which is
-  // why no separate published port is needed.
-  dshPort: 18082,
-  workspacesRoot: path.join(VOLUME_DIR, 'workspaces'),
+  // why no separate published port is needed. The platform's named port wins
+  // whenever it injected one.
+  dshPort: platformWebPort() || 18082,
+  workspacesRoot: defaultWorkspacesRoot(),
   // dsh keeps profiles, sessions and the browser session key under DSH_HOME.
   dshHome: path.join(VOLUME_DIR, 'home'),
   // Provider endpoint overrides. Empty means "use dsh's own defaults".
   deepseekBaseUrl: '',
   defaultModel: 'deepseek-v4-flash',
+  // Wire protocol the configured endpoint speaks. The agents-hub provider sync
+  // writes this, and writeModelPatch picks the matching pi-ai api from it.
+  modelProtocol: 'anthropic',
   // Extra authorities dsh's /api browser-trust fence accepts, comma separated.
   // Behind the platform's subpath proxy the browser authority (host:port) is not
   // loopback, so it must be listed here or every /api call returns 403.
@@ -71,9 +108,11 @@ function pickKnown(input) {
 function sanitizeConfig(merged) {
   const next = { ...merged };
   const port = Number.parseInt(next.dshPort, 10);
-  next.dshPort = Number.isFinite(port) && port >= 1024 && port <= 65535
-    ? port
-    : DEFAULT_CONFIG.dshPort;
+  // A platform-assigned port outranks whatever is persisted: the ingress target
+  // ({port:web}) already points at the assigned value, so a stale config.json
+  // must not drag the listener somewhere else.
+  next.dshPort = platformWebPort()
+    || (Number.isFinite(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_CONFIG.dshPort);
   next.listenHost = next.listenHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0';
   next.allowRemote = next.listenHost === '0.0.0.0';
   if (!next.extraEnv || typeof next.extraEnv !== 'object') next.extraEnv = {};

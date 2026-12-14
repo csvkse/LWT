@@ -48,6 +48,10 @@ const (
 	AgentClaude   = "claude"
 	AgentCodex    = "codex"
 	AgentOpencode = "opencode"
+	// AgentDsh is the DeepSeek workbench plugin. Unlike the three CLIs above it
+	// keeps its own config.json under the plugin volume, and the API key lives in
+	// a separate secrets.json next to it.
+	AgentDsh = "dsh"
 )
 
 // TargetSet maps an agent id to the config file a profile is rendered into.
@@ -64,10 +68,18 @@ func DefaultTargets(home string) TargetSet {
 	if home == "" {
 		home = "/root"
 	}
+	// dsh reads its config from the plugin data volume, which the platform
+	// projects as LWT_VOLUME_DSH. Without it the agent falls back to a per-home
+	// directory, which is what a bare development run or the unit tests use.
+	dsh := filepath.Join(home, ".dsh", "config.json")
+	if volume := strings.TrimSpace(os.Getenv("LWT_VOLUME_DSH")); volume != "" {
+		dsh = filepath.Join(volume, "config.json")
+	}
 	return TargetSet{
 		AgentClaude:   filepath.Join(home, ".claude", "settings.json"),
 		AgentCodex:    filepath.Join(home, ".codex", "config.toml"),
 		AgentOpencode: filepath.Join(home, ".config", "opencode", "opencode.json"),
+		AgentDsh:      dsh,
 	}
 }
 
@@ -152,6 +164,8 @@ func Render(agent string, profile Profile, apiKey string, existing []byte) ([]by
 		return renderCodex(profile, apiKey, existing)
 	case "opencode":
 		return renderOpenCode(profile, apiKey, existing)
+	case AgentDsh:
+		return renderDsh(profile, apiKey, existing)
 	default:
 		return nil, fmt.Errorf("unsupported agent %q", agent)
 	}
@@ -190,9 +204,7 @@ func renderClaude(p Profile, apiKey string, existing []byte) ([]byte, error) {
 		"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
 	} {
-		if p.Kind == "anthropic" {
-			env[key] = p.Model
-		}
+		env[key] = p.Model
 	}
 	if p.SmallModel != "" {
 		env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = p.SmallModel
@@ -288,6 +300,71 @@ func renderOpenCode(p Profile, apiKey string, existing []byte) ([]byte, error) {
 		root["$schema"] = "https://opencode.ai/config.json"
 	}
 	return marshalIndent(root)
+}
+
+// renderDsh merges the provider endpoint into dsh's config.json.
+//
+// dsh keeps the secret in a sibling secrets.json, so the key never appears here.
+// Only three keys matter: the endpoint root, the default model, and the wire
+// protocol the endpoint speaks. dsh derives its route from modelProtocol, so a
+// mismatch between the URL and the protocol is what makes a gateway unusable.
+func renderDsh(p Profile, _ string, existing []byte) ([]byte, error) {
+	root := map[string]any{}
+	if len(existing) > 0 {
+		if err := json.Unmarshal(existing, &root); err != nil {
+			return nil, fmt.Errorf("existing dsh config.json is not valid JSON: %w", err)
+		}
+	}
+	base := p.BaseURL
+	if p.Kind == "anthropic" {
+		// The Anthropic Messages route appends /v1 itself, so a base that already
+		// carries it would become /v1/v1 and be rejected.
+		base = stripAPIVersion(p.BaseURL)
+	}
+	root["deepseekBaseUrl"] = base
+	root["defaultModel"] = p.Model
+	root["modelProtocol"] = p.Kind
+	return marshalIndent(root)
+}
+
+// WriteDshSecret stores the provider key in dsh's secrets.json.
+//
+// The file holds other secrets too (bridgeToken), so the write merges rather
+// than replaces; a replace would silently log the workbench out.
+func WriteDshSecret(configPath, apiKey string) error {
+	dir := filepath.Dir(configPath)
+	secretPath := filepath.Join(dir, "secrets.json")
+	doc := map[string]any{}
+	if raw, err := os.ReadFile(secretPath); err == nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("existing dsh secrets.json is not valid JSON: %w", err)
+		}
+	}
+	doc["deepseekApiKey"] = apiKey
+	data, err := marshalIndent(doc)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".dsh-secrets-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(name, secretPath)
 }
 
 // stripAPIVersion removes a trailing /v1 so an endpoint root can be pasted with
@@ -408,4 +485,47 @@ func WriteTarget(targets TargetSet, agent string, content []byte) (string, error
 		return "", err
 	}
 	return path, os.Rename(name, path)
+}
+
+// EnsureClaudeOnboarding marks hasCompletedOnboarding=true in the sibling
+// .claude.json next to settings.json so Claude Code skips its interactive
+// OAuth login prompt when a third-party gateway token is configured.
+func EnsureClaudeOnboarding(settingsPath string) error {
+	dir := filepath.Dir(settingsPath)
+	claudeJSON := filepath.Join(dir, ".claude.json")
+	doc := map[string]any{}
+	if raw, err := os.ReadFile(claudeJSON); err == nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			// Do not clobber a corrupted or non-object file.
+			return err
+		}
+	}
+	if done, ok := doc["hasCompletedOnboarding"].(bool); ok && done {
+		return nil
+	}
+	doc["hasCompletedOnboarding"] = true
+	data, err := marshalIndent(doc)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".claude-onboarding-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(name, claudeJSON)
 }

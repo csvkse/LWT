@@ -104,9 +104,20 @@ test('authorizer accepts a matching bridge token', () => {
   assert.strictEqual(authorize({ headers: { 'x-lwt-test-token': 'wrong' } }), false);
 });
 
-test('authorizer accepts a platform JWT as bearer, header or cookie', () => {
-  const jwt = 'a'.repeat(30) + '.' + 'b'.repeat(30) + '.sig';
+test('authorizer rejects a forged JWT as bearer, token header or cookie by default', () => {
+  // A three-segment string proves nothing: `looksLikeJwt` never verified a signature.
+  const forgedJwt = 'aaaaaaaaaaaaaaa.bbbbbbbbbbbbbbb.ccccccccccccccc';
   const authorize = createAuthorizer({ getBridgeToken: () => 'tok' });
+  assert.strictEqual(looksLikeJwt(forgedJwt), true, 'the shape check still classifies it as JWT-shaped');
+  assert.strictEqual(authorize({ headers: { authorization: `Bearer ${forgedJwt}` } }), false);
+  assert.strictEqual(authorize({ headers: { 'x-lwt-token': forgedJwt } }), false);
+  assert.strictEqual(authorize({ headers: { cookie: `lwt_token=${forgedJwt}` } }), false);
+  assert.strictEqual(authorize({ headers: { cookie: 'lwt_token=xxx.yyy.zzz' } }), false);
+});
+
+test('authorizer honours allowLegacyJwtFallback when a caller explicitly opts in', () => {
+  const jwt = 'a'.repeat(30) + '.' + 'b'.repeat(30) + '.sig';
+  const authorize = createAuthorizer({ getBridgeToken: () => 'tok', allowLegacyJwtFallback: true });
   assert.strictEqual(authorize({ headers: { authorization: `Bearer ${jwt}` } }), true);
   assert.strictEqual(authorize({ headers: { 'x-lwt-token': jwt } }), true);
   assert.strictEqual(authorize({ headers: { cookie: `lwt_token=${jwt}` } }), true);
@@ -138,6 +149,12 @@ test('authorizer ignores the internal secret when the platform never supplied on
   // An empty expected value must not make an empty header a credential.
   assert.strictEqual(authorize({ headers: { 'x-lwt-test-internal': '' } }), false);
   assert.strictEqual(authorize({ headers: {} }), false);
+});
+
+test('authorizer treats an empty header as no credential even with a matching empty token', () => {
+  const authorize = createAuthorizer({ getBridgeToken: () => '' });
+  assert.strictEqual(authorize({ headers: {} }), false);
+  assert.strictEqual(authorize({ headers: { 'x-lwt-bridge-token': '' } }), false);
 });
 
 // --------------------------------------------------------------------- server
@@ -194,6 +211,29 @@ test('server: a protected route accepts an authorized caller', async () => {
     const res = await request(port, '/status');
     assert.strictEqual(res.status, 200);
     assert.deepStrictEqual(JSON.parse(res.body), { ok: true });
+  });
+});
+
+test('server: forged Authorization and cookie get 401, real credentials get 200', async () => {
+  const authorize = createAuthorizer({
+    getBridgeToken: () => 'bridge-tok',
+    getInternalSecret: () => 'platform-secret',
+    bridgeTokenHeader: 'x-lwt-test-token'
+  });
+  await withServer({
+    routes: { 'GET /status': (req, res) => json(res, 200, { ok: true }) },
+    authorized: authorize
+  }, async ({ port }) => {
+    const forgedJwt = 'aaaaaaaaaaaaaaa.bbbbbbbbbbbbbbb.ccccccccccccccc';
+    const fake = await request(port, '/status', { authorization: `Bearer ${forgedJwt}` });
+    assert.strictEqual(fake.status, 401);
+    const forgedCookie = await request(port, '/status', { cookie: 'lwt_token=xxx.yyy.zzz' });
+    assert.strictEqual(forgedCookie.status, 401);
+
+    const internal = await request(port, '/status', { 'x-lwt-internal-secret': 'platform-secret' });
+    assert.strictEqual(internal.status, 200);
+    const bridge = await request(port, '/status', { 'x-lwt-test-token': 'bridge-tok' });
+    assert.strictEqual(bridge.status, 200);
   });
 });
 

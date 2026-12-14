@@ -58,7 +58,7 @@ export default defineComponent({
     return { auth, saving, form, close, save };
   },
   template: `
-    <div v-if="open" class="fixed inset-0 z-sheet flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="修改用户名 / 密码">
+    <div v-if="open" class="fixed inset-0 z-sheet flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" data-backdrop-dismiss="locked" role="dialog" aria-modal="true" aria-label="修改用户名 / 密码">
       <div class="panel w-full max-w-sm p-5">
         <h3 class="font-display text-base text-action-soft mb-4">修改用户名 / 密码</h3>
         <div class="flex flex-col gap-3">

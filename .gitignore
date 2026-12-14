@@ -31,6 +31,9 @@ docs_secret/
 /plugins/lxc-manager/lxc-manager.exe
 /plugins/agents-hub/agents-hub
 /plugins/agents-hub/agents-hub.exe
+# disk-explorer 的 Go 构建产物同样禁止入库（PE 产物会触发杀软误报）
+/plugins/disk-explorer/disk-explorer
+/plugins/disk-explorer/disk-explorer.exe
 # web-vscode 的运行时数据卷回退目录（config.json / secrets.json / node_modules 等）不得入库
 /plugins/web-vscode/storage/*
 !/plugins/web-vscode/storage/.gitkeep
@@ -47,4 +50,7 @@ __pycache__/
 .playwright-mcp/
 # Worktree 与本地会话状态：由工具生成，不属于源码
 .claude/
+# 本地运行时回退存储（含 secrets.json），严禁入库
+/storage/
+
 

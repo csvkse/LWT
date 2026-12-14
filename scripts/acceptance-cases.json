@@ -1,0 +1,272 @@
+{
+  "$schema": "lwt.acceptance.cases.v1",
+  "version": 1,
+  "description": "LinuxWebTool 核心功能真机/在线快速自动化验收用例表（只测试与记录，不修改业务源码）",
+  "cases": [
+    {
+      "id": "SYS-01",
+      "module": "host.health",
+      "title": "宿主健康探活与认证边界（正例 + 错密码负例）",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "无鉴权探活 /health 返回 200",
+          "method": "GET",
+          "path": "/health",
+          "auth": false,
+          "expectStatus": 200
+        },
+        {
+          "name": "负例：错误密码登录被拒绝 (401)",
+          "method": "POST",
+          "path": "/api/Auth/Login",
+          "auth": false,
+          "body": {
+            "userName": "admin",
+            "password": "invalid_qa_smoke_password_12345"
+          },
+          "expectStatus": 401
+        },
+        {
+          "name": "携带管理员 JWT 校验会话有效",
+          "method": "GET",
+          "path": "/api/Auth/Check",
+          "auth": true,
+          "expectStatus": 200
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "SYS-02",
+      "module": "host.system",
+      "title": "系统概览、硬件负载与在线终端能力探测",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "读取系统总览 /api/Overview",
+          "method": "GET",
+          "path": "/api/Overview",
+          "auth": true,
+          "expectStatus": 200
+        },
+        {
+          "name": "读取实时硬件状态 /api/SystemStatus",
+          "method": "GET",
+          "path": "/api/SystemStatus",
+          "auth": true,
+          "expectStatus": 200
+        },
+        {
+          "name": "读取 PTY 终端支持状态 /api/Terminal/Support",
+          "method": "GET",
+          "path": "/api/Terminal/Support",
+          "auth": true,
+          "expectStatus": 200
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "PLG-01",
+      "module": "plugins.catalog",
+      "title": "插件清单加载与核心内置插件完整性核验",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "查询全部插件清单并校验核心内置插件存在",
+          "method": "GET",
+          "path": "/api/Plugins",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "cloudcli",
+            "dsh",
+            "web-vscode",
+            "agents-hub",
+            "mcp-bridge"
+          ]
+        },
+        {
+          "name": "查询系统安全模式状态",
+          "method": "GET",
+          "path": "/api/Plugins/SystemMode",
+          "auth": true,
+          "expectStatus": 200
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "PLG-02",
+      "module": "plugins.config",
+      "title": "插件 ConfigSchema 读取与 SharedEnvProfiles CRUD 冒烟（含自动清理）",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "读取 dsh 插件配置 Schema",
+          "method": "GET",
+          "path": "/api/Plugins/dsh/Config",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContains": "schema"
+        },
+        {
+          "name": "写入 qa-smoke 共享环境变量 Profile",
+          "method": "PUT",
+          "path": "/api/Plugins/EnvProfiles/qa-smoke-profile",
+          "auth": true,
+          "body": {
+            "description": "QA Smoke temporary profile",
+            "variables": {
+              "QA_SMOKE_FLAG": "1"
+            }
+          },
+          "expectStatus": 200
+        },
+        {
+          "name": "查询共享环境变量列表确认 qa-smoke-profile 已落盘",
+          "method": "GET",
+          "path": "/api/Plugins/EnvProfiles",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContains": "qa-smoke-profile"
+        }
+      ],
+      "cleanup": [
+        {
+          "name": "清理 qa-smoke-profile 共享环境变量",
+          "method": "DELETE",
+          "path": "/api/Plugins/EnvProfiles/qa-smoke-profile",
+          "auth": true
+        }
+      ]
+    },
+    {
+      "id": "PLG-03",
+      "module": "plugins.ingress",
+      "title": "微服务 Ingress 鉴权安全边界负例（防未认证绕过回归）",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "负例：无凭据访问 /plugins/dsh/ 必须被拒绝 (401)",
+          "method": "GET",
+          "path": "/plugins/dsh/",
+          "auth": false,
+          "expectStatus": 401
+        },
+        {
+          "name": "负例：伪造伪 JWT Cookie 访问 /plugins/dsh/ 必须被拒绝 (401)",
+          "method": "GET",
+          "path": "/plugins/dsh/",
+          "auth": false,
+          "headers": {
+            "Cookie": "lwt_token=fake.invalid.token"
+          },
+          "expectStatus": 401
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "FE-01",
+      "module": "frontend.assets",
+      "title": "核心前端 ESM 模块与工作台增强/拖拽组件静态可达性",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "PluginsView.js 返回 200 且含 KeepAlive 滚动恢复逻辑",
+          "method": "GET",
+          "path": "/app/views/PluginsView.js",
+          "auth": false,
+          "expectStatus": 200,
+          "expectContains": "onActivated"
+        },
+        {
+          "name": "WorkbenchView.js 返回 200",
+          "method": "GET",
+          "path": "/app/views/WorkbenchView.js",
+          "auth": false,
+          "expectStatus": 200
+        },
+        {
+          "name": "WorkbenchEnhancePopover.js 返回 200 且含 Teleport 防裁切",
+          "method": "GET",
+          "path": "/app/components/plugins/WorkbenchEnhancePopover.js",
+          "auth": false,
+          "expectStatus": 200,
+          "expectContains": "Teleport"
+        },
+        {
+          "name": "PluginWebviewModal.js 返回 200 且接入 useFloatingDrag",
+          "method": "GET",
+          "path": "/app/components/plugins/PluginWebviewModal.js",
+          "auth": false,
+          "expectStatus": 200,
+          "expectContains": "useFloatingDrag"
+        },
+        {
+          "name": "useFloatingDrag.js 返回 200",
+          "method": "GET",
+          "path": "/app/composables/useFloatingDrag.js",
+          "auth": false,
+          "expectStatus": 200
+        },
+        {
+          "name": "workbenchEnhancer.js 返回 200",
+          "method": "GET",
+          "path": "/app/utils/workbenchEnhancer.js",
+          "auth": false,
+          "expectStatus": 200
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "CLI-01",
+      "module": "container.runtime",
+      "title": "容器运行态与终端 claude PATH Shim 配置回退核验",
+      "runner": "container-check",
+      "steps": [
+        {
+          "name": "检查目标容器处于 Up 运行态",
+          "command": "docker ps --filter name={{CONTAINER}} --format '{{.Names}} {{.Status}}'",
+          "expectContains": "Up"
+        },
+        {
+          "name": "校验 /root/.local/bin/claude shim 包含 CLAUDE_CONFIG_DIR 回退",
+          "command": "docker exec {{CONTAINER}} head -n 10 /root/.local/bin/claude",
+          "expectContains": "CLAUDE_CONFIG_DIR"
+        },
+        {
+          "name": "校验容器内 /root/.local/bin/claude --version 正常执行",
+          "command": "docker exec {{CONTAINER}} /root/.local/bin/claude --version",
+          "expectContains": "Claude Code"
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "UI-01",
+      "module": "ui.plugins-center",
+      "title": "插件中心三视图（卡片/瓷砖/列表）视觉降噪与 KeepAlive 返回无闪烁",
+      "runner": "ui-guided",
+      "instructions": [
+        "浏览器打开 /app/#/plugins，分别切换「卡片 / 瓷砖 / 列表」三视图，确认无满屏高饱和亮青实心按钮、瓷砖标题无严重截断、列表为统一单容器分隔线。",
+        "输入搜索词或向下滚动列表后点击任一运行中插件进入 #/workbench/:id 工作台。",
+        "点击工作台返回按钮回到 #/plugins，确认无骨架屏闪烁、搜索词与滚动位置完整保留。"
+      ]
+    },
+    {
+      "id": "UI-02",
+      "module": "ui.workbench-enhancer",
+      "title": "工作台「增强」弹窗窄屏不裁切、点击即时生效与全屏悬浮条 60fps 拖拽",
+      "runner": "ui-guided",
+      "instructions": [
+        "在窄屏（<= 430px 或手机浏览器）打开插件 Webview 视图并点击顶栏「增强」，确认底部 Bottom-Sheet 完整显示无左侧裁切，且点击遮罩或 Esc 可关闭。",
+        "点击 L1 滚动条模板「极简细条」与「一键还原」，确认选中态立刻高亮且顶部状态提示准确刷新。",
+        "点击「全屏」进入全屏工作台，快速拖拽顶部悬浮控制条划过 iframe 区域，确认 60fps 丝滑跟手无断拖，短按「退出全屏」可正常退出。"
+      ]
+    }
+  ]
+}

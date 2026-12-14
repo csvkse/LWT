@@ -60,6 +60,11 @@ const AGENT_SPECS = [
       'node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64/claude'
     ],
     runner: 'direct',
+    // Where the agent keeps its settings. The PTY logs in with a different HOME
+    // than CloudCLI, so the shim points the agent at the persisted copy when the
+    // caller's own HOME has none — Claude Code otherwise reaches for
+    // api.anthropic.com without credentials and fails with HTTP 403.
+    configEnv: { name: 'CLAUDE_CONFIG_DIR', dir: '.claude', probe: '.claude/settings.json' },
     minBytes: 1024 * 1024
   },
   {
@@ -68,6 +73,7 @@ const AGENT_SPECS = [
     packages: ['@openai/codex'],
     candidates: ['node_modules/@openai/codex/bin/codex.js'],
     runner: 'node',
+    configEnv: { name: 'CODEX_HOME', dir: '.codex', probe: '.codex/config.toml' },
     minBytes: 1024
   }
 ];
@@ -232,14 +238,52 @@ function appendPathBlock(rc, dir) {
   }
 }
 
+/**
+ * Quote a value for a POSIX shell single-quoted string.
+ *
+ * JSON.stringify double-quotes are unsafe here: `$`, backticks and backslashes
+ * would still be interpreted by sh. Single quotes disable every expansion; the
+ * only escape needed is the closing quote itself.
+ */
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+/** Header marking the wrapper scripts this module generates. */
+const SHIM_MARKER = '# managed by lwt-cloudcli-agents';
+
+/**
+ * Environment fallback for an agent's configuration directory.
+ *
+ * Emitted only when a persisted home was supplied. The exported value is the
+ * volume copy; an explicit variable from the caller and a real configuration in
+ * the caller's own HOME both win, so nothing the operator configured breaks.
+ */
+function configFallback(spec, configHome) {
+  if (!configHome || !spec.configEnv) return '';
+  const { name, dir, probe } = spec.configEnv;
+  const home = `${configHome}/${dir}`;
+  return [
+    `if [ -z "$${name}" ] && [ ! -f "\${HOME:-/root}/${probe}" ] && [ -d ${shellQuote(home)} ]; then`,
+    `  export ${name}=${shellQuote(home)}`,
+    'fi',
+    ''
+  ].join('\n');
+}
+
 /** Shell shim body; a JS entry point runs through the managed Node. */
-function shimScript(spec, target, nodeBin) {
-  if (spec.runner === 'node') {
-    const quotedNode = JSON.stringify(nodeBin);
-    const quotedTarget = JSON.stringify(target);
-    return `#!/bin/sh\nexec ${quotedNode} ${quotedTarget} "$@"\n`;
+function shimScript(spec, target, nodeBin, configHome) {
+  const fallback = configFallback(spec, configHome);
+  if (fallback) {
+    const command = spec.runner === 'node'
+      ? `${shellQuote(nodeBin)} ${shellQuote(target)}`
+      : shellQuote(target);
+    return `#!/bin/sh\n${SHIM_MARKER}\n${fallback}exec ${command} "$@"\n`;
   }
-  return `#!/bin/sh\nexec ${JSON.stringify(target)} "$@"\n`;
+  if (spec.runner === 'node') {
+    return `#!/bin/sh\n${SHIM_MARKER}\nexec ${shellQuote(nodeBin)} ${shellQuote(target)} "$@"\n`;
+  }
+  return `#!/bin/sh\nexec ${shellQuote(target)} "$@"\n`;
 }
 
 /**
@@ -252,7 +296,7 @@ function shimScript(spec, target, nodeBin) {
  * the links come back, which keeps the state self-healing.
  */
 function publishToPath(options) {
-  const { root, shimDir, nodeBin, log } = options || {};
+  const { root, shimDir, nodeBin, log, configHome } = options || {};
   const dir = pickShimDir(shimDir);
   if (!dir) {
     log?.('[agents] no writable PATH directory for shims');
@@ -272,10 +316,14 @@ function publishToPath(options) {
     }
     const spec = AGENT_SPECS.find((s) => s.id === agent.id);
     const link = path.join(dir, agent.id);
+    // A wrapper is needed when the executable is JS (it must go through the
+    // managed Node) or when the agent needs a configuration fallback.
+    const needsWrapper = spec.runner === 'node' || Boolean(configHome && spec.configEnv);
     try {
       try { fs.unlinkSync(link); } catch { /* not there */ }
-      if (spec.runner === 'node') {
-        fs.writeFileSync(link, shimScript(spec, agent.path, nodeBin), { mode: 0o755 });
+      if (needsWrapper) {
+        // Written with explicit LF: CRLF breaks `/bin/sh` inside the container.
+        fs.writeFileSync(link, shimScript(spec, agent.path, nodeBin, configHome), { mode: 0o755, encoding: 'utf8' });
       } else {
         // A direct binary is symlinked so upgrades follow the volume.
         fs.symlinkSync(agent.path, link);
@@ -291,6 +339,25 @@ function publishToPath(options) {
   return { shimDir: dir, linked, skipped, pathInjected };
 }
 
+/** True when a PATH entry is one this module generated earlier. */
+function isOurs(link, stat) {
+  if (stat.isSymbolicLink()) {
+    try {
+      return fs.readlinkSync(link).includes('/cloudcli/');
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const body = fs.readFileSync(link, 'utf8');
+    // Current wrappers carry the marker; earlier releases emitted a bare
+    // `#!/bin/sh` + `exec` script, which must still be recognised.
+    return body.includes(SHIM_MARKER) || body.startsWith('#!/bin/sh\nexec ');
+  } catch {
+    return false;
+  }
+}
+
 /** Remove shims this module created, for plugin stop / uninstall. */
 function unpublish(shimDir) {
   const dirs = shimDir ? [shimDir, userBinDir()] : [...SHIM_DIR_CANDIDATES, userBinDir()];
@@ -300,12 +367,8 @@ function unpublish(shimDir) {
       const link = path.join(dir, spec.id);
       try {
         const stat = fs.lstatSync(link);
-        // Only touch entries that are ours: a symlink into the CloudCLI tree,
-        // or our generated wrapper script.
-        const ours = stat.isSymbolicLink()
-          ? (() => { try { return fs.readlinkSync(link).includes('/cloudcli/'); } catch { return false; } })()
-          : (() => { try { return fs.readFileSync(link, 'utf8').startsWith('#!/bin/sh\nexec '); } catch { return false; } })();
-        if (!ours) continue;
+        // Only touch entries that are ours, never a binary the operator put here.
+        if (!isOurs(link, stat)) continue;
         fs.unlinkSync(link);
         removed.push(link);
       } catch { /* absent */ }

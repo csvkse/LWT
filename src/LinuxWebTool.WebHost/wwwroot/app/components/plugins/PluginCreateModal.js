@@ -3,11 +3,13 @@ import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
 import AppIcon from '../AppIcon.js';
+import { buildSidecarManifest } from './pluginScaffoldBuilder.js';
 
 export default defineComponent({
   name: 'PluginCreateModal',
   components: { AppIcon },
   props: {
+    closeOnBackdrop: { type: Boolean, default: true },
     show: {
       type: Boolean,
       default: false,
@@ -17,6 +19,7 @@ export default defineComponent({
   setup(props, { emit }) {
     const saving = ref(false);
     const form = ref({
+      mode: 'normal', // 'normal' | 'sidecar'
       id: '',
       name: '',
       description: '',
@@ -26,11 +29,31 @@ export default defineComponent({
       entrypoint: 'main.py',
       supportHttp: false,
       initialPort: 0,
+      webPort: 18090,
       autoRestart: true,
       enableKv: true,
       enableSqlite: true,
       codeTemplate: '#!/usr/bin/env python3\nimport sys\n\nprint("Hello from custom plugin!")\n',
     });
+
+    /** 托管式 Web 工作台（Sidecar）模板：常驻 Bash 桥接 + 子路径反代工作台。 */
+    function applySidecarPreset() {
+      const f = form.value;
+      f.profile = 0;
+      f.runtime = 3;
+      f.entrypoint = 'hooks/boot.sh';
+      f.supportHttp = true;
+      f.initialPort = 18089;
+      f.category = 'AI';
+      if (!Number(f.webPort)) f.webPort = 18090;
+    }
+
+    function setMode(mode) {
+      form.value.mode = mode;
+      if (mode === 'sidecar') {
+        applySidecarPreset();
+      }
+    }
 
     function onRuntimeChange() {
       const rt = form.value.runtime;
@@ -67,32 +90,34 @@ export default defineComponent({
       }
       saving.value = true;
       try {
-        const manifest = {
-          id: f.id.trim(),
-          name: f.name.trim(),
-          version: '1.0.0',
-          description: f.description.trim(),
-          category: f.category.trim() || '自定义',
-          profile: f.profile,
-          runtime: f.runtime,
-          entrypoint: f.entrypoint.trim(),
-          network: {
-            supportHttp: f.supportHttp,
-            port: f.initialPort || 0,
-            pathPrefix: `/plugins/${f.id.trim()}`,
-          },
-          supervision: {
-            autoRestart: f.autoRestart,
-            maxRestarts: 5,
-          },
-          storage: {
-            enableKv: f.enableKv,
-            enableSqlite: f.enableSqlite,
-          },
-          customActions: [],
-          files: {},
-        };
-        if (f.codeTemplate && f.entrypoint) {
+        const manifest = f.mode === 'sidecar'
+          ? buildSidecarManifest(f)
+          : {
+            id: f.id.trim(),
+            name: f.name.trim(),
+            version: '1.0.0',
+            description: f.description.trim(),
+            category: f.category.trim() || '自定义',
+            profile: f.profile,
+            runtime: f.runtime,
+            entrypoint: f.entrypoint.trim(),
+            network: {
+              supportHttp: f.supportHttp,
+              port: f.initialPort || 0,
+              pathPrefix: `/plugins/${f.id.trim()}`,
+            },
+            supervision: {
+              autoRestart: f.autoRestart,
+              maxRestarts: 5,
+            },
+            storage: {
+              enableKv: f.enableKv,
+              enableSqlite: f.enableSqlite,
+            },
+            customActions: [],
+            files: {},
+          };
+        if (f.mode !== 'sidecar' && f.codeTemplate && f.entrypoint) {
           manifest.files[f.entrypoint.trim()] = f.codeTemplate;
         }
 
@@ -115,16 +140,23 @@ export default defineComponent({
       }
     }
 
+    function handleBackdropClick() {
+      if (!props.closeOnBackdrop) return;
+      if (!saving.value) handleClose();
+    }
+
     return {
+      handleBackdropClick,
       saving,
       form,
+      setMode,
       onRuntimeChange,
       handleClose,
       handleCreate,
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-3 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="创建新插件">
+    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-3 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="创建新插件" @click.self="handleBackdropClick()">
       <div class="panel w-full max-w-xl p-5 border border-action/40 flex flex-col max-h-[90vh] shadow-2xl">
         <!-- 头部 -->
         <div class="flex items-center justify-between pb-3 border-b border-line-subtle/60">
@@ -144,6 +176,45 @@ export default defineComponent({
 
         <!-- 表单 -->
         <div class="py-4 space-y-3 overflow-y-auto flex-1 text-xs">
+          <!-- 创建模式切换 -->
+          <div class="p-1 rounded bg-surface-1 border border-line-subtle/50 inline-flex gap-1 w-full">
+            <button
+              type="button"
+              class="flex-1 px-3 py-1.5 rounded text-xs font-medium transition-colors"
+              :class="form.mode === 'normal' ? 'bg-action/15 text-action-soft border border-action/40' : 'text-fg-secondary hover:text-fg-primary border border-transparent'"
+              @click="setMode('normal')"
+            >
+              普通脚本插件
+            </button>
+            <button
+              type="button"
+              class="flex-1 px-3 py-1.5 rounded text-xs font-medium transition-colors"
+              :class="form.mode === 'sidecar' ? 'bg-action/15 text-action-soft border border-action/40' : 'text-fg-secondary hover:text-fg-primary border border-transparent'"
+              @click="setMode('sidecar')"
+            >
+              托管式 Web 工作台 (Sidecar)
+            </button>
+          </div>
+
+          <div v-if="form.mode === 'sidecar'" class="p-2.5 rounded bg-surface-1 border border-action/30 space-y-2">
+            <div class="font-semibold text-fg-secondary">Sidecar 快速脚手架:</div>
+            <div class="text-fg-secondary leading-relaxed">
+              常驻 Bash 桥接（<span class="font-mono">hooks/boot.sh</span>）+ Node 控制面骨架（<span class="font-mono">lib/bridge.js</span>），
+              自动声明具名 <span class="font-mono">web</span> 端口并将工作台挂在插件子路径下反代。
+            </div>
+            <div>
+              <label class="text-fg-secondary font-medium">工作台端口 (extraPorts.web，环境变量 APP_WEB_PORT):</label>
+              <input
+                v-model.number="form.webPort"
+                type="number"
+                min="1024"
+                max="65535"
+                class="input-base text-xs w-full mt-1 font-mono"
+                placeholder="18090"
+              />
+            </div>
+          </div>
+
           <div class="grid grid-cols-2 gap-3">
             <div>
               <label class="text-fg-secondary font-medium">插件 ID (字母、数字、短横线):</label>

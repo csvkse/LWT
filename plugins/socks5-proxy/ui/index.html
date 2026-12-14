@@ -891,7 +891,7 @@
       const host = getHostName();
       const proxyUrl = 'socks5://' + authPrefix + host + ':' + port;
 
-      const healthHost = (host === '127.0.0.1' || host === 'localhost') ? '127.0.0.1:5270' : `${host}:${window.location.port || '5271'}`;
+      const healthHost = (host === '127.0.0.1' || host === 'localhost') ? '127.0.0.1:5270' : `${host}:${window.location.port || '5270'}`;
       document.getElementById('curl-preview').textContent = 'curl -x ' + proxyUrl + ' http://' + healthHost + '/health';
       const remoteProxyUrl = 'socks5h://' + authPrefix + host + ':' + port;
       const remoteDnsEl = document.getElementById('curl-remote-dns-preview');

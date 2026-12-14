@@ -90,21 +90,6 @@
     a.link:hover { text-decoration: underline; }
     .secret-flag { font-size: 11px; color: var(--muted); }
     .secret-flag.set { color: var(--emerald); }
-    /* Full-bleed workspace overlay: CloudCLI is embedded rather than opened in a
-       popup because the host renders plugin UI inside a sandboxed iframe that
-       does not grant allow-popups. */
-    .workspace {
-      position: fixed; inset: 0; z-index: 40; display: none;
-      background: var(--bg); flex-direction: column;
-    }
-    .workspace.open { display: flex; }
-    .workspace-bar {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 8px 14px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
-      background: var(--panel);
-    }
-    .workspace-bar .url { color: var(--muted); font-size: 11.5px; font-family: ui-monospace, Menlo, Consolas, monospace; }
-    .workspace iframe { flex: 1 1 auto; width: 100%; border: 0; background: #fff; min-height: 0; }
   </style>
 </head>
 <body>
@@ -291,19 +276,8 @@
 </div>
 <div class="toast" id="toast"></div>
 
-<div class="workspace" id="workspace">
-  <div class="workspace-bar">
-    <span class="url" id="workspace-url">CloudCLI</span>
-    <div style="display:flex;gap:8px">
-      <button id="btn-ws-reload">⟳ 重新载入</button>
-      <button id="btn-ws-close" class="danger">✕ 关闭</button>
-    </div>
-  </div>
-  <iframe id="workspace-frame" title="CloudCLI" referrerpolicy="no-referrer"></iframe>
-</div>
-
 <script type="module">
-const API_BASE = `${location.origin}/plugins/cloudcli`;
+const API_BASE = `${location.origin}/plugins/cloudcli/_control`;
 const token = new URLSearchParams(location.search).get('token') || '';
 let pollTimer = null;
 let installPoll = null;
@@ -565,17 +539,20 @@ async function cloudcliAction(path, label) {
   refresh();
 }
 
-function openCloudcli() {
-  const url = $('v-url').querySelector('a')?.dataset.open;
+function openWorkbench(url, title) {
   if (!url) return toast('CloudCLI 尚未运行', 'err');
-  $('workspace-url').textContent = url;
-  $('workspace-frame').src = url;
-  $('workspace').classList.add('open');
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'LWT_OPEN_WORKBENCH', pluginId: 'cloudcli', url, title }, '*');
+    return;
+  }
+  window.location.href = url;
 }
 
-function closeWorkspace() {
-  $('workspace').classList.remove('open');
-  $('workspace-frame').src = 'about:blank';
+function openCloudcli() {
+  const direct = $('v-url').querySelector('a')?.dataset.open;
+  if (!direct) return toast('CloudCLI 尚未运行', 'err');
+  // 默认走当前 LWT 容器的同源子路径反代，彻底隔离多容器端口并支持工作台增强注入
+  openWorkbench('/plugins/cloudcli/web/', 'CloudCLI 工作台');
 }
 
 async function probeCapabilities() {
@@ -619,19 +596,11 @@ $('btn-capabilities').onclick = probeCapabilities;
 $('btn-run').onclick = runAgent;
 $('btn-agent-repair').onclick = () => agentAction('/agents/repair');
 $('btn-agent-publish').onclick = () => agentAction('/agents/publish');
-$('btn-ws-close').onclick = closeWorkspace;
-$('btn-ws-reload').onclick = () => {
-  const frame = $('workspace-frame');
-  if (frame.src) frame.src = frame.src;
-};
 document.addEventListener('click', (e) => {
   const open = e.target.closest('a[data-open]');
-  if (open) {
-    e.preventDefault();
-    $('workspace-url').textContent = open.dataset.open;
-    $('workspace-frame').src = open.dataset.open;
-    $('workspace').classList.add('open');
-  }
+  if (!open) return;
+  e.preventDefault();
+  openWorkbench('/plugins/cloudcli/web/', 'CloudCLI 工作台');
 });
 
 window.addEventListener('message', (event) => {
