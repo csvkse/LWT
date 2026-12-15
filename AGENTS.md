@@ -249,6 +249,8 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
     - 视觉与手势留证用 `"runner": "ui-guided"`。
   - 每轮验收产物自动落盘至 `artifacts/live-acceptance/acceptance-<yyyyMMdd-HHmmss>/`（`report.md` / `report.json`，已被 `.gitignore` 忽略）。
 
+- **子路径 Webview 插件交付门禁**：新增此类插件、升级上游前端，或修改其路由、连接与代理时，补齐或更新 `tests/frontend/*.test.mjs` 的行为回归，并在目标环境执行 `UI-03`。自动回归应覆盖挂载路径下的导航与深链接。使用 WebSocket 的插件还需覆盖实际握手、上游收到的路径和 Origin，以及与清单安全策略对应的拒绝分支。浏览器验收需确认连接后页面收到服务端数据。配对与直连分别记录结果。
+
 ---
 
 ## 6. 容器运行时与终端环境防御规范

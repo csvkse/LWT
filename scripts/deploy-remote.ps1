@@ -257,12 +257,40 @@ try {
         Invoke-RemoteScript (Join-Path $PSScriptRoot 'start-existing-containers.sh') ($arguments -split ' ')
     }
 
-    $hostMountSources = @('/data/lwt', '/var/docker', '/var/lib/incus')
-    $sharedMountSources = if ($Mode -eq 'Dev') { @('/data/lwt') } else { $hostMountSources }
+    # Mount topology per target:
+    #   Official Production (prod60): /lwt -> /lwt plus host LWT dir -> /data/lwt
+    #   Dev70 / ProdForDev70:         same host LWT dir -> /data/lwt (no /lwt mount)
+    # Host LWT dir defaults to /mnt/disk1/domains/LWT on prod60 and /data/lwt elsewhere;
+    # LWT_DATA_HOST_DIR overrides both.
+    $isProdOfficial = ($Mode -eq 'Official' -and -not $ProdForDev)
+    $lwtDataHostDir = if ($envMap['LWT_DATA_HOST_DIR']) {
+        $envMap['LWT_DATA_HOST_DIR'].TrimEnd('/')
+    } elseif ($isProdOfficial) {
+        '/mnt/disk1/domains/LWT'
+    } else {
+        '/data/lwt'
+    }
+
+    $hostMountSpecs = if ($isProdOfficial) {
+        @(
+            @{ Source = '/lwt'; Target = '/lwt'; Shared = $true },
+            @{ Source = $lwtDataHostDir; Target = '/data/lwt'; Shared = $true },
+            @{ Source = '/var/docker'; Target = '/var/docker'; Shared = $true },
+            @{ Source = '/var/lib/incus'; Target = '/var/lib/incus'; Shared = $true }
+        )
+    } else {
+        @(
+            @{ Source = $lwtDataHostDir; Target = '/data/lwt'; Shared = $true },
+            @{ Source = '/var/docker'; Target = '/var/docker'; Shared = ($Mode -ne 'Dev') },
+            @{ Source = '/var/lib/incus'; Target = '/var/lib/incus'; Shared = ($Mode -ne 'Dev') }
+        )
+    }
+
+    $sharedMountSources = @($hostMountSpecs | Where-Object { $_.Shared } | ForEach-Object { $_.Source })
 
     function Initialize-ContainerMounts {
         Invoke-ContainerStartupHelper "prepare $($sharedMountSources -join ' ')"
-        Invoke-RemoteSsh "mkdir -p /data/lwt/works /data/lwt/.agents"
+        Invoke-RemoteSsh "mkdir -p ${lwtDataHostDir}/works ${lwtDataHostDir}/.agents"
         if ($ProdForDev) {
             $rawExtra = if ($envMap['EXTRA_MOUNTS']) { $envMap['EXTRA_MOUNTS'] } else { 'linuxwebtool-prodfordev-root:/root' }
             foreach ($m in ($rawExtra -split '[,;]' | Where-Object { $_.Trim() })) {
@@ -275,9 +303,9 @@ try {
     }
 
     function New-ContainerRunCommand([string]$image) {
-        $hostVolumes = foreach ($path in $hostMountSources) {
-            $propagation = if ($path -in $sharedMountSources) { ':rshared' } else { '' }
-            "-v ${path}:${path}$propagation"
+        $hostVolumes = foreach ($spec in $hostMountSpecs) {
+            $propagation = if ($spec.Shared) { ':rshared' } else { '' }
+            "-v $($spec.Source):$($spec.Target)$propagation"
         }
         $internalPort = $webPort
         $network = '--net=host'

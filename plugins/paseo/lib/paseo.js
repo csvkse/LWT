@@ -1,0 +1,302 @@
+'use strict';
+
+/**
+ * Paseo daemon process supervisor.
+ *
+ * Launches `@getpaseo/cli` (`paseo daemon run`) in foreground inside the plugin
+ * volume, keeps a bounded stdout/stderr ring buffer, probes `/api/health`, and
+ * syncs managed settings into `$PASEO_HOME/config.json` via non-destructive
+ * deep merge before every start.
+ *
+ * @module paseo/supervisor
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const { spawn, spawnSync } = require('node:child_process');
+const runtime = require('./runtime');
+const configStore = require('./config');
+const { resolveLib } = require('./runtime-lib');
+const { attachCmdcAuth } = resolveLib('cmdc-auth');
+
+const MAX_LOG_LINES = 400;
+const HEALTH_TIMEOUT_MS = 1500;
+const READY_TIMEOUT_MS = 60 * 1000;
+const MAX_AUTO_RESTARTS = 3;
+const PATH_CANDIDATES = ['/usr/local/sbin', '/usr/local/bin'];
+
+function detectCloudcliVolume() {
+  if (process.env.LWT_VOLUME_CLOUDCLI && fs.existsSync(process.env.LWT_VOLUME_CLOUDCLI)) {
+    return process.env.LWT_VOLUME_CLOUDCLI;
+  }
+  const sibling = path.join(path.dirname(configStore.VOLUME_DIR), 'cloudcli');
+  if (fs.existsSync(sibling)) return sibling;
+  return null;
+}
+
+class PaseoSupervisor {
+  constructor(getConfig) {
+    this.getConfig = getConfig;
+    this.child = null;
+    this.state = 'stopped';
+    this.port = 0;
+    this.lastError = null;
+    this.startedAt = null;
+    this.autoRestarts = 0;
+    this.logs = [];
+    this.stopping = false;
+  }
+
+  log(text) {
+    const lines = String(text).split(/\r?\n/).filter((l) => l.length > 0);
+    this.logs.push(...lines.map((l) => `[${new Date().toISOString()}] ${l}`));
+    if (this.logs.length > MAX_LOG_LINES) this.logs.splice(0, this.logs.length - MAX_LOG_LINES);
+  }
+
+  get pid() {
+    return this.child && this.child.exitCode == null ? this.child.pid : null;
+  }
+
+  url() {
+    if (!this.port) return null;
+    return `http://127.0.0.1:${this.port}`;
+  }
+
+  mcpEndpoint() {
+    if (!this.port) return null;
+    return `http://127.0.0.1:${this.port}/mcp`;
+  }
+
+  publicUrl(host) {
+    if (!this.port) return null;
+    const effective = host || process.env.LWT_HOST_PUBLIC_IP || '127.0.0.1';
+    return `http://${effective}:${this.port}`;
+  }
+
+  buildEnv(config) {
+    const home = runtime.pluginHome();
+    const pHome = runtime.paseoHome();
+    configStore.ensureDir(home);
+    configStore.ensureDir(pHome);
+    configStore.ensureDir(config.workspacesRoot);
+    configStore.ensureDir(config.worktreesRoot);
+
+    const env = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      XDG_DATA_HOME: path.join(home, '.local', 'share'),
+      PASEO_HOME: pHome,
+      PASEO_WEB_UI_ENABLED: config.enableWebUi ? 'true' : 'false',
+      NODE_ENV: 'production'
+    };
+
+    // Ensure managed Node and container agent shims (e.g. cloudcli's claude/codex)
+    // are on PATH so Paseo discovers provider CLIs cleanly.
+    const node = runtime.resolveNode();
+    const userLocalBin = path.join(process.env.HOME || '/root', '.local', 'bin');
+    const pathEntries = (env.PATH || '').split(path.delimiter).filter(Boolean);
+    const prepend = [];
+    for (const dir of [node.bin ? path.dirname(node.bin) : '', userLocalBin, ...PATH_CANDIDATES]) {
+      if (dir && !pathEntries.includes(dir) && fs.existsSync(dir)) {
+        prepend.push(dir);
+      }
+    }
+    if (prepend.length > 0) {
+      env.PATH = [...prepend, ...pathEntries].join(path.delimiter);
+    }
+
+    // Reuse cloudcli's persisted Claude/Codex config directories when present
+    // and not explicitly overridden by extraEnv.
+    const cloudcliVolume = detectCloudcliVolume();
+    if (cloudcliVolume) {
+      const claudeDir = path.join(cloudcliVolume, 'home', '.claude');
+      const codexDir = path.join(cloudcliVolume, 'home', '.codex');
+      if (!env.CLAUDE_CONFIG_DIR && fs.existsSync(claudeDir)) env.CLAUDE_CONFIG_DIR = claudeDir;
+      if (!env.CODEX_HOME && fs.existsSync(codexDir)) env.CODEX_HOME = codexDir;
+    }
+
+    for (const [key, value] of Object.entries(config.extraEnv || {})) {
+      if (typeof value === 'string') env[key] = value;
+    }
+
+    const secrets = configStore.loadSecrets();
+    if (secrets.paseoPassword) env.PASEO_PASSWORD = secrets.paseoPassword;
+    if (secrets.anthropicApiKey) env.ANTHROPIC_API_KEY = secrets.anthropicApiKey;
+    if (secrets.openaiApiKey) env.OPENAI_API_KEY = secrets.openaiApiKey;
+
+    return attachCmdcAuth(env, pHome, { usageHome: home });
+  }
+
+  health() {
+    return new Promise((resolve) => {
+      if (!this.port) return resolve(false);
+      const req = http.get(
+        { host: '127.0.0.1', port: this.port, path: '/api/health', timeout: HEALTH_TIMEOUT_MS },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode === 200);
+        }
+      );
+      req.on('timeout', () => { req.destroy(); resolve(false); });
+      req.on('error', () => resolve(false));
+    });
+  }
+
+  async waitReady() {
+    const deadline = Date.now() + READY_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (this.child && this.child.exitCode != null) return false;
+      if (await this.health()) return true;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return false;
+  }
+
+  async start() {
+    if (this.child && this.child.exitCode == null) {
+      return { ok: true, alreadyRunning: true };
+    }
+    const config = this.getConfig();
+    const entry = runtime.paseoEntry();
+    if (!fs.existsSync(entry)) {
+      this.state = 'missing';
+      this.lastError = `Paseo is not installed (expected ${entry})`;
+      return { ok: false, error: this.lastError };
+    }
+
+    this.state = 'starting';
+    this.lastError = null;
+    this.port = config.paseoPort;
+    this.stopping = false;
+
+    // Non-destructive merge into $PASEO_HOME/config.json before spawning.
+    try {
+      configStore.syncPaseoConfig(config, runtime.paseoHome());
+    } catch (err) {
+      this.log(`[warn] failed to sync paseo config.json: ${err && err.message}`);
+    }
+
+    const env = this.buildEnv(config);
+    const listenAddr = `${config.listenHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0'}:${this.port}`;
+    this.log(`spawning Paseo daemon on ${listenAddr} (PASEO_HOME=${env.PASEO_HOME})`);
+
+    const node = runtime.resolveNode();
+    if (!node.managed) this.log(`[warn] using system Node.js ${node.version}; managed runtime not installed`);
+
+    const child = spawn(node.bin, [entry, 'daemon', 'run'], {
+      cwd: config.workspacesRoot || runtime.currentRoot(),
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    this.child = child;
+
+    child.stdout.on('data', (chunk) => this.log(chunk.toString('utf8')));
+    child.stderr.on('data', (chunk) => this.log(chunk.toString('utf8')));
+    child.on('error', (err) => {
+      this.lastError = String(err && err.message);
+      this.log(`[error] ${this.lastError}`);
+    });
+    child.on('exit', (code, signal) => {
+      this.log(`Paseo daemon exited (code=${code}, signal=${signal || 'none'})`);
+      if (this.child === child) this.child = null;
+      this.state = 'stopped';
+      this.startedAt = null;
+      if (!this.stopping && code !== 0) {
+        this.lastError = `Paseo daemon exited with code ${code}`;
+        if (this.autoRestarts < MAX_AUTO_RESTARTS) {
+          this.autoRestarts += 1;
+          const delay = 1000 * this.autoRestarts;
+          this.log(`[warn] auto-restart ${this.autoRestarts}/${MAX_AUTO_RESTARTS} in ${delay}ms`);
+          setTimeout(() => {
+            this.start().catch((err) => this.log(`[error] auto-restart failed: ${err.message}`));
+          }, delay);
+        }
+      }
+    });
+
+    const ready = await this.waitReady();
+    if (!ready) {
+      this.state = 'unhealthy';
+      this.lastError = 'Paseo daemon did not become healthy at /api/health in time';
+      return { ok: false, error: this.lastError };
+    }
+
+    this.state = 'running';
+    this.startedAt = new Date().toISOString();
+    this.autoRestarts = 0;
+    this.log(`Paseo daemon healthy at ${this.url()}`);
+    return { ok: true, url: this.url(), pid: this.pid };
+  }
+
+  async stop() {
+    const child = this.child;
+    if (!child || child.exitCode != null) {
+      this.state = 'stopped';
+      return { ok: true, alreadyStopped: true };
+    }
+    this.stopping = true;
+    try { child.kill('SIGTERM'); } catch { /* gone */ }
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && child.exitCode == null) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (child.exitCode == null) {
+      try { child.kill('SIGKILL'); } catch { /* gone */ }
+    }
+    this.child = null;
+    this.state = 'stopped';
+    this.startedAt = null;
+    this.log('Paseo daemon stopped');
+    return { ok: true };
+  }
+
+  async restart() {
+    await this.stop();
+    this.autoRestarts = 0;
+    return this.start();
+  }
+
+  /** Run `paseo daemon status --json` for structured diagnostics. */
+  probeDaemonStatus() {
+    const entry = runtime.paseoEntry();
+    const node = runtime.resolveNode();
+    if (!node.bin || !fs.existsSync(entry)) {
+      return { ok: false, error: 'Paseo is not installed' };
+    }
+    const res = spawnSync(node.bin, [entry, 'daemon', 'status', '--json'], {
+      env: { ...process.env, PASEO_HOME: runtime.paseoHome() },
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true
+    });
+    if (res.status !== 0) {
+      return { ok: false, error: (res.stderr || res.stdout || '').trim() || `exit ${res.status}` };
+    }
+    try {
+      return { ok: true, status: JSON.parse(res.stdout) };
+    } catch {
+      return { ok: true, raw: (res.stdout || '').trim() };
+    }
+  }
+
+  describe() {
+    return {
+      state: this.state,
+      pid: this.pid,
+      port: this.port,
+      url: this.url(),
+      publicUrl: this.publicUrl(process.env.LWT_HOST_PUBLIC_IP || ''),
+      mcpEndpoint: this.mcpEndpoint(),
+      paseoHome: runtime.paseoHome(),
+      startedAt: this.startedAt,
+      lastError: this.lastError,
+      logTail: this.logs.slice(-80)
+    };
+  }
+}
+
+module.exports = { PaseoSupervisor, detectCloudcliVolume };

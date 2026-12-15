@@ -1,0 +1,213 @@
+{
+  "manifestVersion": 3,
+  "id": "paseo",
+  "name": "Paseo 远程 Agent 工作台",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "自托管 Paseo 桥接插件：在插件数据卷内在线安装 Node 运行时与 @getpaseo/cli，非破坏性合并 config.json，支持多 Agent 编排、Git Worktree、MCP Server 与同源子路径 Web UI",
+  "icon": "🧭",
+  "profile": "Resident",
+  "runtime": "Bash",
+  "entrypoint": "hooks/boot.sh",
+  "source": "package",
+  "target": "container",
+  "network": {
+    "mode": "port",
+    "port": 18088,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "extraPorts": [
+      { "name": "web", "port": 18089, "env": "PASEO_WEB_PORT" }
+    ]
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "paseo-web",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true,
+    "volumeRefs": [
+      "cloudcli"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Paseo 控制台",
+    "icon": "🧭"
+  },
+  "dependencies": [
+    {
+      "id": "bash",
+      "name": "Bash 解释器",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "常驻镜像已内置 /bin/bash，用于引导桥接进程",
+      "probe": {
+        "command": "bash",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache bash",
+        "debian": "apt update && apt install -y bash",
+        "rhel": "dnf install -y bash"
+      }
+    },
+    {
+      "id": "node-runtime",
+      "name": "Node.js 运行时（插件自管，在线安装）",
+      "scope": "container",
+      "kind": "runner",
+      "required": false,
+      "recommended": true,
+      "description": "由插件在数据卷内安装，不依赖镜像；缺失时桥接仍可启动并引导安装",
+      "probe": {
+        "command": "node",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "打开插件控制台的「运行时」面板，点击安装（自动下载 Node.js 22 musl 版）",
+        "debian": "打开插件控制台的「运行时」面板，点击安装（自动下载 Node.js 22 musl 版）",
+        "rhel": "打开插件控制台的「运行时」面板，点击安装（自动下载 Node.js 22 musl 版）"
+      }
+    }
+  ],
+  "layout": {
+    "sourceEntry": "hooks/boot.sh",
+    "targetArtifact": "lib/bridge.js",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "Interpreted",
+    "protocol": "Http",
+    "language": "sh"
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "paseo-bridge": {
+        "description": "Paseo 运行时安装、配置合并、Daemon 守护与同源 Web UI 代理",
+        "operations": [
+          "health",
+          "status",
+          "config/get",
+          "config/set",
+          "paseo-config/get",
+          "paseo-config/set",
+          "install",
+          "install/status",
+          "start",
+          "stop",
+          "restart",
+          "daemon/status"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "2000m",
+      "memory": "1536Mi",
+      "pids": 400
+    },
+    "requests": {
+      "cpu": "200m",
+      "memory": "256Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "customActions": [
+    {
+      "action": "status",
+      "label": "运行时诊断",
+      "icon": "🩺"
+    }
+  ],
+  "permissions": [
+    "network:listen",
+    "process:spawn"
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "paseoVersion": { "type": "string", "title": "Paseo 版本", "default": "0.21.3" },
+      "npmRegistry": { "type": "string", "title": "NPM 镜像源", "default": "https://registry.npmmirror.com" },
+      "listenHost": { "type": "string", "title": "监听地址", "enum": ["127.0.0.1", "0.0.0.0"], "default": "0.0.0.0", "x-restart-required": true },
+      "autoStartPaseo": { "type": "boolean", "title": "随桥接自动启动 Paseo", "default": true },
+      "enableWebUi": { "type": "boolean", "title": "启用内置 Web UI", "default": true, "x-restart-required": true },
+      "enableRelay": { "type": "boolean", "title": "启用官方 Relay 中继", "default": false, "x-restart-required": true },
+      "enableMcp": { "type": "boolean", "title": "启用内部 MCP 注入", "default": true, "x-restart-required": true },
+      "enableMcpServer": { "type": "boolean", "title": "对外暴露 MCP Server (/mcp)", "default": false, "x-restart-required": true },
+      "idleRuntimeCleanup": { "type": "boolean", "title": "回收空闲 Agent 进程", "default": true, "x-restart-required": true },
+      "resumeOnStartup": { "type": "boolean", "title": "启动时恢复 Agent 会话", "default": true, "x-restart-required": true },
+      "paseoPassword": { "type": "string", "title": "Paseo 访问密码", "x-secret": true, "x-restart-required": true },
+      "anthropicApiKey": { "type": "string", "title": "Anthropic API Key", "x-secret": true, "x-restart-required": true },
+      "openaiApiKey": { "type": "string", "title": "OpenAI API Key", "x-secret": true, "x-restart-required": true }
+    }
+  }
+}

@@ -41,12 +41,13 @@ type Config struct {
 
 // Server owns the store, settings and job registry.
 type Server struct {
-	cfg      Config
-	store    *store.Store
-	mu       sync.RWMutex
-	settings store.Settings
-	jobs     *jobRegistry
-	plans    *planCache
+	cfg        Config
+	store      *store.Store
+	mu         sync.RWMutex
+	providerMu sync.Mutex
+	settings   store.Settings
+	jobs       *jobRegistry
+	plans      *planCache
 }
 
 // New builds a server and loads settings.
@@ -107,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /providers/{id}", s.auth(s.handleDeleteProvider))
 	mux.HandleFunc("POST /providers/{id}/preview", s.auth(s.handleProviderPreview))
 	mux.HandleFunc("POST /providers/{id}/activate", s.auth(s.handleProviderActivate))
+	mux.HandleFunc("POST /providers/{id}/deactivate", s.auth(s.handleProviderDeactivate))
 
 	mux.HandleFunc("GET /jobs", s.auth(s.handleJobs))
 	mux.HandleFunc("GET /jobs/{id}", s.auth(s.handleJob))
@@ -263,6 +265,8 @@ type ConfigPatch struct {
 }
 
 func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
+	s.providerMu.Lock()
+	defer s.providerMu.Unlock()
 	var patch ConfigPatch
 	if err := decodeBody(r, &patch); err != nil {
 		writeErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())

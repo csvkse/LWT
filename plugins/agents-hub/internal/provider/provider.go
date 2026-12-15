@@ -1,12 +1,13 @@
 // Package provider keeps named model endpoints and renders them into each
 // coding agent's own configuration file.
 //
-// The three agents read completely different formats, so the hub holds one
-// provider record and three small renderers:
+// Agent configuration formats are handled by the target-specific renderers:
 //
 //	Claude Code  ~/.claude/settings.json   env.ANTHROPIC_BASE_URL / AUTH_TOKEN / model
 //	Codex        ~/.codex/config.toml     [model_providers.<id>] base_url / wire_api
 //	OpenCode     ~/.config/opencode/opencode.json  provider.<id>.{npm,options,models}
+//	Command Code ~/.commandcode/providers.json   provider.<id> with a key reference
+//	DSH          config.json plus a sibling secrets.json
 //
 // Only the non-secret half (base URL, model names, provider id) lives in
 // settings.json; the API key goes to secrets.json and is written into the target
@@ -18,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -41,6 +43,8 @@ type Profile struct {
 	ContextWindow int `json:"contextWindow,omitempty"`
 	// Agents lists which agents this profile is rendered into.
 	Agents []string `json:"agents"`
+	KeyEnv string   `json:"keyEnv,omitempty"`
+	Type   string   `json:"type,omitempty"`
 }
 
 // Agent ids the renderer supports.
@@ -48,6 +52,7 @@ const (
 	AgentClaude   = "claude"
 	AgentCodex    = "codex"
 	AgentOpencode = "opencode"
+	AgentCmdc     = "cmdc"
 	// AgentDsh is the DeepSeek workbench plugin. Unlike the three CLIs above it
 	// keeps its own config.json under the plugin volume, and the API key lives in
 	// a separate secrets.json next to it.
@@ -79,6 +84,7 @@ func DefaultTargets(home string) TargetSet {
 		AgentClaude:   filepath.Join(home, ".claude", "settings.json"),
 		AgentCodex:    filepath.Join(home, ".codex", "config.toml"),
 		AgentOpencode: filepath.Join(home, ".config", "opencode", "opencode.json"),
+		AgentCmdc:     filepath.Join(home, ".commandcode", "providers.json"),
 		AgentDsh:      dsh,
 	}
 }
@@ -98,6 +104,8 @@ func SupportedAgents() []string {
 
 // Normalize validates a profile and fills defaults. It returns a user-facing
 // error rather than panicking so the HTTP layer can answer 400.
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 func Normalize(p Profile) (Profile, error) {
 	p.ID = strings.TrimSpace(p.ID)
 	p.Label = strings.TrimSpace(p.Label)
@@ -105,6 +113,19 @@ func Normalize(p Profile) (Profile, error) {
 	p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	p.Model = strings.TrimSpace(p.Model)
 	p.SmallModel = strings.TrimSpace(p.SmallModel)
+	p.KeyEnv = strings.TrimSpace(p.KeyEnv)
+	if p.Type == "" {
+		p.Type = "custom"
+	}
+	if p.Type != "custom" && p.Type != "official_api_key" {
+		return p, fmt.Errorf("unsupported profile type")
+	}
+	if p.KeyEnv != "" && !envName.MatchString(p.KeyEnv) {
+		return p, fmt.Errorf("keyEnv must be an environment variable name")
+	}
+	if strings.EqualFold(p.KeyEnv, "COMMAND_CODE_API_KEY") {
+		return p, fmt.Errorf("COMMAND_CODE_API_KEY is reserved for official Command Code authentication")
+	}
 
 	if p.ID == "" {
 		return p, fmt.Errorf("id is required")
@@ -120,18 +141,19 @@ func Normalize(p Profile) (Profile, error) {
 	switch p.Kind {
 	case "":
 		p.Kind = "anthropic"
-	case "anthropic", "openai":
+	case "anthropic", "openai", "openai-responses":
 	default:
-		return p, fmt.Errorf("kind must be 'anthropic' or 'openai', got %q", p.Kind)
+		return p, fmt.Errorf("unsupported protocol")
 	}
-	if !strings.HasPrefix(p.BaseURL, "http://") && !strings.HasPrefix(p.BaseURL, "https://") {
+	if p.Type == "official_api_key" {
+		if p.BaseURL != "" || p.KeyEnv != "" {
+			return p, fmt.Errorf("official API keys do not accept a custom endpoint or key reference")
+		}
+	} else if !strings.HasPrefix(p.BaseURL, "http://") && !strings.HasPrefix(p.BaseURL, "https://") {
 		return p, fmt.Errorf("baseUrl must start with http:// or https://")
 	}
-	if p.Model == "" {
+	if p.Type == "custom" && p.Model == "" {
 		return p, fmt.Errorf("model is required")
-	}
-	if len(p.Agents) == 0 {
-		p.Agents = SupportedAgents()
 	}
 	seen := map[string]struct{}{}
 	agents := make([]string, 0, len(p.Agents))
@@ -147,6 +169,12 @@ func Normalize(p Profile) (Profile, error) {
 		agents = append(agents, agent)
 	}
 	sort.Strings(agents)
+	if len(agents) > 1 {
+		return p, fmt.Errorf("a provider can target only one agent")
+	}
+	if len(agents) == 1 && agents[0] != AgentCmdc && (p.Kind == "openai-responses" || p.KeyEnv != "") {
+		return p, fmt.Errorf("this protocol or key reference requires cmdc")
+	}
 	p.Agents = agents
 	return p, nil
 }
@@ -166,9 +194,85 @@ func Render(agent string, profile Profile, apiKey string, existing []byte) ([]by
 		return renderOpenCode(profile, apiKey, existing)
 	case AgentDsh:
 		return renderDsh(profile, apiKey, existing)
+	case AgentCmdc:
+		return renderCmdc(profile, apiKey, existing)
 	default:
 		return nil, fmt.Errorf("unsupported agent %q", agent)
 	}
+}
+
+func renderCmdc(p Profile, apiKey string, existing []byte) ([]byte, error) {
+	if apiKey != "" && p.KeyEnv == "" {
+		return nil, fmt.Errorf("cmdc requires an environment variable reference for gateway keys")
+	}
+	root := map[string]any{}
+	if len(existing) > 0 {
+		if err := json.Unmarshal(existing, &root); err != nil || root == nil {
+			return nil, fmt.Errorf("existing providers.json must be a JSON object")
+		}
+	}
+	providers := map[string]any{}
+	if current, exists := root["provider"]; exists {
+		var ok bool
+		providers, ok = current.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("existing providers.json has an invalid provider map")
+		}
+	}
+	entry := map[string]any{}
+	if current, exists := providers[p.ID]; exists {
+		var ok bool
+		entry, ok = current.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("existing cmdc provider entry is invalid")
+		}
+	}
+	wire := "openai-completions"
+	if p.Kind == "anthropic" {
+		wire = "anthropic-messages"
+	} else if p.Kind == "openai-responses" {
+		wire = p.Kind
+	}
+	entry["name"], entry["api"], entry["baseURL"] = p.Label, wire, p.BaseURL
+	entry["apiKey"] = false
+	if p.KeyEnv != "" {
+		entry["apiKey"] = "$" + p.KeyEnv
+	}
+	models, _ := entry["models"].(map[string]any)
+	if models == nil {
+		models = map[string]any{}
+	}
+	model, _ := models[p.Model].(map[string]any)
+	if model == nil {
+		model = map[string]any{}
+	}
+	model["api"] = wire
+	if p.ContextWindow > 0 {
+		model["contextWindow"] = p.ContextWindow
+	}
+	models[p.Model] = model
+	entry["models"] = models
+	providers[p.ID] = entry
+	root["provider"] = providers
+	return marshalIndent(root)
+}
+
+func RenderCmdcAuth(apiKey string) ([]byte, error) {
+	if apiKey == "" {
+		return nil, fmt.Errorf("an official API key is required")
+	}
+	return marshalIndent(map[string]string{"apiKey": apiKey})
+}
+
+func HasCmdcProvider(content []byte, id string) bool {
+	var config struct {
+		Provider map[string]json.RawMessage `json:"provider"`
+	}
+	if json.Unmarshal(content, &config) != nil {
+		return false
+	}
+	_, exists := config.Provider[id]
+	return exists
 }
 
 // renderClaude merges into settings.json's env block.

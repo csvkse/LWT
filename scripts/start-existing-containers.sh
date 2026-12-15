@@ -4,7 +4,7 @@ set -eu
 prepare_mounts() {
     for path do
         case "$path" in
-            /data/lwt|/lwt|/var/docker|/var/lib/incus) ;;
+            /data/lwt|/lwt|/mnt/disk1/domains/LWT|/var/docker|/var/lib/incus) ;;
             *) echo "Unexpected shared mount source: $path" >&2; return 1 ;;
         esac
 

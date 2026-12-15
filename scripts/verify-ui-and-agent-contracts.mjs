@@ -229,6 +229,8 @@ function verifyPluginIframeBridge() {
 const PLUGIN_LOAD_SMOKE = [
   ['plugins', 'cloudcli', 'lib', 'cloudcli.js'],
   ['plugins', 'cloudcli', 'lib', 'config.js'],
+  ['plugins', 'paseo', 'lib', 'paseo.js'],
+  ['plugins', 'paseo', 'lib', 'config.js'],
   ['plugins', 'dsh', 'lib', 'config.js'],
   ['plugins', 'dsh', 'lib', 'service.js'],
   ['plugins', 'web-vscode', 'lib', 'config.js'],
@@ -252,6 +254,53 @@ function verifyPluginModuleLoads() {
   }
 }
 
+// ------------------------------------------- 6. dsh workspace HOME boundary
+/**
+ * dsh's HOME must be the platform-projected shared workspaces root, never a
+ * volume-internal sibling directory: work done under the latter is invisible in
+ * /data/lwt/works and dies with the volume. The manifest must also mark the
+ * setting restart-gated, otherwise a change never reaches the running process.
+ */
+function verifyDshWorkspaceHomeContract() {
+  console.log('[6] DSH 工作区 HOME 边界');
+  const serviceFile = path.join(ROOT, 'plugins', 'dsh', 'lib', 'service.js');
+  const manifestFile = path.join(ROOT, 'plugins', 'dsh', 'plugin.json');
+
+  if (!fs.existsSync(serviceFile)) {
+    fail('plugins/dsh/lib/service.js', '文件不存在');
+  } else {
+    const source = fs.readFileSync(serviceFile, 'utf8');
+    check(
+      'dsh HOME 不再由卷内 ../home 推导',
+      !/path\.join\([^)]*'\.\.'[^)]*'home'/.test(source),
+      'service.js 仍从卷内同级 home 目录推导 HOME，工作区会落在共享树之外',
+    );
+    check(
+      'dsh HOME 绑定 config.workspacesRoot',
+      /HOME:\s*config\.workspacesRoot/.test(source),
+      'service.js 未把 HOME 设置为 config.workspacesRoot',
+    );
+  }
+
+  if (!fs.existsSync(manifestFile)) {
+    fail('plugins/dsh/plugin.json', '文件不存在');
+    return;
+  }
+  let manifest = null;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  } catch (error) {
+    fail('plugins/dsh/plugin.json', `JSON 解析失败：${error && error.message ? error.message : String(error)}`);
+    return;
+  }
+  const property = manifest?.configSchema?.properties?.workspacesRoot;
+  check(
+    'workspacesRoot 标记 x-restart-required',
+    Boolean(property) && property['x-restart-required'] === true,
+    'plugin.json 的 configSchema.properties.workspacesRoot 缺少 "x-restart-required": true',
+  );
+}
+
 // The agents module is CommonJS and resolves the shared runtime library from
 // the repo; importing it is enough, no container runtime is started.
 
@@ -260,6 +309,7 @@ verifyEnhancerAtoms();
 verifyAgentShims();
 verifyPluginIframeBridge();
 verifyPluginModuleLoads();
+verifyDshWorkspaceHomeContract();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);
