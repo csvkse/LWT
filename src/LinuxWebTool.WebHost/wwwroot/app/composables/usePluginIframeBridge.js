@@ -30,7 +30,11 @@ export function usePluginIframeBridge({
     }
     if (data.type === 'LWT_OPEN_WORKBENCH' && data.url) {
       if (typeof onOpenWorkbench === 'function') {
-        onOpenWorkbench({ url: String(data.url), title: data.title ? String(data.title) : '' });
+        onOpenWorkbench({
+          url: String(data.url),
+          title: data.title ? String(data.title) : '',
+          auto: Boolean(data.auto),
+        });
       }
     }
   }

@@ -36,7 +36,7 @@ func TestNormalizeRequiresScheme(t *testing.T) {
 	}
 }
 
-func TestNormalizeDefaultsAgentsAndKind(t *testing.T) {
+func TestNormalizeKeepsDraftAndDefaultsKind(t *testing.T) {
 	p := Profile{ID: "gw", BaseURL: "https://example.com", Model: "m"}
 	got, err := Normalize(p)
 	if err != nil {
@@ -45,8 +45,29 @@ func TestNormalizeDefaultsAgentsAndKind(t *testing.T) {
 	if got.Kind != "anthropic" {
 		t.Errorf("kind = %q, want anthropic", got.Kind)
 	}
-	if len(got.Agents) != 4 {
-		t.Errorf("agents = %v, want all four", got.Agents)
+	if got.Agents == nil || len(got.Agents) != 0 {
+		t.Errorf("agents = %#v, want an empty array", got.Agents)
+	}
+}
+
+func TestNormalizeRejectsMultipleTargets(t *testing.T) {
+	if _, err := Normalize(baseProfile()); err == nil {
+		t.Fatal("multiple targets accepted")
+	}
+}
+
+func TestRenderCmdcDirect(t *testing.T) {
+	p := baseProfile()
+	p.Kind = "openai-responses"
+	p.KeyEnv = "TEST_GATEWAY_KEY"
+	out, err := Render("cmdc", p, "", []byte(`{"provider":{"manual":{"baseURL":"https://example.com"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{`"manual"`, `"openai-responses"`, `"$TEST_GATEWAY_KEY"`, p.Model} {
+		if !strings.Contains(string(out), expected) {
+			t.Errorf("missing %q in %s", expected, out)
+		}
 	}
 }
 

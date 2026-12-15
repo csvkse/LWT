@@ -336,6 +336,116 @@ func TestProviderActivationRequiresWrites(t *testing.T) {
 	}
 }
 
+func TestSingleTargetProviderSwitch(t *testing.T) {
+	srv, _ := newTestServer(t)
+	dir := t.TempDir()
+	cmdc := filepath.Join(dir, "providers.json")
+	dsh := filepath.Join(dir, "dsh", "config.json")
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{
+		"allowWrites": true, "confirm": true,
+		"providerTargets": map[string]string{"cmdc": cmdc, "dsh": dsh},
+	})
+	save := func(id string, agents []string, key string, want int) {
+		t.Helper()
+		code, body := do(t, srv, http.MethodPut, "/providers/"+id, map[string]any{
+			"id": id, "kind": "openai", "baseUrl": "https://example.com/v1",
+			"model": id, "agents": agents, "apiKey": key, "confirm": true,
+		})
+		if code != want {
+			t.Fatalf("save %s = %d: %v", id, code, body)
+		}
+	}
+	save("draft", []string{}, "", http.StatusOK)
+	save("multi", []string{"cmdc", "dsh"}, "", http.StatusBadRequest)
+	if code, body := do(t, srv, http.MethodPost, "/providers/draft/activate", map[string]any{"confirm": true}); code != http.StatusBadRequest {
+		t.Fatalf("apply draft = %d: %v", code, body)
+	}
+	for _, data := range []struct{ id, target string }{{"a", "cmdc"}, {"d", "dsh"}, {"b", "cmdc"}} {
+		save(data.id, []string{data.target}, "", http.StatusOK)
+		if _, err := srv.applyProvider(t.Context(), data.id, data.target, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if active := srv.Settings().ActiveByAgent; active["cmdc"] != "b" || active["dsh"] != "d" {
+		t.Fatalf("unexpected active providers: %v", active)
+	}
+	old, err := os.ReadFile(dsh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(dsh), "secrets.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	save("broken", []string{"dsh"}, "synthetic-key", http.StatusOK)
+	if _, err := srv.applyProvider(t.Context(), "broken", "dsh", ""); err == nil {
+		t.Fatal("DSH activation unexpectedly succeeded with an invalid secrets file")
+	}
+	current, err := os.ReadFile(dsh)
+	if err != nil || string(current) != string(old) || srv.Settings().ActiveByAgent["dsh"] != "d" {
+		t.Fatal("failed activation changed the previous DSH configuration or active provider")
+	}
+	if _, err := srv.deactivateProvider(t.Context(), "b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cmdc); !os.IsNotExist(err) || srv.Settings().ActiveByAgent["cmdc"] != "" {
+		t.Fatal("deactivation did not restore the original cmdc state")
+	}
+}
+
+func TestOfficialCmdcProfileAppliesAndRestoresNativeAuth(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	auth := cmdcAuthPath()
+	if err := os.MkdirAll(filepath.Dir(auth), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"apiKey":"original-synthetic-key","userName":"original-user"}`)
+	if err := os.WriteFile(auth, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+	code, body := do(t, srv, http.MethodPut, "/providers/official", map[string]any{
+		"id": "official", "type": "official_api_key", "agents": []string{"cmdc"},
+		"apiKey": "synthetic-official-key", "confirm": true,
+	})
+	if code != http.StatusOK || strings.Contains(mustJSON(t, body), "synthetic-official-key") {
+		t.Fatalf("official save failed or echoed the key: %d", code)
+	}
+	if _, err := srv.applyProvider(t.Context(), "official", "cmdc", ""); err != nil {
+		t.Fatal(err)
+	}
+	if srv.Settings().ActiveByAgent["cmdc"] != "official" {
+		t.Fatal("official cmdc profile was not activated")
+	}
+	native, err := os.ReadFile(auth)
+	if err != nil || !strings.Contains(string(native), "synthetic-official-key") ||
+		strings.Contains(string(native), "original-user") {
+		t.Fatal("native credential was not replaced or retained stale account metadata")
+	}
+	code, preview := do(t, srv, http.MethodPost, "/providers/official/preview", nil)
+	if code != http.StatusOK || strings.Contains(mustJSON(t, preview), "synthetic-official-key") {
+		t.Fatal("official preview failed or leaked the key")
+	}
+	if _, err := srv.deactivateProvider(t.Context(), "official"); err != nil {
+		t.Fatal(err)
+	}
+	native, err = os.ReadFile(auth)
+	if err != nil || string(native) != string(original) {
+		t.Fatal("native credential was not restored")
+	}
+	code, body = do(t, srv, http.MethodPut, "/providers/codex-official", map[string]any{
+		"id": "codex-official", "type": "official_api_key", "agents": []string{"codex"},
+		"apiKey": "synthetic-codex-key", "confirm": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("save codex official profile: %d", code)
+	}
+	code, body = do(t, srv, http.MethodPost, "/providers/codex-official/activate", map[string]any{"confirm": true})
+	if code != http.StatusConflict || !strings.Contains(mustJSON(t, body), "OFFICIAL_LAUNCH_UNSUPPORTED") {
+		t.Fatalf("official activation = %d: %v", code, body)
+	}
+}
+
 func mustJSON(t *testing.T, value any) string {
 	t.Helper()
 	raw, err := json.Marshal(value)

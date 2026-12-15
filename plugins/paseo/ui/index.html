@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Paseo 控制台 · LinuxWebTool</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0f172a;
+      --panel-2: #111c30;
+      --border: rgba(56, 189, 248, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      height: 100vh;
+      overflow: hidden;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.12), transparent 60%), var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      font-size: 13px;
+    }
+    .shell { display: flex; flex-direction: column; height: 100vh; min-height: 0; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 14px 20px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+    }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.3px; }
+    header .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+      background: linear-gradient(135deg, rgba(56,189,248,0.25), rgba(167,139,250,0.25));
+      border: 1px solid var(--border); font-size: 16px; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    main { flex: 1 1 auto; min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.05fr); gap: 14px; padding: 14px 20px; }
+    @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
+    .col { min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding-right: 4px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
+    button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); color: var(--text); padding: 7px 12px; transition: all 0.15s ease; }
+    button:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(16,185,129,0.18)); border-color: rgba(56,189,248,0.5); color: #e0f2fe; }
+    button.danger { border-color: rgba(244,63,94,0.45); color: #fecdd3; }
+    input, select, textarea {
+      width: 100%; font: inherit; color: var(--text); background: #0a1220;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px; padding: 7px 10px;
+    }
+    textarea.code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px; line-height: 1.5; min-height: 200px; resize: vertical;
+    }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--cyan); }
+    label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; letter-spacing: 0.3px; }
+    .field { margin-bottom: 11px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin: 10px 0 12px; }
+    .check { display: flex; align-items: center; gap: 7px; color: var(--text); font-size: 12px; cursor: pointer; margin: 0; }
+    .check input[type="checkbox"] { width: auto; accent-color: var(--cyan); margin: 0; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px rgba(16,185,129,0.7); }
+    .dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,0.6); }
+    .dot.err { background: var(--rose); box-shadow: 0 0 8px rgba(244,63,94,0.6); }
+    .dot.busy { background: var(--cyan); animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .kv { display: grid; grid-template-columns: 132px 1fr; gap: 6px 10px; font-size: 12px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+    .progress { height: 7px; border-radius: 999px; background: rgba(148,163,184,0.18); overflow: hidden; margin: 10px 0 6px; }
+    .progress > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--cyan), var(--emerald)); transition: width 0.3s ease; }
+    pre.log {
+      margin: 0; padding: 10px 12px; background: #050a12; border: 1px solid rgba(148,163,184,0.16); border-radius: 10px;
+      color: #9fb3c8; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.55;
+      height: 230px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+    }
+    .hint { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 8px 0 0; }
+    .hint code { background: rgba(148,163,184,0.14); padding: 1px 5px; border-radius: 4px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; padding: 11px 14px; border-radius: 10px;
+      background: #0b1526; border: 1px solid var(--border); box-shadow: 0 12px 40px rgba(0,0,0,0.55); opacity: 0; transform: translateY(10px);
+      transition: all 0.2s ease; pointer-events: none; font-size: 12px; }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.ok { border-color: rgba(16,185,129,0.5); }
+    .toast.err { border-color: rgba(244,63,94,0.5); }
+    a.link { color: var(--cyan); text-decoration: none; }
+    a.link:hover { text-decoration: underline; }
+    .secret-flag { font-size: 11px; color: var(--muted); margin-top: 3px; }
+    .secret-flag.set { color: var(--emerald); }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">🧭</div>
+      <div>
+        <h1>Paseo 远程 Agent 工作台</h1>
+        <div class="sub" id="subtitle">桥接服务连接中…</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="pill"><span class="dot" id="dot-bridge"></span><span id="txt-bridge">桥接</span></span>
+      <span class="pill"><span class="dot" id="dot-runtime"></span><span id="txt-runtime">运行时</span></span>
+      <span class="pill"><span class="dot" id="dot-paseo"></span><span id="txt-paseo">Paseo</span></span>
+      <button id="btn-refresh" title="刷新状态">↻</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="col">
+      <div class="card">
+        <h2>运行时与 Paseo Daemon</h2>
+        <dl class="kv">
+          <dt>Node.js</dt><dd id="v-node">—</dd>
+          <dt>Paseo 版本</dt><dd id="v-version">—</dd>
+          <dt>安装目录</dt><dd id="v-installations">—</dd>
+          <dt>占用空间</dt><dd id="v-size">—</dd>
+          <dt>进程</dt><dd id="v-pid">—</dd>
+          <dt>PASEO_HOME</dt><dd id="v-home">—</dd>
+          <dt>访问地址</dt><dd id="v-url">—</dd>
+          <dt>MCP Endpoint</dt><dd id="v-mcp">—</dd>
+        </dl>
+        <div class="progress" id="install-progress" hidden><i id="install-bar"></i></div>
+        <div class="hint" id="install-hint" hidden></div>
+        <div class="actions">
+          <button id="btn-install" class="primary">📦 安装 / 升级运行时</button>
+          <button id="btn-start">▶ 启动</button>
+          <button id="btn-restart">⟳ 重启</button>
+          <button id="btn-stop" class="danger">■ 停止</button>
+          <button id="btn-open" class="primary">↗ 打开 Paseo Web UI</button>
+        </div>
+        <p class="hint">
+          首次使用请先安装运行时（自动安装 <code>@getpaseo/cli</code> 并修补 Alpine <code>node-pty</code>）。
+          已有 EasyTier 虚拟局域网时默认关闭官方 Relay；开放远程访问前请先在下方设置 <code>PASEO_PASSWORD</code>。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>Paseo Daemon 日志</h2>
+        <pre class="log" id="paseo-log">（暂无日志）</pre>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="card">
+        <h2>核心配置（非破坏性合并至 config.json）</h2>
+        <div class="row">
+          <div class="field">
+            <label>Paseo 版本 (@getpaseo/cli)</label>
+            <input id="f-version" placeholder="0.21.3" />
+          </div>
+          <div class="field">
+            <label>Node.js 版本</label>
+            <input id="f-node-version" placeholder="22.24.0" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>Paseo 端口（18080-18090）</label>
+            <input id="f-port" type="number" min="1024" max="65535" />
+          </div>
+          <div class="field">
+            <label>监听地址</label>
+            <select id="f-host">
+              <option value="0.0.0.0">0.0.0.0（允许局域网/容器端口访问）</option>
+              <option value="127.0.0.1">127.0.0.1（仅容器内同源反代）</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>工作区根目录</label>
+            <input id="f-workspaces" />
+          </div>
+          <div class="field">
+            <label>Git Worktree 目录 (worktrees.root)</label>
+            <input id="f-worktrees" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>Worktree 端口段</label>
+            <input id="f-port-range" placeholder="20000-29999" />
+          </div>
+          <div class="field">
+            <label>日志等级</label>
+            <select id="f-log-level">
+              <option value="info">info（推荐长期运行）</option>
+              <option value="debug">debug</option>
+              <option value="trace">trace（官方默认）</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>npm Registry</label>
+          <input id="f-registry" />
+        </div>
+
+        <div class="checks">
+          <label class="check"><input type="checkbox" id="c-webui" /> 启用内置 Web UI</label>
+          <label class="check"><input type="checkbox" id="c-relay" /> 启用官方 Relay 中继</label>
+          <label class="check"><input type="checkbox" id="c-mcp" /> 启用内部 MCP 注入</label>
+          <label class="check"><input type="checkbox" id="c-mcp-server" /> 对外暴露 MCP Server (/mcp)</label>
+          <label class="check"><input type="checkbox" id="c-tools" /> 启用多 Agent 工具组</label>
+          <label class="check"><input type="checkbox" id="c-browser-tools" /> 启用浏览器工具</label>
+          <label class="check"><input type="checkbox" id="c-idle-cleanup" /> 空闲 Agent 进程回收</label>
+          <label class="check"><input type="checkbox" id="c-resume" /> 启动时恢复 Agent</label>
+          <label class="check"><input type="checkbox" id="c-terminal-hooks" /> 终端 Agent 状态监控</label>
+          <label class="check"><input type="checkbox" id="c-voice" /> 启用语音交互 / 转写</label>
+        </div>
+
+        <div class="field">
+          <label>PASEO_PASSWORD（远程访问密码，写入 secrets.json）</label>
+          <input id="f-paseo-password" type="password" placeholder="设置访问密码后开放局域网访问" autocomplete="off" />
+          <div class="secret-flag" id="flag-paseo-password">未设置</div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>ANTHROPIC_API_KEY（可选）</label>
+            <input id="f-anthropic-key" type="password" placeholder="sk-ant-..." autocomplete="off" />
+            <div class="secret-flag" id="flag-anthropic-key">未设置</div>
+          </div>
+          <div class="field">
+            <label>OPENAI_API_KEY（可选）</label>
+            <input id="f-openai-key" type="password" placeholder="sk-..." autocomplete="off" />
+            <div class="secret-flag" id="flag-openai-key">未设置</div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="btn-save" class="primary">💾 保存配置</button>
+          <button id="btn-reload">↺ 重新载入</button>
+        </div>
+        <p class="hint">
+          保存时会以深度合并方式更新 <code>$PASEO_HOME/config.json</code>，不会覆盖你在下方自定义的
+          <code>agents.providers</code>、<code>daemon.agentProfiles</code> 或插件设置。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>高级配置（$PASEO_HOME/config.json）</h2>
+        <textarea id="paseo-json" class="code" spellcheck="false">{}</textarea>
+        <div class="actions">
+          <button id="btn-json-load">↺ 载入 config.json</button>
+          <button id="btn-tpl-provider">+ 自定义 Provider 模板</button>
+          <button id="btn-tpl-profiles">+ 角色预设模板</button>
+          <button id="btn-json-save" class="primary">💾 保存并重启 Paseo</button>
+        </div>
+        <p class="hint">
+          可直接在此维护自定义 <code>agents.providers</code>（如多套 Claude API / ACP 适配器）与
+          <code>daemon.agentProfiles</code>（架构师 / 开发者 / 审核者角色预设）。
+        </p>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+const API_BASE = `${location.origin}/plugins/paseo/_control`;
+const token = new URLSearchParams(location.search).get('token') || '';
+let pollTimer = null;
+let installPoll = null;
+let initialAutoChecked = false;
+
+const $ = (id) => document.getElementById(id);
+const toastEl = $('toast');
+let toastTimer = null;
+
+function toast(message, kind) {
+  toastEl.textContent = message;
+  toastEl.className = `toast show ${kind || ''}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 4200);
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    cache: 'no-store'
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) {
+    const message = (data && (data.error || data.message)) || `HTTP ${res.status}`;
+    const err = new Error(message);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function fmtBytes(value) {
+  if (!value) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let n = value; let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
+  return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function setDot(id, cls) {
+  $(id).className = `dot ${cls || ''}`;
+}
+
+function renderStatus(data) {
+  $('subtitle').textContent = `桥接 PID ${data.bridge.pid} · 端口 ${data.bridge.port} · Paseo v${data.config.paseoVersion}`;
+
+  setDot('dot-bridge', 'ok');
+  $('txt-bridge').textContent = '桥接在线';
+
+  const nodeOk = Boolean(data.runtime.nodeAvailable);
+  const installed = Boolean(data.runtime.paseoInstalled);
+  setDot('dot-runtime', nodeOk && installed ? 'ok' : 'warn');
+  $('txt-runtime').textContent = !nodeOk ? '无运行时'
+    : !installed ? '待安装' : `Node ${data.runtime.nodeVersion || ''}`.trim();
+
+  const p = data.paseo || {};
+  const pCls = p.state === 'running' ? 'ok' : (p.state === 'starting' ? 'busy' : (p.state === 'unhealthy' || p.state === 'missing' ? 'err' : 'warn'));
+  setDot('dot-paseo', pCls);
+  $('txt-paseo').textContent = `Paseo ${p.state || '未知'}`;
+
+  $('v-node').textContent = nodeOk
+    ? `Node.js ${data.runtime.nodeVersion || ''}（${data.runtime.nodeSource === 'managed' ? '托管' : '系统'}）`
+    : '未检测到 Node.js';
+  $('v-version').textContent = data.runtime.activeVersion || '(未安装)';
+  $('v-installations').textContent = (data.runtime.installations || []).join(', ') || '—';
+  $('v-size').textContent = fmtBytes(data.runtime.sizeBytes);
+  $('v-pid').textContent = p.pid ? `${p.pid} @ 127.0.0.1:${p.port}` : '未运行';
+  $('v-home').textContent = p.paseoHome || '—';
+  const url = p.publicUrl || p.url;
+  $('v-url').innerHTML = url ? `<a class="link" href="#" data-open="${url}">${url}</a>` : '—';
+  $('v-mcp').textContent = data.config.enableMcpServer && p.mcpEndpoint ? p.mcpEndpoint : '（未启用对外 MCP Server）';
+
+  $('paseo-log').textContent = (p.logTail || []).join('\n') || '（暂无日志）';
+  $('paseo-log').scrollTop = $('paseo-log').scrollHeight;
+
+  $('btn-start').disabled = !nodeOk || !installed || p.state === 'running';
+  $('btn-stop').disabled = p.state !== 'running';
+  $('btn-restart').disabled = !nodeOk || !installed;
+  $('btn-open').disabled = p.state !== 'running' || !data.config.enableWebUi;
+  $('btn-install').disabled = !nodeOk || Boolean(data.install && (data.install.state === 'running' || data.install.state === 'queued'));
+
+  if (data.install) renderInstall(data.install);
+
+  if (!initialAutoChecked) {
+    initialAutoChecked = true;
+    if (p.state === 'running' && data.config.enableWebUi) {
+      openWorkbench('/plugins/paseo/web/', 'Paseo 工作台', { auto: true });
+    }
+  }
+}
+
+function renderInstall(job) {
+  const bar = $('install-bar');
+  const wrap = $('install-progress');
+  const hint = $('install-hint');
+  wrap.hidden = false;
+  hint.hidden = false;
+  bar.style.width = `${Math.max(2, job.percent || 0)}%`;
+  const stateText = job.state === 'running' ? `安装中：${job.step}（${job.percent || 0}%）`
+    : job.state === 'succeeded' ? '安装完成' : job.state === 'failed' ? `安装失败：${job.error || ''}` : job.state;
+  hint.textContent = stateText;
+  if (job.state === 'running' || job.state === 'queued') startInstallPoll();
+}
+
+function setSecretFlag(id, isSet) {
+  const el = $(id);
+  el.textContent = isSet ? '已设置（重新填写可覆盖）' : '未设置';
+  el.className = `secret-flag ${isSet ? 'set' : ''}`;
+}
+
+function applyConfig(view) {
+  const cfg = view.config;
+  $('f-version').value = cfg.paseoVersion;
+  $('f-node-version').value = cfg.nodeVersion;
+  $('f-port').value = cfg.paseoPort;
+  $('f-host').value = cfg.listenHost;
+  $('f-workspaces').value = cfg.workspacesRoot;
+  $('f-worktrees').value = cfg.worktreesRoot;
+  $('f-port-range').value = cfg.worktreePortRange || '20000-29999';
+  $('f-log-level').value = cfg.logLevel || 'info';
+  $('f-registry').value = cfg.npmRegistry;
+
+  $('c-webui').checked = Boolean(cfg.enableWebUi);
+  $('c-relay').checked = Boolean(cfg.enableRelay);
+  $('c-mcp').checked = Boolean(cfg.enableMcp);
+  $('c-mcp-server').checked = Boolean(cfg.enableMcpServer);
+  $('c-tools').checked = Boolean(cfg.enableTools);
+  $('c-browser-tools').checked = Boolean(cfg.enableBrowserTools);
+  $('c-idle-cleanup').checked = Boolean(cfg.idleRuntimeCleanup);
+  $('c-resume').checked = Boolean(cfg.resumeOnStartup);
+  $('c-terminal-hooks').checked = Boolean(cfg.enableTerminalAgentHooks);
+  $('c-voice').checked = Boolean(cfg.enableDictation || cfg.enableVoiceMode);
+
+  $('f-paseo-password').value = '';
+  $('f-anthropic-key').value = '';
+  $('f-openai-key').value = '';
+  setSecretFlag('flag-paseo-password', view.secrets.paseoPassword);
+  setSecretFlag('flag-anthropic-key', view.secrets.anthropicApiKey);
+  setSecretFlag('flag-openai-key', view.secrets.openaiApiKey);
+}
+
+async function refresh() {
+  try {
+    renderStatus(await api('/status'));
+  } catch (err) {
+    setDot('dot-bridge', 'err');
+    $('txt-bridge').textContent = '桥接离线';
+    $('subtitle').textContent = `无法连接桥接服务：${err.message}`;
+  }
+}
+
+async function loadConfig() {
+  try {
+    applyConfig(await api('/config'));
+  } catch (err) {
+    toast(`载入配置失败：${err.message}`, 'err');
+  }
+}
+
+async function loadPaseoJson() {
+  try {
+    const res = await api('/paseo-config');
+    $('paseo-json').value = JSON.stringify(res.config || {}, null, 2);
+  } catch (err) {
+    toast(`载入 config.json 失败：${err.message}`, 'err');
+  }
+}
+
+async function saveConfig() {
+  const voice = $('c-voice').checked;
+  const body = {
+    config: {
+      paseoVersion: $('f-version').value.trim() || '0.21.3',
+      nodeVersion: $('f-node-version').value.trim() || '22.24.0',
+      paseoPort: Number($('f-port').value) || 18089,
+      listenHost: $('f-host').value,
+      workspacesRoot: $('f-workspaces').value.trim(),
+      worktreesRoot: $('f-worktrees').value.trim(),
+      worktreePortRange: $('f-port-range').value.trim() || '20000-29999',
+      logLevel: $('f-log-level').value,
+      npmRegistry: $('f-registry').value.trim(),
+      enableWebUi: $('c-webui').checked,
+      enableRelay: $('c-relay').checked,
+      enableMcp: $('c-mcp').checked,
+      enableMcpServer: $('c-mcp-server').checked,
+      enableTools: $('c-tools').checked,
+      enableBrowserTools: $('c-browser-tools').checked,
+      idleRuntimeCleanup: $('c-idle-cleanup').checked,
+      resumeOnStartup: $('c-resume').checked,
+      enableTerminalAgentHooks: $('c-terminal-hooks').checked,
+      enableDictation: voice,
+      enableVoiceMode: voice
+    },
+    secrets: {}
+  };
+  const pwd = $('f-paseo-password').value.trim();
+  if (pwd) body.secrets.paseoPassword = pwd;
+  const ak = $('f-anthropic-key').value.trim();
+  if (ak) body.secrets.anthropicApiKey = ak;
+  const ok = $('f-openai-key').value.trim();
+  if (ok) body.secrets.openaiApiKey = ok;
+
+  try {
+    const res = await api('/config', { method: 'PUT', body });
+    applyConfig(res);
+    toast(res.restartTriggered ? '配置已合并并触发 Paseo 重启' : '配置已保存并合并至 config.json', 'ok');
+    loadPaseoJson();
+    refresh();
+  } catch (err) {
+    toast(`保存失败：${err.message}`, 'err');
+  }
+}
+
+async function savePaseoJson() {
+  let parsed;
+  try {
+    parsed = JSON.parse($('paseo-json').value);
+  } catch (err) {
+    return toast(`JSON 语法错误：${err.message}`, 'err');
+  }
+  try {
+    const res = await api('/paseo-config', { method: 'PUT', body: { config: parsed, restart: true } });
+    $('paseo-json').value = JSON.stringify(res.config, null, 2);
+    toast(res.restartTriggered ? 'config.json 已保存，Paseo 正在重启' : 'config.json 已保存', 'ok');
+    refresh();
+  } catch (err) {
+    toast(`保存 config.json 失败：${err.message}`, 'err');
+  }
+}
+
+function insertTemplate(kind) {
+  let current = {};
+  try { current = JSON.parse($('paseo-json').value || '{}'); } catch { current = {}; }
+  if (kind === 'provider') {
+    current.agents = current.agents || {};
+    current.agents.providers = {
+      ...(current.agents.providers || {}),
+      'claude-custom': {
+        extends: 'claude',
+        label: 'Claude Custom',
+        env: {
+          ANTHROPIC_BASE_URL: 'https://your-api.example.com',
+          ANTHROPIC_AUTH_TOKEN: 'sk-proj-test-secret-key-1234567890'
+        }
+      }
+    };
+  } else if (kind === 'profiles') {
+    current.daemon = current.daemon || {};
+    current.daemon.agentProfiles = current.daemon.agentProfiles || [
+      { id: 'architect', name: '架构设计师', provider: 'claude', systemPrompt: '负责系统架构设计、技术选型和工程规范。' },
+      { id: 'developer', name: '代码开发', provider: 'codex', systemPrompt: '负责代码实现和单元测试。' },
+      { id: 'reviewer', name: '代码审核', provider: 'claude', systemPrompt: '负责独立代码审查和质量验证。' }
+    ];
+  }
+  $('paseo-json').value = JSON.stringify(current, null, 2);
+  toast('已插入模板，请按需修改后点击保存', 'ok');
+}
+
+async function startInstall() {
+  try {
+    await api('/install', { method: 'POST', body: {} });
+    toast('安装任务已启动', 'ok');
+    startInstallPoll();
+    refresh();
+  } catch (err) {
+    toast(`启动安装失败：${err.message}`, 'err');
+  }
+}
+
+function startInstallPoll() {
+  if (installPoll) return;
+  installPoll = setInterval(async () => {
+    try {
+      const job = await api('/install');
+      if (job && job.state) renderInstall(job);
+      if (job && (job.state === 'succeeded' || job.state === 'failed' || job.state === 'interrupted')) {
+        clearInterval(installPoll);
+        installPoll = null;
+        refresh();
+      }
+    } catch {
+      clearInterval(installPoll);
+      installPoll = null;
+    }
+  }, 1500);
+}
+
+async function paseoAction(path, label) {
+  try {
+    await api(path, { method: 'POST', body: {} });
+    toast(`${label}成功`, 'ok');
+  } catch (err) {
+    toast(`${label}失败：${err.message}`, 'err');
+  }
+  refresh();
+}
+
+function openWorkbench(url, title, opts = {}) {
+  if (!url) return opts.auto ? undefined : toast('Paseo 尚未运行', 'err');
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({
+      type: 'LWT_OPEN_WORKBENCH',
+      pluginId: 'paseo',
+      url,
+      title,
+      auto: Boolean(opts.auto)
+    }, '*');
+    return;
+  }
+  if (!opts.auto) window.location.href = url;
+}
+
+function openPaseo() {
+  const direct = $('v-url').querySelector('a')?.dataset.open;
+  if (!direct) return toast('Paseo 尚未运行', 'err');
+  openWorkbench('/plugins/paseo/web/', 'Paseo 工作台');
+}
+
+$('btn-refresh').onclick = refresh;
+$('btn-reload').onclick = () => { loadConfig(); loadPaseoJson(); };
+$('btn-save').onclick = saveConfig;
+$('btn-install').onclick = startInstall;
+$('btn-start').onclick = () => paseoAction('/start', '启动');
+$('btn-stop').onclick = () => paseoAction('/stop', '停止');
+$('btn-restart').onclick = () => paseoAction('/restart', '重启');
+$('btn-open').onclick = openPaseo;
+$('btn-json-load').onclick = loadPaseoJson;
+$('btn-json-save').onclick = savePaseoJson;
+$('btn-tpl-provider').onclick = () => insertTemplate('provider');
+$('btn-tpl-profiles').onclick = () => insertTemplate('profiles');
+
+document.addEventListener('click', (e) => {
+  const open = e.target.closest('a[data-open]');
+  if (!open) return;
+  e.preventDefault();
+  openWorkbench('/plugins/paseo/web/', 'Paseo 工作台');
+});
+
+window.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'LWT_PLUGIN_ENV') {
+    if (event.data.allocatedPort) $('v-pid').dataset.port = event.data.allocatedPort;
+  }
+});
+
+(async function init() {
+  await refresh();
+  await loadConfig();
+  await loadPaseoJson();
+  const job = await api('/install').catch(() => null);
+  if (job && (job.state === 'running' || job.state === 'queued')) startInstallPoll();
+  pollTimer = setInterval(refresh, 5000);
+})();
+</script>
+</body>
+</html>

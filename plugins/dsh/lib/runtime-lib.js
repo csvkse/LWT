@@ -46,6 +46,8 @@ function hasModule(dir, name) {
 function resolveLib(name) {
   const candidates = [];
   if (process.env.LWT_RUNTIME_LIB) candidates.push(process.env.LWT_RUNTIME_LIB);
+  // The credential launcher can be hot-updated independently of the image.
+  if (name === 'cmdc-auth') candidates.push('/app/data/plugins_data/_runtime/lib');
   candidates.push(CONTAINER_LIB);
   candidates.push(repoLib());
 

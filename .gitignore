@@ -44,6 +44,11 @@ docs_secret/
 !/plugins/cloudcli/storage/.gitkeep
 /plugins/cloudcli/run/*
 !/plugins/cloudcli/run/.gitkeep
+# paseo 同上：本地运行会在 storage/ 下生成 secrets.json、runtime/ 与 .paseo/
+/plugins/paseo/storage/*
+!/plugins/paseo/storage/.gitkeep
+/plugins/paseo/run/*
+!/plugins/paseo/run/.gitkeep
 dist/
 *.zip
 __pycache__/

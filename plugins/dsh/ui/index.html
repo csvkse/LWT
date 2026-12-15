@@ -309,6 +309,22 @@ function fmtBytes(n) {
 }
 
 let lastStatus = null;
+let initialAutoChecked = false;
+
+function openWorkbench(url, title, opts = {}) {
+  if (!url) return;
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({
+      type: 'LWT_OPEN_WORKBENCH',
+      pluginId: 'dsh',
+      url,
+      title: title || 'DeepSeek Harness 工作台',
+      auto: Boolean(opts.auto),
+    }, '*');
+    return;
+  }
+  if (!opts.auto) window.location.href = url;
+}
 
 function render(status) {
   lastStatus = status;
@@ -351,6 +367,13 @@ function render(status) {
   $('subtitle').textContent = stateText === '运行中'
     ? `工作台就绪 · PID ${dsh.pid || '—'}`
     : 'DeepSeek Harness 运行时控制台';
+
+  if (!initialAutoChecked) {
+    initialAutoChecked = true;
+    if (dsh.state === 'running') {
+      openWorkbench('/plugins/dsh/', 'DeepSeek Harness 工作台', { auto: true });
+    }
+  }
 }
 
 function renderInstall(job) {
@@ -449,8 +472,8 @@ for (const [id, path] of [['btn-start', '/start'], ['btn-restart', '/restart'], 
 }
 
 $('btn-open').addEventListener('click', () => {
-  // The bridge does not forward the GUI; the platform renders /plugins/dsh/.
-  window.location.href = '/plugins/dsh/';
+  // 默认通过当前 LWT 容器同源子路径反代打开，并通知宿主工作台切入服务页（顶栏保留「返回控制台」）。
+  openWorkbench('/plugins/dsh/', 'DeepSeek Harness 工作台');
 });
 
 $('btn-save').addEventListener('click', async () => {

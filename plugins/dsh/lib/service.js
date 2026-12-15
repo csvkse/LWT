@@ -20,26 +20,32 @@ const runtime = require('./runtime');
 const { resolveLib } = require('./runtime-lib');
 
 const supervisorLib = resolveLib('supervisor');
+const { attachCmdcAuth } = resolveLib('cmdc-auth');
 
 /**
  * Build the environment for the dsh process.
  *
- * HOME points into the volume so profiles, sessions and the browser session key
- * survive restarts and upgrades. A provider key, when configured, is injected
- * here — never written into plugin.json or the manifest.
+ * HOME and USERPROFILE point at the shared workspaces root, so dsh's directory
+ * picker and its default workspace creation land in the same tree the platform
+ * projects (LWT_WORKSPACES_ROOT) instead of a volume-internal home. DSH_HOME and
+ * the XDG config/data dirs stay inside the plugin volume, so credentials,
+ * profiles, sessions and browser state survive restarts without polluting
+ * /data/lwt/works. A provider key, when configured, is injected here — never
+ * written into plugin.json or the manifest.
  */
 function buildEnv(config, secrets) {
-  const home = path.join(process.env.DSH_VOLUME_DIR || runtime.RUNTIME_DIR, '..', 'home');
-  ensureDir(home);
+  const dshHome = config.dshHome
+    || path.join(process.env.DSH_VOLUME_DIR || runtime.RUNTIME_DIR, 'home');
+  ensureDir(dshHome);
   ensureDir(config.workspacesRoot);
 
   const env = {
     ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    XDG_CONFIG_HOME: path.join(home, '.config'),
-    XDG_DATA_HOME: path.join(home, '.local', 'share'),
-    DSH_HOME: config.dshHome || home,
+    HOME: config.workspacesRoot,
+    USERPROFILE: config.workspacesRoot,
+    XDG_CONFIG_HOME: path.join(dshHome, '.config'),
+    XDG_DATA_HOME: path.join(dshHome, '.local', 'share'),
+    DSH_HOME: dshHome,
     NODE_ENV: 'production'
   };
 
@@ -52,7 +58,7 @@ function buildEnv(config, secrets) {
   for (const [key, value] of Object.entries(config.extraEnv || {})) {
     if (typeof value === 'string') env[key] = value;
   }
-  return env;
+  return attachCmdcAuth(env, dshHome);
 }
 
 /**

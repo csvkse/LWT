@@ -275,6 +275,8 @@ function setDot(id, cls) {
   el.className = `dot ${cls || ''}`;
 }
 
+let initialAutoChecked = false;
+
 function renderStatus(data) {
   $('subtitle').textContent = `桥接 PID ${data.bridge.pid} · 端口 ${data.bridge.port} · coderaft ${data.config.coderaftVersion}`;
 
@@ -321,6 +323,13 @@ function renderStatus(data) {
   $('btn-install').disabled = !nodeOk || Boolean(data.install && (data.install.state === 'running' || data.install.state === 'queued'));
 
   if (data.install) renderInstall(data.install);
+
+  if (!initialAutoChecked) {
+    initialAutoChecked = true;
+    if (vs.state === 'running') {
+      openWorkspace('/plugins/web-vscode/', { auto: true });
+    }
+  }
 }
 
 function renderInstall(job) {
@@ -452,13 +461,19 @@ $('btn-open').addEventListener('click', async () => {
   } catch (err) { toast(err.message, 'err'); }
 });
 
-function openWorkspace(url) {
-  if (!url) { toast('IDE 尚未运行', 'err'); return; }
+function openWorkspace(url, opts = {}) {
+  if (!url) return opts.auto ? undefined : toast('IDE 尚未运行', 'err');
   if (window.parent && window.parent !== window) {
-    window.parent.postMessage({ type: 'LWT_OPEN_WORKBENCH', pluginId: 'web-vscode', url, title: 'Web VS Code 工作台' }, '*');
+    window.parent.postMessage({
+      type: 'LWT_OPEN_WORKBENCH',
+      pluginId: 'web-vscode',
+      url,
+      title: 'Web VS Code 工作台',
+      auto: Boolean(opts.auto),
+    }, '*');
     return;
   }
-  window.location.href = url;
+  if (!opts.auto) window.location.href = url;
 }
 
 document.addEventListener('click', (event) => {

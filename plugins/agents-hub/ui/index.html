@@ -47,6 +47,7 @@
     .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .tabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
     .tabs button.active { border-color: var(--cyan); color: var(--cyan); background: rgba(56,189,248,0.1); }
+    [hidden] { display: none !important; }
     .scroll { max-height: 260px; overflow-y: auto; border: 1px solid rgba(148,163,184,0.16); border-radius: 10px; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
     th, td { text-align: left; padding: 6px 9px; border-bottom: 1px solid rgba(148,163,184,0.12); vertical-align: top; }
@@ -162,12 +163,33 @@
       </div>
 
       <div class="card">
-        <h2>模型 Provider（第三方 API）</h2>
+        <h2>模型 Provider</h2>
+        <div class="field">
+          <label for="provider-agent">Agent</label>
+          <select id="provider-agent">
+            <option value="claude">Claude Code</option>
+            <option value="codex">Codex</option>
+            <option value="opencode">OpenCode</option>
+            <option value="cmdc">Command Code (cmdc)</option>
+            <option value="dsh">DSH</option>
+            <option value="">草稿</option>
+            <option value="legacy">旧多目标档案</option>
+          </select>
+        </div>
         <div class="scroll" id="provider-list"><div class="empty">暂无 Provider</div></div>
         <div class="field" style="margin-top:10px">
           <label>ID（写入各 Agent 配置的键，字母数字 - _）</label>
           <input id="p-id" placeholder="custom-gw" />
         </div>
+        <div class="field">
+          <label for="p-type">配置类型</label>
+          <select id="p-type">
+            <option value="custom">自定义 Provider</option>
+            <option value="official_api_key">官方 API Key</option>
+          </select>
+          <p id="p-official-note" class="hint" hidden></p>
+        </div>
+        <div id="p-custom-fields">
         <div class="row">
           <div class="field">
             <label>名称</label>
@@ -178,6 +200,7 @@
             <select id="p-kind">
               <option value="anthropic">anthropic（/v1/messages）</option>
               <option value="openai">openai（/v1/chat/completions）</option>
+              <option value="openai-responses">openai-responses（cmdc）</option>
             </select>
           </div>
         </div>
@@ -201,26 +224,25 @@
             <input id="p-context" type="number" placeholder="1000000" />
           </div>
         </div>
-        <div class="field">
+        </div>
+        <div class="field" id="p-key-field">
           <label>API Key（只写入 provider-secrets.json，不回显）</label>
           <input id="p-key" type="password" placeholder="留空则保留已存的 Key" autocomplete="off" />
         </div>
+        <div class="field" id="p-key-env-field" hidden>
+          <label for="p-key-env">网关密钥环境变量（在 cmdc 启动环境中设置）</label>
+          <input id="p-key-env" placeholder="MY_GATEWAY_API_KEY" autocomplete="off" />
+        </div>
         <div class="field">
-          <label>目标 Agent</label>
-          <div class="actions" id="p-agents" style="margin-top:0">
-            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text);margin:0">
-              <input type="checkbox" data-agent="claude" style="width:auto" checked /><span>claude</span>
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text);margin:0">
-              <input type="checkbox" data-agent="codex" style="width:auto" /><span>codex</span>
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text);margin:0">
-              <input type="checkbox" data-agent="opencode" style="width:auto" /><span>opencode</span>
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text);margin:0">
-              <input type="checkbox" data-agent="dsh" style="width:auto" /><span>dsh</span>
-            </label>
-          </div>
+          <label for="p-agent">目标 Agent</label>
+          <select id="p-agent">
+            <option value="">无目标（草稿）</option>
+            <option value="claude">Claude Code</option>
+            <option value="codex">Codex</option>
+            <option value="opencode">OpenCode</option>
+            <option value="cmdc">Command Code (cmdc)</option>
+            <option value="dsh">DSH</option>
+          </select>
         </div>
         <div class="actions">
           <button id="btn-provider-save-activate" class="primary">⚡ 保存并激活</button>
@@ -230,8 +252,7 @@
         <pre id="provider-out" style="margin-top:10px">（尚未预览）</pre>
         <p class="hint" id="provider-targets">目标路径：解析中…</p>
         <p class="hint">
-          保存只记录 profile 与密钥；点 Provider 卡片上的「激活」才会写入
-          <code>~/.claude/settings.json</code>、<code>~/.codex/config.toml</code>、<code>~/.config/opencode/opencode.json</code>。
+          保存档案后可预览并应用目标配置。cmdc 注册后请在终端通过 <code>/model</code> 或 <code>--model</code> 选择模型。
           写入是增量合并，不会覆盖你手写的其它配置。
         </p>
       </div>
@@ -461,17 +482,31 @@ async function loadConfig() {
 
 // ---------- providers ----------
 
-let providerState = { items: [], active: '' };
+let providerState = { items: [], activeByAgent: {} };
+
+function updateProviderForm() {
+  const agent = $('p-agent').value;
+  const official = $('p-type').value === 'official_api_key';
+  $('p-custom-fields').hidden = official;
+  $('p-official-note').hidden = !official;
+  $('p-official-note').textContent = agent === 'cmdc'
+    ? '应用时备份并替换原生登录凭据。请启动新的 cmdc 会话；终端里的 COMMAND_CODE_API_KEY 仍优先。'
+    : '可以保存官方密钥，此目标尚无 AgentHub 启动入口。';
+  $('p-key-field').hidden = official ? !agent : agent === 'cmdc';
+  $('p-key-env-field').hidden = official || agent !== 'cmdc';
+  $('btn-provider-save-activate').disabled = !agent || (official && agent !== 'cmdc');
+}
 
 async function loadProviders() {
   try {
     const data = await api('/providers');
-    providerState = { items: data.providers || [], active: data.active || '', targets: data.targets || {} };
+    providerState = { items: data.providers || [], activeByAgent: data.activeByAgent || {}, legacy: data.active || '', legacyAgents: data.legacyAgents || [], targets: data.targets || {} };
     renderProviders();
     const t = providerState.targets || {};
     const el = document.getElementById('provider-targets');
     if (el) {
-      const lines = Object.entries(t).map(([a, p]) => `${a} → ${p}`);
+      const agent = $('provider-agent').value;
+      const lines = t[agent] ? [`${agent} → ${t[agent]}`] : [];
       el.textContent = lines.length ? `目标路径：\n${lines.join('\n')}` : '目标路径：未解析';
       el.style.whiteSpace = 'pre-line';
     }
@@ -481,7 +516,12 @@ async function loadProviders() {
 }
 
 function renderProviders() {
-  const items = providerState.items;
+  const agent = $('provider-agent').value;
+  const items = providerState.items.filter((p) => {
+    const targets = p.agents || [];
+    return agent === 'legacy' ? targets.length > 1 :
+      agent ? targets.length === 1 && targets[0] === agent : targets.length === 0;
+  });
   if (items.length === 0) {
     $('provider-list').innerHTML = '<div class="empty">暂无 Provider</div>';
     return;
@@ -489,47 +529,53 @@ function renderProviders() {
   $('provider-list').innerHTML = `<table><thead><tr><th>ID</th><th>协议</th><th>模型</th><th>Agent</th><th>状态</th><th>操作</th></tr></thead><tbody>${
     items.map((p) => `<tr>
       <td class="mono">${esc(p.id)}<br><span style="color:var(--muted);font-size:11px">${esc(p.label || '')}</span></td>
-      <td>${esc(p.kind)}</td>
+      <td>${p.type === 'official_api_key' ? '官方 API Key' : esc(p.kind)}</td>
       <td class="mono">${esc(p.model)}${p.contextWindow ? `<br><span style="color:var(--muted);font-size:11px">${p.contextWindow} tokens</span>` : ''}</td>
       <td class="mono">${esc((p.agents || []).join(', '))}</td>
-      <td>${p.active ? '<span class="tag ok">已激活</span>' : ''}${p.hasKey ? ' <span class="tag info">有 Key</span>' : ' <span class="tag warn">无 Key</span>'}</td>
+      <td>${p.active ? '<span class="tag ok">已应用</span>' : ''}${p.hasKey || p.keyEnv ? ' <span class="tag info">已配置密钥</span>' : ''}${p.type === 'official_api_key' && agent && agent !== 'cmdc' ? ' 待接入启动入口' : ''}</td>
       <td>
-        <button data-act="edit" data-id="${esc(p.id)}">编辑</button>
-        <button data-act="activate" data-id="${esc(p.id)}">激活</button>
-        <button data-act="delete" data-id="${esc(p.id)}" class="danger">删除</button>
+        <button data-act="edit" data-id="${esc(p.id)}" ${p.active ? 'disabled' : ''}>${agent === 'legacy' ? '复制' : '编辑'}</button>
+        <button data-act="activate" data-id="${esc(p.id)}" ${!agent || agent === 'legacy' || (p.active && p.type !== 'official_api_key') || (p.type === 'official_api_key' && (agent !== 'cmdc' || !p.hasKey)) ? 'disabled' : ''}>${p.active ? '重新应用' : '切换'}</button>
+        ${p.active ? `<button data-act="deactivate" data-id="${esc(p.id)}">停用</button>` : ''}
+        <button data-act="delete" data-id="${esc(p.id)}" class="danger" ${p.active ? 'disabled' : ''}>删除</button>
       </td>
     </tr>`).join('')
   }</tbody></table>`;
 }
 
 async function saveProvider(autoActivate = false) {
-  const agents = [...$('p-agents').querySelectorAll('input[data-agent]')]
-    .filter((cb) => cb.checked).map((cb) => cb.dataset.agent);
+  const agent = $('p-agent').value;
+  const type = $('p-type').value;
+  const official = type === 'official_api_key';
   const body = {
     id: $('p-id').value.trim(),
     label: $('p-label').value.trim(),
-    kind: $('p-kind').value,
-    baseUrl: $('p-baseurl').value.trim(),
-    model: $('p-model').value.trim(),
+    type,
+    kind: official ? '' : $('p-kind').value,
+    baseUrl: official ? '' : $('p-baseurl').value.trim(),
+    model: official ? '' : $('p-model').value.trim(),
     smallModel: $('p-small').value.trim(),
     contextWindow: Number($('p-context').value) || 0,
-    agents,
-    apiKey: $('p-key').value.trim(),
+    agents: agent ? [agent] : [],
+    apiKey: official ? (agent ? $('p-key').value.trim() : '') : agent === 'cmdc' ? '' : $('p-key').value.trim(),
+    keyEnv: !official && agent === 'cmdc' ? $('p-key-env').value.trim() : '',
     confirm: true
   };
+  let saved = false;
   try {
     await api(`/providers/${encodeURIComponent(body.id)}`, { method: 'PUT', body });
+    saved = true;
     $('p-key').value = '';
+    $('provider-agent').value = agent;
     if (autoActivate) {
-      const act = await api(`/providers/${encodeURIComponent(body.id)}/activate`, { method: 'POST', body: { confirm: true } });
-      toast(`Provider 已保存并提交激活任务 ${act.jobId}`, 'ok');
-      setTimeout(refresh, 1500);
+      await loadProviders();
+      await activateProvider(body.id);
     } else {
       toast('Provider 已保存（需点击「激活」才会写入各 Agent 配置）', 'ok');
       await loadProviders();
     }
   } catch (err) {
-    toast(`保存失败：${err.message}`, 'err');
+    toast(`${saved ? '已保存，切换失败' : '保存失败'}：${err.message}`, 'err');
   }
 }
 
@@ -539,7 +585,8 @@ async function previewProvider() {
   try {
     const data = await api(`/providers/${encodeURIComponent(id)}/preview`, { method: 'POST', body: {} });
     const blocks = (data.rendered || []).map((r) => `# ${r.agent} → ${r.path}\n${r.content}`);
-    $('provider-out').textContent = blocks.join('\n\n') || '（没有目标 Agent）';
+    const current = data.currentProvider ? `当前档案：${data.currentProvider}\n\n` : '';
+    $('provider-out').textContent = current + (blocks.join('\n\n') || data.message || '（没有目标 Agent）');
   } catch (err) {
     $('provider-out').textContent = `预览失败：${err.message}`;
     toast(`预览失败：${err.message}`, 'err');
@@ -549,20 +596,49 @@ async function previewProvider() {
 function editProvider(id) {
   const p = providerState.items.find((item) => item.id === id);
   if (!p) return;
-  $('p-id').value = p.id || '';
+  const targets = p.agents || [];
+  $('p-id').value = targets.length > 1 ? '' : p.id;
   $('p-label').value = p.label || '';
+  $('p-type').value = p.type || 'custom';
   $('p-kind').value = p.kind || 'anthropic';
   $('p-baseurl').value = p.baseUrl || '';
   $('p-model').value = p.model || '';
   $('p-small').value = p.smallModel || '';
   $('p-context').value = p.contextWindow ? String(p.contextWindow) : '';
   $('p-key').value = '';
-  const selected = new Set(p.agents || []);
-  for (const cb of $('p-agents').querySelectorAll('input[data-agent]')) {
-    cb.checked = selected.has(cb.dataset.agent);
-  }
+  $('p-agent').value = targets.length === 1 ? targets[0] : '';
+  $('p-key-env').value = p.keyEnv || '';
+  updateProviderForm();
   $('p-id').scrollIntoView({ behavior: 'smooth', block: 'center' });
   toast(`已载入 ${p.id}，修改后点「保存并激活」或「仅保存」（Key 留空将保留原密钥）`, 'ok');
+}
+
+async function activateProvider(id) {
+  const profile = providerState.items.find((item) => item.id === id);
+  if (profile?.type === 'official_api_key' && !confirm('应用会备份并替换 cmdc 原生登录凭据。继续？')) return;
+  const agent = profile?.agents?.[0];
+  let reviewedLegacy = '';
+  if (providerState.legacy && !providerState.activeByAgent[agent] && providerState.legacyAgents.includes(agent)) {
+    if (!confirm('该 Agent 曾使用旧版 Provider。请先核对目标配置并预览新档案。是否将当前文件作为回退基线？')) return;
+    reviewedLegacy = providerState.legacy;
+  }
+  await runProviderAction('activate', id, { confirm: true, reviewedLegacy });
+}
+
+async function runProviderAction(action, id, body) {
+  const { jobId } = await api(`/providers/${encodeURIComponent(id)}/${action}`, { method: 'POST', body });
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const { job } = await api(`/jobs/${encodeURIComponent(jobId)}`);
+    if (job.state === 'succeeded') {
+      await loadProviders();
+      toast(action === 'deactivate' ? '已恢复原配置' :
+        job.result?.registeredOnly ? 'Provider 已注册，请在 CLI 中选用' : 'Provider 已切换', 'ok');
+      return;
+    }
+    if (!['queued', 'running'].includes(job.state)) throw new Error(job.error || job.state);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  toast('切换仍在执行，可在任务列表查看结果', 'info');
 }
 
 async function providerAction(action, id) {
@@ -572,9 +648,9 @@ async function providerAction(action, id) {
   }
   try {
     if (action === 'activate') {
-      const data = await api(`/providers/${encodeURIComponent(id)}/activate`, { method: 'POST', body: { confirm: true } });
-      toast(`已提交激活任务 ${data.jobId}`, 'ok');
-      setTimeout(refresh, 1500);
+      await activateProvider(id);
+    } else if (action === 'deactivate') {
+      await runProviderAction(action, id, { confirm: true });
     } else if (action === 'delete') {
       await api(`/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
       toast('已删除', 'ok');
@@ -701,6 +777,19 @@ $('btn-git-pull').onclick = gitPull;
 $('btn-git-commit').onclick = gitCommit;
 $('btn-sync').onclick = syncCloudcli;
 $('btn-provider-save-activate').onclick = () => saveProvider(true);
+$('provider-agent').onchange = () => {
+  const agent = $('provider-agent').value;
+  for (const id of ['p-id', 'p-label', 'p-baseurl', 'p-model', 'p-small', 'p-context', 'p-key', 'p-key-env']) $(id).value = '';
+  $('p-agent').value = agent === 'legacy' ? '' : agent;
+  $('p-type').value = 'custom';
+  $('provider-out').textContent = '（尚未预览）';
+  updateProviderForm();
+  loadProviders();
+};
+$('p-agent').onchange = updateProviderForm;
+$('p-type').onchange = updateProviderForm;
+$('p-agent').value = $('provider-agent').value;
+updateProviderForm();
 $('btn-provider-save').onclick = () => saveProvider(false);
 $('btn-provider-preview').onclick = previewProvider;
 

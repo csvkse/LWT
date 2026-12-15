@@ -130,7 +130,8 @@ export default defineComponent({
       iframeRef,
       pluginRef,
       isActiveRef,
-      onOpenWorkbench: ({ url, title }) => {
+      onOpenWorkbench: ({ url, title, auto }) => {
+        if (auto) return;
         overrideUrl.value = url;
         overrideTitle.value = title;
         iframeKey.value++;

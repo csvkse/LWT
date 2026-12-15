@@ -195,6 +195,7 @@
       "defaultModel": { "type": "string", "title": "默认模型", "default": "deepseek-v4-flash", "x-restart-required": true },
       "deepseekBaseUrl": { "type": "string", "title": "模型 API Base URL", "default": "", "x-restart-required": true },
       "trustedHosts": { "type": "string", "title": "信任 Host 列表（逗号分隔）", "default": "", "x-restart-required": true },
+      "workspacesRoot": { "type": "string", "title": "工作区根目录", "default": "/data/lwt/works", "x-restart-required": true },
       "deepseekApiKey": { "type": "string", "title": "DeepSeek API Key", "x-secret": true, "x-restart-required": true }
     }
   }

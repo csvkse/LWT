@@ -302,3 +302,141 @@ test('DSH-22: installing a tree invalidates the runtime probe cache', () => {
   const runtimeSource = fs.readFileSync(path.resolve(__dirname, '../lib/runtime.js'), 'utf8');
   assert.match(runtimeSource, /invalidateCache/);
 });
+
+test('DSH-23: the projected LWT_WORKSPACES_ROOT wins over a stale persisted value', () => {
+  const previous = process.env.LWT_WORKSPACES_ROOT;
+  const dirs = [];
+  try {
+    const projected = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-projected-'));
+    const custom = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-custom-'));
+    dirs.push(projected, custom);
+    process.env.LWT_WORKSPACES_ROOT = projected;
+
+    // The projection alone is enough, no candidate probing.
+    assert.strictEqual(config.defaultWorkspacesRoot(), projected);
+
+    // A stale volume-internal fallback left by an earlier deployment must be
+    // recovered to the shared tree.
+    const volumeFallback = path.join(config.VOLUME_DIR, 'workspaces');
+    config.writeJsonAtomic(config.CONFIG_PATH, { workspacesRoot: volumeFallback }, 0o600);
+    assert.strictEqual(config.loadConfig().workspacesRoot, projected);
+
+    // An empty persisted value is equally stale.
+    config.writeJsonAtomic(config.CONFIG_PATH, { workspacesRoot: '' }, 0o600);
+    assert.strictEqual(config.loadConfig().workspacesRoot, projected);
+
+    // An explicit custom directory outside the volume fallback is preserved.
+    config.writeJsonAtomic(config.CONFIG_PATH, { workspacesRoot: custom }, 0o600);
+    assert.strictEqual(config.loadConfig().workspacesRoot, custom);
+  } finally {
+    if (previous === undefined) delete process.env.LWT_WORKSPACES_ROOT;
+    else process.env.LWT_WORKSPACES_ROOT = previous;
+    for (const dir of dirs) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+    try { fs.rmSync(config.CONFIG_PATH, { force: true }); } catch { /* best effort */ }
+  }
+});
+
+test('DSH-24: HOME follows the workspaces root while dsh state stays in DSH_HOME', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-home-root-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-home-state-'));
+  try {
+    const env = service.buildEnv({ workspacesRoot: root, dshHome: home }, {});
+    assert.strictEqual(env.HOME, root);
+    assert.strictEqual(env.USERPROFILE, root);
+    assert.strictEqual(env.DSH_HOME, home);
+    assert.strictEqual(env.XDG_CONFIG_HOME, path.join(home, '.config'));
+    assert.strictEqual(env.XDG_DATA_HOME, path.join(home, '.local', 'share'));
+    for (const key of ['DSH_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
+      assert.ok(!path.resolve(env[key]).startsWith(path.resolve(root) + path.sep),
+        `${key} must not live inside the workspaces root`);
+    }
+  } finally {
+    for (const dir of [root, home]) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+  }
+});
+
+test('DSH-25: a missing projection falls back to the volume and warns about it', () => {
+  const previous = process.env.LWT_WORKSPACES_ROOT;
+  const volume = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-fallback-volume-'));
+  const warnings = [];
+  const warn = (message) => warnings.push(String(message));
+  try {
+    delete process.env.LWT_WORKSPACES_ROOT;
+    const expected = path.join(volume, 'workspaces');
+    assert.strictEqual(config.defaultWorkspacesRoot({ candidates: [], volumeDir: volume, warn }), expected);
+    assert.ok(warnings.length >= 1, 'the degraded volume fallback must be reported');
+    assert.ok(warnings.some((message) => message.includes(expected)),
+      'the warning must name the fallback path');
+
+    // A projected path that does not exist is treated as unprojected.
+    warnings.length = 0;
+    process.env.LWT_WORKSPACES_ROOT = path.join(volume, 'missing-root');
+    assert.strictEqual(config.defaultWorkspacesRoot({ candidates: [], volumeDir: volume, warn }), expected);
+    assert.ok(warnings.some((message) => message.includes(expected)),
+      'the warning must name the fallback path');
+  } finally {
+    if (previous === undefined) delete process.env.LWT_WORKSPACES_ROOT;
+    else process.env.LWT_WORKSPACES_ROOT = previous;
+    try { fs.rmSync(volume, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});
+
+test('DSH-26: workspacesRoot is restart-gated and HOME is not a volume sibling', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../plugin.json'), 'utf8'));
+  const property = manifest.configSchema.properties.workspacesRoot;
+  assert.strictEqual(property['x-restart-required'], true);
+
+  const serviceSource = fs.readFileSync(path.resolve(__dirname, '../lib/service.js'), 'utf8');
+  assert.ok(!/path\.join\([^)]*'\.\.'[^)]*'home'/.test(serviceSource),
+    'HOME must not be derived from a volume sibling directory');
+  assert.match(serviceSource, /HOME:\s*config\.workspacesRoot/);
+});
+
+test('DSH-27: a stale volume fallback is upgraded without the projection being injected yet', () => {
+  // Older WebHost containers mount /data/lwt/works but do not yet inject
+  // LWT_WORKSPACES_ROOT into the plugin env. sanitizeConfig must still recover a
+  // stale volume-internal fallback through defaultWorkspacesRoot()'s own
+  // resolution, instead of requiring the projection.
+  const previous = process.env.LWT_WORKSPACES_ROOT;
+  const dirs = [];
+  const volumeFallback = path.join(config.VOLUME_DIR, 'workspaces');
+  try {
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-shared-'));
+    const custom = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-custom-'));
+    dirs.push(shared, custom);
+
+    // Without the projection, a stale fallback resolves through the candidate
+    // probe; when nothing is reachable the fallback is the answer and survives a
+    // save/load round trip unchanged.
+    delete process.env.LWT_WORKSPACES_ROOT;
+    const resolvedWithoutProjection = config.defaultWorkspacesRoot({ warn: () => {} });
+    config.saveConfig({ workspacesRoot: volumeFallback });
+    assert.strictEqual(config.loadConfig().workspacesRoot, resolvedWithoutProjection,
+      'without a projection the sanitised root follows the candidate probe');
+
+    // With a projection the stale fallback is upgraded, and the save path keeps
+    // the upgraded value rather than re-persisting the volume path.
+    process.env.LWT_WORKSPACES_ROOT = shared;
+    assert.strictEqual(config.loadConfig().workspacesRoot, shared);
+    config.saveConfig({ workspacesRoot: volumeFallback });
+    assert.strictEqual(config.loadConfig().workspacesRoot, shared);
+    assert.strictEqual(JSON.parse(fs.readFileSync(config.CONFIG_PATH, 'utf8')).workspacesRoot, shared,
+      'saving must persist the upgraded root, not the stale fallback');
+
+    // An explicit custom directory is never rewritten.
+    config.saveConfig({ workspacesRoot: custom });
+    assert.strictEqual(config.loadConfig().workspacesRoot, custom);
+    assert.strictEqual(JSON.parse(fs.readFileSync(config.CONFIG_PATH, 'utf8')).workspacesRoot, custom);
+  } finally {
+    if (previous === undefined) delete process.env.LWT_WORKSPACES_ROOT;
+    else process.env.LWT_WORKSPACES_ROOT = previous;
+    for (const dir of dirs) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+    try { fs.rmSync(config.CONFIG_PATH, { force: true }); } catch { /* best effort */ }
+  }
+});

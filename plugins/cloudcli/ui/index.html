@@ -329,6 +329,8 @@ function setDot(id, cls) {
   el.className = `dot ${cls || ''}`;
 }
 
+let initialAutoChecked = false;
+
 function renderStatus(data) {
   $('subtitle').textContent = `桥接 PID ${data.bridge.pid} · 端口 ${data.bridge.port} · CloudCLI v${data.config.cloudcliVersion}`;
 
@@ -369,6 +371,13 @@ function renderStatus(data) {
   $('btn-install').disabled = !nodeOk || Boolean(data.install && (data.install.state === 'running' || data.install.state === 'queued'));
 
   if (data.install) renderInstall(data.install);
+
+  if (!initialAutoChecked) {
+    initialAutoChecked = true;
+    if (cc.state === 'running') {
+      openWorkbench('/plugins/cloudcli/web/', 'CloudCLI 工作台', { auto: true });
+    }
+  }
 }
 
 function renderInstall(job) {
@@ -539,13 +548,19 @@ async function cloudcliAction(path, label) {
   refresh();
 }
 
-function openWorkbench(url, title) {
-  if (!url) return toast('CloudCLI 尚未运行', 'err');
+function openWorkbench(url, title, opts = {}) {
+  if (!url) return opts.auto ? undefined : toast('CloudCLI 尚未运行', 'err');
   if (window.parent && window.parent !== window) {
-    window.parent.postMessage({ type: 'LWT_OPEN_WORKBENCH', pluginId: 'cloudcli', url, title }, '*');
+    window.parent.postMessage({
+      type: 'LWT_OPEN_WORKBENCH',
+      pluginId: 'cloudcli',
+      url,
+      title,
+      auto: Boolean(opts.auto),
+    }, '*');
     return;
   }
-  window.location.href = url;
+  if (!opts.auto) window.location.href = url;
 }
 
 function openCloudcli() {

@@ -86,13 +86,19 @@ Git 已内置在镜像（`Dockerfile` / `Dockerfile.dev` 的 `git` 包）。
 
 ## 6. 模型 Provider（第三方 API）
 
-一份 profile 渲染进三个 Agent 各自格式：
+每份新档案可绑定一个 Agent，也可以先保存为草稿。各 Agent 独立记录当前使用的档案。旧多目标档案可按目标复制。
+
+Command Code 自定义档案将 Provider 注册到 `~/.commandcode/providers.json`。网关凭据使用环境变量名，模型由 `cmdc` 选择。应用官方 API Key 档案时，AgentHub 备份并原子替换 `~/.commandcode/auth.json`。随后用原生 `cmdc` 或 `cmdc -p` 启动新会话。若终端已设置 `COMMAND_CODE_API_KEY`，CLI 会优先使用该环境变量。其他 Agent 的官方档案暂可保存，等待对应的原生配置适配。
+
+自定义档案写入其目标的配置格式。
 
 | Agent | 文件 | 写入内容 |
 | :--- | :--- | :--- |
 | claude | `~/.claude/settings.json` | `ANTHROPIC_BASE_URL`（去 `/v1`）、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_MODEL`、tier 变量、`CLAUDE_CODE_CONTEXT_WINDOW` |
 | codex | `~/.codex/config.toml` | `[model_providers.<id>]`（其余内容不动） |
 | opencode | `~/.config/opencode/opencode.json` | `provider.<id>`（合并，保留其他 provider） |
+| cmdc | `~/.commandcode/providers.json` | `provider.<id>`（保留其他 provider，引用网关密钥环境变量） |
+| dsh | 插件卷下的 `config.json` 与 `secrets.json` | 协议、模型、端点与网关密钥 |
 
 ```bash
 # 保存（Key 只进 provider-secrets.json，不回显）

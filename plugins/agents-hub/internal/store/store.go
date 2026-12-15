@@ -34,7 +34,8 @@ type Settings struct {
 	// API keys live in secrets.json, keyed by provider id.
 	Providers []ProviderProfile `json:"providers"`
 	// ActiveProvider is the provider id applied to the enabled agents.
-	ActiveProvider string `json:"activeProvider"`
+	ActiveProvider string            `json:"activeProvider"`
+	ActiveByAgent  map[string]string `json:"activeByAgent,omitempty"`
 	// ProviderTargets overrides where a provider is rendered, per agent id.
 	// Empty means "derive from the agent's own home / config directory".
 	ProviderTargets map[string]string `json:"providerTargets,omitempty"`
@@ -42,6 +43,7 @@ type Settings struct {
 
 // ProviderProfile is the non-secret half of a model endpoint.
 type ProviderProfile struct {
+	Type          string   `json:"type,omitempty"`
 	ID            string   `json:"id"`
 	Label         string   `json:"label"`
 	Kind          string   `json:"kind"`
@@ -50,6 +52,7 @@ type ProviderProfile struct {
 	SmallModel    string   `json:"smallModel,omitempty"`
 	ContextWindow int      `json:"contextWindow,omitempty"`
 	Agents        []string `json:"agents"`
+	KeyEnv        string   `json:"keyEnv,omitempty"`
 }
 
 // DefaultSettings seeds the layout this deployment uses.
@@ -254,6 +257,38 @@ func (s *Store) Dir() string { return s.dir }
 // providerSecretsFile holds API keys keyed by provider id, mode 0600. It is kept
 // separate from settings.json so a settings read or export can never carry a key.
 const providerSecretsFile = "provider-secrets.json"
+
+// ProviderRecovery is private state. Original can contain credentials and is
+// stored separately from settings and all HTTP responses.
+type ProviderRecovery struct {
+	Pending bool                            `json:"pending"`
+	Files   map[string]ProviderFileRecovery `json:"files"`
+}
+
+type ProviderFileRecovery struct {
+	Original []byte `json:"original"`
+	Applied  string `json:"applied"`
+}
+
+func (s *Store) LoadProviderRecovery() (map[string]ProviderRecovery, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	records := map[string]ProviderRecovery{}
+	err := s.readJSON("provider-recovery.json", &records)
+	if os.IsNotExist(err) {
+		return records, nil
+	}
+	if records == nil && err == nil {
+		return nil, fmt.Errorf("invalid provider recovery state")
+	}
+	return records, err
+}
+
+func (s *Store) SaveProviderRecovery(records map[string]ProviderRecovery) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeAtomic("provider-recovery.json", records)
+}
 
 // LoadProviderSecrets returns the stored keys. A missing file is empty.
 func (s *Store) LoadProviderSecrets() (map[string]string, error) {

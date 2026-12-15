@@ -16,20 +16,50 @@ const { createConfigStore } = resolveLib('config');
 
 const VOLUME_DIR = process.env.DSH_VOLUME_DIR || path.join(__dirname, '..', 'storage');
 
-function defaultWorkspacesRoot() {
-  // The platform projects the shared workspaces root, so it wins over probing.
+const DEFAULT_WORKSPACE_CANDIDATES = ['/data/lwt/works', '/workspaces', '/var/works'];
+
+function isDirectory(value) {
+  try {
+    return fs.existsSync(value) && fs.statSync(value).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the workspaces root shared with the platform.
+ *
+ * The platform projects LWT_WORKSPACES_ROOT into the plugin environment, so it
+ * wins over probing. When neither the projection nor any candidate exists, the
+ * fallback is a volume-internal directory — a degraded state, because work done
+ * there is invisible to the shared tree and does not survive a volume reset — so
+ * it is reported through `warn` instead of failing silently.
+ *
+ * @param {object} [options] Test seams: candidate paths, volume dir and logger.
+ * @param {string[]} [options.candidates]
+ * @param {string} [options.volumeDir]
+ * @param {Function} [options.warn]
+ * @returns {string} Absolute directory to use as the workspaces root.
+ */
+function defaultWorkspacesRoot(options = {}) {
+  const candidates = Array.isArray(options.candidates) && options.candidates.length
+    ? options.candidates
+    : DEFAULT_WORKSPACE_CANDIDATES;
+  const volumeDir = options.volumeDir || VOLUME_DIR;
+  const warn = typeof options.warn === 'function' ? options.warn : console.warn;
+
   const projected = (process.env.LWT_WORKSPACES_ROOT || '').trim();
-  if (projected) {
-    try {
-      if (fs.existsSync(projected) && fs.statSync(projected).isDirectory()) return projected;
-    } catch { /* fall through to probing */ }
+  if (projected && isDirectory(projected)) return projected;
+  for (const candidate of candidates) {
+    if (isDirectory(candidate)) return candidate;
   }
-  for (const candidate of ['/data/lwt/works', '/workspaces', '/var/works']) {
-    try {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) return candidate;
-    } catch { /* try next */ }
-  }
-  return path.join(VOLUME_DIR, 'workspaces');
+  const fallback = path.join(volumeDir, 'workspaces');
+  warn(
+    `[dsh] LWT_WORKSPACES_ROOT=${projected || '(unset)'} is not a directory and no candidate `
+    + `(${candidates.join(', ')}) exists; falling back to volume-internal ${fallback}. `
+    + 'Workspaces created there are not visible in the shared /data/lwt/works tree.'
+  );
+  return fallback;
 }
 
 /**
@@ -116,6 +146,20 @@ function sanitizeConfig(merged) {
   next.listenHost = next.listenHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0';
   next.allowRemote = next.listenHost === '0.0.0.0';
   if (!next.extraEnv || typeof next.extraEnv !== 'object') next.extraEnv = {};
+  // A persisted value from an earlier deployment outlives the platform's new
+  // projection. When it is empty or the volume-internal fallback, recover to a
+  // freshly resolved shared root; an explicit custom path is left alone. The
+  // resolution must not depend on LWT_WORKSPACES_ROOT being injected yet: an
+  // older WebHost may already mount the shared tree on disk while the plugin env
+  // still lacks the variable, and a stale fallback would otherwise stay stuck.
+  const persisted = typeof next.workspacesRoot === 'string' ? next.workspacesRoot.trim() : '';
+  const volumeFallback = path.join(VOLUME_DIR, 'workspaces');
+  if (!persisted || persisted === volumeFallback) {
+    // Warnings are suppressed here: the deployment already reported the degraded
+    // state when it first resolved DEFAULT_CONFIG.
+    const resolved = defaultWorkspacesRoot({ warn: () => {} });
+    if (!persisted || resolved !== volumeFallback) next.workspacesRoot = resolved;
+  }
   for (const field of SECRET_FIELDS) delete next[field];
   return next;
 }
@@ -134,6 +178,7 @@ module.exports = {
   SECRETS_PATH: store.secretsPath,
   DEFAULT_CONFIG,
   SECRET_FIELDS,
+  defaultWorkspacesRoot,
   loadConfig: store.loadConfig,
   saveConfig: store.saveConfig,
   loadSecrets: store.loadSecrets,
@@ -160,6 +205,7 @@ exports.CONFIG_PATH = module.exports.CONFIG_PATH;
 exports.SECRETS_PATH = module.exports.SECRETS_PATH;
 exports.DEFAULT_CONFIG = DEFAULT_CONFIG;
 exports.SECRET_FIELDS = SECRET_FIELDS;
+exports.defaultWorkspacesRoot = defaultWorkspacesRoot;
 exports.loadConfig = module.exports.loadConfig;
 exports.saveConfig = module.exports.saveConfig;
 exports.loadSecrets = module.exports.loadSecrets;
