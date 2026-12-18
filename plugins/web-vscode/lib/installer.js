@@ -19,6 +19,7 @@ const path = require('node:path');
 const { ensureDir, readJson, writeJsonAtomic } = require('./config');
 const runtime = require('./runtime');
 const { resolveLib } = require('./runtime-lib');
+const { detectLibc } = resolveLib('runtime');
 
 const jobsLib = resolveLib('jobs');
 
@@ -90,6 +91,37 @@ function npmBinary(nodeBin) {
   return jobsLib.npmBinary(nodeBin);
 }
 
+/**
+ * Alpine (musl) cannot load node-pty's glibc prebuild: the IDE terminal dies
+ * with SIGSEGV (139) the first time it opens. Rebuild the addon against musl,
+ * matching the dsh installer. Best effort - a missing toolchain only warns.
+ */
+async function rebuildNodePtyIfMusl(jobs, jobId, nodePtyDir, npm, env) {
+  if (detectLibc() !== 'musl' || !fs.existsSync(nodePtyDir)) return;
+  jobs.update(jobId, { percent: 75, message: 'rebuilding node-pty for musl' });
+  try {
+    const prebuildsDir = path.join(nodePtyDir, 'prebuilds');
+    if (fs.existsSync(prebuildsDir)) {
+      for (const entry of fs.readdirSync(prebuildsDir)) {
+        if (entry.startsWith('linux-')) {
+          fs.rmSync(path.join(prebuildsDir, entry), { recursive: true, force: true });
+        }
+      }
+    }
+    const result = await runNpm(['rebuild', 'node-pty', '--build-from-source'], {
+      cwd: nodePtyDir,
+      env: { ...env, npm_config_build_from_source: 'true' },
+      npmBin: npm,
+      onLog: (line) => jobs.log(jobId, line)
+    });
+    if (result.code !== 0) {
+      jobs.log(jobId, `[warn] node-pty musl rebuild exited with code ${result.code}`);
+    }
+  } catch (err) {
+    jobs.log(jobId, `[warn] node-pty musl rebuild skipped: ${err && err.message ? err.message : err}`);
+  }
+}
+
 /** Entry/CLI path inside an installed coderaft tree. */
 function coderaftCli(modulesDir) {
   return path.join(modulesDir, 'node_modules', 'coderaft', 'dist', 'cli.mjs');
@@ -112,6 +144,7 @@ async function installCoderaft(jobs, jobId, options) {
   try {
     jobs.update(jobId, { state: 'running', percent: 5, message: `preparing ${version}` });
     jobs.log(jobId, `node: ${nodeBin}`);
+    jobs.log(jobId, `libc: ${detectLibc()}`);
     jobs.log(jobId, `target: ${target}`);
 
     // Fresh tree every time: a partial install must never be activated.
@@ -126,6 +159,7 @@ async function installCoderaft(jobs, jobId, options) {
     jobs.update(jobId, { percent: 15, message: 'npm install coderaft' });
     const env = {
       ...process.env,
+      PATH: `${path.dirname(nodeBin)}:${process.env.PATH || ''}`,
       npm_config_registry: registry,
       npm_config_audit: 'false',
       npm_config_fund: 'false',
@@ -133,9 +167,10 @@ async function installCoderaft(jobs, jobId, options) {
       npm_config_cache: path.join(runtime.RUNTIME_DIR, 'npm-cache')
     };
 
+    const npm = npmBinary(nodeBin);
     const result = await runNpm(
       ['install', '--no-audit', '--no-fund', '--loglevel=error', `coderaft@${version}`],
-      { cwd: target, env, npmBin: npmBinary(nodeBin), onLog: (line) => jobs.log(jobId, line) }
+      { cwd: target, env, npmBin: npm, onLog: (line) => jobs.log(jobId, line) }
     );
 
     if (result.code !== 0) {
@@ -146,12 +181,15 @@ async function installCoderaft(jobs, jobId, options) {
     jobs.update(jobId, { percent: 80, message: 'verifying install' });
     if (!isInstalled(target)) throw new Error('coderaft entry missing after install');
 
+    await rebuildNodePtyIfMusl(jobs, jobId, path.join(target, 'node_modules', 'node-pty'), npm, env);
+
     const packageJson = readJson(coderaftPackageJson(target), {});
     jobs.log(jobId, `installed coderaft ${packageJson.version || 'unknown'}`);
 
     jobs.update(jobId, { percent: 92, message: 'activating' });
     runtime.switchCurrent(version);
     runtime.pruneVersions(version);
+    runtime.writeState({ coderaftVersion: version });
 
     jobs.update(jobId, {
       state: 'completed',

@@ -17,6 +17,7 @@ const path = require('node:path');
 const { ensureDir, readJson, writeJsonAtomic } = require('./config');
 const runtime = require('./runtime');
 const { resolveLib } = require('./runtime-lib');
+const { detectLibc } = resolveLib('runtime');
 
 const jobsLib = resolveLib('jobs');
 
@@ -166,6 +167,7 @@ async function installDsh(registry, jobId) {
     registry.update(jobId, { percent: 95, step: 'activate', message: 'activating' });
     runtime.activateVersion(version);
     const pruned = runtime.pruneVersions(version);
+    runtime.writeState({ libc: detectLibc() });
 
     registry.update(jobId, {
       state: 'succeeded',

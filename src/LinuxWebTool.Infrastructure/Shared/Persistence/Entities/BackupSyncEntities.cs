@@ -24,7 +24,15 @@ public class BackupSyncTask
     public int KeepWeeks { get; set; } = 4;
     public int KeepMonths { get; set; } = 12;
 
-    // 过滤排除规则（以分号或逗号分隔的通配符）
+    // 过滤排除规则（.gitignore 语法多行文本）
+    public string? ExcludeRules { get; set; }
+    // 迁移版本号（0/1；>=1 表示旧规则已迁移）
+    public int ExcludeRulesVersion { get; set; } = 1;
+    // 旧版排除规则的只读备份（用于回滚）
+    public string? ExcludeRulesLegacy { get; set; }
+    // 是否启用源目录树内 .gitignore
+    public int IncludeTreeGitignores { get; set; }
+    // 已弃用：旧版分号分隔排除模式（仅保留用于迁移与回滚）
     public string? ExcludePatterns { get; set; }
 
     // 运行状态

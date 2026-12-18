@@ -1,16 +1,19 @@
-import { defineComponent, onMounted, reactive, ref } from 'vue';
+import { computed, defineComponent, onActivated, onMounted, reactive, ref } from 'vue';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { formatTime } from '../utils/format.js';
 import AppIcon from '../components/AppIcon.js';
+import EmptyState from '../components/EmptyState.js';
 
 export default defineComponent({
   name: 'GatewayView',
-  components: { AppIcon },
+  components: { AppIcon, EmptyState },
   setup() {
     const currentTab = ref('websites'); // websites | routes | clusters | tcp
-    const loading = ref(false);
+    const loading = ref(true);
+    const showMobileTools = ref(false);
+    const currentTabLabel = computed(() => ({ websites: '网站代理', routes: 'L7 路由', clusters: '上游集群', tcp: '端口转发' }[currentTab.value] || '网站代理'));
 
     // 网站代理
     const websites = ref([]);
@@ -93,11 +96,14 @@ export default defineComponent({
 
     async function loadCurrent() {
       loading.value = true;
-      if (currentTab.value === 'websites') await loadWebsites();
-      else if (currentTab.value === 'routes') { await loadRoutes(); await loadClusters(); }
-      else if (currentTab.value === 'clusters') await loadClusters();
-      else if (currentTab.value === 'tcp') await loadTcpRoutes();
-      loading.value = false;
+      try {
+        if (currentTab.value === 'websites') await loadWebsites();
+        else if (currentTab.value === 'routes') { await loadRoutes(); await loadClusters(); }
+        else if (currentTab.value === 'clusters') await loadClusters();
+        else if (currentTab.value === 'tcp') await loadTcpRoutes();
+      } finally {
+        loading.value = false;
+      }
     }
 
     // === 网站代理操作 ===
@@ -431,11 +437,22 @@ export default defineComponent({
       }
     }
 
-    onMounted(loadCurrent);
+    let mountedOnce = false;
+    onMounted(() => {
+      mountedOnce = true;
+      loadCurrent();
+    });
+
+    // KeepAlive 重新激活时刷新当前 Tab 数据，避免缓存快照与后端漂移
+    onActivated(() => {
+      if (mountedOnce && !loading.value) loadCurrent();
+    });
 
     return {
       currentTab,
       loading,
+      showMobileTools,
+      currentTabLabel,
       websites,
       showWebsiteModal,
       isEditWebsite,
@@ -478,7 +495,25 @@ export default defineComponent({
   },
   template: `
     <div class="flex flex-col gap-4">
-      <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+      <!-- 移动端单行工具栏：当前 Tab + 新建 + 切换折叠 -->
+      <div class="md:hidden panel mobile-toolbar" data-testid="gateway-mobile-toolbar">
+        <span class="flex-1 min-w-0 text-xs font-medium text-fg-primary truncate">{{ currentTabLabel }}</span>
+        <button v-if="currentTab === 'websites'" class="btn btn-xs btn-primary hit-target shrink-0 whitespace-nowrap" @click="openCreateWebsite()"><AppIcon name="plus" :size="14" /> 新建</button>
+        <button v-else-if="currentTab === 'routes'" class="btn btn-xs btn-primary hit-target shrink-0 whitespace-nowrap" @click="openCreateRoute()"><AppIcon name="plus" :size="14" /> 新建</button>
+        <button v-else-if="currentTab === 'clusters'" class="btn btn-xs btn-primary hit-target shrink-0 whitespace-nowrap" @click="openCreateCluster()"><AppIcon name="plus" :size="14" /> 新建</button>
+        <button v-else-if="currentTab === 'tcp'" class="btn btn-xs btn-primary hit-target shrink-0 whitespace-nowrap" @click="openCreateTcp()"><AppIcon name="plus" :size="14" /> 新建</button>
+        <button type="button" class="btn btn-xs hit-target shrink-0 inline-flex items-center gap-1 whitespace-nowrap" :class="showMobileTools ? '!border-action/50 text-action-soft bg-action/10' : ''" :aria-expanded="showMobileTools ? 'true' : 'false'" aria-controls="gateway-mobile-tabs" @click="showMobileTools = !showMobileTools">
+          <AppIcon name="sliders" :size="14" /><span>切换</span>
+          <AppIcon :name="showMobileTools ? 'chevron-up' : 'chevron-down'" :size="14" />
+        </button>
+      </div>
+      <div v-if="showMobileTools" id="gateway-mobile-tabs" class="md:hidden panel p-2 flex flex-wrap gap-1.5">
+        <button class="btn btn-xs hit-target" :class="currentTab === 'websites' ? 'btn-primary' : ''" @click="currentTab = 'websites'; loadCurrent(); showMobileTools = false">网站代理</button>
+        <button class="btn btn-xs hit-target" :class="currentTab === 'routes' ? 'btn-primary' : ''" @click="currentTab = 'routes'; loadCurrent(); showMobileTools = false">L7 路由</button>
+        <button class="btn btn-xs hit-target" :class="currentTab === 'clusters' ? 'btn-primary' : ''" @click="currentTab = 'clusters'; loadCurrent(); showMobileTools = false">上游集群</button>
+        <button class="btn btn-xs hit-target" :class="currentTab === 'tcp' ? 'btn-primary' : ''" @click="currentTab = 'tcp'; loadCurrent(); showMobileTools = false">端口转发</button>
+      </div>
+      <div class="hidden md:flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h1 class="text-xl font-semibold text-fg-primary flex items-center gap-2">
             家庭智能网关
@@ -490,22 +525,22 @@ export default defineComponent({
         </div>
         <div class="flex items-center gap-2">
           <button v-if="currentTab === 'websites'" class="btn btn-primary" @click="openCreateWebsite()">
-            <span>+ 登记网站代理</span>
+            <AppIcon name="plus" :size="14" /><span>登记网站代理</span>
           </button>
           <button v-else-if="currentTab === 'routes'" class="btn btn-primary" @click="openCreateRoute()">
-            <span>+ 新建 L7 路由</span>
+            <AppIcon name="plus" :size="14" /><span>新建 L7 路由</span>
           </button>
           <button v-else-if="currentTab === 'clusters'" class="btn btn-primary" @click="openCreateCluster()">
-            <span>+ 新建集群</span>
+            <AppIcon name="plus" :size="14" /><span>新建集群</span>
           </button>
           <button v-else-if="currentTab === 'tcp'" class="btn btn-primary" @click="openCreateTcp()">
-            <span>+ 新建端口转发</span>
+            <AppIcon name="plus" :size="14" /><span>新建端口转发</span>
           </button>
         </div>
       </div>
 
-      <!-- Tab 切换 -->
-      <div class="flex border-b border-line-strong/60 gap-1 text-xs font-medium">
+      <!-- Tab 切换（桌面端） -->
+      <div class="hidden md:flex border-b border-line-strong/60 gap-1 text-xs font-medium">
         <button class="px-3.5 py-2 border-b-2 transition-colors cursor-pointer"
                 :class="currentTab === 'websites' ? 'border-action-hover text-action-soft font-semibold' : 'border-transparent text-fg-secondary hover:text-fg-primary'"
                 @click="currentTab = 'websites'; loadCurrent()">
@@ -530,11 +565,17 @@ export default defineComponent({
 
       <!-- 1. 网站代理列表 -->
       <div v-if="currentTab === 'websites'" class="panel p-4 flex flex-col gap-3">
-        <div v-if="loading && websites.length === 0" class="text-sm text-fg-secondary py-8 text-center">加载中...</div>
-        <div v-else-if="websites.length === 0" class="text-sm text-fg-secondary py-12 text-center">
-          暂未登记任何网站代理，点击右上角登记内网设备 Web 界面（如路由器、NAS、PVE、打印机等）。
+        <div v-if="loading && websites.length === 0" class="text-sm text-fg-secondary py-8 min-h-[12rem] flex items-center justify-center text-center animate-pulse">加载中...</div>
+        <div v-else-if="websites.length === 0" class="w-full">
+          <EmptyState
+            icon="globe"
+            title="暂未登记任何网站代理"
+            description="点击右上角登记内网设备 Web 界面（如路由器、NAS、PVE、打印机等）。"
+            action-label="登记网站代理"
+            @action="openCreateWebsite()"
+          />
         </div>
-        <div v-else class="overflow-x-auto list-viewport">
+        <div v-else class="hidden md:block overflow-x-auto list-viewport">
           <table class="w-full text-left text-xs border-collapse min-w-[50rem]">
             <thead>
               <tr class="border-b border-line-strong/50 text-fg-secondary font-medium">
@@ -600,15 +641,40 @@ export default defineComponent({
             </tbody>
           </table>
         </div>
+        <!-- 移动端网站代理卡片 -->
+        <div v-if="websites.length" class="md:hidden flex flex-col gap-2 list-viewport" data-testid="gateway-websites-mobile">
+          <div v-for="w in websites" :key="w.id" class="panel p-3 flex flex-col gap-1.5 min-w-0">
+            <div class="flex items-start justify-between gap-2 min-w-0">
+              <div class="min-w-0 flex-1">
+                <div class="font-medium text-fg-primary truncate">{{ w.name }}</div>
+                <div v-if="w.alias" class="font-mono text-xs text-action">/s/{{ w.alias }}/</div>
+              </div>
+              <span class="badge shrink-0" :class="w.isEnabled ? 'border-success/40 text-success bg-success/10' : 'border-line-strong text-fg-secondary bg-surface-1'">{{ w.isEnabled ? '已启用' : '已停用' }}</span>
+            </div>
+            <code class="text-xs font-mono text-fg-secondary break-all">{{ w.targetUrl }}</code>
+            <a v-if="buildShortLink(w)" :href="buildShortLink(w)" target="_blank" class="text-xs text-action break-all">{{ buildShortLink(w) }}</a>
+            <div class="card-actions">
+              <a :href="buildProxyLink(w.targetUrl)" target="_blank" class="btn btn-xs btn-primary hit-target">访问</a>
+              <button class="btn btn-xs hit-target" @click="openEditWebsite(w)">编辑</button>
+              <button class="btn btn-xs hit-target btn-danger" @click="deleteWebsite(w)">删除</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- 2. L7 路由列表 -->
       <div v-if="currentTab === 'routes'" class="panel p-4 flex flex-col gap-3">
-        <div v-if="loading && routes.length === 0" class="text-sm text-fg-secondary py-8 text-center">加载中...</div>
-        <div v-else-if="routes.length === 0" class="text-sm text-fg-secondary py-12 text-center">
-          暂无自定义 L7 路由规则。
+        <div v-if="loading && routes.length === 0" class="text-sm text-fg-secondary py-8 min-h-[12rem] flex items-center justify-center text-center animate-pulse">加载中...</div>
+        <div v-else-if="routes.length === 0" class="w-full">
+          <EmptyState
+            icon="link"
+            title="暂无自定义 L7 路由规则"
+            description="先创建上游集群，再添加按路径或域名匹配的反向代理路由。"
+            action-label="新建 L7 路由"
+            @action="openCreateRoute()"
+          />
         </div>
-        <div v-else class="overflow-x-auto list-viewport">
+        <div v-else class="hidden md:block overflow-x-auto list-viewport">
           <table class="w-full text-left text-xs border-collapse min-w-[54rem]">
             <thead>
               <tr class="border-b border-line-strong/50 text-fg-secondary font-medium">
@@ -643,15 +709,36 @@ export default defineComponent({
             </tbody>
           </table>
         </div>
+        <!-- 移动端 L7 路由卡片 -->
+        <div v-if="routes.length" class="md:hidden flex flex-col gap-2 list-viewport" data-testid="gateway-routes-mobile">
+          <div v-for="r in routes" :key="r.id" class="panel p-3 flex flex-col gap-1.5 min-w-0">
+            <div class="flex items-center justify-between gap-2 min-w-0">
+              <span class="font-mono text-xs text-action-soft truncate">{{ r.routeId }}</span>
+              <span class="badge shrink-0" :class="r.isEnabled ? 'border-success/40 text-success bg-success/10' : 'border-line-strong text-fg-secondary bg-surface-1'">{{ r.isEnabled ? '启用' : '停用' }}</span>
+            </div>
+            <div class="font-mono text-xs text-fg-secondary break-all">{{ r.matchHosts || '*' }} · {{ r.matchPath }}</div>
+            <div class="text-xs text-fg-muted">集群 {{ r.clusterId }} · 优先级 {{ r.orderNum }}</div>
+            <div class="card-actions">
+              <button class="btn btn-xs hit-target" @click="openEditRoute(r)">编辑</button>
+              <button class="btn btn-xs hit-target btn-danger" @click="deleteRoute(r)">删除</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- 3. 上游集群列表 -->
       <div v-if="currentTab === 'clusters'" class="panel p-4 flex flex-col gap-3">
-        <div v-if="loading && clusters.length === 0" class="text-sm text-fg-secondary py-8 text-center">加载中...</div>
-        <div v-else-if="clusters.length === 0" class="text-sm text-fg-secondary py-12 text-center">
-          暂无集群配置。
+        <div v-if="loading && clusters.length === 0" class="text-sm text-fg-secondary py-8 min-h-[12rem] flex items-center justify-center text-center animate-pulse">加载中...</div>
+        <div v-else-if="clusters.length === 0" class="w-full">
+          <EmptyState
+            icon="server"
+            title="暂无集群配置"
+            description="添加一组上游节点并选择负载均衡策略，供 L7 路由转发使用。"
+            action-label="新建集群"
+            @action="openCreateCluster()"
+          />
         </div>
-        <div v-else class="overflow-x-auto list-viewport">
+        <div v-else class="hidden md:block overflow-x-auto list-viewport">
           <table class="w-full text-left text-xs border-collapse min-w-[48rem]">
             <thead>
               <tr class="border-b border-line-strong/50 text-fg-secondary font-medium">
@@ -678,24 +765,48 @@ export default defineComponent({
             </tbody>
           </table>
         </div>
+        <!-- 移动端上游集群卡片 -->
+        <div v-if="clusters.length" class="md:hidden flex flex-col gap-2 list-viewport" data-testid="gateway-clusters-mobile">
+          <div v-for="c in clusters" :key="c.id" class="panel p-3 flex flex-col gap-1.5 min-w-0">
+            <div class="flex items-center justify-between gap-2 min-w-0">
+              <span class="font-mono text-xs text-accent-soft truncate">{{ c.clusterId }}</span>
+              <span class="badge shrink-0">{{ c.loadBalancingPolicy }}</span>
+            </div>
+            <div class="font-mono text-xs text-fg-secondary break-all">{{ c.destinations }}</div>
+            <div class="text-xs text-fg-muted">更新 {{ formatTime(c.updateTime) }}</div>
+            <div class="card-actions">
+              <button class="btn btn-xs hit-target" @click="openEditCluster(c)">编辑</button>
+              <button class="btn btn-xs hit-target btn-danger" @click="deleteCluster(c)">删除</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- 4. L4 端口转发列表 -->
       <div v-if="currentTab === 'tcp'" class="panel p-4 flex flex-col gap-3">
-        <!-- 容器部署与防火墙放行引导提示 -->
-        <div class="rounded-lg border border-action/40 bg-action/15 p-3 flex items-start gap-2.5 text-xs text-fg-secondary">
-          <span class="text-action font-bold shrink-0 flex items-center gap-1"><AppIcon name="info" :size="14" /> 容器部署与端口放行排查：</span>
-          <div class="flex-1 space-y-1 text-fg-secondary">
+        <!-- 容器部署与防火墙放行引导提示（默认折叠为状态条） -->
+        <details class="rounded-lg border border-action/40 bg-action/15 px-3 py-2 text-xs text-fg-secondary">
+          <summary class="cursor-pointer flex items-center gap-1.5 text-action font-bold">
+            <AppIcon name="info" :size="14" /> 容器部署与端口放行排查
+            <span class="ml-auto shrink-0 inline-flex items-center gap-1 text-fg-muted font-normal"><span>详情</span><AppIcon name="chevron-down" :size="14" /></span>
+          </summary>
+          <div class="mt-2 pt-2 border-t border-action/25 space-y-1 text-fg-secondary">
             <div>• <b class="text-fg-primary">宿主网络模式 (--net=host)</b>：流量已直通物理主机。但若宿主机开启了 UFW/iptables，请务必执行 <code class="text-action-soft bg-surface-1 px-1 py-0.5 rounded font-mono">sudo ufw allow &lt;端口&gt;/tcp</code> 放行该端口，否则内核将直接拒连。</div>
             <div>• <b class="text-fg-primary">Docker Desktop / 桥接模式</b>：容器内动态新增的端口无法自动暴露到外部，建议采用 host 模式或在 docker run 中提前指定端口映射。</div>
           </div>
-        </div>
+        </details>
 
-        <div v-if="loading && tcpRoutes.length === 0" class="text-sm text-fg-secondary py-8 text-center">加载中...</div>
-        <div v-else-if="tcpRoutes.length === 0" class="text-sm text-fg-secondary py-12 text-center">
-          暂无端口转发规则。
+        <div v-if="loading && tcpRoutes.length === 0" class="text-sm text-fg-secondary py-8 min-h-[12rem] flex items-center justify-center text-center animate-pulse">加载中...</div>
+        <div v-else-if="tcpRoutes.length === 0" class="w-full">
+          <EmptyState
+            icon="plug"
+            title="暂无端口转发规则"
+            description="添加 TCP 或 UDP 四层端口转发规则，将本机端口映射到内网服务。"
+            action-label="新建端口转发"
+            @action="openCreateTcp()"
+          />
         </div>
-        <div v-else class="overflow-x-auto list-viewport">
+        <div v-else class="hidden md:block overflow-x-auto list-viewport">
           <table class="w-full text-left text-xs border-collapse min-w-[46rem]">
             <thead>
               <tr class="border-b border-line-strong/50 text-fg-secondary font-medium">
@@ -743,6 +854,21 @@ export default defineComponent({
             </tbody>
           </table>
         </div>
+        <!-- 移动端端口转发卡片 -->
+        <div v-if="tcpRoutes.length" class="md:hidden flex flex-col gap-2 list-viewport" data-testid="gateway-tcp-mobile">
+          <div v-for="t in tcpRoutes" :key="t.id" class="panel p-3 flex flex-col gap-1.5 min-w-0">
+            <div class="flex items-center justify-between gap-2 min-w-0">
+              <span class="font-medium text-fg-primary truncate">{{ t.name }}</span>
+              <span class="badge shrink-0" :class="t.protocol === 'UDP' ? 'border-warning/50 text-warning' : 'border-action/50 text-action-soft'">{{ t.protocol }}</span>
+            </div>
+            <div class="font-mono text-xs text-action-soft break-all">:{{ t.listenPort }} → {{ t.forwardHost }}:{{ t.forwardPort }}</div>
+            <div class="text-xs text-fg-muted">{{ !t.isEnabled ? '已停用' : (t.isRunning ? '监听中' : '监听失败') }}</div>
+            <div class="card-actions">
+              <button class="btn btn-xs hit-target" @click="openEditTcp(t)">编辑</button>
+              <button class="btn btn-xs hit-target btn-danger" @click="deleteTcp(t)">删除</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- 模态框：网站代理 -->
@@ -756,7 +882,7 @@ export default defineComponent({
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div>
                 <label class="block text-fg-secondary mb-1">站点名称 <span class="text-danger">*</span></label>
                 <input v-model="websiteForm.name" class="input" placeholder="例如：CDP / NAS" />
@@ -784,7 +910,7 @@ export default defineComponent({
               </span>
             </div>
 
-            <div v-if="websiteForm.authType === 'Basic'" class="grid grid-cols-2 gap-2 p-2.5 rounded bg-warning/10 border border-warning/30">
+            <div v-if="websiteForm.authType === 'Basic'" class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 rounded bg-warning/10 border border-warning/30">
               <div>
                 <label class="block text-warning mb-1 text-xs">用户名 <span class="text-danger">*</span></label>
                 <input v-model="websiteForm.authUsername" class="input font-mono" placeholder="admin" />
@@ -795,7 +921,7 @@ export default defineComponent({
               </div>
             </div>
 
-            <div class="grid grid-cols-2 gap-2 pt-2">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
               <label class="flex items-center gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer">
                 <input type="checkbox" v-model="websiteForm.rewriteBody" class="accent-action" />
                 <span class="text-fg-primary">改写HTML绝对路径</span>
@@ -832,7 +958,7 @@ export default defineComponent({
           </div>
 
           <div class="flex flex-col gap-3 text-xs">
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label class="block text-fg-secondary mb-1">路由 ID <span class="text-danger">*</span></label>
                 <input v-model="routeForm.routeId" class="input font-mono" placeholder="my-api-route" />
@@ -853,7 +979,7 @@ export default defineComponent({
               <input v-model="routeForm.matchHosts" class="input font-mono" placeholder="api.local, myhost.lan" />
             </div>
 
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label class="block text-fg-secondary mb-1">排序优先级 (OrderNum)</label>
                 <input v-model.number="routeForm.orderNum" type="number" class="input font-mono" />
@@ -902,7 +1028,7 @@ export default defineComponent({
 
             <div>
               <label class="block text-fg-secondary mb-1">目标节点列表 (Destinations JSON) <span class="text-danger">*</span></label>
-              <textarea v-model="clusterForm.destinations" rows="4" class="input font-mono text-xs" placeholder='[{"Address":"http://192.168.1.100:8080"}]'></textarea>
+              <textarea v-model="clusterForm.destinations" rows="4" class="input font-mono" placeholder='[{"Address":"http://192.168.1.100:8080"}]'></textarea>
             </div>
           </div>
 
@@ -929,7 +1055,7 @@ export default defineComponent({
               <input v-model="tcpForm.name" class="input" placeholder="例如：SSH中转 / Minecraft服务器" />
             </div>
 
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label class="block text-fg-secondary mb-1">传输协议</label>
                 <select v-model="tcpForm.protocol" class="input">
@@ -943,8 +1069,8 @@ export default defineComponent({
               </div>
             </div>
 
-            <div class="grid grid-cols-3 gap-3">
-              <div class="col-span-2">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="sm:col-span-2">
                 <label class="block text-fg-secondary mb-1">转发目标 IP / 域名 <span class="text-danger">*</span></label>
                 <input v-model="tcpForm.forwardHost" class="input font-mono" placeholder="192.168.1.50" />
               </div>
@@ -957,8 +1083,8 @@ export default defineComponent({
             <div class="flex items-center justify-between p-2.5 rounded bg-surface-1/60 border border-line-subtle">
               <div class="text-xs text-fg-secondary">
                 <span>预检目标服务是否在线并可达</span>
-                <div v-if="targetTestResult" class="font-mono mt-0.5" :class="targetTestResult.success ? 'text-success' : 'text-danger'">
-                  {{ targetTestResult.success ? '✔ ' : '✖ ' }}{{ targetTestResult.message }} ({{ targetTestResult.latencyMs }}ms)
+                <div v-if="targetTestResult" class="font-mono mt-0.5 inline-flex items-center gap-1" :class="targetTestResult.success ? 'text-success' : 'text-danger'">
+                  <AppIcon :name="targetTestResult.success ? 'checkCircle' : 'xCircle'" :size="14" />{{ targetTestResult.message }} ({{ targetTestResult.latencyMs }}ms)
                 </div>
               </div>
               <button type="button" class="btn btn-xs btn-outline shrink-0" :disabled="testingTarget" @click="testTargetConnection()">
@@ -968,7 +1094,7 @@ export default defineComponent({
 
             <div v-if="Number(tcpForm.listenPort) === Number(tcpForm.forwardPort) && (tcpForm.forwardHost.trim() === '127.0.0.1' || tcpForm.forwardHost.trim().toLowerCase() === 'localhost')"
                  class="p-2.5 rounded bg-warning/10 border border-warning/40 text-xs text-warning leading-relaxed">
-              ⚠️ <strong>端口自冲突提示</strong>：监听端口与目标端口相同 (均为 {{ tcpForm.listenPort }})。在 <code>--net=host</code> 模式下，网关与宿主机共享端口空间，若目标服务正在本机运行，网关监听同一端口将发生冲突 (Address in use)。建议将本地监听端口修改为其他端口（如 {{ (Number(tcpForm.listenPort) || 10000) + 1 }}）。
+              <div class="flex items-start gap-1.5"><AppIcon class="shrink-0 mt-0.5" name="alert" :size="14" /><span><strong>端口自冲突提示</strong>：监听端口与目标端口相同 (均为 {{ tcpForm.listenPort }})。在 <code>--net=host</code> 模式下，网关与宿主机共享端口空间，若目标服务正在本机运行，网关监听同一端口将发生冲突 (Address in use)。建议将本地监听端口修改为其他端口（如 {{ (Number(tcpForm.listenPort) || 10000) + 1 }}）。</span></div>
             </div>
 
             <div class="pt-1">

@@ -45,8 +45,8 @@ public partial class SmbMountStore(DbConnectionFactory factory)
         mount.UpdateTime = DateTime.Now;
         using var db = factory.CreateConnection();
         var sql = @"
-INSERT INTO smb_mount (Id, Name, Server, LocalPath, Username, Password, Domain, Options, AutoMount, Enabled, Description, CreateTime, UpdateTime) 
-VALUES (@Id, @Name, @Server, @LocalPath, @Username, @Password, @Domain, @Options, @AutoMount, @Enabled, @Description, @CreateTime, @UpdateTime)";
+INSERT INTO smb_mount (Id, Name, Server, LocalPath, Username, Password, Domain, Options, AutoMount, AutoMountOnStartup, AutoRecover, UserPaused, Enabled, Description, CreateTime, UpdateTime) 
+VALUES (@Id, @Name, @Server, @LocalPath, @Username, @Password, @Domain, @Options, @AutoMount, @AutoMountOnStartup, @AutoRecover, @UserPaused, @Enabled, @Description, @CreateTime, @UpdateTime)";
         await db.ExecuteAsync(sql, mount);
     }
 
@@ -57,8 +57,9 @@ VALUES (@Id, @Name, @Server, @LocalPath, @Username, @Password, @Domain, @Options
         var sql = @"
 UPDATE smb_mount SET 
     Name = @Name, Server = @Server, LocalPath = @LocalPath, Username = @Username, Password = @Password, 
-    Domain = @Domain, Options = @Options, AutoMount = @AutoMount, Enabled = @Enabled, 
-    Description = @Description, UpdateTime = @UpdateTime
+    Domain = @Domain, Options = @Options, AutoMount = @AutoMount,
+    AutoMountOnStartup = @AutoMountOnStartup, AutoRecover = @AutoRecover, UserPaused = @UserPaused,
+    Enabled = @Enabled, Description = @Description, UpdateTime = @UpdateTime
 WHERE Id = @Id COLLATE NOCASE";
         await db.ExecuteAsync(sql, mount);
     }

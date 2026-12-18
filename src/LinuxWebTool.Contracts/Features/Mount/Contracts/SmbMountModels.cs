@@ -34,8 +34,14 @@ public sealed record SaveSmbMountRequest
     /// <summary>附加挂载选项（逗号分隔），如 vers=3.0,iocharset=utf8；为空时仅补 iocharset=utf8。</summary>
     public string? Options { get; init; }
 
-    /// <summary>应用启动时自动重挂（不写 /etc/fstab，由应用负责重放）。</summary>
+    /// <summary>应用启动时自动重挂（兼容旧客户端；新字段缺省时作为两个新开关的回退值）。</summary>
     public bool AutoMount { get; init; }
+
+    /// <summary>启动时自动挂载（NULL 回退旧 AutoMount）。</summary>
+    public bool? AutoMountOnStartup { get; init; }
+
+    /// <summary>运行期故障自动恢复（NULL 回退旧 AutoMount）。</summary>
+    public bool? AutoRecover { get; init; }
 
     public bool Enabled { get; init; } = true;
 
@@ -50,6 +56,10 @@ public sealed record SaveWebDavMountRequest
     public string? Username { get; init; }
     public string? Password { get; init; }
     public bool AutoMount { get; init; }
+    public bool? AutoMountOnStartup { get; init; }
+    public bool? AutoRecover { get; init; }
+    /// <summary>rclone 附加挂载选项原始字符串（空格分隔 CLI 标志）。</summary>
+    public string? Options { get; init; }
     public bool Enabled { get; init; } = true;
     public string? Description { get; init; }
 }
@@ -76,6 +86,10 @@ public sealed record SaveRcloneMountRequest
     public string? AccessKeyId { get; init; }
     public string? SecretAccessKey { get; init; }
     public bool AutoMount { get; init; }
+    public bool? AutoMountOnStartup { get; init; }
+    public bool? AutoRecover { get; init; }
+    /// <summary>rclone 附加挂载选项原始字符串（空格分隔 CLI 标志）。</summary>
+    public string? Options { get; init; }
     public bool Enabled { get; init; } = true;
     public string? Description { get; init; }
 }

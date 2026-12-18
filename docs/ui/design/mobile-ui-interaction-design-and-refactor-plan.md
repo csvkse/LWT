@@ -678,3 +678,51 @@ P0 可立即做。P1–P3 有依赖顺序。P4 独立。
 - 存量 109 条违规（41 + 37 + 18 + 13）未清理，按「基线只减不增」随页面重构推进。
 - 真机未验证：iOS Safari / Android Chrome 的底部导航安全区、软键盘联动需实机复核。
 - 其余视图（Plugins、Commands、EasyTier 等）尚未接入 `PageHeader` / `EmptyState`，其门禁项仍在基线中。
+
+---
+
+## 19. 移动端设计令牌与控件等高规范
+
+实施日期：2026-12-17。参考 `TerminalView` 移动端紧凑化实践（`sm:hidden` 单行操作区、`btn-xs` 紧凑视觉档、按需折叠工具抽屉），针对「工具栏内输入框与按钮高度不齐、按钮被 44px 热区撑得臃肿」问题，建立一套移动端专属令牌与控件契约。
+
+### 19.1 断点与令牌位置
+
+- 断点：`@media (max-width: 767px)`，与现有 `components.css` / `shell.css` / Tailwind `md:` 断点一致。
+- 令牌文件：`app/design-system/tokens.primitive.css` 末尾的 `@media (max-width: 767px) { :root { ... } }` 块。
+
+### 19.2 令牌表
+
+| 令牌 | 值 | 用途 |
+| :--- | :--- | :--- |
+| `--mobile-control-h` | `36px` | 常规控件等高：工具栏/表单中的 `.input` `.select` `.btn`（含工具栏内的 `.btn-xs`） |
+| `--mobile-control-h-sm` | `32px` | 紧凑控件档：卡片操作、筛选胶囊、独立 `btn-xs` |
+| `--mobile-control-px` | `10px` | 控件水平内边距 |
+| `--mobile-control-font` | `13px` | 控件字号（紧凑档保持 `--font-meta` 12px） |
+| `--mobile-btn-gap` | `6px` | 按钮内图标与文字间距 |
+| `--mobile-radius-control` | `var(--radius-md)`（8px） | 控件圆角（与桌面 `.btn` 及 `.input` 视觉统一） |
+| `--mobile-toolbar-pad` | `6px 8px` | 移动端单行工具栏内边距 |
+| `--mobile-toolbar-gap` | `6px` | 工具栏控件间距 |
+| `--mobile-card-pad` | `12px` | 卡片内边距基线 |
+| `--mobile-section-gap` | `12px` | 区块/分组间距 |
+| `--mobile-hit-inflate` | `6px` | `.hit-target::after` 外扩热区 |
+
+### 19.3 控件等高契约
+
+- 同一工具栏行内：`.input` / `.select` / `.btn` / `.btn-xs` 均由 `.mobile-toolbar`（或 `.toolbar-row`）内的规则强制 `height: var(--mobile-control-h)`，严格等高、垂直居中；内边距、字号、圆角同步套用 `--mobile-*` 令牌。
+- `.btn-xs` 全局移动端视觉高度为 `var(--mobile-control-h-sm)`（32px）；放入 `.mobile-toolbar` / `.toolbar-row` 时自动抬升到 36px 与输入框对齐。
+- 触控热区不靠把视觉外观撑成 44px 方砖：`.btn.hit-target` 用 `::after { inset: -6px }` 将可点区域扩展至约 44px；列表行等非按钮仍可直接使用 `.hit-target` 的 44px 最小尺寸。
+
+### 19.4 使用约定
+
+1. 移动端单行工具栏统一使用 `class="... panel mobile-toolbar"`（或 `toolbar-row`），不再手写 `px-2 py-1.5 flex items-center gap-1.5`。
+2. 禁止在 `.input` / `.select` 上叠加 `!py-1` / `!py-0.5` / `!h-7` 或 `py-*` 来"压高度"——会破坏与按钮的等高关系，应直接使用控件令牌。
+3. 禁止在按钮上叠加 `!py-*`、`min-h-[44px]`、`min-h-[34px]` 等固定高度；需要紧凑档用 `btn-xs`，需要常驻工具栏用 `btn`。
+4. 桌面端样式保持不变；仅在 `≤767px` 断点内由令牌接管。
+
+### 19.5 验收口径
+
+- 移动端视口（390×844）下，同一工具栏内 `.input` 与相邻 `.btn` 的计算高度差 = 0px，垂直中心线对齐。
+- 工具栏按钮视觉高度 ≤ 36px，不再出现 44px 高方砖；点击热区仍满足 ≥44px（`hit-target`）。
+- 表单内 `.input` / `.select` 与同排按钮等高；`textarea` 维持自动高度。
+- `node src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs` 与 `node scripts/token-lint.cjs` 通过。
+- 逐页迁移清单见 `scratch/mobile-token-adoption-list.md`（按节点统一收口各视图内私自写死的高度/内边距）。

@@ -1,4 +1,4 @@
-import { computed, defineComponent, onMounted, ref, watch } from 'vue';
+import { computed, defineComponent, onActivated, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
@@ -10,6 +10,12 @@ import DockerSubmodule from '../components/services/DockerSubmodule.js';
 import SshSubmodule from '../components/services/SshSubmodule.js';
 import SambaSubmodule from '../components/services/SambaSubmodule.js';
 import NetworkFirewallSubmodule from '../components/services/NetworkFirewallSubmodule.js';
+import HostKernelSubmodule from '../components/services/HostKernelSubmodule.js';
+import ProcessManagerSubmodule from '../components/services/ProcessManagerSubmodule.js';
+import MemoryCpuSubmodule from '../components/services/MemoryCpuSubmodule.js';
+import GlobalProxySubmodule from '../components/services/GlobalProxySubmodule.js';
+import DiskManagementSubmodule from '../components/services/DiskManagementSubmodule.js';
+import PackageManagerSubmodule from '../components/services/PackageManagerSubmodule.js';
 import AppIcon from '../components/AppIcon.js';
 
 // 子模块元数据定义清单
@@ -22,14 +28,31 @@ const MODULE_CATALOG = [
     ],
   },
   {
+    group: '主机与内核运维',
+    items: [
+      { id: 'host', name: '主机与内核', icon: 'server', desc: '主机名、时区与常用 sysctl 内核参数受控调优' },
+      { id: 'process', name: '进程管理', icon: 'activity', desc: '实时进程搜索排序、详情抽屉、信号与优先级管控' },
+      { id: 'memory-cpu', name: '内存 / Swap / CPU', icon: 'cpu', desc: '内存与 Swap 状态、Swapfile 管理、swappiness 与 CPU 调频' },
+      { id: 'disk', name: '磁盘与分区', icon: 'disk', desc: '块设备拓扑、SMART 健康体检与安全挂载/卸载' },
+      { id: 'packages', name: '系统软件管理', icon: 'package', desc: '宿主机软件包管理：搜索、升级、安装与卸载（L2/L3 确认）' },
+    ],
+  },
+  {
     group: '系统与网络服务',
     items: [
       { id: 'ssh', name: 'OpenSSH 服务配置', icon: 'lock', desc: 'sshd 安全配置与 authorized_keys 维护' },
       { id: 'samba', name: 'Samba 共享管理', icon: 'folder', desc: 'smb.conf 局域网文件夹共享与权限' },
       { id: 'network', name: '网络网卡与防火墙', icon: 'globe', desc: 'IP 拓扑、DNS 与 UFW 端口规则放行' },
+      { id: 'proxy', name: '全局代理', icon: 'link', desc: '系统/Docker/APT 分层代理配置与连通性测试' },
     ],
   },
 ];
+
+const HOST_ONLY_MODULE_IDS = new Set(['docker', 'systemd', 'disk', 'ssh', 'samba']);
+
+function normalizeScope(raw) {
+  return raw === 'container' ? 'container' : 'host';
+}
 
 export default defineComponent({
   name: 'ServicesView',
@@ -39,19 +62,36 @@ export default defineComponent({
     DockerSubmodule,
     SshSubmodule,
     SambaSubmodule,
-    NetworkFirewallSubmodule, },
+    NetworkFirewallSubmodule,
+    HostKernelSubmodule,
+    ProcessManagerSubmodule,
+    MemoryCpuSubmodule,
+    GlobalProxySubmodule,
+    DiskManagementSubmodule,
+    PackageManagerSubmodule, },
   setup() {
     const route = useRoute();
     const router = useRouter();
 
-    const envLoading = ref(false);
+    const envLoading = ref(true);
     const envInfo = ref({});
     const activeModuleId = ref('docker');
+    const targetScope = ref(normalizeScope(route.query?.scope));
 
-    // 扁平化列表用于移动端九宫格或快速查找
+    const visibleModuleCatalog = computed(() => {
+      if (targetScope.value !== 'container') return MODULE_CATALOG;
+      return MODULE_CATALOG
+        .map((g) => ({
+          ...g,
+          items: g.items.filter((item) => !HOST_ONLY_MODULE_IDS.has(item.id)),
+        }))
+        .filter((g) => g.items.length > 0);
+    });
+
+    // 扁平化列表用于移动端胶囊导航与快速查找
     const allModules = computed(() => {
       const res = [];
-      for (const g of MODULE_CATALOG) {
+      for (const g of visibleModuleCatalog.value) {
         for (const item of g.items) {
           res.push(item);
         }
@@ -63,14 +103,21 @@ export default defineComponent({
       return allModules.value.find(m => m.id === activeModuleId.value) || allModules.value[0];
     });
 
-    async function loadEnvironment() {
+    function ensureVisibleModule(scope = targetScope.value) {
+      if (scope === 'container' && HOST_ONLY_MODULE_IDS.has(activeModuleId.value)) {
+        activeModuleId.value = 'host';
+      }
+    }
+
+    async function loadEnvironment(scopeOverride) {
       envLoading.value = true;
+      const scope = normalizeScope(scopeOverride ?? targetScope.value);
       try {
-        const res = await http(API.services.environment);
+        const res = await http(API.services.environment, { params: { scope } });
         if (res.ok && res.data) {
           envInfo.value = res.data;
           // 环境自适应默认模块激活：如果是纯 Linux 且没有 Docker，默认切到 systemd
-          if (res.data.operatingSystem === 'Linux' && !res.data.hasDockerSocket && res.data.hasSystemd) {
+          if (scope === 'host' && res.data.operatingSystem === 'Linux' && !res.data.hasDockerSocket && res.data.hasSystemd) {
             if (!route.query.module) {
               activeModuleId.value = 'systemd';
             }
@@ -85,21 +132,53 @@ export default defineComponent({
 
     function selectModule(moduleId) {
       activeModuleId.value = moduleId;
-      router.replace({ path: '/services', query: { module: moduleId } });
+      router.replace({ path: '/services', query: { ...(route.query || {}), module: moduleId, scope: targetScope.value } });
+    }
+
+    function setTargetScope(next) {
+      const scope = normalizeScope(next);
+      const changed = scope !== targetScope.value;
+      targetScope.value = scope;
+      ensureVisibleModule(scope);
+      router.replace({
+        path: '/services',
+        query: { ...(route.query || {}), module: activeModuleId.value, scope },
+      });
+      if (changed) loadEnvironment(scope);
     }
 
     watch(
-      () => route.query.module,
+      () => route.query?.module,
       (newMod) => {
         if (typeof newMod === 'string' && newMod) {
           activeModuleId.value = newMod;
+          ensureVisibleModule(targetScope.value);
         }
       },
       { immediate: true }
     );
 
+    let mountedOnce = false;
+    watch(
+      () => route.query?.scope,
+      (newScope) => {
+        const normalized = normalizeScope(newScope);
+        const changed = normalized !== targetScope.value;
+        targetScope.value = normalized;
+        ensureVisibleModule(targetScope.value);
+        if (mountedOnce && changed) loadEnvironment(normalized);
+      },
+      { immediate: true }
+    );
+
     onMounted(() => {
+      mountedOnce = true;
       loadEnvironment();
+    });
+
+    // KeepAlive 重新激活时刷新宿主环境画像，避免容器能力/挂载状态陈旧
+    onActivated(() => {
+      if (mountedOnce && !envLoading.value) loadEnvironment();
     });
 
     return {
@@ -107,10 +186,12 @@ export default defineComponent({
       envInfo,
       activeModuleId,
       activeModuleMeta,
-      moduleCatalog: MODULE_CATALOG,
+      targetScope,
+      moduleCatalog: visibleModuleCatalog,
       allModules,
       loadEnvironment,
       selectModule,
+      setTargetScope,
     };
   },
   template: `
@@ -119,6 +200,8 @@ export default defineComponent({
       <EnvironmentBanner
         :env="envInfo"
         :loading="envLoading"
+        :target-scope="targetScope"
+        @update:target-scope="setTargetScope"
         @refresh="loadEnvironment()"
       />
 
@@ -150,7 +233,7 @@ export default defineComponent({
         </div>
 
         <!-- 移动端顶部水平滚动胶囊菜单 -->
-        <div class="lg:hidden flex items-center gap-1.5 overflow-x-auto w-full pb-1">
+        <div class="lg:hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar w-full pb-1 min-w-0">
           <button
             v-for="item in allModules"
             :key="item.id"
@@ -166,14 +249,14 @@ export default defineComponent({
         <!-- 右侧子模块工作视窗 (Canvas) -->
         <div class="flex-1 w-full min-w-0">
           <!-- 子模块头部标题与描述 -->
-          <div class="flex items-center justify-between mb-3">
-            <div class="flex items-center gap-2">
+          <div class="flex items-center justify-between gap-2 mb-3 min-w-0">
+            <div class="flex items-center gap-2 min-w-0">
               <AppIcon :name="activeModuleMeta.icon" :size="22" />
-              <div>
+              <div class="min-w-0">
                 <h2 class="font-display font-semibold text-fg-primary text-sm tracking-wide">
                   {{ activeModuleMeta.name }}
                 </h2>
-                <div class="text-xs text-fg-secondary">
+                <div class="text-xs text-fg-secondary break-words">
                   {{ activeModuleMeta.desc }}
                 </div>
               </div>
@@ -184,23 +267,59 @@ export default defineComponent({
           <DockerSubmodule
             v-if="activeModuleId === 'docker'"
             :env="envInfo"
+            :target-scope="targetScope"
           />
 
           <SystemdSubmodule
             v-else-if="activeModuleId === 'systemd'"
             :env="envInfo"
+            :target-scope="targetScope"
           />
 
           <SshSubmodule
             v-else-if="activeModuleId === 'ssh'"
+            :target-scope="targetScope"
           />
 
           <SambaSubmodule
             v-else-if="activeModuleId === 'samba'"
+            :target-scope="targetScope"
           />
 
           <NetworkFirewallSubmodule
             v-else-if="activeModuleId === 'network'"
+            :target-scope="targetScope"
+          />
+
+          <HostKernelSubmodule
+            v-else-if="activeModuleId === 'host'"
+            :target-scope="targetScope"
+            @host-updated="loadEnvironment()"
+          />
+
+          <ProcessManagerSubmodule
+            v-else-if="activeModuleId === 'process'"
+            :target-scope="targetScope"
+          />
+
+          <MemoryCpuSubmodule
+            v-else-if="activeModuleId === 'memory-cpu'"
+            :target-scope="targetScope"
+          />
+
+          <GlobalProxySubmodule
+            v-else-if="activeModuleId === 'proxy'"
+            :target-scope="targetScope"
+          />
+
+          <DiskManagementSubmodule
+            v-else-if="activeModuleId === 'disk'"
+            :target-scope="targetScope"
+          />
+
+          <PackageManagerSubmodule
+            v-else-if="activeModuleId === 'packages'"
+            :target-scope="targetScope"
           />
         </div>
       </div>

@@ -32,7 +32,11 @@ public class SmbMountsController(
         var items = mounts.Select(m =>
         {
             var status = mountHealth.GetCachedStatus("smb", m.Id);
-            return new SmbMountItemResponse(m.Id, m.Name, m.Server, m.LocalPath, m.Username, m.Domain, m.Options, m.AutoMount, m.Enabled, m.Description, !string.IsNullOrEmpty(m.Password), (int)status, StatusText(status), m.CreateTime, m.UpdateTime, mountHealth.GetSnapshot(m.LocalPath));
+            var (startup, recover) = MountPolicy.Resolve(m.AutoMountOnStartup, m.AutoRecover, m.AutoMount);
+            return new SmbMountItemResponse(m.Id, m.Name, m.Server, m.LocalPath, m.Username, m.Domain, m.Options,
+                MountPolicy.LegacyAutoMount(startup, recover), m.Enabled, m.Description, !string.IsNullOrEmpty(m.Password),
+                (int)status, StatusText(status), m.CreateTime, m.UpdateTime, mountHealth.GetSnapshot(m.LocalPath),
+                startup, recover, m.UserPaused);
         });
         return Ok(items.ToList());
     }
@@ -45,6 +49,9 @@ public class SmbMountsController(
         {
             return BadRequest(new MessageResponse(message));
         }
+        var optionsCheck = new SmbMountOptionAdapter().Validate(request.Options?.Trim());
+        if (!optionsCheck.Success) return BadRequest(new MessageResponse(optionsCheck.Error ?? "挂载选项不合法"));
+        var (autoStartup, autoRecover) = MountPolicy.Resolve(request.AutoMountOnStartup, request.AutoRecover, request.AutoMount);
         if (await mountStore.ExistsNameAsync(request.Name.Trim(), null))
         {
             return BadRequest(new MessageResponse("挂载名称已存在"));
@@ -67,7 +74,10 @@ public class SmbMountsController(
             Password = request.Password,
             Domain = request.Domain?.Trim(),
             Options = request.Options?.Trim(),
-            AutoMount = request.AutoMount,
+            AutoMount = MountPolicy.LegacyAutoMount(autoStartup, autoRecover),
+            AutoMountOnStartup = autoStartup,
+            AutoRecover = autoRecover,
+            UserPaused = false,
             Enabled = request.Enabled,
             Description = request.Description?.Trim(),
         };
@@ -97,6 +107,9 @@ public class SmbMountsController(
         {
             return BadRequest(new MessageResponse(message));
         }
+        var optionsCheck = new SmbMountOptionAdapter().Validate(request.Options?.Trim());
+        if (!optionsCheck.Success) return BadRequest(new MessageResponse(optionsCheck.Error ?? "挂载选项不合法"));
+        var (autoStartup, autoRecover) = MountPolicy.Resolve(request.AutoMountOnStartup, request.AutoRecover, request.AutoMount);
         if (await mountStore.ExistsNameAsync(request.Name.Trim(), id))
         {
             return BadRequest(new MessageResponse("挂载名称已存在"));
@@ -126,7 +139,9 @@ public class SmbMountsController(
         }
         mount.Domain = request.Domain?.Trim();
         mount.Options = request.Options?.Trim();
-        mount.AutoMount = request.AutoMount;
+        mount.AutoMount = MountPolicy.LegacyAutoMount(autoStartup, autoRecover);
+        mount.AutoMountOnStartup = autoStartup;
+        mount.AutoRecover = autoRecover;
         mount.Enabled = request.Enabled;
         mount.Description = request.Description?.Trim();
         await mountStore.UpdateAsync(mount);

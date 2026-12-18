@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>前端 UI 通用助手</title>
+  <link rel="stylesheet" href="/app/design-system/tokens.primitive.css">
+  <link rel="stylesheet" href="/app/design-system/tokens.semantic.css">
+  <link rel="stylesheet" href="/app/design-system/foundations.css">
+  <link rel="stylesheet" href="/app/design-system/components.css">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --asst-fallback-bg: Canvas;
+      --asst-fallback-fg: CanvasText;
+      --asst-fallback-card: Canvas;
+      --asst-fallback-border: ButtonBorder;
+      --asst-fallback-muted: GrayText;
+      --asst-fallback-accent: AccentColor;
+      --asst-fallback-on-accent: AccentColorText;
+      --asst-fallback-danger: Mark;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: var(--text-primary, var(--asst-fallback-fg));
+      background: var(--surface-0, var(--asst-fallback-bg));
+    }
+    main {
+      max-width: 1040px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+      grid-template-columns: minmax(0, 1fr);
+      min-width: 0;
+    }
+    header h1 { font-size: 18px; margin: 0 0 4px; }
+    header .subtitle { color: var(--text-muted, var(--asst-fallback-muted)); }
+    #status { margin-top: 10px; }
+    section {
+      background: var(--surface-1, var(--asst-fallback-card));
+      border: 1px solid var(--border-subtle, var(--asst-fallback-border));
+      border-radius: 10px;
+      padding: 16px;
+      min-width: 0;
+    }
+    h2 { font-size: 15px; margin: 0 0 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .section-hint { margin: 0 0 12px; color: var(--text-muted, var(--asst-fallback-muted)); font-size: 13px; }
+    .muted { color: var(--text-muted, var(--asst-fallback-muted)); }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+    .grid-2 {
+      display: grid;
+      gap: 10px 16px;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+      align-items: start;
+    }
+    .field { display: grid; gap: 4px; margin: 6px 0; min-width: 0; }
+    .field label { font-weight: 600; }
+    .field .help { font-size: 12px; color: var(--text-muted, var(--asst-fallback-muted)); overflow-wrap: anywhere; }
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
+      width: 100%;
+      min-width: 0;
+      padding: 6px 8px;
+      border: 1px solid var(--border-control, var(--asst-fallback-border));
+      border-radius: 6px;
+      background: var(--surface-2, var(--asst-fallback-bg));
+      color: inherit;
+      font: inherit;
+    }
+    textarea { min-height: 84px; resize: vertical; }
+    button {
+      padding: 6px 14px;
+      border: 1px solid var(--action, var(--asst-fallback-accent));
+      border-radius: 6px;
+      background: var(--action, var(--asst-fallback-accent));
+      color: var(--on-action, var(--asst-fallback-on-accent));
+      cursor: pointer;
+    }
+    button:disabled { opacity: .5; cursor: default; }
+    #notice { min-height: 20px; color: var(--text-muted, var(--asst-fallback-muted)); overflow-wrap: anywhere; }
+    #notice.error { color: var(--danger, var(--asst-fallback-danger)); }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-default, var(--asst-fallback-border));
+      background: var(--surface-2, var(--asst-fallback-bg));
+      font-size: 12px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .checks { display: flex; flex-direction: column; gap: 8px; }
+    .check-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .check-row input { flex: 0 0 auto; }
+    .table-wrap { max-height: 360px; overflow: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border-subtle, var(--asst-fallback-border)); vertical-align: top; }
+    th { position: sticky; top: 0; background: var(--surface-2, var(--asst-fallback-bg)); white-space: nowrap; }
+    td.args { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 12px; border: 1px solid var(--border-default, var(--asst-fallback-border)); }
+    .badge-ok { color: var(--success, var(--asst-fallback-fg)); }
+    .badge-error { color: var(--danger, var(--asst-fallback-danger)); }
+    .badge-warn { color: var(--warning, var(--asst-fallback-fg)); }
+    .empty { padding: 16px; text-align: center; color: var(--text-muted, var(--asst-fallback-muted)); }
+    @media (max-width: 640px) { body { padding: 10px; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>前端 UI 通用助手</h1>
+    <div class="subtitle">插件管理页 · 模型与生成 / 上下文压缩 / 执行安全策略 / 审计日志</div>
+    <div id="status" class="row muted" aria-live="polite">加载中…</div>
+  </header>
+
+  <section aria-labelledby="model-title">
+    <h2 id="model-title">
+      1. 模型与生成参数
+      <button id="reload-config" type="button">重新读取</button>
+      <button id="reload-status" type="button">刷新状态</button>
+    </h2>
+    <p class="section-hint">配置 OpenAI-compatible 模型端点、模型别名、采样参数与自定义系统提示（只读安全规则始终优先生效）。</p>
+    <form id="config-form">
+      <div class="grid-2">
+        <div class="field">
+          <label for="baseUrl">模型端点 Base URL</label>
+          <input id="baseUrl" name="baseUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1">
+          <span class="help">仅允许 https 公网地址，或开启回环开关后使用本机 ai-gateway（默认 http://127.0.0.1:18096/v1）。</span>
+        </div>
+        <div class="field">
+          <label for="model">模型名称</label>
+          <div class="row">
+            <input id="model" name="model" type="text" autocomplete="off" spellcheck="false" placeholder="example-model">
+            <button id="fetch-models" type="button">拉取模型</button>
+          </div>
+          <div class="row">
+            <select id="model-select" aria-label="拉取到的模型列表">
+              <option value="">（点击「拉取模型」后选择）</option>
+            </select>
+          </div>
+          <span class="help">下拉选择会自动回填模型名并按内置预置表填充上下文窗口（可手动修正）。</span>
+        </div>
+        <div class="field">
+          <label for="apiKey">模型 API Key（只写不回显）</label>
+          <div class="row">
+            <input id="apiKey" name="apiKey" type="password" autocomplete="new-password" placeholder="留空则保持不变">
+            <button id="save-key" type="button">写入 Key</button>
+          </div>
+          <span id="key-state" class="help">API Key：检测中…</span>
+        </div>
+        <div class="field">
+          <label for="temperature">采样温度（0 - 2）</label>
+          <input id="temperature" name="temperature" type="number" min="0" max="2" step="0.1">
+        </div>
+        <div class="field">
+          <label for="topP">Top P（0 - 1）</label>
+          <input id="topP" name="topP" type="number" min="0" max="1" step="0.05">
+        </div>
+        <div class="field">
+          <label for="maxOutputTokens">最大输出 Token（0 表示不限制）</label>
+          <input id="maxOutputTokens" name="maxOutputTokens" type="number" min="0" max="65536" step="1">
+        </div>
+        <div class="field">
+          <label for="reasoningEffort">推理强度</label>
+          <select id="reasoningEffort" name="reasoningEffort">
+            <option value="off">off（关闭）</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+          <span class="help">仅对支持该字段的同协议上游生效，跨协议由网关决定是否透传。</span>
+        </div>
+        <div class="field">
+          <label for="customSystemPrompt">自定义系统提示（≤ 4000 字符）</label>
+          <textarea id="customSystemPrompt" name="customSystemPrompt" maxlength="4000" placeholder="追加业务角色或约束；不能覆盖风险等级、审批、R4 禁令与凭据规则。"></textarea>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <section aria-labelledby="context-title">
+    <h2 id="context-title">2. 上下文与自动压缩配置</h2>
+    <p class="section-hint">控制上下文窗口预算、自动压缩阈值、保留轮次与摘要策略；达到阈值时自动压缩较早轮次，上游上下文超限时自动压缩并重试一次。</p>
+    <div class="grid-2">
+      <div class="field">
+        <label for="contextWindow">上下文窗口（Token，4096 - 2000000）</label>
+        <input id="contextWindow" name="contextWindow" type="number" min="4096" max="2000000" step="1024">
+        <span class="help">选择模型后自动回填，可手动修正为实际模型上限。</span>
+      </div>
+      <div class="field">
+        <label for="autoCompactThresholdPct">自动压缩阈值（%，50 - 95）</label>
+        <input id="autoCompactThresholdPct" name="autoCompactThresholdPct" type="number" min="50" max="95" step="1">
+      </div>
+      <div class="field">
+        <label for="compactKeepRecentTurns">保留最近轮次（0 - 20）</label>
+        <input id="compactKeepRecentTurns" name="compactKeepRecentTurns" type="number" min="0" max="20" step="1">
+      </div>
+      <div class="field">
+        <label for="compactStrategy">压缩策略</label>
+        <select id="compactStrategy" name="compactStrategy">
+          <option value="llm_summary">llm_summary（结构化摘要，失败回退 trim）</option>
+          <option value="trim">trim（确定性滑窗，零模型成本）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="sessionIdleTtlMin">空闲会话回收 TTL（分钟，1 - 1440）</label>
+        <input id="sessionIdleTtlMin" name="sessionIdleTtlMin" type="number" min="1" max="1440" step="1">
+      </div>
+      <div class="field">
+        <label for="autoCompactEnabled">自动压缩</label>
+        <div class="check-row">
+          <input id="autoCompactEnabled" name="autoCompactEnabled" type="checkbox">
+          <label for="autoCompactEnabled">达到阈值时自动压缩较早轮次</label>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="exec-title">
+    <h2 id="exec-title">3. 执行与安全策略开关</h2>
+    <p class="section-hint">风险分级、人工审批、工具分组与超时重试约束均在后端强制执行，模型输出不能绕过。</p>
+    <div class="grid-2">
+      <div class="field">
+        <label for="defaultMode">默认会话模式</label>
+        <select id="defaultMode" name="defaultMode">
+          <option value="read_only">read_only（只读）</option>
+          <option value="read_write">read_write（写操作需审批）</option>
+          <option value="auto_approve">auto_approve（自动放行）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="maxSteps">单轮最大工具步数（1 - 50）</label>
+        <input id="maxSteps" name="maxSteps" type="number" min="1" max="50" step="1">
+      </div>
+      <div class="field">
+        <label for="requestTimeoutSec">模型请求超时（秒，1 - 300）</label>
+        <input id="requestTimeoutSec" name="requestTimeoutSec" type="number" min="1" max="300" step="1">
+      </div>
+      <div class="field">
+        <label for="toolTimeoutSec">工具执行超时（秒，1 - 300）</label>
+        <input id="toolTimeoutSec" name="toolTimeoutSec" type="number" min="1" max="300" step="1">
+      </div>
+      <div class="field">
+        <label for="approvalTimeoutSec">人工审批超时（秒，1 - 3600）</label>
+        <input id="approvalTimeoutSec" name="approvalTimeoutSec" type="number" min="1" max="3600" step="1">
+      </div>
+      <div class="field">
+        <label for="maxRetries">模型请求重试次数（0 - 3）</label>
+        <input id="maxRetries" name="maxRetries" type="number" min="0" max="3" step="1">
+      </div>
+      <div class="field">
+        <label for="toolResultMaxBytes">工具结果最大字节（1024 - 262144）</label>
+        <input id="toolResultMaxBytes" name="toolResultMaxBytes" type="number" min="1024" max="262144" step="1024">
+      </div>
+      <div class="field">
+        <label>执行与安全策略</label>
+        <div class="checks">
+          <div class="check-row">
+            <input id="allowR3" name="allowR3" type="checkbox">
+            <label for="allowR3">允许 R3 高危工具（逐次强确认）</label>
+          </div>
+          <div class="check-row">
+            <input id="allowAutoApprove" name="allowAutoApprove" type="checkbox">
+            <label for="allowAutoApprove">允许会话切换到 auto_approve</label>
+          </div>
+          <div class="check-row">
+            <input id="allowLoopbackUpstream" name="allowLoopbackUpstream" type="checkbox">
+            <label for="allowLoopbackUpstream">允许回环模型端点（本机 ai-gateway）</label>
+          </div>
+        </div>
+      </div>
+      <div class="field">
+        <label>禁用的工具分组</label>
+        <div class="checks">
+          <div class="check-row">
+            <input id="group-ui" type="checkbox" data-group="ui">
+            <label for="group-ui">禁用 ui（页面交互类工具）</label>
+          </div>
+          <div class="check-row">
+            <input id="group-api" type="checkbox" data-group="api">
+            <label for="group-api">禁用 api（后端接口类工具）</label>
+          </div>
+          <div class="check-row">
+            <input id="group-mcp" type="checkbox" data-group="mcp">
+            <label for="group-mcp">禁用 mcp（MCP 工具）</label>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="row">
+      <button id="save-config" type="submit" form="config-form">保存全部配置</button>
+      <span id="notice" role="status" aria-live="polite"></span>
+    </div>
+  </section>
+
+  <section aria-labelledby="audit-title">
+    <h2 id="audit-title">
+      4. 审计日志
+      <button id="reload-audit" type="button">刷新</button>
+      <label for="audit-risk" class="muted">风险</label>
+      <select id="audit-risk" aria-label="按风险筛选">
+        <option value="">全部</option>
+        <option value="R0">R0</option>
+        <option value="R1">R1</option>
+        <option value="R2">R2</option>
+        <option value="R3">R3</option>
+        <option value="R4">R4</option>
+      </select>
+      <label for="audit-result" class="muted">结果</label>
+      <select id="audit-result" aria-label="按结果筛选">
+        <option value="">全部</option>
+        <option value="ok">成功</option>
+        <option value="error">失败</option>
+        <option value="denied">拒绝</option>
+        <option value="timeout">超时</option>
+        <option value="cancelled">已取消</option>
+      </select>
+    </h2>
+    <p class="section-hint">所有工具调用、审批、模式切换、压缩/回卷/恢复/分支与配置变更均写入脱敏审计日志（不记录对话正文与密钥）。</p>
+    <div class="table-wrap list-viewport overflow-auto">
+      <table class="data-table" aria-label="审计日志">
+        <thead>
+          <tr>
+            <th scope="col">时间</th>
+            <th scope="col">工具 / 动作</th>
+            <th scope="col">风险</th>
+            <th scope="col">结果</th>
+            <th scope="col">耗时</th>
+            <th scope="col">错误码</th>
+            <th scope="col">参数摘要</th>
+          </tr>
+        </thead>
+        <tbody id="audit-body">
+          <tr><td colspan="7" class="empty">加载中…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script type="module">
+  const $ = (id) => document.getElementById(id);
+  const path = location.pathname;
+  const API_BASE = /^\/api\/Plugins\/[^/]+\/Assets(?:\/|$)/.test(path)
+    ? '/plugins/ui-assistant/'
+    : (path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1)).replace(/\/ui\/$/, '/');
+
+  const CONTEXT_WINDOW_PRESETS = [
+    [/gemini-1\.5|gemini-2|gemini-pro/i, 1000000],
+    [/claude/i, 200000],
+    [/gpt-4\.1|gpt-4o|o3|o4/i, 128000],
+    [/gpt-4-turbo/i, 128000],
+    [/gpt-4/i, 8192],
+    [/gpt-3\.5/i, 16384],
+    [/kimi|moonshot/i, 128000],
+    [/llama-3/i, 128000],
+    [/deepseek/i, 64000],
+    [/qwen/i, 32768],
+  ];
+  const fetchedModelWindows = new Map();
+
+  function presetContextWindow(modelId) {
+    if (fetchedModelWindows.has(modelId) && fetchedModelWindows.get(modelId) > 0) {
+      return fetchedModelWindows.get(modelId);
+    }
+    for (const [re, windowSize] of CONTEXT_WINDOW_PRESETS) {
+      if (re.test(modelId)) return windowSize;
+    }
+    return null;
+  }
+
+  const notice = (msg, isError = false) => {
+    const el = $('notice');
+    el.textContent = msg;
+    el.classList.toggle('error', isError);
+  };
+  async function api(relPath, options = {}) {
+    const url = relPath.startsWith('/') ? relPath : (API_BASE + relPath.replace(/^\/+/, ''));
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) },
+      ...options,
+    });
+    if (res.status === 204) return null;
+    const text = await res.text();
+    let body = null;
+    try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+    if (!res.ok) {
+      const err = new Error((body && body.error && body.error.message) || `HTTP ${res.status}`);
+      err.code = body && body.error && body.error.code;
+      throw err;
+    }
+    return body;
+  }
+
+  let auditEntries = [];
+
+  function pill(text) {
+    const span = document.createElement('span');
+    span.className = 'pill';
+    span.textContent = text;
+    return span;
+  }
+
+  async function loadStatus() {
+    const root = $('status');
+    try {
+      const s = await api('api/status');
+      root.textContent = '';
+      [
+        `版本 ${s.version}`,
+        `策略 ${s.policyVersion}`,
+        `模型 Key ${s.hasModelKey ? '已配置' : '未配置'}`,
+        `活动会话 ${s.activeSessions}`,
+        `启动于 ${s.startedAt}`,
+      ].forEach((item) => root.appendChild(pill(item)));
+    } catch (err) {
+      root.textContent = `状态读取失败：${err.message}`;
+    }
+  }
+
+  function setCheckbox(id, value) {
+    const el = $(id);
+    if (el) el.checked = !!value;
+  }
+
+  function applyConfig(c) {
+    $('baseUrl').value = c.baseUrl || '';
+    $('model').value = c.model || '';
+    $('temperature').value = c.temperature ?? 0.2;
+    $('topP').value = c.topP ?? 1;
+    $('maxOutputTokens').value = c.maxOutputTokens ?? 0;
+    $('reasoningEffort').value = c.reasoningEffort || 'off';
+    $('customSystemPrompt').value = c.customSystemPrompt || '';
+    $('contextWindow').value = c.contextWindow ?? 128000;
+    setCheckbox('autoCompactEnabled', c.autoCompactEnabled);
+    $('autoCompactThresholdPct').value = c.autoCompactThresholdPct ?? 75;
+    $('compactKeepRecentTurns').value = c.compactKeepRecentTurns ?? 4;
+    $('compactStrategy').value = c.compactStrategy || 'llm_summary';
+    $('sessionIdleTtlMin').value = c.sessionIdleTtlMin ?? 60;
+    $('defaultMode').value = c.defaultMode || 'read_only';
+    $('maxSteps').value = c.maxSteps ?? 12;
+    $('requestTimeoutSec').value = c.requestTimeoutSec ?? 60;
+    $('toolTimeoutSec').value = c.toolTimeoutSec ?? 30;
+    $('approvalTimeoutSec').value = c.approvalTimeoutSec ?? 120;
+    $('maxRetries').value = c.maxRetries ?? 1;
+    $('toolResultMaxBytes').value = c.toolResultMaxBytes ?? 8192;
+    setCheckbox('allowR3', c.allowR3);
+    setCheckbox('allowAutoApprove', c.allowAutoApprove);
+    setCheckbox('allowLoopbackUpstream', c.allowLoopbackUpstream);
+    const disabledGroups = new Set((c.disabledToolGroups || []).map((g) => String(g).toLowerCase()));
+    document.querySelectorAll('[data-group]').forEach((el) => {
+      el.checked = disabledGroups.has(el.dataset.group);
+    });
+    $('key-state').textContent = `API Key：${c.hasKey ? '已配置（不回显）' : '未配置'}`;
+    notice(`API Key：${c.hasKey ? '已配置（不回显）' : '未配置'}`);
+  }
+
+  async function loadConfig() {
+    try {
+      const c = await api('api/config');
+      applyConfig(c);
+    } catch (err) {
+      notice(`配置读取失败：${err.message}`, true);
+    }
+  }
+
+  function readNumber(id, fallback) {
+    const raw = $(id).value.trim();
+    if (raw === '') return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function collectConfigPayload() {
+    const disabledToolGroups = Array.from(document.querySelectorAll('[data-group]'))
+      .filter((el) => el.checked)
+      .map((el) => el.dataset.group);
+    return {
+      baseUrl: $('baseUrl').value.trim(),
+      model: $('model').value.trim(),
+      temperature: readNumber('temperature', 0.2),
+      topP: readNumber('topP', 1),
+      maxOutputTokens: readNumber('maxOutputTokens', 0),
+      reasoningEffort: $('reasoningEffort').value,
+      customSystemPrompt: $('customSystemPrompt').value,
+      contextWindow: readNumber('contextWindow', 128000),
+      autoCompactEnabled: $('autoCompactEnabled').checked,
+      autoCompactThresholdPct: readNumber('autoCompactThresholdPct', 75),
+      compactKeepRecentTurns: readNumber('compactKeepRecentTurns', 4),
+      compactStrategy: $('compactStrategy').value,
+      sessionIdleTtlMin: readNumber('sessionIdleTtlMin', 60),
+      allowR3: $('allowR3').checked,
+      allowAutoApprove: $('allowAutoApprove').checked,
+      allowLoopbackUpstream: $('allowLoopbackUpstream').checked,
+      defaultMode: $('defaultMode').value,
+      disabledToolGroups,
+      maxSteps: readNumber('maxSteps', 12),
+      requestTimeoutSec: readNumber('requestTimeoutSec', 60),
+      toolTimeoutSec: readNumber('toolTimeoutSec', 30),
+      approvalTimeoutSec: readNumber('approvalTimeoutSec', 120),
+      maxRetries: readNumber('maxRetries', 1),
+      toolResultMaxBytes: readNumber('toolResultMaxBytes', 8192),
+    };
+  }
+
+  function renderModelOptions(models) {
+    const select = $('model-select');
+    select.textContent = '';
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = models.length ? '选择拉取到的模型…' : '未发现模型';
+    select.appendChild(placeholder);
+    for (const m of models) {
+      if (!m || !m.id) continue;
+      if (m.contextWindow > 0) fetchedModelWindows.set(m.id, m.contextWindow);
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.contextWindow > 0 ? `${m.id}（上下文 ${m.contextWindow}）` : m.id;
+      select.appendChild(opt);
+    }
+  }
+
+  async function fetchModels() {
+    const btn = $('fetch-models');
+    btn.disabled = true;
+    btn.textContent = '拉取中…';
+    try {
+      const res = await api('api/models?refresh=1');
+      const models = (res && res.models) || [];
+      renderModelOptions(models);
+      notice(`已拉取 ${models.length} 个模型${res && res.cached ? '（缓存）' : ''}`);
+    } catch (err) {
+      notice(`拉取模型失败：${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '拉取模型';
+    }
+  }
+
+  $('model-select').addEventListener('change', () => {
+    const id = $('model-select').value;
+    if (!id) return;
+    $('model').value = id;
+    const cw = presetContextWindow(id);
+    if (cw) {
+      $('contextWindow').value = cw;
+      notice(`已选择模型 ${id}，并回填上下文窗口 ${cw}`);
+    } else {
+      notice(`已选择模型 ${id}（未匹配内置上下文窗口预置，请手动确认）`);
+    }
+  });
+
+  function renderAudit() {
+    const body = $('audit-body');
+    body.textContent = '';
+    const risk = $('audit-risk').value;
+    const result = $('audit-result').value;
+    const rows = auditEntries.filter((e) => (!risk || e.risk === risk) && (!result || e.result === result));
+    if (!rows.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7;
+      td.className = 'empty';
+      td.textContent = '暂无审计记录';
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+    for (const e of rows.slice().reverse()) {
+      const tr = document.createElement('tr');
+      const cells = [
+        e.ts || e.timestamp || '',
+        e.tool || '',
+        e.risk || '-',
+        e.result || '',
+        e.durationMs != null ? `${e.durationMs} ms` : '-',
+        e.errorCode || '',
+        e.argsSummary || '',
+      ];
+      cells.forEach((value, idx) => {
+        const td = document.createElement('td');
+        td.textContent = String(value);
+        if (idx === 2 || idx === 3) {
+          const badge = document.createElement('span');
+          const okLike = idx === 3 && (value === 'ok' || value === 'denied' || value === 'error' || value === 'timeout');
+          badge.className = 'badge ' + (value === 'ok' ? 'badge-ok' : (okLike || ['R3', 'R4'].includes(value) ? 'badge-error' : 'badge-warn'));
+          badge.textContent = String(value || '-');
+          td.textContent = '';
+          td.appendChild(badge);
+        }
+        if (idx === 6) {
+          td.className = 'args';
+          td.title = String(value);
+        }
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    }
+  }
+
+  async function loadAudit() {
+    try {
+      auditEntries = (await api('api/audit?limit=100')) || [];
+      renderAudit();
+    } catch (err) {
+      auditEntries = [];
+      const body = $('audit-body');
+      body.textContent = '';
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7;
+      td.className = 'empty';
+      td.textContent = `审计读取失败：${err.message}`;
+      tr.appendChild(td);
+      body.appendChild(tr);
+    }
+  }
+
+  $('config-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = $('save-config');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const updated = await api('api/config', {
+        method: 'PUT',
+        body: JSON.stringify(collectConfigPayload()),
+      });
+      applyConfig(updated);
+      notice(`配置已保存（API Key：${updated.hasKey ? '已配置' : '未配置'}）`);
+      await Promise.all([loadStatus(), loadAudit()]);
+    } catch (err) {
+      notice(`保存失败：${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '保存全部配置';
+    }
+  });
+
+  $('save-key').addEventListener('click', async () => {
+    const input = $('apiKey');
+    const apiKey = input.value;
+    if (apiKey.trim().length < 8) {
+      notice('API Key 至少 8 个字符', true);
+      return;
+    }
+    const btn = $('save-key');
+    btn.disabled = true;
+    btn.textContent = '写入中…';
+    try {
+      await api('api/config/secret', { method: 'PUT', body: JSON.stringify({ apiKey }) });
+      input.value = '';
+      notice('API Key 已加密保存（不回显）');
+      await Promise.all([loadStatus(), loadConfig()]);
+    } catch (err) {
+      input.value = '';
+      notice(`写入失败：${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '写入 Key';
+    }
+  });
+
+  $('reload-audit').addEventListener('click', loadAudit);
+  $('audit-risk').addEventListener('change', renderAudit);
+  $('audit-result').addEventListener('change', renderAudit);
+  $('reload-status').addEventListener('click', loadStatus);
+  $('reload-config').addEventListener('click', loadConfig);
+  $('fetch-models').addEventListener('click', fetchModels);
+
+  await Promise.all([loadStatus(), loadConfig(), loadAudit()]);
+</script>
+</body>
+</html>

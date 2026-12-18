@@ -23,7 +23,7 @@ export default defineComponent({
       <button
         v-if="actionLabel"
         type="button"
-        class="btn btn-primary btn-xs hit-target px-4"
+        class="btn btn-primary btn-xs hit-target"
         @click="onAction()"
       >{{ actionLabel }}</button>
       <slot></slot>

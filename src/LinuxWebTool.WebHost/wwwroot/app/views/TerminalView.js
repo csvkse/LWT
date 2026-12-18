@@ -1,4 +1,4 @@
-import { defineComponent, ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue';
+import { defineComponent, ref, computed, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Terminal } from 'xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -9,6 +9,9 @@ import { openConfirm } from '../store/modal.js';
 import TerminalKeyBar from '../components/TerminalKeyBar.js';
 import { useTerminalKeyInput } from '../composables/useTerminalKeyInput.js';
 import { TERMINAL_THEME } from '../utils/terminalTheme.js';
+import { createSessionListCache, createTerminalSessionsPoller } from '../utils/terminalSessionsPoller.js';
+import { normalizeTerminalTarget, normalizeTerminalPath, planTerminalOpen } from '../utils/terminalLocation.js';
+import { setTerminalLocation } from '../store/terminalLocation.js';
 import AppIcon from '../components/AppIcon.js';
 
 // 交互式输入提示匹配模式（参考 AITool）
@@ -107,13 +110,13 @@ export default defineComponent({
     const tabs = ref([
       {
         id: initialTabId,
-        title: formatTabTitle(requestedTarget(), requestedName(), 1),
-        target: requestedTarget(),
+        title: formatTabTitle(normalizeTerminalTarget(requestedTarget()), requestedName(), 1),
+        target: normalizeTerminalTarget(requestedTarget()),
         initialCommand: requestedExec(),
         sessionId: '',
         isConnected: false,
         awaitingInput: null,
-        workingDirectory: requestedDirectory(),
+        workingDirectory: normalizeTerminalPath(requestedDirectory()),
         directoryRequest: directoryRequest(),
       },
     ]);
@@ -130,14 +133,19 @@ export default defineComponent({
     const sessionBusy = ref(false);
     const renameDrafts = ref({});
     let disposed = false;
-    let listTimer;
+    let pageActive = false;
+    let mountedOnce = false;
+    const sessionsCache = createSessionListCache({
+      loader: () => http(API.terminal.sessions, { method: 'GET' }),
+      ttlMs: 3000,
+    });
 
-    async function refreshSessions() {
-      if (listBusy.value || disposed) return;
+    async function refreshSessions(force = false) {
+      if (disposed) return undefined;
       listBusy.value = true;
       try {
-        const result = await http(API.terminal.sessions, { method: 'GET' });
-        if (disposed) return;
+        const result = await sessionsCache.get({ force });
+        if (disposed) return result;
         if (result.ok && Array.isArray(result.data)) {
           backgroundSessions.value = result.data;
           for (const session of result.data) renameDrafts.value[session.sessionId] ??= session.name;
@@ -145,9 +153,22 @@ export default defineComponent({
             const session = result.data.find(s => s.sessionId === tab.sessionId);
             tab.currentWorkingDirectory = session?.workingDirectory;
           }
+          syncTerminalLocation();
           listError.value = '';
         } else listError.value = result.message || '会话列表加载失败';
+        return result;
       } finally { listBusy.value = false; }
+    }
+
+    const sessionsPoller = createTerminalSessionsPoller({
+      load: () => refreshSessions(false),
+      intervalMs: 5000,
+      maxIntervalMs: 30000,
+    });
+
+    function syncSessionsAfterEvent() {
+      sessionsCache.invalidate();
+      if (pageActive) refreshSessions(true);
     }
 
     function rememberTabs() { saveTerminalTabs(tabs.value); }
@@ -204,7 +225,7 @@ export default defineComponent({
           const tab = tabs.value.find(t => t.sessionId === session.sessionId);
           if (tab) tab.title = name;
           rememberTabs();
-          await refreshSessions();
+          await refreshSessions(true);
         }
       } finally { sessionBusy.value = false; }
     }
@@ -241,6 +262,24 @@ export default defineComponent({
     const activeTab = computed(() => {
       return tabs.value.find((t) => t.id === activeTabId.value) || tabs.value[0];
     });
+
+    function syncTerminalLocation() {
+      const tab = activeTab.value;
+      if (!tab) return;
+      const dir = normalizeTerminalPath(tab.currentWorkingDirectory || tab.workingDirectory);
+      if (!dir) return;
+      setTerminalLocation({ path: dir, target: normalizeTerminalTarget(tab.target) });
+    }
+
+    watch(
+      () => {
+        const tab = activeTab.value;
+        if (!tab) return '';
+        return `${normalizeTerminalTarget(tab.target)}|${normalizeTerminalPath(tab.currentWorkingDirectory || tab.workingDirectory)}`;
+      },
+      (value) => { if (value) syncTerminalLocation(); },
+      { immediate: true },
+    );
 
     const displayedCommands = computed(() => {
       return activeCommandSet.value === 'windows' ? WINDOWS_COMMANDS : LINUX_COMMANDS;
@@ -325,6 +364,11 @@ export default defineComponent({
       return runtime;
     }
 
+    function isCompactTerminalViewport() {
+      if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+      return window.matchMedia('(max-width: 767px)').matches;
+    }
+
     async function initTabSession(tabId) {
       const runtime = createTabRuntime(tabId);
       const tab = tabs.value.find((t) => t.id === tabId);
@@ -347,9 +391,12 @@ export default defineComponent({
 
         tab.isConnected = false;
         tab.awaitingInput = null;
-        runtime.term.writeln('\x1b[38;2;56;189;248m[正在连接后台终端...]\x1b[0m');
+        if (!isCompactTerminalViewport()) {
+          runtime.term.writeln('\x1b[38;2;56;189;248m[正在连接后台终端...]\x1b[0m');
+        }
 
-        const cols = runtime.term.cols > 0 ? runtime.term.cols : (isFullscreen.value ? 120 : 90);
+        try { runtime.fitAddon.fit(); } catch { /* ignore before layout */ }
+        const cols = runtime.term.cols > 0 ? runtime.term.cols : (isCompactTerminalViewport() ? 48 : (isFullscreen.value ? 120 : 90));
         const rows = runtime.term.rows > 0 ? runtime.term.rows : (isFullscreen.value ? 36 : 28);
 
         let res;
@@ -384,7 +431,7 @@ export default defineComponent({
           runtime.isExited = true;
           runtime.term.writeln(`\r\n\x1b[90m[终端进程已结束，退出码：${data.exitCode ?? 0}]\x1b[0m`);
           tab.isConnected = false;
-          refreshSessions();
+          syncSessionsAfterEvent();
           return;
         }
         const sessionId = data?.sessionId || data?.SessionId;
@@ -410,9 +457,11 @@ export default defineComponent({
           if (runtime.ws !== ws) return;
           tab.isConnected = true;
           runtime.retries = 0;
-          runtime.term.writeln('\x1b[38;2;16;185;129m[终端已连接成功]\x1b[0m');
-          if (data.workingDirectory) {
-            runtime.term.writeln(`\x1b[90m[工作目录: ${data.workingDirectory}]\x1b[0m\r\n`);
+          if (!isCompactTerminalViewport()) {
+            runtime.term.writeln('\x1b[38;2;16;185;129m[终端已连接成功]\x1b[0m');
+            if (data.workingDirectory) {
+              runtime.term.writeln(`\x1b[90m[工作目录: ${data.workingDirectory}]\x1b[0m\r\n`);
+            }
           }
           nextTick(() => {
             try { runtime.fitAddon.fit(); } catch { /* The terminal can be hidden during navigation. */ }
@@ -426,7 +475,7 @@ export default defineComponent({
               }, 400);
             }
           });
-          refreshSessions();
+          syncSessionsAfterEvent();
         };
 
         ws.onmessage = (event) => {
@@ -451,7 +500,7 @@ export default defineComponent({
           tab.isConnected = false;
           tab.awaitingInput = null;
           runtime.term.writeln('\r\n\x1b[38;2;244;63;94m[终端会话已断开]\x1b[0m');
-          refreshSessions();
+          syncSessionsAfterEvent();
           if (!disposed && !runtime.isExited && runtime.retries < 3 && tabRuntimes.has(tabId)) {
             const delay = 1000 * (2 ** runtime.retries++);
             runtime.reconnectTimer = setTimeout(() => initTabSession(tabId), delay);
@@ -523,15 +572,17 @@ export default defineComponent({
     function addTab(workingDirectory, target = 'container', initialCommand = null, name = '') {
       const nextNum = tabs.value.length + 1;
       const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const normalizedTarget = normalizeTerminalTarget(target);
+      const normalizedDir = normalizeTerminalPath(workingDirectory);
       tabs.value.push({
         id: newId,
-        title: formatTabTitle(target, name, nextNum),
-        target: target || 'container',
+        title: formatTabTitle(normalizedTarget, name, nextNum),
+        target: normalizedTarget,
         initialCommand,
         sessionId: '',
         isConnected: false,
         awaitingInput: null,
-        workingDirectory,
+        workingDirectory: normalizedDir || undefined,
         directoryRequest: workingDirectory === undefined ? undefined : directoryRequest(),
       });
       switchTab(newId);
@@ -641,12 +692,96 @@ export default defineComponent({
     }
 
     function attachBackground(session) {
+      const normalizedTarget = normalizeTerminalTarget(session.target);
+      const normalizedDir = normalizeTerminalPath(session.workingDirectory || session.initialWorkingDirectory);
       const existing = tabs.value.find(t => t.sessionId === session.sessionId);
-      if (existing) { switchTab(existing.id); return; }
+      if (existing) {
+        existing.target = normalizedTarget;
+        switchTab(existing.id);
+        return;
+      }
       const id = 'tab-' + session.sessionId;
-      tabs.value.push({ id, title: session.name, sessionId: session.sessionId, workingDirectory: session.workingDirectory, isConnected: false, awaitingInput: null });
+      tabs.value.push({
+        id,
+        title: session.name || formatTabTitle(normalizedTarget, '', tabs.value.length + 1),
+        sessionId: session.sessionId,
+        target: normalizedTarget,
+        workingDirectory: normalizedDir || undefined,
+        currentWorkingDirectory: normalizedDir || undefined,
+        isConnected: false,
+        awaitingInput: null,
+      });
       rememberTabs();
       switchTab(id);
+    }
+
+    async function changeSessionDirectory(sessionId, workingDirectory, target) {
+      const res = await http(API.terminal.changeDirectory(sessionId), {
+        method: 'POST',
+        body: { workingDirectory: normalizeTerminalPath(workingDirectory), target: normalizeTerminalTarget(target) },
+      });
+      if (res.ok) return { ok: true };
+      // 409 表示会话忙碌/目标不匹配/已退出：由调用方降级为新开标签
+      if (res.status === 409) return { ok: false, busy: true };
+      toast.error(res.message || '切换终端目录失败');
+      return { ok: false, busy: false };
+    }
+
+    function applyDirectoryToTab(tab, dir, target, requestToken) {
+      if (!tab) return;
+      const normalizedDir = normalizeTerminalPath(dir);
+      tab.target = normalizeTerminalTarget(target);
+      tab.workingDirectory = normalizedDir || tab.workingDirectory;
+      tab.currentWorkingDirectory = normalizedDir || tab.currentWorkingDirectory;
+      if (requestToken !== undefined) tab.directoryRequest = requestToken;
+      rememberTabs();
+      syncTerminalLocation();
+    }
+
+    async function openInTerminal(dir, target, { forceNew = false, initialCommand = null, name = '' } = {}) {
+      const normalizedTarget = normalizeTerminalTarget(target);
+      const normalizedDir = normalizeTerminalPath(dir);
+      const hasDir = normalizedDir.length > 0;
+      const plan = planTerminalOpen({
+        dir: hasDir ? normalizedDir : undefined,
+        target: normalizedTarget,
+        tabs: tabs.value,
+        backgroundSessions: backgroundSessions.value,
+        forceNew: forceNew || Boolean(initialCommand),
+      });
+
+      if (plan.type === 'reuse-tab') {
+        const tab = tabs.value.find(t => t.id === plan.tabId);
+        if (tab) {
+          applyDirectoryToTab(tab, hasDir ? normalizedDir : (tab.currentWorkingDirectory || tab.workingDirectory), normalizedTarget, hasDir ? directoryRequest() : undefined);
+          switchTab(tab.id);
+          return 'reused';
+        }
+      }
+      if (plan.type === 'attach-session') {
+        attachBackground(plan.session);
+        const tab = tabs.value.find(t => t.sessionId === plan.session.sessionId);
+        applyDirectoryToTab(tab, normalizedDir, normalizedTarget, directoryRequest());
+        return 'reused';
+      }
+      if (plan.type === 'change-directory') {
+        const changed = await changeSessionDirectory(plan.sessionId, normalizedDir, normalizedTarget);
+        if (changed.ok) {
+          if (plan.tabId) {
+            const tab = tabs.value.find(t => t.id === plan.tabId);
+            applyDirectoryToTab(tab, normalizedDir, normalizedTarget, directoryRequest());
+            if (tab) switchTab(tab.id);
+          } else {
+            attachBackground(plan.session || { sessionId: plan.sessionId, target: normalizedTarget, workingDirectory: normalizedDir });
+            const tab = tabs.value.find(t => t.sessionId === plan.sessionId);
+            applyDirectoryToTab(tab, normalizedDir, normalizedTarget, directoryRequest());
+          }
+          return 'changed';
+        }
+        // 忙碌或失败：继续降级新建标签
+      }
+      addTab(hasDir ? normalizedDir : undefined, normalizedTarget, initialCommand, name);
+      return 'created';
     }
 
     function endSession(sessionId, tabId) {
@@ -656,7 +791,7 @@ export default defineComponent({
           if (result.ok || result.status === 404) {
             const tab = tabs.value.find(t => t.sessionId === sessionId);
             if (tab) closeTab(tabId || tab.id);
-            await refreshSessions();
+            await refreshSessions(true);
           }
         },
       });
@@ -667,7 +802,7 @@ export default defineComponent({
       sessionBusy.value = true;
       try {
         const result = await http(API.terminal.session(session.sessionId), { method: 'PATCH', body: { keepAlive: !session.keepAlive } });
-        if (result.ok) await refreshSessions();
+        if (result.ok) await refreshSessions(true);
       } finally { sessionBusy.value = false; }
     }
 
@@ -675,37 +810,102 @@ export default defineComponent({
       return { RunningAttached: '已连接', RunningDetached: '后台运行', Exited: '已退出' }[state] || state;
     }
 
-    onMounted(async () => {
-      const saved = readTerminalTabs().map(t => ({ ...t, isConnected: false, awaitingInput: null }));
-      if (saved.length) {
-        const initial = tabs.value[0];
-        const restored = saved.find(tab => tab.directoryRequest === directoryRequest());
-        const hasExplicitIntent = requestedDirectory() !== undefined || typeof route.query.open === 'string' || (requestedTarget() && requestedTarget() !== 'container');
-        const restoreOnly = !hasExplicitIntent && (saved.length > 0);
-        if (!restoreOnly) initial.title = '终端 ' + (saved.length + 1);
-        tabs.value = restoreOnly ? saved : [...saved, initial];
-        activeTabId.value = restoreOnly ? (restored || saved[0]).id : initial.id;
+    function hasTerminalRouteIntent() {
+      return requestedDirectory() !== undefined
+        || typeof route.query.open === 'string'
+        || requestedExec() !== undefined
+        || normalizeTerminalTarget(requestedTarget()) !== 'container'
+        || route.query.forceNew === '1';
+    }
+
+    let intentInFlight = false;
+    let lastHandledRouteIntentKey = '';
+    async function handleTerminalRouteIntent() {
+      if (route.path !== '/terminal') return;
+      if (!hasTerminalRouteIntent()) return;
+      const intentKey = [
+        route.path,
+        requestedDirectory() ?? '',
+        typeof route.query.open === 'string' ? route.query.open : '',
+        requestedExec() ?? '',
+        normalizeTerminalTarget(requestedTarget()),
+        route.query.forceNew === '1' ? '1' : '0',
+      ].join('|');
+      if (intentInFlight && intentKey === lastHandledRouteIntentKey) return;
+      if (intentKey && intentKey === lastHandledRouteIntentKey && typeof route.query.open === 'string' && route.query.open) return;
+      intentInFlight = true;
+      lastHandledRouteIntentKey = intentKey;
+      try {
+        const exec = requestedExec();
+        await openInTerminal(requestedDirectory(), requestedTarget(), {
+          forceNew: route.query.forceNew === '1' || exec !== undefined,
+          initialCommand: exec ?? null,
+          name: requestedName(),
+        });
+      } finally {
+        intentInFlight = false;
       }
-      mountTab(activeTabId.value);
-      await refreshSessions();
+    }
+
+    onMounted(async () => {
+      pageActive = true;
+      mountedOnce = true;
+      const intent = hasTerminalRouteIntent();
+      const saved = readTerminalTabs().map(t => ({
+        ...t,
+        target: normalizeTerminalTarget(t.target),
+        workingDirectory: normalizeTerminalPath(t.workingDirectory),
+        isConnected: false,
+        awaitingInput: null,
+      }));
+      if (saved.length) {
+        tabs.value = saved;
+        activeTabId.value = saved[0].id;
+        if (!intent) mountTab(activeTabId.value);
+      } else if (!intent) {
+        mountTab(activeTabId.value);
+      } else {
+        tabs.value = [];
+        activeTabId.value = '';
+      }
+      await refreshSessions(true);
       await refreshSupport();
-      if (!disposed) listTimer = setInterval(() => refreshSessions(), 5000);
+      if (!disposed) sessionsPoller.start();
       // 软键盘遮挡高度写入 CSS 变量，供 .terminal-keybar 定位；组件卸载时自动解绑。
       attachKeyboardInset();
+      if (intent) await handleTerminalRouteIntent();
     });
 
-    watch(() => [route.query.cwd, route.query.open, route.query.exec, route.query.target], () => {
-      if (requestedExec() !== undefined) {
-        addTab(requestedDirectory(), requestedTarget(), requestedExec(), requestedName());
-      } else if (requestedDirectory() !== undefined || typeof route.query.open === 'string' || requestedTarget()?.startsWith('docker:') || requestedTarget() === 'host') {
-        addTab(requestedDirectory(), requestedTarget(), null, requestedName());
-      }
+    watch(
+      () => [route.path, route.query.cwd, route.query.open, route.query.exec, route.query.target, route.query.forceNew],
+      () => {
+        if (route.path !== '/terminal' || !pageActive) return;
+        void handleTerminalRouteIntent();
+      },
+    );
+
+    onActivated(() => {
+      if (!mountedOnce || pageActive) return;
+      pageActive = true;
+      sessionsPoller.setRouteActive(true);
+      void handleTerminalRouteIntent();
+      nextTick(() => {
+        const runtime = tabRuntimes.get(activeTabId.value);
+        if (!runtime) return;
+        try { runtime.fitAddon.fit(); } catch { /* The terminal can be hidden during navigation. */ }
+      });
+    });
+
+    onDeactivated(() => {
+      pageActive = false;
+      sessionsPoller.setRouteActive(false);
     });
 
     onBeforeUnmount(() => {
       disposed = true;
+      pageActive = false;
       rememberTabs();
-      clearInterval(listTimer);
+      sessionsPoller.dispose();
       detachKeyboardInset();
       for (const [, runtime] of tabRuntimes.entries()) {
         if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer);
@@ -736,6 +936,7 @@ export default defineComponent({
       displayedCommands,
       switchTab,
       addTab,
+      openInTerminal,
       closeTab,
       sendCtrlC,
       clearOutput,
@@ -789,7 +990,7 @@ export default defineComponent({
             class="ml-2 px-2 py-0.5 rounded text-xs bg-warning/20 text-warning border border-warning/40 animate-pulse font-mono truncate max-w-[260px] shrink-0"
             :title="activeTab.awaitingInput"
           >
-            ⏳ 等待输入: {{ activeTab.awaitingInput }}
+            <AppIcon name="clock" :size="12" class="inline-block align-[-1px]" /> 等待输入: {{ activeTab.awaitingInput }}
           </span>
         </div>
 
@@ -797,7 +998,7 @@ export default defineComponent({
         <div class="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            class="btn btn-xs font-bold text-action-soft px-2 sm:px-2.5 py-1 shrink-0 whitespace-nowrap"
+            class="btn btn-xs font-bold text-action-soft sm:px-2.5 shrink-0 whitespace-nowrap"
             @click="addTab()"
             title="新建容器终端"
             aria-label="新建终端"
@@ -805,7 +1006,7 @@ export default defineComponent({
           <button
             v-if="isPrivilegedContainer"
             type="button"
-            class="hidden sm:inline-flex btn btn-xs font-semibold border-warning/40 hover:border-warning text-warning px-2.5 py-1 shrink-0 items-center gap-1 whitespace-nowrap"
+            class="hidden sm:inline-flex btn btn-xs font-semibold border-warning/40 hover:border-warning text-warning shrink-0 items-center gap-1 whitespace-nowrap"
             @click="addTab(undefined, 'host')"
             title="新建宿主透明穿透终端 (nsenter)"
           >
@@ -818,14 +1019,14 @@ export default defineComponent({
         <div class="flex sm:hidden items-center gap-1 shrink-0">
           <button
             type="button"
-            class="btn btn-xs px-2 shrink-0 whitespace-nowrap"
+            class="btn btn-xs shrink-0 whitespace-nowrap"
             :class="{ 'btn-primary': isFullscreen }"
             @click="toggleFullscreen()"
           >{{ isFullscreen ? '还原' : '全屏' }}</button>
           <button
             type="button"
             data-testid="terminal-mobile-tools-toggle"
-            class="btn btn-xs px-2 shrink-0 whitespace-nowrap flex items-center gap-1"
+            class="btn btn-xs shrink-0 whitespace-nowrap flex items-center gap-1"
             :class="{ 'btn-primary': showMobileTools }"
             :aria-expanded="showMobileTools ? 'true' : 'false'"
             @click="showMobileTools = !showMobileTools"
@@ -841,7 +1042,7 @@ export default defineComponent({
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="sendCtrlC()" title="发送 SIGINT 中断信号">^C</button>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="clearOutput()" title="清屏">清屏</button>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" :disabled="!activeTab" @click="reconnectCurrent()" title="接回同一个终端会话">重连</button>
-          <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="showBackground = !showBackground; refreshSessions()">后台终端 ({{ backgroundSessions.length }})</button>
+          <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="showBackground = !showBackground; refreshSessions(true)">后台终端 ({{ backgroundSessions.length }})</button>
           <button v-if="activeTab && activeTab.currentWorkingDirectory" type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="openCurrentDirectory()" :title="activeTab.currentWorkingDirectory">打开当前目录</button>
           <button v-if="activeTab && activeTab.sessionId" type="button" class="btn btn-xs btn-danger shrink-0 whitespace-nowrap" @click="endSession(activeTab.sessionId, activeTab.id)">结束会话</button>
           <button v-if="activeTab && activeTab.isConnected" type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="closeTab(activeTab.id)">仅断开</button>
@@ -855,7 +1056,7 @@ export default defineComponent({
           <button type="button" class="btn btn-xs" @click="sendCtrlC(); showMobileTools = false">^C</button>
           <button type="button" class="btn btn-xs" @click="clearOutput(); showMobileTools = false">清屏</button>
           <button type="button" class="btn btn-xs" :disabled="!activeTab" @click="reconnectCurrent(); showMobileTools = false">重连</button>
-          <button type="button" class="btn btn-xs" @click="showBackground = !showBackground; refreshSessions(); showMobileTools = false">后台 ({{ backgroundSessions.length }})</button>
+          <button type="button" class="btn btn-xs" @click="showBackground = !showBackground; refreshSessions(true); showMobileTools = false">后台 ({{ backgroundSessions.length }})</button>
           <button v-if="activeTab && activeTab.currentWorkingDirectory" type="button" class="btn btn-xs" @click="openCurrentDirectory(); showMobileTools = false">当前目录</button>
           <button v-if="activeTab && activeTab.isConnected" type="button" class="btn btn-xs" @click="closeTab(activeTab.id); showMobileTools = false">仅断开</button>
           <button v-if="activeTab && activeTab.sessionId" type="button" class="btn btn-xs btn-danger" @click="endSession(activeTab.sessionId, activeTab.id); showMobileTools = false">结束会话</button>
@@ -863,7 +1064,7 @@ export default defineComponent({
         <div class="pt-1.5 border-t border-line-subtle/50 flex items-center gap-1.5 flex-wrap min-w-0">
           <button
             type="button"
-            class="px-2 py-0.5 rounded bg-surface-2 text-fg-secondary border border-line-strong text-xs inline-flex items-center gap-1"
+            class="mobile-chip bg-surface-2 text-fg-secondary border border-line-strong"
             @click="toggleCommandSet()"
           >
             <AppIcon name="settings" :size="12" />{{ activeCommandSet === 'windows' ? 'Win' : 'Linux' }}<AppIcon name="shuffle" :size="11" />
@@ -872,7 +1073,7 @@ export default defineComponent({
             v-for="item in displayedCommands"
             :key="'m-' + item.label"
             type="button"
-            class="px-2 py-0.5 rounded bg-surface-2/80 border border-line-strong/60 text-fg-secondary font-mono text-xs"
+            class="mobile-chip bg-surface-2/80 border border-line-strong/60 text-fg-secondary font-mono"
             @click="runQuickCommand(item.cmd); showMobileTools = false"
           >{{ item.label }}</button>
         </div>
@@ -896,7 +1097,7 @@ export default defineComponent({
                 <span class="font-semibold text-sm text-fg-primary truncate">后台终端 ({{ backgroundSessions.length }})</span>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <button type="button" class="btn btn-xs" :disabled="listBusy" @click="refreshSessions()">{{ listBusy ? '刷新中…' : '刷新' }}</button>
+                <button type="button" class="btn btn-xs" :disabled="listBusy" @click="refreshSessions(true)">{{ listBusy ? '刷新中…' : '刷新' }}</button>
                 <button type="button" class="btn btn-xs !p-1 text-fg-secondary hover:text-fg-primary" aria-label="关闭后台终端" @click="showBackground = false"><AppIcon name="close" :size="15" /></button>
               </div>
             </div>
@@ -917,7 +1118,7 @@ export default defineComponent({
                 <!-- 第 1 行：状态点 + 名称（按需编辑）+ PID + 主操作 -->
                 <div class="flex items-center justify-between gap-2">
                   <div v-if="editingSessionId === session.sessionId" class="flex items-center gap-1 flex-1 min-w-0">
-                    <input class="input !h-7 !text-xs flex-1 min-w-0" v-model="renameDrafts[session.sessionId]" maxlength="80" aria-label="会话名称" @keyup.enter="commitRename(session)" />
+                    <input class="input flex-1 min-w-0" v-model="renameDrafts[session.sessionId]" maxlength="80" aria-label="会话名称" @keyup.enter="commitRename(session)" />
                     <button type="button" class="btn btn-xs btn-primary shrink-0" :disabled="sessionBusy" @click="commitRename(session)">保存</button>
                     <button type="button" class="btn btn-xs shrink-0" @click="editingSessionId = null">取消</button>
                   </div>
@@ -997,7 +1198,7 @@ export default defineComponent({
       <!-- 终端主显示区域 -->
       <div
         class="border border-line-subtle/80 rounded-lg overflow-hidden p-1.5 sm:p-2 bg-terminal shadow-inner cursor-text"
-        :class="[isFullscreen ? 'flex-1 w-full min-h-0' : 'h-[max(260px,calc(100dvh-142px))] sm:h-[min(650px,65dvh)]', { 'terminal-keybar-space': showKeyBar }]"
+        :class="[isFullscreen ? 'flex-1 w-full min-h-0' : 'terminal-stage-mobile sm:h-[min(650px,65dvh)]']"
         @click="focusCurrentTerm()"
       >
         <div ref="terminalHost" class="w-full h-full"></div>

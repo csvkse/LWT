@@ -1,5 +1,67 @@
 import { onBeforeUnmount, onMounted } from 'vue';
 
+function getHostOrigin() {
+  try {
+    const origin = window.location?.origin;
+    return typeof origin === 'string' && origin && origin !== 'null' ? origin : '';
+  } catch {
+    return '';
+  }
+}
+
+function resolveSameOriginTarget(iframe, hostOrigin) {
+  if (!hostOrigin) return '';
+  let rawSrc = '';
+  try {
+    rawSrc = typeof iframe?.src === 'string' ? iframe.src : '';
+    if (!rawSrc && typeof iframe?.getAttribute === 'function') {
+      rawSrc = iframe.getAttribute('src') || '';
+    }
+    if (iframe?.srcdoc || (typeof iframe?.getAttribute === 'function' && iframe.getAttribute('srcdoc'))) {
+      return hostOrigin;
+    }
+  } catch {
+    return '';
+  }
+  const src = rawSrc.trim();
+  if (!src || src === 'about:blank' || src === 'about:srcdoc') return hostOrigin;
+  try {
+    const base = window.location?.href || hostOrigin;
+    return new URL(src, base).origin === hostOrigin ? hostOrigin : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 向指定 iframe 投递插件运行时环境（LWT_PLUGIN_ENV）。
+ * 仅允许同源 iframe 接收，targetOrigin 严格限定为 window.location.origin；
+ * 跨域/已销毁 frame 一律拒绝或静默降级，供持久 iframe 宿主的 load 回调复用。
+ */
+export function postPluginEnvToFrame(iframe, plugin, token = '') {
+  const iframeWindow = iframe && iframe.contentWindow;
+  if (!iframeWindow) return false;
+  const hostOrigin = getHostOrigin();
+  const targetOrigin = resolveSameOriginTarget(iframe, hostOrigin);
+  if (!targetOrigin) return false;
+  try {
+    iframeWindow.postMessage({
+      type: 'LWT_PLUGIN_ENV',
+      pluginId: plugin?.id,
+      allocatedPort: plugin?.allocatedPort,
+      allocatedExtraPorts: plugin?.allocatedExtraPorts || {},
+      configuredPort: plugin?.configuredPort || plugin?.manifest?.network?.port,
+      isPortAvoided: Boolean(plugin?.isPortAvoided),
+      portConflictReason: plugin?.portConflictReason,
+      token: token || '',
+      hostname: window.location.hostname || '127.0.0.1',
+    }, hostOrigin);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 插件 iframe 与宿主之间的唯一 postMessage 桥。
  *
@@ -17,7 +79,8 @@ export function usePluginIframeBridge({
   function isTrustedMessage(event) {
     if (isActiveRef && !isActiveRef.value) return false;
     const iframeWindow = iframeRef?.value?.contentWindow;
-    if (iframeWindow && event.source !== iframeWindow) return false;
+    if (!iframeWindow || event.source !== iframeWindow) return false;
+    if (event.origin && event.origin !== window.location.origin) return false;
     return true;
   }
 
@@ -44,26 +107,9 @@ export function usePluginIframeBridge({
    * 调用方无需 try/catch。
    */
   function postPluginEnv(token) {
-    const iframeWindow = iframeRef?.value?.contentWindow;
-    if (!iframeWindow) return false;
-    const plugin = pluginRef?.value;
-    try {
-      iframeWindow.postMessage({
-        type: 'LWT_PLUGIN_ENV',
-        pluginId: plugin?.id,
-        allocatedPort: plugin?.allocatedPort,
-        allocatedExtraPorts: plugin?.allocatedExtraPorts || {},
-        configuredPort: plugin?.configuredPort || plugin?.manifest?.network?.port,
-        isPortAvoided: Boolean(plugin?.isPortAvoided),
-        portConflictReason: plugin?.portConflictReason,
-        token: token || '',
-        hostname: window.location.hostname || '127.0.0.1',
-      }, '*');
-      return true;
-    } catch {
-      // 跨域宿主无法访问 contentWindow 时静默降级
-      return false;
-    }
+    const iframe = iframeRef?.value;
+    if (!iframe || !iframe.contentWindow) return false;
+    return postPluginEnvToFrame(iframe, pluginRef?.value, token);
   }
 
   onMounted(() => {

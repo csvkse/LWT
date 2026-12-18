@@ -239,6 +239,17 @@ public sealed partial class PluginManager
 
     public async ValueTask<PluginDebugRunResultDto> DebugRunAsync(string id, PluginDebugRunRequest request, CancellationToken ct = default)
     {
+        var lifecycle = await EvaluateLifecycleActionAsync(id, PluginLifecycleAction.DebugRun, ct);
+        if (!lifecycle.Allowed)
+        {
+            return new PluginDebugRunResultDto
+            {
+                Success = false,
+                ExitCode = 1,
+                Error = lifecycle.Message ?? PluginLifecycleStateMachine.ArchivedRunMessage
+            };
+        }
+
         var actionReq = new PluginActionRequest
         {
             PluginId = id,

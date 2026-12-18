@@ -39,6 +39,23 @@ public sealed class BackupProgressTracker
     }
 
     /// <summary>
+    /// 获取当前所有仍在运行（未完成 / 未失败 / 未暂停）的任务快照。
+    /// </summary>
+    public IReadOnlyList<BackupProgressSnapshot> GetActiveSnapshots()
+    {
+        var result = new List<BackupProgressSnapshot>();
+        foreach (var item in _activeReporters)
+        {
+            var snapshot = item.Value.GetSnapshot();
+            if (snapshot.IsRunning)
+            {
+                result.Add(snapshot);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
     /// 获取指定任务的当前实时进度或最新完成快照
     /// </summary>
     public BackupProgressSnapshot? GetProgress(Guid taskId)

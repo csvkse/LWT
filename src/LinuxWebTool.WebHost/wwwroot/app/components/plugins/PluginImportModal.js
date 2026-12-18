@@ -172,7 +172,7 @@ export default defineComponent({
               </div>
             </div>
           </div>
-          <button type="button" class="btn-ghost p-1 text-fg-secondary hover:text-fg-primary" @click="handleClose()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
+          <button type="button" class="btn btn-ghost p-1 text-fg-secondary hover:text-fg-primary" @click="handleClose()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
         <!-- 标签页切换 -->
@@ -198,14 +198,14 @@ export default defineComponent({
         <!-- 标签页 1: Zip 上传 -->
         <div v-if="activeTab === 'zip'" class="py-6 flex flex-col items-center justify-center space-y-4">
           <div class="w-16 h-16 rounded-2xl bg-action/10 border border-action/30 flex items-center justify-center text-3xl">
-            📦
+            <AppIcon name="package" :size="28" class="text-action" />
           </div>
           <div class="text-center">
             <div class="text-sm font-semibold text-fg-primary">选择包含 plugin.json 的 Zip 压缩包</div>
             <div class="text-xs text-fg-secondary mt-1">系统将自动解压、安全校验并注册为可用插件</div>
           </div>
-          <label class="btn-primary text-xs px-4 py-2 cursor-pointer flex items-center gap-2">
-            <span v-if="uploadingZip" class="animate-spin">⏳</span>
+          <label class="btn btn-primary btn-xs cursor-pointer flex items-center gap-2">
+            <span v-if="uploadingZip" class="animate-spin"><AppIcon name="refresh" :size="14" /></span>
             <span>{{ uploadingZip ? '正在上传解压...' : '选择 Zip 文件' }}</span>
             <input
               ref="zipFileInput"
@@ -226,18 +226,18 @@ export default defineComponent({
               <input
                 v-model="repoUrl"
                 type="text"
-                class="input-base text-xs flex-1"
+                class="input-base flex-1"
                 placeholder="例如: https://github.com/owner/my-plugins.git"
               />
               <input
                 v-model="branch"
                 type="text"
-                class="input-base text-xs w-28"
+                class="input-base w-28"
                 placeholder="分支 (可选)"
               />
               <button
                 type="button"
-                class="btn-secondary text-xs px-3 whitespace-nowrap"
+                class="btn btn-secondary btn-xs whitespace-nowrap"
                 :disabled="scanning"
                 @click="handleScanRepo()"
               >
@@ -273,7 +273,7 @@ export default defineComponent({
                   <div class="text-xs text-fg-secondary truncate">{{ mod.description || '无描述' }}</div>
                 </div>
                 <span class="text-xs px-1.5 py-0.5 rounded bg-surface-2 text-fg-secondary shrink-0 font-mono">
-                  {{ mod.profile === 0 ? '⚡常驻' : '🔌脚本' }}
+                  {{ mod.profile === 0 ? '常驻' : '脚本' }}
                 </span>
               </div>
             </div>
@@ -281,7 +281,7 @@ export default defineComponent({
             <div class="pt-2 flex justify-end">
               <button
                 type="button"
-                class="btn-primary text-xs px-4 py-2 flex items-center gap-1.5"
+                class="btn btn-primary btn-xs flex items-center gap-1.5"
                 :disabled="applying || selectedIds.length === 0"
                 @click="handleApplyRepo()"
               >
@@ -294,7 +294,7 @@ export default defineComponent({
 
         <!-- 底部 -->
         <div class="pt-3 border-t border-line-subtle/50 flex justify-end">
-          <button type="button" class="btn-ghost text-xs" @click="handleClose()">
+          <button type="button" class="btn btn-ghost btn-xs" @click="handleClose()">
             关闭
           </button>
         </div>

@@ -13,13 +13,14 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode AutoOnly -CaseFilter "PLG-*"
 #>
 param(
-    [ValidateSet('Dev', 'Official')]
+    [ValidateSet('Dev', 'Official', 'ProdForDev')]
     [string]$Target = 'Dev',
     [ValidateSet('AutoOnly', 'Full', 'UiOnly')]
     [string]$Mode = 'AutoOnly',
     [string]$CaseFilter = '',
     [string]$CasesPath = '',
     [string]$EnvFile = '',
+    [string]$Node = '',
     [switch]$NoCleanup,
     [switch]$DryRun
 )
@@ -56,16 +57,35 @@ foreach ($c in $manifest.cases) {
 
 if ($DryRun) {
     Write-Host "=== LinuxWebTool Live Acceptance (DryRun) ==="
-    Write-Host "Target: $Target | Mode: $Mode | Cases file: $CasesPath | Selected: $($selectedCases.Count)"
+    $nodeInfo = if (-not [string]::IsNullOrWhiteSpace($Node)) { " | Node: $Node" } else { '' }
+    Write-Host "Target: $Target$nodeInfo | Mode: $Mode | Cases file: $CasesPath | Selected: $($selectedCases.Count)"
     foreach ($c in $selectedCases) {
-        Write-Host ("  [{0}] ({1}) {2} - {3}" -f $c.id, $c.runner, $c.module, $c.title)
+        $reqSuffix = if ($c.requiresPlugin) { " [requiresPlugin: $((@($c.requiresPlugin)) -join ',')]" } else { '' }
+        if ($c.requiresPath) { $reqSuffix += " [requiresPath: $((@($c.requiresPath)) -join ',')]" }
+        Write-Host ("  [{0}] ({1}) {2} - {3}{4}" -f $c.id, $c.runner, $c.module, $c.title, $reqSuffix)
     }
     exit 0
 }
 
-# --- Load env/.envdev or env/.envprod ---
+# --- Load env/.envdev, env/.envprod or env/.envprodfordev[.<Node>] ---
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
-    $EnvFile = if ($Target -eq 'Dev') { Join-Path $repo 'env/.envdev' } else { Join-Path $repo 'env/.envprod' }
+    if ($Target -eq 'ProdForDev' -and -not [string]::IsNullOrWhiteSpace($Node)) {
+        $reqNode = $Node.Trim()
+        $defaultPfd = Join-Path $repo "env/.envprodfordev"
+        $candidate = Join-Path $repo "env/.envprodfordev.$reqNode"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $EnvFile = $candidate
+        } elseif (($reqNode -ieq 'default') -and (Test-Path -LiteralPath $defaultPfd -PathType Leaf)) {
+            $EnvFile = $defaultPfd
+        } elseif ((Test-Path -LiteralPath $defaultPfd -PathType Leaf) -and ((Get-Content -LiteralPath $defaultPfd -Raw -Encoding UTF8) -match "(?m)^DEPLOY_HOST=.*\.$([regex]::Escape($reqNode))\s*$")) {
+            $EnvFile = $defaultPfd
+        } else {
+            throw "Missing ProdForDev node config file: $candidate"
+        }
+    } else {
+        $envName = if ($Target -eq 'Dev') { '.envdev' } elseif ($Target -eq 'ProdForDev') { '.envprodfordev' } else { '.envprod' }
+        $EnvFile = Join-Path $repo "env/$envName"
+    }
 }
 if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
     throw "Missing environment config file: $EnvFile"
@@ -90,10 +110,12 @@ if ([string]::IsNullOrWhiteSpace($targetHost)) {
 }
 $targetPort = if ($Target -eq 'Dev') {
     if ($envMap['DEV_PORT']) { $envMap['DEV_PORT'] } else { '5271' }
+} elseif ($Target -eq 'ProdForDev') {
+    if ($envMap['WEB_PORT'] -and $envMap['WEB_PORT'] -ne '5270') { $envMap['WEB_PORT'] } else { '5272' }
 } else {
     if ($envMap['WEB_PORT']) { $envMap['WEB_PORT'] } elseif ($envMap['APP_PORT']) { $envMap['APP_PORT'] } else { '5270' }
 }
-$containerName = if ($Target -eq 'Dev') { 'linuxwebtool-dev' } elseif ($envMap['DOCKER_CONTAINER_NAME']) { $envMap['DOCKER_CONTAINER_NAME'] } else { 'linuxwebtool' }
+$containerName = if ($Target -eq 'Dev') { 'linuxwebtool-dev' } elseif ($Target -eq 'ProdForDev') { if ($envMap['DOCKER_CONTAINER_NAME']) { $envMap['DOCKER_CONTAINER_NAME'] } else { 'linuxwebtool-prodfordev' } } elseif ($envMap['DOCKER_CONTAINER_NAME']) { $envMap['DOCKER_CONTAINER_NAME'] } else { 'linuxwebtool' }
 $adminUser = if ($envMap['WEB_ADMIN_USER']) { $envMap['WEB_ADMIN_USER'] } elseif ($envMap['WEB_ADMIN_USERNAME']) { $envMap['WEB_ADMIN_USERNAME'] } else { 'admin' }
 $adminPass = if ($envMap['WEB_ADMIN_PASSWORD']) { $envMap['WEB_ADMIN_PASSWORD'] } else { '' }
 $baseUrl = "http://${targetHost}:${targetPort}"
@@ -163,9 +185,31 @@ function Invoke-RawHttp {
     }
 }
 
-# Acquire admin JWT once if needed by any http-probe case
+# Pure skip-decision helper: returns reason string when a required plugin is not installed,
+# $null when all required plugins are present and installed (Stopped/Error/Crashed still run).
+function Get-PluginSkipReason {
+    param(
+        [object[]]$RequiredPlugins,
+        [System.Collections.IDictionary]$PluginStates
+    )
+    if ($null -eq $RequiredPlugins -or $null -eq $PluginStates) { return $null }
+    foreach ($req in $RequiredPlugins) {
+        $id = ([string]$req).Trim()
+        if ([string]::IsNullOrWhiteSpace($id)) { continue }
+        $entry = $PluginStates[$id.ToLowerInvariant()]
+        if ($null -eq $entry) { return "plugin $id not installed (absent)" }
+        $stateText = ([string]$entry.state).Trim()
+        if ($stateText -eq '7' -or $stateText -ieq 'MissingRuntime') {
+            return "plugin $id not installed (MissingRuntime)"
+        }
+    }
+    return $null
+}
+
+# Acquire admin JWT once if needed by any http-probe case or requiresPlugin case
 $jwtToken = ''
-$needsAuth = ($selectedCases | Where-Object { $_.runner -eq 'http-probe' }).Count -gt 0
+$needsPluginList = ($selectedCases | Where-Object { $_.requiresPlugin }).Count -gt 0
+$needsAuth = $needsPluginList -or (($selectedCases | Where-Object { $_.runner -eq 'http-probe' }).Count -gt 0)
 if ($needsAuth -and -not [string]::IsNullOrWhiteSpace($adminPass)) {
     $loginResp = Invoke-RawHttp -Method 'POST' -Url "$baseUrl/api/Auth/Login" -Body @{ userName = $adminUser; password = $adminPass }
     if ($loginResp.statusCode -eq 200 -and $loginResp.body) {
@@ -193,6 +237,27 @@ if ($needsAuth -and [string]::IsNullOrEmpty($jwtToken) -and $Target -eq 'Dev') {
     } catch { }
 }
 
+# Fetch plugin list once per run (cached) when any selected case declares requiresPlugin.
+# On fetch failure pluginStates stays $null and cases run normally (never mask real failures).
+$pluginStates = $null
+if ($needsPluginList -and -not [string]::IsNullOrEmpty($jwtToken)) {
+    $plResp = Invoke-RawHttp -Method 'GET' -Url "$baseUrl/api/Plugins" -Headers @{ Authorization = "Bearer $jwtToken" }
+    if ($plResp.statusCode -eq 200 -and $plResp.body) {
+        try {
+            $parsedPl = $plResp.body | ConvertFrom-Json
+            if (-not ($parsedPl -is [System.Array]) -and $parsedPl.PSObject.Properties.Name -contains 'data' -and $null -ne $parsedPl.data) {
+                $parsedPl = $parsedPl.data
+            }
+            $map = @{}
+            foreach ($p in @($parsedPl)) {
+                if ($null -eq $p -or [string]::IsNullOrWhiteSpace([string]$p.id)) { continue }
+                $map[([string]$p.id).ToLowerInvariant()] = @{ state = $p.state }
+            }
+            $pluginStates = $map
+        } catch { $pluginStates = $null }
+    }
+}
+
 $runStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $runDir = Join-Path $repo "artifacts/live-acceptance/acceptance-$runStamp"
 New-Item -ItemType Directory -Path $runDir -Force | Out-Null
@@ -202,6 +267,7 @@ Write-Host "Target: $Target ($baseUrl, container=$containerName) | Mode: $Mode |
 
 $results = New-Object System.Collections.Generic.List[object]
 $deployScript = Join-Path $PSScriptRoot 'deploy-remote.ps1'
+$deployShell = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
 
 foreach ($c in $selectedCases) {
     $caseSw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -211,6 +277,36 @@ foreach ($c in $selectedCases) {
 
     Write-Host ("`n[{0}] {1} ({2})" -f $c.id, $c.title, $c.runner)
 
+    $skipReason = $null
+    $skipStepName = 'requiresPlugin'
+    if ($c.requiresPlugin -and $null -ne $pluginStates) {
+        $skipReason = Get-PluginSkipReason -RequiredPlugins @($c.requiresPlugin) -PluginStates $pluginStates
+    }
+    # Generalized container-installed precondition: when the target path (or the
+    # same-named CLI on PATH) is absent inside the container, the case is SKIPped
+    # (e.g. claude CLI not installed because no plugin/installer published it).
+    # When present, the case still runs and FAILs on any misconfiguration.
+    if (-not $skipReason -and $c.requiresPath) {
+        $reqPaths = @(@($c.requiresPath) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        $probeParts = foreach ($p in $reqPaths) {
+            $leaf = ($p -split '/')[-1]
+            "test -e '$p' || command -v '$leaf' >/dev/null 2>&1"
+        }
+        if ($probeParts.Count -gt 0) {
+            $skipStepName = 'requiresPath'
+            $probeCmd = "docker exec $containerName sh -c `"$($probeParts -join ' || ')`""
+            $probeModeArgs = if ($Target -eq 'ProdForDev') { @('-Mode', 'Official', '-ProdForDev') } else { @('-Mode', $Target) }
+            (& $deployShell -NoProfile -ExecutionPolicy Bypass -File $deployScript @probeModeArgs -EnvFile $EnvFile -RemoteExec $probeCmd 2>&1 | Out-Null)
+            if ($LASTEXITCODE -ne 0) {
+                $skipReason = "container path/CLI not installed: $($reqPaths -join ', ')"
+            }
+        }
+    }
+    if ($skipReason) {
+        $caseStatus = 'SKIP'
+        Write-Host ("  - [SKIP] {0}" -f $skipReason)
+        $stepResults.Add([ordered]@{ name = $skipStepName; ok = $true; detail = $skipReason })
+    } else {
     try {
         if ($c.runner -eq 'http-probe') {
             foreach ($s in $c.steps) {
@@ -251,6 +347,16 @@ foreach ($c in $selectedCases) {
                     $ok = $false
                     $reasons.Add("response unexpectedly contains '$($s.expectNotContains)'")
                 }
+                if ($s.expectContainsAny) {
+                    $matchedAny = $false
+                    foreach ($needle in $s.expectContainsAny) {
+                        if ($res.body -like "*$needle*") { $matchedAny = $true; break }
+                    }
+                    if (-not $matchedAny) {
+                        $ok = $false
+                        $reasons.Add("response missing any of: $($s.expectContainsAny -join ', ')")
+                    }
+                }
 
                 if (-not $ok) { $casePassed = $false }
                 $detail = if ($ok) { "HTTP $($res.statusCode)" } else { ($reasons -join '; ') }
@@ -276,17 +382,29 @@ foreach ($c in $selectedCases) {
         elseif ($c.runner -eq 'container-check') {
             foreach ($s in $c.steps) {
                 $cmdStr = ([string]$s.command).Replace('{{CONTAINER}}', $containerName)
-                $rawOut = (& powershell -NoProfile -ExecutionPolicy Bypass -File $deployScript -Mode $Target -RemoteExec $cmdStr 2>&1 | Out-String)
+                $deployModeArgs = if ($Target -eq 'ProdForDev') { @('-Mode', 'Official', '-ProdForDev') } else { @('-Mode', $Target) }
+                $rawOut = (& $deployShell -NoProfile -ExecutionPolicy Bypass -File $deployScript @deployModeArgs -EnvFile $EnvFile -RemoteExec $cmdStr 2>&1 | Out-String)
                 $exitCode = $LASTEXITCODE
+                $cleanOut = (($rawOut -split "`r?`n" | Where-Object { $_ -and $_ -notmatch '^\s*====>' -and $_ -notmatch '^\s*\[OK\]' -and $_ -notmatch 'Executing remote command:' }) -join "`n")
                 $ok = ($exitCode -eq 0)
                 $reasons = New-Object System.Collections.Generic.List[string]
                 if (-not $ok) { $reasons.Add("exit=$exitCode") }
-                if ($s.expectContains -and ($rawOut -notlike "*$($s.expectContains)*")) {
+                if ($s.expectContains -and ($cleanOut -notlike "*$($s.expectContains)*")) {
                     $ok = $false
                     $reasons.Add("output missing '$($s.expectContains)'")
                 }
+                if ($s.expectContainsAny) {
+                    $matchedAny = $false
+                    foreach ($needle in $s.expectContainsAny) {
+                        if ($cleanOut -like "*$needle*") { $matchedAny = $true; break }
+                    }
+                    if (-not $matchedAny) {
+                        $ok = $false
+                        $reasons.Add("output missing any of: $($s.expectContainsAny -join ', ')")
+                    }
+                }
                 if (-not $ok) { $casePassed = $false }
-                $snippet = (($rawOut -split "`r?`n" | Where-Object { $_ -and $_ -notmatch '^====>|^\s*\[OK\]' } | Select-Object -Last 2) -join ' | ')
+                $snippet = (($cleanOut -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 2) -join ' | ')
                 $detail = if ($ok) { Scrub-Text $snippet } else { ($reasons -join '; ') }
                 $mark = if ($ok) { 'PASS' } else { 'FAIL' }
                 Write-Host ("  - [{0}] {1} -> {2}" -f $mark, $s.name, $detail)
@@ -319,6 +437,7 @@ foreach ($c in $selectedCases) {
         Write-Host ("  - [ERROR] {0}" -f $errMsg)
         $stepResults.Add([ordered]@{ name = 'exception'; ok = $false; detail = $errMsg })
     }
+    }
 
     $caseSw.Stop()
     if (-not $casePassed -and $caseStatus -ne 'SKIP') { $caseStatus = 'FAIL' }
@@ -333,9 +452,9 @@ foreach ($c in $selectedCases) {
     })
 }
 
-$passCount = ($results | Where-Object { $_.status -eq 'PASS' }).Count
-$failCount = ($results | Where-Object { $_.status -eq 'FAIL' }).Count
-$skipCount = ($results | Where-Object { $_.status -eq 'SKIP' }).Count
+$passCount = @($results | Where-Object { $_.status -eq 'PASS' }).Count
+$failCount = @($results | Where-Object { $_.status -eq 'FAIL' }).Count
+$skipCount = @($results | Where-Object { $_.status -eq 'SKIP' }).Count
 
 $reportObj = [ordered]@{
     schema      = 'lwt.acceptance.report.v1'
@@ -373,10 +492,12 @@ if ($failCount -gt 0) {
     [void]$md.AppendLine("")
 }
 [void]$md.AppendLine("## 用例明细")
-[void]$md.AppendLine("| Case | 模块 | Runner | 状态 | 耗时(ms) | 标题 |")
-[void]$md.AppendLine("| :--- | :--- | :--- | :---: | ---: | :--- |")
+[void]$md.AppendLine("| Case | 模块 | Runner | 状态 | 耗时(ms) | 标题 | 说明 |")
+[void]$md.AppendLine("| :--- | :--- | :--- | :---: | ---: | :--- | :--- |")
 foreach ($r in $results) {
-    [void]$md.AppendLine("| $($r.id) | $($r.module) | $($r.runner) | $($r.status) | $($r.durationMs) | $($r.title) |")
+    $firstStep = $r.steps | Select-Object -First 1
+    $note = if ($r.status -eq 'SKIP' -and $firstStep) { [string]$firstStep.detail } else { '' }
+    [void]$md.AppendLine("| $($r.id) | $($r.module) | $($r.runner) | $($r.status) | $($r.durationMs) | $($r.title) | $note |")
 }
 [System.IO.File]::WriteAllText($mdPath, (Scrub-Text $md.ToString()), $utf8NoBom)
 

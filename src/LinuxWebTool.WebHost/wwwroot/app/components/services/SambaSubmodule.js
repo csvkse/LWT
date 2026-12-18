@@ -276,19 +276,14 @@ export default defineComponent({
           正在读取 Samba 共享列表...
         </div>
         <div v-else-if="shares.length === 0" class="panel p-8 text-center text-fg-muted text-xs">
-          当前暂无自定义 Samba 共享，点击「➕ 新建共享」创建首个共享目录。
+          当前暂无自定义 Samba 共享，点击「新建共享」创建首个共享目录。
         </div>
-        <div v-else class="panel overflow-x-auto list-viewport">
+        <template v-else>
+        <div class="hidden md:block panel overflow-x-auto list-viewport">
           <table class="data-table min-w-[52rem]">
             <thead>
               <tr>
-                <th>共享名称</th>
-                <th>物理挂载路径 / 磁盘容量</th>
-                <th>访问权限</th>
-                <th>高级特性</th>
-                <th>授权用户</th>
-                <th>备注</th>
-                <th class="text-right">操作</th>
+                <th>共享名称</th><th>物理挂载路径 / 磁盘容量</th><th>访问权限</th><th>高级特性</th><th>授权用户</th><th>备注</th><th class="text-right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -296,64 +291,67 @@ export default defineComponent({
                 <td class="font-display font-semibold text-xs text-fg-primary">
                   <div class="flex items-center gap-1.5">
                     <span>[{{ s.name }}]</span>
-                    <span v-if="s.browseable === false" class="badge text-xs border-line-strong text-fg-secondary" title="网络邻居隐藏共享">
-                      🙈 隐藏
-                    </span>
+                    <span v-if="s.browseable === false" class="badge text-xs border-line-strong text-fg-secondary" title="网络邻居隐藏共享"><AppIcon name="eyeOff" :size="12" /> 隐藏</span>
                   </div>
                 </td>
                 <td class="font-mono text-xs max-w-[20rem]">
                   <div class="truncate text-action-soft" :title="s.path">{{ s.path }}</div>
                   <div class="flex items-center gap-1.5 mt-0.5">
-                    <span v-if="!s.directoryExists" class="badge text-xs border-warning/40 text-warning">
-                      ⚠️ 目录未创建
-                    </span>
-                    <span v-else-if="s.freeSpaceBytes" class="text-xs text-fg-secondary">
-                      💾 {{ formatBytes(s.freeSpaceBytes) }} 可用 / {{ formatBytes(s.totalSpaceBytes) }}
-                    </span>
+                    <span v-if="!s.directoryExists" class="badge text-xs border-warning/40 text-warning"><AppIcon name="alert" :size="12" /> 目录未创建</span>
+                    <span v-else-if="s.freeSpaceBytes" class="inline-flex items-center gap-1 text-xs text-fg-secondary"><AppIcon name="disk" :size="12" /> {{ formatBytes(s.freeSpaceBytes) }} 可用 / {{ formatBytes(s.totalSpaceBytes) }}</span>
                   </div>
                 </td>
                 <td>
                   <div class="flex flex-col gap-1 items-start">
-                    <span class="badge text-xs" :class="s.readOnly ? 'border-line-strong text-fg-secondary' : 'border-success/40 text-success'">
-                      {{ s.readOnly ? '只读' : '可读写' }}
-                    </span>
-                    <span class="badge text-xs" :class="s.guestOk ? 'border-action/40 text-action-soft' : 'border-line-strong text-fg-muted'">
-                      {{ s.guestOk ? '允许访客' : '需认证' }}
-                    </span>
+                    <span class="badge text-xs" :class="s.readOnly ? 'border-line-strong text-fg-secondary' : 'border-success/40 text-success'">{{ s.readOnly ? '只读' : '可读写' }}</span>
+                    <span class="badge text-xs" :class="s.guestOk ? 'border-action/40 text-action-soft' : 'border-line-strong text-fg-muted'">{{ s.guestOk ? '允许访客' : '需认证' }}</span>
                   </div>
                 </td>
                 <td>
                   <div class="flex flex-wrap gap-1">
-                    <span v-if="s.enableRecycleBin" class="badge text-xs border-success/40 text-success" title="局域网防误删回收站开启">
-                      ♻️ 回收站
-                    </span>
-                    <span v-if="s.enableAppleFruit" class="badge text-xs border-info/40 text-info" title="Apple / macOS 优化开启">
-                      🍎 Mac优化
-                    </span>
-                    <span v-if="s.writeList" class="badge text-xs border-warning/30 text-warning" :title="'限定可写: ' + s.writeList">
-                      ✍️ 写入白名单
-                    </span>
+                    <span v-if="s.enableRecycleBin" class="badge text-xs border-success/40 text-success" title="局域网防误删回收站开启"><AppIcon name="rotateCcw" :size="12" /> 回收站</span>
+                    <span v-if="s.enableAppleFruit" class="badge text-xs border-info/40 text-info" title="Apple / macOS 优化开启"><AppIcon name="star" :size="12" /> Mac优化</span>
+                    <span v-if="s.writeList" class="badge text-xs border-warning/30 text-warning" :title="'限定可写: ' + s.writeList"><AppIcon name="edit" :size="12" /> 写入白名单</span>
                     <span v-if="!s.enableRecycleBin && !s.enableAppleFruit && !s.writeList" class="text-xs text-fg-muted">-</span>
                   </div>
                 </td>
-                <td class="text-xs text-fg-secondary">
-                  {{ s.validUsers || (s.guestOk ? '所有人 (免密)' : '所有授权用户') }}
-                </td>
-                <td class="text-xs text-fg-secondary truncate max-w-[10rem]">
-                  {{ s.comment || '-' }}
-                </td>
+                <td class="text-xs text-fg-secondary">{{ s.validUsers || (s.guestOk ? '所有人 (免密)' : '所有授权用户') }}</td>
+                <td class="text-xs text-fg-secondary truncate max-w-[10rem]">{{ s.comment || '-' }}</td>
                 <td class="text-right whitespace-nowrap">
-                  <button type="button" class="btn btn-xs mr-1" @click="openEditShare(s)">
-                    <AppIcon name="edit" :size="14" /> 编辑
-                  </button>
-                  <button type="button" class="btn btn-xs btn-danger" @click="removeShare(s.name)">
-                    删除
-                  </button>
+                  <button type="button" class="btn btn-xs mr-1" @click="openEditShare(s)"><AppIcon name="edit" :size="14" /> 编辑</button>
+                  <button type="button" class="btn btn-xs btn-danger" @click="removeShare(s.name)">删除</button>
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
+        <div class="md:hidden flex flex-col gap-2 list-viewport" data-testid="samba-shares-mobile-list">
+          <div v-for="s in shares" :key="'m-' + s.name" class="panel p-3 flex flex-col gap-2 min-w-0">
+            <div class="flex items-start justify-between gap-2 min-w-0">
+              <span class="font-display font-semibold text-xs text-fg-primary truncate min-w-0">[{{ s.name }}]</span>
+              <div class="flex items-center gap-1 flex-wrap justify-end">
+                <span class="badge text-xs" :class="s.readOnly ? 'border-line-strong text-fg-secondary' : 'border-success/40 text-success'">{{ s.readOnly ? '只读' : '可读写' }}</span>
+                <span class="badge text-xs" :class="s.guestOk ? 'border-action/40 text-action-soft' : 'border-line-strong text-fg-muted'">{{ s.guestOk ? '允许访客' : '需认证' }}</span>
+              </div>
+            </div>
+            <div class="font-mono text-xs text-action-soft break-all">{{ s.path }}</div>
+            <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
+              <span v-if="!s.directoryExists" class="badge text-xs border-warning/40 text-warning"><AppIcon name="alert" :size="12" /> 目录未创建</span>
+              <span v-else-if="s.freeSpaceBytes" class="text-xs text-fg-secondary">{{ formatBytes(s.freeSpaceBytes) }} 可用 / {{ formatBytes(s.totalSpaceBytes) }}</span>
+              <span v-if="s.browseable === false" class="badge text-xs border-line-strong text-fg-secondary"><AppIcon name="eyeOff" :size="12" /> 隐藏</span>
+              <span v-if="s.enableRecycleBin" class="badge text-xs border-success/40 text-success">回收站</span>
+              <span v-if="s.enableAppleFruit" class="badge text-xs border-info/40 text-info">Mac优化</span>
+              <span v-if="s.writeList" class="badge text-xs border-warning/30 text-warning">写入白名单</span>
+            </div>
+            <div class="text-xs text-fg-secondary break-words">授权用户：{{ s.validUsers || (s.guestOk ? '所有人 (免密)' : '所有授权用户') }}</div>
+            <div v-if="s.comment" class="text-xs text-fg-muted break-words">{{ s.comment }}</div>
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" class="btn btn-xs" @click="openEditShare(s)"><AppIcon name="edit" :size="14" /> 编辑</button>
+              <button type="button" class="btn btn-xs btn-danger" @click="removeShare(s.name)">删除</button>
+            </div>
+          </div>
+        </div>
+        </template>
       </div>
 
       <!-- Tab 2: Samba 用户管理组件 -->

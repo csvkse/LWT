@@ -66,7 +66,7 @@
   },
   "supervision": {
     "autoRestart": true,
-    "autoStart": false,
+    "autoStart": true,
     "flappingThresholdSec": 20,
     "maxCrashRetries": 3
   },
@@ -140,7 +140,8 @@
           "apply",
           "git/status",
           "git/commit-push",
-          "sync/cloudcli"
+          "sync/cloudcli",
+          "sync/skills"
         ]
       }
     }

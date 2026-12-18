@@ -133,21 +133,19 @@ function describeAgents(config, nodeBin) {
   const installed = Boolean(activeVersion);
   if (!installed) return { installed: false, items: [] };
 
-  const key = [activeVersion, nodeBin || '', config.agentShimDir, config.exposeAgentsOnPath].join('|');
+  const key = [activeVersion, nodeBin || '', config.exposeAgentsOnPath].join('|');
   const now = Date.now();
   if (agentCache.key === key && now - agentCache.at < AGENT_CACHE_TTL_MS) {
     return agentCache.value;
   }
 
-  const shimDir = config.agentShimDir;
-  const userBin = path.join(process.env.HOME || '/root', '.local', 'bin');
+  // CloudCLI publishes its bundled agents into its own private bin directory.
+  const shimDir = agents.privateShimDir();
   const items = agents.verify(runtime.currentVersionRoot()).map((agent) => {
-    // Check the configured directory, then the per-user fallback: whichever
-    // pickShimDir chose is where the shim actually landed.
     const onPath = agent.state === 'ok'
-      ? [shimDir, userBin].find((dir) => dir && (() => {
-        try { return fs.existsSync(path.join(dir, agent.id)); } catch { return false; }
-      })()) || null
+      ? (() => {
+        try { return fs.existsSync(path.join(shimDir, agent.id)) ? shimDir : null; } catch { return null; }
+      })()
       : null;
     return {
       id: agent.id,
@@ -463,11 +461,12 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, async () => {
     console.log(`[cloudcli-bridge] received ${signal}, shutting down`);
     try { await supervisor.stop(); } catch { /* best effort */ }
-    // Leave the terminal without dangling shims pointing at a stopped install.
+    // Private shims live in the plugin volume; only legacy shims this plugin
+    // previously published to shared directories (marker-bearing regular files)
+    // are removed. agents-hub owns the global entries.
     try {
-      const config = configStore.loadConfig();
-      const removed = agents.unpublish(config.agentShimDir);
-      if (removed.length) console.log(`[cloudcli-bridge] removed agent shims: ${removed.join(', ')}`);
+      const removed = agents.cleanupLegacyShims({ log: (text) => console.log(`[cloudcli-bridge] ${text}`) });
+      if (removed.length) console.log(`[cloudcli-bridge] removed legacy agent shims: ${removed.join(', ')}`);
     } catch { /* best effort */ }
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 4000).unref();

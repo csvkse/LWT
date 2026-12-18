@@ -21,6 +21,7 @@
     <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.2" />
     <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.2" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.2" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.2" />
     <!-- 韧性策略：SMB 自动挂载重试 / 超时 / 熔断 -->
     <PackageVersion Include="Polly.Core" Version="8.7.0" />
     <!-- 远程主机 SSH/SFTP (AOT 适配) -->

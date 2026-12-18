@@ -212,6 +212,22 @@ public sealed class PluginPortManager
         _allocations.TryRemove(pluginId, out _);
     }
 
+    /// <summary>接管升级保活插件时恢复既有端口分配记录（不再做端口冲突探测）。</summary>
+    public void AdoptPort(string pluginId, int port, bool wasAvoided = false, int? requestedPort = null)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId) || port < 1024 || port > 65535)
+        {
+            return;
+        }
+
+        _allocations[pluginId] = new PortAllocationResult
+        {
+            Port = port,
+            WasAvoided = wasAvoided,
+            RequestedPort = requestedPort
+        };
+    }
+
     /// <summary>
     /// 释放插件占用的全部端口：主端口与所有具名内部端口。
     /// 停止/崩溃清理统一调用它，避免具名端口在插件重启后仍被视为占用。

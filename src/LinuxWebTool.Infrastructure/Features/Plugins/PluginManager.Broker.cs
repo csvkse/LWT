@@ -12,7 +12,34 @@ public sealed partial class PluginManager
         return _broker.DiscoverServices(manifests, _stateMachines, _portManager);
     }
 
-    public async ValueTask<PluginInvokeResponse> InvokeServiceAsync(PluginInvokeRequest request, CancellationToken ct = default)
+    public ValueTask<PluginInvokeResponse> InvokeServiceAsync(PluginInvokeRequest request, CancellationToken ct = default)
+        => InvokeServiceCoreAsync(request, callerPluginId: null, ct);
+
+    public ValueTask<PluginInvokeResponse> InvokeServiceForCallerAsync(
+        PluginInvokeRequest request,
+        string callerPluginId,
+        CancellationToken ct = default)
+    {
+        if (!PluginSecurityGuard.IsValidPluginId(callerPluginId))
+        {
+            return ValueTask.FromResult(new PluginInvokeResponse
+            {
+                Success = false,
+                StatusCode = 401,
+                Output = "非法插件调用方身份"
+            });
+        }
+
+        return InvokeServiceCoreAsync(request, callerPluginId, ct);
+    }
+
+    public string? ResolveCallerPluginId(string? internalSecret)
+        => PluginInteropAuth.ResolveCallerPluginId(internalSecret, _residentStrategy.GetInternalSecretsSnapshot());
+
+    private async ValueTask<PluginInvokeResponse> InvokeServiceCoreAsync(
+        PluginInvokeRequest request,
+        string? callerPluginId,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.PluginId) || !PluginSecurityGuard.IsValidPluginId(request.PluginId))
         {
@@ -41,9 +68,21 @@ public sealed partial class PluginManager
             };
         }
 
+        // ACL：目标清单 security.allowedCallers 必须显式允许插件调用方；平台会话保持原有放行。
+        if (!PluginInteropAuth.IsCallerAllowed(instance.Manifest, callerPluginId))
+        {
+            return new PluginInvokeResponse
+            {
+                Success = false,
+                StatusCode = 403,
+                Output = $"插件 [{instance.Id}] 未授权调用方 [{callerPluginId}] 访问"
+            };
+        }
+
         var targetPluginId = instance.Id;
         var pluginDir = Path.Combine(_pluginsRoot, targetPluginId);
         _stateMachines.TryGetValue(targetPluginId, out var sm);
+        var targetSecret = _residentStrategy.GetInternalSecret(targetPluginId) ?? instance.InternalSecret;
 
         return await _broker.InvokeServiceAsync(
             request,
@@ -52,6 +91,8 @@ public sealed partial class PluginManager
             sm,
             _portManager,
             (req, token) => ExecuteActionAsync(req, token),
+            targetSecret,
+            callerPluginId,
             ct);
     }
 

@@ -12,6 +12,7 @@ export default defineComponent({
     const lines = ref([]);
     const logs = ref([]);
     const loading = ref(false);
+    const showMobileStats = ref(false);
     const saving = ref(false);
     const selectedLineId = ref('all');
     let timer = null;
@@ -295,7 +296,7 @@ export default defineComponent({
         case 'Reconnecting':
           return { label: '⟳ 重连中', class: 'border-action/60 text-action-soft bg-action/15' };
         case 'Displaced':
-          return { label: '✕ 被顶替', class: 'border-danger/60 text-danger bg-danger/10' };
+          return { label: '被顶替', class: 'border-danger/60 text-danger bg-danger/10' };
         default:
           return { label: '○ 已停止', class: 'border-line-strong text-fg-secondary bg-surface-1/60' };
       }
@@ -314,6 +315,7 @@ export default defineComponent({
       lines,
       logs,
       loading,
+      showMobileStats,
       saving,
       showModal,
       isEdit,
@@ -343,8 +345,24 @@ export default defineComponent({
   },
   template: `
     <div class="flex flex-col gap-4">
-      <!-- 顶部标题与操作栏 -->
-      <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+      <!-- 移动端紧凑单行工具栏 -->
+      <div class="md:hidden panel mobile-toolbar" data-testid="frp-mobile-toolbar">
+        <button type="button" class="flex-1 min-w-0 flex items-center gap-1.5 text-left" :aria-expanded="showMobileStats ? 'true' : 'false'" aria-controls="frp-mobile-stats" @click="showMobileStats = !showMobileStats">
+          <AppIcon name="activity" :size="14" class="shrink-0 text-action-soft" />
+          <span class="text-xs text-fg-secondary truncate">线路 {{ summary.totalLines }} · 在线 {{ summary.activeCount }}</span>
+          <AppIcon :name="showMobileStats ? 'chevron-up' : 'chevron-down'" :size="14" class="shrink-0 text-fg-muted" />
+        </button>
+        <button type="button" class="btn btn-xs hit-target shrink-0" aria-label="刷新状态" @click="refreshAll()"><AppIcon name="refresh" :size="14" /></button>
+        <button type="button" class="btn btn-xs btn-primary hit-target shrink-0 whitespace-nowrap" @click="openCreate()"><AppIcon name="plus" :size="14" /> 新建</button>
+      </div>
+      <div v-if="showMobileStats" id="frp-mobile-stats" class="md:hidden grid grid-cols-2 gap-2">
+        <div class="panel p-3"><div class="text-xs text-fg-secondary">穿透线路总数</div><div class="text-lg font-mono text-fg-primary">{{ summary.totalLines }}</div></div>
+        <div class="panel p-3"><div class="text-xs text-fg-secondary">在线运行</div><div class="text-lg font-mono text-success">{{ summary.activeCount }}</div></div>
+        <div class="panel p-3"><div class="text-xs text-fg-secondary">上行发送</div><div class="font-mono text-action-soft">{{ formatBytes(summary.totalSent) }}</div></div>
+        <div class="panel p-3"><div class="text-xs text-fg-secondary">下行接收</div><div class="font-mono text-accent-soft">{{ formatBytes(summary.totalReceived) }}</div></div>
+      </div>
+      <!-- 顶部标题与操作栏（桌面端） -->
+      <div class="hidden md:flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h1 class="text-xl font-semibold text-fg-primary flex items-center gap-2">
             ProxyByCF FRP 内网穿透客户端
@@ -364,8 +382,8 @@ export default defineComponent({
         </div>
       </div>
 
-      <!-- 顶层汇总状态卡片 -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <!-- 顶层汇总状态卡片（桌面端） -->
+      <div class="hidden md:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div class="panel p-4 flex flex-col justify-between">
           <span class="text-xs text-fg-secondary">穿透线路总数</span>
           <div class="mt-2 text-2xl font-mono text-fg-primary flex items-baseline gap-2">
@@ -454,7 +472,7 @@ export default defineComponent({
               <div>
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-fg-secondary text-xs flex items-center gap-1 shrink-0">
-                    <span class="text-success font-semibold">★</span> 公网入口 (子域名直通):
+                    <AppIcon name="star" :size="14" class="text-success" /> 公网入口 (子域名直通):
                   </span>
                   <button v-if="line.subdomainUrl" type="button" class="text-xs text-action hover:text-action-soft shrink-0" @click="copyText(line.subdomainUrl)">
                     复制
@@ -517,26 +535,22 @@ export default defineComponent({
             </div>
 
             <!-- 异常提示条 -->
-            <div v-if="line.lastError" class="mt-2.5 p-2 rounded bg-danger/10 border border-danger/40 text-xs text-danger font-mono truncate" :title="line.lastError">
-              ⚠️ {{ line.lastError }}
+            <div v-if="line.lastError" class="mt-2.5 p-2 rounded bg-danger/10 border border-danger/40 text-xs text-danger font-mono truncate inline-flex items-center gap-1.5 max-w-full" :title="line.lastError">
+              <AppIcon class="shrink-0" name="alert" :size="12" /><span class="truncate">{{ line.lastError }}</span>
             </div>
           </div>
 
           <!-- 卡片底部操作按钮 -->
-          <div class="flex items-center justify-between border-t border-line-strong/50 pt-3 mt-3 gap-2">
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <button class="btn btn-xs" @click="viewLineLogs(line.id)">日志</button>
-              <button class="btn btn-xs" @click="openEdit(line)">编辑</button>
-              <button class="btn btn-xs btn-danger" @click="removeLine(line)">删除</button>
-            </div>
-            <div class="shrink-0">
-              <button v-if="line.state !== 'Connected'" class="btn btn-xs btn-primary" @click="startLine(line)">
-                <AppIcon name="play" :size="14" /> 启动
-              </button>
-              <button v-else class="btn btn-xs btn-danger" @click="stopLine(line)">
-                <AppIcon name="stop" :size="14" /> 断开
-              </button>
-            </div>
+          <div class="card-actions border-t border-line-strong/50 pt-3 mt-3">
+            <button class="btn btn-xs hit-target" @click="viewLineLogs(line.id)">日志</button>
+            <button class="btn btn-xs hit-target" @click="openEdit(line)">编辑</button>
+            <button class="btn btn-xs hit-target btn-danger" @click="removeLine(line)">删除</button>
+            <button v-if="line.state !== 'Connected'" class="btn btn-xs hit-target btn-primary" @click="startLine(line)">
+              <AppIcon name="play" :size="14" /> 启动
+            </button>
+            <button v-else class="btn btn-xs hit-target btn-danger" @click="stopLine(line)">
+              <AppIcon name="stop" :size="14" /> 断开
+            </button>
           </div>
         </div>
       </div>
@@ -548,7 +562,7 @@ export default defineComponent({
             <h2 class="font-semibold text-fg-primary text-sm flex items-center gap-2">
               穿透引擎实时日志
             </h2>
-            <select v-model="selectedLineId" class="input py-0.5 text-xs font-mono" @change="loadLogs()">
+            <select v-model="selectedLineId" class="input font-mono" @change="loadLogs()">
               <option value="all">全量所有线路日志</option>
               <option v-for="l in lines" :key="l.id" :value="l.id">{{ l.name }} ({{ l.tunnelHost }})</option>
             </select>
@@ -619,7 +633,7 @@ export default defineComponent({
                 <div class="flex items-center justify-between gap-2 bg-surface-1/90 p-2 rounded border border-line-subtle">
                   <div class="flex flex-col min-w-0">
                     <span class="text-xs text-success font-medium flex items-center gap-1">
-                      <span>★ 独立子域名直通 (推荐):</span>
+                      <AppIcon name="star" :size="14" /><span>独立子域名直通 (推荐):</span>
                     </span>
                     <span v-if="previewUrls.subdomain" class="font-mono text-success text-xs truncate mt-0.5 select-all font-semibold">
                       {{ previewUrls.subdomain }}

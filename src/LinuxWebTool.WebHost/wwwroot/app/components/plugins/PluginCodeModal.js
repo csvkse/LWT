@@ -264,7 +264,7 @@ export default defineComponent({
           <div class="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              class="btn-secondary text-xs px-3 py-1 flex items-center gap-1.5 text-warning border-warning/40 hover:bg-warning/10"
+              class="btn btn-secondary btn-xs flex items-center gap-1.5 text-warning border-warning/40 hover:bg-warning/10"
               :disabled="building || saving || loading || debugging || uploading"
               @click="handleBuild()"
             >
@@ -274,7 +274,7 @@ export default defineComponent({
             <button
               v-if="!isBinary"
               type="button"
-              class="btn-secondary text-xs px-3 py-1 flex items-center gap-1.5"
+              class="btn btn-secondary btn-xs flex items-center gap-1.5"
               :disabled="building || saving || loading || debugging || uploading || !activeFile"
               @click="handleDebug()"
             >
@@ -284,7 +284,7 @@ export default defineComponent({
             <button
               v-if="!isBinary"
               type="button"
-              class="btn-primary text-xs px-3 py-1 flex items-center gap-1.5"
+              class="btn btn-primary btn-xs flex items-center gap-1.5"
               :disabled="saving || loading || uploading || !activeFile"
               @click="handleSave()"
             >
@@ -293,7 +293,7 @@ export default defineComponent({
             </button>
             <button
               type="button"
-              class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary shrink-0"
+              class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-fg-primary shrink-0"
               @click="$emit('close')"
              aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
@@ -327,7 +327,7 @@ export default defineComponent({
               <div v-if="activeFile" class="flex items-center gap-1.5 shrink-0 ml-2">
                 <button
                   type="button"
-                  class="btn-ghost text-xs px-2 py-0.5 text-fg-secondary hover:text-action-soft flex items-center gap-1"
+                  class="btn btn-ghost btn-xs text-fg-secondary hover:text-action-soft flex items-center gap-1"
                   title="下载当前文件到本地"
                   @click="handleDownloadFile()"
                 >
@@ -336,7 +336,7 @@ export default defineComponent({
                 </button>
                 <button
                   type="button"
-                  class="btn-ghost text-xs px-2 py-0.5 text-fg-secondary hover:text-warning flex items-center gap-1"
+                  class="btn btn-ghost btn-xs text-fg-secondary hover:text-warning flex items-center gap-1"
                   title="选择本地新文件上传覆盖替换此文件"
                   :disabled="uploading"
                   @click="replaceInputRef?.click()"
@@ -347,7 +347,7 @@ export default defineComponent({
                 <button
                   v-if="!isProtectedFile"
                   type="button"
-                  class="btn-ghost text-xs px-2 py-0.5 text-fg-secondary hover:text-danger flex items-center gap-1"
+                  class="btn btn-ghost btn-xs text-fg-secondary hover:text-danger flex items-center gap-1"
                   title="永久删除当前文件"
                   :disabled="deleting"
                   @click="handleDeleteFile()"

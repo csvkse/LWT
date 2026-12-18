@@ -71,6 +71,16 @@ public sealed class ScheduleManager(ISchedulerFactory schedulerFactory, ILogger<
         logger.LogInformation("定时任务手动触发：{Task}", task.Name);
     }
 
+    public async Task<IReadOnlyList<string>> GetRunningJobsAsync(CancellationToken cancellationToken = default)
+    {
+        var scheduler = await schedulerFactory.GetScheduler(cancellationToken);
+        var executing = await scheduler.GetCurrentlyExecutingJobs(cancellationToken);
+        return executing
+            .Select(job => job.JobDetail.Description ?? job.JobDetail.Key.Name)
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .ToArray();
+    }
+
     public async Task SyncAllAsync(IReadOnlyList<ScheduleTask> tasks)
     {
         foreach (var task in tasks)

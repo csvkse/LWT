@@ -116,6 +116,31 @@
   );
 }
 
+/* 移动端终端主画布动态填满至软键栏正上方，消除底部黑边；悬浮坞同步抬升避让软键栏 */
+@media (max-width: 767px) {
+  .terminal-stage-mobile {
+    height: max(
+      240px,
+      calc(
+        100dvh - var(--nav-height, 0px) - var(--tabbar-height, 0px) - var(--kb-bar-height, 0px)
+        - var(--kb-inset, 0px) - env(safe-area-inset-bottom, 0px) - 3.75rem
+      )
+    );
+  }
+  html:has(.terminal-keybar) .app-main.app-main.app-main {
+    padding-bottom: 0;
+  }
+  html:has(.terminal-keybar) .floating-dock {
+    bottom: calc(
+      max(var(--kb-inset, 0px), var(--tabbar-height, 0px)) + var(--kb-bar-height, 44px)
+      + env(safe-area-inset-bottom, 0px) + var(--space-2)
+    );
+  }
+  html:has(.terminal-keybar) .app-footer {
+    display: none;
+  }
+}
+
 .terminal-keybar-rows {
   display: flex;
   flex-direction: column;
@@ -188,6 +213,28 @@
   resize: none;
 }
 
+/* ---------- 移动端顶栏控件统一规格 ----------
+ * 在 48px (h-12) 移动端顶栏内统一所有按钮视觉高度为 32px (--mobile-control-h-sm)
+ * 与圆角 8px (--mobile-radius-control)，与左侧 32×32 Brand Logo 对齐；
+ * 触控热区交由 .btn.hit-target::after 伪元素外扩至 44×44px，不影响 .mobile-toolbar 的 36px 契约。 */
+@media (max-width: 767px) {
+  .app-header .btn,
+  .app-header .btn-xs {
+    height: var(--mobile-control-h-sm);
+    min-height: var(--mobile-control-h-sm);
+    padding: 0 var(--mobile-control-px);
+    border-radius: var(--mobile-radius-control);
+    font-size: var(--mobile-control-font);
+  }
+  .app-header .mobile-icon-btn {
+    width: var(--mobile-control-h-sm);
+    min-width: var(--mobile-control-h-sm);
+    height: var(--mobile-control-h-sm);
+    min-height: var(--mobile-control-h-sm);
+    padding: 0;
+  }
+}
+
 /* ---------- 移动端底部导航 ---------- */
 .mobile-tabbar {
   position: fixed;
@@ -241,11 +288,13 @@
   text-align: center;
 }
 
-/* 双类选择器：Tailwind 的 py-4/py-5 简写会重置 padding-bottom */
-.mobile-tabbar-space.mobile-tabbar-space {
-  padding-bottom: calc(
-    var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + var(--space-3)
-  );
+/* 双类选择器：仅移动端生效（Tailwind 的 py-4/py-5 简写会重置 padding-bottom），避免桌面端页脚被撑出 76px 留白 */
+@media (max-width: 767px) {
+  .mobile-tabbar-space.mobile-tabbar-space {
+    padding-bottom: calc(
+      var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + var(--space-3)
+    );
+  }
 }
 
 /* ---------- 浮动主操作按钮 ---------- */
@@ -321,10 +370,14 @@ html:has([data-fullscreen-overlay="true"]) .terminal-keybar {
   }
 }
 
-/* 低高度视口（含 iPhone SE3 667px、横屏与软键盘弹起态）自动隐藏底部导航，把垂直空间完全还给内容区；导航统一走顶栏菜单 */
+/* 低高度视口（含 iPhone SE3 667px、横屏与软键盘弹起态）自动隐藏顶栏与底栏，把垂直空间完全还给内容区；导航与搜索由 FloatingActionDock 承接 */
 @media (max-height: 700px) and (max-width: 767px) {
   :root {
+    --nav-height: 0px;
     --tabbar-height: 0px;
+  }
+  .app-header {
+    display: none;
   }
   .mobile-tabbar {
     display: none;

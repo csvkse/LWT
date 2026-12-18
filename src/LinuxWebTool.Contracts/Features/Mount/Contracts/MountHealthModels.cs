@@ -30,4 +30,11 @@ public sealed record MountHealthSnapshot
     public DateTime? NextCheckAt { get; init; }
     public Guid? TaskId { get; init; }
     public string? Backend { get; init; }
+    /// <summary>兼容旧字段：启动自动挂载 || 运行期自动恢复。</summary>
+    public bool AutoMount { get; init; }
+    public bool AutoMountOnStartup { get; init; }
+    public bool AutoRecover { get; init; }
+    public bool UserPaused { get; init; }
+    /// <summary>同一规范化挂载点在内核 mountinfo 中的叠挂层数（正常为 1，&gt;1 表示存在重复叠挂异常）。</summary>
+    public int MountStackCount { get; init; } = 1;
 }

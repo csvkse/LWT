@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -116,6 +117,36 @@ func (s *Server) handleSyncCloudcli(w http.ResponseWriter, r *http.Request) {
 	job := s.jobs.start("sync-cloudcli", func(ctx context.Context, report func(percent int, message string)) (any, error) {
 		report(10, "scanning skills")
 		return s.syncCloudcliMirrors(ctx, report)
+	})
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "jobId": job})
+}
+
+// handleSyncSkills materialises the shared skills directory into every
+// configured target, including gemini/agy and isolated plugin homes.
+func (s *Server) handleSyncSkills(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWrites(w) {
+		return
+	}
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+		return
+	}
+	if !req.Confirm {
+		writeErr(w, http.StatusBadRequest, "CONFIRM_REQUIRED", "set confirm=true to materialize skills targets")
+		return
+	}
+
+	job := s.jobs.start("sync-skills", func(ctx context.Context, report func(percent int, message string)) (any, error) {
+		report(5, "scanning skills")
+		result, err := s.syncSkills(ctx, report)
+		if err != nil {
+			s.audit("sync-skills", s.Settings().Root, fmt.Sprintf("failed: %v", err), false)
+			return nil, err
+		}
+		return result, nil
 	})
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "jobId": job})
 }

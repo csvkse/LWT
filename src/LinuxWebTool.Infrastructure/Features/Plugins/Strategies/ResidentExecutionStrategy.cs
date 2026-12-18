@@ -16,15 +16,153 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
 
     private readonly ConcurrentDictionary<string, Process> _processes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _internalSecrets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTime> _startedAtUtc = new(StringComparer.OrdinalIgnoreCase);
 
     public int? GetProcessId(string pluginId)
     {
         return _processes.TryGetValue(pluginId, out var proc) && !proc.HasExited ? proc.Id : null;
     }
 
+    public DateTime? GetStartedAtUtc(string pluginId)
+    {
+        return _startedAtUtc.TryGetValue(pluginId, out var startedAt) ? startedAt : null;
+    }
+
+    public IReadOnlyDictionary<string, int> GetRunningProcessIds()
+    {
+        var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (pluginId, proc) in _processes)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    result[pluginId] = proc.Id;
+                }
+            }
+            catch
+            {
+                // 进程句柄已失效，忽略
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// 接管宿主升级期间保活的常驻插件进程，恢复 PID / 端口 / 内部密钥并恢复运行态监控。
+    /// </summary>
+    public bool TryAdopt(
+        string pluginId,
+        int pid,
+        int? allocatedPort,
+        string? internalSecret,
+        DateTime startedAtUtc,
+        string pluginDir,
+        PluginStateMachine stateMachine,
+        PluginPortManager portManager,
+        PluginProcessRingBuffer ringBuffer,
+        out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(pluginId) || pid <= 0)
+        {
+            error = "非法插件保活条目";
+            return false;
+        }
+
+        if (_processes.TryGetValue(pluginId, out var existing))
+        {
+            if (!existing.HasExited && existing.Id == pid)
+            {
+                if (!string.IsNullOrWhiteSpace(internalSecret))
+                {
+                    _internalSecrets[pluginId] = internalSecret;
+                }
+                if (allocatedPort.HasValue)
+                {
+                    portManager.AdoptPort(pluginId, allocatedPort.Value);
+                }
+                _startedAtUtc[pluginId] = startedAtUtc;
+                return true;
+            }
+
+            if (!existing.HasExited)
+            {
+                error = $"插件已有存活进程 PID={existing.Id}，拒绝重复接管 PID={pid}";
+                return false;
+            }
+        }
+
+        Process proc;
+        try
+        {
+            proc = Process.GetProcessById(pid);
+            if (proc.HasExited)
+            {
+                error = $"进程 PID={pid} 已退出";
+                proc.Dispose();
+                return false;
+            }
+            proc.EnableRaisingEvents = true;
+        }
+        catch (Exception ex)
+        {
+            error = $"无法附加进程 PID={pid}: {ex.Message}";
+            return false;
+        }
+
+        var runId = DateTime.UtcNow.Ticks;
+        var pidFile = Path.Combine(pluginDir, ".runtime", "process.pid");
+
+        proc.Exited += (_, _) =>
+        {
+            var exitCode = 0;
+            try { exitCode = proc.ExitCode; } catch { }
+            if (_processes.TryGetValue(pluginId, out var current) && ReferenceEquals(current, proc))
+            {
+                _processes.TryRemove(pluginId, out _);
+                _internalSecrets.TryRemove(pluginId, out _);
+                _startedAtUtc.TryRemove(pluginId, out _);
+            }
+            try { if (File.Exists(pidFile)) File.Delete(pidFile); } catch { }
+            ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [SYSTEM] 接管进程已退出，退出码: {exitCode}");
+            PluginCgroupManager.CleanupCgroup(pluginId);
+            stateMachine.RecordExit(exitCode, runId);
+        };
+
+        _processes[pluginId] = proc;
+        if (!string.IsNullOrWhiteSpace(internalSecret))
+        {
+            _internalSecrets[pluginId] = internalSecret;
+        }
+        _startedAtUtc[pluginId] = startedAtUtc;
+        if (allocatedPort.HasValue)
+        {
+            portManager.AdoptPort(pluginId, allocatedPort.Value);
+        }
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(pidFile)!);
+            File.WriteAllText(pidFile, pid.ToString());
+        }
+        catch { }
+
+        stateMachine.NotifyStarting(runId);
+        stateMachine.NotifyRunning(runId, readiness: "Ready");
+        ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [SYSTEM] 已接管升级保活进程 (PID: {pid}, 端口: {allocatedPort?.ToString() ?? "无"})");
+        return true;
+    }
+
     public string? GetInternalSecret(string pluginId)
     {
         return _internalSecrets.TryGetValue(pluginId, out var secret) ? secret : null;
+    }
+
+    /// <summary>获取当前存活常驻插件的内部密钥快照（用于恒定时间解析插件调用方身份）。</summary>
+    public IReadOnlyDictionary<string, string> GetInternalSecretsSnapshot()
+    {
+        return new Dictionary<string, string>(_internalSecrets, StringComparer.OrdinalIgnoreCase);
     }
 
     public ValueTask<(bool Success, string? ErrorMessage)> StartAsync(
@@ -259,8 +397,12 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
             proc.Exited += (_, _) =>
             {
                 var exitCode = proc.ExitCode;
-                _processes.TryRemove(manifest.Id, out _);
-                _internalSecrets.TryRemove(manifest.Id, out _);
+                if (_processes.TryGetValue(manifest.Id, out var current) && ReferenceEquals(current, proc))
+                {
+                    _processes.TryRemove(manifest.Id, out _);
+                    _internalSecrets.TryRemove(manifest.Id, out _);
+                    _startedAtUtc.TryRemove(manifest.Id, out _);
+                }
                 try { if (File.Exists(pidFile)) File.Delete(pidFile); } catch { }
                 ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [SYSTEM] 进程已退出，退出码: {exitCode}");
                 PluginCgroupManager.CleanupCgroup(manifest.Id);
@@ -285,6 +427,7 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
             proc.BeginErrorReadLine();
 
             _processes[manifest.Id] = proc;
+            _startedAtUtc[manifest.Id] = DateTime.UtcNow;
             PluginCgroupManager.ConfigureCgroup(manifest.Id, manifest);
             PluginCgroupManager.AssignProcess(manifest.Id, proc.Id);
 
@@ -335,6 +478,7 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
         portManager.ReleasePort(manifest.Id);
         portManager.ReleaseExtraPorts(manifest.Id);
         _internalSecrets.TryRemove(manifest.Id, out _);
+        _startedAtUtc.TryRemove(manifest.Id, out _);
 
         var pidFile = Path.Combine(pluginDir, ".runtime", "process.pid");
         try { if (File.Exists(pidFile)) File.Delete(pidFile); } catch { }

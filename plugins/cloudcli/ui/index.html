@@ -157,9 +157,10 @@
           <button id="btn-agent-publish">🔗 重新发布到 PATH</button>
         </div>
         <p class="hint">
-          CloudCLI 自带 <code>claude</code> 与 <code>codex</code>。插件会把可用的可执行文件发布到容器 PATH
-          （<code id="agent-shim-dir">/usr/local/sbin</code>），因此在平台终端里可直接运行。若二进制被截断，
-          点「校验并修复」会仅重装对应平台包。
+          CloudCLI 自带 <code>claude</code> 与 <code>codex</code>。插件会把可用的可执行文件发布到 CloudCLI
+          私有目录（<code id="agent-shim-dir">runtime/agent-bin</code>），仅注入 CloudCLI 子进程的 PATH，
+          不写入全局 PATH（全局 <code>claude</code>/<code>codex</code> 由 Agent 配置中心统一发布）。
+          若二进制被截断，点「校验并修复」会仅重装对应平台包。
         </p>
       </div>
 

@@ -1,4 +1,8 @@
+using System.Security.Claims;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using LinuxWebTool.Contracts.Features.Services.Contracts;
+using LinuxWebTool.Infrastructure.Features.Services.Adapters.Host;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -11,17 +15,31 @@ namespace LinuxWebTool.WebHost.Features.Services.Routes;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class ServicesController(
+public partial class ServicesController(
     IServicesHubOrchestrator orchestrator,
     ISystemdServiceAdapter systemdAdapter,
     IDockerEngineAdapter dockerAdapter,
-    ISystemServiceConfigAdapter configAdapter) : MinimalApi.ControllerBase
+    ISystemServiceConfigAdapter configAdapter,
+    IHighRiskConfirmService highRiskConfirm,
+    IDockerImageUpdateScannerService imageUpdateScanner,
+    IHostOpsAdapter hostOpsAdapter,
+    IDiskOpsAdapter diskOpsAdapter,
+    INetworkOpsAdapter networkOpsAdapter,
+    INetworkSafeModeService networkSafeMode,
+    IPackageOpsAdapter packageOpsAdapter) : MinimalApi.ControllerBase
 {
     [HttpGet("Environment")]
     public async Task<IResult> GetEnvironment(CancellationToken cancellationToken)
     {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
         var env = await orchestrator.GetEnvironmentAsync(cancellationToken);
-        return Ok(env);
+        var hostInfo = await hostOpsAdapter.GetHostInfoAsync(scope, cancellationToken);
+        return Ok(env with
+        {
+            EffectiveScope = scope,
+            Hostname = !string.IsNullOrWhiteSpace(hostInfo.Hostname) ? hostInfo.Hostname : env.Hostname,
+            OperatingSystem = !string.IsNullOrWhiteSpace(hostInfo.OperatingSystem) ? hostInfo.OperatingSystem : env.OperatingSystem
+        });
     }
 
     #region Systemd
@@ -121,9 +139,507 @@ public class ServicesController(
     [HttpGet("Docker/Containers/{containerId}/Inspect")]
     public async Task<IResult> InspectContainer(string containerId, CancellationToken cancellationToken)
     {
-        var inspect = await dockerAdapter.InspectContainerAsync(containerId, cancellationToken);
+        var inspect = await dockerAdapter.InspectContainerConfigAsync(containerId, cancellationToken);
         return inspect != null ? Ok(inspect) : NotFound(new MessageResponse($"容器 [{containerId}] 不存在"));
     }
+
+    [HttpPost("Docker/Containers/{containerId}/Resources")]
+    public async Task<IResult> UpdateContainerResources(string containerId, [FromBody] DockerUpdateResourcesRequest request, CancellationToken cancellationToken)
+    {
+        var result = await dockerAdapter.UpdateContainerResourcesAsync(containerId, request, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPost("Docker/Containers/{containerId}/Recreate")]
+    public async Task<IResult> RecreateContainer(string containerId, [FromBody] DockerRecreateContainerRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var argsJson = BuildRecreateArgsJson(request);
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            request.ConfirmToken,
+            GetCurrentUserId(),
+            "docker.recreate",
+            containerId,
+            argsJson,
+            request.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+
+        var result = await dockerAdapter.RecreateContainerAsync(containerId, request, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPost("Docker/Containers/{containerId}/Upgrade")]
+    public async Task<IResult> UpgradeContainerImage(string containerId, [FromBody] DockerUpgradeContainerRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var argsJson = BuildUpgradeArgsJson(request);
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            request.ConfirmToken,
+            GetCurrentUserId(),
+            "docker.upgrade",
+            containerId,
+            argsJson,
+            request.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+
+        var result = await dockerAdapter.UpgradeContainerImageAsync(containerId, request, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    #region DockerImageUpdates
+    [HttpGet("docker/image-updates")]
+    public IResult GetDockerImageUpdates()
+    {
+        return Ok(imageUpdateScanner.GetReport());
+    }
+
+    [HttpPost("docker/image-updates/scan")]
+    public async Task<IResult> ScanDockerImageUpdates([FromBody] DockerImageUpdateScanRequest request, CancellationToken cancellationToken)
+    {
+        var report = await imageUpdateScanner.ScanNowAsync(request?.ContainerId, cancellationToken);
+        return Ok(report);
+    }
+
+    [HttpPut("docker/image-updates/schedule")]
+    public async Task<IResult> UpdateDockerImageUpdateSchedule([FromBody] DockerImageScanSchedule request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        if (!LinuxWebTool.Application.Features.Services.DockerImageUpdateScannerService.TryNormalizeDailyTime(request.DailyTime, out _))
+        {
+            return BadRequest(new MessageResponse("DailyTime 必须为 HH:mm 格式（00:00 ~ 23:59）"));
+        }
+        var updated = await imageUpdateScanner.UpdateScheduleAsync(request, cancellationToken);
+        return Ok(updated);
+    }
+    #endregion
+
+    #region HostAndKernel
+    [HttpGet("host/info")]
+    public async Task<IResult> GetHostInfo(CancellationToken cancellationToken)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        return Ok(await hostOpsAdapter.GetHostInfoAsync(scope, cancellationToken));
+    }
+
+    [HttpPut("host/hostname")]
+    public async Task<IResult> UpdateHostname([FromBody] HostnameUpdateRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var result = await hostOpsAdapter.UpdateHostnameAsync(request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPut("host/timezone")]
+    public async Task<IResult> UpdateTimezone([FromBody] TimezoneUpdateRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var result = await hostOpsAdapter.UpdateTimezoneAsync(request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpGet("host/sysctl")]
+    public async Task<IResult> GetSysctl(CancellationToken cancellationToken)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        return Ok(await hostOpsAdapter.GetSysctlAsync(scope, cancellationToken));
+    }
+
+    [HttpPut("host/sysctl")]
+    public async Task<IResult> UpdateSysctl([FromBody] SysctlUpdateRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            request.ConfirmToken,
+            GetCurrentUserId(),
+            "host.sysctl",
+            "sysctl",
+            BuildSysctlArgsJson(request),
+            request.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+        var result = await hostOpsAdapter.UpdateSysctlAsync(request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+    #endregion
+
+    #region Processes
+    [HttpGet("processes/{pid:int}/detail")]
+    public async Task<IResult> GetProcessDetail(int pid, CancellationToken cancellationToken)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var detail = await hostOpsAdapter.GetProcessDetailAsync(pid, scope, cancellationToken);
+        return detail != null ? Ok(detail) : NotFound(new MessageResponse($"进程 [{pid}] 不存在"));
+    }
+
+    [HttpPost("processes/{pid:int}/signal")]
+    public async Task<IResult> SignalProcess(int pid, [FromBody] ProcessSignalRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            request.ConfirmToken,
+            GetCurrentUserId(),
+            "process.signal",
+            pid.ToString(),
+            BuildSignalArgsJson(request),
+            request.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+        var result = await hostOpsAdapter.SignalProcessAsync(pid, request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPost("processes/{pid:int}/renice")]
+    public async Task<IResult> ReniceProcess(int pid, [FromBody] ProcessReniceRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var result = await hostOpsAdapter.ReniceProcessAsync(pid, request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+    #endregion
+
+    #region MemoryAndCpu
+    [HttpGet("memory/state")]
+    public async Task<IResult> GetMemoryState(CancellationToken cancellationToken)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        return Ok(await hostOpsAdapter.GetMemoryStateAsync(scope, cancellationToken));
+    }
+
+    [HttpPut("memory/swappiness")]
+    public async Task<IResult> UpdateSwappiness([FromBody] SwappinessUpdateRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var result = await hostOpsAdapter.UpdateSwappinessAsync(request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPost("memory/drop-caches")]
+    public async Task<IResult> DropCaches([FromBody] DropCachesRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            request.ConfirmToken,
+            GetCurrentUserId(),
+            "memory.drop_caches",
+            "drop_caches",
+            BuildDropCachesArgsJson(request),
+            request.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+        var result = await hostOpsAdapter.DropCachesAsync(request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPost("memory/swapfile")]
+    public async Task<IResult> ManageSwapfile([FromBody] SwapfileRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var swapTarget = string.IsNullOrWhiteSpace(request.Path) ? "/swapfile" : request.Path.Trim();
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            request.ConfirmToken,
+            GetCurrentUserId(),
+            "memory.swapfile",
+            swapTarget,
+            BuildSwapfileArgsJson(request),
+            request.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+        var result = await hostOpsAdapter.ManageSwapfileAsync(request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpGet("cpu/governor")]
+    public async Task<IResult> GetCpuGovernor(CancellationToken cancellationToken)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        return Ok(await hostOpsAdapter.GetCpuGovernorAsync(scope, cancellationToken));
+    }
+
+    [HttpPut("cpu/governor")]
+    public async Task<IResult> UpdateCpuGovernor([FromBody] CpuGovernorUpdateRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var result = await hostOpsAdapter.UpdateCpuGovernorAsync(request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+    #endregion
+
+    #region GlobalProxy
+    [HttpGet("proxy/config")]
+    public async Task<IResult> GetProxyConfig(CancellationToken cancellationToken)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        return Ok(await hostOpsAdapter.GetProxyConfigAsync(scope, cancellationToken));
+    }
+
+    [HttpPut("proxy/config")]
+    public async Task<IResult> UpdateProxyConfig([FromBody] ProxyConfigUpdateRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            request.ConfirmToken,
+            GetCurrentUserId(),
+            "proxy.update",
+            "proxy",
+            BuildProxyArgsJson(request),
+            request.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+        var result = await hostOpsAdapter.UpdateProxyConfigAsync(request, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPost("proxy/test")]
+    public async Task<IResult> TestProxy([FromBody] ProxyTestRequest request, CancellationToken cancellationToken)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        return Ok(await hostOpsAdapter.TestProxyAsync(request, scope, cancellationToken));
+    }
+    #endregion
+    #endregion
+
+    #region Disks
+    [HttpGet("disks/topology")]
+    public async Task<IResult> GetDiskTopology(CancellationToken cancellationToken)
+    {
+        return Ok(await diskOpsAdapter.GetTopologyAsync(cancellationToken));
+    }
+
+    [HttpGet("disks/{dev}/smart")]
+    public async Task<IResult> GetDiskSmart(string dev, CancellationToken cancellationToken)
+    {
+        if (!IsSafeDeviceShortName(dev))
+        {
+            return BadRequest(new MessageResponse("设备名不合法：仅允许安全短名（如 sda / nvme0n1p1）"));
+        }
+        return Ok(await diskOpsAdapter.GetSmartAsync(dev, cancellationToken));
+    }
+
+    [HttpPost("disks/mount-toggle")]
+    public async Task<IResult> DiskMountToggle([FromBody] DiskMountToggleRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var normalizedDevice = NormalizeDeviceShortName(request.Device);
+        if (!IsSafeDeviceShortName(normalizedDevice))
+        {
+            return BadRequest(new MessageResponse("设备名不合法：仅允许安全短名（如 sda1 / nvme0n1p1）"));
+        }
+        var normalizedRequest = request with { Device = normalizedDevice };
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            request.ConfirmToken,
+            GetCurrentUserId(),
+            "disk.mount_toggle",
+            normalizedDevice,
+            BuildDiskMountArgsJson(normalizedRequest),
+            request.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+        var result = await diskOpsAdapter.MountToggleAsync(normalizedRequest, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPost("disks/partition")]
+    public async Task<IResult> PartitionDisk([FromBody] DiskPartitionRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var normalized = request with { Device = (request.Device ?? "").Trim() };
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            normalized.ConfirmToken,
+            GetCurrentUserId(),
+            "disk.partition",
+            normalized.Device,
+            BuildDiskPartitionArgsJson(normalized),
+            normalized.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+        var result = await diskOpsAdapter.PartitionAsync(normalized, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPost("disks/format")]
+    public async Task<IResult> FormatDisk([FromBody] DiskFormatRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var normalized = request with
+        {
+            Device = (request.Device ?? "").Trim(),
+            FileSystem = (request.FileSystem ?? "").Trim().ToLowerInvariant(),
+            Label = (request.Label ?? "").Trim()
+        };
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            normalized.ConfirmToken,
+            GetCurrentUserId(),
+            "disk.format",
+            normalized.Device,
+            BuildDiskFormatArgsJson(normalized),
+            normalized.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+        var result = await diskOpsAdapter.FormatAsync(normalized, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+    #endregion
+
+    #region Packages
+    [HttpGet("packages/status")]
+    public async Task<IResult> GetPackageStatus(CancellationToken cancellationToken)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        return Ok(await packageOpsAdapter.GetStatusAsync(scope, cancellationToken));
+    }
+
+    [HttpGet("packages/list")]
+    public async Task<IResult> ListPackages(
+        [FromQuery] string? query,
+        [FromQuery] string? filter,
+        [FromQuery] int limit = 100,
+        [FromQuery] int offset = 0,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var result = await packageOpsAdapter.ListAsync(new PackageListQuery
+        {
+            Query = query,
+            Filter = string.IsNullOrWhiteSpace(filter) ? "all" : filter,
+            Limit = limit,
+            Offset = offset
+        }, scope, cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpPost("packages/action")]
+    public async Task<IResult> ExecutePackageAction([FromBody] PackageActionRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var action = PackageOpsAdapter.NormalizeAction(request.Action);
+        if (action is null)
+        {
+            return BadRequest(new MessageResponse("仅支持 update-index / install / upgrade / remove 动作"));
+        }
+        var packageName = (request.PackageName ?? "").Trim();
+        var normalized = request with { Action = action, PackageName = packageName };
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+
+        if (action != "update-index")
+        {
+            if (!PackageOpsAdapter.IsValidPackageName(packageName))
+            {
+                return BadRequest(new MessageResponse("包名不合法：仅允许字母数字与 . + _ -，且不能以特殊字符开头"));
+            }
+            if (action == "remove" && PackageOpsAdapter.IsProtectedPackage(packageName))
+            {
+                return BadRequest(new MessageResponse($"核心包 [{packageName}] 在防自杀黑名单中，禁止卸载"));
+            }
+            var riskAction = "packages." + action.Replace('-', '_');
+            var validation = highRiskConfirm.ValidateAndConsume(
+                normalized.ConfirmToken,
+                GetCurrentUserId(),
+                riskAction,
+                packageName,
+                BuildPackageActionArgsJson(normalized),
+                normalized.TypedTarget,
+                scope);
+            if (!validation.Success) return ConfirmFailure(validation);
+        }
+
+        var result = await packageOpsAdapter.ExecuteActionAsync(normalized, scope, cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+    #endregion
+
+    #region NetworkOps
+    [HttpGet("network/interfaces")]
+    public async Task<IResult> GetNetworkInterfacesTopology(CancellationToken cancellationToken)
+    {
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        return Ok(await networkOpsAdapter.GetTopologyAsync(cancellationToken, scope));
+    }
+
+    [HttpPost("network/apply")]
+    public async Task<IResult> ApplyNetworkConfig([FromBody] NetworkApplyRequest request, CancellationToken cancellationToken)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var iface = (request.Interface ?? "").Trim();
+        var scope = await ResolveRequestScopeAsync(cancellationToken);
+        var validation = highRiskConfirm.ValidateAndConsume(
+            request.ConfirmToken,
+            GetCurrentUserId(),
+            "network.apply",
+            iface,
+            BuildNetworkApplyArgsJson(request),
+            request.TypedTarget,
+            scope);
+        if (!validation.Success) return ConfirmFailure(validation);
+        var result = await networkOpsAdapter.ApplyAsync(request with { Interface = iface }, GetCurrentUserId(), cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpGet("network/pending")]
+    public IResult GetPendingNetworkTransaction()
+    {
+        return Ok(networkSafeMode.GetPendingResponse());
+    }
+
+    [HttpPost("network/confirm-commit")]
+    public async Task<IResult> ConfirmNetworkCommit([FromBody] NetworkTransactionActionRequest? request, CancellationToken cancellationToken)
+    {
+        var result = await networkOpsAdapter.ConfirmCommitAsync(request?.TransactionId, GetCurrentUserId(), cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+
+    [HttpPost("network/revert-now")]
+    public async Task<IResult> RevertNetworkNow([FromBody] NetworkTransactionActionRequest? request, CancellationToken cancellationToken)
+    {
+        var result = await networkOpsAdapter.RevertNowAsync(request?.TransactionId, "用户手动立即回滚", cancellationToken);
+        return result.Success ? Ok(result) : BadRequest(result);
+    }
+    #endregion
+
+    #region HighRiskOps
+    [HttpPost("ops/prepare")]
+    public async Task<IResult> PrepareHighRiskOperation([FromBody] HighRiskPrepareRequest request)
+    {
+        if (request == null) return BadRequest(new MessageResponse("请求体不能为空"));
+        var action = (request.Action ?? "").Trim();
+        var target = (request.Target ?? "").Trim();
+        if (action.Length == 0 || target.Length == 0)
+        {
+            return BadRequest(new MessageResponse("action 与 target 不能为空"));
+        }
+
+        var cancellationToken = HttpContext?.RequestAborted ?? CancellationToken.None;
+        var scope = await ResolveRequestScopeAsync(cancellationToken, request.Scope);
+        var (riskLevel, requireTypedTarget, preview) = ResolveRiskProfile(action, target, request.Params, scope);
+        var argsJson = HighRiskArgsCanonicalizer.Canonicalize(request.Params);
+        var response = highRiskConfirm.Prepare(
+            GetCurrentUserId(),
+            action,
+            target,
+            argsJson,
+            riskLevel,
+            preview,
+            requireTypedTarget,
+            scope);
+        return Ok(response);
+    }
+
     #endregion
 
     #region Config

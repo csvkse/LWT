@@ -35,7 +35,7 @@ export default defineComponent({
   template: `
     <div class="flex-1 flex flex-col items-center justify-center p-8 bg-surface-0/40 text-center">
       <div class="panel max-w-lg w-full p-6 border border-action/30 bg-surface-1/70 shadow-xl space-y-4">
-        <div class="text-4xl text-action">⚙️</div>
+        <div class="text-action flex justify-center"><AppIcon name="settings" :size="36" /></div>
         <div>
           <h3 class="text-base font-bold text-fg-primary font-mono break-all">{{ activeFile }}</h3>
           <div class="text-xs text-fg-secondary mt-1">
@@ -50,13 +50,13 @@ export default defineComponent({
           </div>
           <div>• 此文件为可执行二进制程序或动态链接库，系统已自动赋予 Linux 可执行权限 (0755)。</div>
           <div>• 您可以通过【上传替换】直接更新插件核心二进制，<strong>无需重新构建 Docker 镜像或重建容器</strong>。</div>
-          <div>• 替换后仅需在插件列表点击【🔄 重启】即可立即生效最新编译的二进制程序。</div>
+          <div>• 替换后仅需在插件列表点击【重启】即可立即生效最新编译的二进制程序。</div>
         </div>
 
         <div class="flex items-center justify-center gap-3 pt-2">
           <button
             type="button"
-            class="btn-secondary text-xs px-4 py-2 flex items-center gap-2"
+            class="btn btn-secondary btn-xs flex items-center gap-2"
             @click="$emit('download')"
           >
             <span><AppIcon name="download" :size="14" /></span>
@@ -64,7 +64,7 @@ export default defineComponent({
           </button>
           <button
             type="button"
-            class="btn-primary text-xs px-4 py-2 flex items-center gap-2 shadow-lg shadow-md"
+            class="btn btn-primary btn-xs flex items-center gap-2 shadow-lg shadow-md"
             :disabled="uploading"
             @click="$emit('replace')"
           >

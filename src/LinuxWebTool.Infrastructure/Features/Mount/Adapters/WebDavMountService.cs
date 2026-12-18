@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 namespace LinuxWebTool.Infrastructure.Features.Mount.Adapters;
@@ -6,6 +7,7 @@ namespace LinuxWebTool.Infrastructure.Features.Mount.Adapters;
 public sealed class WebDavMountService(DataPaths dataPaths, ILogger<WebDavMountService> logger)
 {
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(40);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _mountLocks = new(StringComparer.Ordinal);
 
     public static bool IsSupported => OperatingSystem.IsLinux()
         && File.Exists("/dev/fuse")
@@ -29,6 +31,14 @@ public sealed class WebDavMountService(DataPaths dataPaths, ILogger<WebDavMountS
     public async Task<(bool Success, string Message)> MountAsync(WebDavMount mount, CancellationToken cancellationToken = default)
     {
         if (!IsSupported) return (false, "需要 Linux、rclone 和 /dev/fuse；请检查镜像依赖与容器挂载权限");
+        var semaphore = _mountLocks.GetOrAdd(MountOperationCoordinator.NormalizePath(mount.LocalPath), _ => new SemaphoreSlim(1, 1));
+        await semaphore.WaitAsync(cancellationToken);
+        try { return await MountLockedAsync(mount, cancellationToken); }
+        finally { semaphore.Release(); }
+    }
+
+    private async Task<(bool Success, string Message)> MountLockedAsync(WebDavMount mount, CancellationToken cancellationToken)
+    {
         if (GetStatus(mount) == SmbMountStatus.Mounted) return (true, "已挂载");
         if (GetStatus(mount) == SmbMountStatus.Abnormal) return (false, "挂载点已被其他文件系统占用");
 
@@ -43,9 +53,9 @@ public sealed class WebDavMountService(DataPaths dataPaths, ILogger<WebDavMountS
             var args = new List<string>
             {
                 "--config", configPath, "mount", RemoteName(mount) + ":", mount.LocalPath,
-                "--daemon", "--daemon-wait", "30s", "--vfs-cache-mode", "writes",
-                "--cache-dir", cachePath, "--vfs-cache-max-size", "1G",
+                "--daemon", "--daemon-wait", "30s", "--cache-dir", cachePath,
             };
+            args.AddRange(new WebDavMountOptionAdapter().BuildRuntimeArgs(mount.Options));
             var result = await RunAsync("rclone", args, null, cancellationToken, mount.LocalPath);
             if (result.ExitCode != 0)
                 return (false, $"rclone 挂载失败（exit {result.ExitCode}）：{Redact(result.Stderr, mount)}");
@@ -64,14 +74,35 @@ public sealed class WebDavMountService(DataPaths dataPaths, ILogger<WebDavMountS
 
     public async Task<(bool Success, string Message)> UnmountAsync(WebDavMount mount, bool lazy, CancellationToken cancellationToken = default)
     {
-        var status = GetStatus(mount);
-        if (status == SmbMountStatus.NotMounted) return (true, "挂载点当前未挂载");
-        if (status != SmbMountStatus.Mounted) return (false, "挂载点并非当前 WebDAV 配置，拒绝卸载");
-        var args = lazy ? new List<string> { "-l", "--", mount.LocalPath } : new List<string> { "--", mount.LocalPath };
-        var result = await RunAsync("umount", args, null, cancellationToken, mount.LocalPath);
-        if (result.ExitCode != 0) return (false, $"卸载失败（exit {result.ExitCode}）：{Redact(result.Stderr, mount)}");
-        logger.LogInformation("WebDAV 卸载：{LocalPath}", mount.LocalPath);
-        return (true, "已卸载；待上传缓存保留");
+        if (GetStatus(mount) == SmbMountStatus.NotMounted) return (true, "挂载点当前未挂载");
+        var semaphore = _mountLocks.GetOrAdd(MountOperationCoordinator.NormalizePath(mount.LocalPath), _ => new SemaphoreSlim(1, 1));
+        await semaphore.WaitAsync(cancellationToken);
+        try
+        {
+            var status = GetStatus(mount);
+            if (status == SmbMountStatus.NotMounted) return (true, "挂载点当前未挂载");
+            if (status != SmbMountStatus.Mounted) return (false, "挂载点并非当前 WebDAV 配置，拒绝卸载");
+            var before = ReadMount(mount.LocalPath);
+            if (before is null) return (true, "挂载点当前未挂载");
+            for (var attempt = 1; ; attempt++)
+            {
+                var args = lazy ? new List<string> { "-l", "--", mount.LocalPath } : new List<string> { "--", mount.LocalPath };
+                var result = await RunAsync("umount", args, null, cancellationToken, mount.LocalPath);
+                if (result.ExitCode != 0) return (false, $"卸载失败（exit {result.ExitCode}）：{Redact(result.Stderr, mount)}");
+                var after = ReadMount(mount.LocalPath);
+                if (after is null)
+                {
+                    logger.LogInformation("WebDAV 卸载：{LocalPath}", mount.LocalPath);
+                    return (true, "已卸载；待上传缓存保留");
+                }
+                if (!LinuxMountInfoParser.IsLowerMountLayer(before.MountId, after.MountId))
+                    return (false, "卸载后挂载身份变化，停止操作并等待检查");
+                if (attempt >= LinuxMountInfoParser.MaxUnmountLayerAttempts)
+                    return (false, $"叠挂层数超过 {LinuxMountInfoParser.MaxUnmountLayerAttempts}，仍有挂载记录残留");
+                before = after;
+            }
+        }
+        finally { semaphore.Release(); }
     }
 
     public void DeleteConfig(Guid id)

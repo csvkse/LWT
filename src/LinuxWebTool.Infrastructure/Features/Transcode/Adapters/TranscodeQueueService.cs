@@ -24,6 +24,18 @@ public sealed class TranscodeQueueService(
     private readonly object _runningLock = new();
     private readonly Dictionary<Guid, CancellationTokenSource> _running = new();
 
+    /// <summary>当前正在执行的转码任务数（排除排队中任务）。</summary>
+    public int RunningCount
+    {
+        get
+        {
+            lock (_runningLock)
+            {
+                return _running.Count;
+            }
+        }
+    }
+
     /// <summary>任务完成后（含替换改名）的输出登记：(输出路径, 大小)。监听服务据此排除自产文件防循环。</summary>
     public event Action<string, long>? OutputCompleted;
 

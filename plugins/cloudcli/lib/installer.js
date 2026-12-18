@@ -120,7 +120,17 @@ async function invokeNpm(registry, jobId, config, args, cwd) {
  *
  * Non-Linux hosts (development on Windows) keep node-pty's own prebuild.
  */
+function isMuslHost() {
+  try {
+    return require('node:fs').readdirSync('/lib').some((f) => f.startsWith('ld-musl-'));
+  } catch {
+    return false;
+  }
+}
+
 async function fetchMuslPty(registry, jobId, config) {
+  // glibc hosts (Debian/Ubuntu) must keep node-pty's own prebuild.
+  if (!isMuslHost()) return null;
   if (process.platform !== 'linux') return null;
 
   const cacheDir = path.join(runtime.RUNTIME_DIR, 'pty-musl');
@@ -206,7 +216,7 @@ async function installCloudcli(registry, jobId) {
   if (muslPty && !runtime.replacePtyBinary(versionRoot, muslPty)) {
     registry.log(jobId, '[warn] node-pty prebuild directory not found; PTY may fail on musl');
   } else if (!muslPty) {
-    registry.log(jobId, 'skipping musl PTY patch (not a Linux host)');
+    registry.log(jobId, 'skipping musl PTY patch (non-musl host)');
   }
 
   registry.update(jobId, { step: 'verify', percent: 85 });
@@ -266,16 +276,15 @@ function verifyAndRepairAgents(registry, jobId, versionRoot, runNpmSync) {
   return agents.verify(versionRoot, log);
 }
 
-/** Publish working agents on PATH (self-healing on every install/start). */
+/** Publish working agents into CloudCLI's private bin dir (self-healing on every install/start). */
 function publishAgents(config, registry, jobId) {
   const node = runtime.resolveNode();
   const result = agents.publishToPath({
     root: runtime.currentVersionRoot(),
-    shimDir: config.agentShimDir,
     nodeBin: node.bin,
-    // Shims run from the PTY, whose HOME is not the volume. Hand them the
-    // persisted agent configuration so a direct `claude` / `codex` invocation
-    // inherits the credentials and settings stored there.
+    // Shims run from processes CloudCLI spawns, whose HOME is the volume; hand
+    // them the persisted agent configuration so a direct `claude` / `codex`
+    // invocation inherits the credentials and settings stored there.
     configHome: runtime.cloudcliHome(),
     log: (text) => registry?.log?.(jobId, text)
   });

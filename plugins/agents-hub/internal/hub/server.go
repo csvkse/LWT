@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -45,9 +44,26 @@ type Server struct {
 	store      *store.Store
 	mu         sync.RWMutex
 	providerMu sync.Mutex
-	settings   store.Settings
-	jobs       *jobRegistry
-	plans      *planCache
+	// providerEditOldKey carries the pre-edit secret for an active provider
+	// while handlePutProvider holds providerMu, so a plugin re-apply rollback
+	// can restore the previous remote model configuration.
+	providerEditOldKey    string
+	providerEditOldKeySet bool
+	// gitMu serializes every git preview, apply and legacy git job so two
+	// operations never race on .git/index.lock or the worktree.
+	gitMu    sync.Mutex
+	gitPlans *gitPlanCache
+	settings store.Settings
+	jobs     *jobRegistry
+	plans    *planCache
+
+	// agentsCache memoizes detectAgents for agentsCacheTTL. agentsMu also
+	// guards agentsRefreshing, the single-flight flag so concurrent refreshes
+	// coalesce onto one probe pass instead of spawning one per request.
+	agentsMu         sync.Mutex
+	agentsCache      []AgentStatus
+	agentsCacheAt    time.Time
+	agentsRefreshing bool
 }
 
 // New builds a server and loads settings.
@@ -65,7 +81,8 @@ func New(cfg Config) (*Server, error) {
 		_ = st.Close()
 		return nil, err
 	}
-	return &Server{cfg: cfg, store: st, settings: settings, jobs: newJobRegistry(), plans: newPlanCache()}, nil
+	cleanupStaleAccountStaging(st.Dir(), accountStagingMaxAge)
+	return &Server{cfg: cfg, store: st, settings: settings, jobs: newJobRegistry(), plans: newPlanCache(), gitPlans: newGitPlanCache()}, nil
 }
 
 // Close releases resources.
@@ -97,18 +114,48 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /git/status", s.auth(s.handleGitStatus))
 	mux.HandleFunc("POST /git/pull", s.auth(s.handleGitPull))
+	mux.HandleFunc("POST /git/pull/preview", s.auth(s.handleGitPullPreview))
+	mux.HandleFunc("POST /git/pull/apply", s.auth(s.handleGitPullApply))
+	mux.HandleFunc("POST /git/push/preview", s.auth(s.handleGitPushPreview))
+	mux.HandleFunc("POST /git/push/apply", s.auth(s.handleGitPushApply))
 	mux.HandleFunc("POST /git/commit-push", s.auth(s.handleGitCommitPush))
 
 	mux.HandleFunc("POST /sync/cloudcli", s.auth(s.handleSyncCloudcli))
+	mux.HandleFunc("POST /sync/skills", s.auth(s.handleSyncSkills))
 
 	mux.HandleFunc("GET /agents", s.auth(s.handleAgents))
+	mux.HandleFunc("GET /agents/{id}/defaults", s.auth(s.handleGetAgentDefaults))
+	mux.HandleFunc("PUT /agents/{id}/defaults", s.auth(s.handlePutAgentDefaults))
+	mux.HandleFunc("GET /agents/{id}/config-file", s.auth(s.handleGetAgentConfigFile))
+	mux.HandleFunc("PUT /agents/{id}/config-file", s.auth(s.handlePutAgentConfigFile))
+	mux.HandleFunc("POST /agents/{id}/install", s.auth(s.handleAgentInstall))
+	mux.HandleFunc("POST /agents/{id}/update", s.auth(s.handleAgentUpdate))
+	mux.HandleFunc("POST /agents/{id}/uninstall", s.auth(s.handleAgentUninstall))
 
 	mux.HandleFunc("GET /providers", s.auth(s.handleProviders))
 	mux.HandleFunc("PUT /providers/{id}", s.auth(s.handlePutProvider))
 	mux.HandleFunc("DELETE /providers/{id}", s.auth(s.handleDeleteProvider))
 	mux.HandleFunc("POST /providers/{id}/preview", s.auth(s.handleProviderPreview))
+	mux.HandleFunc("POST /providers/{id}/test", s.auth(s.handleProviderTest))
 	mux.HandleFunc("POST /providers/{id}/activate", s.auth(s.handleProviderActivate))
 	mux.HandleFunc("POST /providers/{id}/deactivate", s.auth(s.handleProviderDeactivate))
+
+	mux.HandleFunc("GET /accounts", s.auth(s.handleAccounts))
+	mux.HandleFunc("PUT /accounts/{id}", s.auth(s.handlePutAccount))
+	mux.HandleFunc("DELETE /accounts/{id}", s.auth(s.handleDeleteAccount))
+	mux.HandleFunc("POST /accounts/{id}/login-session", s.auth(s.handleAccountLoginSession))
+	mux.HandleFunc("POST /accounts/{id}/capture", s.auth(s.handleAccountCapture))
+	mux.HandleFunc("POST /accounts/{id}/switch", s.auth(s.handleAccountSwitch))
+	mux.HandleFunc("POST /accounts/{id}/preview", s.auth(s.handleAccountPreview))
+	mux.HandleFunc("POST /accounts/recovery/rollback", s.auth(s.handleAccountRecoveryRollback))
+
+	mux.HandleFunc("GET /mcp", s.auth(s.handleGetMCP))
+	mux.HandleFunc("PUT /mcp/servers/{id}", s.auth(s.handlePutMCPServer))
+	mux.HandleFunc("DELETE /mcp/servers/{id}", s.auth(s.handleDeleteMCPServer))
+	mux.HandleFunc("POST /mcp/import", s.auth(s.handleImportMCP))
+	mux.HandleFunc("PUT /mcp/bindings", s.auth(s.handlePutMCPBindings))
+	mux.HandleFunc("GET /mcp/preview", s.auth(s.handlePreviewMCP))
+	mux.HandleFunc("POST /mcp/sync", s.auth(s.handleSyncMCP))
 
 	mux.HandleFunc("GET /jobs", s.auth(s.handleJobs))
 	mux.HandleFunc("GET /jobs/{id}", s.auth(s.handleJob))
@@ -438,80 +485,7 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// JobRequest is the shared async submission body.
-type JobRequest struct {
-	Message string `json:"message"`
-	Confirm bool   `json:"confirm"`
-}
-
-func (s *Server) handleGitPull(w http.ResponseWriter, _ *http.Request) {
-	cfg := s.Settings()
-	job := s.jobs.start("git-pull", func(ctx context.Context, report func(percent int, message string)) (any, error) {
-		report(10, "resolving git")
-		client, err := s.gitClient(cfg.Root)
-		if err != nil {
-			return nil, err
-		}
-		report(40, "fetching")
-		out, err := client.Pull(ctx)
-		if err != nil {
-			return nil, err
-		}
-		report(90, "done")
-		return map[string]any{"output": out}, nil
-	})
-	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "jobId": job})
-}
-
-func (s *Server) handleGitCommitPush(w http.ResponseWriter, r *http.Request) {
-	if !s.requireWrites(w) {
-		return
-	}
-	var req JobRequest
-	if err := decodeBody(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
-		return
-	}
-	if strings.TrimSpace(req.Message) == "" {
-		writeErr(w, http.StatusBadRequest, "MESSAGE_REQUIRED", "commit message is required")
-		return
-	}
-	if !req.Confirm {
-		writeErr(w, http.StatusBadRequest, "CONFIRM_REQUIRED", "set confirm=true to commit and push")
-		return
-	}
-
-	cfg := s.Settings()
-	job := s.jobs.start("git-commit-push", func(ctx context.Context, report func(percent int, message string)) (any, error) {
-		// Refuse to publish a repository that currently contains credentials:
-		// the scanner runs before staging so a leak is caught pre-commit.
-		report(5, "scanning for credentials")
-		findings, err := guard.Scan(cfg.Root)
-		if err != nil {
-			return nil, err
-		}
-		if len(findings) > 0 {
-			return nil, fmt.Errorf("refusing to commit: %d credential finding(s), see the credentials panel", len(findings))
-		}
-		client, err := s.gitClient(cfg.Root)
-		if err != nil {
-			return nil, err
-		}
-		report(30, "staging")
-		if _, err := client.Commit(ctx, req.Message, nil); err != nil {
-			return nil, err
-		}
-		report(65, "pushing")
-		out, err := client.Push(ctx)
-		if err != nil {
-			return nil, err
-		}
-		s.audit("git-commit-push", cfg.Root, req.Message, true)
-		report(95, "done")
-		return map[string]any{"output": out}, nil
-	})
-	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "jobId": job})
-}
+// ---------- git (handlers live in git_ops.go) ----------
 
 // ---------- jobs ----------
 
@@ -539,41 +513,7 @@ func (s *Server) handleJobCancel(w http.ResponseWriter, r *http.Request) {
 // ---------- agents (reuse of CloudCLI's bundled binaries) ----------
 
 // AgentStatus reports the coding agents available to the terminal.
-type AgentStatus struct {
-	ID      string `json:"id"`
-	Path    string `json:"path"`
-	Version string `json:"version"`
-	Source  string `json:"source"`
-}
-
-func (s *Server) handleAgents(w http.ResponseWriter, _ *http.Request) {
-	cfg := s.Settings()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "agents": detectAgents(cfg)})
-}
-
-// detectAgents reuses the CloudCLI plugin's published shims: those already
-// resolve to verified binaries, so the hub reports rather than re-implements the
-// lookup.
-func detectAgents(cfg store.Settings) []AgentStatus {
-	out := make([]AgentStatus, 0, 3)
-	candidates := []struct{ id, name string }{
-		{"claude", "claude"},
-		{"codex", "codex"},
-		{"opencode", "opencode"},
-	}
-	for _, candidate := range candidates {
-		if version, source := probeAgent(candidate.id); version != "" {
-			out = append(out, AgentStatus{ID: candidate.id, Path: source, Version: version, Source: "path"})
-			continue
-		}
-		if cfg.CloudcliVolume != "" {
-			if path, version := probeCloudcliAgent(cfg.CloudcliVolume, candidate.id); version != "" {
-				out = append(out, AgentStatus{ID: candidate.id, Path: path, Version: version, Source: "cloudcli"})
-			}
-		}
-	}
-	return out
-}
+// AgentStatus and handleAgents are implemented in agents_mgr.go.
 
 // ---------- helpers used by handlers in other files ----------
 

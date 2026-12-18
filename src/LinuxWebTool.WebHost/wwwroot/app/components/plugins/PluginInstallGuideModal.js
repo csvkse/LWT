@@ -184,7 +184,7 @@ export default defineComponent({
         <div class="flex items-center justify-between border-b border-line-subtle/50 pb-3">
           <div class="flex items-center gap-2.5">
             <div class="w-8 h-8 rounded bg-warning/10 border border-warning/30 text-warning flex items-center justify-center text-lg">
-              🛠️
+              <AppIcon name="wrench" :size="18" />
             </div>
             <div>
               <div class="font-display font-semibold text-fg-primary text-sm">插件运行环境与依赖安装引导</div>
@@ -213,18 +213,18 @@ export default defineComponent({
         <!-- 区域 1：核心运行时检测与勾选 -->
         <div class="space-y-1.5">
           <div class="flex items-center justify-between text-xs font-semibold text-fg-secondary">
-            <span>🚀 1. 核心语言运行时 (Core Runtime)</span>
+            <span class="inline-flex items-center gap-1.5"><AppIcon name="rocket" :size="14" /> 1. 核心语言运行时 (Core Runtime)</span>
             <span
               v-if="plugin?.isMissingRuntime"
               class="px-1.5 py-0.5 rounded text-xs bg-warning/20 text-warning border border-warning/30 font-mono"
             >
-              ⚠️ 缺失待安装
+              <span class="inline-flex items-center gap-1"><AppIcon name="alert" :size="12" /> 缺失待安装</span>
             </span>
             <span
               v-else
               class="px-1.5 py-0.5 rounded text-xs bg-success/20 text-success border border-success/30 font-mono"
             >
-              ✅ 已就绪
+              <span class="inline-flex items-center gap-1"><AppIcon name="checkCircle" :size="12" /> 已就绪</span>
             </span>
           </div>
 
@@ -255,7 +255,7 @@ export default defineComponent({
         <!-- 区域 2：扩展工具链与可选依赖 (Ecosystem Dependencies) -->
         <div v-if="dependencyList.length > 0" class="space-y-2">
           <div class="flex items-center justify-between text-xs font-semibold text-fg-secondary">
-            <span>📦 2. 可选生态工具链与下游依赖 (Optional Dependencies)</span>
+            <span class="inline-flex items-center gap-1.5"><AppIcon name="package" :size="14" /> 2. 可选生态工具链与下游依赖 (Optional Dependencies)</span>
             <span class="text-xs text-action font-mono">勾选后自动聚合为原子安装指令</span>
           </div>
 
@@ -315,17 +315,17 @@ export default defineComponent({
         <!-- 区域 3：执行目标切换器（特权容器双向可见） -->
         <div v-if="isPrivilegedContainer" class="p-2.5 rounded bg-surface-1/60 border border-line-subtle/50 text-xs flex flex-col gap-1.5">
           <div class="flex items-center justify-between">
-            <span class="text-fg-secondary font-medium">🎯 3. 执行目标环境 (Target Scope):</span>
+            <span class="text-fg-secondary font-medium inline-flex items-center gap-1.5"><AppIcon name="compass" :size="14" /> 3. 执行目标环境 (Target Scope):</span>
             <span class="text-xs text-action font-mono">特权容器双向穿透支持</span>
           </div>
           <div class="flex items-center gap-4 mt-0.5">
             <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary text-xs">
               <input type="radio" v-model="selectedTarget" value="container" class="accent-action" />
-              <span>📦 当前容器</span>
+              <span class="inline-flex items-center gap-1"><AppIcon name="package" :size="12" /> 当前容器</span>
             </label>
             <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary text-xs">
               <input type="radio" v-model="selectedTarget" value="host" class="accent-action" />
-              <span>🖥️ 宿主主机</span>
+              <span class="inline-flex items-center gap-1"><AppIcon name="server" :size="12" /> 宿主主机</span>
             </label>
           </div>
         </div>
@@ -340,7 +340,7 @@ export default defineComponent({
         <div class="space-y-1.5">
           <div class="flex items-center justify-between text-xs text-fg-secondary">
             <span class="font-semibold text-fg-secondary">
-              ⚡️ 4. 聚合安装执行命令 (已自动去重合并包管理器锁，支持在线编辑):
+              <span class="inline-flex items-center gap-1.5"><AppIcon name="zap" :size="14" /> 4. 聚合安装执行命令 (已自动去重合并包管理器锁，支持在线编辑):</span>
             </span>
             <button
               type="button"
@@ -361,20 +361,20 @@ export default defineComponent({
 
         <!-- 底部操作按钮 -->
         <div class="flex items-center justify-between pt-2 border-t border-line-subtle/40">
-          <button type="button" class="btn btn-sm hover:border-line-control" @click="closeModal()">
+          <button type="button" class="btn btn-xs hover:border-line-control" @click="closeModal()">
             关闭
           </button>
           <div class="flex items-center gap-2">
             <button
               type="button"
-              class="btn btn-sm hover:border-action"
+              class="btn btn-xs hover:border-action"
               @click="copyGuide(editedCommand)"
             >
               <AppIcon name="clipboard" :size="14" /> 复制命令
             </button>
             <button
               type="button"
-              class="btn btn-sm btn-primary flex items-center gap-1.5"
+              class="btn btn-xs btn-primary flex items-center gap-1.5"
               @click="runInTerminal()"
               :disabled="!editedCommand.trim()"
               title="跳转至 Web 终端自动建立会话并执行"

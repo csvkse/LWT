@@ -116,7 +116,7 @@ public sealed class BackupSyncSymlinkTests : IDisposable
             SyncDirection.OneWayMirror,
             DeleteHandling.PermanentDelete,
             trashRetentionDays: 0,
-            excludePatterns: null);
+            excludeRules: null);
 
         Assert.NotNull(result);
         Assert.True(result.AddedFiles >= 2);

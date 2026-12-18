@@ -5,6 +5,7 @@ using LinuxWebTool.Contracts.Features.Plugins.Contracts;
 using LinuxWebTool.Contracts.Shared.Support;
 using LinuxWebTool.Infrastructure.Features.Plugins.Adapters;
 using LinuxWebTool.Infrastructure.Features.Plugins.Strategies;
+using LinuxWebTool.Infrastructure.Features.Plugins.Storage;
 using LinuxWebTool.Infrastructure.Features.Plugins.Supervisor;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -19,6 +20,7 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
     private readonly string _pluginsRoot;
     private readonly ILogger<PluginManager>? _logger;
     private readonly bool _suppressAutoStart;
+    private readonly PluginPreferenceStore? _preferenceStore;
     private readonly ConcurrentDictionary<PluginRuntime, IRuntimeAdapter> _adapters = new();
     private readonly ConcurrentDictionary<string, PluginStateMachine> _stateMachines = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, PluginProcessRingBuffer> _logBuffers = new(StringComparer.OrdinalIgnoreCase);
@@ -65,13 +67,14 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
     /// <summary>
     /// 插件根目录可显式注入（<c>Plugins:Root</c>）。未显式传入时回退到 <c>{baseDir}/data/plugins</c>。
     /// </summary>
-    public PluginManager(string baseDir, string? pluginsRoot, ILogger<PluginManager>? logger = null, bool suppressAutoStart = false)
+    public PluginManager(string baseDir, string? pluginsRoot, ILogger<PluginManager>? logger = null, bool suppressAutoStart = false, PluginPreferenceStore? preferenceStore = null)
     {
         _pluginsRoot = string.IsNullOrWhiteSpace(pluginsRoot)
             ? Path.Combine(baseDir, "data", "plugins")
             : pluginsRoot;
         _logger = logger;
         _suppressAutoStart = suppressAutoStart;
+        _preferenceStore = preferenceStore;
 
         RegisterAdapter(new NodeRuntimeAdapter());
         RegisterAdapter(new PythonRuntimeAdapter());
@@ -106,6 +109,8 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         EnsureDirectoryExists();
         var dirs = Directory.GetDirectories(_pluginsRoot);
         var result = new List<PluginInstanceDto>(dirs.Length);
+        var autoStartOverrides = await GetAutoStartOverridesSafeAsync();
+        var archivedIds = await GetArchivedPluginIdsSafeAsync();
 
         foreach (var dir in dirs)
         {
@@ -123,7 +128,13 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
                     continue;
                 }
 
-                result.Add(BuildInstanceDto(manifest, dir));
+                var isArchived = archivedIds.Contains(manifest.Id);
+                bool? autoStartOverride = isArchived
+                    ? false
+                    : (autoStartOverrides.TryGetValue(manifest.Id, out var configuredAutoStart)
+                        ? configuredAutoStart
+                        : null);
+                result.Add(BuildInstanceDto(manifest, dir, autoStartOverride, isArchived));
             }
             catch (Exception ex)
             {
@@ -146,7 +157,9 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         var manifest = JsonSerializer.Deserialize(json, PluginJsonContext.Default.PluginManifest);
         if (manifest == null) return null;
 
-        return BuildInstanceDto(manifest, dir);
+        var isArchived = await IsPluginArchivedSafeAsync(id);
+        var autoStartOverride = isArchived ? false : await GetAutoStartOverrideSafeAsync(id);
+        return BuildInstanceDto(manifest, dir, autoStartOverride, isArchived);
     }
 
     public async ValueTask<bool> StartAsync(string id, CancellationToken ct = default)
@@ -158,6 +171,8 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
     public async ValueTask<(bool Success, string? ErrorMessage)> StartWithResultAsync(string id, CancellationToken ct = default)
     {
         if (!PluginSecurityGuard.IsValidPluginId(id)) return (false, "非法插件 ID");
+        var lifecycle = await EvaluateLifecycleActionAsync(id, PluginLifecycleAction.Start, ct);
+        if (!lifecycle.Allowed) return (false, lifecycle.Message);
 
         var dir = Path.Combine(_pluginsRoot, id);
         var effectiveDir = Supervisor.PluginRevisionManager.ResolveEffectiveDirectory(dir);
@@ -240,6 +255,8 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
 
     public async ValueTask<bool> RestartAsync(string id, CancellationToken ct = default)
     {
+        var lifecycle = await EvaluateLifecycleActionAsync(id, PluginLifecycleAction.Restart, ct);
+        if (!lifecycle.Allowed) return false;
         await StopAsync(id, ct);
         await Task.Delay(500, ct);
         return await StartAsync(id, ct);
@@ -260,6 +277,19 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         _stateMachines.TryRemove(id, out _);
         _logBuffers.TryRemove(id, out _);
         _portManager.ReleaseAllPorts(id);
+
+        // 卸载即清除用户偏好（含归档状态），避免重装后继承旧归档痕迹；容错不阻断删除主流程。
+        if (_preferenceStore is not null)
+        {
+            try
+            {
+                await _preferenceStore.DeletePluginPrefAsync(id, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "清除已卸载插件 {PluginId} 的用户偏好失败", id);
+            }
+        }
 
         NotifyPluginStateOrManifestChanged();
         return true;
@@ -308,7 +338,9 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         catch { }
 
         NotifyPluginStateOrManifestChanged();
-        return BuildInstanceDto(finalManifest, dir);
+        var isArchived = await IsPluginArchivedSafeAsync(finalManifest.Id);
+        var autoStartOverride = isArchived ? false : await GetAutoStartOverrideSafeAsync(finalManifest.Id);
+        return BuildInstanceDto(finalManifest, dir, autoStartOverride, isArchived);
     }
 
     public async ValueTask<bool> SetEnabledAsync(string id, bool enabled, CancellationToken ct = default)
@@ -327,6 +359,60 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         {
             await StopAsync(id, ct);
             await File.WriteAllTextAsync(flagPath, DateTime.UtcNow.ToString("O"), ct);
+        }
+
+        NotifyPluginStateOrManifestChanged();
+        return true;
+    }
+
+    public async ValueTask<bool> SetAutoStartAsync(string id, bool autoStart, CancellationToken ct = default)
+    {
+        if (!PluginSecurityGuard.IsValidPluginId(id)) return false;
+        if (autoStart)
+        {
+            var lifecycle = await EvaluateLifecycleActionAsync(id, PluginLifecycleAction.EnableAutoStart, ct);
+            if (!lifecycle.Allowed) return false;
+        }
+
+        var dir = Path.Combine(_pluginsRoot, id);
+        var manifestPath = Path.Combine(dir, "plugin.json");
+        if (!File.Exists(manifestPath)) return false;
+
+        if (_preferenceStore is not null)
+        {
+            try
+            {
+                await _preferenceStore.SetAutoStartOverrideAsync(id, autoStart);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "保存插件 '{Id}' 自启偏好失败", id);
+                return false;
+            }
+        }
+        else
+        {
+            // 兼容无数据库仓储的独立实例：仅在无法访问用户偏好存储时回退写入清单。
+            var raw = await File.ReadAllTextAsync(manifestPath, ct);
+            var root = System.Text.Json.Nodes.JsonNode.Parse(raw) as System.Text.Json.Nodes.JsonObject;
+            if (root is null) return false;
+
+            var supervision = root["supervision"] as System.Text.Json.Nodes.JsonObject;
+            if (supervision is null)
+            {
+                supervision = new System.Text.Json.Nodes.JsonObject();
+                root["supervision"] = supervision;
+            }
+            supervision["autoStart"] = autoStart;
+
+            var updated = root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+            await File.WriteAllTextAsync(manifestPath, updated + "\n", ct);
+        }
+
+        if (autoStart)
+        {
+            var manualStop = Path.Combine(dir, ".manual_stop");
+            if (File.Exists(manualStop)) File.Delete(manualStop);
         }
 
         NotifyPluginStateOrManifestChanged();
@@ -388,8 +474,91 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         return _logBuffers.GetOrAdd(pluginId, _ => new PluginProcessRingBuffer(1000));
     }
 
-    private PluginInstanceDto BuildInstanceDto(PluginManifest manifest, string dir)
+    private async ValueTask<bool?> GetAutoStartOverrideSafeAsync(string id)
     {
+        if (_preferenceStore is null) return null;
+
+        try
+        {
+            return await _preferenceStore.GetAutoStartOverrideAsync(id);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "读取插件 '{Id}' 自启偏好失败，回退到清单默认值", id);
+            return null;
+        }
+    }
+
+    private async ValueTask<IReadOnlyDictionary<string, bool>> GetAutoStartOverridesSafeAsync()
+    {
+        if (_preferenceStore is null) return new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            return await _preferenceStore.GetAutoStartOverridesAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "读取插件自启偏好失败，回退到清单默认值");
+            return new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private async ValueTask<bool> IsPluginArchivedSafeAsync(string id)
+    {
+        if (_preferenceStore is null) return false;
+
+        try
+        {
+            return await _preferenceStore.IsPluginArchivedAsync(id);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "读取插件 '{Id}' 归档状态失败", id);
+            return false;
+        }
+    }
+
+    private async ValueTask<HashSet<string>> GetArchivedPluginIdsSafeAsync()
+    {
+        if (_preferenceStore is null) return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            return await _preferenceStore.GetArchivedPluginIdsAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "读取插件归档列表失败");
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private static bool ResolveAutoStart(PluginManifest manifest, bool? userOverride, bool isArchived = false)
+    {
+        var state = PluginLifecycleStateMachine.ResolveGovernanceState(isArchived);
+        var requested = userOverride ?? manifest.Supervision?.AutoStart ?? (manifest.Profile == PluginProfile.Resident);
+        return PluginLifecycleStateMachine.ResolveEffectiveAutoStart(state, requested);
+    }
+
+    /// <summary>统一生命周期仲裁入口：读取归档治理态并委托状态机决策。</summary>
+    public async ValueTask<PluginLifecycleDecision> EvaluateLifecycleActionAsync(string id, PluginLifecycleAction action, CancellationToken ct = default)
+    {
+        var isArchived = PluginSecurityGuard.IsValidPluginId(id) && await IsPluginArchivedSafeAsync(id);
+        var state = PluginLifecycleStateMachine.ResolveGovernanceState(isArchived);
+        return PluginLifecycleStateMachine.Evaluate(state, action);
+    }
+
+    private static PluginManifest ApplyAutoStartOverride(PluginManifest manifest, bool? userOverride, bool isArchived = false)
+    {
+        var effectiveAutoStart = ResolveAutoStart(manifest, userOverride, isArchived);
+        var supervision = manifest.Supervision ?? new PluginSupervisionConfig();
+        return manifest with { Supervision = supervision with { AutoStart = effectiveAutoStart } };
+    }
+
+    private PluginInstanceDto BuildInstanceDto(PluginManifest manifest, string dir, bool? autoStartOverride = null, bool isArchived = false)
+    {
+        manifest = ApplyAutoStartOverride(manifest, autoStartOverride, isArchived);
         var isDisabled = File.Exists(Path.Combine(dir, ".disabled"));
         var sm = GetOrCreateStateMachine(manifest);
 

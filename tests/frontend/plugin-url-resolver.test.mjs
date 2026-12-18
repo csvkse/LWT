@@ -120,3 +120,33 @@ test('PLUGIN-URL-05: openPluginGateway 错误拦截与降级行为', () => {
   assert.equal(res, false);
   assert.match(warningMessage, /未提供可直接访问的 Web 页面接口/);
 });
+
+test('PLUGIN-URL-06: hasIndependentWorkbench/getWorkbenchUrl 仅命中带独立工作台的插件', () => {
+  const workbenchPlugin = {
+    id: 'paseo',
+    manifest: {
+      ui: { entry: 'ui/index.html' },
+      network: { mode: 'port', port: 18088, extraPorts: [{ name: 'web', port: 18089 }] },
+      ingress: {
+        enabled: true,
+        routes: [{ purpose: 'web', match: { path: '/' }, transport: { mode: 'subpath_proxy' } }],
+      },
+    },
+  };
+  assert.equal(PluginUrlResolver.hasIndependentWorkbench(workbenchPlugin), true);
+  assert.equal(PluginUrlResolver.getWorkbenchUrl(workbenchPlugin), '/plugins/paseo/');
+
+  const consoleOnlyPlugin = {
+    id: 'ai-gateway',
+    manifest: {
+      ui: { entry: 'ui/index.html' },
+      network: { mode: 'port', port: 18096 },
+      ingress: {
+        enabled: true,
+        routes: [{ purpose: 'web', match: { path: '/' }, transport: { mode: 'subpath_proxy' } }],
+      },
+    },
+  };
+  assert.equal(PluginUrlResolver.hasIndependentWorkbench(consoleOnlyPlugin), false);
+  assert.equal(PluginUrlResolver.getWorkbenchUrl(consoleOnlyPlugin), '');
+});

@@ -13,34 +13,43 @@
  * This module owns three things:
  *   - locating each agent executable inside the active CloudCLI tree
  *   - verifying and repairing them after install
- *   - publishing them on the container PATH so the PTY terminal can use them
+ *   - publishing them into CloudCLI's own private bin directory (inside the
+ *     plugin volume), which is prepended only to processes CloudCLI spawns
+ *
+ * Shared/global PATH directories are owned by agents-hub. This module never
+ * creates, overwrites or deletes entries there, except to remove legacy shims
+ * it published itself (regular files carrying its ownership marker).
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const runtime = require('./runtime');
+const { resolveLib } = require('./runtime-lib');
+const { isMusl: sharedIsMusl } = resolveLib('runtime');
 
 /**
- * Candidate directories for the agent shims, in preference order.
- *
- * Image directories come first (they are already on PATH and survive without
- * any shell configuration), but both are frequently read-only in a
- * non-privileged container. The per-user bin directory is the fallback: it is
- * writable whenever HOME is, and `ensureUserBinOnPath` adds it to PATH.
+ * Directory where this module's own shims live. It sits inside the plugin's
+ * volume (not on the global PATH) and is prepended to PATH only for processes
+ * CloudCLI spawns; see cloudcli.js buildEnv().
  */
-const SHIM_DIR_CANDIDATES = ['/usr/local/sbin', '/usr/local/bin'];
+function privateShimDir() {
+  return path.join(runtime.RUNTIME_DIR, 'agent-bin');
+}
 
-/** Marker delimiting the PATH block this module owns inside ~/.bashrc. */
-const BASHRC_MARKER = '# >>> agents-hub: coding agents >>>';
-const BASHRC_END = '# <<< agents-hub: coding agents <<<';
+/**
+ * Legacy global directories this module used to publish into before
+ * agents-hub became the single owner of ~/.local/bin. Migration scans them to
+ * remove only marker-bearing files this module created.
+ */
+const LEGACY_SHIM_DIRS = ['/usr/local/sbin', '/usr/local/bin'];
 
 function homeDir() {
   return process.env.HOME || '/root';
 }
 
-/** Per-user bin directory, created on demand. */
-function userBinDir() {
+/** Per-user npm global bin directory; only scanned during legacy cleanup. */
+function legacyUserBinDir() {
   return path.join(homeDir(), '.local', 'bin');
 }
 
@@ -48,22 +57,36 @@ function userBinDir() {
  * Executables worth exposing. `runner` is how the shim invokes it: a real ELF
  * runs directly, a JS entry point needs the managed Node runtime.
  */
+/** True on musl (Alpine) hosts; glibc hosts (Debian) use the unsuffixed platform package. */
+function isMusl() {
+  return sharedIsMusl();
+}
+
+const CLAUDE_CANDIDATES_MUSL = [
+  'node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude',
+  'node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64-musl/claude',
+  'node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude',
+  'node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64/claude'
+];
+const CLAUDE_CANDIDATES_GLIBC = [
+  'node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude',
+  'node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64/claude',
+  'node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude',
+  'node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64-musl/claude'
+];
+
 const AGENT_SPECS = [
   {
     id: 'claude',
     label: 'Claude Code',
-    packages: ['@anthropic-ai/claude-agent-sdk', '@anthropic-ai/claude-agent-sdk-linux-x64-musl'],
-    candidates: [
-      'node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude',
-      'node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64-musl/claude',
-      'node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude',
-      'node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64/claude'
-    ],
+    packages: ['@anthropic-ai/claude-agent-sdk', `@anthropic-ai/claude-agent-sdk-linux-${process.arch === 'arm64' ? 'arm64' : 'x64'}${isMusl() ? '-musl' : ''}`],
+    candidates: isMusl() ? CLAUDE_CANDIDATES_MUSL : CLAUDE_CANDIDATES_GLIBC,
     runner: 'direct',
-    // Where the agent keeps its settings. The PTY logs in with a different HOME
-    // than CloudCLI, so the shim points the agent at the persisted copy when the
-    // caller's own HOME has none — Claude Code otherwise reaches for
-    // api.anthropic.com without credentials and fails with HTTP 403.
+    // Where the agent keeps its settings. CloudCLI runs with a HOME inside the
+    // plugin volume, while a terminal spawned outside it uses /root; the shim
+    // points the agent at the persisted copy when the caller's own HOME has
+    // none — Claude Code otherwise reaches for api.anthropic.com without
+    // credentials and fails with HTTP 403.
     configEnv: { name: 'CLAUDE_CONFIG_DIR', dir: '.claude', probe: '.claude/settings.json' },
     minBytes: 1024 * 1024
   },
@@ -161,84 +184,6 @@ function repair(root, invokeNpm, log) {
 }
 
 /**
- * First writable directory for the shims.
- *
- * Existing image directories are preferred and never created: on a read-only
- * image layer a freshly created directory vanishes on restart. When both are
- * read-only (a non-privileged container), the per-user bin directory is used
- * and added to PATH by `ensureUserBinOnPath`.
- */
-function pickShimDir(preferred) {
-  const candidates = preferred ? [preferred, ...SHIM_DIR_CANDIDATES] : SHIM_DIR_CANDIDATES;
-  for (const dir of candidates) {
-    if (!dir) continue;
-    try {
-      const stat = fs.statSync(dir);
-      if (!stat.isDirectory()) continue;
-      fs.accessSync(dir, fs.constants.W_OK);
-      return dir;
-    } catch { /* absent or read-only */ }
-  }
-
-  // Fall back to the per-user bin directory, which we can always own.
-  const fallback = userBinDir();
-  try {
-    fs.mkdirSync(fallback, { recursive: true, mode: 0o755 });
-    fs.accessSync(fallback, fs.constants.W_OK);
-    return fallback;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Ensure a directory is on PATH for interactive and login shells.
- *
- * Two files are touched, each only inside a marker block: ~/.bashrc (sourced by
- * the platform terminal through --rcfile) and ~/.profile (read by `bash -l` and
- * most login shells). Repeat calls are idempotent, and the operator's own
- * configuration outside the block is never rewritten.
- */
-function ensureUserBinOnPath(dir) {
-  if (!dir || dir === '/usr/local/bin' || dir === '/usr/local/sbin') return false;
-  let changed = false;
-  for (const name of ['.bashrc', '.profile']) {
-    changed = appendPathBlock(path.join(homeDir(), name), dir) || changed;
-  }
-  return changed;
-}
-
-/** Append or replace the marked PATH block in one rc file. */
-function appendPathBlock(rc, dir) {
-  let current = '';
-  try {
-    current = fs.readFileSync(rc, 'utf8');
-  } catch { /* created below */ }
-
-  const block = `${BASHRC_MARKER}\ncase ":$PATH:" in\n  *":${dir}:"*) ;;\n  *) export PATH="${dir}:$PATH" ;;\nesac\n${BASHRC_END}\n`;
-  let updated;
-  if (current.includes(BASHRC_MARKER)) {
-    const start = current.indexOf(BASHRC_MARKER);
-    const end = current.indexOf(BASHRC_END);
-    if (end <= start) {
-      updated = `${current}\n${block}`;
-    } else {
-      updated = current.slice(0, start) + block + current.slice(end + BASHRC_END.length + 1);
-    }
-  } else {
-    const prefix = current === '' || current.endsWith('\n') ? current : `${current}\n`;
-    updated = `${prefix}${block}`;
-  }
-  if (updated === current) return false;
-  try {
-    fs.writeFileSync(rc, updated, { mode: 0o644 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Quote a value for a POSIX shell single-quoted string.
  *
  * JSON.stringify double-quotes are unsafe here: `$`, backticks and backslashes
@@ -283,28 +228,28 @@ function shimScript(spec, target, nodeBin, configHome) {
   if (spec.runner === 'node') {
     return `#!/bin/sh\n${SHIM_MARKER}\nexec ${shellQuote(nodeBin)} ${shellQuote(target)} "$@"\n`;
   }
-  return `#!/bin/sh\nexec ${shellQuote(target)} "$@"\n`;
+  return `#!/bin/sh\n${SHIM_MARKER}\nexec ${shellQuote(target)} "$@"\n`;
 }
 
 /**
- * Publish working agents onto the container PATH.
+ * Publish working agents into CloudCLI's private bin directory.
  *
- * Symlinks are preferred (the target stays authoritative). Image directories
- * need no shell configuration because they are already on PATH; the per-user
- * fallback additionally appends a marked block to ~/.bashrc so an interactive
- * terminal picks it up. When the volume is recreated the plugin re-runs this and
- * the links come back, which keeps the state self-healing.
+ * The directory lives in the plugin volume, so it survives restarts and is
+ * exclusively owned by this plugin. Nothing is written to shared PATH
+ * directories (that is agents-hub's responsibility as the single global
+ * owner); legacy shims this module published earlier are cleaned up first.
  */
 function publishToPath(options) {
-  const { root, shimDir, nodeBin, log, configHome } = options || {};
-  const dir = pickShimDir(shimDir);
-  if (!dir) {
-    log?.('[agents] no writable PATH directory for shims');
-    return { shimDir: null, linked: [], skipped: [], pathInjected: false };
+  const { root, nodeBin, log, configHome, privateDir, legacyDirs } = options || {};
+  const cleaned = cleanupLegacyShims({ dirs: legacyDirs, log });
+  const dir = privateDir || privateShimDir();
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+    fs.accessSync(dir, fs.constants.W_OK);
+  } catch {
+    log?.(`[agents] private shim directory is not writable: ${dir}`);
+    return { shimDir: null, linked: [], skipped: [], cleaned };
   }
-
-  // Only the per-user fallback is outside PATH; add it once, idempotently.
-  const pathInjected = ensureUserBinOnPath(dir);
 
   const agents = verify(root, log);
   const linked = [];
@@ -316,64 +261,56 @@ function publishToPath(options) {
     }
     const spec = AGENT_SPECS.find((s) => s.id === agent.id);
     const link = path.join(dir, agent.id);
-    // A wrapper is needed when the executable is JS (it must go through the
-    // managed Node) or when the agent needs a configuration fallback.
     const needsWrapper = spec.runner === 'node' || Boolean(configHome && spec.configEnv);
+    const temp = `${link}.${process.pid}.tmp`;
     try {
-      try { fs.unlinkSync(link); } catch { /* not there */ }
+      try { fs.unlinkSync(temp); } catch { /* not there */ }
       if (needsWrapper) {
         // Written with explicit LF: CRLF breaks `/bin/sh` inside the container.
-        fs.writeFileSync(link, shimScript(spec, agent.path, nodeBin, configHome), { mode: 0o755, encoding: 'utf8' });
+        fs.writeFileSync(temp, shimScript(spec, agent.path, nodeBin, configHome), { mode: 0o755, encoding: 'utf8' });
       } else {
         // A direct binary is symlinked so upgrades follow the volume.
-        fs.symlinkSync(agent.path, link);
-        fs.chmodSync(link, 0o755);
+        fs.symlinkSync(agent.path, temp);
       }
+      fs.renameSync(temp, link);
       linked.push({ id: agent.id, link, target: agent.path });
     } catch (err) {
+      try { fs.unlinkSync(temp); } catch { /* not there */ }
       skipped.push({ id: agent.id, reason: String(err && err.message) });
     }
   }
   if (linked.length) log?.(`[agents] published to ${dir}: ${linked.map((l) => l.id).join(', ')}`);
-  if (pathInjected) log?.(`[agents] added ${dir} to PATH in ~/.bashrc`);
-  return { shimDir: dir, linked, skipped, pathInjected };
+  return { shimDir: dir, linked, skipped, cleaned };
 }
 
-/** True when a PATH entry is one this module generated earlier. */
-function isOurs(link, stat) {
-  if (stat.isSymbolicLink()) {
-    try {
-      return fs.readlinkSync(link).includes('/cloudcli/');
-    } catch {
-      return false;
-    }
-  }
-  try {
-    const body = fs.readFileSync(link, 'utf8');
-    // Current wrappers carry the marker; earlier releases emitted a bare
-    // `#!/bin/sh` + `exec` script, which must still be recognised.
-    return body.includes(SHIM_MARKER) || body.startsWith('#!/bin/sh\nexec ');
-  } catch {
-    return false;
-  }
-}
-
-/** Remove shims this module created, for plugin stop / uninstall. */
-function unpublish(shimDir) {
-  const dirs = shimDir ? [shimDir, userBinDir()] : [...SHIM_DIR_CANDIDATES, userBinDir()];
+/**
+ * Remove legacy shims this module published to shared PATH directories.
+ *
+ * Only regular files whose content carries CloudCLI's ownership marker are
+ * removed. Symlinks (including npm's global links) and foreign regular files
+ * are never touched. Returns the removed paths.
+ */
+function cleanupLegacyShims(options) {
+  const { dirs, log } = options || {};
+  const scan = dirs || [...LEGACY_SHIM_DIRS, legacyUserBinDir()];
+  const seen = new Set();
   const removed = [];
-  for (const dir of dirs) {
+  for (const dir of scan) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
     for (const spec of AGENT_SPECS) {
       const link = path.join(dir, spec.id);
       try {
         const stat = fs.lstatSync(link);
-        // Only touch entries that are ours, never a binary the operator put here.
-        if (!isOurs(link, stat)) continue;
+        if (stat.isSymbolicLink() || !stat.isFile()) continue;
+        const body = fs.readFileSync(link, 'utf8');
+        if (!body.includes(SHIM_MARKER)) continue;
         fs.unlinkSync(link);
         removed.push(link);
-      } catch { /* absent */ }
+      } catch { /* absent or unreadable */ }
     }
   }
+  if (removed.length) log?.(`[agents] removed legacy shims: ${removed.join(', ')}`);
   return removed;
 }
 
@@ -397,11 +334,12 @@ function probeVersion(file, nodeBin) {
 
 module.exports = {
   AGENT_SPECS,
-  SHIM_DIR_CANDIDATES,
+  SHIM_MARKER,
+  privateShimDir,
+  cleanupLegacyShims,
   locate,
   verify,
   repair,
   publishToPath,
-  unpublish,
   probeVersion
 };

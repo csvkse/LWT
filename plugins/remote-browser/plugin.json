@@ -1,0 +1,290 @@
+{
+  "manifestVersion": 3,
+  "id": "remote-browser",
+  "name": "内置远程浏览器",
+  "category": "Tools",
+  "version": "1.0.0",
+  "description": "内置远程浏览器桥接插件：通过 Docker Socket 托管共享 Loopback 的 Browser Sidecar，提供远程画面代理、受控 CDP 代理、人工接管与空闲回收",
+  "icon": "🌐",
+  "profile": "Resident",
+  "runtime": "Bash",
+  "entrypoint": "hooks/boot.sh",
+  "source": "package",
+  "target": "container",
+  "network": {
+    "mode": "port",
+    "port": 18091,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "extraPorts": [
+      { "name": "web", "port": 18092, "env": "REMOTE_BROWSER_WEB_PORT" },
+      { "name": "cdp", "port": 18093, "env": "REMOTE_BROWSER_CDP_PORT" }
+    ]
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "remote-browser-web",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "远程浏览器控制台",
+    "icon": "🌐"
+  },
+  "dependencies": [
+    {
+      "id": "bash",
+      "name": "Bash 解释器",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "常驻镜像已内置 /bin/bash，用于引导桥接进程",
+      "probe": {
+        "command": "bash",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache bash",
+        "debian": "apt update && apt install -y bash",
+        "rhel": "dnf install -y bash"
+      }
+    },
+    {
+      "id": "node-runtime",
+      "name": "Node.js 运行时（插件自管，在线安装）",
+      "scope": "container",
+      "kind": "runner",
+      "required": false,
+      "recommended": true,
+      "description": "由插件在数据卷内安装，不依赖镜像；缺失时桥接仍可启动并引导安装",
+      "probe": {
+        "command": "node",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "打开插件控制台的「运行时」面板，点击安装（自动下载 Node.js 22 musl 版）",
+        "debian": "打开插件控制台的「运行时」面板，点击安装（自动下载 Node.js 22 musl 版）",
+        "rhel": "打开插件控制台的「运行时」面板，点击安装（自动下载 Node.js 22 musl 版）"
+      }
+    }
+  ],
+  "layout": {
+    "sourceEntry": "hooks/boot.sh",
+    "targetArtifact": "lib/bridge.js",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "Interpreted",
+    "protocol": "Http",
+    "language": "sh"
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "remote-browser-bridge": {
+        "description": "远程浏览器 Sidecar 生命周期管理、配置存储、画面代理与受控 CDP 代理",
+        "operations": [
+          "health",
+          "status",
+          "config/get",
+          "config/set",
+          "start",
+          "stop",
+          "restart",
+          "lock/get",
+          "lock/set"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "512Mi",
+      "pids": 200
+    },
+    "requests": {
+      "cpu": "100m",
+      "memory": "128Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "permissions": [
+    "network:listen",
+    "process:spawn"
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "mode": {
+        "type": "string",
+        "title": "运行模式",
+        "enum": ["managed", "external"],
+        "default": "managed"
+      },
+      "image": {
+        "type": "string",
+        "title": "Sidecar 镜像",
+        "default": "lwt-remote-browser:local"
+      },
+      "internalWebPort": {
+        "type": "integer",
+        "title": "Sidecar 内部 Web 端口",
+        "default": 18094
+      },
+      "internalCdpPort": {
+        "type": "integer",
+        "title": "Sidecar 内部 CDP 端口",
+        "default": 18095
+      },
+      "externalWebPort": {
+        "type": "integer",
+        "title": "外部 Web 端口",
+        "default": 6080
+      },
+      "externalCdpPort": {
+        "type": "integer",
+        "title": "外部 CDP 端口",
+        "default": 9222
+      },
+      "shmSizeMb": {
+        "type": "integer",
+        "title": "共享内存 (MB)",
+        "default": 2048
+      },
+      "memoryLimitMb": {
+        "type": "integer",
+        "title": "内存上限 (MB)",
+        "default": 2048
+      },
+      "idleTimeoutMinutes": {
+        "type": "integer",
+        "title": "空闲自动停止 (分钟)",
+        "default": 30
+      },
+      "autoStartBrowser": {
+        "type": "boolean",
+        "title": "随桥接自动启动浏览器",
+        "default": false
+      },
+      "containerName": {
+        "type": "string",
+        "title": "Sidecar 容器名",
+        "default": ""
+      },
+      "profileVolume": {
+        "type": "string",
+        "title": "浏览器 Profile 卷名",
+        "default": ""
+      },
+      "timezone": {
+        "type": "string",
+        "title": "固定时区 (TZ)",
+        "default": "Asia/Shanghai"
+      },
+      "locale": {
+        "type": "string",
+        "title": "固定语言环境 (LANG)",
+        "default": "zh_CN.UTF-8"
+      },
+      "screenGeometry": {
+        "type": "string",
+        "title": "固定屏幕分辨率 (WxHxDepth)",
+        "default": "1440x900x24"
+      },
+      "antiAutomationFlags": {
+        "type": "boolean",
+        "title": "启用防自动化特征探测参数",
+        "default": true
+      },
+      "blockWebRtcLeak": {
+        "type": "boolean",
+        "title": "阻断 WebRTC 非代理 UDP 泄漏",
+        "default": true
+      },
+      "upstreamProxyUrl": {
+        "type": "string",
+        "title": "固定出口上游代理 (http/https/socks5)",
+        "default": ""
+      },
+      "sessionPersistence": {
+        "type": "string",
+        "title": "会话 Profile 持久化模式",
+        "enum": ["persistent", "ephemeral"],
+        "default": "persistent"
+      },
+      "profileSubdir": {
+        "type": "string",
+        "title": "持久 Profile 子目录标识",
+        "default": ""
+      }
+    }
+  }
+}

@@ -7,8 +7,8 @@
  *      snapshot with a stale in-memory copy (per-plugin patches get reverted).
  *   2. workbenchEnhancer must keep L2 behaviour atoms independent from the
  *      scrollbar decision, and must surface cross-origin frames honestly.
- *   3. CloudCLI agent PATH shims must inherit the persisted config home,
- *      stay LF-only, and be removable by unpublish().
+ *   3. CloudCLI agent shims live in its private bin dir, inherit the persisted
+ *      config home, stay LF-only, and never write shared PATH directories.
  *
  * Usage: node scripts/verify-ui-and-agent-contracts.mjs
  * Exit 0 when every contract holds, 1 with a reason otherwise.
@@ -129,16 +129,40 @@ function verifyAgentShims() {
       fs.writeFileSync(file, '#'.repeat(size));
     }
 
-    const published = agents.publishToPath({ root: tree, shimDir, nodeBin, configHome });
+    const privateDir = path.join(tmpRoot, 'private-bin');
+    const legacyMarker = '# managed by lwt-cloudcli-agents\n';
+    fs.writeFileSync(path.join(shimDir, 'claude'), `#!/bin/sh\n${legacyMarker}exec old\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(shimDir, 'codex'), '#!/bin/sh\nexec foreign\n', { mode: 0o755 });
+
+    const published = agents.publishToPath({
+      root: tree,
+      nodeBin,
+      configHome,
+      privateDir,
+      legacyDirs: [shimDir],
+    });
     const linkedIds = published.linked.map((item) => item.id).sort();
     check('publishToPath 发布 claude/codex', linkedIds.join(',') === 'claude,codex', `实际发布: ${linkedIds.join(',') || '(none)'}`);
+    check(
+      'publishToPath 只写私有目录，不触碰共享 PATH',
+      !fs.existsSync(path.join(shimDir, 'claude'))
+        && fs.existsSync(path.join(shimDir, 'codex'))
+        && !fs.existsSync(path.join(home, '.bashrc'))
+        && !fs.existsSync(path.join(home, '.profile')),
+      '共享 PATH 只应清理带 CloudCLI 标记的普通文件，外来文件与 rc 文件不得触碰',
+    );
 
-    const claudeShim = path.join(shimDir, 'claude');
-    const codexShim = path.join(shimDir, 'codex');
+    const claudeShim = path.join(privateDir, 'claude');
+    const codexShim = path.join(privateDir, 'codex');
     const claudeText = fs.existsSync(claudeShim) ? fs.readFileSync(claudeShim, 'utf8') : '';
     const codexText = fs.existsSync(codexShim) ? fs.readFileSync(codexShim, 'utf8') : '';
 
     check('claude shim 存在', Boolean(claudeText), 'publishToPath 未生成 claude shim');
+    check(
+      '私有 shim 带 ownership 标记',
+      claudeText.includes(legacyMarker.trim()) && codexText.includes(legacyMarker.trim()),
+      '私有 shim 必须携带 managed by lwt-cloudcli-agents 标记',
+    );
     // Paths are emitted verbatim inside single quotes; compare slash-normalised
     // so the same assertions hold on a Windows checkout and in the container.
     const slash = (value) => value.replace(/\\/g, '/');
@@ -159,14 +183,6 @@ function verifyAgentShims() {
       'codex 是 JS 入口，shim 必须通过托管 Node 二进制执行',
     );
     check('codex shim 仅使用 LF', codexText.length > 0 && !codexText.includes('\r'), 'shim 含 CR');
-
-    const removed = agents.unpublish(shimDir).map((file) => path.basename(file)).sort();
-    check('unpublish 精确移除 claude/codex', removed.join(',') === 'claude,codex', `实际移除: ${removed.join(',') || '(none)'}`);
-    check(
-      'unpublish 后 shim 已消失',
-      !fs.existsSync(claudeShim) && !fs.existsSync(codexShim),
-      'unpublish 返回成功但文件仍存在',
-    );
   } catch (error) {
     fail('agent shim 实测', error && error.message ? error.message : String(error));
   } finally {
@@ -256,10 +272,11 @@ function verifyPluginModuleLoads() {
 
 // ------------------------------------------- 6. dsh workspace HOME boundary
 /**
- * dsh's HOME must be the platform-projected shared workspaces root, never a
- * volume-internal sibling directory: work done under the latter is invisible in
- * /data/lwt/works and dies with the volume. The manifest must also mark the
- * setting restart-gated, otherwise a change never reaches the running process.
+ * dsh's HOME must stay isolated in `dshHome` (inside the plugin volume) so
+ * child tools (.claude, .commandcode, .npm, .playwright-mcp, etc.) never
+ * pollute the shared /data/lwt/works tree. Meanwhile, LWT_WORKSPACES_ROOT is
+ * projected to `config.workspacesRoot` and the directory picker is patched to
+ * default to it. The manifest must also mark `workspacesRoot` restart-gated.
  */
 function verifyDshWorkspaceHomeContract() {
   console.log('[6] DSH 工作区 HOME 边界');
@@ -271,14 +288,14 @@ function verifyDshWorkspaceHomeContract() {
   } else {
     const source = fs.readFileSync(serviceFile, 'utf8');
     check(
-      'dsh HOME 不再由卷内 ../home 推导',
-      !/path\.join\([^)]*'\.\.'[^)]*'home'/.test(source),
-      'service.js 仍从卷内同级 home 目录推导 HOME，工作区会落在共享树之外',
+      'dsh HOME 隔离在 dshHome（不污染共享工作区）',
+      /HOME:\s*dshHome/.test(source) && !/HOME:\s*config\.workspacesRoot/.test(source),
+      'service.js 未将 HOME 隔离到 dshHome，会导致子工具向 /data/lwt/works 写入配置目录',
     );
     check(
-      'dsh HOME 绑定 config.workspacesRoot',
-      /HOME:\s*config\.workspacesRoot/.test(source),
-      'service.js 未把 HOME 设置为 config.workspacesRoot',
+      'dsh 透传 LWT_WORKSPACES_ROOT 并修补目录选择器默认根',
+      /LWT_WORKSPACES_ROOT:\s*config\.workspacesRoot/.test(source) && /patchDirectoryPicker\s*\(/.test(source),
+      'service.js 缺少 LWT_WORKSPACES_ROOT 透传或 patchDirectoryPicker 调用',
     );
   }
 
@@ -304,12 +321,81 @@ function verifyDshWorkspaceHomeContract() {
 // The agents module is CommonJS and resolves the shared runtime library from
 // the repo; importing it is enough, no container runtime is started.
 
+// ------------------------------------------- 7. native Go plugin build contract
+function verifyNativeGoPluginPackaging() {
+  console.log('[7] 原生 Go 插件统一打包契约');
+  const builderScript = path.join(ROOT, 'plugins', '_runtime', 'build-native-plugins.sh');
+  check(
+    'plugins/_runtime/build-native-plugins.sh 存在',
+    fs.existsSync(builderScript),
+    '缺少统一原生 Go 插件构建脚本 plugins/_runtime/build-native-plugins.sh',
+  );
+
+  for (const df of ['Dockerfile', 'Dockerfile.dev', 'Dockerfile.prodfordev']) {
+    const dfPath = path.join(ROOT, df);
+    if (!fs.existsSync(dfPath)) continue;
+    const content = fs.readFileSync(dfPath, 'utf8');
+    check(
+      `${df} 调用 build-native-plugins.sh`,
+      content.includes('plugins/_runtime/build-native-plugins.sh'),
+      `${df} 未接入统一原生 Go 插件构建脚本，新增原生插件将被遗漏`,
+    );
+  }
+
+  let baselineGoMinor = [1, 24];
+  const pfdPath = path.join(ROOT, 'Dockerfile.prodfordev');
+  if (fs.existsSync(pfdPath)) {
+    const m = fs.readFileSync(pfdPath, 'utf8').match(/ARG\s+GO_VERSION=(\d+)\.(\d+)/);
+    if (m) baselineGoMinor = [Number(m[1]), Number(m[2])];
+  }
+
+  const pluginsDir = path.join(ROOT, 'plugins');
+  for (const ent of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+    if (!ent.isDirectory() || ent.name.startsWith('_') || ent.name.startsWith('.')) continue;
+    const dir = path.join(pluginsDir, ent.name);
+    const manifestPath = path.join(dir, 'plugin.json');
+    const gomodPath = path.join(dir, 'go.mod');
+    if (!fs.existsSync(manifestPath) || !fs.existsSync(gomodPath)) continue;
+
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (String(manifest.runtime || '').toLowerCase() !== 'native') continue;
+
+    const entryBase = path.basename(String(manifest.entryPoint || ent.name));
+    const hasCmd = fs.existsSync(path.join(dir, 'cmd', entryBase)) || fs.existsSync(path.join(dir, 'cmd', ent.name));
+    check(
+      `plugins/${ent.name} 存在 cmd/${entryBase} 入口`,
+      hasCmd,
+      `runtime=native 的 Go 插件缺少 cmd/${entryBase} 目录，build-native-plugins.sh 无法自动构建`,
+    );
+
+    const gomodText = fs.readFileSync(gomodPath, 'utf8');
+    const hasRequire = /^\s*require(?:\s|\()/m.test(gomodText);
+    const goVerMatch = gomodText.match(/^go\s+(\d+)\.(\d+)/m);
+    if (!hasRequire && goVerMatch) {
+      const maj = Number(goVerMatch[1]);
+      const min = Number(goVerMatch[2]);
+      const withinBaseline = maj < baselineGoMinor[0] || (maj === baselineGoMinor[0] && min <= baselineGoMinor[1]);
+      check(
+        `plugins/${ent.name}/go.mod (go ${maj}.${min}) <= 镜像基线 go ${baselineGoMinor[0]}.${baselineGoMinor[1]}`,
+        withinBaseline,
+        `纯标准库插件 go.mod 版本高于镜像 GO_VERSION (${baselineGoMinor.join('.')})，会导致离线/容器构建触发 toolchain 拉取失败`,
+      );
+    }
+  }
+}
+
 verifyPopoverPersistence();
 verifyEnhancerAtoms();
 verifyAgentShims();
 verifyPluginIframeBridge();
 verifyPluginModuleLoads();
 verifyDshWorkspaceHomeContract();
+verifyNativeGoPluginPackaging();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

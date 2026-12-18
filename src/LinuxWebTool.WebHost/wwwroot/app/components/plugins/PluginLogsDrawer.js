@@ -119,7 +119,7 @@ export default defineComponent({
             </label>
             <button
               type="button"
-              class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary"
+              class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-fg-primary"
               title="清空日志面板"
               @click="clearViewer()"
             >
@@ -127,7 +127,7 @@ export default defineComponent({
             </button>
             <button
               type="button"
-              class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary"
+              class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-fg-primary"
               @click="handleClose()"
              aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
@@ -160,7 +160,7 @@ export default defineComponent({
           <span>共 {{ logs.length }} 行日志</span>
           <button
             type="button"
-            class="btn-ghost text-xs text-action hover:underline py-0"
+            class="btn btn-ghost btn-xs text-action hover:underline"
             @click="fetchLogs(true)"
           >
             手动刷新

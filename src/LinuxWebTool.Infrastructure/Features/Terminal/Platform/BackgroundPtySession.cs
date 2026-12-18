@@ -10,8 +10,8 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
     private readonly Queue<TerminalOutputFrame> history = new();
     private readonly TerminalDirectoryReportParser directoryParser = new();
     private string? reportedDirectory;
-    private string? pendingReportedDirectory;
     private bool atPrompt;
+    private bool cdInFlight;
     private readonly DateTimeOffset created = DateTimeOffset.UtcNow;
     private readonly int processId = pty.ProcessId;
     private int? exitCode;
@@ -36,15 +36,10 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
     {
         lock (gate)
         {
-            if (atPrompt && pendingReportedDirectory is not null && pty.IsShellIdle == true)
-            {
-                reportedDirectory = pendingReportedDirectory;
-                pendingReportedDirectory = null;
-            }
             var hasExited = closing || ended || pty.HasExited;
             if (!closing && pty.HasExited) exitCode = pty.ExitCode;
             return new(pty.SessionId, processId, name, hasExited ? "Exited" : attachment is null ? "RunningDetached" : "RunningAttached",
-                cwd, reportedDirectory, created, lastInput, detached, hasInput, keep, exitCode, truncated, sequence, pty.IsNativePty, target);
+                cwd, reportedDirectory ?? cwd, created, lastInput, detached, hasInput, keep, exitCode, truncated, sequence, pty.IsNativePty, target);
         }
     }
 
@@ -89,13 +84,50 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
                 {
                     atPrompt = false;
                     reportedDirectory = null;
-                    pendingReportedDirectory = null;
                     directoryParser.ResetPrompt();
                 }
             }
             await pty.StandardInput.WriteAsync(input, token).ConfigureAwait(false);
             await pty.StandardInput.FlushAsync(token).ConfigureAwait(false);
             if (userInput) lock (gate) { hasInput = true; lastInput = DateTimeOffset.UtcNow; }
+        }
+        finally { inputGate.Release(); }
+    }
+
+    /// <summary>转义 Bash 单引号字面量中的路径。</summary>
+    internal static string EscapeSingleQuoted(string value) => value.Replace("'", "'\\''", StringComparison.Ordinal);
+
+    /// <summary>构造受控 cd 注入命令（不包含用户输入状态标记）。</summary>
+    internal static string BuildChangeDirectoryCommand(string workingDirectory) =>
+        $"cd -- '{EscapeSingleQuoted(workingDirectory)}'\r";
+
+    /// <summary>
+    /// 仅在 shell 空闲且位于提示符时注入 cd 命令。专用内部路径不设置 HasUserInput、不更新用户输入时间。
+    /// </summary>
+    public async Task<bool> TryChangeDirectoryAsync(string workingDirectory, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(workingDirectory)) return false;
+        await inputGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            lock (gate)
+            {
+                if (closing || ended || pty.HasExited) return false;
+                // container 与 host 默认使用 bash 并上报 OSC 133;A，严格要求处于提示符状态；
+                // 仅 docker 目标可能运行精简 sh/ash（忽略 PROMPT_COMMAND，永不发送 133;A），
+                // 在未收到用户输入且未有切目录在途、内核态判定空闲时允许安全切目录。
+                var isDocker = target.StartsWith("docker:", StringComparison.OrdinalIgnoreCase);
+                var safeAtPrompt = atPrompt || (isDocker && !hasInput && !cdInFlight && !directoryParser.HasReceivedPromptMarker);
+                if (!safeAtPrompt || pty.IsShellIdle != true) return false;
+                atPrompt = false;
+                cdInFlight = true;
+                reportedDirectory = null;
+                directoryParser.ResetPrompt();
+            }
+            var payload = Encoding.UTF8.GetBytes(BuildChangeDirectoryCommand(workingDirectory));
+            await pty.StandardInput.WriteAsync(payload, token).ConfigureAwait(false);
+            await pty.StandardInput.FlushAsync(token).ConfigureAwait(false);
+            return true;
         }
         finally { inputGate.Release(); }
     }
@@ -133,7 +165,8 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
         {
             var directory = directoryParser.Feed(text);
             atPrompt = directoryParser.IsAtPrompt;
-            if (directory is not null && atPrompt) pendingReportedDirectory = directory;
+            if (atPrompt) cdInFlight = false;
+            if (directory is not null) reportedDirectory = directory;
             var frame = new TerminalOutputFrame(++sequence, text);
             history.Enqueue(frame);
             buffered += Encoding.UTF8.GetByteCount(text);

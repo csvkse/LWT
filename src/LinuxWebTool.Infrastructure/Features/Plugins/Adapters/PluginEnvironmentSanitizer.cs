@@ -16,13 +16,19 @@ public static partial class PluginEnvironmentSanitizer
         "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE",
         "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMFILES",
         "PROGRAMFILES(X86)", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
-        "COMSPEC", "PATHEXT", "DOTNET_ROOT"
+        "COMSPEC", "PATHEXT", "DOTNET_ROOT",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+        "http_proxy", "https_proxy", "no_proxy", "all_proxy"
     };
 
     private static readonly HashSet<string> LinuxSafeEnvWhitelist = new(StringComparer.OrdinalIgnoreCase)
     {
         "PATH", "USER", "HOME", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
-        "TMPDIR", "TERM", "LD_LIBRARY_PATH", "DOTNET_ROOT", "HOSTNAME"
+        "TMPDIR", "TERM", "LD_LIBRARY_PATH", "DOTNET_ROOT", "HOSTNAME",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+        "MISE_DATA_DIR", "MISE_CONFIG_DIR", "MISE_CACHE_DIR", "GH_CONFIG_DIR",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+        "http_proxy", "https_proxy", "no_proxy", "all_proxy"
     };
 
     [GeneratedRegex(@"(^|_)(PASSWORD|SECRET|TOKEN|KEY|JWT|CREDENTIAL|PRIVATE|AUTH)($|_)", RegexOptions.IgnoreCase)]

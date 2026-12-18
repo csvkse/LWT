@@ -117,6 +117,47 @@ export const PluginUrlResolver = {
   },
 
   /**
+   * 判定插件是否拥有独立业务工作台（与控制台 Webview 分离的用途页面）。
+   * 仅在插件同时满足：具备控制台 Webview、声明了名为 web 的额外端口、
+   * 且 ingress 存在根路径 purpose=web 的 subpath_proxy 路由时成立。
+   * 仅控制台 Webview 的普通插件（如 ai-gateway / ui-assistant / agents-hub）不命中。
+   * @param {Object} plugin
+   * @returns {boolean}
+   */
+  hasIndependentWorkbench(plugin) {
+    if (!plugin || !plugin.manifest) return false;
+    if (!this.hasWebview(plugin)) return false;
+    const manifest = plugin.manifest;
+    const extraPorts = Array.isArray(manifest.network?.extraPorts) ? manifest.network.extraPorts : [];
+    const hasWebExtraPort = extraPorts.some(p => p && String(p.name || '').toLowerCase() === 'web');
+    if (!hasWebExtraPort) return false;
+
+    const ingress = manifest.ingress;
+    if (!ingress || !ingress.enabled || !Array.isArray(ingress.routes)) return false;
+    return ingress.routes.some(r => {
+      const mode = String(r?.transport?.mode || '').toLowerCase();
+      if (mode !== 'subpath_proxy') return false;
+      const purpose = typeof r?.purpose === 'string' ? r.purpose.toLowerCase() : '';
+      if (purpose !== 'web') return false;
+      const routePath = r?.match?.path;
+      return !routePath || routePath === '/';
+    });
+  },
+
+  /**
+   * 获取插件独立业务工作台的静态入口 URL（不可静态推导时返回空串）。
+   * 同源子路径代理入口 /plugins/{id}/ 由各插件桥接层负责跳转到其内部工作台，
+   * 宿主据此可在首次打开/刷新时一步直达工作台，跳过控制台闪烁。
+   * @param {Object} plugin
+   * @returns {string}
+   */
+  getWorkbenchUrl(plugin) {
+    if (!this.hasIndependentWorkbench(plugin)) return '';
+    const url = this.getGatewayUrl(plugin);
+    return url || '';
+  },
+
+  /**
    * 智能打开插件的主操作页面 (具有完备错误拦截与 Toast 兜底)
    * @param {Object} plugin
    * @param {string} [token]

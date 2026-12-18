@@ -97,14 +97,14 @@ export default defineComponent({
             v-if="isRunning"
             class="badge border-action/50 bg-action/10 text-action-soft font-medium animate-pulse"
           >
-            ⚡ 运行中 {{ progress?.filePercent ? '(' + progress.filePercent.toFixed(0) + '%)' : '' }}
+            <AppIcon name="zap" :size="12" /> 运行中 {{ progress?.filePercent ? '(' + progress.filePercent.toFixed(0) + '%)' : '' }}
           </span>
           <span
             v-else-if="isAutoPaused"
             class="badge border-warning/50 bg-warning/10 text-warning font-medium"
             :title="task.autoPausedReason || task.lastRunMessage"
           >
-            ⚠ 自动暂停
+            <AppIcon name="alert" :size="12" /> 自动暂停
           </span>
           <span
             v-else
@@ -153,7 +153,7 @@ export default defineComponent({
       <!-- 调度与策略标签 -->
       <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
         <span class="badge border-line-strong bg-surface-1/60 font-mono text-fg-secondary py-0.5">
-          🕒 {{ task.cronDescription || task.cronExpression }}
+          <AppIcon name="clock" :size="12" /> {{ task.cronDescription || task.cronExpression }}
         </span>
         <span v-if="mode === 'backup'" class="badge border-line-strong bg-surface-1/60 text-fg-secondary py-0.5">
           GFS: {{ task.keepDays }}天 · {{ task.keepWeeks }}周 · {{ task.keepMonths }}月
@@ -175,12 +175,12 @@ export default defineComponent({
       />
 
       <!-- 移动端触控友好操作按钮条 -->
-      <div class="flex items-center gap-1.5 pt-1 border-t border-line-subtle/40">
+      <div class="card-actions pt-1 border-t border-line-subtle/40">
         <!-- 主操作按钮 -->
         <button
           v-if="isAutoPaused"
           type="button"
-          class="btn btn-xs border-warning/50 text-warning hover:bg-warning/20 flex-1 min-h-[2rem]"
+          class="btn btn-xs hit-target border-warning/50 text-warning hover:bg-warning/20"
           @click="onResume()"
         >
           恢复调度
@@ -188,7 +188,7 @@ export default defineComponent({
         <button
           v-else-if="isRunning"
           type="button"
-          class="btn btn-xs border-danger/50 text-danger hover:bg-danger/20 flex-1 min-h-[2rem]"
+          class="btn btn-xs hit-target border-danger/50 text-danger hover:bg-danger/20"
           @click="onCancel()"
         >
           终止任务
@@ -196,7 +196,7 @@ export default defineComponent({
         <button
           v-else
           type="button"
-          class="btn btn-xs btn-primary flex-1 min-h-[2rem]"
+          class="btn btn-xs hit-target btn-primary"
           @click="onRun()"
         >
           {{ mode === 'sync' ? '立即同步' : '立即备份' }}
@@ -206,28 +206,28 @@ export default defineComponent({
         <button
           v-if="mode === 'backup'"
           type="button"
-          class="btn btn-xs min-h-[2rem] px-2.5"
+          class="btn btn-xs hit-target"
           @click="onSnapshots()"
         >
           快照
         </button>
         <button
           type="button"
-          class="btn btn-xs min-h-[2rem] px-2.5"
+          class="btn btn-xs hit-target"
           @click="onRecords()"
         >
           记录
         </button>
         <button
           type="button"
-          class="btn btn-xs min-h-[2rem] px-2.5"
+          class="btn btn-xs hit-target"
           @click="onEdit()"
         >
           编辑
         </button>
         <button
           type="button"
-          class="btn btn-xs btn-danger min-h-[2rem] px-2.5"
+          class="btn btn-xs hit-target btn-danger"
           @click="onDelete()"
         >
           删除

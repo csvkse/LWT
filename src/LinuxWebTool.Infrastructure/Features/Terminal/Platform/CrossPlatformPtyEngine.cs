@@ -13,7 +13,7 @@ public sealed class CrossPlatformPtyEngine : IPtyEngine
         cancellationToken.ThrowIfCancellationRequested();
 
         var sessionId = Guid.NewGuid().ToString("N");
-        var (shell, args) = ResolveShell(options.Executable, options.Arguments, options.Target, options.WorkingDirectory);
+        var (shell, args) = ResolveShell(options.Executable, options.Arguments, options.Target, options.WorkingDirectory, options.TargetPid);
 
         if (LinuxNativePty.IsSupported)
             return Task.FromResult(LinuxNativePty.Start(sessionId, shell, args, options));
@@ -80,7 +80,13 @@ public sealed class CrossPlatformPtyEngine : IPtyEngine
         return Task.FromResult<IPtySession>(session);
     }
 
-    private static (string Executable, IReadOnlyList<string> Arguments) ResolveShell(string? explicitExe, IReadOnlyList<string>? explicitArgs, string? target = "container", string? workingDirectory = null)
+    // 轻量 OSC 7 目录上报 + 仅在无后台任务时标记提示符空闲 (133;A)。
+    // PROMPT_COMMAND 对非 bash shell 仅作为普通环境变量被忽略，从而安全降级。
+    private const string BashDirectoryReportPromptCommand = """
+__lwt_report_directory(){ local LC_ALL=C t="$PWD" o="" c b i; for ((i=0;i<${#t};i++)); do c="${t:i:1}"; case "$c" in [a-zA-Z0-9/._~-]) o+="$c";; *) printf -v b '%d' "'$c"; printf -v c '%%%02X' "$((b & 255))"; o+="$c";; esac; done; printf '\033]7;file://%s\007' "$o"; if [[ -z "$(jobs -pr)" ]]; then printf '\033]133;A\007'; fi; }; __lwt_report_directory
+""";
+
+    private static (string Executable, IReadOnlyList<string> Arguments) ResolveShell(string? explicitExe, IReadOnlyList<string>? explicitArgs, string? target = "container", string? workingDirectory = null, int? targetPid = null)
     {
         if (!string.IsNullOrWhiteSpace(explicitExe))
             return (explicitExe, explicitArgs ?? []);
@@ -92,10 +98,11 @@ public sealed class CrossPlatformPtyEngine : IPtyEngine
             {
                 var targetCwd = !string.IsNullOrWhiteSpace(workingDirectory) ? workingDirectory : "/root";
                 var envExe = File.Exists("/usr/bin/env") ? "/usr/bin/env" : "/bin/env";
+                var hostCmd = "cd \"$1\" 2>/dev/null || cd /root 2>/dev/null || cd /; exec /bin/bash --login -i";
                 return (nsenter, [
                     "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
-                    envExe, "-u", "LC_ALL", "LANG=C.UTF-8",
-                    "/bin/sh", "-c", "cd \"$1\" 2>/dev/null || cd /root 2>/dev/null || cd /; exec /bin/bash --login",
+                    envExe, "-u", "LC_ALL", "LANG=C.UTF-8", "PROMPT_COMMAND=" + BashDirectoryReportPromptCommand,
+                    "/bin/sh", "-c", hostCmd,
                     "sh",
                     targetCwd
                 ]);
@@ -104,11 +111,11 @@ public sealed class CrossPlatformPtyEngine : IPtyEngine
 
         if (target != null && target.StartsWith("docker:", StringComparison.OrdinalIgnoreCase) && OperatingSystem.IsLinux())
         {
-            var parts = target.Split(':');
-            int containerPid = 0;
-            if (parts.Length >= 3 && int.TryParse(parts[2], out var parsedPid))
+            var containerPid = targetPid is > 0 ? targetPid.Value : (TerminalTargetNormalizer.ExtractDockerProcessId(target) ?? 0);
+            if (containerPid <= 0)
             {
-                containerPid = parsedPid;
+                var parts = target.Split(':');
+                if (parts.Length >= 3 && int.TryParse(parts[2], out var parsedPid)) containerPid = parsedPid;
             }
 
             var nsenter = File.Exists("/usr/bin/nsenter") ? "/usr/bin/nsenter" : (File.Exists("/bin/nsenter") ? "/bin/nsenter" : null);
@@ -124,7 +131,7 @@ public sealed class CrossPlatformPtyEngine : IPtyEngine
                 var envExe = File.Exists("/usr/bin/env") ? "/usr/bin/env" : "/bin/env";
                 return (nsenter, [
                     "-t", containerPid.ToString(), "-m", "-u", "-i", "-n", "-p", "--",
-                    envExe, "-u", "LC_ALL", "LANG=C.UTF-8",
+                    envExe, "-u", "LC_ALL", "LANG=C.UTF-8", "PROMPT_COMMAND=" + BashDirectoryReportPromptCommand,
                     targetShell, "-c", "cd \"$1\" 2>/dev/null || cd /; exec \"$2\" --login 2>/dev/null || exec \"$2\"",
                     "sh",
                     targetDir,

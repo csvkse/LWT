@@ -1,6 +1,8 @@
+using System.Text.Json;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
 using LinuxWebTool.Contracts.Shared.Support;
 using LinuxWebTool.Infrastructure.Features.Plugins;
+using LinuxWebTool.WebHost.Composition;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -191,6 +193,30 @@ public partial class PluginsController(IPluginManager pluginManager) : MinimalAp
         var targetEnabled = enabled ?? !(plugin?.Manifest.IsEnabled ?? true);
         var success = await pluginManager.SetEnabledAsync(id, targetEnabled, ct);
         return Ok(new MessageResponse(success ? (targetEnabled ? "插件已启用" : "插件已禁用") : "更新状态失败"));
+    }
+
+    [HttpPost("{id}/SetAutoStart")]
+    public async Task<IResult> SetAutoStart(string id, [FromQuery] bool? autoStart, CancellationToken ct)
+    {
+        var plugin = await pluginManager.GetByIdAsync(id, ct);
+        if (plugin is null) return NotFound(new MessageResponse("插件不存在"));
+        var targetAutoStart = autoStart ?? !(plugin.AutoStart);
+        if (targetAutoStart)
+        {
+            var lifecycle = await ((LinuxWebTool.Infrastructure.Features.Plugins.PluginManager)pluginManager).EvaluateLifecycleActionAsync(
+                id,
+                LinuxWebTool.Infrastructure.Features.Plugins.PluginLifecycleAction.EnableAutoStart,
+                ct);
+            if (!lifecycle.Allowed)
+            {
+                return StatusCode(StatusCodes.Status409Conflict, new MessageResponse(lifecycle.Message ?? "插件已归档，无法开启自启，请先取消归档"));
+            }
+        }
+
+        var success = await pluginManager.SetAutoStartAsync(id, targetAutoStart, ct);
+        return success
+            ? Ok(new MessageResponse(targetAutoStart ? "已设为开机自启" : "已设为手动启动"))
+            : StatusCode(500, new MessageResponse("更新自启模式失败"));
     }
 
     [HttpGet("{id}/Logs")]
@@ -506,11 +532,36 @@ public partial class PluginsController(IPluginManager pluginManager) : MinimalAp
     }
 
     [HttpPost("Invoke")]
+    [AllowAnonymous]
     public async Task<IResult> InvokeService(
         [FromBody] PluginInvokeRequest request,
         CancellationToken ct)
     {
-        var response = await pluginManager.InvokeServiceAsync(request, ct);
+        // 双轨鉴权：平台会话（JWT / API Key）保持原有放行；无平台身份时仅接受有效插件内部密钥。
+        if (User?.Identity?.IsAuthenticated == true)
+        {
+            var platformResponse = await pluginManager.InvokeServiceAsync(request, ct);
+            return Ok(platformResponse);
+        }
+
+        var presentedSecret = Request.Headers[PluginInteropAuth.InternalSecretHeaderName].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(presentedSecret))
+        {
+            return Unauthorized(new MessageResponse("未授权调用：缺少有效身份凭据"));
+        }
+
+        var callerPluginId = pluginManager.ResolveCallerPluginId(presentedSecret);
+        if (string.IsNullOrWhiteSpace(callerPluginId))
+        {
+            return Unauthorized(new MessageResponse("未授权调用：插件内部密钥无效"));
+        }
+
+        var response = await pluginManager.InvokeServiceForCallerAsync(request, callerPluginId, ct);
+        if (!response.Success && response.StatusCode == StatusCodes.Status403Forbidden)
+        {
+            return Results.Json(response, AppJsonSerializerContext.Default.PluginInvokeResponse, statusCode: StatusCodes.Status403Forbidden);
+        }
+
         return Ok(response);
     }
 
@@ -549,7 +600,69 @@ public partial class PluginsController(IPluginManager pluginManager) : MinimalAp
         }
 
         var updated = await prefStore.UpsertPluginPrefAsync(id, request);
+        if (request.IsArchived == true)
+        {
+            // 归档联动：统一状态机仲裁后关闭内存态自启并立即停止运行中实例（未运行安全幂等）。
+            var cancelToken = HttpContext?.RequestAborted ?? CancellationToken.None;
+            var lifecycle = await ((LinuxWebTool.Infrastructure.Features.Plugins.PluginManager)pluginManager).EvaluateLifecycleActionAsync(
+                id,
+                LinuxWebTool.Infrastructure.Features.Plugins.PluginLifecycleAction.Archive,
+                cancelToken);
+            if (!lifecycle.Allowed)
+            {
+                return StatusCode(StatusCodes.Status409Conflict, new MessageResponse(lifecycle.Message ?? "插件当前状态不允许归档"));
+            }
+            await pluginManager.SetAutoStartAsync(id, false, cancelToken);
+            await pluginManager.StopAsync(id, isManual: true, cancelToken);
+        }
+
         return Ok(updated);
+    }
+
+    [HttpGet("{id}/WorkbenchPreference")]
+    public async Task<IResult> GetWorkbenchPreference(
+        [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore,
+        string id)
+    {
+        if (!PluginSecurityGuard.IsValidPluginId(id))
+        {
+            return BadRequest(new MessageResponse("非法插件 ID"));
+        }
+
+        var configJson = await prefStore.GetWorkbenchPrefAsync(id);
+        return Ok(new WorkbenchPreferenceDto { PluginId = id, ConfigJson = configJson ?? "" });
+    }
+
+    [HttpPut("{id}/WorkbenchPreference")]
+    public async Task<IResult> SaveWorkbenchPreference(
+        [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore,
+        string id,
+        [FromBody] WorkbenchPreferenceUpdateRequest request)
+    {
+        if (!PluginSecurityGuard.IsValidPluginId(id))
+        {
+            return BadRequest(new MessageResponse("非法插件 ID"));
+        }
+
+        var raw = (request?.ConfigJson ?? "").Trim();
+        if (raw.Length > 65536)
+        {
+            return BadRequest(new MessageResponse("工作台偏好数据过大"));
+        }
+        if (raw.Length > 0)
+        {
+            try
+            {
+                using var _ = JsonDocument.Parse(raw);
+            }
+            catch (JsonException)
+            {
+                return BadRequest(new MessageResponse("工作台偏好数据不是有效 JSON"));
+            }
+        }
+
+        await prefStore.SetWorkbenchPrefAsync(id, raw);
+        return Ok(new WorkbenchPreferenceDto { PluginId = id, ConfigJson = raw });
     }
 
     [HttpPost("{id}/TrackUsage")]

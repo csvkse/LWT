@@ -127,10 +127,11 @@ test('NAV-03: 4 个目的地覆盖概览、应用、终端与系统', () => {
   assert.equal(PRIMARY_TABS.find((t) => t.key === 'system')?.path, '/system');
 });
 
-test('NAV-04: 桌面端分组保留原有 5 大入口与 18 个子模块', () => {
+test('NAV-04: 桌面端分组保留 5 大入口并新增远程节点与系统设置子模块（20 项）', () => {
   assert.equal(NAV_GROUPS.length, 5);
   const totalChildren = NAV_GROUPS.reduce((n, g) => n + (g.children ? g.children.length : 0), 0);
-  assert.equal(totalChildren, 18);
+  assert.equal(totalChildren, 20);
+  assert.equal(groupContainsPath(findGroup('ops'), '/nodes'), true);
 });
 
 test('NAV-05: 路径归属判定正确', () => {

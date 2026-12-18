@@ -1,0 +1,159 @@
+{
+  "manifestVersion": 3,
+  "id": "ai-gateway",
+  "name": "AI 网关助手",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "统一 LLM 网关：OpenAI / Anthropic / Gemini 协议接入与互转、渠道与密钥管理、SSE 流式转发、熔断与审计",
+  "icon": "🧠",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "ai-gateway",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18096,
+    "portEnv": "PORT",
+    "portConflictPolicy": "strict",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "ai-gateway-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": true,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "AI 网关助手",
+    "icon": "🧠"
+  },
+  "layout": {
+    "sourceEntry": "cmd/ai-gateway/main.go",
+    "targetArtifact": "ai-gateway",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o ai-gateway ./cmd/ai-gateway",
+    "fallbackCommand": "go build -o ai-gateway ./cmd/ai-gateway",
+    "artifacts": [
+      "ai-gateway"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "ai-gateway"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "ai-gateway": {
+        "description": "LLM 统一网关数据面与控制面",
+        "operations": [
+          "status",
+          "channels",
+          "routes",
+          "clients",
+          "logs",
+          "audit"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "512Mi",
+      "pids": 120
+    },
+    "requests": {
+      "cpu": "100m",
+      "memory": "64Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "permissions": [
+    "network:listen",
+    "network:egress",
+    "filesystem:read",
+    "filesystem:write"
+  ]
+}

@@ -135,13 +135,5 @@ public sealed class SmbMountRuntimeProbe(ILogger<SmbMountRuntimeProbe> logger) :
         return colon > 0 && int.TryParse(host[(colon + 1)..], out _) ? host[..colon] : host;
     }
 
-    private static int ExtractPort(SmbMount mount)
-    {
-        var option = (mount.Options ?? string.Empty)
-            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .FirstOrDefault(o => o.StartsWith("port=", StringComparison.OrdinalIgnoreCase));
-        return option is not null
-            && int.TryParse(option["port=".Length..], out var port)
-            && port > 0 ? port : 445;
-    }
+    private static int ExtractPort(SmbMount mount) => SmbMountOptionAdapter.ResolvePort(mount.Options);
 }

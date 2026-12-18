@@ -61,8 +61,11 @@ func DefaultSettings(root string) Settings {
 		Root: root,
 		Targets: map[string]string{
 			"claude":   "/root/.claude/skills",
+			"cmdc":     "/root/.commandcode/skills",
 			"codex":    "/root/.codex/skills",
 			"opencode": "/root/.config/opencode/skills",
+			"gemini":   "/root/.gemini/skills",
+			"agy":      "/root/.gemini/skills",
 		},
 		PromptSources: map[string]string{
 			"claude": "/root/.claude/CLAUDE.md",
@@ -131,6 +134,9 @@ func (s *Store) writeAtomic(name string, value any) error {
 	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
 		return err
 	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return err
+	}
 	return os.Rename(tmp, s.path(name))
 }
 
@@ -168,8 +174,18 @@ func (s *Store) normalize(cfg *Settings, defaultRoot string) {
 	if cfg.Root == "" {
 		cfg.Root = defaultRoot
 	}
+	// Merge built-in default targets into existing settings so stored files
+	// from before a new agent target was added still receive it. Explicitly
+	// configured paths win over the defaults.
+	defaults := DefaultSettings(cfg.Root).Targets
 	if cfg.Targets == nil {
-		cfg.Targets = DefaultSettings(cfg.Root).Targets
+		cfg.Targets = defaults
+	} else {
+		for agent, path := range defaults {
+			if _, ok := cfg.Targets[agent]; !ok {
+				cfg.Targets[agent] = path
+			}
+		}
 	}
 	if cfg.PromptSources == nil {
 		cfg.PromptSources = DefaultSettings(cfg.Root).PromptSources

@@ -20,18 +20,28 @@ const runtime = require('./runtime');
 const { resolveLib } = require('./runtime-lib');
 
 const supervisorLib = resolveLib('supervisor');
-const { attachCmdcAuth } = resolveLib('cmdc-auth');
+const { attachCmdcAuth, attachSharedAgentEnv, ensureGeminiSkillsLink } = resolveLib('cmdc-auth');
+
+function detectCloudcliVolume() {
+  if (process.env.LWT_VOLUME_CLOUDCLI && fs.existsSync(process.env.LWT_VOLUME_CLOUDCLI)) {
+    return process.env.LWT_VOLUME_CLOUDCLI;
+  }
+  const sibling = path.join(path.dirname(process.env.DSH_VOLUME_DIR || runtime.RUNTIME_DIR), 'cloudcli');
+  if (fs.existsSync(sibling)) return sibling;
+  return null;
+}
 
 /**
  * Build the environment for the dsh process.
  *
- * HOME and USERPROFILE point at the shared workspaces root, so dsh's directory
- * picker and its default workspace creation land in the same tree the platform
- * projects (LWT_WORKSPACES_ROOT) instead of a volume-internal home. DSH_HOME and
- * the XDG config/data dirs stay inside the plugin volume, so credentials,
- * profiles, sessions and browser state survive restarts without polluting
- * /data/lwt/works. A provider key, when configured, is injected here — never
- * written into plugin.json or the manifest.
+ * HOME, USERPROFILE, DSH_HOME and the XDG config/data dirs all stay inside the
+ * plugin volume (`dshHome`), so credentials, profiles, sessions, browser state
+ * and dotfiles written by child tools (.claude, .commandcode, .npm, etc.) never
+ * pollute the shared workspaces tree (/data/lwt/works).
+ *
+ * The shared workspaces root is projected via LWT_WORKSPACES_ROOT (consumed by
+ * the patched directory picker) and used as process cwd. A provider key, when
+ * configured, is injected here — never written into plugin.json or the manifest.
  */
 function buildEnv(config, secrets) {
   const dshHome = config.dshHome
@@ -41,13 +51,19 @@ function buildEnv(config, secrets) {
 
   const env = {
     ...process.env,
-    HOME: config.workspacesRoot,
-    USERPROFILE: config.workspacesRoot,
+    HOME: dshHome,
+    USERPROFILE: dshHome,
     XDG_CONFIG_HOME: path.join(dshHome, '.config'),
     XDG_DATA_HOME: path.join(dshHome, '.local', 'share'),
     DSH_HOME: dshHome,
+    LWT_WORKSPACES_ROOT: config.workspacesRoot,
     NODE_ENV: 'production'
   };
+
+  const agentsRoot = (process.env.LWT_AGENTS_ROOT || '').trim() || '/data/lwt/.agents';
+  if (!env.DSH_AGENTS_HOME && fs.existsSync(path.join(agentsRoot, 'skills'))) {
+    env.DSH_AGENTS_HOME = agentsRoot;
+  }
 
   if (secrets.deepseekApiKey) env.DEEPSEEK_API_KEY = secrets.deepseekApiKey;
   if (config.deepseekBaseUrl) env.DEEPSEEK_BASE_URL = config.deepseekBaseUrl;
@@ -58,7 +74,10 @@ function buildEnv(config, secrets) {
   for (const [key, value] of Object.entries(config.extraEnv || {})) {
     if (typeof value === 'string') env[key] = value;
   }
-  return attachCmdcAuth(env, dshHome);
+  const operatorHome = process.env.HOME || '/root';
+  const sharedEnv = attachSharedAgentEnv(env, { operatorHome, cloudcliVolume: detectCloudcliVolume() });
+  ensureGeminiSkillsLink(dshHome, { operatorHome });
+  return attachCmdcAuth(sharedEnv, dshHome);
 }
 
 /**
@@ -137,6 +156,48 @@ function writeModelPatch(patchPath, config) {
   return patchPath;
 }
 
+/**
+ * Patch dsh's upstream directory picker so its default root honors
+ * LWT_WORKSPACES_ROOT instead of os.homedir(), allowing HOME to stay isolated
+ * inside the plugin volume without polluting /data/lwt/works.
+ *
+ * Idempotent and fail-safe: if upstream changes the bundle layout, logs a
+ * warning and lets dsh start normally.
+ */
+function patchDirectoryPicker(versionRoot, log) {
+  const pickerFile = path.join(
+    versionRoot,
+    'node_modules',
+    '@deepseek-ai',
+    'dsh-host-directory-picker-browse',
+    'lib',
+    'index.js'
+  );
+  if (!fs.existsSync(pickerFile)) {
+    return { patched: false, reason: 'missing' };
+  }
+  const source = fs.readFileSync(pickerFile, 'utf8');
+  if (source.includes('process.env.LWT_WORKSPACES_ROOT')) {
+    return { patched: false, alreadyPatched: true };
+  }
+  const targetPattern = /const home = homedir\(\);/;
+  if (!targetPattern.test(source)) {
+    if (typeof log === 'function') {
+      log('[warn] dsh directory picker patch skipped: expected homedir() call not found');
+    }
+    return { patched: false, reason: 'pattern-not-found' };
+  }
+  const updated = source.replace(
+    targetPattern,
+    'const home = (process.env.LWT_WORKSPACES_ROOT || "").trim() || homedir();'
+  );
+  fs.writeFileSync(pickerFile, updated, 'utf8');
+  if (typeof log === 'function') {
+    log('patched dsh directory picker to default to LWT_WORKSPACES_ROOT');
+  }
+  return { patched: true };
+}
+
 function createDshSupervisor(getConfig) {
   // dsh prints its launch URL (with a per-process random token) on stdout once at
   // startup. The token is not configurable and cannot be disabled, so the bridge
@@ -165,6 +226,7 @@ function createDshSupervisor(getConfig) {
           return { error: 'no Node.js runtime available' };
         }
         const secrets = loadSecrets();
+        patchDirectoryPicker(runtime.currentVersionRoot(), (msg) => supervisor.log(msg));
         const env = buildEnv(config, secrets);
 
         // Launcher flags (--patch and friends) must precede the first token the
@@ -264,4 +326,4 @@ function probeDsh(port) {
   });
 }
 
-module.exports = { createDshSupervisor, buildEnv, probeDsh, resolveBindHost, writeModelPatch };
+module.exports = { createDshSupervisor, buildEnv, patchDirectoryPicker, probeDsh, resolveBindHost, writeModelPatch };

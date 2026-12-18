@@ -1,7 +1,9 @@
 import { computed, defineComponent } from 'vue';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginCardMetaBadges',
+  components: { AppIcon },
   props: {
     plugin: {
       type: Object,
@@ -16,7 +18,7 @@ export default defineComponent({
       if (strategy === 'SourceCompiled' || build?.buildCommand) {
         return {
           label: '源码构建',
-          icon: '🔨',
+          icon: 'wrench',
           badgeClass: 'bg-accent/10 border-accent/30 text-accent-soft',
           title: '支持热重载与在线源码构建',
         };
@@ -24,14 +26,14 @@ export default defineComponent({
       if (strategy === 'Precompiled' || props.plugin.manifest?.entry?.endsWith('.so') || props.plugin.manifest?.entry?.endsWith('.wasm')) {
         return {
           label: '预编译',
-          icon: '📦',
+          icon: 'package',
           badgeClass: 'bg-info/10 border-info/30 text-info',
           title: '预构建 Native ELF / Wasm 二进制模块',
         };
       }
       return {
         label: '解释执行',
-        icon: '⚡',
+        icon: 'zap',
         badgeClass: 'bg-success/10 border-success/30 text-success',
         title: '脚本解释执行模式',
       };
@@ -46,7 +48,7 @@ export default defineComponent({
         case 'HTTP':
           return {
             label: 'HTTP',
-            icon: '🌐',
+            icon: 'globe',
             badgeClass: 'bg-action/10 border-action/30 text-action-soft',
             detail: props.plugin.allocatedPort ? `:${props.plugin.allocatedPort}` : '',
           };
@@ -54,14 +56,14 @@ export default defineComponent({
         case 'UDS':
           return {
             label: 'UDS',
-            icon: '🔌',
+            icon: 'plug',
             badgeClass: 'bg-warning/10 border-warning/30 text-warning',
             detail: 'IPC',
           };
         case 'WasmAbi':
           return {
             label: 'WasmAbi',
-            icon: '⚡',
+            icon: 'zap',
             badgeClass: 'bg-accent/10 border-accent/30 text-accent-soft',
             detail: 'In-Proc',
           };
@@ -69,7 +71,7 @@ export default defineComponent({
         default:
           return {
             label: 'CLI',
-            icon: '💻',
+            icon: 'terminal',
             badgeClass: 'bg-surface-2 border-line-strong text-fg-secondary',
             detail: '',
           };
@@ -92,7 +94,7 @@ export default defineComponent({
         :class="lifecycleMeta.badgeClass"
         :title="lifecycleMeta.title"
       >
-        <span>{{ lifecycleMeta.icon }}</span>
+        <AppIcon :name="lifecycleMeta.icon" :size="12" />
         <span>{{ lifecycleMeta.label }}</span>
       </span>
 
@@ -102,7 +104,7 @@ export default defineComponent({
         :class="protocolMeta.badgeClass"
         :title="'接入协议: ' + protocolMeta.label"
       >
-        <span>{{ protocolMeta.icon }}</span>
+        <AppIcon :name="protocolMeta.icon" :size="12" />
         <span>{{ protocolMeta.label }}</span>
         <span v-if="protocolMeta.detail" class="opacity-80">{{ protocolMeta.detail }}</span>
       </span>

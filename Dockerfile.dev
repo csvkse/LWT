@@ -71,17 +71,22 @@ RUN cc -shared -fPIC -O2 -Wall -Wextra -Werror src/LinuxWebTool.Infrastructure/F
 # ---------- 状态转移 2：编译高频变动宿主层 (WebHost / wwwroot / plugins) ----------
 COPY src/LinuxWebTool.WebHost ./src/LinuxWebTool.WebHost
 COPY plugins ./plugins
+COPY tools/lwt-launcher ./tools/lwt-launcher
 
-# 编译 MCP Bridge 原生 Go 独立二进制微服务（优先复用有效 Linux ELF 预编译产物，否则从源码静态编译）
-RUN if [ -f plugins/mcp-bridge/mcp-bridge ] && [ "$(head -c 4 plugins/mcp-bridge/mcp-bridge 2>/dev/null)" = "$(printf '\177ELF')" ]; then \
-        echo "Using valid prebuilt Linux ELF mcp-bridge binary" && \
-        mkdir -p /app/publish && cp plugins/mcp-bridge/mcp-bridge /app/publish/mcp-bridge; \
-    else \
-        echo "Building mcp-bridge from source for Linux" && \
-        cd plugins/mcp-bridge && CGO_ENABLED=0 go build -ldflags "-s -w" -o /app/publish/mcp-bridge ./cmd/mcp-bridge; \
-    fi
+# 编译静态零依赖 lwt-launcher（CGO_ENABLED=0，输出 /tmp/lwt-launcher，最终阶段安装到 /opt/lwt/bin）
+RUN set -e; \
+    ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "${ARCH}" in \
+      arm64|aarch64) GOARCH="arm64" ;; \
+      amd64|x86_64)  GOARCH="amd64" ;; \
+      *)             GOARCH="amd64" ;; \
+    esac; \
+    cd tools/lwt-launcher && \
+    CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -trimpath -ldflags "-s -w" -o /tmp/lwt-launcher .
 
-RUN mkdir -p /app/publish && cd plugins/lxc-manager && CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" -o /app/publish/lxc-manager ./cmd/lxc-manager
+# 自动发现并构建全部 runtime=native 的 Go 插件（含 ai-gateway / ui-assistant / agents-hub / lxc-manager / mcp-bridge 等）
+RUN sed -i 's/\r$//' plugins/_runtime/build-native-plugins.sh && \
+    sh plugins/_runtime/build-native-plugins.sh plugins /app/publish/native-plugins
 
 # 标准 JIT 快速发布（禁用 PublishAot，带 --no-restore 与 -m 并发，上游工程已就绪）
 RUN dotnet publish "src/LinuxWebTool.WebHost/LinuxWebTool.WebHost.csproj" \
@@ -95,24 +100,49 @@ RUN cp /tmp/liblinuxwebtool_pty.so /app/publish/liblinuxwebtool_pty.so
 
 # ---------- 阶段 3：开发测试镜像运行 ----------
 FROM base AS final
+ARG IMAGE_BUILD_ID=""
+ARG IMAGE_BASE_VERSION="2026.12.0"
 WORKDIR /app
 
 # 内置完整微软官方 .NET 10 SDK（支持顶级语句与 C# 极速微服务原地编译运行）
 COPY --from=build /usr/share/dotnet /usr/share/dotnet
-ENV PATH="/usr/share/dotnet:$PATH" \
-    DOTNET_ROOT="/usr/share/dotnet"
+ENV PATH="/data/lwt/sf_data/bin:/data/lwt/sf_data/_mise/data/shims:/usr/share/dotnet:$PATH" \
+    DOTNET_ROOT="/usr/share/dotnet" \
+    MISE_DATA_DIR="/data/lwt/sf_data/_mise/data" \
+    MISE_CONFIG_DIR="/data/lwt/sf_data/_mise/config" \
+    MISE_CACHE_DIR="/data/lwt/sf_data/_mise/cache" \
+    XDG_CONFIG_HOME="/data/lwt/sf_data/_xdg/config" \
+    XDG_DATA_HOME="/data/lwt/sf_data/_xdg/data" \
+    XDG_CACHE_HOME="/data/lwt/sf_data/_xdg/cache" \
+    GH_CONFIG_DIR="/data/lwt/sf_data/gh/config"
 
 COPY --from=build /app/publish .
 COPY plugins ./plugins
 # 插件桥接共享库：所有 Resident 桥接插件以绝对路径 require 它，避免各自复制一份
 COPY plugins/_runtime/lib /opt/lwt/lib
 RUN chmod +x /opt/lwt/lib/boot.sh
-COPY --from=build /app/publish/lxc-manager /app/plugins/lxc-manager/lxc-manager
+# 统一注入全部已构建的原生 Go 插件二进制，并将 mcp-bridge 同步至系统 PATH
+RUN if [ -d /app/native-plugins ]; then \
+        for pdir in /app/native-plugins/*/; do \
+            [ -d "$pdir" ] || continue; \
+            pid="$(basename "$pdir")"; \
+            mkdir -p "/app/plugins/$pid"; \
+            cp -f "$pdir"* "/app/plugins/$pid/"; \
+            chmod +x "/app/plugins/$pid/"*; \
+        done; \
+        rm -rf /app/native-plugins; \
+    fi && \
+    if [ -f /app/plugins/mcp-bridge/mcp-bridge ]; then \
+        cp -f /app/plugins/mcp-bridge/mcp-bridge /usr/local/bin/mcp-bridge && \
+        chmod +x /usr/local/bin/mcp-bridge; \
+    fi
 
-# 注入已编译的原生 MCP Bridge 并软链接至系统 PATH 与内置插件目录
-RUN cp /app/mcp-bridge /usr/local/bin/mcp-bridge 2>/dev/null || true && \
-    chmod +x /usr/local/bin/mcp-bridge 2>/dev/null || true && \
-    cp /usr/local/bin/mcp-bridge /app/plugins/mcp-bridge/mcp-bridge 2>/dev/null || true
+COPY --from=build /tmp/lwt-launcher /opt/lwt/bin/lwt-launcher
+RUN mkdir -p /opt/lwt/bin && chmod 0755 /opt/lwt/bin/lwt-launcher && \
+    BUILD_ID="${IMAGE_BUILD_ID:-$(date -u +%Y%m%d%H%M%S)}" && \
+    printf '%s\n' "${BUILD_ID}" > /app/IMAGE_BUILD_ID && \
+    printf '%s\n' "${IMAGE_BASE_VERSION}" > /app/IMAGE_BASE_VERSION && \
+    chmod 0644 /app/IMAGE_BUILD_ID /app/IMAGE_BASE_VERSION
 
 # 确保脚本行尾纯净 (LF) 并软链接 dotnet
 RUN sed -i 's/\r$//' /app/terminal-bashrc.sh 2>/dev/null || true && \
@@ -123,4 +153,4 @@ VOLUME ["/app/data"]
 HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
     CMD wget -q --spider http://127.0.0.1:5270/health || exit 1
 
-ENTRYPOINT ["/usr/share/dotnet/dotnet", "LinuxWebTool.WebHost.dll"]
+ENTRYPOINT ["/opt/lwt/bin/lwt-launcher", "--", "/usr/share/dotnet/dotnet", "LinuxWebTool.WebHost.dll"]

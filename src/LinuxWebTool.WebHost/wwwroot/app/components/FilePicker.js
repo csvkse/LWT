@@ -246,8 +246,8 @@ export default defineComponent({
         </div>
 
         <div v-if="error" class="text-danger text-xs mb-2">{{ error }}</div>
-        <div class="border border-line-subtle rounded-lg overflow-x-hidden flex-1 min-h-[16rem] overflow-y-auto">
-          <table class="data-table">
+        <div class="border border-line-subtle rounded-lg overflow-x-hidden flex-1 min-h-0 overflow-y-auto list-viewport">
+          <table class="data-table hidden md:table">
             <thead>
               <tr>
                 <th class="whitespace-nowrap">名称</th>
@@ -263,7 +263,7 @@ export default defineComponent({
                   :class="{ 'bg-action/10': selectedFile === entry.path }">
                 <td>
                   <div class="flex items-center gap-1.5 min-w-0">
-                    <span class="shrink-0">{{ entry.isDirectory ? '📁' : '📄' }}</span>
+                    <span class="shrink-0"><AppIcon :name="entry.isDirectory ? 'folder' : 'file'" :size="14" /></span>
                     <span class="font-mono text-xs truncate" :class="entry.isDirectory ? 'text-action-soft' : 'text-fg-secondary'">{{ entry.name }}</span>
                     <AppIcon v-if="entry.isSymlink" class="badge !border-line-strong/40 text-fg-secondary !text-[0.6rem] !py-0 !px-1 shrink-0" name="link" :size="16" />
                   </div>
@@ -285,6 +285,31 @@ export default defineComponent({
               </tr>
             </tbody>
           </table>
+          <div class="md:hidden divide-y divide-line-subtle/40 list-viewport" data-testid="filepicker-mobile-list">
+            <div v-if="!entries.length && !loading" class="text-fg-muted py-8 text-center text-xs">{{ currentPath === '/' ? '根目录为空' : '此目录为空' }}</div>
+            <div v-for="entry in entries" :key="'m-' + entry.path" @click="openEntry(entry)"
+                 class="p-3 flex flex-col gap-1.5 cursor-pointer hover:bg-action/5 transition min-w-0"
+                 :class="{ 'bg-action/10': selectedFile === entry.path }">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <AppIcon :name="entry.isDirectory ? 'folder' : 'file'" :size="14" />
+                <span class="font-mono text-xs truncate min-w-0" :class="entry.isDirectory ? 'text-action-soft' : 'text-fg-secondary'">{{ entry.name }}</span>
+                <AppIcon v-if="entry.isSymlink" class="text-fg-secondary shrink-0" name="link" :size="14" />
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+                <span>{{ entry.isDirectory ? '—' : formatBytes(entry.size) }}</span>
+                <span>{{ formatTime(entry.modified) }}</span>
+                <span v-if="mode === 'any' && entry.isDirectory" class="badge border-warning/50 text-warning cursor-pointer"
+                      @click.stop="pickDir(entry)">选文件夹</span>
+                <span v-if="(mode === 'file' || mode === 'any') && !entry.isDirectory" class="badge border-success/50 text-success cursor-pointer"
+                      @click.stop="pickFile(entry)">选择</span>
+                <button v-if="mode === 'exclude'" type="button"
+                        class="badge border-danger/50 text-danger hover:bg-danger/20 cursor-pointer transition px-2 py-0.5"
+                        @click.stop="openExcludeMenu(entry)">
+                  <AppIcon name="plus" :size="14" /> 排除
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="flex items-center justify-end gap-2 mt-4">

@@ -152,9 +152,10 @@ public class BackupSyncCoordinator(
                 task.ConsecutiveFailures,
                 task.AutoPausedReason);
 
-            var excludeList = string.IsNullOrWhiteSpace(task.ExcludePatterns)
-                ? []
-                : task.ExcludePatterns.Split(new[] { ',', ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            var excludeRules = !string.IsNullOrWhiteSpace(task.ExcludeRules)
+                ? task.ExcludeRules
+                : Features.BackupSync.Exclusions.Gitignore.LegacyExcludePatternConverter.ToGitignore(task.ExcludePatterns);
+            var includeTreeGitignores = task.IncludeTreeGitignores != 0;
 
             if (task.Mode == (int)TaskMode.Backup)
             {
@@ -163,7 +164,8 @@ public class BackupSyncCoordinator(
                     task.SourcePath,
                     task.TargetPath,
                     task.Id,
-                    excludeList,
+                    excludeRules,
+                    includeTreeGitignores,
                     reporter,
                     linkedCts.Token);
 
@@ -224,7 +226,8 @@ public class BackupSyncCoordinator(
                     (SyncDirection)task.SyncDirection,
                     (DeleteHandling)task.DeleteHandling,
                     task.TrashRetentionDays,
-                    excludeList,
+                    excludeRules,
+                    includeTreeGitignores,
                     reporter,
                     linkedCts.Token);
 

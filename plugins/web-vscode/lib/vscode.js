@@ -16,14 +16,37 @@ const path = require('node:path');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const runtime = require('./runtime');
-const { ensureDir } = require('./config');
+const { ensureDir, VOLUME_DIR } = require('./config');
 const { resolveClaudeEnv, applyClaudeEnv, describeClaudeEnv } = require('./claude-env');
+const { resolveLib } = require('./runtime-lib');
+const { attachCmdcAuth, attachSharedAgentEnv, ensureGeminiSkillsLink } = resolveLib('cmdc-auth');
+
+function detectCloudcliVolume() {
+  const explicit = process.env.LWT_VOLUME_CLOUDCLI;
+  if (explicit && fs.existsSync(explicit)) return explicit;
+  const sibling = path.join(path.dirname(process.env.WEBVSCODE_VOLUME_DIR || VOLUME_DIR), 'cloudcli');
+  if (fs.existsSync(sibling)) return sibling;
+  return null;
+}
 
 const MAX_LOG_LINES = 400;
 const HEALTH_TIMEOUT_MS = 1500;
 const READY_TIMEOUT_MS = 60 * 1000;
 const MAX_AUTO_RESTARTS = 3;
 const STOP_GRACE_MS = 8000;
+
+/**
+ * Directories that hold the container toolchains.
+ *
+ * The development image (Alpine/musl) resolves node from /usr/bin. The
+ * prodfordev image (Ubuntu/glibc) bind-mounts the host /usr/local/bin over the
+ * container's own, so the node and go symlinks live in /usr/bin while the real
+ * trees stay in /opt/node/bin and /usr/local/go/bin; .NET is unpacked at
+ * /usr/share/dotnet. Listing the real trees keeps node, go and dotnet
+ * resolvable even when that mount hides /usr/local/bin or the inherited PATH
+ * dropped /usr/bin.
+ */
+const TOOLCHAIN_BINS = ['/opt/node/bin', '/usr/local/go/bin', '/usr/share/dotnet'];
 
 class VscodeSupervisor {
   constructor(getConfig) {
@@ -103,20 +126,21 @@ class VscodeSupervisor {
     ensureDir(home);
     // The IDE inherits a HOME that is not /root, so neither /root/.bashrc nor
     // /root/.profile is read by the terminal and the agents published there
-    // (claude, codex) would be missing from PATH. Carry the original PATH over
-    // and add the well-known agent bin directories explicitly.
+    // (claude, codex) would be missing from PATH. Agent bins and container
+    // toolchain trees lead PATH; every inherited entry is then kept, so /usr/bin
+    // survives a host bind mount over /usr/local/bin and no PATH is dropped.
     const agentBins = [
       path.join(home, '.local', 'bin'),
       '/root/.local/bin',
+      ...TOOLCHAIN_BINS,
+      '/usr/bin',
       '/usr/local/sbin',
       '/usr/local/bin'
     ];
-    const basePath = process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+    const inherited = (process.env.PATH || '').split(':').filter((dir) => dir.length > 0);
+    const fallback = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'];
     const pathParts = [];
-    for (const dir of basePath.split(':')) {
-      if (dir && !pathParts.includes(dir)) pathParts.push(dir);
-    }
-    for (const dir of agentBins) {
+    for (const dir of [...agentBins, ...(inherited.length > 0 ? inherited : fallback)]) {
       if (!pathParts.includes(dir)) pathParts.push(dir);
     }
     return {
@@ -149,7 +173,7 @@ class VscodeSupervisor {
     try {
       resolved = resolveClaudeEnv({
         explicit: config.claudeConfigSource,
-        volumeDir: process.env.WEBVSCODE_VOLUME_DIR || runtime.RUNTIME_DIR
+        volumeDir: process.env.WEBVSCODE_VOLUME_DIR || VOLUME_DIR
       });
     } catch (err) {
       this.log(`claude env: lookup failed (${err && err.message ? err.message : err})`);
@@ -164,6 +188,18 @@ class VscodeSupervisor {
     return merged;
   }
 
+  attachAgentEnv(env, config) {
+    const home = path.join(runtime.RUNTIME_DIR, '..', 'home');
+    const operatorHome = process.env.HOME || '/root';
+    const shared = attachSharedAgentEnv(env, {
+      operatorHome,
+      cloudcliVolume: detectCloudcliVolume(),
+      explicitClaudeSource: config && config.claudeConfigSource
+    });
+    ensureGeminiSkillsLink(shared.HOME || home, { operatorHome });
+    return attachCmdcAuth(shared, path.join(runtime.RUNTIME_DIR, '..'), { usageHome: home });
+  }
+
   /**
    * Write a small rc block into the IDE's HOME so interactive shells started
    * from the terminal also see the agent bins, even when the IDE launches them
@@ -172,22 +208,39 @@ class VscodeSupervisor {
   ensureHomeAgentPath() {
     const home = path.join(runtime.RUNTIME_DIR, '..', 'home');
     ensureDir(home);
+    const startMarker = '# >>> web-vscode: agent bins >>>';
+    const endMarker = '# <<< web-vscode: agent bins <<<';
+    const dirs = [
+      path.resolve(runtime.RUNTIME_DIR, '..', 'agenthub-cmdc-bin'),
+      '"$HOME/.local/bin"',
+      '/root/.local/bin',
+      ...TOOLCHAIN_BINS,
+      '/usr/bin',
+      '/usr/local/sbin',
+      '/usr/local/bin'
+    ];
     const block = [
-      '# >>> web-vscode: agent bins >>>',
-      'for d in "$HOME/.local/bin" /root/.local/bin /usr/local/sbin /usr/local/bin; do',
+      startMarker,
+      `for d in ${dirs.join(' ')}; do`,
       '  case ":$PATH:" in *":$d:"*) ;; *) [ -d "$d" ] && PATH="$d:$PATH" ;; esac',
       'done',
       'export PATH',
-      '# <<< web-vscode: agent bins <<<'
+      endMarker
     ].join('\n') + '\n';
 
     for (const name of ['.bashrc', '.profile']) {
       const file = path.join(home, name);
       let current = '';
       try { current = fs.readFileSync(file, 'utf8'); } catch { /* not created yet */ }
-      if (current.includes('# >>> web-vscode: agent bins >>>')) continue;
+      const from = current.indexOf(startMarker);
+      const to = from === -1 ? -1 : current.indexOf(endMarker, from);
+      const tail = to === -1 ? '' : current.slice(to + endMarker.length).replace(/^\r?\n/, '');
+      const next = from === -1 || to === -1
+        ? current + (current && !current.endsWith('\n') ? '\n' : '') + block
+        : current.slice(0, from) + block + tail;
+      if (next === current) continue;
       try {
-        fs.writeFileSync(file, current + (current && !current.endsWith('\n') ? '\n' : '') + block, 'utf8');
+        fs.writeFileSync(file, next, 'utf8');
       } catch (err) {
         this.log(`could not update ${file}: ${err && err.message ? err.message : err}`);
       }
@@ -277,11 +330,12 @@ class VscodeSupervisor {
 
     const args = [cli, ...this.buildArgs(config)];
     const childEnv = this.applyClaudeEnv(this.buildEnv(), config);
+    const agentEnv = this.attachAgentEnv(childEnv, config);
     let child;
     try {
       child = spawn(node.bin, args, {
         cwd: config.workspacesRoot,
-        env: childEnv,
+        env: agentEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
       });

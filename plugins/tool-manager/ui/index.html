@@ -1,0 +1,1316 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工具与依赖管理器</title>
+<link rel="stylesheet" href="/app/design-system/tokens.primitive.css">
+<link rel="stylesheet" href="/app/design-system/tokens.semantic.css">
+<link rel="stylesheet" href="/app/design-system/foundations.css">
+<link rel="stylesheet" href="/app/design-system/components.css">
+<style>
+  :root {
+    --tm-bg: var(--surface-0, #070b11);
+    --tm-surface: var(--surface-1, #0e1621);
+    --tm-surface-2: var(--surface-2, #15202d);
+    --tm-surface-3: var(--surface-3, #1c2939);
+    --tm-border: var(--border-subtle, #1b2836);
+    --tm-border-strong: var(--border-default, #2a3a4c);
+    --tm-control: var(--border-control, #6b84a1);
+    --tm-text: var(--text-primary, #e9eff7);
+    --tm-text-2: var(--text-secondary, #b6c4d4);
+    --tm-muted: var(--text-muted, #93a5b8);
+    --tm-action: var(--action, #10a8c4);
+    --tm-action-hover: var(--action-hover, #22c6e0);
+    --tm-on-action: var(--on-action, #082733);
+    --tm-action-soft: var(--action-soft, #57d9ee);
+    --tm-success: var(--success, #34c98a);
+    --tm-warning: var(--warning, #e0a83a);
+    --tm-danger: var(--danger, #ff8f8f);
+    --tm-info: var(--info, #6fb0ff);
+    --tm-radius: var(--radius-md, 8px);
+    --tm-radius-sm: var(--radius-sm, 6px);
+    --tm-sunken: var(--sunken, #04070b);
+    --tm-mono: ui-monospace, "JetBrains Mono", Consolas, "Courier New", monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; height: 100dvh; width: 100%; max-width: 100%; overflow: hidden;
+    display: flex; flex-direction: column;
+    background: var(--tm-bg); color: var(--tm-text);
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 13px; line-height: 1.45;
+  }
+  .tm-mono { font-family: var(--tm-mono); font-variant-numeric: tabular-nums; }
+  .tm-muted { color: var(--tm-muted); }
+  .tm-num { font-variant-numeric: tabular-nums; }
+  .tm-spacer { flex: 1; }
+
+  header.tm-top {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--tm-surface);
+    border-bottom: 1px solid var(--tm-border);
+  }
+  .tm-top h1 { font-size: 16px; font-weight: 650; margin: 0; letter-spacing: .01em; white-space: nowrap; }
+  .tm-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+  .tm-badge {
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 1.6;
+    border: 1px solid var(--tm-border-strong); background: var(--tm-surface-2); color: var(--tm-muted);
+  }
+  .tm-badge .tm-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
+  .tm-badge.is-ok { color: var(--tm-success); border-color: color-mix(in srgb, var(--tm-success) 45%, var(--tm-border)); }
+  .tm-badge.is-warn { color: var(--tm-warning); border-color: color-mix(in srgb, var(--tm-warning) 45%, var(--tm-border)); }
+  .tm-badge.is-bad { color: var(--tm-danger); border-color: color-mix(in srgb, var(--tm-danger) 45%, var(--tm-border)); }
+  .tm-badge.is-info { color: var(--tm-info); border-color: color-mix(in srgb, var(--tm-info) 45%, var(--tm-border)); }
+  .tm-chip {
+    display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px;
+    border: 1px solid var(--tm-border-strong); background: var(--tm-surface-2); color: var(--tm-text-2);
+    white-space: nowrap; font-family: var(--tm-mono);
+  }
+
+  .tm-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 30px; padding: 0 11px; white-space: nowrap;
+    border-radius: var(--tm-radius-sm); border: 1px solid var(--tm-border-strong);
+    background: var(--tm-surface-2); color: var(--tm-text);
+    font: inherit; font-size: 12px; cursor: pointer;
+    transition: background-color .12s ease, border-color .12s ease;
+  }
+  .tm-btn:hover { background: var(--tm-surface-3); border-color: var(--tm-control); }
+  .tm-btn:disabled { opacity: .55; cursor: not-allowed; }
+  .tm-btn.is-loading::before {
+    content: ""; width: 10px; height: 10px; border-radius: 50%;
+    border: 1.5px solid currentColor; border-top-color: transparent;
+    animation: tm-spin .7s linear infinite;
+  }
+  @keyframes tm-spin { to { transform: rotate(360deg); } }
+  .tm-btn.tm-primary { background: var(--tm-action); border-color: var(--tm-action); color: var(--tm-on-action); font-weight: 600; }
+  .tm-btn.tm-primary:hover { background: var(--tm-action-hover); border-color: var(--tm-action-hover); }
+  .tm-btn.tm-danger { color: var(--tm-danger); border-color: color-mix(in srgb, var(--tm-danger) 40%, var(--tm-border)); }
+  .tm-btn.tm-danger:hover { background: color-mix(in srgb, var(--tm-danger) 12%, var(--tm-surface-2)); }
+  .tm-btn.tm-xs { height: 24px; padding: 0 7px; font-size: 12px; border-radius: 5px; }
+
+  .tm-banner {
+    flex: 0 0 auto;
+    display: none; margin: 8px 16px 0; padding: 8px 12px; border-radius: var(--tm-radius);
+    border: 1px solid color-mix(in srgb, var(--tm-danger) 50%, var(--tm-border));
+    background: var(--tm-surface-2); color: var(--tm-danger); white-space: pre-wrap;
+  }
+  .tm-banner.show { display: block; }
+
+  /* 单一自然垂直滚动：main 是唯一纵向滚动容器，子卡片一律禁止 flex-shrink 压缩 */
+  main.tm-main {
+    flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: 100%; overflow-y: auto; overflow-x: hidden;
+    padding: 12px 16px 24px; display: flex; flex-direction: column; gap: 12px;
+    overscroll-behavior: contain;
+  }
+  main.tm-main > * { flex: 0 0 auto; }
+
+  .tm-activity {
+    display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+    border: 1px solid color-mix(in srgb, var(--tm-action) 45%, var(--tm-border));
+    border-radius: var(--tm-radius-sm); background: var(--tm-surface);
+    color: var(--tm-text-2); font-size: 12px;
+  }
+  .tm-activity .tm-spinner {
+    width: 12px; height: 12px; border-radius: 50%; flex: 0 0 auto;
+    border: 2px solid var(--tm-action); border-top-color: transparent;
+    animation: tm-spin .7s linear infinite;
+  }
+
+  .tm-kpis {
+    display: grid; gap: 10px; width: 100%; min-width: 0; max-width: 100%;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  }
+  .tm-kpi {
+    min-width: 0; max-width: 100%; overflow: hidden; background: var(--tm-surface); border: 1px solid var(--tm-border);
+    border-radius: var(--tm-radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .tm-kpi-label { color: var(--tm-muted); font-size: 12px; }
+  .tm-kpi-value { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.3; overflow-wrap: anywhere; word-break: break-word; max-width: 100%; }
+  .tm-kpi-sub { color: var(--tm-muted); font-size: 12px; overflow-wrap: anywhere; word-break: break-word; max-width: 100%; }
+
+  .tm-tabs { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; max-width: 100%; border-bottom: 1px solid var(--tm-border); }
+  .tm-tab {
+    position: relative; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+    padding: 7px 12px; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0;
+    background: transparent; color: var(--tm-muted); font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .tm-tab:hover { color: var(--tm-text); background: var(--tm-surface); }
+  .tm-tab[aria-selected="true"] { color: var(--tm-action-soft); background: var(--tm-surface); border-color: var(--tm-border); font-weight: 600; }
+  .tm-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--tm-action); }
+  .tm-tab-count { font-size: 12px; padding: 0 6px; border-radius: 999px; background: var(--tm-surface-2); color: var(--tm-muted); font-variant-numeric: tabular-nums; }
+
+  .tm-view { display: flex; flex-direction: column; gap: 10px; flex: 0 0 auto; min-width: 0; max-width: 100%; }
+  .tm-view[hidden] { display: none; }
+
+  .tm-panel {
+    flex: 0 0 auto; min-width: 0; background: var(--tm-surface); border: 1px solid var(--tm-border);
+    border-radius: var(--tm-radius); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .tm-panel.is-highlight { border-color: color-mix(in srgb, var(--tm-action) 45%, var(--tm-border)); }
+  .tm-panel-head {
+    flex: 0 0 auto; min-width: 0;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 9px 12px; border-bottom: 1px solid var(--tm-border); background: var(--tm-surface);
+  }
+  .tm-panel-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .tm-panel-head .tm-sub { color: var(--tm-muted); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+  .tm-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .tm-toolbar input, .tm-toolbar select { width: auto; min-width: 120px; max-width: 100%; flex: 1 1 140px; height: 30px; }
+  input.tm-input, select.tm-input {
+    height: 30px; padding: 0 9px; border-radius: var(--tm-radius-sm);
+    border: 1px solid var(--tm-border-strong); background: var(--tm-sunken);
+    color: var(--tm-text); font: inherit; font-size: 12px;
+  }
+  input.tm-input::placeholder { color: var(--tm-muted); }
+  input.tm-input:focus, select.tm-input:focus { outline: 2px solid color-mix(in srgb, var(--tm-action) 55%, transparent); outline-offset: 1px; }
+  .tm-panel-body { flex: 0 0 auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .tm-panel-body.is-form { padding: 12px; }
+  .tm-custom-form { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+  .tm-custom-form input { flex: 1 1 220px; min-width: 0; height: 32px; }
+  .tm-custom-form .tm-btn { flex: 0 0 auto; height: 32px; padding: 0 14px; }
+  .tm-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 12px 0; }
+  .tm-pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px;
+    border-radius: 999px; border: 1px solid var(--tm-border-strong); background: var(--tm-surface);
+    color: var(--tm-text-2); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  .tm-pill:hover { border-color: var(--tm-control); color: var(--tm-text); }
+  .tm-pill[aria-pressed="true"] {
+    border-color: var(--tm-action); color: var(--tm-action-soft);
+    background: color-mix(in srgb, var(--tm-action) 12%, var(--tm-surface));
+    font-weight: 600;
+  }
+  .tm-pill .tm-pill-count { font-variant-numeric: tabular-nums; color: var(--tm-muted); }
+  .tm-pill[aria-pressed="true"] .tm-pill-count { color: var(--tm-action-soft); }
+
+  .tm-callout {
+    display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; min-width: 0; max-width: 100%;
+    padding: 8px 12px; border: 1px solid var(--tm-border); border-left: 3px solid var(--tm-action);
+    border-radius: var(--tm-radius-sm); background: var(--tm-surface);
+    color: var(--tm-text-2); font-size: 12px;
+  }
+  .tm-callout > * { min-width: 0; }
+  .tm-callout > div:first-child { flex: 1 1 200px; }
+  .tm-callout > .tm-spacer { flex: 1 1 0; }
+  .tm-callout.is-warn { border-left-color: var(--tm-warning); }
+
+  .tm-table-wrap { overflow-x: auto; overflow-y: visible; min-width: 0; max-width: 100%; }
+  table.tm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .tm-table th, .tm-table td {
+    padding: 7px 10px; text-align: left; vertical-align: top;
+    border-bottom: 1px solid var(--tm-border);
+  }
+  .tm-table th { color: var(--tm-muted); font-weight: 600; white-space: nowrap; background: var(--tm-surface); }
+  .tm-table td { overflow-wrap: anywhere; }
+  .tm-table td.tm-preline { white-space: pre-line; }
+  .tm-table tr:last-child td { border-bottom: none; }
+  .tm-table td.tm-actions { white-space: nowrap; }
+  .tm-table td.tm-actions .tm-btn + .tm-btn { margin-left: 4px; }
+  .tm-table tr.is-selected { background: color-mix(in srgb, var(--tm-action) 10%, transparent); }
+  .tm-table tr.is-clickable { cursor: pointer; }
+  .tm-table tr.is-clickable:hover { background: var(--tm-surface-2); }
+  .tm-empty { padding: 18px 12px; text-align: center; color: var(--tm-muted); }
+
+  .tm-kv { display: grid; grid-template-columns: minmax(120px, 180px) 1fr; gap: 6px 12px; font-size: 12px; }
+  .tm-kv dt { color: var(--tm-muted); margin: 0; }
+  .tm-kv dd { margin: 0; overflow-wrap: anywhere; }
+
+  pre.tm-pre {
+    margin: 0; padding: 10px 12px; border-radius: var(--tm-radius-sm);
+    background: var(--tm-sunken); border: 1px solid var(--tm-border);
+    color: var(--tm-text-2); font-family: var(--tm-mono); font-size: 12px;
+    white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  }
+  pre.tm-log { max-height: none; overflow: visible; min-height: 84px; }
+
+  .tm-form-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); align-items: end; }
+  .tm-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .tm-field label { color: var(--tm-muted); font-size: 12px; }
+  .tm-field input, .tm-field select { width: 100%; min-width: 0; }
+
+  .tm-toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 6px; z-index: 50; pointer-events: none; }
+  .tm-toast {
+    max-width: 340px; padding: 8px 12px; border-radius: var(--tm-radius-sm);
+    background: var(--tm-surface-3); border: 1px solid var(--tm-border-strong);
+    color: var(--tm-text); font-size: 12px; box-shadow: 0 6px 18px rgba(0,0,0,.35);
+  }
+  .tm-toast.is-ok { border-color: color-mix(in srgb, var(--tm-success) 55%, var(--tm-border)); color: var(--tm-success); }
+  .tm-toast.is-bad { border-color: color-mix(in srgb, var(--tm-danger) 55%, var(--tm-border)); color: var(--tm-danger); }
+  @media (max-width: 600px) {
+    .tm-kpis { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 720px) {
+    .tm-main { padding: 10px 10px 20px; }
+    .tm-kv { grid-template-columns: 1fr; }
+    .tm-kv dt { margin-top: 4px; }
+    .tm-custom-form { flex-wrap: wrap; }
+    .tm-custom-form input { flex: 1 1 100%; }
+    .tm-custom-form .tm-btn { flex: 1 1 auto; }
+    main.tm-main { padding: 10px 10px 20px; }
+    header.tm-top { padding: 8px 10px; }
+  }
+</style>
+</head>
+<body>
+<header class="tm-top">
+  <h1>🧰 工具与依赖管理器</h1>
+  <div class="tm-badges" id="top-badges"></div>
+  <div class="tm-spacer"></div>
+  <button id="btn-refresh" class="tm-btn" type="button">刷新</button>
+</header>
+<div id="banner" class="tm-banner" role="alert"></div>
+
+<main class="tm-main">
+  <div id="tm-activity" class="tm-activity" hidden role="status" aria-live="polite">
+    <span class="tm-spinner" aria-hidden="true"></span>
+    <span id="tm-activity-text"></span>
+    <div class="tm-spacer"></div>
+    <button id="btn-view-tasks" class="tm-btn tm-xs" type="button">查看任务</button>
+  </div>
+  <nav class="tm-tabs" role="tablist">
+    <button class="tm-tab" role="tab" data-tab="overview" aria-selected="true" type="button">概览与环境</button>
+    <button class="tm-tab" role="tab" data-tab="catalog" aria-selected="false" type="button">软件市场与已装 <span class="tm-tab-count" id="tab-count-catalog">0</span></button>
+    <button class="tm-tab" role="tab" data-tab="links" aria-selected="false" type="button">配置持久化与软链 <span class="tm-tab-count" id="tab-count-links">0</span></button>
+    <button class="tm-tab" role="tab" data-tab="tasks" aria-selected="false" type="button">任务日志 <span class="tm-tab-count" id="tab-count-tasks">0</span></button>
+  </nav>
+
+  <section class="tm-view" id="view-overview" role="tabpanel">
+    <div class="tm-kpis" id="overview-kpis"></div>
+    <div class="tm-callout is-warn" id="mise-callout" hidden></div>
+    <div class="tm-panel">
+      <div class="tm-panel-head">
+        <h2>环境与路径</h2>
+      </div>
+      <div class="tm-panel-body">
+        <dl class="tm-kv" id="overview-env"></dl>
+      </div>
+    </div>
+    <div class="tm-panel">
+      <div class="tm-panel-head">
+        <h2>env.sh 预览</h2>
+        <span class="tm-sub tm-mono" id="env-sh-path"></span>
+        <div class="tm-spacer"></div>
+        <button id="btn-copy-env" class="tm-btn tm-xs" type="button">一键复制</button>
+      </div>
+      <div class="tm-panel-body">
+        <pre class="tm-pre" id="env-sh-preview">加载中…</pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="tm-view" id="view-catalog" role="tabpanel" hidden>
+    <div class="tm-panel">
+      <div class="tm-panel-head">
+        <h2>安装自定义工具</h2>
+        <span class="tm-sub">支持任意 mise / aqua spec，例如 <code class="tm-chip">aqua:cli/cli</code> 或 <code class="tm-chip">ripgrep@14</code></span>
+      </div>
+      <div class="tm-panel-body is-form">
+        <form id="form-custom-install" class="tm-custom-form">
+          <input id="input-custom-spec" class="tm-input tm-mono" type="text" placeholder="aqua:cli/cli 或 ripgrep@14" autocomplete="off" aria-label="自定义 mise spec">
+          <button class="tm-btn tm-primary" type="submit" id="btn-custom-install">安装</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="tm-panel">
+      <div class="tm-panel-head">
+        <h2>精选软件市场</h2>
+        <span class="tm-sub" id="catalog-summary"></span>
+        <div class="tm-spacer"></div>
+        <div class="tm-toolbar">
+          <input id="input-catalog-search" class="tm-input" type="search" placeholder="搜索名称 / ID / spec" autocomplete="off" aria-label="搜索工具">
+          <select id="select-catalog-category" class="tm-input" aria-label="分类筛选"></select>
+        </div>
+      </div>
+      <div class="tm-pills" id="catalog-status-pills" role="group" aria-label="按安装状态筛选"></div>
+      <div class="tm-table-wrap">
+        <table class="tm-table">
+          <thead>
+            <tr>
+              <th>工具</th>
+              <th>分类</th>
+              <th>Spec</th>
+              <th>状态</th>
+              <th>版本</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="catalog-rows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tm-panel" id="installed-panel">
+      <div class="tm-panel-head">
+        <h2>已安装工具（mise）</h2>
+        <span class="tm-sub" id="installed-summary"></span>
+        <div class="tm-spacer"></div>
+        <button id="btn-toggle-installed" class="tm-btn tm-xs" type="button" aria-expanded="false">显示全部已安装</button>
+      </div>
+      <div class="tm-panel-body" id="installed-note-wrap">
+        <div class="tm-muted" id="installed-note"></div>
+      </div>
+      <div class="tm-table-wrap" id="installed-table-wrap" hidden>
+        <table class="tm-table">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>Spec</th>
+              <th>版本</th>
+              <th>可用</th>
+              <th>路径</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="installed-rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="tm-view" id="view-links" role="tabpanel" hidden>
+    <div class="tm-panel">
+      <div class="tm-panel-head">
+        <h2>配置持久化规则</h2>
+        <span class="tm-sub" id="links-summary"></span>
+        <div class="tm-spacer"></div>
+        <button id="btn-reconcile" class="tm-btn tm-primary" type="button">一键校准全部软链（Reconcile）</button>
+      </div>
+      <div class="tm-table-wrap">
+        <table class="tm-table">
+          <thead>
+            <tr>
+              <th>规则</th>
+              <th>模式</th>
+              <th>状态</th>
+              <th>持久化目录</th>
+              <th>宿主路径 / 环境变量</th>
+              <th>观测</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="links-rows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tm-panel">
+      <div class="tm-panel-head">
+        <h2>新增自定义持久化规则</h2>
+        <span class="tm-sub">env 模式导出一个目录环境变量；symlink 模式把宿主路径软链到持久化目录</span>
+      </div>
+      <div class="tm-panel-body">
+        <form id="form-link-rule" class="tm-form-grid">
+          <div class="tm-field">
+            <label for="rule-id">规则 ID（可选，自动生成）</label>
+            <input id="rule-id" class="tm-input tm-mono" type="text" placeholder="例如 git-config" autocomplete="off">
+          </div>
+          <div class="tm-field">
+            <label for="rule-name">显示名称</label>
+            <input id="rule-name" class="tm-input" type="text" placeholder="例如 Git 配置" autocomplete="off">
+          </div>
+          <div class="tm-field">
+            <label for="rule-mode">模式</label>
+            <select id="rule-mode" class="tm-input">
+              <option value="env">env（环境变量导出）</option>
+              <option value="symlink">symlink（宿主软链）</option>
+            </select>
+          </div>
+          <div class="tm-field" id="field-env-var">
+            <label for="rule-env-var">环境变量名</label>
+            <input id="rule-env-var" class="tm-input tm-mono" type="text" placeholder="GIT_CONFIG_GLOBAL" autocomplete="off">
+          </div>
+          <div class="tm-field" id="field-target-path" hidden>
+            <label for="rule-target-path">宿主路径（绝对路径或 ~/ 开头）</label>
+            <input id="rule-target-path" class="tm-input tm-mono" type="text" placeholder="~/.gitconfig" autocomplete="off">
+          </div>
+          <div class="tm-field">
+            <label for="rule-source-subdir">持久化子目录（相对 sfRoot）</label>
+            <input id="rule-source-subdir" class="tm-input tm-mono" type="text" placeholder="git/config" autocomplete="off">
+          </div>
+          <div class="tm-field">
+            <label>&nbsp;</label>
+            <button class="tm-btn tm-primary" type="submit" id="btn-add-rule">保存并校准</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <section class="tm-view" id="view-tasks" role="tabpanel" hidden>
+    <div class="tm-panel">
+      <div class="tm-panel-head">
+        <h2>异步任务</h2>
+        <span class="tm-sub" id="tasks-summary"></span>
+        <div class="tm-spacer"></div>
+        <button id="btn-refresh-tasks" class="tm-btn" type="button">刷新任务</button>
+      </div>
+      <div class="tm-table-wrap">
+        <table class="tm-table">
+          <thead>
+            <tr>
+              <th>任务 ID</th>
+              <th>类型</th>
+              <th>目标</th>
+              <th>状态</th>
+              <th>开始时间</th>
+              <th>结束时间</th>
+            </tr>
+          </thead>
+          <tbody id="tasks-rows"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="tm-panel">
+      <div class="tm-panel-head">
+        <h2>任务日志</h2>
+        <span class="tm-sub tm-mono" id="task-detail-title">点击上方任务查看日志</span>
+      </div>
+      <div class="tm-panel-body">
+        <pre class="tm-pre tm-log" id="task-log">暂无日志</pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toasts" class="tm-toasts" aria-live="polite"></div>
+
+<script type="module">
+const path = location.pathname;
+let base;
+if (/^\/api\/Plugins\/[^/]+\/Assets(?:\/|$)/.test(path)) {
+  // 静态资产挂载 (/api/Plugins/<id>/Assets/...) 时，API 必须走插件网关子路径
+  base = '/plugins/tool-manager/';
+} else {
+  base = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1);
+  if (base.endsWith('/index.html')) base = base.slice(0, -'index.html'.length);
+  if (base.endsWith('/ui/')) base = base.slice(0, -3);
+}
+const API = base + 'api/';
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  tab: 'overview',
+  overview: null,
+  envSnippet: null,
+  catalog: [],
+  installed: [],
+  links: [],
+  linksSummary: null,
+  tasks: [],
+  selectedTaskId: null,
+  selectedTask: null,
+  catalogSearch: '',
+  catalogCategory: 'all',
+  catalogStatus: 'all',
+  showAllInstalled: false,
+  busy: new Set(),
+  pollTimer: null,
+};
+
+const STATUS_LABEL = {
+  ok: '正常',
+  env_ready: '已导出',
+  missing: '缺失',
+  broken: '损坏',
+  conflict: '冲突',
+  running: '运行中',
+  pending: '排队中',
+  succeeded: '成功',
+  failed: '失败',
+};
+const STATUS_CLASS = {
+  ok: 'is-ok',
+  env_ready: 'is-info',
+  missing: 'is-warn',
+  broken: 'is-bad',
+  conflict: 'is-bad',
+  running: 'is-info',
+  pending: 'is-warn',
+  succeeded: 'is-ok',
+  failed: 'is-bad',
+};
+const MODE_LABEL = { env: 'env 环境变量', symlink: 'symlink 软链' };
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+function fmtBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function fmtTime(value) {
+  if (!value) return '-';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function badge(text, kind = '', title = '') {
+  const t = title ? ` title="${esc(title)}"` : '';
+  return `<span class="tm-badge ${kind}"${t}><span class="tm-dot"></span>${esc(text)}</span>`;
+}
+
+function showError(err) {
+  const box = $('banner');
+  box.textContent = err ? String(err) : '';
+  box.classList.toggle('show', !!err);
+}
+
+function toast(message, kind = '') {
+  const el = document.createElement('div');
+  el.className = 'tm-toast' + (kind ? ' ' + kind : '');
+  el.textContent = message;
+  $('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(API + path, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (_) { data = null; }
+  if (!res.ok || (data && data.ok === false)) {
+    const msg = data?.error?.message || data?.error || data?.message || `请求失败 (HTTP ${res.status})`;
+    throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+  }
+  return data;
+}
+
+function setBusy(key, busy, el) {
+  if (busy) state.busy.add(key); else state.busy.delete(key);
+  if (el) {
+    el.disabled = busy;
+    el.classList.toggle('is-loading', busy);
+  }
+}
+
+function isBusy(key) { return state.busy.has(key); }
+
+// ---------------------------------------------------------------- tabs
+function switchTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll('.tm-tab').forEach((btn) => {
+    btn.setAttribute('aria-selected', btn.dataset.tab === tab ? 'true' : 'false');
+  });
+  document.querySelectorAll('.tm-view').forEach((view) => {
+    view.hidden = view.id !== 'view-' + tab;
+  });
+  if (tab === 'overview') return loadOverview();
+  if (tab === 'catalog') return loadCatalog();
+  if (tab === 'links') return loadLinks();
+  return loadTasks();
+}
+
+async function refreshAll() {
+  const results = await Promise.allSettled([
+    loadOverview(),
+    loadCatalog(),
+    loadLinks(),
+    loadTasks(),
+  ]);
+  return results.every((r) => r.status === 'fulfilled' && r.value !== false);
+}
+
+// ---------------------------------------------------------------- overview
+async function loadOverview() {
+  try {
+    const [ov, snippet] = await Promise.all([
+      api('overview'),
+      api('env-snippet').catch(() => null),
+    ]);
+    state.overview = ov;
+    state.envSnippet = snippet;
+    renderOverview();
+    showError('');
+    return true;
+  } catch (err) {
+    showError('概览加载失败: ' + err.message);
+    return false;
+  }
+}
+
+function miseVersionShort(version) {
+  const raw = String(version || '').trim();
+  if (!raw) return '';
+  const token = raw.replace(/^mise\s+/i, '').split(/\s+/)[0];
+  return token.replace(/^v/i, '');
+}
+
+function renderOverview() {
+  const ov = state.overview;
+  if (!ov) return;
+  const mise = ov.mise || {};
+  const links = ov.links || {};
+  const disk = ov.disk || {};
+
+  const miseFullVersion = mise.version || '';
+  const miseShort = miseVersionShort(miseFullVersion);
+  const linksTotal = links.total ?? 0;
+  $('top-badges').innerHTML = [
+    badge('v' + (ov.version || '?'), 'is-info'),
+    mise.installed
+      ? badge(miseShort ? 'mise ' + miseShort : 'mise 已安装', 'is-ok', miseFullVersion || 'mise')
+      : badge('mise 未安装', 'is-bad'),
+    badge(`${linksTotal} 条持久化规则`, '', 'links.json 中持久化的配置规则总数'),
+  ].join('');
+
+  // 顶部概览与 Tab 徽章共用同一数据源，首屏即可保持一致（已安装/市场收录）
+  $('tab-count-catalog').textContent = `${ov.installedTools ?? 0}/${ov.catalogCount ?? 0}`;
+  $('tab-count-links').textContent = String(linksTotal);
+
+  $('overview-kpis').innerHTML = [
+    kpi('系统 ABI', `${ov.os || '-'} / ${ov.arch || '-'}`, `libc: ${ov.libc || 'unknown'}`),
+    kpi('持久化根目录', shortPath(ov.sfRoot), ov.sfRoot || ''),
+    kpi('mise 状态', mise.installed ? (mise.version || '已安装') : '未安装', mise.path || (mise.managed ? '由工具管理器托管' : '点击下方按钮引导安装')),
+    kpi('已装工具数', String(ov.installedTools ?? 0), '通过 mise 管理'),
+    kpi('配置链接健康', `${links.ok ?? 0}/${links.total ?? 0}`, `ok ${links.ok ?? 0} · env_ready ${links.env_ready ?? 0} · missing ${links.missing ?? 0} · broken ${links.broken ?? 0} · conflict ${links.conflict ?? 0}`),
+    kpi('磁盘占用', fmtBytes(disk.usedBytes), disk.totalBytes ? `可用 ${fmtBytes(disk.freeBytes)} / 总计 ${fmtBytes(disk.totalBytes)}` : `可用 ${fmtBytes(disk.freeBytes)}`),
+  ].join('');
+
+  const callout = $('mise-callout');
+  callout.hidden = !!mise.installed;
+  callout.innerHTML = mise.installed ? '' : `
+    <div>
+      <strong>尚未检测到 mise。</strong> 工具管理器可自动下载并引导安装 mise 到持久化目录，安装后即可管理精选工具与自定义 spec。
+    </div>
+    <div class="tm-spacer"></div>
+    <button id="btn-bootstrap-mise" class="tm-btn tm-primary" type="button">一键引导安装 mise</button>
+  `;
+  const bootBtn = $('btn-bootstrap-mise');
+  if (bootBtn) bootBtn.addEventListener('click', (ev) => startTask('bootstrap', () => api('mise/bootstrap', { method: 'POST', body: '{}' }), ev.currentTarget));
+
+  $('overview-env').innerHTML = [
+    kv('操作系统 / 架构', `${ov.os || '-'} / ${ov.arch || '-'} (${ov.libc || 'unknown'})`),
+    kv('持久化根目录', ov.sfRoot || '-', true),
+    kv('用户主目录', ov.home || '-', true),
+    kv('env.sh 路径', ov.envShPath || '-', true),
+    kv('links.json 路径', ov.linksFile || '-', true),
+    kv('mise 二进制', mise.path || '未安装', true),
+    kv('mise 版本', mise.version || '-'),
+  ].join('');
+
+  const snippet = state.envSnippet;
+  $('env-sh-path').textContent = snippet?.path || ov.envShPath || '';
+  $('env-sh-preview').textContent = snippet ? (snippet.content || '') : '加载失败';
+  $('btn-copy-env').dataset.content = snippet?.content || '';
+}
+
+function shortPath(p) {
+  const s = String(p || '');
+  if (s.length <= 22) return s;
+  return '…' + s.slice(-20);
+}
+
+function kpi(label, value, sub) {
+  return `<div class="tm-kpi">
+    <div class="tm-kpi-label">${esc(label)}</div>
+    <div class="tm-kpi-value">${esc(value)}</div>
+    <div class="tm-kpi-sub">${esc(sub)}</div>
+  </div>`;
+}
+
+function kv(label, value, mono = false) {
+  return `<dt>${esc(label)}</dt><dd class="${mono ? 'tm-mono' : ''}">${esc(value)}</dd>`;
+}
+
+async function copyEnv() {
+  const btn = $('btn-copy-env');
+  const content = btn.dataset.content || '';
+  if (!content) { toast('暂无可复制内容', 'is-bad'); return; }
+  setBusy('copy-env', true, btn);
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(content);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = content;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast('已复制 env.sh 内容', 'is-ok');
+  } catch (err) {
+    toast('复制失败: ' + err.message, 'is-bad');
+  } finally {
+    setBusy('copy-env', false, btn);
+  }
+}
+
+// ---------------------------------------------------------------- catalog
+async function loadCatalog() {
+  try {
+    const [cat, tools] = await Promise.all([
+      api('catalog'),
+      api('tools'),
+    ]);
+    state.catalog = Array.isArray(cat.tools) ? cat.tools : [];
+    state.installed = Array.isArray(tools.tools) ? tools.tools : [];
+    renderCatalog();
+    showError('');
+    return true;
+  } catch (err) {
+    showError('软件市场加载失败: ' + err.message);
+    return false;
+  }
+}
+
+function binaryNameForInstalled(it) {
+  const name = it.name || it.spec || '';
+  const slash = name.lastIndexOf('/');
+  const colon = name.lastIndexOf(':');
+  const cut = Math.max(slash, colon);
+  return cut >= 0 && cut + 1 < name.length ? name.slice(cut + 1) : name;
+}
+
+function catalogForInstalled(it) {
+  const name = it.name || '';
+  const spec = it.spec || '';
+  const binary = binaryNameForInstalled(it);
+  return state.catalog.find((t) =>
+    t.miseSpec === spec ||
+    (name && (t.id === name || t.miseSpec === name || t.binaryName === name)) ||
+    (spec && t.binaryName === spec) ||
+    (binary && t.binaryName === binary)
+  ) || null;
+}
+
+function actionBusyKey(action, id, spec) {
+  return `${action}:${id || spec}`;
+}
+
+function renderCatalog() {
+  const categories = Array.from(new Set(state.catalog.map((t) => t.category).filter(Boolean))).sort();
+  const select = $('select-catalog-category');
+  const current = state.catalogCategory;
+  select.innerHTML = '<option value="all">全部分类</option>' + categories.map((c) =>
+    `<option value="${esc(c)}"${c === current ? ' selected' : ''}>${esc(c)}</option>`
+  ).join('');
+  if (current !== 'all' && !categories.includes(current)) state.catalogCategory = 'all';
+
+  const kw = state.catalogSearch.trim().toLowerCase();
+  const base = state.catalog.filter((t) => {
+    if (state.catalogCategory !== 'all' && t.category !== state.catalogCategory) return false;
+    if (!kw) return true;
+    const hay = [t.id, t.name, t.description, t.miseSpec, t.binaryName].join(' ').toLowerCase();
+    return hay.includes(kw);
+  });
+  const counts = {
+    all: base.length,
+    installed: base.filter((t) => t.installed).length,
+    uninstalled: base.filter((t) => !t.installed).length,
+  };
+  const status = state.catalogStatus;
+  $('catalog-status-pills').innerHTML = [
+    ['all', '全部', counts.all],
+    ['installed', '已安装', counts.installed],
+    ['uninstalled', '未安装', counts.uninstalled],
+  ].map(([key, label, count]) =>
+    `<button class="tm-pill" type="button" data-status="${key}" aria-pressed="${status === key}">${label}<span class="tm-pill-count">${count}</span></button>`
+  ).join('');
+  const filtered = base.filter((t) => {
+    if (status === 'installed') return !!t.installed;
+    if (status === 'uninstalled') return !t.installed;
+    return true;
+  });
+
+  const tabCount = $('tab-count-catalog');
+  tabCount.textContent = `${state.installed.length}/${state.catalog.length}`;
+  tabCount.title = `已安装 ${state.installed.length} / 市场收录 ${state.catalog.length}`;
+  $('catalog-summary').textContent = `${filtered.length} / ${state.catalog.length} 项` +
+    (filtered.length !== base.length ? `（筛选前 ${base.length} 项）` : '');
+
+  if (!filtered.length) {
+    const msg = state.catalog.length ? '没有匹配的工具' : '市场数据为空';
+    $('catalog-rows').innerHTML = `<tr><td colspan="6" class="tm-empty">${msg}</td></tr>`;
+  } else {
+    $('catalog-rows').innerHTML = filtered.map((t) => {
+      const keyId = t.id || t.miseSpec;
+      const actions = [];
+      if (t.installed) {
+        actions.push(`<button class="tm-btn tm-xs${isBusy(actionBusyKey('upgrade', keyId, t.miseSpec)) ? ' is-loading' : ''}" type="button" data-action="upgrade" data-id="${esc(t.id)}" data-spec="${esc(t.miseSpec)}" ${isBusy(actionBusyKey('upgrade', keyId, t.miseSpec)) ? 'disabled' : ''}>升级</button>`);
+        actions.push(`<button class="tm-btn tm-xs tm-danger${isBusy(actionBusyKey('uninstall', keyId, t.miseSpec)) ? ' is-loading' : ''}" type="button" data-action="uninstall" data-id="${esc(t.id)}" data-spec="${esc(t.miseSpec)}" ${isBusy(actionBusyKey('uninstall', keyId, t.miseSpec)) ? 'disabled' : ''}>卸载</button>`);
+      } else {
+        actions.push(`<button class="tm-btn tm-xs tm-primary${isBusy(actionBusyKey('install', keyId, t.miseSpec)) ? ' is-loading' : ''}" type="button" data-action="install" data-id="${esc(t.id)}" data-spec="${esc(t.miseSpec)}" ${isBusy(actionBusyKey('install', keyId, t.miseSpec)) ? 'disabled' : ''}>安装</button>`);
+      }
+      return `<tr>
+        <td>
+          <div><strong>${esc(t.name || t.id)}</strong> <span class="tm-chip">${esc(t.id)}</span></div>
+          <div class="tm-muted">${esc(t.description || '')}</div>
+        </td>
+        <td><span class="tm-chip">${esc(t.category || '-')}</span></td>
+        <td class="tm-mono">${esc(t.miseSpec || '-')}</td>
+        <td>${t.installed ? badge('已安装', 'is-ok') : badge('未安装', '')}</td>
+        <td class="tm-mono">${esc(t.version || '-')}</td>
+        <td class="tm-actions">${actions.join('')}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  // 已安装工具与市场去重：默认只高亮非市场自定义工具，避免重复占满两屏
+  const installedModels = state.installed.map((it) => {
+    const matched = catalogForInstalled(it);
+    const spec = it.spec || it.name || '';
+    return { it, matched, spec, id: matched ? matched.id : '' };
+  });
+  const customModels = installedModels.filter((m) => !m.matched);
+  const marketModels = installedModels.filter((m) => m.matched);
+  const panel = $('installed-panel');
+  const noteWrap = $('installed-note-wrap');
+  const note = $('installed-note');
+  const tableWrap = $('installed-table-wrap');
+  const toggleBtn = $('btn-toggle-installed');
+  panel.classList.toggle('is-highlight', customModels.length > 0);
+  $('installed-summary').textContent = `${installedModels.length} 项已安装 · 市场 ${marketModels.length} · 自定义 ${customModels.length}`;
+  noteWrap.hidden = false;
+
+  if (!installedModels.length) {
+    note.textContent = '暂无已安装工具。可从上方精选市场或自定义 spec 安装。';
+    tableWrap.hidden = true;
+    toggleBtn.hidden = true;
+    $('installed-rows').innerHTML = '';
+    return;
+  }
+
+  const showAll = state.showAllInstalled;
+  toggleBtn.hidden = false;
+  toggleBtn.textContent = showAll ? '收起已安装明细' : '显示全部已安装';
+  toggleBtn.setAttribute('aria-expanded', showAll ? 'true' : 'false');
+
+  let rows = [];
+  if (showAll) {
+    rows = installedModels;
+    note.textContent = `显示 mise 全部 ${installedModels.length} 项已安装工具（含来自精选市场的 ${marketModels.length} 项）。`;
+  } else if (customModels.length) {
+    rows = customModels;
+    note.textContent = `高亮显示 ${customModels.length} 项非市场自定义工具；另有 ${marketModels.length} 项来自精选市场，已在上方市场表管理。`;
+  } else {
+    note.textContent = `已安装的 ${marketModels.length} 项均由精选市场管理，可在上方市场表直接升级 / 卸载。`;
+  }
+  tableWrap.hidden = rows.length === 0;
+  $('installed-rows').innerHTML = rows.length ? rows.map((m) => {
+    const { it, spec, id } = m;
+    const upgradeKey = actionBusyKey('upgrade', id, spec);
+    const uninstallKey = actionBusyKey('uninstall', id, spec);
+    return `<tr>
+      <td><strong>${esc(it.name || '-')}</strong></td>
+      <td class="tm-mono">${esc(it.spec || '-')}</td>
+      <td class="tm-mono">${esc(it.version || '-')}</td>
+      <td>${it.available ? badge('可用', 'is-ok') : badge('不可用', 'is-warn')}</td>
+      <td class="tm-mono">${esc(it.path || it.installPath || '-')}</td>
+      <td class="tm-actions">
+        <button class="tm-btn tm-xs" type="button" data-action="upgrade" data-id="${esc(id)}" data-spec="${esc(spec)}" ${isBusy(upgradeKey) ? 'disabled' : ''}>升级</button>
+        <button class="tm-btn tm-xs tm-danger" type="button" data-action="uninstall" data-id="${esc(id)}" data-spec="${esc(spec)}" ${isBusy(uninstallKey) ? 'disabled' : ''}>卸载</button>
+      </td>
+    </tr>`;
+  }).join('') : '';
+}
+
+function catalogAction(action, id, spec, btn) {
+  const pathMap = { install: 'tools/install', upgrade: 'tools/upgrade', uninstall: 'tools/uninstall' };
+  const key = actionBusyKey(action, id, spec);
+  const body = {};
+  if (id) body.id = id;
+  if (spec) body.spec = spec;
+  return startTask(action, () => api(pathMap[action], { method: 'POST', body: JSON.stringify(body) }), btn, key);
+}
+
+// ---------------------------------------------------------------- links
+async function loadLinks() {
+  try {
+    const data = await api('links');
+    state.links = Array.isArray(data.links) ? data.links : [];
+    state.linksSummary = data.summary || null;
+    renderLinks();
+    showError('');
+    return true;
+  } catch (err) {
+    showError('持久化规则加载失败: ' + err.message);
+    return false;
+  }
+}
+
+function renderLinks() {
+  const s = state.linksSummary || {};
+  $('tab-count-links').textContent = String(state.links.length);
+  $('links-summary').textContent = `共 ${s.total ?? state.links.length} 条 · ok ${s.ok ?? 0} · env_ready ${s.env_ready ?? 0} · missing ${s.missing ?? 0} · broken ${s.broken ?? 0} · conflict ${s.conflict ?? 0}`;
+
+  if (!state.links.length) {
+    $('links-rows').innerHTML = '<tr><td colspan="7" class="tm-empty">暂无持久化规则</td></tr>';
+    return;
+  }
+  $('links-rows').innerHTML = state.links.map((ls) => {
+    const rule = ls.rule || {};
+    const status = ls.status || 'missing';
+    const hostPath = rule.mode === 'env'
+      ? (rule.envVar || '-')
+      : (rule.targetPath || '-');
+    const observed = [];
+    if (ls.source) observed.push('源: ' + ls.source);
+    if (ls.target) observed.push('目标: ' + ls.target);
+    if (ls.detail) observed.push(ls.detail);
+    const key = 'del-link:' + rule.id;
+    return `<tr>
+      <td>
+        <div><strong>${esc(rule.name || rule.id || '-')}</strong></div>
+        <div class="tm-muted tm-mono">${esc(rule.id || '-')}${rule.toolId ? ' · tool: ' + esc(rule.toolId) : ''}</div>
+      </td>
+      <td><span class="tm-chip">${esc(rule.mode || '-')}</span><div class="tm-muted">${esc(MODE_LABEL[rule.mode] || '')}</div></td>
+      <td>${badge(STATUS_LABEL[status] || status, STATUS_CLASS[status] || '')}</td>
+      <td class="tm-mono">${esc(rule.sourceSubdir || '-')}</td>
+      <td class="tm-mono">${esc(hostPath)}</td>
+      <td class="tm-mono tm-preline">${esc(observed.join('\n') || '-')}</td>
+      <td class="tm-actions">
+        <button class="tm-btn tm-xs tm-danger" type="button" data-action="delete-link" data-id="${esc(rule.id || '')}" ${isBusy(key) ? 'disabled' : ''}>删除</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function reconcileLinks(btn) {
+  const key = 'reconcile';
+  if (isBusy(key)) return;
+  setBusy(key, true, btn);
+  try {
+    const data = await api('links/reconcile', { method: 'POST', body: '{}' });
+    state.links = Array.isArray(data.links) ? data.links : state.links;
+    state.linksSummary = data.summary || state.linksSummary;
+    renderLinks();
+    toast('软链与 env.sh 已校准', 'is-ok');
+    loadOverview();
+    loadTasks();
+  } catch (err) {
+    toast('校准失败: ' + err.message, 'is-bad');
+  } finally {
+    setBusy(key, false, btn);
+  }
+}
+
+async function deleteLink(id, btn) {
+  const key = 'del-link:' + id;
+  if (isBusy(key)) return;
+  setBusy(key, true, btn);
+  try {
+    await api('links/' + encodeURIComponent(id), { method: 'DELETE' });
+    toast('已删除规则 ' + id, 'is-ok');
+    await loadLinks();
+    loadOverview();
+    loadTasks();
+  } catch (err) {
+    toast('删除失败: ' + err.message, 'is-bad');
+  } finally {
+    setBusy(key, false, btn);
+  }
+}
+
+async function submitLinkRule(ev) {
+  ev.preventDefault();
+  const btn = $('btn-add-rule');
+  if (isBusy('add-rule')) return;
+  const mode = $('rule-mode').value;
+  const rule = {
+    id: $('rule-id').value.trim(),
+    name: $('rule-name').value.trim(),
+    mode,
+    sourceSubdir: $('rule-source-subdir').value.trim(),
+  };
+  if (mode === 'env') rule.envVar = $('rule-env-var').value.trim();
+  else rule.targetPath = $('rule-target-path').value.trim();
+  if (!rule.sourceSubdir) { toast('请填写持久化子目录', 'is-bad'); return; }
+  if (mode === 'env' && !rule.envVar) { toast('env 模式需要填写环境变量名', 'is-bad'); return; }
+  if (mode === 'symlink' && !rule.targetPath) { toast('symlink 模式需要填写宿主路径', 'is-bad'); return; }
+
+  setBusy('add-rule', true, btn);
+  try {
+    await api('links', { method: 'POST', body: JSON.stringify(rule) });
+    toast('规则已保存并完成校准', 'is-ok');
+    $('form-link-rule').reset();
+    syncRuleModeFields();
+    await loadLinks();
+    loadOverview();
+    loadTasks();
+  } catch (err) {
+    toast('保存失败: ' + err.message, 'is-bad');
+  } finally {
+    setBusy('add-rule', false, btn);
+  }
+}
+
+function syncRuleModeFields() {
+  const symlink = $('rule-mode').value === 'symlink';
+  $('field-env-var').hidden = symlink;
+  $('field-target-path').hidden = !symlink;
+}
+
+// ---------------------------------------------------------------- tasks
+function taskKey(t) { return t.taskId || t.id || ''; }
+
+function detectFinishedTask(prev, next) {
+  return next.find((t) =>
+    (t.status === 'succeeded' || t.status === 'failed') &&
+    prev.some((p) => taskKey(p) === taskKey(t) && (p.status === 'running' || p.status === 'pending'))
+  ) || null;
+}
+
+function applyTaskTransition(prev, next) {
+  const finished = detectFinishedTask(prev, next);
+  if (!finished) return;
+  const ok = finished.status === 'succeeded';
+  toast(`任务 ${taskKey(finished)} ${ok ? '已完成' : '失败'}`, ok ? 'is-ok' : 'is-bad');
+  if (!ok && finished.error) showError('任务失败: ' + finished.error);
+  refreshDataAfterTask();
+}
+
+async function loadTasks() {
+  try {
+    const prev = state.tasks;
+    const data = await api('tasks');
+    state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    renderTasks();
+    if (state.selectedTaskId) await loadTaskDetail(state.selectedTaskId, true);
+    applyTaskTransition(prev, state.tasks);
+    ensureTaskPolling();
+    showError('');
+    return true;
+  } catch (err) {
+    showError('任务列表加载失败: ' + err.message);
+    return false;
+  }
+}
+
+function renderTasks() {
+  $('tab-count-tasks').textContent = String(state.tasks.length);
+  const runningList = state.tasks.filter((t) => t.status === 'running' || t.status === 'pending');
+  const running = runningList.length;
+  $('tasks-summary').textContent = `${state.tasks.length} 个任务` + (running ? ` · ${running} 个运行中` : '');
+
+  const bar = $('tm-activity');
+  bar.hidden = running === 0;
+  if (running) {
+    const first = runningList[0];
+    $('tm-activity-text').textContent = running === 1
+      ? `任务进行中：${first.kind || '操作'} ${first.target || taskKey(first)}`
+      : `${running} 个任务进行中（当前：${first.kind || '操作'} ${first.target || taskKey(first)}）`;
+  }
+
+  if (!state.tasks.length) {
+    $('tasks-rows').innerHTML = '<tr><td colspan="6" class="tm-empty">暂无任务</td></tr>';
+    return;
+  }
+  $('tasks-rows').innerHTML = state.tasks.map((t) => {
+    const id = taskKey(t);
+    const status = t.status || 'pending';
+    const selected = id && id === state.selectedTaskId ? ' is-selected' : '';
+    return `<tr class="is-clickable${selected}" data-task-id="${esc(id)}">
+      <td class="tm-mono">${esc(id || '-')}</td>
+      <td><span class="tm-chip">${esc(t.kind || '-')}</span></td>
+      <td class="tm-mono">${esc(t.target || '-')}</td>
+      <td>${badge(STATUS_LABEL[status] || status, STATUS_CLASS[status] || '')}</td>
+      <td class="tm-mono">${esc(fmtTime(t.startedAt))}</td>
+      <td class="tm-mono">${esc(fmtTime(t.finishedAt))}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function loadTaskDetail(id, silent = false) {
+  if (!id) return;
+  try {
+    const data = await api('tasks/' + encodeURIComponent(id));
+    state.selectedTaskId = id;
+    state.selectedTask = data.task || null;
+    renderTaskDetail();
+  } catch (err) {
+    if (!silent) toast('任务详情加载失败: ' + err.message, 'is-bad');
+  }
+}
+
+function renderTaskDetail() {
+  const t = state.selectedTask;
+  if (!t) {
+    $('task-detail-title').textContent = '点击上方任务查看日志';
+    $('task-log').textContent = '暂无日志';
+    return;
+  }
+  const status = t.status || 'pending';
+  $('task-detail-title').textContent = `${taskKey(t)} · ${t.kind || ''} ${t.target || ''} · ${STATUS_LABEL[status] || status}`;
+  const lines = Array.isArray(t.logs) ? t.logs.slice() : [];
+  if (t.error) lines.push('ERROR: ' + t.error);
+  $('task-log').textContent = lines.length ? lines.join('\n') : '暂无日志';
+}
+
+function ensureTaskPolling() {
+  const active = state.tasks.some((t) => t.status === 'running' || t.status === 'pending');
+  if (active && !state.pollTimer) {
+    state.pollTimer = setInterval(pollTasks, 1500);
+  } else if (!active && state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
+async function pollTasks() {
+  try {
+    const prev = state.tasks;
+    const data = await api('tasks');
+    state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    renderTasks();
+    if (state.selectedTaskId) await loadTaskDetail(state.selectedTaskId, true);
+    applyTaskTransition(prev, state.tasks);
+    ensureTaskPolling();
+  } catch (_) {
+    // 轮询失败保持静默，下次重试
+  }
+}
+
+function refreshDataAfterTask() {
+  loadOverview();
+  loadCatalog();
+  loadLinks();
+}
+
+async function startTask(kind, fn, btn, explicitKey) {
+  const key = explicitKey || kind;
+  if (isBusy(key)) return false;
+  setBusy(key, true, btn);
+  try {
+    const data = await fn();
+    const taskId = data.taskId || (data.task && taskKey(data.task)) || '';
+    toast(`已提交任务: ${kind}`, 'is-ok');
+    if (taskId) {
+      state.selectedTaskId = taskId;
+      state.selectedTask = null;
+      await switchTab('tasks');
+      const submitted = state.tasks.find((t) => taskKey(t) === taskId);
+      if (submitted && (submitted.status === 'succeeded' || submitted.status === 'failed')) {
+        refreshDataAfterTask();
+      }
+    } else {
+      refreshDataAfterTask();
+    }
+    return true;
+  } catch (err) {
+    showError('操作失败: ' + err.message);
+    toast('操作失败: ' + err.message, 'is-bad');
+    return false;
+  } finally {
+    setBusy(key, false, btn);
+  }
+}
+
+function submitCustomInstall(ev) {
+  ev.preventDefault();
+  const btn = $('btn-custom-install');
+  if (isBusy('custom-install')) return;
+  const spec = $('input-custom-spec').value.trim();
+  if (!spec) { toast('请输入 mise / aqua 工具 spec', 'is-bad'); return; }
+  startTask('install', () => api('tools/install', { method: 'POST', body: JSON.stringify({ spec }) }), btn, 'custom-install')
+    .then((ok) => { if (ok) $('input-custom-spec').value = ''; });
+}
+
+// ---------------------------------------------------------------- events
+document.querySelectorAll('.tm-tab').forEach((btn) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+$('btn-refresh').addEventListener('click', async (ev) => {
+  const btn = ev.currentTarget;
+  if (isBusy('refresh')) return;
+  setBusy('refresh', true, btn);
+  try {
+    const ok = await refreshAll();
+    toast(ok ? '已刷新全部数据' : '部分数据刷新失败，请查看顶部提示', ok ? 'is-ok' : 'is-bad');
+  } finally {
+    setBusy('refresh', false, btn);
+  }
+});
+
+$('btn-copy-env').addEventListener('click', copyEnv);
+$('btn-refresh-tasks').addEventListener('click', async (ev) => {
+  const btn = ev.currentTarget;
+  if (isBusy('refresh-tasks')) return;
+  setBusy('refresh-tasks', true, btn);
+  try { await loadTasks(); } finally { setBusy('refresh-tasks', false, btn); }
+});
+$('btn-reconcile').addEventListener('click', (ev) => reconcileLinks(ev.currentTarget));
+$('form-link-rule').addEventListener('submit', submitLinkRule);
+$('rule-mode').addEventListener('change', syncRuleModeFields);
+$('form-custom-install').addEventListener('submit', submitCustomInstall);
+$('input-catalog-search').addEventListener('input', (ev) => {
+  state.catalogSearch = ev.target.value || '';
+  renderCatalog();
+});
+$('select-catalog-category').addEventListener('change', (ev) => {
+  state.catalogCategory = ev.target.value || 'all';
+  renderCatalog();
+});
+$('catalog-status-pills').addEventListener('click', (ev) => {
+  const pill = ev.target.closest('button[data-status]');
+  if (!pill) return;
+  state.catalogStatus = pill.dataset.status || 'all';
+  renderCatalog();
+});
+$('btn-toggle-installed').addEventListener('click', () => {
+  state.showAllInstalled = !state.showAllInstalled;
+  renderCatalog();
+});
+$('btn-view-tasks').addEventListener('click', () => switchTab('tasks'));
+
+$('catalog-rows').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  catalogAction(btn.dataset.action, btn.dataset.id || '', btn.dataset.spec || '', btn);
+});
+$('installed-rows').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  catalogAction(btn.dataset.action, btn.dataset.id || '', btn.dataset.spec || '', btn);
+});
+$('links-rows').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-action="delete-link"]');
+  if (!btn) return;
+  deleteLink(btn.dataset.id || '', btn);
+});
+$('tasks-rows').addEventListener('click', (ev) => {
+  const row = ev.target.closest('tr[data-task-id]');
+  if (!row) return;
+  const id = row.dataset.taskId;
+  if (state.selectedTaskId === id && state.selectedTask) {
+    state.selectedTaskId = null;
+    state.selectedTask = null;
+    renderTasks();
+    renderTaskDetail();
+    return;
+  }
+  state.selectedTaskId = id;
+  state.selectedTask = null;
+  renderTasks();
+  loadTaskDetail(id);
+});
+
+// ---------------------------------------------------------------- boot
+syncRuleModeFields();
+refreshAll();
+</script>
+</body>
+</html>

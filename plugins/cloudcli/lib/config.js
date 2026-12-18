@@ -18,7 +18,9 @@ const { createConfigStore } = resolveLib('config');
 const VOLUME_DIR = process.env.CLOUDCLI_VOLUME_DIR || path.join(__dirname, '..', 'storage');
 
 function defaultWorkspacesRoot() {
-  for (const candidate of ['/data/lwt/works', '/workspaces', '/var/works']) {
+  const projected = (process.env.LWT_WORKSPACES_ROOT || '').trim();
+  for (const candidate of [projected, '/data/lwt/works', '/workspaces', '/var/works']) {
+    if (!candidate || !path.isAbsolute(candidate)) continue;
     try {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) return candidate;
     } catch { /* try next */ }
@@ -66,11 +68,12 @@ const DEFAULT_CONFIG = {
   codexHome: path.join(VOLUME_DIR, 'home', '.codex'),
   opencodeConfigDir: path.join(VOLUME_DIR, 'home', '.config', 'opencode'),
   claudeCliPathOverride: '',
-  // Expose the bundled claude/codex on the container PATH so the platform PTY
-  // terminal can use them. The shim directory must be on PATH already
-  // (/usr/local/sbin or /usr/local/bin), so no shell rc file is edited.
+  // Expose the bundled claude/codex to processes CloudCLI spawns (and its Shell
+  // tab) via a private shim directory inside the plugin volume. Shared PATH
+  // entries are owned by agents-hub; agentShimDir is kept only for config
+  // compatibility and is ignored.
   exposeAgentsOnPath: true,
-  agentShimDir: '/usr/local/sbin',
+  agentShimDir: '',
   // Provider credentials live in secrets.json, not here; extraEnv is only for
   // non-sensitive process-level settings.
   //
@@ -123,6 +126,9 @@ function sanitizeConfig(merged) {
   if (!Object.prototype.hasOwnProperty.call(next.extraEnv, 'IS_SANDBOX')) {
     next.extraEnv = { ...next.extraEnv, IS_SANDBOX: DEFAULT_CONFIG.extraEnv.IS_SANDBOX };
   }
+  // Legacy deployments persisted a global shim directory; the private directory
+  // inside the plugin volume is now the only publish target.
+  next.agentShimDir = '';
   // Secrets must never travel through config.json.
   for (const field of SECRET_FIELDS) delete next[field];
   return next;

@@ -13,8 +13,9 @@ export default defineComponent({
     plugin: { type: Object, required: true },
     pref: { type: Object, default: null },
     groups: { type: Array, default: () => [] },
+    archived: { type: Boolean, default: false },
   },
-  emits: ['start', 'stop', 'restart', 'action', 'webview', 'toggle-favorite', 'inspect'],
+  emits: ['start', 'stop', 'restart', 'action', 'webview', 'toggle-favorite', 'inspect', 'archive', 'unarchive'],
   setup(props, { emit }) {
     const isServiceLike = computed(() => props.plugin.profile === 0 || props.plugin.profile === 2);
     const isRunning = computed(() => props.plugin.state === 2);
@@ -52,7 +53,7 @@ export default defineComponent({
         if (canStart.value) emit('start', props.plugin);
         return;
       }
-      const act = customActions.value[0] || { action: 'default', label: props.plugin.name || '默认执行', icon: '⚡' };
+      const act = customActions.value[0] || { action: 'default', label: props.plugin.name || '默认执行', icon: 'zap' };
       emit('action', { plugin: props.plugin, action: act });
     }
 
@@ -86,8 +87,9 @@ export default defineComponent({
       </div>
 
       <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" class="btn btn-ghost h-9 w-9 md:h-auto md:w-auto md:p-1.5 flex items-center justify-center" :class="archived ? 'text-action-soft' : 'text-fg-muted hover:text-fg-primary'" :title="archived ? '取消归档' : '归档到归档中心'" :aria-label="archived ? '取消归档' : '归档'" @click.stop="emit(archived ? 'unarchive' : 'archive', plugin)"><AppIcon :name="archived ? 'rotateCcw' : 'box'" :size="16" /></button>
         <button type="button" class="rounded-lg px-3 py-1.5 text-xs min-h-[34px] md:min-h-0 md:py-1 font-medium flex items-center gap-1 transition-colors disabled:opacity-40" :class="primaryCtaClass" :disabled="primaryDisabled" @click="handlePrimary()">{{ primaryLabel }}</button>
-        <button type="button" class="btn-ghost rounded-lg h-9 w-9 md:h-auto md:w-auto md:p-1.5 flex items-center justify-center text-fg-muted hover:text-fg-primary" title="查看详情" aria-label="查看插件详情" @click="emit('inspect', plugin)"><AppIcon name="more" :size="16" /></button>
+        <button type="button" class="btn btn-ghost h-9 w-9 md:h-auto md:w-auto md:p-1.5 flex items-center justify-center text-fg-muted hover:text-fg-primary" title="查看详情" aria-label="查看插件详情" @click="emit('inspect', plugin)"><AppIcon name="more" :size="16" /></button>
       </div>
     </div>
   `,

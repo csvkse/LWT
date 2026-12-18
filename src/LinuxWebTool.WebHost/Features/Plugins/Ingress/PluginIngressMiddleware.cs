@@ -503,7 +503,7 @@ public sealed partial class PluginIngressMiddleware(
 
     private static bool IsHeaderMatch(HttpContext context, IReadOnlyDictionary<string, string> headers)
     {
-        if (headers.Count == 0) return true;
+        if (headers is null || headers.Count == 0) return true;
 
         foreach (var (headerKey, expectedVal) in headers)
         {

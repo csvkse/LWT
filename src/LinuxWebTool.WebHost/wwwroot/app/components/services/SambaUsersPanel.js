@@ -135,9 +135,10 @@ export default defineComponent({
         正在读取 Samba 凭据用户...
       </div>
       <div v-else-if="users.length === 0" class="panel p-8 text-center text-fg-muted text-xs">
-        当前宿主机暂未配置 Samba 专属凭据用户，点击上方「➕ 新建用户」添加可用于客户端密码认证的账户。
+        当前宿主机暂未配置 Samba 专属凭据用户，点击上方「新建用户」添加可用于客户端密码认证的账户。
       </div>
-      <div v-else class="panel overflow-x-auto list-viewport">
+      <template v-else>
+      <div class="hidden md:block panel overflow-x-auto list-viewport">
         <table class="data-table min-w-[36rem]">
           <thead>
             <tr>
@@ -154,7 +155,7 @@ export default defineComponent({
               </td>
               <td>
                 <span class="badge text-xs border-success/40 text-success">
-                  ✓ passdb 凭据就绪
+                  <AppIcon name="check" :size="12" /> passdb 凭据就绪
                 </span>
               </td>
               <td class="text-xs text-fg-secondary">
@@ -172,6 +173,20 @@ export default defineComponent({
           </tbody>
         </table>
       </div>
+      <div class="md:hidden flex flex-col gap-2 list-viewport" data-testid="samba-users-mobile-list">
+        <div v-for="u in users" :key="'m-' + u.username" class="panel p-3 flex flex-col gap-2 min-w-0">
+          <div class="flex items-center justify-between gap-2 min-w-0">
+            <span class="font-mono font-semibold text-xs text-fg-primary truncate min-w-0">{{ u.username }}</span>
+            <span class="badge text-xs border-success/40 text-success shrink-0"><AppIcon name="check" :size="12" /> passdb 就绪</span>
+          </div>
+          <div class="text-xs text-fg-secondary break-words">{{ u.comment || 'Samba 专用访问账户' }}</div>
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" class="btn btn-xs" @click="openEditPasswordModal(u.username)"><AppIcon name="key" :size="14" /> 修改密码</button>
+            <button type="button" class="btn btn-xs btn-danger" @click="removeUser(u.username)">删除</button>
+          </div>
+        </div>
+      </div>
+      </template>
 
       <!-- 用户新增/修改密码弹窗 -->
       <div v-if="showUserModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Samba 凭据用户编辑" @click.self="handleBackdropClick()">
@@ -190,7 +205,7 @@ export default defineComponent({
                 v-model="userForm.username"
                 :disabled="isEditingPassword"
                 placeholder="如 smbuser, admin"
-                class="input text-xs font-mono w-full"
+                class="input font-mono w-full"
               />
               <p v-if="!isEditingPassword" class="text-xs text-fg-muted mt-0.5">若宿主机不存在该 Linux 用户，将自动创建受限系统影子账户</p>
             </div>
@@ -200,7 +215,7 @@ export default defineComponent({
                 type="password"
                 v-model="userForm.password"
                 placeholder="输入访问密码"
-                class="input text-xs font-mono w-full"
+                class="input font-mono w-full"
               />
             </div>
             <div>
@@ -209,7 +224,7 @@ export default defineComponent({
                 type="password"
                 v-model="userForm.confirmPassword"
                 placeholder="再次输入密码"
-                class="input text-xs font-mono w-full"
+                class="input font-mono w-full"
               />
             </div>
           </div>

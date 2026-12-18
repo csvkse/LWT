@@ -83,6 +83,16 @@ public sealed record PluginStorageConfig
     public IReadOnlyList<string> VolumeRefs { get; init; } = [];
 }
 
+/// <summary>
+/// 插件安全策略声明（清单 v3 可选节点）。
+/// <see cref="AllowedCallers"/> 约束哪些插件可通过宿主透明互调网关调用本插件；
+/// 未声明或为空时默认拒绝插件间调用（平台管理会话不受影响）。
+/// </summary>
+public sealed record PluginSecuritySpec
+{
+    public IReadOnlyList<string> AllowedCallers { get; init; } = [];
+}
+
 public sealed record PluginSupervisionConfig
 {
     public bool AutoRestart { get; init; } = true;
@@ -149,6 +159,7 @@ public sealed record PluginManifest
     public PluginNetworkConfig? Network { get; init; }
     public PluginIngressConfig? Ingress { get; init; }
     public PluginStorageConfig? Storage { get; init; }
+    public PluginSecuritySpec? Security { get; init; }
     public PluginSupervisionConfig? Supervision { get; init; }
     public PluginUiConfig? Ui { get; init; }
     public IReadOnlyList<PluginCustomAction> CustomActions { get; init; } = [];

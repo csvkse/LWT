@@ -69,6 +69,8 @@ public sealed class PtySessionManager : IPtySessionManager, IAsyncDisposable
     public IPtyAttachment? Attach(string sessionId, long afterSequence = 0) => activeSessions.TryGetValue(sessionId, out var session) ? session.Attach(afterSequence) : null;
     public Task WriteInputAsync(string sessionId, ReadOnlyMemory<byte> input, CancellationToken cancellationToken = default) =>
         activeSessions.TryGetValue(sessionId, out var session) ? session.WriteInputAsync(input, cancellationToken) : throw new KeyNotFoundException("会话不存在");
+    public Task<bool> TryChangeDirectoryAsync(string sessionId, string workingDirectory, CancellationToken cancellationToken = default) =>
+        activeSessions.TryGetValue(sessionId, out var session) ? session.TryChangeDirectoryAsync(workingDirectory, cancellationToken) : Task.FromResult(false);
     public bool UpdateSession(string sessionId, TerminalSessionUpdateRequest request) => activeSessions.TryGetValue(sessionId, out var session) && session.Update(request);
 
     public string? IssueAttachmentTicket(string sessionId)

@@ -1,0 +1,159 @@
+{
+  "manifestVersion": 3,
+  "id": "tool-manager",
+  "name": "工具与依赖管理器",
+  "category": "系统",
+  "version": "1.0.0",
+  "description": "统一依赖与配置持久化：mise 工具链引导安装、精选 CLI 工具管理、配置目录环境变量与软链双轨持久化",
+  "icon": "🧰",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "tool-manager",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18098,
+    "portEnv": "PORT",
+    "portConflictPolicy": "strict",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "tool-manager-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": true,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "工具与依赖管理器",
+    "icon": "🧰"
+  },
+  "layout": {
+    "sourceEntry": "cmd/tool-manager/main.go",
+    "targetArtifact": "tool-manager",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o tool-manager ./cmd/tool-manager",
+    "fallbackCommand": "go build -o tool-manager ./cmd/tool-manager",
+    "artifacts": [
+      "tool-manager"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "tool-manager"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "tool-manager": {
+        "description": "统一依赖与配置持久化管理控制面",
+        "operations": [
+          "overview",
+          "catalog",
+          "tools",
+          "links",
+          "tasks",
+          "env-snippet"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "512Mi",
+      "pids": 120
+    },
+    "requests": {
+      "cpu": "100m",
+      "memory": "64Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "permissions": [
+    "network:listen",
+    "network:egress",
+    "filesystem:read",
+    "filesystem:write"
+  ]
+}

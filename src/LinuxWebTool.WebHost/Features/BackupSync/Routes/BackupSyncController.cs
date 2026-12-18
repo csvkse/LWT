@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
@@ -6,6 +7,7 @@ using LinuxWebTool.Contracts.Features.BackupSync.Contracts;
 using LinuxWebTool.Contracts.Shared.Contracts;
 using LinuxWebTool.Infrastructure.Features.BackupSync.Adapters;
 using LinuxWebTool.Infrastructure.Features.BackupSync.Exclusions;
+using LinuxWebTool.Infrastructure.Features.BackupSync.Exclusions.Gitignore;
 using LinuxWebTool.Infrastructure.Features.BackupSync.Progress;
 using LinuxWebTool.Infrastructure.Features.BackupSync.Safety;
 using LinuxWebTool.Infrastructure.Features.Scheduling.Adapters;
@@ -31,6 +33,7 @@ public class BackupSyncController(
     BackupSyncStateMachine stateMachine,
     BackupProgressTracker progressTracker,
     ExcludeDetectionPipeline excludePipeline,
+    ExcludeRuleService excludeRuleService,
     IOperationLogger operationLogger) : MinimalApi.ControllerBase
 {
     [HttpGet("Tasks")]
@@ -72,6 +75,12 @@ public class BackupSyncController(
             return BadRequest(new MessageResponse(message));
         }
 
+        var (rules, rulesError) = ResolveRulesForCreate(request);
+        if (rulesError is not null)
+        {
+            return BadRequest(new MessageResponse(rulesError));
+        }
+
         var entity = new BackupSyncTask
         {
             Name = request.Name.Trim(),
@@ -88,9 +97,9 @@ public class BackupSyncController(
             KeepDays = Math.Max(0, request.KeepDays),
             KeepWeeks = Math.Max(0, request.KeepWeeks),
             KeepMonths = Math.Max(0, request.KeepMonths),
-            ExcludePatterns = request.ExcludePatterns is { Count: > 0 }
-                ? string.Join(";", request.ExcludePatterns.Select(p => p.Trim()).Where(p => !string.IsNullOrEmpty(p)))
-                : null
+            ExcludeRules = rules,
+            ExcludeRulesVersion = 1,
+            IncludeTreeGitignores = request.IncludeTreeGitignores == true ? 1 : 0
         };
 
         await store.InsertTaskAsync(entity);
@@ -115,6 +124,11 @@ public class BackupSyncController(
         {
             return BadRequest(new MessageResponse(message));
         }
+        var (updatedRules, rulesError) = ResolveRulesForUpdate(request, existing);
+        if (rulesError is not null)
+        {
+            return BadRequest(new MessageResponse(rulesError));
+        }
 
         existing.Name = request.Name.Trim();
         existing.Mode = (int)request.Mode;
@@ -130,9 +144,9 @@ public class BackupSyncController(
         existing.KeepDays = Math.Max(0, request.KeepDays);
         existing.KeepWeeks = Math.Max(0, request.KeepWeeks);
         existing.KeepMonths = Math.Max(0, request.KeepMonths);
-        existing.ExcludePatterns = request.ExcludePatterns is { Count: > 0 }
-            ? string.Join(";", request.ExcludePatterns.Select(p => p.Trim()).Where(p => !string.IsNullOrEmpty(p)))
-            : null;
+        existing.ExcludeRules = updatedRules;
+        existing.ExcludeRulesVersion = 1;
+        existing.IncludeTreeGitignores = (request.IncludeTreeGitignores ?? (existing.IncludeTreeGitignores != 0)) ? 1 : 0;
 
         await store.UpdateTaskAsync(existing);
         existing.NextRunTime = await scheduler.SyncAsync(existing);
@@ -342,6 +356,90 @@ public class BackupSyncController(
         return Ok(response);
     }
 
+    [HttpPost("Excludes/PreviewImport")]
+    public IResult PreviewExcludeImport([FromBody] ExcludeRuleImportPreviewRequest request)
+    {
+        var preview = excludeRuleService.Preview(request.Content, request.Format, request.JobName);
+        return Ok(new ExcludeRuleImportPreviewResponse
+        {
+            Success = preview.Success,
+            Message = preview.Message,
+            SourceFormat = preview.SourceFormat,
+            SelectedJob = preview.SelectedJob,
+            NormalizedRules = preview.NormalizedRules,
+            RuleCount = preview.RuleCount,
+            Warnings = preview.Warnings,
+            Jobs = preview.Jobs
+        });
+    }
+
+    [HttpPost("Excludes/Test")]
+    public IResult TestExcludeRule([FromBody] TestExcludeRuleRequest request)
+        => Ok(excludeRuleService.TestPath(request));
+
+    [HttpPost("Excludes/Export")]
+    public IResult ExportExcludeRules([FromBody] ExportExcludeRulesRequest request)
+    {
+        var export = excludeRuleService.Export(request.Rules, request.Format, request.JobName);
+        return Ok(new ExportExcludeRulesResponse
+        {
+            Success = export.Success,
+            Message = export.Message,
+            Format = export.Format,
+            Filename = export.Filename,
+            Content = export.Content,
+            Warnings = export.Warnings
+        });
+    }
+
+    [HttpGet("Tasks/{id:guid}/Excludes/Export")]
+    public async Task<IResult> ExportTaskExcludes(Guid id, [FromQuery] string format = "gitignore", [FromQuery] string? jobName = null)
+    {
+        var task = await store.GetTaskByIdAsync(id);
+        if (task is null)
+        {
+            return NotFound(new MessageResponse("未找到指定任务"));
+        }
+        var export = excludeRuleService.Export(GetTaskRulesText(task), format, jobName ?? task.Name);
+        if (!export.Success)
+        {
+            return BadRequest(new MessageResponse(export.Message));
+        }
+        var contentType = export.Format == "json" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+        return Results.File(Encoding.UTF8.GetBytes(export.Content), contentType, export.Filename);
+    }
+
+    [HttpPost("Tasks/{id:guid}/Excludes/Import")]
+    public async Task<IResult> ApplyTaskExcludes(Guid id, [FromBody] ApplyTaskExcludeImportRequest request)
+    {
+        var task = await store.GetTaskByIdAsync(id);
+        if (task is null)
+        {
+            return NotFound(new MessageResponse("未找到指定任务"));
+        }
+        var preview = excludeRuleService.Preview(request.Content, request.Format, request.JobName);
+        if (!preview.Success)
+        {
+            return BadRequest(new MessageResponse(preview.Message));
+        }
+        task.ExcludeRules = preview.NormalizedRules;
+        task.ExcludeRulesVersion = 1;
+        if (request.IncludeTreeGitignores.HasValue)
+        {
+            task.IncludeTreeGitignores = request.IncludeTreeGitignores.Value ? 1 : 0;
+        }
+        await store.UpdateTaskAsync(task);
+        await operationLogger.LogAsync("导入排除规则", "备份同步", task.Name, $"格式 {preview.SourceFormat}，规则 {preview.RuleCount} 条", clientIp: HttpContext.GetClientIp());
+        return Ok(new ApplyTaskExcludeImportResponse
+        {
+            Success = true,
+            Message = "排除规则已应用并保存",
+            ExcludeRules = preview.NormalizedRules,
+            RuleCount = preview.RuleCount,
+            Warnings = preview.Warnings
+        });
+    }
+
     [HttpGet("Records")]
     public async Task<IResult> GetRecords([FromQuery] Guid? taskId, [FromQuery] string? status, [FromQuery] int? page, [FromQuery] int? pageSize)
     {
@@ -362,6 +460,35 @@ public class BackupSyncController(
         var count = await recordStore.ClearRecordsAsync(request.TaskId, request.OlderThanDays, HttpContext.RequestAborted);
         await operationLogger.LogAsync("清理备份同步记录", "备份同步", request.TaskId?.ToString() ?? "全部任务", $"清理了 {count} 条历史执行记录", clientIp: HttpContext.GetClientIp());
         return Ok(new MessageResponse($"已成功清理 {count} 条执行记录"));
+    }
+
+    private static (string Rules, string? Error) ResolveRulesForCreate(SaveBackupSyncTaskRequest request)
+    {
+        var sourceText = request.ExcludeRules
+            ?? (request.ExcludePatterns is not null
+                ? LegacyExcludePatternConverter.ToGitignore(request.ExcludePatterns)
+                : string.Empty);
+        return ExcludeRuleService.NormalizeAndValidate(sourceText);
+    }
+
+    private static (string Rules, string? Error) ResolveRulesForUpdate(SaveBackupSyncTaskRequest request, BackupSyncTask existing)
+    {
+        string? sourceText = request.ExcludeRules;
+        if (sourceText is null && request.ExcludePatterns is not null)
+        {
+            sourceText = LegacyExcludePatternConverter.ToGitignore(request.ExcludePatterns);
+        }
+        if (sourceText is null)
+        {
+            sourceText = GetTaskRulesText(existing);
+        }
+        return ExcludeRuleService.NormalizeAndValidate(sourceText);
+    }
+
+    private static string GetTaskRulesText(BackupSyncTask task)
+    {
+        if (!string.IsNullOrWhiteSpace(task.ExcludeRules)) return task.ExcludeRules!;
+        return LegacyExcludePatternConverter.ToGitignore(task.ExcludePatterns);
     }
 
     private static (bool Valid, string Message, string NormalizedCron) ValidateTask(SaveBackupSyncTaskRequest request)
@@ -421,9 +548,12 @@ public class BackupSyncController(
         KeepDays = t.KeepDays,
         KeepWeeks = t.KeepWeeks,
         KeepMonths = t.KeepMonths,
-        ExcludePatterns = string.IsNullOrWhiteSpace(t.ExcludePatterns)
-            ? []
-            : t.ExcludePatterns.Split(';', StringSplitOptions.RemoveEmptyEntries).ToList(),
+        ExcludeRules = GetTaskRulesText(t),
+        IncludeTreeGitignores = t.IncludeTreeGitignores != 0,
+        ExcludePatterns = GetTaskRulesText(t)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => !line.StartsWith('#'))
+            .ToList(),
         LastRunTime = t.LastRunTime,
         LastRunStatus = t.LastRunStatus,
         LastRunMessage = t.LastRunMessage,

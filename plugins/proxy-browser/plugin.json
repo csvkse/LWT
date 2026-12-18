@@ -1,0 +1,107 @@
+{
+  "manifestVersion": 3,
+  "id": "proxy-browser",
+  "name": "白名单反代浏览器",
+  "category": "Network",
+  "version": "0.1.0",
+  "description": "白名单站点反代浏览器：统一站点/指纹策略、一次性票据独立数据面、EgressGuard 出站校验、临时与加密持久会话存储",
+  "icon": "🧭",
+  "profile": "Resident",
+  "runtime": "Bash",
+  "entrypoint": "hooks/boot.sh",
+  "source": "package",
+  "target": "container",
+  "network": {
+    "mode": "port",
+    "port": 18098,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "extraPorts": [
+      { "name": "data", "port": 18099, "env": "PROXY_BROWSER_DATA_PORT" }
+    ]
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "proxy-browser-shell",
+        "purpose": "web",
+        "match": { "path": "/", "pathType": "Prefix", "headers": {} },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "transport": { "mode": "subpath_proxy", "bufferPolicy": "default" },
+        "security": { "auth": "platform_session" },
+        "rewrite": { "cookiePath": true, "location": true }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "白名单反代浏览器",
+    "icon": "🧭"
+  },
+  "layout": {
+    "sourceEntry": "hooks/boot.sh",
+    "targetArtifact": "lib/bridge.js",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "Interpreted",
+    "protocol": "Http",
+    "language": "sh"
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health"
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1500m",
+      "memory": "768Mi",
+      "pids": 256
+    },
+    "requests": {
+      "cpu": "100m",
+      "memory": "128Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "permissions": [
+    "network:listen",
+    "process:spawn"
+  ]
+}

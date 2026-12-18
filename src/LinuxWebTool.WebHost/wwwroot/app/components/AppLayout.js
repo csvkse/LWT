@@ -8,32 +8,35 @@ import PluginQuickDock from './plugins/PluginQuickDock.js';
 import AppIcon from './AppIcon.js';
 import MobileTabBar from './MobileTabBar.js';
 import CredentialDialog from './CredentialDialog.js';
+import NodeSwitcher from './NodeSwitcher.js';
 import ActionSheetHost from './ActionSheetHost.js';
-import { NAV_GROUPS, PRIMARY_TABS, findParentGroup, isTabActive } from '../utils/navGroups.js';
-import { getTheme, toggleTheme } from '../store/theme.js';
-
+import FilesTerminalSwitcher from './FilesTerminalSwitcher.js'; import AssistantPanel from '../assistant/AssistantPanel.js'; import SelfUpdateBanner from './SelfUpdateBanner.js';
+import FloatingActionDock from './FloatingActionDock.js'; import WorkbenchTrayHost from './WorkbenchTrayHost.js'; import GlobalTrayHost from './GlobalTrayHost.js'; import { bindFloatingActionRouter } from '../store/floatingActions.js';
+import { useLowHeightNavDock } from '../composables/useLowHeightNavDock.js';
+import { activeNode } from '../store/activeNode.js';
+import { NAV_GROUPS, PRIMARY_TABS, findParentGroup, isTabActive } from '../utils/navGroups.js'; import { getTheme, toggleTheme } from '../store/theme.js'; import { scheduleRoutePreload } from '../utils/routePreload.js';
 export default defineComponent({
   name: 'AppLayout',
-  components: { KeepAlive, ToastHost, ModalHost, CommandPalette, PluginQuickDock, AppIcon, MobileTabBar, CredentialDialog, ActionSheetHost },
+  components: { KeepAlive, ToastHost, ModalHost, CommandPalette, PluginQuickDock, AppIcon, MobileTabBar, CredentialDialog, ActionSheetHost, FilesTerminalSwitcher, AssistantPanel, FloatingActionDock, SelfUpdateBanner, WorkbenchTrayHost, GlobalTrayHost, NodeSwitcher },
   setup() {
     const route = useRoute();
     const router = useRouter();
+    const unbindFloatingActions = bindFloatingActionRouter(router);
     const isPublic = computed(() => Boolean(route.meta.public));
-
+    const isEmbed = computed(() => route.query?.embed === '1');
+    const showChrome = computed(() => !isPublic.value && !isEmbed.value);
     // 下拉菜单与移动端展开状态
     const activeMenu = ref(null);
     const mobileMenuOpen = ref(false);
     const mobileExpandedGroup = ref('');
-
     // 移动端底部导航：当前一级目的地与是否需要底部占位
     const primaryTabs = PRIMARY_TABS;
     const activeParentGroup = computed(() => findParentGroup(route.path));
-    const showBottomNav = computed(() => !isPublic.value && Boolean(activeParentGroup.value || route.path === '/'));
-
+    const showBottomNav = computed(() => showChrome.value && Boolean(activeParentGroup.value || route.path === '/'));
     // 修改凭据弹窗与全局命令面板
     const showCredential = ref(false);
     const showPalette = ref(false);
-
+    useLowHeightNavDock({ isPublic, toggleMobileMenu, openPalette: () => { showPalette.value = true; } });
     // 移动端顶栏标题：优先路由 meta.title，其次导航元数据，兜底品牌名
     const currentPageTitle = computed(() => {
       if (route.meta && route.meta.title) return route.meta.title;
@@ -47,67 +50,40 @@ export default defineComponent({
       }
       return 'LinuxWebTool';
     });
-
     function isGroupActive(group) {
       if (group.isDirect) return route.path === group.path;
       if (group.collectionPath && group.collectionPath === route.path) return true;
       return group.children ? group.children.some(c => route.path === c.path) : false;
     }
-
     // 底部导航跳转：集合型入口进入集合页，直达型进入视图
     function navigateTab(tab) {
       if (!tab) return;
       router.push(tab.path);
     }
-
     function tabActive(tab) {
       return isTabActive(tab, route.path);
     }
-
     let closeTimer = null;
-
     // 视图保活：仅缓存 meta.keepAlive 路由；token 变更（登录/退出）时销毁缓存实例，防旧账号数据残留。
     const keepAliveEpoch = ref(0);
     watch(() => auth.token, (next, prev) => { if (next !== prev) keepAliveEpoch.value += 1; });
-
-    function toggleMenu(key) {
-      if (closeTimer) {
-        clearTimeout(closeTimer);
-        closeTimer = null;
-      }
-      activeMenu.value = activeMenu.value === key ? null : key;
-    }
-
-    function openDropdown(key) {
-      if (closeTimer) {
-        clearTimeout(closeTimer);
-        closeTimer = null;
-      }
-      activeMenu.value = key;
-    }
-
+    // 切换操作节点/切回本机时递增 epoch，销毁保活缓存并强制重建当前路由视图，确保目标节点数据立即重载。
+    watch(() => activeNode.value?.id || '', (next, prev) => { if (next !== prev) keepAliveEpoch.value += 1; });
+    watch(isPublic, (pub) => { if (!pub) scheduleRoutePreload(); }, { immediate: true });
+    function toggleMenu(key) { if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; } activeMenu.value = activeMenu.value === key ? null : key; }
+    function openDropdown(key) { if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; } activeMenu.value = key; }
     function closeDropdown() {
       if (closeTimer) clearTimeout(closeTimer);
-      closeTimer = setTimeout(() => {
-        activeMenu.value = null;
-        closeTimer = null;
-      }, 300);
+      closeTimer = setTimeout(() => { activeMenu.value = null; closeTimer = null; }, 300);
     }
 
-    function closeDropdownImmediate() {
-      if (closeTimer) {
-        clearTimeout(closeTimer);
-        closeTimer = null;
-      }
-      activeMenu.value = null;
-    }
+    function closeDropdownImmediate() { if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; } activeMenu.value = null; }
 
+    let mobileBackdropPointerDown = false;
     function toggleMobileMenu() {
       mobileMenuOpen.value = !mobileMenuOpen.value;
-      if (mobileMenuOpen.value) {
-        const activeGrp = NAV_GROUPS.find((g) => !g.isDirect && isGroupActive(g));
-        mobileExpandedGroup.value = activeGrp ? activeGrp.key : 'ops';
-      }
+      mobileBackdropPointerDown = false;
+      if (mobileMenuOpen.value) { const activeGrp = NAV_GROUPS.find((g) => !g.isDirect && isGroupActive(g)); mobileExpandedGroup.value = activeGrp ? activeGrp.key : 'ops'; }
     }
 
     function toggleMobileGroup(key) {
@@ -116,6 +92,15 @@ export default defineComponent({
 
     function closeMobileMenu() {
       mobileMenuOpen.value = false;
+      mobileBackdropPointerDown = false;
+    }
+
+    function onMobileMenuBackdropPointerDown(event) { mobileBackdropPointerDown = Boolean(event && event.target === event.currentTarget); }
+
+    function onMobileMenuBackdropClick(event) {
+      const startedOnBackdrop = mobileBackdropPointerDown;
+      mobileBackdropPointerDown = false;
+      if (startedOnBackdrop && event && event.target === event.currentTarget) closeMobileMenu();
     }
 
     function openCredential() { showCredential.value = true; }
@@ -142,21 +127,18 @@ export default defineComponent({
     }
 
     onMounted(() => {
-      window.addEventListener('click', closeDropdownImmediate);
-      window.addEventListener('keydown', handleGlobalShortcut);
+      window.addEventListener('click', closeDropdownImmediate); window.addEventListener('keydown', handleGlobalShortcut);
     });
 
     onUnmounted(() => {
-      window.removeEventListener('click', closeDropdownImmediate);
-      window.removeEventListener('keydown', handleGlobalShortcut);
-      if (closeTimer) {
-        clearTimeout(closeTimer);
-        closeTimer = null;
-      }
+      unbindFloatingActions(); window.removeEventListener('click', closeDropdownImmediate); window.removeEventListener('keydown', handleGlobalShortcut);
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
     });
 
     return {
       isPublic,
+      isEmbed,
+      showChrome,
       auth,
       keepAliveEpoch,
       NAV_GROUPS,
@@ -179,6 +161,8 @@ export default defineComponent({
       toggleMobileMenu,
       toggleMobileGroup,
       closeMobileMenu,
+      onMobileMenuBackdropPointerDown,
+      onMobileMenuBackdropClick,
       showCredential,
       openCredential,
       theme,
@@ -186,8 +170,8 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="min-h-screen flex flex-col max-w-full overflow-x-clip">
-      <header v-if="!isPublic" class="sticky top-0 z-nav border-b border-line-subtle bg-surface-0/90 backdrop-blur">
+    <div class="min-h-dvh flex flex-col max-w-full overflow-x-clip">
+      <header v-if="showChrome" class="app-header sticky top-0 z-nav border-b border-line-subtle bg-surface-0/90 backdrop-blur">
         <div class="relative max-w-7xl mx-auto px-2 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-1.5 sm:gap-6">
           <!-- Logo 与标题 -->
           <router-link to="/" class="flex items-center gap-2 shrink-0 hover:opacity-90 transition-opacity">
@@ -195,8 +179,8 @@ export default defineComponent({
             <span class="hidden sm:inline font-display text-sm tracking-widest text-fg-primary font-semibold">LinuxWebTool</span>
           </router-link>
 
-          <!-- 移动端当前页面标题：视口绝对居中，避免因左右按钮宽度不对称偏移 -->
-          <span class="md:hidden absolute left-1/2 -translate-x-1/2 max-w-[46%] text-xs font-semibold text-fg-primary truncate text-center pointer-events-none">{{ currentPageTitle }}</span>
+          <!-- 移动端当前页面标题：正常 flex 占位防与右侧按钮重叠；pl-1.5 叠加 gap-1.5 形成 12px 间距 -->
+          <span class="md:hidden flex-1 min-w-0 pl-1.5 sm:pl-0 text-sm font-semibold text-fg-primary truncate">{{ currentPageTitle }}</span>
 
           <!-- 桌面端逻辑分组导航 -->
           <nav class="hidden md:flex items-center gap-1.5 flex-1 min-w-0">
@@ -257,16 +241,18 @@ export default defineComponent({
 
           <!-- 右侧用户信息与操作栏 -->
           <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0 text-sm text-fg-secondary">
-            <button type="button" class="btn btn-xs max-md:!h-9 max-md:!w-9 max-md:!p-0 flex items-center justify-center gap-1 text-fg-secondary" title="全局快速检索与启动 (Ctrl+K / Cmd+K)" aria-label="全局搜索" @click="showPalette = true">
+            <NodeSwitcher />
+            <router-link to="/settings" class="hidden sm:inline-flex btn btn-xs hit-target mobile-icon-btn items-center justify-center" title="系统设置" aria-label="系统设置"><AppIcon name="settings" :size="16" /></router-link>
+            <button type="button" class="btn btn-xs hit-target mobile-icon-btn flex items-center justify-center gap-1 text-fg-secondary" title="全局快速检索与启动 (Ctrl+K / Cmd+K)" aria-label="全局搜索" @click="showPalette = true">
               <AppIcon name="search" :size="16" />
               <span class="hidden lg:inline text-xs text-fg-secondary">快搜</span>
-              <kbd class="hidden sm:inline text-xs px-1 py-0.5 rounded bg-surface-2 border border-line-strong text-fg-secondary font-mono">K</kbd>
+              <kbd class="hidden md:inline text-xs px-1 py-0.5 rounded bg-surface-2 border border-line-strong text-fg-secondary font-mono">K</kbd>
             </button>
             <!-- 快捷工具坞在移动端收起，避免顶栏横向挤压（低频入口收敛进抽屉与底部导航） -->
             <span class="hidden md:inline-flex shrink-0"><PluginQuickDock /></span>
             <!-- 移动端抽屉菜单：收纳低频入口与账号操作 -->
-            <button type="button" class="md:hidden btn btn-xs !h-9 !w-9 !min-h-[36px] !min-w-[36px] !p-0 flex items-center justify-center" :aria-expanded="mobileMenuOpen" aria-label="更多菜单" @click.stop="toggleMobileMenu()">
-              <AppIcon :name="mobileMenuOpen ? 'close' : 'more'" :size="18" />
+            <button type="button" class="md:hidden btn btn-xs hit-target mobile-icon-btn flex items-center justify-center" :aria-expanded="mobileMenuOpen" aria-label="更多菜单" @click.stop="toggleMobileMenu()">
+              <AppIcon :name="mobileMenuOpen ? 'close' : 'more'" :size="16" />
             </button>
 
             <span class="hidden lg:inline text-xs">
@@ -283,7 +269,7 @@ export default defineComponent({
         </div>
 
       </header>
-
+      <SelfUpdateBanner v-if="!isPublic" />
       <!-- 移动端抽屉手风琴菜单：Teleport 到 body，完全覆盖视口并锁定宿主滚动 -->
       <Teleport to="body">
         <div
@@ -293,7 +279,8 @@ export default defineComponent({
           role="dialog"
           aria-modal="true"
           aria-label="菜单导航"
-          @click.self="closeMobileMenu()"
+          @pointerdown.self="onMobileMenuBackdropPointerDown($event)"
+          @click.self="onMobileMenuBackdropClick($event)"
         >
           <div class="bg-surface-0/95 border-b border-line-subtle shadow-2xl max-h-[85dvh] overflow-y-auto overscroll-contain flex flex-col">
             <!-- 紧凑标题栏：明确关闭入口 -->
@@ -365,12 +352,12 @@ export default defineComponent({
         </div>
       </Teleport>
 
-      <main class="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 py-2.5 sm:py-3.5 overflow-x-hidden" :class="{ 'mobile-tabbar-space': showBottomNav }">
+      <main class="app-main flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 py-2.5 sm:py-3.5 overflow-x-hidden">
         <router-view v-slot="{ Component, route: currentRoute }">
-          <KeepAlive :key="keepAliveEpoch" :max="4">
+          <KeepAlive :key="keepAliveEpoch" :max="16">
             <component :is="Component" v-if="currentRoute.meta.keepAlive" :key="currentRoute.name" />
           </KeepAlive>
-          <component :is="Component" v-if="!currentRoute.meta.keepAlive" />
+          <component :is="Component" v-if="!currentRoute.meta.keepAlive" :key="currentRoute.name + ':' + keepAliveEpoch" />
         </router-view>
       </main>
 
@@ -382,15 +369,18 @@ export default defineComponent({
         @navigate="navigateTab"
       />
 
-      <footer class="text-center text-xs text-fg-muted py-3 px-3">
-        LinuxWebTool · 个人 Linux 运维指令台 · 请勿暴露至公网
+      <!-- 页脚：移动端紧凑单行贴底，桌面端完整提示；存在底部导航时自动叠加 --tabbar-height -->
+      <footer v-if="showChrome" class="app-footer mt-auto border-t border-line-subtle/60 text-center text-xs text-fg-muted py-2 md:py-3 px-4" :class="{ 'mobile-tabbar-space': showBottomNav }">
+        <span class="md:hidden">LinuxWebTool · 仅限内网使用</span><span class="hidden md:inline">LinuxWebTool · 个人 Linux 运维指令台 · 请勿暴露至公网</span>
       </footer>
 
+      <FilesTerminalSwitcher :tray-hosted="true" />
+      <FloatingActionDock v-if="showChrome" /><WorkbenchTrayHost v-if="showChrome" :tray-hosted="true" /><GlobalTrayHost v-if="showChrome" @open-palette="showPalette = true" />
       <ToastHost />
       <ModalHost />
       <ActionSheetHost />
-      <CommandPalette v-if="!isPublic" :show="showPalette" :nav-groups="NAV_GROUPS" @close="showPalette = false" />
-
+      <CommandPalette v-if="showChrome" :show="showPalette" :nav-groups="NAV_GROUPS" @close="showPalette = false" />
+      <AssistantPanel v-if="showChrome" :tray-hosted="true" />
       <CredentialDialog :open="showCredential" @close="showCredential = false" />
     </div>
   `,

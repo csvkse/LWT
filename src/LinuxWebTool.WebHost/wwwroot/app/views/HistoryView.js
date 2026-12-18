@@ -19,6 +19,7 @@ export default defineComponent({
     const workflowId = ref(route.query.workflowId || '');
     const batchId = ref(route.query.batchId || '');
     const detail = ref(null);
+    const showMobileTools = ref(false);
     const query = reactive({ page: 1, pageSize: 20, source: '', status: '', keyword: '' });
 
     async function load() {
@@ -132,14 +133,34 @@ export default defineComponent({
     onMounted(load);
 
     return {
-      items, total, loading, query, taskId, workflowId, batchId, detail, load, search, clearTaskFilter, clearWorkflowFilter, clearBatchFilter, clearFilters, clearAll, clearOld,
+      items, total, loading, query, taskId, workflowId, batchId, detail, showMobileTools, load, search, clearTaskFilter, clearWorkflowFilter, clearBatchFilter, clearFilters, clearAll, clearOld,
       copyDetail, goPage, totalPages,
       SOURCE_OPTIONS, STATUS_OPTIONS, formatTime, formatDuration, sourceMeta, statusMeta,
     };
   },
   template: `
     <div class="flex flex-col gap-4">
-      <div class="panel p-3 flex flex-wrap items-center gap-2">
+      <!-- 移动端单行工具栏：搜索 + 查询 + 筛选折叠 -->
+      <div class="md:hidden panel mobile-toolbar" data-testid="history-mobile-toolbar">
+        <input class="input flex-1 min-w-0" v-model="query.keyword" placeholder="搜索名称 / 指令…" aria-label="搜索执行历史" @keyup.enter="search()" />
+        <button class="btn btn-xs btn-primary hit-target shrink-0" @click="search()">查询</button>
+        <button type="button" class="btn btn-xs hit-target shrink-0 inline-flex items-center gap-1 whitespace-nowrap" :class="showMobileTools ? '!border-action/50 text-action-soft bg-action/10' : ''" :aria-expanded="showMobileTools ? 'true' : 'false'" aria-controls="history-mobile-filters" @click="showMobileTools = !showMobileTools">
+          <AppIcon name="sliders" :size="14" /><span>筛选</span>
+          <AppIcon :name="showMobileTools ? 'chevron-up' : 'chevron-down'" :size="14" />
+        </button>
+      </div>
+      <div v-if="showMobileTools" id="history-mobile-filters" class="md:hidden panel p-2 flex flex-wrap items-center gap-1.5">
+        <select class="input flex-1 min-w-[7rem]" v-model="query.source" aria-label="来源筛选">
+          <option v-for="opt in SOURCE_OPTIONS" :key="opt.label" :value="opt.value">{{ opt.label }}</option>
+        </select>
+        <select class="input flex-1 min-w-[7rem]" v-model="query.status" aria-label="状态筛选">
+          <option v-for="opt in STATUS_OPTIONS" :key="opt.label" :value="opt.value">{{ opt.label }}</option>
+        </select>
+        <button class="btn btn-xs hit-target" @click="clearFilters()">重置</button>
+        <button class="btn btn-xs hit-target btn-danger" @click="clearOld()">清理 7 天前</button>
+        <button class="btn btn-xs hit-target btn-danger" @click="clearAll()">清空全部</button>
+      </div>
+      <div class="hidden md:flex panel p-3 flex-wrap items-center gap-2">
         <select class="input !w-28" v-model="query.source">
           <option v-for="opt in SOURCE_OPTIONS" :key="opt.label" :value="opt.value">{{ opt.label }}</option>
         </select>
@@ -164,7 +185,7 @@ export default defineComponent({
         </div>
       </div>
 
-      <div class="panel overflow-x-auto">
+      <div class="hidden md:block panel overflow-x-auto">
         <table class="data-table min-w-[62rem]">
           <thead>
             <tr>
@@ -185,8 +206,8 @@ export default defineComponent({
               <td class="whitespace-nowrap text-fg-secondary text-xs">{{ formatTime(item.startTime) }}</td>
               <td><span class="badge" :class="sourceMeta(item.source).class">{{ sourceMeta(item.source).label }}</span></td>
               <td class="whitespace-nowrap text-xs">
-                <span v-if="item.targetType === 1" class="badge border-action/50 text-action-soft" :title="'远端主机 ID: ' + (item.targetHostId || '')">🌐 {{ item.targetHostName || item.targetHostId || '远端主机' }}</span>
-                <span v-else class="badge border-line-strong/50 text-fg-secondary">🖥️ 本地</span>
+                <span v-if="item.targetType === 1" class="badge border-action/50 text-action-soft max-w-[12rem] min-w-0" :title="'远端主机 ID: ' + (item.targetHostId || '')"><AppIcon name="globe" :size="12" /><span class="truncate">{{ item.targetHostName || item.targetHostId || '远端主机' }}</span></span>
+                <span v-else class="badge border-line-strong/50 text-fg-secondary"><AppIcon name="server" :size="12" /> 本地</span>
               </td>
               <td class="text-fg-primary font-medium">{{ item.commandName }}</td>
               <td class="max-w-[16rem] truncate font-mono text-xs text-action-soft" :title="item.commandText">{{ item.commandText }}</td>
@@ -203,6 +224,24 @@ export default defineComponent({
         </table>
       </div>
 
+      <!-- 移动端执行历史卡片：无横向滚动 -->
+      <div class="md:hidden flex flex-col gap-2 list-viewport" data-testid="history-mobile-list">
+        <div v-if="!items.length && !loading" class="panel p-6 text-center text-fg-muted text-xs">没有执行记录</div>
+        <button v-for="item in items" :key="item.id" type="button" class="panel p-3 flex flex-col gap-1.5 text-left min-w-0" @click="detail = item">
+          <div class="flex items-center justify-between gap-2 min-w-0">
+            <span class="font-medium text-fg-primary truncate">{{ item.commandName }}</span>
+            <span class="badge shrink-0" :class="statusMeta(item.status).class">{{ statusMeta(item.status).label }}</span>
+          </div>
+          <div class="font-mono text-xs text-action-soft truncate">{{ item.commandText }}</div>
+          <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
+            <span class="badge" :class="sourceMeta(item.source).class">{{ sourceMeta(item.source).label }}</span>
+            <span>{{ formatTime(item.startTime) }}</span>
+            <span>{{ formatDuration(item.durationMs) }}</span>
+            <span>exit {{ item.exitCode ?? '—' }}</span>
+          </div>
+        </button>
+      </div>
+
       <div class="flex items-center justify-between text-sm text-fg-muted">
         <span>共 {{ total }} 条</span>
         <div class="flex items-center gap-2">
@@ -217,16 +256,16 @@ export default defineComponent({
           <div class="flex items-center gap-2 mb-3 flex-wrap">
             <h3 class="font-display text-base text-action-soft truncate min-w-0 max-w-xs" :title="detail.commandName">{{ detail.commandName }}</h3>
             <span class="badge shrink-0" :class="sourceMeta(detail.source).class">{{ sourceMeta(detail.source).label }}</span>
-            <span v-if="detail.targetType === 1" class="badge shrink-0 border-action/50 text-action-soft">🌐 {{ detail.targetHostName || detail.targetHostId || '远端主机' }}</span>
-            <span v-else class="badge shrink-0 border-line-strong/50 text-fg-secondary">🖥️ 本地</span>
+            <span v-if="detail.targetType === 1" class="badge shrink-0 border-action/50 text-action-soft max-w-[12rem] min-w-0"><AppIcon name="globe" :size="12" /><span class="truncate">{{ detail.targetHostName || detail.targetHostId || '远端主机' }}</span></span>
+            <span v-else class="badge shrink-0 border-line-strong/50 text-fg-secondary"><AppIcon name="server" :size="12" /> 本地</span>
             <span v-if="detail.batchId" class="badge shrink-0 border-info/50 text-info">批次: {{ detail.batchId.slice(0, 10) }}… (步 {{ detail.stepOrder }})</span>
             <span v-if="detail.workflowId" class="badge shrink-0 border-accent/50 text-accent-soft">工作流: {{ detail.workflowId.slice(0, 8) }}…</span>
             <span class="badge shrink-0" :class="statusMeta(detail.status).class">{{ statusMeta(detail.status).label }}</span>
             <span class="text-xs text-fg-muted shrink-0">{{ formatTime(detail.startTime) }} · exit {{ detail.exitCode ?? '—' }} · {{ formatDuration(detail.durationMs) }} · by {{ detail.triggerBy }}</span>
             <button class="btn btn-xs ml-auto shrink-0" @click="detail = null" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
-          <div v-if="detail.skipReason" class="border border-warning/50 bg-warning/10 text-warning text-xs rounded-lg p-2.5 mb-3 font-mono">
-            ⚠️ 任务跳过原因：{{ detail.skipReason }}
+          <div v-if="detail.skipReason" class="border border-warning/50 bg-warning/10 text-warning text-xs rounded-lg p-2.5 mb-3 font-mono flex items-start gap-1.5">
+            <AppIcon class="shrink-0 mt-0.5" name="alert" :size="14" /><span>任务跳过原因：{{ detail.skipReason }}</span>
           </div>
           <div class="font-mono text-xs text-fg-secondary border border-line-subtle rounded-lg px-3 py-2 mb-3 break-all">{{ detail.commandText }}</div>
           <div class="output-block max-h-72 overflow-y-auto whitespace-pre-wrap break-all">{{ detail.output || '(无标准输出)' }}</div>

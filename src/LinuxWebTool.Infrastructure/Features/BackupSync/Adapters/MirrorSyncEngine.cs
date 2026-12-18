@@ -27,7 +27,8 @@ public class MirrorSyncEngine(ILogger<MirrorSyncEngine> logger)
         SyncDirection direction,
         DeleteHandling deleteHandling,
         int trashRetentionDays,
-        IReadOnlyList<string>? excludePatterns,
+        string? excludeRules,
+        bool includeTreeGitignores = false,
         IBackupProgressReporter? progressReporter = null,
         CancellationToken ct = default)
     {
@@ -48,14 +49,13 @@ public class MirrorSyncEngine(ILogger<MirrorSyncEngine> logger)
 
         var sourceDir = new DirectoryInfo(sourcePath);
         var targetDir = new DirectoryInfo(targetPath);
-        var normalizedExcludes = ExcludePatternMatcher.NormalizePatterns(excludePatterns);
 
         var todayTrashDirName = $".lwt_trash_{DateTime.Now:yyyyMMdd}";
         var trashBaseDir = Path.Combine(targetPath, todayTrashDirName);
 
         // 1. 源到目标：增量同步新增与修改的文件（使用目录级剪枝跳过排除子树）
         progressReporter?.UpdatePhase(BackupExecutionPhase.Scanning, "正在扫描源目录并计算比对差异...");
-        var sourceFiles = await Task.Run(() => ExcludePatternMatcher.EnumerateFilesWithPruning(sourceDir, sourcePath, normalizedExcludes, ct), ct);
+        var sourceFiles = await Task.Run(() => ExcludeRuleEngine.EnumerateFilesWithPruning(sourceDir, sourcePath, excludeRules, includeTreeGitignores, ct), ct);
 
         progressReporter?.SetTotalScanTarget(sourceFiles.Count, 0);
         progressReporter?.UpdatePhase(BackupExecutionPhase.Transferring, "正在镜像复制变动数据...");
@@ -153,8 +153,10 @@ public class MirrorSyncEngine(ILogger<MirrorSyncEngine> logger)
             progressReporter?.UpdatePhase(BackupExecutionPhase.CleaningTarget, "正在比对并清理目标端差异文件...");
             await Task.Run(() =>
             {
-                var targetExcludes = new List<string>(normalizedExcludes) { ".lwt_trash*" };
-                var targetFiles = ExcludePatternMatcher.EnumerateFilesWithPruning(targetDir, targetPath, targetExcludes, ct);
+                var targetRules = string.IsNullOrWhiteSpace(excludeRules)
+                    ? ".lwt_trash*/"
+                    : excludeRules + "\n.lwt_trash*/";
+                var targetFiles = ExcludeRuleEngine.EnumerateFilesWithPruning(targetDir, targetPath, targetRules, includeTreeGitignores: false, ct);
 
                 foreach (var tf in targetFiles)
                 {

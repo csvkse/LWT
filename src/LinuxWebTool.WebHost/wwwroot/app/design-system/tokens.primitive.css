@@ -119,6 +119,7 @@
   --radius-pill: 999px;
 
   /* ---------- 控件与布局尺寸 ---------- */
+  --control-compact: 32px;
   --control-sm: 28px;
   --control-md: 36px;
   --control-lg: 44px;
@@ -152,4 +153,24 @@
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45);
   --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
   --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.6);
+}
+
+/* ---------- 移动端控件与密度令牌（Mobile Design Tokens） ----------
+ * 断点与 Tailwind / shell.css 保持一致：≤767px 视为移动端。
+ * 视觉高度克制在 36/32px 档，触控热区由 .hit-target 伪元素或无间隙工具栏承担，
+ * 不再用 44px 把按钮撑成笨重方砖。 */
+@media (max-width: 767px) {
+  :root {
+    --mobile-control-h: 36px;
+    --mobile-control-h-sm: 32px;
+    --mobile-control-px: 10px;
+    --mobile-control-font: 13px;
+    --mobile-btn-gap: 6px;
+    --mobile-radius-control: var(--radius-md);
+    --mobile-toolbar-pad: 6px 8px;
+    --mobile-toolbar-gap: 6px;
+    --mobile-card-pad: 12px;
+    --mobile-section-gap: 12px;
+    --mobile-hit-inflate: 6px;
+  }
 }

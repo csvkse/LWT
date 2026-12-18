@@ -338,17 +338,20 @@ test('DSH-23: the projected LWT_WORKSPACES_ROOT wins over a stale persisted valu
   }
 });
 
-test('DSH-24: HOME follows the workspaces root while dsh state stays in DSH_HOME', () => {
+test('DSH-24: HOME stays isolated in dshHome while LWT_WORKSPACES_ROOT carries the workspace root', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-home-root-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-home-state-'));
   try {
     const env = service.buildEnv({ workspacesRoot: root, dshHome: home }, {});
-    assert.strictEqual(env.HOME, root);
-    assert.strictEqual(env.USERPROFILE, root);
+    assert.strictEqual(env.HOME, home);
+    assert.strictEqual(env.USERPROFILE, home);
     assert.strictEqual(env.DSH_HOME, home);
+    assert.strictEqual(env.LWT_WORKSPACES_ROOT, root);
     assert.strictEqual(env.XDG_CONFIG_HOME, path.join(home, '.config'));
     assert.strictEqual(env.XDG_DATA_HOME, path.join(home, '.local', 'share'));
-    for (const key of ['DSH_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
+    for (const key of ['HOME', 'USERPROFILE', 'DSH_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
+      assert.notStrictEqual(path.resolve(env[key]), path.resolve(root),
+        `${key} must not point at the workspaces root`);
       assert.ok(!path.resolve(env[key]).startsWith(path.resolve(root) + path.sep),
         `${key} must not live inside the workspaces root`);
     }
@@ -385,15 +388,35 @@ test('DSH-25: a missing projection falls back to the volume and warns about it',
   }
 });
 
-test('DSH-26: workspacesRoot is restart-gated and HOME is not a volume sibling', () => {
+test('DSH-26: workspacesRoot is restart-gated, HOME is isolated in dshHome, and directory picker patch is idempotent', () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../plugin.json'), 'utf8'));
   const property = manifest.configSchema.properties.workspacesRoot;
   assert.strictEqual(property['x-restart-required'], true);
 
   const serviceSource = fs.readFileSync(path.resolve(__dirname, '../lib/service.js'), 'utf8');
-  assert.ok(!/path\.join\([^)]*'\.\.'[^)]*'home'/.test(serviceSource),
-    'HOME must not be derived from a volume sibling directory');
-  assert.match(serviceSource, /HOME:\s*config\.workspacesRoot/);
+  assert.match(serviceSource, /HOME:\s*dshHome/);
+  assert.ok(!/HOME:\s*config\.workspacesRoot/.test(serviceSource),
+    'HOME must not point to config.workspacesRoot');
+  assert.match(serviceSource, /LWT_WORKSPACES_ROOT:\s*config\.workspacesRoot/);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-picker-patch-'));
+  try {
+    const pickerDir = path.join(tmpRoot, 'node_modules', '@deepseek-ai', 'dsh-host-directory-picker-browse', 'lib');
+    fs.mkdirSync(pickerDir, { recursive: true });
+    const pickerFile = path.join(pickerDir, 'index.js');
+    fs.writeFileSync(pickerFile, 'async list(path, signal) {\n\tconst home = homedir();\n\treturn home;\n}\n', 'utf8');
+
+    const first = service.patchDirectoryPicker(tmpRoot);
+    assert.strictEqual(first.patched, true);
+    const patchedContent = fs.readFileSync(pickerFile, 'utf8');
+    assert.match(patchedContent, /process\.env\.LWT_WORKSPACES_ROOT/);
+
+    const second = service.patchDirectoryPicker(tmpRoot);
+    assert.strictEqual(second.patched, false);
+    assert.strictEqual(second.alreadyPatched, true);
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
 });
 
 test('DSH-27: a stale volume fallback is upgraded without the projection being injected yet', () => {

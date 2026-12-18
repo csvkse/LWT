@@ -6,6 +6,8 @@ using LinuxWebTool.Infrastructure.Features.Logging;
 using LinuxWebTool.Infrastructure.Features.Security.Adapters;
 using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
 using LinuxWebTool.Infrastructure.Shared.Support;
+using LinuxWebTool.WebHost.Features.Files.Routes;
+using LinuxWebTool.WebHost.Features.Files.Services;
 using LinuxWebTool.WebHost.Shared.Routes;
 using Directory = System.IO.Directory;
 
@@ -96,7 +98,7 @@ public sealed class HostPiercingFileSystemAdapter(
             return Results.Json(new MessageResponse($"读取宿主目录失败：{ex.Message}"), statusCode: StatusCodes.Status500InternalServerError);
         }
 
-        return Results.Ok(new FileListResponse(normalized, Parent(normalized), Name(normalized), normalized == "/", entries, false, TargetId));
+        return Results.Ok(new FileListResponse(normalized, Parent(normalized), Name(normalized), normalized == "/", entries, false, TargetId, IsHostReadOnly(normalized)));
     }
 
     public async Task<IResult> ReadContentAsync(string path, HttpContext httpContext, CancellationToken ct = default)
@@ -136,6 +138,53 @@ public sealed class HostPiercingFileSystemAdapter(
 
         var content = await System.IO.File.ReadAllTextAsync(physicalPath, Encoding.UTF8, ct);
         return Results.Ok(new FileContentResponse(normalized, info.Name, info.Length, content));
+    }
+
+    public Task<IResult> ReadContentAsync(string path, HttpContext httpContext, string mode, long offset, int maxBytes, CancellationToken ct = default)
+        => ReadContentAsync(path, httpContext, mode, offset, maxBytes, "auto", ct);
+
+    public async Task<IResult> ReadContentAsync(string path, HttpContext httpContext, string mode, long offset, int maxBytes, string encoding, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        if (!TryNormalize(path, out var normalized, out var failure)) return failure!;
+        var (allowed, scopeErr) = await CheckFileAccessAsync(normalized, isWrite: false, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(scopeErr!), statusCode: StatusCodes.Status403Forbidden);
+
+        if (HostPathResolver.IsPseudoOrSpecialFileSystem(normalized) && normalized.StartsWith("/dev/", StringComparison.Ordinal))
+        {
+            return Results.BadRequest(new ReadFileErrorResponse("宿主特殊设备节点禁止以文本方式查看", false, true));
+        }
+
+        var physicalPath = HostPathResolver.ResolvePhysicalPath(normalized);
+        if (!System.IO.File.Exists(physicalPath))
+        {
+            return Results.NotFound(new MessageResponse($"宿主文件不存在：{normalized}"));
+        }
+
+        var info = new System.IO.FileInfo(physicalPath);
+        return await ContainerFileSystemAdapter.ReadChunkAsync(normalized, info.Name, physicalPath, info.Length, mode, offset, maxBytes, encoding, ct);
+    }
+
+    public async Task<IResult> DownloadAsync(string path, HttpContext httpContext, bool inline, CancellationToken ct = default)
+    {
+        if (!inline) return await DownloadAsync(path, httpContext, ct);
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        if (!TryNormalize(path, out var normalized, out var failure)) return failure!;
+        var (allowed, scopeErr) = await CheckFileAccessAsync(normalized, isWrite: false, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(scopeErr!), statusCode: StatusCodes.Status403Forbidden);
+        httpContext.Response.Headers.CacheControl = "private, no-cache";
+
+        if (HostPathResolver.IsPseudoOrSpecialFileSystem(normalized))
+        {
+            return Results.BadRequest(new MessageResponse("宿主虚拟伪文件系统禁止读取"));
+        }
+
+        var physicalPath = HostPathResolver.ResolvePhysicalPath(normalized);
+        if (System.IO.File.Exists(physicalPath))
+        {
+            return Results.File(physicalPath, ContainerFileSystemAdapter.ResolveInlineMimeType(normalized), enableRangeProcessing: true);
+        }
+        return await DownloadAsync(path, httpContext, ct);
     }
 
     public async Task<IResult> WriteContentAsync(string path, string? content, HttpContext httpContext, CancellationToken ct = default)
@@ -303,6 +352,207 @@ public sealed class HostPiercingFileSystemAdapter(
         await operationLogger.LogAsync("上传宿主文件", "文件管理", fileName, normalized, clientIp: httpContext.GetClientIp());
         return Results.Ok(new UploadFileResponse("已上传", targetVirtual));
     }
+
+    private const string HostMountInfoPath = "/proc/1/mountinfo";
+    private const string ReadOnlyMountMessage = "当前路径位于只读 (ro) 挂载点，禁止写入";
+
+    private static bool IsHostReadOnly(string normalizedPath) =>
+        ReadOnlyMountDetector.IsReadOnlyPath(normalizedPath, HostMountInfoPath);
+
+    private static string ToVirtualPhysical(string physical) =>
+        FileOperationService.PhysicalToVirtual(physical, HostPathResolver.HostProcRoot);
+
+    public async Task<IResult> CopyAsync(FileTransferRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        try
+        {
+            var normalizedSources = NormalizePaths(request.SourcePaths);
+            if (normalizedSources.Failure is not null) return normalizedSources.Failure;
+            if (!TryNormalize(request.DestinationDirectory, out var destination, out var destFailure)) return destFailure!;
+
+            foreach (var source in normalizedSources.Paths)
+            {
+                var (allowed, error) = await CheckFileAccessAsync(source, isWrite: false, httpContext);
+                if (!allowed) return ForbiddenMessage(error);
+            }
+            var (destAllowed, destError) = await CheckFileAccessAsync(destination, isWrite: true, httpContext);
+            if (!destAllowed) return ForbiddenMessage(destError);
+            if (HostCriticalPathGuard.IsProtected(destination, isDestructiveOperation: true, out var guardReason))
+                return BadRequestMessage(guardReason!);
+            foreach (var path in normalizedSources.Paths.Append(destination))
+                if (IsHostReadOnly(path)) return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+
+            var sourcePhysicals = normalizedSources.Paths.Select(HostPathResolver.ResolvePhysicalPath).ToList();
+            var response = await FileOperationService.CopyAsync(
+                sourcePhysicals, HostPathResolver.ResolvePhysicalPath(destination), request.ConflictPolicy, ToVirtualPhysical, ct);
+            await operationLogger.LogAsync("复制宿主文件", "文件管理", string.Join(", ", normalizedSources.Paths.Select(Name)), destination, clientIp: httpContext.GetClientIp());
+            return FileOperationService.OkResult(response);
+        }
+        catch (Exception ex)
+        {
+            return FileOperationService.MapException(ex);
+        }
+    }
+
+    public async Task<IResult> MoveAsync(FileTransferRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        try
+        {
+            var normalizedSources = NormalizePaths(request.SourcePaths);
+            if (normalizedSources.Failure is not null) return normalizedSources.Failure;
+            if (!TryNormalize(request.DestinationDirectory, out var destination, out var destFailure)) return destFailure!;
+
+            foreach (var source in normalizedSources.Paths)
+            {
+                var (allowed, error) = await CheckFileAccessAsync(source, isWrite: true, httpContext);
+                if (!allowed) return ForbiddenMessage(error);
+                if (HostCriticalPathGuard.IsProtected(source, isDestructiveOperation: true, out var guardSource))
+                    return BadRequestMessage(guardSource!);
+            }
+            var (destAllowed, destError) = await CheckFileAccessAsync(destination, isWrite: true, httpContext);
+            if (!destAllowed) return ForbiddenMessage(destError);
+            if (HostCriticalPathGuard.IsProtected(destination, isDestructiveOperation: true, out var guardDest))
+                return BadRequestMessage(guardDest!);
+            foreach (var path in normalizedSources.Paths.Append(destination))
+                if (IsHostReadOnly(path)) return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+
+            var sourcePhysicals = normalizedSources.Paths.Select(HostPathResolver.ResolvePhysicalPath).ToList();
+            var response = await FileOperationService.MoveAsync(
+                sourcePhysicals, HostPathResolver.ResolvePhysicalPath(destination), request.ConflictPolicy, ToVirtualPhysical, ct);
+            await operationLogger.LogAsync("移动宿主文件", "文件管理", string.Join(", ", normalizedSources.Paths.Select(Name)), destination, clientIp: httpContext.GetClientIp());
+            return FileOperationService.OkResult(response);
+        }
+        catch (Exception ex)
+        {
+            return FileOperationService.MapException(ex);
+        }
+    }
+
+    public async Task<IResult> LinkAsync(FileLinkRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        try
+        {
+            if (!TryNormalize(request.SourcePath, out var source, out var sourceFailure)) return sourceFailure!;
+            if (!TryNormalize(request.DestinationPath, out var destination, out var destFailure)) return destFailure!;
+
+            var (sourceAllowed, sourceError) = await CheckFileAccessAsync(source, isWrite: false, httpContext);
+            if (!sourceAllowed) return ForbiddenMessage(sourceError);
+            var (destAllowed, destError) = await CheckFileAccessAsync(destination, isWrite: true, httpContext);
+            if (!destAllowed) return ForbiddenMessage(destError);
+            if (HostCriticalPathGuard.IsProtected(source, isDestructiveOperation: true, out var guardSource))
+                return BadRequestMessage(guardSource!);
+            if (HostCriticalPathGuard.IsProtected(destination, isDestructiveOperation: true, out var guardDest))
+                return BadRequestMessage(guardDest!);
+            if (IsHostReadOnly(source) || IsHostReadOnly(destination))
+                return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+
+            var created = FileOperationService.CreateLink(
+                HostPathResolver.ResolvePhysicalPath(source), HostPathResolver.ResolvePhysicalPath(destination), request.LinkKind, source);
+            await operationLogger.LogAsync("创建宿主链接", "文件管理", $"{Name(source)} -> {Name(destination)}", Parent(destination), clientIp: httpContext.GetClientIp());
+            return Results.Ok(new CreateFileResponse("已创建链接", ToVirtualPhysical(created)));
+        }
+        catch (Exception ex)
+        {
+            return FileOperationService.MapException(ex);
+        }
+    }
+
+    public async Task<IResult> ExtractArchiveAsync(ArchiveExtractRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        try
+        {
+            if (!TryNormalize(request.ArchivePath, out var archive, out var archiveFailure)) return archiveFailure!;
+            string? destinationVirtual = null;
+            if (!string.IsNullOrWhiteSpace(request.DestinationDirectory))
+            {
+                if (!TryNormalize(request.DestinationDirectory, out var normalizedDest, out var destFailure)) return destFailure!;
+                destinationVirtual = normalizedDest;
+            }
+
+            var baseVirtual = destinationVirtual ?? Parent(archive) ?? "/";
+            var destVirtual = request.CreateSubfolder
+                ? Join(baseVirtual, ArchivePathGuard.StripArchiveExtension(Name(archive)))
+                : baseVirtual;
+
+            var (readAllowed, readError) = await CheckFileAccessAsync(archive, isWrite: false, httpContext);
+            if (!readAllowed) return ForbiddenMessage(readError);
+            var (writeAllowed, writeError) = await CheckFileAccessAsync(destVirtual, isWrite: true, httpContext);
+            if (!writeAllowed) return ForbiddenMessage(writeError);
+            if (HostCriticalPathGuard.IsProtected(destVirtual, isDestructiveOperation: true, out var guardReason))
+                return BadRequestMessage(guardReason!);
+            if (IsHostReadOnly(archive) || IsHostReadOnly(destVirtual))
+                return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+
+            var archivePhysical = HostPathResolver.ResolvePhysicalPath(archive);
+            var destPhysical = destinationVirtual is null ? null : HostPathResolver.ResolvePhysicalPath(destinationVirtual);
+            var response = await FileOperationService.ExtractArchiveAsync(
+                archivePhysical, destPhysical, request.CreateSubfolder, request.ConflictPolicy, request.EntryPaths, ToVirtualPhysical, ct);
+            await operationLogger.LogAsync("解压宿主压缩包", "文件管理", Name(archive), destVirtual, clientIp: httpContext.GetClientIp());
+            return FileOperationService.OkResult(response);
+        }
+        catch (Exception ex)
+        {
+            return FileOperationService.MapException(ex);
+        }
+    }
+
+    public async Task<IResult> CompressAsync(ArchiveCompressRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        try
+        {
+            var normalizedSources = NormalizePaths(request.SourcePaths);
+            if (normalizedSources.Failure is not null) return normalizedSources.Failure;
+
+            var destVirtual = FileOperationService.ResolveDefaultArchiveVirtualPath(normalizedSources.Paths, request.Format, request.DestinationPath);
+            if (!TryNormalize(destVirtual, out var destination, out var destFailure)) return destFailure!;
+
+            foreach (var source in normalizedSources.Paths)
+            {
+                var (allowed, error) = await CheckFileAccessAsync(source, isWrite: false, httpContext);
+                if (!allowed) return ForbiddenMessage(error);
+            }
+            var (writeAllowed, writeError) = await CheckFileAccessAsync(destination, isWrite: true, httpContext);
+            if (!writeAllowed) return ForbiddenMessage(writeError);
+            if (HostCriticalPathGuard.IsProtected(destination, isDestructiveOperation: true, out var guardReason))
+                return BadRequestMessage(guardReason!);
+            foreach (var path in normalizedSources.Paths.Append(destination))
+                if (IsHostReadOnly(path)) return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+
+            var sourcePhysicals = normalizedSources.Paths.Select(HostPathResolver.ResolvePhysicalPath).ToList();
+            await FileOperationService.CompressAsync(
+                sourcePhysicals, HostPathResolver.ResolvePhysicalPath(destination), request.Format, request.CompressionLevel, request.IncludeSymlinks, ct);
+            await operationLogger.LogAsync("压缩宿主文件", "文件管理", Name(destination), Parent(destination), clientIp: httpContext.GetClientIp());
+            return Results.Ok(new CreateFileResponse("已压缩", destination));
+        }
+        catch (Exception ex)
+        {
+            return FileOperationService.MapException(ex);
+        }
+    }
+
+    private (List<string> Paths, IResult? Failure) NormalizePaths(string[]? inputs)
+    {
+        if (inputs is null || inputs.Length == 0)
+            return ([], FileOperationService.ErrorResult(FileOperationException.BadRequest("缺少源路径")));
+        var paths = new List<string>(inputs.Length);
+        foreach (var input in inputs)
+        {
+            if (!TryNormalize(input, out var normalized, out var failure)) return ([], failure);
+            paths.Add(normalized);
+        }
+        return (paths, null);
+    }
+
+    private static IResult BadRequestMessage(string message, int statusCode = StatusCodes.Status400BadRequest) =>
+        Results.Json(new MessageResponse(message), statusCode: statusCode);
+
+    private static IResult ForbiddenMessage(string? error) =>
+        Results.Json(new MessageResponse(error ?? "无权限访问该路径"), statusCode: StatusCodes.Status403Forbidden);
 
     public async Task<IResult> DownloadAsync(string path, HttpContext httpContext, CancellationToken ct = default)
     {

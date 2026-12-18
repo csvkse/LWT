@@ -1,5 +1,6 @@
 using LinuxWebTool.Infrastructure.Features.Scheduling.Adapters;
 using LinuxWebTool.Infrastructure.Features.Workflows.Adapters;
+using LinuxWebTool.WebHost.Features.Nodes;
 using LinuxWebTool.WebHost.MinimalApi;
 using LinuxWebTool.Infrastructure.Features.RemoteHost.Security;
 using LinuxWebTool.Infrastructure.Features.RemoteHost.Adapters;
@@ -9,7 +10,9 @@ using Yarp.ReverseProxy.Configuration;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.AspNetCore.OpenApi;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.OpenApi;
+using System.IO.Compression;
 
 namespace LinuxWebTool.WebHost.Composition;
 
@@ -24,6 +27,15 @@ public static class ServiceCollectionExtensions
         // 持久化数据根目录（SQLite / admin.json / jwt 密钥 / logs 聚合于此，Data:Directory 可改）
         var dataPaths = new DataPaths(configuration, builder.Environment);
         builder.Services.AddSingleton(dataPaths);
+
+        // 代理节点部署模式 / 节点身份 / 局域网轻量指纹发现
+        var agentNodeOptions = AgentNodeOptions.FromConfiguration(configuration);
+        builder.Services.AddSingleton(agentNodeOptions);
+        builder.Services.AddSingleton<AgentNodeIdentity>();
+        if (agentNodeOptions.DiscoveryEnabled)
+        {
+            builder.Services.AddHostedService<LanDiscoveryResponderService>();
+        }
 
         // 文件日志（程序日志 + 调试日志），相对目录锚定到数据目录
         builder.Logging.AddFileLogging(configuration, dataPaths);
@@ -50,6 +62,13 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<BackupSyncRecordStore>();
         builder.Services.AddSingleton<RemoteHostStore>();
         builder.Services.AddSingleton<HostCredentialProtector>();
+        builder.Services.AddSingleton<ManagedNodeStore>();
+        builder.Services.AddSingleton<ManagedNodeProbeService>();
+        builder.Services.AddSingleton<ILanDiscoveryTransport, LanDiscoveryTransport>();
+        builder.Services.AddSingleton<LanNodeScanner>();
+        builder.Services.AddSingleton<ManagedNodeProxyForwarder>();
+        builder.Services.AddSingleton<NodeOpsConfirmService>();
+        builder.Services.AddSingleton<NodeOpsService>();
         builder.Services.AddSingleton<RemoteHostClientFactory>();
         builder.Services.AddSingleton<RemoteTerminalSessionManager>();
         builder.Services.AddSingleton<RemoteFileSystemSessionPool>();
@@ -67,6 +86,7 @@ public static class ServiceCollectionExtensions
         // SMB / WebDAV / SFTP / S3 挂载管理
         builder.Services.AddSingleton<MountOperationCoordinator>();
         builder.Services.AddSingleton<SmbMountStore>();
+        builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Services.FileFavoriteStore>();
         builder.Services.AddSingleton<SmbMountService>();
         builder.Services.AddSingleton<ISmbMountOperations>(sp => sp.GetRequiredService<SmbMountService>());
         builder.Services.AddSingleton<SmbMountRuntimeProbe>();
@@ -78,6 +98,10 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<SshHostKeyProbe>();
         builder.Services.AddSingleton<MountBackendCatalog>();
         builder.Services.AddSingleton<MountStateMachineService>();
+        builder.Services.AddSingleton<IMountOptionAdapter, SmbMountOptionAdapter>();
+        builder.Services.AddSingleton<IMountOptionAdapter, WebDavMountOptionAdapter>();
+        builder.Services.AddSingleton<IMountOptionAdapter, SftpMountOptionAdapter>();
+        builder.Services.AddSingleton<IMountOptionAdapter, S3MountOptionAdapter>();
         builder.Services.AddSingleton<SmbDirectoryReader>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<MountStateMachineService>());
 
@@ -108,8 +132,44 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.ISystemdUnitCategorizer, LinuxWebTool.Infrastructure.Features.Services.Adapters.Systemd.SystemdUnitCategorizer>();
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IServiceEnvironmentDetector, LinuxWebTool.Infrastructure.Features.Services.Detectors.ServiceEnvironmentDetector>();
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.ISystemdServiceAdapter, LinuxWebTool.Infrastructure.Features.Services.Adapters.Systemd.SystemdServiceAdapter>();
-        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IDockerEngineAdapter, LinuxWebTool.Infrastructure.Features.Services.Adapters.Docker.DockerEngineAdapter>();
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IDockerEngineAdapter>(sp =>
+            new LinuxWebTool.Infrastructure.Features.Services.Adapters.Docker.DockerEngineAdapter(
+                sp.GetRequiredService<IShellExecutor>(),
+                sp.GetRequiredService<LinuxWebTool.Contracts.Features.Services.Contracts.IServiceEnvironmentDetector>(),
+                sp.GetRequiredService<ILogger<LinuxWebTool.Infrastructure.Features.Services.Adapters.Docker.DockerEngineAdapter>>()));
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IHighRiskConfirmService, LinuxWebTool.Application.Features.Services.HighRiskConfirmService>();
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.ISystemServiceConfigAdapter, LinuxWebTool.Infrastructure.Features.Services.Adapters.Config.SystemServiceConfigAdapter>();
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IHostOpsAdapter>(sp =>
+            new LinuxWebTool.Infrastructure.Features.Services.Adapters.Host.HostOpsAdapter(
+                sp.GetRequiredService<IShellExecutor>(),
+                sp.GetRequiredService<ILogger<LinuxWebTool.Infrastructure.Features.Services.Adapters.Host.HostOpsAdapter>>(),
+                dataPaths.Root));
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IDiskOpsAdapter>(sp =>
+            new LinuxWebTool.Infrastructure.Features.Services.Adapters.Host.DiskOpsAdapter(
+                sp.GetRequiredService<IShellExecutor>(),
+                sp.GetRequiredService<ILogger<LinuxWebTool.Infrastructure.Features.Services.Adapters.Host.DiskOpsAdapter>>()));
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IPackageOpsAdapter>(sp =>
+            new LinuxWebTool.Infrastructure.Features.Services.Adapters.Host.PackageOpsAdapter(
+                sp.GetRequiredService<IShellExecutor>(),
+                sp.GetRequiredService<ILogger<LinuxWebTool.Infrastructure.Features.Services.Adapters.Host.PackageOpsAdapter>>()));
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.INetworkOpsAdapter>(sp =>
+            new LinuxWebTool.Infrastructure.Features.Services.Adapters.Host.NetworkOpsAdapter(
+                sp.GetRequiredService<IShellExecutor>(),
+                sp.GetRequiredService<LinuxWebTool.Application.Features.Services.NetworkSafeModeService>(),
+                sp.GetRequiredService<ILogger<LinuxWebTool.Infrastructure.Features.Services.Adapters.Host.NetworkOpsAdapter>>()));
+        builder.Services.AddSingleton<LinuxWebTool.Application.Features.Services.NetworkSafeModeService>(
+            _ => new LinuxWebTool.Application.Features.Services.NetworkSafeModeService(TimeProvider.System));
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.INetworkSafeModeService>(sp =>
+            sp.GetRequiredService<LinuxWebTool.Application.Features.Services.NetworkSafeModeService>());
+        builder.Services.AddSingleton<LinuxWebTool.Application.Features.Services.DockerImageUpdateScannerService>(sp =>
+            new LinuxWebTool.Application.Features.Services.DockerImageUpdateScannerService(
+                sp.GetRequiredService<LinuxWebTool.Contracts.Features.Services.Contracts.IDockerEngineAdapter>(),
+                sp.GetRequiredService<ILogger<LinuxWebTool.Application.Features.Services.DockerImageUpdateScannerService>>(),
+                dataPaths.PathFor("docker-image-updates.json")));
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IDockerImageUpdateScannerService>(sp =>
+            sp.GetRequiredService<LinuxWebTool.Application.Features.Services.DockerImageUpdateScannerService>());
+        builder.Services.AddHostedService(sp =>
+            sp.GetRequiredService<LinuxWebTool.Application.Features.Services.DockerImageUpdateScannerService>());
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Services.Contracts.IServicesHubOrchestrator, LinuxWebTool.Application.Features.Services.ServicesHubOrchestrator>();
 
         // 插件根目录：Plugins:Root 显式配置优先，否则锚定到数据目录下的 plugins（避免 contentRoot 硬编码绕过 Data:Directory）
@@ -119,15 +179,18 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>(sp =>
         {
             // Testing 宿主默认不自启插件（等价 LWT_PLUGINS_DISABLE_AUTO_START=true），除非显式 Plugins:AutoStart=true
+            var agentOptions = sp.GetRequiredService<AgentNodeOptions>();
             var suppressAutoStart =
-                builder.Environment.IsEnvironment("Testing") &&
-                !string.Equals(configuration["Plugins:AutoStart"], "true", StringComparison.OrdinalIgnoreCase);
+                (builder.Environment.IsEnvironment("Testing") &&
+                 !string.Equals(configuration["Plugins:AutoStart"], "true", StringComparison.OrdinalIgnoreCase)) ||
+                (agentOptions.IsAgentMode && !agentOptions.EnablePlugins);
 
             return new LinuxWebTool.Infrastructure.Features.Plugins.PluginManager(
                 contentRoot,
                 pluginsRoot,
                 sp.GetRequiredService<ILogger<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>>(),
-                suppressAutoStart);
+                suppressAutoStart,
+                sp.GetRequiredService<LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore>());
         });
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Plugins.Contracts.IPluginManager>(sp =>
             sp.GetRequiredService<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>());
@@ -211,6 +274,13 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<SystemStatusProcessStore>();
         builder.Services.AddHostedService<DiskStatusCacheService>();
         builder.Services.AddHostedService<SystemStatusSampleService>();
+
+        // 本地无损热更新与容器内免换镜像升级
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.SelfUpdate.Contracts.IActiveRequestTracker, LinuxWebTool.Infrastructure.Features.SelfUpdate.ActiveRequestTracker>();
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.SelfUpdate.Contracts.IActiveWorkloadService, LinuxWebTool.Infrastructure.Features.SelfUpdate.ActiveWorkloadService>();
+        builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.SelfUpdate.IGitHubReleaseUpdateClient, LinuxWebTool.Infrastructure.Features.SelfUpdate.GitHubReleaseUpdateClient>();
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.SelfUpdate.Contracts.ISelfUpdateService, LinuxWebTool.Infrastructure.Features.SelfUpdate.SelfUpdateService>();
+        builder.Services.AddHostedService<LinuxWebTool.Infrastructure.Features.SelfUpdate.SelfUpdateActivationWorker>();
 
         // 认证：单管理员 + JWT（凭据在启动阶段即初始化，见 StartupInitializerService）
         var jwtIssuer = new JwtIssuer(configuration, dataPaths);
@@ -340,7 +410,29 @@ public static class ServiceCollectionExtensions
             options.SerializerOptions.TypeInfoResolverChain.Insert(0, AppJsonSerializerContext.Default);
         });
         builder.Services.AddHttpContextAccessor();
-        
+
+        builder.Services.AddResponseCompression(options =>
+        {
+            options.EnableForHttps = true;
+            options.Providers.Add<BrotliCompressionProvider>();
+            options.Providers.Add<GzipCompressionProvider>();
+            options.MimeTypes = ResponseCompressionDefaults.MimeTypes
+                .Concat(new[]
+                {
+                    "application/javascript",
+                    "text/javascript",
+                    "text/css",
+                    "application/json",
+                    "image/svg+xml",
+                })
+                .Where(type => !string.Equals(type, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+        });
+        builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
+            options.Level = CompressionLevel.Fastest);
+        builder.Services.Configure<GzipCompressionProviderOptions>(options =>
+            options.Level = CompressionLevel.Fastest);
+
         return builder;
     }
 

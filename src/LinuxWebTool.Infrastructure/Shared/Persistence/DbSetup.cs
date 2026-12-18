@@ -156,6 +156,9 @@ CREATE TABLE IF NOT EXISTS smb_mount (
   Domain TEXT,
   Options TEXT,
   AutoMount INTEGER,
+  AutoMountOnStartup INTEGER,
+  AutoRecover INTEGER,
+  UserPaused INTEGER NOT NULL DEFAULT 0,
   Enabled INTEGER,
   Description TEXT,
   CreateTime TEXT,
@@ -168,7 +171,11 @@ CREATE TABLE IF NOT EXISTS webdav_mount (
   LocalPath TEXT,
   Username TEXT,
   Password TEXT,
+  Options TEXT,
   AutoMount INTEGER,
+  AutoMountOnStartup INTEGER,
+  AutoRecover INTEGER,
+  UserPaused INTEGER NOT NULL DEFAULT 0,
   Enabled INTEGER,
   Description TEXT,
   CreateTime TEXT,
@@ -191,7 +198,11 @@ CREATE TABLE IF NOT EXISTS rclone_mount (
   Region TEXT,
   AccessKeyId TEXT,
   SecretAccessKey TEXT,
+  Options TEXT,
   AutoMount INTEGER,
+  AutoMountOnStartup INTEGER,
+  AutoRecover INTEGER,
+  UserPaused INTEGER NOT NULL DEFAULT 0,
   Enabled INTEGER,
   Description TEXT,
   CreateTime TEXT,
@@ -356,6 +367,26 @@ CREATE TABLE IF NOT EXISTS remote_host (
   LastConnectedAt TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_remote_host_sort ON remote_host(SortOrder, CreatedAt);
+CREATE TABLE IF NOT EXISTS ManagedNodes (
+  Id TEXT PRIMARY KEY,
+  NodeId TEXT,
+  Name TEXT NOT NULL,
+  Endpoint TEXT NOT NULL,
+  Mode TEXT NOT NULL DEFAULT 'agent',
+  EncryptedToken TEXT,
+  TokenNonce TEXT,
+  TokenTag TEXT,
+  Tags TEXT,
+  Remark TEXT,
+  LastStatus TEXT,
+  LastVersion TEXT,
+  LastOsArch TEXT,
+  LastLatencyMs INTEGER,
+  LastSeenAt TEXT,
+  CreatedAt TEXT,
+  UpdatedAt TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_managed_nodes_node_id ON ManagedNodes(NodeId);
 CREATE TABLE IF NOT EXISTS frp_tunnel_config (
   Id TEXT PRIMARY KEY COLLATE NOCASE,
   ServerUrl TEXT NOT NULL,
@@ -534,12 +565,14 @@ CREATE TABLE IF NOT EXISTS plugin_user_pref (
   GroupId TEXT COLLATE NOCASE,
   IsFavorite INTEGER NOT NULL DEFAULT 0,
   PinToDock INTEGER NOT NULL DEFAULT 0,
+  IsArchived INTEGER NOT NULL DEFAULT 0,
   ColorToken TEXT,
   CustomIcon TEXT,
   Alias TEXT,
   SortOrder INTEGER NOT NULL DEFAULT 0,
   UseCount INTEGER NOT NULL DEFAULT 0,
-  LastUsedAt TEXT
+  LastUsedAt TEXT,
+  AutoStart INTEGER
 );
 CREATE TABLE IF NOT EXISTS workspace_ui_pref (
   PrefKey TEXT PRIMARY KEY COLLATE NOCASE,
@@ -568,6 +601,11 @@ CREATE TABLE IF NOT EXISTS workspace_ui_pref (
         EnsureColumnExists(db, "api_key", "PolicyTemplateIds", "TEXT");
         EnsureColumnExists(db, "backup_sync_task", "ConsecutiveFailures", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(db, "backup_sync_task", "AutoPausedReason", "TEXT");
+        EnsureColumnExists(db, "backup_sync_task", "ExcludeRules", "TEXT");
+        EnsureColumnExists(db, "backup_sync_task", "ExcludeRulesVersion", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(db, "backup_sync_task", "ExcludeRulesLegacy", "TEXT");
+        EnsureColumnExists(db, "backup_sync_task", "IncludeTreeGitignores", "INTEGER NOT NULL DEFAULT 0");
+        Features.BackupSync.Exclusions.Gitignore.BackupSyncExcludeMigration.Migrate(db);
         EnsureColumnExists(db, "linux_command", "DefaultTargetHostId", "TEXT COLLATE NOCASE");
         EnsureColumnExists(db, "linux_command", "ExecutionTarget", "TEXT NOT NULL DEFAULT 'container'");
         EnsureColumnExists(db, "schedule_task", "TargetHostMode", "INTEGER NOT NULL DEFAULT 0");
@@ -585,6 +623,19 @@ CREATE TABLE IF NOT EXISTS workspace_ui_pref (
         EnsureColumnExists(db, "execution_record", "WorkflowId", "TEXT COLLATE NOCASE");
         EnsureColumnExists(db, "backup_sync_record", "SkippedFiles", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(db, "backup_sync_record", "ClientIp", "TEXT");
+        EnsureColumnExists(db, "smb_mount", "AutoMountOnStartup", "INTEGER");
+        EnsureColumnExists(db, "smb_mount", "AutoRecover", "INTEGER");
+        EnsureColumnExists(db, "smb_mount", "UserPaused", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(db, "webdav_mount", "Options", "TEXT");
+        EnsureColumnExists(db, "webdav_mount", "AutoMountOnStartup", "INTEGER");
+        EnsureColumnExists(db, "webdav_mount", "AutoRecover", "INTEGER");
+        EnsureColumnExists(db, "webdav_mount", "UserPaused", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(db, "rclone_mount", "Options", "TEXT");
+        EnsureColumnExists(db, "rclone_mount", "AutoMountOnStartup", "INTEGER");
+        EnsureColumnExists(db, "rclone_mount", "AutoRecover", "INTEGER");
+        EnsureColumnExists(db, "rclone_mount", "UserPaused", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(db, "plugin_user_pref", "AutoStart", "INTEGER");
+        EnsureColumnExists(db, "plugin_user_pref", "IsArchived", "INTEGER NOT NULL DEFAULT 0");
 
         MigrateAndSeedSecurityPolicies(db);
     }

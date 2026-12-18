@@ -227,6 +227,7 @@
       "module": "container.runtime",
       "title": "容器运行态与终端 claude PATH Shim 配置回退核验",
       "runner": "container-check",
+      "requiresPath": "/root/.local/bin/claude",
       "steps": [
         {
           "name": "检查目标容器处于 Up 运行态",
@@ -278,6 +279,807 @@
         "对使用 WebSocket 的插件，在浏览器 Network 面板核对自动连接和产品支持的手动连接。容器内服务应通过平台插件地址发起握手，收到 101 后确认界面读取到服务端数据。",
         "对要求登录的 WebSocket，验证无会话的握手被拒绝。对仅允许同源的路由，验证已登录会话发起的跨源握手也被拒绝。",
         "对支持配对的插件，用目标环境生成的配对链接连接并核对服务端数据。配对功能关闭时记录实际禁用状态，避免将直连结果计为配对通过。"
+      ]
+    },
+    {
+      "id": "AIGW-01",
+      "module": "plugins.ai-gateway.runtime",
+      "title": "AI 网关助手容器内回环监听、进程存活与控制面/数据面安全边界",
+      "runner": "container-check",
+      "requiresPlugin": "ai-gateway",
+      "steps": [
+        {
+          "name": "核验 18096 仅回环监听（无非回环监听地址）",
+          "command": "docker exec {{CONTAINER}} sh -c \"ss -tln | grep 18096 | grep -v '127.0.0.1:18096' | grep -q . && echo AIGW_BAD_NON_LOOPBACK || echo AIGW_LOOPBACK_ONLY\"",
+          "expectContains": "AIGW_LOOPBACK_ONLY"
+        },
+        {
+          "name": "核验 ai-gateway 进程存活",
+          "command": "docker exec {{CONTAINER}} sh -c \"ps -ef | grep -q '[a]i-gateway' && echo AIGW_PROCESS_ALIVE || echo AIGW_PROCESS_MISSING\"",
+          "expectContains": "AIGW_PROCESS_ALIVE"
+        },
+        {
+          "name": "核验内部 /health 返回 200",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18096/health",
+          "expectContains": "200"
+        },
+        {
+          "name": "负例：无鉴权访问 /api/status 返回 401",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18096/api/status",
+          "expectContains": "401"
+        },
+        {
+          "name": "核验 /v1/models 无鉴权探针返回 404（数据面关闭）或 401（数据面开启但未带 ClientKey）",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18096/v1/models",
+          "expectContainsAny": [
+            "404",
+            "401"
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "AIGW-02",
+      "module": "plugins.ai-gateway.ingress",
+      "title": "AI 网关助手 Ingress 鉴权边界与静态控制台资产可达性",
+      "runner": "http-probe",
+      "requiresPlugin": "ai-gateway",
+      "steps": [
+        {
+          "name": "负例：未认证访问 /plugins/ai-gateway/api/status 返回 401",
+          "method": "GET",
+          "path": "/plugins/ai-gateway/api/status",
+          "auth": false,
+          "expectStatus": 401
+        },
+        {
+          "name": "管理员会话访问 /plugins/ai-gateway/api/status 返回 200",
+          "method": "GET",
+          "path": "/plugins/ai-gateway/api/status",
+          "auth": true,
+          "expectStatus": 200
+        },
+        {
+          "name": "静态控制台入口 index.html 返回 200 且含网关路由保护",
+          "method": "GET",
+          "path": "/api/Plugins/ai-gateway/Assets/ui/index.html",
+          "auth": false,
+          "expectStatus": 200,
+          "expectContains": "/plugins/ai-gateway/"
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "TOOL-01",
+      "module": "plugins.tool-manager.ingress",
+      "title": "工具与依赖管理器控制面概览与软件市场接口可达性",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "管理员会话访问 /plugins/tool-manager/api/overview 返回 200 且 JSON 结构有效",
+          "method": "GET",
+          "path": "/plugins/tool-manager/api/overview",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"ok\":true",
+            "\"sfRoot\""
+          ]
+        },
+        {
+          "name": "管理员会话访问 /plugins/tool-manager/api/catalog 返回 200 且工具列表有效",
+          "method": "GET",
+          "path": "/plugins/tool-manager/api/catalog",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"ok\":true",
+            "\"tools\""
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "TOOL-02",
+      "module": "plugins.tool-manager.security",
+      "title": "工具与依赖管理器 Ingress 未登录访问鉴权边界",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "负例：未认证访问 /plugins/tool-manager/api/overview 返回 401",
+          "method": "GET",
+          "path": "/plugins/tool-manager/api/overview",
+          "auth": false,
+          "expectStatus": 401
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "ASST-01",
+      "module": "plugins.ui-assistant.runtime",
+      "title": "前端 UI 通用助手容器内回环监听、进程存活与控制面安全边界",
+      "runner": "container-check",
+      "requiresPlugin": "ui-assistant",
+      "steps": [
+        {
+          "name": "核验 18097 仅回环监听（无非回环监听地址）",
+          "command": "docker exec {{CONTAINER}} sh -c \"ss -tln | grep 18097 | grep -v '127.0.0.1:18097' | grep -q . && echo ASST_BAD_NON_LOOPBACK || echo ASST_LOOPBACK_ONLY\"",
+          "expectContains": "ASST_LOOPBACK_ONLY"
+        },
+        {
+          "name": "核验 ui-assistant 进程存活",
+          "command": "docker exec {{CONTAINER}} sh -c \"ps -ef | grep -q '[u]i-assistant' && echo ASST_PROCESS_ALIVE || echo ASST_PROCESS_MISSING\"",
+          "expectContains": "ASST_PROCESS_ALIVE"
+        },
+        {
+          "name": "核验内部 /health 返回 200",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18097/health",
+          "expectContains": "200"
+        },
+        {
+          "name": "负例：无鉴权访问 /api/status 返回 401",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18097/api/status",
+          "expectContains": "401"
+        },
+        {
+          "name": "负例：无鉴权访问 /api/sessions 返回 401",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18097/api/sessions",
+          "expectContains": "401"
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "ASST-02",
+      "module": "plugins.ui-assistant.ingress",
+      "title": "前端 UI 通用助手 Ingress 鉴权边界与前端助手模块可达性",
+      "runner": "http-probe",
+      "requiresPlugin": "ui-assistant",
+      "steps": [
+        {
+          "name": "负例：未认证访问 /plugins/ui-assistant/api/status 返回 401",
+          "method": "GET",
+          "path": "/plugins/ui-assistant/api/status",
+          "auth": false,
+          "expectStatus": 401
+        },
+        {
+          "name": "管理员会话访问 /plugins/ui-assistant/api/status 返回 200",
+          "method": "GET",
+          "path": "/plugins/ui-assistant/api/status",
+          "auth": true,
+          "expectStatus": 200
+        },
+        {
+          "name": "前端悬浮助手模块 AssistantPanel.js 返回 200",
+          "method": "GET",
+          "path": "/app/assistant/AssistantPanel.js",
+          "auth": false,
+          "expectStatus": 200
+        },
+        {
+          "name": "前端助手传输模块 transport.js 返回 200",
+          "method": "GET",
+          "path": "/app/assistant/transport.js",
+          "auth": false,
+          "expectStatus": 200
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "PB-01",
+      "module": "plugins.proxy-browser.runtime",
+      "title": "白名单反代浏览器容器内回环监听、进程存活、控制面探活与鉴权边界",
+      "runner": "container-check",
+      "requiresPlugin": "proxy-browser",
+      "steps": [
+        {
+          "name": "核验控制面与独立数据面端口均实际监听且仅回环监听（127.0.0.1，无非回环地址）",
+          "command": "docker exec {{CONTAINER}} sh -c 'pid=$(pgrep -f \"^/usr/bin/node /app/data/plugins/proxy-browser/lib/bridge.js\" | head -n 1); [ -n \"$pid\" ] || { echo PB_PID_MISSING; exit 0; }; cport=$(tr \"\\0\" \"\\n\" < /proc/$pid/environ | sed -n \"s/^PORT=//p\"); dport=$(tr \"\\0\" \"\\n\" < /proc/$pid/environ | sed -n \"s/^PROXY_BROWSER_DATA_PORT=//p\"); dport=${dport:-18099}; ok=1; for p in \"$cport\" \"$dport\"; do if [ -z \"$p\" ]; then echo PB_PORT_MISSING; ok=0; continue; fi; hex=$(printf \"%04X\" \"$p\"); if ! grep -Eq \" [0-9A-F]{8,32}:$hex .* 0A \" /proc/$pid/net/tcp /proc/$pid/net/tcp6 2>/dev/null; then echo \"PB_LISTENER_MISSING:$p\"; ok=0; continue; fi; if grep -E \" [0-9A-F]{8,32}:$hex .* 0A \" /proc/$pid/net/tcp /proc/$pid/net/tcp6 2>/dev/null | grep -vE \" (0100007F|0{24}01000000):$hex \" | grep -q .; then echo \"PB_BAD_NON_LOOPBACK:$p\"; ok=0; fi; done; if [ \"$ok\" = 1 ]; then echo PB_LOOPBACK_ONLY; else echo PB_LOOPBACK_FAIL; fi'",
+          "expectContains": "PB_LOOPBACK_ONLY"
+        },
+        {
+          "name": "核验 proxy-browser 进程存活",
+          "command": "docker exec {{CONTAINER}} sh -c \"ps -ef | grep -q '[p]roxy-browser/lib/bridge.js' && echo PB_PROCESS_ALIVE || echo PB_PROCESS_MISSING\"",
+          "expectContains": "PB_PROCESS_ALIVE"
+        },
+        {
+          "name": "核验控制面内部 /health 返回 200（按进程实际 PORT 动态探测；需容器主网络命名空间可达该监听）",
+          "command": "docker exec {{CONTAINER}} sh -c 'pid=$(pgrep -f \"^/usr/bin/node /app/data/plugins/proxy-browser/lib/bridge.js\" | head -n 1); [ -n \"$pid\" ] || { echo PB_PID_MISSING; exit 1; }; port=$(tr \"\\0\" \"\\n\" < /proc/$pid/environ | sed -n \"s/^PORT=//p\"); [ -n \"$port\" ] || { echo PB_PORT_MISSING; exit 1; }; node -e '\\''const http=require(\"http\");const port=Number(process.argv[1]);const req=http.get({host:\"127.0.0.1\",port,path:\"/health\",timeout:5000},res=>{res.resume();console.log(\"PB_HEALTH_HTTP_STATUS=\"+res.statusCode);process.exit(0)});req.on(\"timeout\",()=>{req.destroy();console.log(\"PB_HEALTH_HTTP_TIMEOUT\");process.exit(1)});req.on(\"error\",e=>{console.log(\"PB_HEALTH_HTTP_ERROR=\"+(e.code||e.message));process.exit(1)});'\\'' \"$port\"'",
+          "expectContains": "PB_HEALTH_HTTP_STATUS=200"
+        },
+        {
+          "name": "负例：无鉴权访问控制面 /status 返回 401（按进程实际 PORT 动态探测；需容器主网络命名空间可达该监听）",
+          "command": "docker exec {{CONTAINER}} sh -c 'pid=$(pgrep -f \"^/usr/bin/node /app/data/plugins/proxy-browser/lib/bridge.js\" | head -n 1); [ -n \"$pid\" ] || { echo PB_PID_MISSING; exit 1; }; port=$(tr \"\\0\" \"\\n\" < /proc/$pid/environ | sed -n \"s/^PORT=//p\"); [ -n \"$port\" ] || { echo PB_PORT_MISSING; exit 1; }; node -e '\\''const http=require(\"http\");const port=Number(process.argv[1]);const req=http.get({host:\"127.0.0.1\",port,path:\"/status\",timeout:5000},res=>{res.resume();console.log(\"PB_STATUS_HTTP_STATUS=\"+res.statusCode);process.exit(0)});req.on(\"timeout\",()=>{req.destroy();console.log(\"PB_STATUS_HTTP_TIMEOUT\");process.exit(1)});req.on(\"error\",e=>{console.log(\"PB_STATUS_HTTP_ERROR=\"+(e.code||e.message));process.exit(1)});'\\'' \"$port\"'",
+          "expectContains": "PB_STATUS_HTTP_STATUS=401"
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "PB-02",
+      "module": "plugins.proxy-browser.ingress",
+      "title": "白名单反代浏览器 Ingress 鉴权边界、健康探测与静态控制台资产可达性",
+      "runner": "http-probe",
+      "requiresPlugin": "proxy-browser",
+      "steps": [
+        {
+          "name": "管理员会话访问 /plugins/proxy-browser/_control/health 返回 200（平台控制面 platform_session 鉴权；桥接层公开 /health 由 PB-01 内部探活覆盖）",
+          "method": "GET",
+          "path": "/plugins/proxy-browser/_control/health",
+          "auth": true,
+          "expectStatus": 200
+        },
+        {
+          "name": "负例：未认证访问 /plugins/proxy-browser/_control/status 返回 401",
+          "method": "GET",
+          "path": "/plugins/proxy-browser/_control/status",
+          "auth": false,
+          "expectStatus": 401
+        },
+        {
+          "name": "管理员会话访问 /plugins/proxy-browser/_control/status 返回 200",
+          "method": "GET",
+          "path": "/plugins/proxy-browser/_control/status",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"ok\":true",
+            "\"engines\":",
+            "\"remoteBrowser\":"
+          ],
+          "expectNotContains": "unauthorized"
+        },
+        {
+          "name": "管理员会话访问 /plugins/proxy-browser/_control/status 响应不包含 401 错误标记",
+          "method": "GET",
+          "path": "/plugins/proxy-browser/_control/status",
+          "auth": true,
+          "expectStatus": 200,
+          "expectNotContains": "401"
+        },
+        {
+          "name": "静态控制台入口 index.html 返回 200",
+          "method": "GET",
+          "path": "/api/Plugins/proxy-browser/Assets/ui/index.html",
+          "auth": false,
+          "expectStatus": 200
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "UI-04",
+      "module": "ui.assistant-workbenches",
+      "title": "AI 网关助手与前端 UI 通用助手工作台及主页面悬浮助手真机验收",
+      "runner": "ui-guided",
+      "instructions": [
+        "浏览器登录后打开 /app/#/plugins，确认「AI 网关助手」与「前端 UI 通用助手」卡片状态均为「运行中」，页面无未捕获 Console Error（pageerror）。",
+        "点击页面悬浮「打开 UI 助手」按钮展开 AssistantPanel，确认显示「只读模式」「只读默认；写操作需审批」，可正常关闭且浏览器无 pageerror。",
+        "打开 /app/#/workbench/ai-gateway，确认不再出现「未找到请求的静态插件资产文件 [404]」红色报错，状态概览显示「数据面: 已禁用」（默认关闭）、版本与快照，渠道/别名/ClientKey 表格与审计日志正常加载。",
+        "在 SPA 内切换到 /app/#/workbench/ui-assistant（或从插件中心打开），确认顶部标题为「前端 UI 通用助手」且状态为「运行中」，不出现「未运行」或卡在「正在加载插件控制台...」，iframe 内运行状态、配置表单与审计日志正常加载。",
+        "在 ai-gateway 与 ui-assistant 两个工作台之间来回切换并刷新，确认均保持标题、运行状态与内容正常，浏览器 Console 无未捕获错误且 Network 无 404 失败请求。"
+      ]
+    },
+    {
+      "id": "ACC-01",
+      "module": "plugins.agents-hub.accounts-api",
+      "title": "官方订阅账号接口可达性、结构完整与 Ingress 未认证边界",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "管理员会话访问 /plugins/agents-hub/accounts 返回 200 且含账号/激活映射/Agent 摘要",
+          "method": "GET",
+          "path": "/plugins/agents-hub/accounts",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"ok\":true",
+            "\"activeByAgent\"",
+            "\"accounts\"",
+            "\"agents\""
+          ]
+        },
+        {
+          "name": "负例：未认证访问 /plugins/agents-hub/accounts 返回 401",
+          "method": "GET",
+          "path": "/plugins/agents-hub/accounts",
+          "auth": false,
+          "expectStatus": 401
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "ACC-02",
+      "module": "plugins.agents-hub.accounts-ui",
+      "title": "agents-hub 静态 UI 资产包含官方订阅账号区、登录抽屉、切换/漂移弹窗与恢复条",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "静态入口 index.html 返回 200 且含账号区与漂移/恢复契约标记",
+          "method": "GET",
+          "path": "/api/Plugins/agents-hub/Assets/ui/index.html",
+          "auth": false,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "agent-accounts-section",
+            "account-drawer",
+            "account-switch-modal",
+            "accounts-recovery-bar",
+            "ACCOUNT_DRIFT",
+            "/accounts/recovery/rollback"
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "ACC-03",
+      "module": "plugins.agents-hub.accounts-runtime",
+      "title": "agents-hub 监听存活与账号快照/元数据 POSIX 权限核验（权限 700/600）",
+      "runner": "container-check",
+      "steps": [
+        {
+          "name": "核验 agents-hub 监听端口 18084 存活",
+          "command": "docker exec {{CONTAINER}} sh -c 'ok=0; for f in /proc/net/tcp /proc/net/tcp6; do [ -r \"$f\" ] || continue; while read -r sl local rem st rest; do [ \"$st\" = 0A ] || continue; [ \"${local##*:}\" = 46A4 ] && ok=1; done < \"$f\"; done; [ \"$ok\" = 1 ] && echo ACC_HUB_PORT_OK || echo ACC_HUB_PORT_MISSING'",
+          "expectContains": "ACC_HUB_PORT_OK"
+        },
+        {
+          "name": "核验账号快照目录为 700/600（未创建时记录 ABSENT）",
+          "command": "docker exec {{CONTAINER}} sh -c \"d=/app/data/plugins/agents-hub/state/account-snapshots; if [ ! -d \\\"$d\\\" ]; then echo ACC_SNAPSHOT_DIR_ABSENT; else bad=$(find \\\"$d\\\" -perm /077 -print 2>/dev/null | head -n 1); if [ -z \\\"$bad\\\" ]; then echo ACC_SNAPSHOT_PERMS_OK; else echo ACC_SNAPSHOT_PERMS_BAD; fi; fi\"",
+          "expectContainsAny": [
+            "ACC_SNAPSHOT_PERMS_OK",
+            "ACC_SNAPSHOT_DIR_ABSENT"
+          ]
+        },
+        {
+          "name": "核验 accounts.json 权限为 600（未创建时记录 ABSENT）",
+          "command": "docker exec {{CONTAINER}} sh -c \"f=/app/data/plugins/agents-hub/state/accounts.json; if [ ! -e \\\"$f\\\" ]; then echo ACC_ACCOUNTS_META_ABSENT; elif find \\\"$f\\\" -perm /077 -print 2>/dev/null | grep -q .; then echo ACC_ACCOUNTS_META_BAD; else echo ACC_ACCOUNTS_META_OK; fi\"",
+          "expectContainsAny": [
+            "ACC_ACCOUNTS_META_OK",
+            "ACC_ACCOUNTS_META_ABSENT"
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "ACC-04",
+      "module": "ui.agents-hub-accounts",
+      "title": "官方订阅账号区桌面端与窄屏交互验收（卡片/空态/抽屉/忙碌态/确认与漂移弹窗/恢复条）",
+      "runner": "ui-guided",
+      "instructions": [
+        "打开 /app/#/plugins，进入 agents-hub 后切到「模型配置」，依次选择 Claude Code / Codex / Command Code / Antigravity CLI，展开「官方订阅账号」区；确认空态文案与「+ 新增账号」可用，页面无未捕获 Console Error（pageerror），账号区不突破逻辑视口高度且无横向滚动。",
+        "在窄屏（<= 767px）复验：顶部操作区不堆叠多行卡片、按钮高度不低于紧凑控件规范，点击「+ 新增账号」以底部抽屉形式展开，表单为单列/双列自适应且单层滚动，可正常关闭。",
+        "点击「+ 新增账号」验证：账号 ID 非法时给出校验提示；选择「隔离登录新账号」下一步后展示只读登录命令与暂存目录（命令中仅含路径，不含任何凭据）、复制命令有效；返回后选择「保存当前登录」时按钮显示忙碌态且无重复提交。",
+        "在有生效 Provider 的 Agent 上确认提示「先停用当前 Provider 再切换官方订阅账号」且切换/新增/更新/删除按钮均为禁用状态；点击非当前账号「设为当前」确认弹窗只展示路径与镜像/存在/漂移标记，不展示文件内容。",
+        "记录无 pageerror、无布局突破逻辑视口、搜索/折叠与刷新行为正常的结论。"
+      ]
+    },
+    {
+      "id": "ACC-05",
+      "module": "ui.agents-hub-accounts-switch",
+      "title": "官方订阅账号真实切换、漂移二次确认、恢复条与回滚真机验收",
+      "runner": "ui-guided",
+      "instructions": [
+        "前置：按 docs/feature-guides/agents-official-subscription-and-provider-switching.md 备份受影响规范配置与 agents-hub 状态（仅 root 可读），确认无在途任务与 pending 记录；凭据仅从环境配置读取，不输出、不截图。",
+        "对已登录官方订阅的 Agent 创建账号 A 并「保存当前登录」，确认卡片显示「当前生效」「已保存」，规范路径文件字节未变化；新建账号 B 用隔离登录命令在 LWT 在线终端完成第二个已授权官方账号登录并「我已登录，保存账号」（若无第二个已授权账号，记录为阻塞并用同账号重复采集补证，不伪造切换证据）。",
+        "停用该 Agent 生效 Provider 后点击账号 B「设为当前」，确认弹窗目标路径正确，确认后任务成功、Toast 提示新开终端/新会话、卡片激活项切换；规范路径与 CloudCLI 镜像（如检测到）同步为 B；新开 PTY 核验对应 CLI 状态显示 B 账号（仅本地核对，不粘贴邮箱/令牌）。",
+        "切回 A 验证幂等：重复切换当前账号不改变文件；preview 与 switch 报告一致。",
+        "漂移保护：激活 A 后由受控测试修改凭据占位字段，再切换触发「检测到凭据漂移」；验证「保存当前为新快照」可恢复可切换流程，「丢弃外部变更并切换」需二次红色确认且审计记录 force=true；验证待恢复记录显示「配置需核对」警示条并禁用写操作，「回滚到切换前」恢复原文件并清除 pending。",
+        "只读模式验证：关闭 allowWrites 后所有账号写按钮禁用且接口返回 403 READ_ONLY；重新开启后恢复。"
+      ]
+    },
+    {
+      "id": "ACC-06",
+      "module": "ui.agents-hub-accounts-security",
+      "title": "官方订阅账号凭据泄露检查（列表/预览/任务/审计/UI/Console 均无凭据与指纹）",
+      "runner": "ui-guided",
+      "instructions": [
+        "使用合成哨兵凭据或受控夹具检查：GET /plugins/agents-hub/accounts、POST /plugins/agents-hub/accounts/<id>/preview、任务结果、审计详情、错误响应与页面 DOM/Network/Console 均不出现凭据原文、令牌或指纹值。",
+        "浏览器 Console 无未捕获错误（pageerror）；异常响应仅展示路径与通用原因。",
+        "在容器内核对 account-snapshots 目录 700、快照与 accounts.json/account-recovery.json 文件 600，且不位于 /data/lwt 共享工作区；报告只保留脱敏摘要。"
+      ]
+    },
+    {
+      "id": "ACC-07",
+      "module": "ui.agents-hub-accounts-rollback",
+      "title": "agents-hub 插件热更新与回退演练（账号数据兼容与原功能不阻塞）",
+      "runner": "ui-guided",
+      "instructions": [
+        "备份 agents-hub 状态目录与受影响规范配置（目录 700 / 文件 600，不放入共享工作区或仓库），确认无 pending 记录后在 ProdForDev 节点 70 执行插件热更新脚本（deploy-remote.ps1 -Mode Official -ProdForDev -Node 70 -HotUpdatePlugin agents-hub），确认容器无重启且账号区可用。",
+        "演练回退到上一稳定版本插件或镜像：确认旧版本忽略 accounts.json/account-snapshots 且原 CLI 官方登录态正常；重新回到新版本后账号列表与快照状态一致、Providers 激活/停用与漂移保护回归通过。",
+        "全程不修改生产 5270，报告仅记录脱敏结果，不保存真实凭据、账号邮箱、令牌或完整配置文件。"
+      ]
+    },
+    {
+      "id": "BKP-01",
+      "module": "backupsync.excludes.gitignore-preview",
+      "title": "排除规则 .gitignore 导入预演（自动识别格式、规范化与预览不落盘）",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "预演 .gitignore 样例：自动识别为 gitignore 并返回规范化规则与规则数",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/PreviewImport",
+          "auth": true,
+          "body": {
+            "content": "# comment\nnode_modules/\n*.log\n!keep.log\n/root-only/\n**/cache/**\n",
+            "format": "auto"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"sourceFormat\":\"gitignore\"",
+            "node_modules/",
+            "!keep.log",
+            "**/cache/**",
+            "\"ruleCount\":"
+          ]
+        },
+        {
+          "name": "显式指定 gitignore 格式预演仍成功",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/PreviewImport",
+          "auth": true,
+          "body": {
+            "content": "*.log\n",
+            "format": "gitignore"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"sourceFormat\":\"gitignore\""
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "BKP-02",
+      "module": "backupsync.excludes.tix-preview",
+      "title": "GoodSync .tix 导入预演（脱敏夹具、条件规则警告不静默丢失）",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "预演含 Included 与不支持条件(size)的 .tix：自动识别并输出警告",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/PreviewImport",
+          "auth": true,
+          "body": {
+            "content": "<GoodSyncSettings>\nJobs = { | <Job>\nName = \"qa-smoke-sample\"\nFilters = <Filters>\nIncluded = <FileMask>\nMatches = (\n    \"keep.txt\"\n) </FileMask>\nExcluded = <FileMask>\nMatches = (\n    \"*.log\"\n    \"name .vs\"\n    \"path /C#/build\"\n    \"size 100000\"\n) </FileMask>\n</Filters>\n</Job>\n }\n</GoodSyncSettings>\n",
+            "format": "auto"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"sourceFormat\":\"tix\"",
+            "\"selectedJob\":\"qa-smoke-sample\"",
+            "!keep.txt",
+            "/C#/build",
+            "size 100000",
+            "\"warnings\":"
+          ]
+        },
+        {
+          "name": "指定不存在的 JobName 预演被拒绝（success:false）",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/PreviewImport",
+          "auth": true,
+          "body": {
+            "content": "<GoodSyncSettings>\nJobs = { | <Job>\nName = \"qa-smoke-sample\"\nFilters = <Filters>\nIncluded = <FileMask>\nMatches = (\n    \"keep.txt\"\n) </FileMask>\nExcluded = <FileMask>\nMatches = (\n    \"*.log\"\n    \"name .vs\"\n    \"path /C#/build\"\n    \"size 100000\"\n) </FileMask>\n</Filters>\n</Job>\n }\n</GoodSyncSettings>\n",
+            "format": "tix",
+            "jobName": "qa-smoke-missing-job"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":false",
+            "\"ruleCount\":0"
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "BKP-03",
+      "module": "backupsync.excludes.export",
+      "title": "排除规则导出（gitignore / tix / json 三种格式与有损警告）",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "导出 gitignore 格式",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Export",
+          "auth": true,
+          "body": {
+            "rules": "node_modules/\n*.log\n!keep.log\n**/cache/**\n",
+            "format": "gitignore"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"format\":\"gitignore\"",
+            "\"filename\":\"exclude-rules.gitignore\"",
+            "!keep.log"
+          ]
+        },
+        {
+          "name": "导出 json 格式（lwt-exclude-rules 文档）",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Export",
+          "auth": true,
+          "body": {
+            "rules": "node_modules/\n*.log\n!keep.log\n**/cache/**\n",
+            "format": "json"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"format\":\"json\"",
+            "\"filename\":\"exclude-rules.json\"",
+            "lwt-exclude-rules"
+          ]
+        },
+        {
+          "name": "导出 tix 格式（返回近似导出警告）",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Export",
+          "auth": true,
+          "body": {
+            "rules": "node_modules/\n*.log\n!keep.log\n**/cache/**\n",
+            "format": "tix",
+            "jobName": "qa-smoke-export"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"format\":\"tix\"",
+            "\"filename\":\"exclude-rules.tix\"",
+            "keep.log",
+            "\"warnings\":"
+          ]
+        },
+        {
+          "name": "不支持的导出格式被拒绝（success:false）",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Export",
+          "auth": true,
+          "body": {
+            "rules": "*.log\n",
+            "format": "xml"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":false"
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "BKP-04",
+      "module": "backupsync.excludes.test-path",
+      "title": "测试路径匹配（否定规则、仅目录、**、大小写与恶意相对路径拒绝）",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "否定规则：!keep.log 不排除 keep.log",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Test",
+          "auth": true,
+          "body": {
+            "rules": "*.log\n!keep.log\n",
+            "path": "keep.log",
+            "isDirectory": false
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"isExcluded\":false"
+          ]
+        },
+        {
+          "name": "基础规则：*.log 排除 debug.log",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Test",
+          "auth": true,
+          "body": {
+            "rules": "*.log\n!keep.log\n",
+            "path": "sub/debug.log",
+            "isDirectory": false
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"isExcluded\":true"
+          ]
+        },
+        {
+          "name": "仅目录规则：build/ 命中目录 build",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Test",
+          "auth": true,
+          "body": {
+            "rules": "build/\n",
+            "path": "build",
+            "isDirectory": true
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"isExcluded\":true"
+          ]
+        },
+        {
+          "name": "仅目录规则：build/ 不命中同名文件 build",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Test",
+          "auth": true,
+          "body": {
+            "rules": "build/\n",
+            "path": "build",
+            "isDirectory": false
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"isExcluded\":false"
+          ]
+        },
+        {
+          "name": "** 规则：**/cache/** 命中嵌套路径 src/cache/a.txt",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Test",
+          "auth": true,
+          "body": {
+            "rules": "**/cache/**\n",
+            "path": "src/cache/deep/a.txt",
+            "isDirectory": false
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"isExcluded\":true"
+          ]
+        },
+        {
+          "name": "路径穿越负例：../etc/passwd 被拒绝",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Test",
+          "auth": true,
+          "body": {
+            "rules": "*.log\n",
+            "path": "../etc/passwd",
+            "isDirectory": false
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":false",
+            "\"isExcluded\":false"
+          ]
+        },
+        {
+          "name": "绝对路径负例：/etc/passwd 被拒绝",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Test",
+          "auth": true,
+          "body": {
+            "rules": "*.log\n",
+            "path": "/etc/passwd",
+            "isDirectory": false
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":false"
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "BKP-05",
+      "module": "backupsync.excludes.security",
+      "title": "导入负例与认证边界（超限拒绝、穿越规则不落盘、未认证 401）",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "超过 5000 行的导入被拒绝（success:false）",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/PreviewImport",
+          "auth": true,
+          "body": {
+            "content": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+            "format": "gitignore"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":false",
+            "\"ruleCount\":0"
+          ]
+        },
+        {
+          "name": "空内容导入返回 0 条规则（不报错）",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/PreviewImport",
+          "auth": true,
+          "body": {
+            "content": "",
+            "format": "gitignore"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"ruleCount\":0"
+          ]
+        },
+        {
+          "name": ".tix 中含路径穿越的 path 规则被忽略且不进入规范化规则",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/PreviewImport",
+          "auth": true,
+          "body": {
+            "content": "<GoodSyncSettings>\nJobs = { | <Job>\nName = \"qa-smoke-traversal\"\nFilters = <Filters>\nExcluded = <FileMask>\nMatches = (\n    \"path /../etc/passwd\"\n    \"*.log\"\n) </FileMask>\n</Filters>\n</Job>\n }\n</GoodSyncSettings>\n",
+            "format": "tix"
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"success\":true",
+            "\"normalizedRules\":\"*.log\""
+          ]
+        },
+        {
+          "name": "未认证访问排除规则导入预演返回 401",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/PreviewImport",
+          "auth": false,
+          "body": {
+            "content": "*.log\n",
+            "format": "gitignore"
+          },
+          "expectStatus": 401
+        },
+        {
+          "name": "未认证访问排除规则测试返回 401",
+          "method": "POST",
+          "path": "/api/BackupSync/Excludes/Test",
+          "auth": false,
+          "body": {
+            "rules": "*.log\n",
+            "path": "a.log",
+            "isDirectory": false
+          },
+          "expectStatus": 401
+        },
+        {
+          "name": "未认证访问任务列表返回 401",
+          "method": "GET",
+          "path": "/api/BackupSync/Tasks",
+          "auth": false,
+          "expectStatus": 401
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "BKP-06",
+      "module": "backupsync.excludes.legacy-migration",
+      "title": "旧版 legacy 模式迁移幂等性（创建/更新两次转换结果一致并自动清理）",
+      "runner": "container-check",
+      "steps": [
+        {
+          "name": "远程通过 API 创建 legacy 任务、重复 PUT 校验排除规则幂等并删除",
+          "command": "echo CmltcG9ydCBqc29uLCBzdWJwcm9jZXNzLCB1cmxsaWIucmVxdWVzdCwgdXJsbGliLmVycm9yCnJhdyA9IHN1YnByb2Nlc3MuY2hlY2tfb3V0cHV0KFsnZG9ja2VyJywgJ2V4ZWMnLCAnbGludXh3ZWJ0b29sLWRldicsICdjYXQnLCAnL2FwcC9kYXRhL2FkbWluLmpzb24nXSkuZGVjb2RlKCkKYWRtaW4gPSBqc29uLmxvYWRzKHJhdykKcHdkID0gYWRtaW4uZ2V0KCdnZW5lcmF0ZWRQYXNzd29yZCcpIG9yIGFkbWluLmdldCgncGFzc3dvcmQnLCAnJykKb3BlbmVyID0gdXJsbGliLnJlcXVlc3QuYnVpbGRfb3BlbmVyKHVybGxpYi5yZXF1ZXN0LlByb3h5SGFuZGxlcih7fSkpCmRlZiBjYWxsKG1ldGhvZCwgcGF0aCwgYm9keT1Ob25lLCB0b2tlbj1Ob25lKToKICAgIGggPSB7J0NvbnRlbnQtVHlwZSc6ICdhcHBsaWNhdGlvbi9qc29uJ30KICAgIGlmIHRva2VuOgogICAgICAgIGhbJ0F1dGhvcml6YXRpb24nXSA9ICdCZWFyZXIgJyArIHRva2VuCiAgICBkYXRhID0ganNvbi5kdW1wcyhib2R5KS5lbmNvZGUoKSBpZiBib2R5IGlzIG5vdCBOb25lIGVsc2UgTm9uZQogICAgcmVxID0gdXJsbGliLnJlcXVlc3QuUmVxdWVzdCgnaHR0cDovLzEyNy4wLjAuMTo1MjcxJyArIHBhdGgsIGRhdGE9ZGF0YSwgaGVhZGVycz1oLCBtZXRob2Q9bWV0aG9kKQogICAgdHJ5OgogICAgICAgIHdpdGggb3BlbmVyLm9wZW4ocmVxLCB0aW1lb3V0PTMwKSBhcyByOgogICAgICAgICAgICByZXR1cm4gci5zdGF0dXMsIGpzb24ubG9hZHMoci5yZWFkKCkuZGVjb2RlKCkpCiAgICBleGNlcHQgdXJsbGliLmVycm9yLkhUVFBFcnJvciBhcyBlOgogICAgICAgIHJldHVybiBlLmNvZGUsIGUucmVhZCgpLmRlY29kZSgpCnN0LCB0b2sgPSBjYWxsKCdQT1NUJywgJy9hcGkvQXV0aC9Mb2dpbicsIHsndXNlck5hbWUnOiAnYWRtaW4nLCAncGFzc3dvcmQnOiBwd2R9KQphc3NlcnQgc3QgPT0gMjAwLCBzdAp0b2tlbiA9IHRvay5nZXQoJ3Rva2VuJykgb3IgKHRvay5nZXQoJ2RhdGEnKSBvciB7fSkuZ2V0KCd0b2tlbicpCmFzc2VydCB0b2tlbiwgJ25vIHRva2VuJwpwYXlsb2FkID0gewogICAgJ25hbWUnOiAncWEtc21va2UtbGVnYWN5JywKICAgICdzb3VyY2VQYXRoJzogJy90bXAvcWEtc21va2UtbGVnYWN5LXNyYycsCiAgICAndGFyZ2V0UGF0aCc6ICcvdG1wL3FhLXNtb2tlLWxlZ2FjeS1kc3QnLAogICAgJ2VuYWJsZWQnOiBGYWxzZSwKICAgICdtb2RlJzogMSwKICAgICdzeW5jRGlyZWN0aW9uJzogMSwKICAgICdjcm9uRXhwcmVzc2lvbic6ICcwIDAgMiAqICogPycsCiAgICAnZXhjbHVkZVBhdHRlcm5zJzogWydub2RlX21vZHVsZXMnLCAnKi5sb2cnLCAnbG9nc1xcKi50bXAnXQp9CnRpZCA9IE5vbmUKdHJ5OgogICAgc3QsIGNyZWF0ZWQgPSBjYWxsKCdQT1NUJywgJy9hcGkvQmFja3VwU3luYy9UYXNrcycsIHBheWxvYWQsIHRva2VuKQogICAgYXNzZXJ0IHN0ID09IDIwMCwgKCdjcmVhdGUnLCBzdCwgY3JlYXRlZCkKICAgIHRpZCA9IGNyZWF0ZWRbJ2lkJ10KICAgIGV4cGVjdGVkID0gJ25vZGVfbW9kdWxlc1xuKi5sb2dcbmxvZ3MvKi50bXAnCiAgICBhc3NlcnQgY3JlYXRlZFsnZXhjbHVkZVJ1bGVzJ10gPT0gZXhwZWN0ZWQsIHJlcHIoY3JlYXRlZC5nZXQoJ2V4Y2x1ZGVSdWxlcycpKQogICAgYXNzZXJ0IGNyZWF0ZWRbJ2V4Y2x1ZGVQYXR0ZXJucyddID09IFsnbm9kZV9tb2R1bGVzJywgJyoubG9nJywgJ2xvZ3MvKi50bXAnXSwgcmVwcihjcmVhdGVkLmdldCgnZXhjbHVkZVBhdHRlcm5zJykpCiAgICBzdCwgdXBkYXRlZCA9IGNhbGwoJ1BVVCcsICcvYXBpL0JhY2t1cFN5bmMvVGFza3MvJyArIHRpZCwgcGF5bG9hZCwgdG9rZW4pCiAgICBhc3NlcnQgc3QgPT0gMjAwLCAoJ3VwZGF0ZScsIHN0LCB1cGRhdGVkKQogICAgYXNzZXJ0IHVwZGF0ZWRbJ2V4Y2x1ZGVSdWxlcyddID09IGV4cGVjdGVkLCByZXByKHVwZGF0ZWQuZ2V0KCdleGNsdWRlUnVsZXMnKSkKICAgIGFzc2VydCB1cGRhdGVkWydleGNsdWRlUGF0dGVybnMnXSA9PSBbJ25vZGVfbW9kdWxlcycsICcqLmxvZycsICdsb2dzLyoudG1wJ10sIHJlcHIodXBkYXRlZC5nZXQoJ2V4Y2x1ZGVQYXR0ZXJucycpKQogICAgcHJpbnQoJ3FhLXNtb2tlIGxlZ2FjeSBpZGVtcG90ZW5jeSBPSzogbGVnYWN5IHBhdHRlcm5zIGNvbnZlcnRlZCBvbmNlIGFuZCBzdGFibGUgYWNyb3NzIGNyZWF0ZSt1cGRhdGUnKQpmaW5hbGx5OgogICAgaWYgdGlkOgogICAgICAgIHN0LCBfID0gY2FsbCgnREVMRVRFJywgJy9hcGkvQmFja3VwU3luYy9UYXNrcy8nICsgdGlkLCBOb25lLCB0b2tlbikKICAgICAgICBhc3NlcnQgc3QgPT0gMjAwLCAoJ2RlbGV0ZScsIHN0KQogICAgICAgIHByaW50KCdxYS1zbW9rZSBsZWdhY3kgdGFzayBkZWxldGVkJykKCg== | base64 -d | python3",
+          "expectContains": "qa-smoke legacy idempotency OK",
+          "expectContainsAny": [
+            "qa-smoke legacy task deleted"
+          ]
+        }
       ]
     }
   ]

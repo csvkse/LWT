@@ -2,61 +2,34 @@
 // 网络与存储访问统一走 api/client.js（FE-NO-FETCH / FE-STORAGE）。
 import { API } from '../config.js';
 import { readEnhancerPrefs, writeEnhancerPrefs, fetchTextAsset } from '../api/client.js';
+import {
+  WORKBENCH_PREFS_KEY, DEFAULT_COLOR_PRESET, SCROLLBAR_OPTIONS, ENHANCER_ATOMS,
+  ATOM_IDS, SCROLLBAR_VALUES, COLOR_PRESET_VALUES,
+  normalizeProfile, normalizePluginPatch, normalizePrefs, normalizeColorPreset,
+} from './workbenchPrefsModel.js';
+import {
+  getPendingWorkbenchPatch, markPendingWorkbenchPatch, clearPendingWorkbenchPatch,
+  fetchRemoteWorkbenchPatch, saveRemoteWorkbenchPatch,
+} from './workbenchRemotePrefs.js';
 
-export const WORKBENCH_PREFS_KEY = 'lwt_workbench_enhancer_v1';
-
-export const SCROLLBAR_OPTIONS = [
-  { value: 'auto', label: '自动', desc: '按来源自动选择安全默认' },
-  { value: 'lwt-dark', label: 'LWT 暗色', desc: '8px 细滚动条 + 暗色色彩方案' },
-  { value: 'lwt-minimal', label: '极简细条', desc: '6px 悬浮感滚动条' },
-  { value: 'native-dark', label: '原生暗色', desc: '仅 color-scheme，零宽度侵入' },
-  { value: 'off', label: '原生还原', desc: '卸载全部滚动条注入' },
-];
-
-export const ENHANCER_ATOMS = [
-  { id: 'layout:safe-area', label: '安全区兜底', kind: 'css', desc: '移动端 env(safe-area-inset-*) 底部留白' },
-  { id: 'layout:compact', label: '紧凑密度', kind: 'css', desc: '缩减字号与控件间距' },
-  { id: 'behavior:hotkey-bridge', label: '快捷键桥接', kind: 'js', desc: 'Ctrl+K / Escape 透传宿主' },
-  { id: 'behavior:mobile-viewport', label: '移动视口同步', kind: 'js', desc: 'visualViewport 软键盘高度同步' },
-];
-
-const ATOM_IDS = new Set(ENHANCER_ATOMS.map((a) => a.id));
-const SCROLLBAR_VALUES = new Set(SCROLLBAR_OPTIONS.map((o) => o.value));
+export { WORKBENCH_PREFS_KEY, DEFAULT_COLOR_PRESET, SCROLLBAR_OPTIONS, ENHANCER_ATOMS } from './workbenchPrefsModel.js';
 
 // 由 config.js 端点派生来源标记，避免出现裸 API 路径字符串（FE-API-OWNERSHIP）。
 const ASSET_PATH_MARK = API.plugins.asset('~id~', '~file~').split('~id~')[0];
-
-function normalizeProfile(profile) {
-  if (!profile || typeof profile !== 'object' || !profile.id) return null;
-  const text = (v) => (typeof v === 'string' ? v : '');
-  return {
-    id: String(profile.id),
-    name: String(profile.name || '未命名方案'),
-    scope: profile.scope === 'plugin' ? 'plugin' : 'global',
-    matchPlugins: Array.isArray(profile.matchPlugins) && profile.matchPlugins.length
-      ? profile.matchPlugins.map(String) : ['*'],
-    scrollbar: SCROLLBAR_VALUES.has(profile.scrollbar) ? profile.scrollbar : 'auto',
-    enhancers: Array.isArray(profile.enhancers) ? profile.enhancers.filter((id) => ATOM_IDS.has(id)) : [],
-    customCss: text(profile.customCss),
-    customHtml: text(profile.customHtml),
-    customJs: text(profile.customJs),
-    enabled: profile.enabled !== false,
-  };
-}
-
-function normalizePrefs(raw) {
-  const source = raw && typeof raw === 'object' ? raw : {};
-  const perPlugin = {};
-  for (const [pluginId, patch] of Object.entries(source.perPluginWorkbench || {})) {
-    if (patch && typeof patch === 'object') perPlugin[pluginId] = { ...patch };
-  }
-  return {
-    workbenchProfiles: (Array.isArray(source.workbenchProfiles) ? source.workbenchProfiles : [])
-      .map(normalizeProfile).filter(Boolean),
-    activeGlobalWorkbenchProfileId: typeof source.activeGlobalWorkbenchProfileId === 'string'
-      ? source.activeGlobalWorkbenchProfileId : 'auto',
-    perPluginWorkbench: perPlugin,
-  };
+const ASSET_TEXT_CACHE = new Map();
+function loadAssetText(url) {
+  if (!url) return Promise.resolve('');
+  const key = String(url);
+  if (ASSET_TEXT_CACHE.has(key)) return ASSET_TEXT_CACHE.get(key);
+  const pending = fetchTextAsset(url).then((text) => {
+    if (!text) ASSET_TEXT_CACHE.delete(key);
+    return text;
+  }).catch(() => {
+    ASSET_TEXT_CACHE.delete(key);
+    return '';
+  });
+  ASSET_TEXT_CACHE.set(key, pending);
+  return pending;
 }
 
 export function loadWorkbenchPrefs() {
@@ -94,8 +67,55 @@ export function setPluginWorkbenchPref(pluginId, patch) {
   const prefs = loadWorkbenchPrefs();
   const key = String(pluginId || '');
   if (!key) return prefs;
-  prefs.perPluginWorkbench[key] = { ...(prefs.perPluginWorkbench[key] || {}), ...(patch || {}) };
-  return saveWorkbenchPrefs(prefs);
+  prefs.perPluginWorkbench[key] = normalizePluginPatch({
+    ...(prefs.perPluginWorkbench[key] || {}),
+    ...(patch || {}),
+  });
+  const saved = saveWorkbenchPrefs(prefs);
+  const nextPatch = saved.perPluginWorkbench[key];
+  markPendingWorkbenchPatch(key, nextPatch);
+  void saveRemoteWorkbenchPatch(key, nextPatch).then((ok) => {
+    if (ok) clearPendingWorkbenchPatch(key);
+  });
+  return saved;
+}
+
+export function readPluginColorPreset(pluginId) {
+  const key = String(pluginId || '');
+  if (!key) return DEFAULT_COLOR_PRESET;
+  const prefs = loadWorkbenchPrefs();
+  const patch = prefs.perPluginWorkbench[key] || {};
+  return COLOR_PRESET_VALUES.has(patch.colorPreset)
+    ? patch.colorPreset : normalizeColorPreset(DEFAULT_COLOR_PRESET);
+}
+
+// 启动插件工作台时同步远端偏好：优先推送离线待同步补丁；远端有值则覆盖本地；
+// 远端为空且本地有历史偏好时自动迁移上传（本地存储平滑迁移），网络失败保留本地兜底。
+export async function syncPluginWorkbenchPrefs(pluginId) {
+  const key = String(pluginId || '');
+  if (!key) return loadWorkbenchPrefs();
+  const pending = getPendingWorkbenchPatch(key);
+  if (pending) {
+    const pushed = await saveRemoteWorkbenchPatch(key, pending);
+    if (pushed) clearPendingWorkbenchPatch(key);
+    return loadWorkbenchPrefs();
+  }
+  const prefs = loadWorkbenchPrefs();
+  const remote = await fetchRemoteWorkbenchPatch(key);
+  if (!remote.ok) return prefs;
+  if (remote.patch) {
+    prefs.perPluginWorkbench[key] = normalizePluginPatch({
+      ...(prefs.perPluginWorkbench[key] || {}),
+      ...remote.patch,
+    });
+    return saveWorkbenchPrefs(prefs);
+  }
+  const localPatch = prefs.perPluginWorkbench[key];
+  if (localPatch && Object.keys(localPatch).length) {
+    const migrated = await saveRemoteWorkbenchPatch(key, localPatch);
+    if (!migrated) markPendingWorkbenchPatch(key, localPatch);
+  }
+  return prefs;
 }
 
 const SCROLLBAR_CSS = {
@@ -306,11 +326,18 @@ export async function applyWorkbenchEnhancers(iframe, plugin, iframeUrl) {
 
   // 守卫 3/4/5：自定义资产来源与脚本信任。
   const trusted = patch.trustPluginCustomScripts === true;
+  const [assetCssText, assetHtmlText, assetJsText] = await Promise.all([
+    declared.customCssAsset
+      ? loadAssetText(API.plugins.asset(pluginId, String(declared.customCssAsset))) : '',
+    declared.customHtmlAsset
+      ? loadAssetText(API.plugins.asset(pluginId, String(declared.customHtmlAsset))) : '',
+    declared.customJsAsset
+      ? loadAssetText(API.plugins.asset(pluginId, String(declared.customJsAsset))) : '',
+  ]);
   const cssParts = [sanitizeAsset(globalProfile?.customCss, 'css'), sanitizeAsset(patch.customCss, 'css')]
     .filter(Boolean);
   if (declared.customCssAsset) {
-    const assetCss = sanitizeAsset(
-      await fetchTextAsset(API.plugins.asset(pluginId, String(declared.customCssAsset))), 'css');
+    const assetCss = sanitizeAsset(assetCssText, 'css');
     if (assetCss) {
       cssParts.push(assetCss);
       result.activeEnhancers.push('custom:css');
@@ -322,10 +349,8 @@ export async function applyWorkbenchEnhancers(iframe, plugin, iframeUrl) {
   }
 
   const htmlParts = [sanitizeAsset(globalProfile?.customHtml, 'html')].filter(Boolean);
-  const assetHtml = declared.customHtmlAsset
-    ? sanitizeAsset(await fetchTextAsset(API.plugins.asset(pluginId, String(declared.customHtmlAsset))), 'html') : '';
-  const assetJs = declared.customJsAsset
-    ? sanitizeAsset(await fetchTextAsset(API.plugins.asset(pluginId, String(declared.customJsAsset))), 'js') : '';
+  const assetHtml = declared.customHtmlAsset ? sanitizeAsset(assetHtmlText, 'html') : '';
+  const assetJs = declared.customJsAsset ? sanitizeAsset(assetJsText, 'js') : '';
   if (assetHtml || assetJs) {
     if (!trusted) {
       if (assetHtml) result.blockedPluginScripts.push('customHtmlAsset');

@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>远程浏览器控制台 · LinuxWebTool</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0f172a;
+      --panel-2: #111c30;
+      --border: rgba(56, 189, 248, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      height: 100vh;
+      overflow: hidden;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.12), transparent 60%), var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      font-size: 13px;
+    }
+    .shell { display: flex; flex-direction: column; height: 100vh; min-height: 0; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 14px 20px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+    }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.3px; }
+    header .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+      background: linear-gradient(135deg, rgba(56,189,248,0.25), rgba(167,139,250,0.25));
+      border: 1px solid var(--border); font-size: 16px; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    main { flex: 1 1 auto; min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 14px; padding: 14px 20px; }
+    @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
+    .col { min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding-right: 4px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
+    button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); color: var(--text); padding: 7px 12px; transition: all 0.15s ease; }
+    button:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(16,185,129,0.18)); border-color: rgba(56,189,248,0.5); color: #e0f2fe; }
+    button.danger { border-color: rgba(244,63,94,0.45); color: #fecdd3; }
+    button.copy { padding: 3px 9px; font-size: 11px; }
+    input, select, textarea {
+      width: 100%; font: inherit; color: var(--text); background: #0a1220;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px; padding: 7px 10px;
+    }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--cyan); }
+    label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; letter-spacing: 0.3px; }
+    .field { margin-bottom: 11px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin: 10px 0 12px; }
+    .check { display: flex; align-items: center; gap: 7px; color: var(--text); font-size: 12px; cursor: pointer; margin: 0; }
+    .check input[type="checkbox"] { width: auto; accent-color: var(--cyan); margin: 0; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px rgba(16,185,129,0.7); }
+    .dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,0.6); }
+    .dot.err { background: var(--rose); box-shadow: 0 0 8px rgba(244,63,94,0.6); }
+    .dot.busy { background: var(--cyan); animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .kv { display: grid; grid-template-columns: 132px 1fr; gap: 6px 10px; font-size: 12px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+    .hint { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 8px 0 0; }
+    .hint code { background: rgba(148,163,184,0.14); padding: 1px 5px; border-radius: 4px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .lock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .lock-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px;
+      border: 1px solid var(--border); font-size: 13px; font-weight: 600; letter-spacing: 1px; }
+    .lock-pill.idle { border-color: rgba(56,189,248,0.5); color: #bae6fd; background: rgba(56,189,248,0.10); }
+    .lock-pill.agent { border-color: rgba(16,185,129,0.5); color: #a7f3d0; background: rgba(16,185,129,0.10); }
+    .lock-pill.human { border-color: rgba(244,63,94,0.5); color: #fecdd3; background: rgba(244,63,94,0.10); }
+    .lock-meta { color: var(--muted); font-size: 11.5px; line-height: 1.7; margin-top: 10px; }
+    .snippet { border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; overflow: hidden; background: #050a12; margin-bottom: 10px; }
+    .snippet-head { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 7px 10px; border-bottom: 1px solid rgba(148,163,184,0.14); color: var(--muted); font-size: 11px; letter-spacing: 0.4px; }
+    pre.code { margin: 0; padding: 10px 12px; color: #9fb3c8; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
+    .toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; padding: 11px 14px; border-radius: 10px;
+      background: #0b1526; border: 1px solid var(--border); box-shadow: 0 12px 40px rgba(0,0,0,0.55); opacity: 0; transform: translateY(10px);
+      transition: all 0.2s ease; pointer-events: none; font-size: 12px; }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.ok { border-color: rgba(16,185,129,0.5); }
+    .toast.err { border-color: rgba(244,63,94,0.5); }
+    a.link { color: var(--cyan); text-decoration: none; }
+    a.link:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">🌐</div>
+      <div>
+        <h1>远程浏览器控制台</h1>
+        <div class="sub" id="subtitle">桥接服务连接中…</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="pill"><span class="dot" id="dot-bridge"></span><span id="txt-bridge">桥接</span></span>
+      <span class="pill"><span class="dot" id="dot-sidecar"></span><span id="txt-sidecar">Sidecar</span></span>
+      <span class="pill"><span class="dot" id="dot-lock"></span><span id="txt-lock">IDLE</span></span>
+      <button id="btn-refresh" title="刷新状态">↻</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="col">
+      <div class="card">
+        <h2>Sidecar 状态与生命周期</h2>
+        <dl class="kv">
+          <dt>Bridge PID</dt><dd id="v-bridge-pid">—</dd>
+          <dt>Bridge 端口</dt><dd id="v-bridge-port">—</dd>
+          <dt>Sidecar 状态</dt><dd id="v-sidecar-state">—</dd>
+          <dt>网络模式</dt><dd id="v-network-mode">—</dd>
+          <dt>Web GUI URL</dt><dd id="v-web-url">—</dd>
+          <dt>CDP Endpoint</dt><dd id="v-cdp-endpoint">—</dd>
+        </dl>
+        <div class="actions">
+          <button id="btn-start" class="primary">▶ 启动</button>
+          <button id="btn-stop" class="danger">■ 停止</button>
+          <button id="btn-restart">⟳ 重启</button>
+          <button id="btn-open" class="primary">↗ 打开 Web 工作台</button>
+        </div>
+        <p class="hint">
+          Sidecar 与 LWT 共享 Loopback：宿主为 <code>host</code> 网络时使用 <code>--net=host</code>，
+          否则使用 <code>--network container:&lt;lwt-id&gt;</code>。所有监听均绑定 <code>127.0.0.1</code>。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>控制权与人工接管</h2>
+        <div class="lock-row">
+          <span class="lock-pill idle" id="lock-pill">IDLE</span>
+          <div class="actions" style="margin:0">
+            <button id="btn-takeover" class="danger">人工接管 (HUMAN)</button>
+            <button id="btn-handback">交回给 Agent (IDLE)</button>
+            <button id="btn-agent">标记为 Agent 验收态 (AGENT)</button>
+          </div>
+        </div>
+        <div class="lock-meta">
+          <div>Owner：<span id="lock-owner">—</span></div>
+          <div>视图只读：<span id="lock-viewonly">—</span></div>
+          <div>Agent 写入拦截：<span id="lock-writeblocked">—</span></div>
+          <div>最近切换：<span id="lock-since">—</span></div>
+        </div>
+        <p class="hint">
+          <code>HUMAN</code> 接管期间 CDP 写操作（<code>/json/new</code>、WebSocket upgrade）返回 <code>423</code>，
+          只读端点仍可观测；交回 <code>IDLE</code> 后 Agent 可再次接入。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>Agent / MCP 零门槛接入配置</h2>
+        <div class="snippet">
+          <div class="snippet-head"><span>Playwright MCP</span><button class="copy" data-copy="code-playwright">复制</button></div>
+          <pre class="code" id="code-playwright"></pre>
+        </div>
+        <div class="snippet">
+          <div class="snippet-head"><span>Chrome DevTools MCP</span><button class="copy" data-copy="code-chrome-devtools">复制</button></div>
+          <pre class="code" id="code-chrome-devtools"></pre>
+        </div>
+        <div class="snippet">
+          <div class="snippet-head"><span>agent-browser CLI</span><button class="copy" data-copy="code-agent-browser">复制</button></div>
+          <pre class="code" id="code-agent-browser"></pre>
+        </div>
+        <p class="hint">
+          以上命令均通过受控 CDP 代理接入，无需在 Agent 容器内安装 Chromium；
+          <code>IDLE</code> 首次连接会自动唤醒 Sidecar 并切换为 <code>AGENT</code>。
+        </p>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="card">
+        <h2>Sidecar 配置</h2>
+        <div class="row">
+          <div class="field">
+            <label>运行模式</label>
+            <select id="f-mode">
+              <option value="managed">managed（由 Docker Socket 托管）</option>
+              <option value="external">external（连接外部既有 Sidecar）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Sidecar 镜像</label>
+            <input id="f-image" placeholder="dataplanelabs/scry:latest" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>内部 Web 端口</label>
+            <input id="f-internal-web" type="number" min="1024" max="65535" />
+          </div>
+          <div class="field">
+            <label>内部 CDP 端口</label>
+            <input id="f-internal-cdp" type="number" min="1024" max="65535" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>外部 Web 端口（external 模式）</label>
+            <input id="f-external-web" type="number" min="1" max="65535" />
+          </div>
+          <div class="field">
+            <label>外部 CDP 端口（external 模式）</label>
+            <input id="f-external-cdp" type="number" min="1" max="65535" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>共享内存 shmSize (MB)</label>
+            <input id="f-shm" type="number" min="16" max="65536" />
+          </div>
+          <div class="field">
+            <label>内存上限 (MB)</label>
+            <input id="f-memory" type="number" min="64" max="131072" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>空闲自动停止 (分钟，0 表示禁用)</label>
+            <input id="f-idle" type="number" min="0" max="1440" />
+          </div>
+          <div class="field">
+            <label>容器名（留空自动生成）</label>
+            <input id="f-container" placeholder="lwt-browser-<env>" />
+          </div>
+        </div>
+        <div class="checks">
+          <label class="check"><input type="checkbox" id="f-autostart" /> 随桥接自动启动浏览器</label>
+        </div>
+        <div class="actions">
+          <button id="btn-save" class="primary">💾 保存配置</button>
+          <button id="btn-reload">↺ 重新载入</button>
+        </div>
+        <p class="hint">
+          保存通过 <code>PUT ./config</code> 非破坏性合并写入插件数据卷的 <code>config.json</code>，
+          端口需落在 <code>1024-65535</code> 区间，凭据不会在控制台回显。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>资源与安全约束</h2>
+        <dl class="kv">
+          <dt>Sidecar 容器</dt><dd id="v-container-name">—</dd>
+          <dt>Profile 卷</dt><dd id="v-volume-name">—</dd>
+          <dt>CDP 绑定地址</dt><dd>127.0.0.1（仅 Loopback）</dd>
+          <dt>画面代理</dt><dd id="v-mount">—</dd>
+        </dl>
+        <p class="hint">
+          外部端口仅在 <code>external</code> 模式下使用；<code>managed</code> 模式下桥接只访问 Loopback，
+          永不向 <code>0.0.0.0</code> 暴露 CDP 或 VNC。
+        </p>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+function resolveApiBase() {
+  const path = (location.pathname || '/').replace(/\/+$/, '') || '/';
+  const control = path.indexOf('/_control');
+  if (control !== -1) {
+    return `${location.origin}${path.slice(0, control)}/_control`;
+  }
+  const plugin = path.indexOf('/plugins/remote-browser');
+  if (plugin !== -1) {
+    return `${location.origin}${path.slice(0, plugin)}/plugins/remote-browser/_control`;
+  }
+  // When loaded via LWT static plugin asset route (/api/Plugins/remote-browser/ui/index.html),
+  // API calls must target the plugin control-plane ingress rather than the static asset route.
+  if (/\/api\/plugins\/remote-browser\b/i.test(path)) {
+    return `${location.origin}/plugins/remote-browser/_control`;
+  }
+  const root = path.replace(/\/ui(?:\/index\.html)?$/, '');
+  return `${location.origin}${root === '/' ? '' : root}`;
+}
+
+const API_BASE = resolveApiBase();
+const INGRESS_PREFIX = API_BASE.endsWith('/_control')
+  ? API_BASE.slice(0, API_BASE.length - '/_control'.length)
+  : '';
+const FALLBACK_WEB_URL = `${INGRESS_PREFIX}/web/?autoconnect=1&resize=scale`;
+const token = new URLSearchParams(location.search).get('token') || '';
+
+const $ = (id) => document.getElementById(id);
+const toastEl = $('toast');
+let toastTimer = null;
+let pollTimer = null;
+
+function toast(message, kind) {
+  toastEl.textContent = message;
+  toastEl.className = `toast show ${kind || ''}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 4200);
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    cache: 'no-store',
+    credentials: 'same-origin'
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) {
+    const message = (data && (data.error || data.message)) || `HTTP ${res.status}`;
+    const err = new Error(message);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function setDot(id, cls) {
+  $(id).className = `dot ${cls || ''}`;
+}
+
+const STATE_LABELS = {
+  running: '运行中',
+  stopped: '已停止',
+  not_created: '未创建',
+  external: '外部托管',
+  unavailable: '不可用',
+  unknown: '未知'
+};
+
+function stateLabel(state) {
+  return STATE_LABELS[state] || state || '未知';
+}
+
+function sidecarDotClass(state) {
+  if (state === 'running') return 'ok';
+  if (state === 'external') return 'busy';
+  if (state === 'stopped' || state === 'not_created') return 'warn';
+  return 'err';
+}
+
+function renderLock(lock) {
+  const state = (lock && lock.state) || 'IDLE';
+  const pill = $('lock-pill');
+  pill.textContent = state;
+  pill.className = `lock-pill ${state.toLowerCase()}`;
+  setDot('dot-lock', state === 'HUMAN' ? 'err' : state === 'AGENT' ? 'ok' : 'busy');
+  $('txt-lock').textContent = state;
+  $('lock-owner').textContent = (lock && lock.owner) || '（无）';
+  $('lock-viewonly').textContent = lock && lock.viewOnlyForHuman
+    ? '是（Agent 控制中，人仅可观察）'
+    : '否';
+  $('lock-writeblocked').textContent = lock && lock.agentWriteBlocked ? '是（HUMAN 已接管）' : '否';
+  $('lock-since').textContent = (lock && lock.since) || '—';
+}
+
+function renderSnippets(cdpUrl) {
+  $('code-playwright').textContent = `npx @playwright/mcp@latest --cdp-endpoint ${cdpUrl}`;
+  $('code-chrome-devtools').textContent = `npx chrome-devtools-mcp@latest --browserUrl ${cdpUrl}`;
+  $('code-agent-browser').textContent = `npx -y agent-browser@latest connect --cdp-endpoint ${cdpUrl}`;
+}
+
+function renderStatus(data) {
+  const bridge = data.bridge || {};
+  const sidecar = data.sidecar || {};
+  const endpoints = data.endpoints || {};
+
+  const state = sidecar.state || 'unknown';
+  $('subtitle').textContent = `桥接 PID ${bridge.pid ?? '—'} · 端口 ${bridge.port ?? '—'} · Sidecar ${stateLabel(state)}`;
+
+  setDot('dot-bridge', 'ok');
+  $('txt-bridge').textContent = '桥接在线';
+  setDot('dot-sidecar', sidecarDotClass(state));
+  $('txt-sidecar').textContent = `Sidecar ${stateLabel(state)}`;
+
+  $('v-bridge-pid').textContent = bridge.pid ?? '—';
+  $('v-bridge-port').textContent = bridge.port ?? '—';
+  $('v-sidecar-state').textContent = stateLabel(state);
+  $('v-network-mode').textContent = sidecar.networkMode || (sidecar.managed === false ? 'external' : '—');
+
+  const webUrl = endpoints.webUrl || FALLBACK_WEB_URL;
+  $('v-web-url').innerHTML = `<a class="link" href="#" data-open="${webUrl}">${webUrl}</a>`;
+  const cdpUrl = endpoints.cdpEndpoint || `http://127.0.0.1:${bridge.cdpPort || 18093}`;
+  $('v-cdp-endpoint').textContent = cdpUrl;
+
+  $('v-container-name').textContent = sidecar.containerName || '（未创建）';
+  $('v-volume-name').textContent = sidecar.volumeName || '—';
+  $('v-mount').textContent = webUrl;
+
+  const running = state === 'running' || state === 'external';
+  $('btn-start').disabled = running;
+  $('btn-stop').disabled = !running;
+  $('btn-restart').disabled = !running;
+  $('btn-open').disabled = false;
+
+  renderLock(data.lock);
+  renderSnippets(cdpUrl);
+}
+
+function applyConfig(view) {
+  const cfg = view || {};
+  $('f-mode').value = cfg.mode === 'external' ? 'external' : 'managed';
+  $('f-image').value = cfg.image || '';
+  $('f-internal-web').value = cfg.internalWebPort ?? '';
+  $('f-internal-cdp').value = cfg.internalCdpPort ?? '';
+  $('f-external-web').value = cfg.externalWebPort ?? '';
+  $('f-external-cdp').value = cfg.externalCdpPort ?? '';
+  $('f-shm').value = cfg.shmSizeMb ?? '';
+  $('f-memory').value = cfg.memoryLimitMb ?? '';
+  $('f-idle').value = cfg.idleTimeoutMinutes ?? '';
+  $('f-container').value = cfg.containerName || '';
+  $('f-autostart').checked = Boolean(cfg.autoStartBrowser);
+}
+
+async function refresh() {
+  try {
+    renderStatus(await api('/status'));
+  } catch (err) {
+    setDot('dot-bridge', 'err');
+    $('txt-bridge').textContent = '桥接离线';
+    $('subtitle').textContent = `无法连接桥接服务：${err.message}`;
+  }
+}
+
+async function loadConfig() {
+  try {
+    applyConfig(await api('/config'));
+  } catch (err) {
+    toast(`载入配置失败：${err.message}`, 'err');
+  }
+}
+
+function readForm() {
+  return {
+    mode: $('f-mode').value,
+    image: $('f-image').value.trim(),
+    internalWebPort: Number($('f-internal-web').value),
+    internalCdpPort: Number($('f-internal-cdp').value),
+    externalWebPort: Number($('f-external-web').value),
+    externalCdpPort: Number($('f-external-cdp').value),
+    shmSizeMb: Number($('f-shm').value),
+    memoryLimitMb: Number($('f-memory').value),
+    idleTimeoutMinutes: Number($('f-idle').value),
+    containerName: $('f-container').value.trim(),
+    autoStartBrowser: $('f-autostart').checked
+  };
+}
+
+async function saveConfig() {
+  try {
+    const res = await api('/config', { method: 'PUT', body: { config: readForm() } });
+    applyConfig(res);
+    toast('Sidecar 配置已保存', 'ok');
+    refresh();
+  } catch (err) {
+    toast(`保存失败：${err.message}`, 'err');
+  }
+}
+
+async function sidecarAction(path, label) {
+  try {
+    await api(path, { method: 'POST', body: {} });
+    toast(`${label}成功`, 'ok');
+  } catch (err) {
+    toast(`${label}失败：${err.message}`, 'err');
+  }
+  refresh();
+}
+
+async function lockAction(body, label) {
+  try {
+    await api('/lock', { method: 'POST', body });
+    toast(`${label}成功`, 'ok');
+  } catch (err) {
+    toast(`${label}失败：${err.message}`, 'err');
+  }
+  refresh();
+}
+
+function openWorkbench() {
+  const anchor = $('v-web-url').querySelector('a[data-open]');
+  const url = (anchor && anchor.dataset.open) || FALLBACK_WEB_URL;
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({
+      type: 'LWT_OPEN_WORKBENCH',
+      pluginId: 'remote-browser',
+      url,
+      title: '远程浏览器'
+    }, '*');
+    return;
+  }
+  window.location.href = url;
+}
+
+async function copyText(id) {
+  const text = $(id).textContent || '';
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      document.body.removeChild(area);
+    }
+    toast('已复制到剪贴板', 'ok');
+  } catch (err) {
+    toast(`复制失败：${err.message}`, 'err');
+  }
+}
+
+$('btn-refresh').onclick = refresh;
+$('btn-reload').onclick = loadConfig;
+$('btn-save').onclick = saveConfig;
+$('btn-start').onclick = () => sidecarAction('/start', '启动');
+$('btn-stop').onclick = () => sidecarAction('/stop', '停止');
+$('btn-restart').onclick = () => sidecarAction('/restart', '重启');
+$('btn-open').onclick = openWorkbench;
+$('btn-takeover').onclick = () => lockAction({ action: 'takeover', owner: 'human' }, '人工接管');
+$('btn-handback').onclick = () => lockAction({ action: 'handback', targetState: 'IDLE' }, '交回 Agent');
+$('btn-agent').onclick = () => lockAction({ action: 'agent', owner: 'agent' }, '标记 Agent 验收态');
+
+document.addEventListener('click', (event) => {
+  const copyButton = event.target.closest('button[data-copy]');
+  if (copyButton) {
+    copyText(copyButton.dataset.copy);
+    return;
+  }
+  const open = event.target.closest('a[data-open]');
+  if (!open) return;
+  event.preventDefault();
+  openWorkbench();
+});
+
+(async function init() {
+  await refresh();
+  await loadConfig();
+  pollTimer = setInterval(refresh, 5000);
+  window.addEventListener('beforeunload', () => {
+    if (pollTimer) clearInterval(pollTimer);
+  });
+})();
+</script>
+</body>
+</html>

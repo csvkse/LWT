@@ -16,6 +16,16 @@
       "file": "tests/LinuxWebTool.UnitTests/SshHostKeyProbeTests.cs",
       "rule": "SEC-PRIVATE-KEY",
       "reason": "SSH 探测测试内存伪密钥夹具"
+    },
+    {
+      "file": "plugins/ui-assistant/internal/attachments/attachments_test.go",
+      "rule": "SEC-PRIVATE-KEY",
+      "reason": "附件脱敏单元测试伪造私钥头部断言夹具"
+    },
+    {
+      "file": "plugins/ai-gateway/internal/ssrf/ssrf_test.go",
+      "rule": "SEC-UNMASKED-NETWORK-ADDRESS",
+      "reason": "SSRF 防护测试组播保留地址 (RFC 5771 224.0.0.1)"
     }
   ]
 }

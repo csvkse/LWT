@@ -1,14 +1,36 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
+using LinuxWebTool.Contracts.Shared.Support;
 
 namespace LinuxWebTool.Infrastructure.Features.Plugins;
 
 public sealed partial class PluginManager : IHostedService
 {
+    private sealed record DetachedPluginEntry(
+        string PluginId,
+        int Pid,
+        int? AllocatedPort,
+        string? InternalSecret,
+        DateTime StartedAtUtc);
+
+    private HashSet<string> _adoptedPluginIds = new(StringComparer.OrdinalIgnoreCase);
+
     #region IHostedService
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        var adopted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (PluginSafeModeGuard.IsSafeModeEnabled())
+        {
+            TryDeleteDetachedPluginsFile();
+        }
+        else
+        {
+            adopted = await TryAdoptDetachedPluginsAsync(cancellationToken);
+        }
+
         if (PluginSafeModeGuard.IsSafeModeEnabled())
         {
             _logger?.LogWarning("🛡️ [SAFE_MODE] 检测到环境变量已激活纯净安全模式 (LWT_SAFE_MODE=true)！已跳过所有插件的开机自启动与后台自动恢复。");
@@ -23,7 +45,13 @@ public sealed partial class PluginManager : IHostedService
         }
         else
         {
+            _adoptedPluginIds = adopted;
             await ExecuteStartupAutoStartAsync(cancellationToken);
+        }
+
+        if (adopted.Count > 0)
+        {
+            NotifyPluginStateOrManifestChanged();
         }
 
         _supervisorCts = new CancellationTokenSource();
@@ -37,14 +65,457 @@ public sealed partial class PluginManager : IHostedService
             _supervisorCts.Cancel();
             if (_supervisorTask != null)
             {
-                await Task.WhenAny(_supervisorTask, Task.Delay(2000, cancellationToken));
+                await Task.WhenAny(_supervisorTask, Task.Delay(2000, CancellationToken.None));
             }
             _supervisorCts.Dispose();
         }
 
+        try
+        {
+            if (ShouldDetachPluginsOnShutdown())
+            {
+                await DetachResidentPluginsAsync(CancellationToken.None);
+                return;
+            }
+
+            foreach (var (id, _) in _stateMachines)
+            {
+                try { await StopAsync(id, cancellationToken); } catch { }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            _logger?.LogWarning("插件停机清理被取消，已跳过剩余步骤以保证宿主正常退出");
+        }
+    }
+
+    private bool ShouldDetachPluginsOnShutdown() =>
+        string.Equals(Environment.GetEnvironmentVariable("LWT_DETACH_PLUGINS_ON_UPGRADE"), "1", StringComparison.Ordinal)
+        || File.Exists(DetachOnceMarkerPath);
+
+    private string ResolveRuntimeDir()
+    {
+        var configured = Environment.GetEnvironmentVariable("LWT_RUNTIME_DIR");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return Path.GetFullPath(configured);
+        }
+
+        var parent = Path.GetDirectoryName(_pluginsRoot);
+        if (!string.IsNullOrWhiteSpace(parent)
+            && string.Equals(Path.GetFileName(_pluginsRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)), "plugins", StringComparison.OrdinalIgnoreCase))
+        {
+            return Path.Combine(parent, "runtime");
+        }
+
+        return Path.Combine(_pluginsRoot, ".runtime");
+    }
+
+    private string DetachedPluginsPath => Path.Combine(ResolveRuntimeDir(), "detached-plugins.json");
+
+    private string DetachOnceMarkerPath => Path.Combine(ResolveRuntimeDir(), ".detach-plugins-once");
+
+    private async Task DetachResidentPluginsAsync(CancellationToken ct)
+    {
+        var entries = new List<DetachedPluginEntry>();
+        var preserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var runningIds = _residentStrategy.GetRunningProcessIds();
+        foreach (var pluginId in runningIds.Keys)
+        {
+            var pid = _residentStrategy.GetProcessId(pluginId);
+            if (!pid.HasValue)
+            {
+                continue;
+            }
+
+            _stateMachines.TryGetValue(pluginId, out var sm);
+            var startedAt = _residentStrategy.GetStartedAtUtc(pluginId)
+                ?? sm?.StartedAt
+                ?? DateTime.UtcNow;
+            var allocatedPort = _portManager.GetAllocation(pluginId)?.Port ?? _portManager.GetPort(pluginId);
+            entries.Add(new DetachedPluginEntry(
+                pluginId,
+                pid.Value,
+                allocatedPort,
+                _residentStrategy.GetInternalSecret(pluginId),
+                startedAt));
+            preserved.Add(pluginId);
+        }
+
         foreach (var (id, _) in _stateMachines)
         {
-            try { await StopAsync(id, cancellationToken); } catch { }
+            if (preserved.Contains(id))
+            {
+                continue;
+            }
+            if (_residentStrategy.GetProcessId(id) is { } pid && preserved.Add(id))
+            {
+                _stateMachines.TryGetValue(id, out var sm);
+                entries.Add(new DetachedPluginEntry(
+                    id,
+                    pid,
+                    _portManager.GetAllocation(id)?.Port ?? _portManager.GetPort(id),
+                    _residentStrategy.GetInternalSecret(id),
+                    _residentStrategy.GetStartedAtUtc(id) ?? sm?.StartedAt ?? DateTime.UtcNow));
+            }
+        }
+
+        if (entries.Count > 0)
+        {
+            try
+            {
+                await WriteDetachedPluginsFileAsync(entries, ct);
+                _logger?.LogInformation("升级保活：已写入 {Count} 个常驻插件分离记录，进程保持运行", entries.Count);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "升级保活：写入 detached-plugins.json 失败，将回落停止插件");
+                preserved.Clear();
+            }
+        }
+        else
+        {
+            _logger?.LogInformation("升级保活：当前没有运行中的常驻插件需要保留");
+        }
+
+        try
+        {
+            if (File.Exists(DetachOnceMarkerPath))
+            {
+                File.Delete(DetachOnceMarkerPath);
+            }
+        }
+        catch { }
+
+        foreach (var (id, _) in _stateMachines)
+        {
+            if (preserved.Contains(id))
+            {
+                continue;
+            }
+            try { await StopAsync(id, ct); } catch { }
+        }
+    }
+
+    private async Task WriteDetachedPluginsFileAsync(IReadOnlyList<DetachedPluginEntry> entries, CancellationToken ct)
+    {
+        var runtimeDir = ResolveRuntimeDir();
+        Directory.CreateDirectory(runtimeDir);
+        var path = DetachedPluginsPath;
+        var payload = SerializeDetachedEntries(entries);
+        var temp = $"{path}.tmp-{Guid.NewGuid():N}";
+        // 停机阶段宿主 token 可能已取消；本地小文件原子写盘使用独立短超时，确保可靠落盘。
+        using var writeCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var writeToken = writeCts.Token;
+        try
+        {
+            await File.WriteAllBytesAsync(temp, payload, writeToken);
+            if (OperatingSystem.IsLinux())
+            {
+                File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+            File.Move(temp, path, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            throw;
+        }
+    }
+
+    private static byte[] SerializeDetachedEntries(IReadOnlyList<DetachedPluginEntry> entries)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            writer.WriteStartArray();
+            foreach (var entry in entries)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("pluginId", entry.PluginId);
+                writer.WriteNumber("pid", entry.Pid);
+                if (entry.AllocatedPort.HasValue)
+                {
+                    writer.WriteNumber("allocatedPort", entry.AllocatedPort.Value);
+                }
+                else
+                {
+                    writer.WriteNull("allocatedPort");
+                }
+                if (entry.InternalSecret is not null)
+                {
+                    writer.WriteString("internalSecret", entry.InternalSecret);
+                }
+                else
+                {
+                    writer.WriteNull("internalSecret");
+                }
+                writer.WriteString("startedAtUtc", entry.StartedAtUtc.ToString("O"));
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }
+        return stream.ToArray();
+    }
+
+    private async Task<HashSet<string>> TryAdoptDetachedPluginsAsync(CancellationToken ct)
+    {
+        var adopted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var path = DetachedPluginsPath;
+        if (!File.Exists(path))
+        {
+            return adopted;
+        }
+
+        string raw;
+        try
+        {
+            raw = await File.ReadAllTextAsync(path, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "读取 detached-plugins.json 失败，跳过接管");
+            return adopted;
+        }
+
+        try { File.Delete(path); } catch { }
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return adopted;
+        }
+
+        List<DetachedPluginEntry> entries;
+        try
+        {
+            entries = ParseDetachedEntries(raw);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "解析 detached-plugins.json 失败，回落标准自启");
+            return adopted;
+        }
+
+        foreach (var entry in entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(entry.PluginId) || !PluginSecurityGuard.IsValidPluginId(entry.PluginId) || entry.Pid <= 0)
+            {
+                continue;
+            }
+            if (adopted.Contains(entry.PluginId))
+            {
+                continue;
+            }
+
+            var dir = Path.Combine(_pluginsRoot, entry.PluginId);
+            var effectiveDir = Supervisor.PluginRevisionManager.ResolveEffectiveDirectory(dir);
+            var manifestPath = Path.Combine(effectiveDir, "plugin.json");
+            if (!File.Exists(manifestPath))
+            {
+                manifestPath = Path.Combine(dir, "plugin.json");
+            }
+            if (!File.Exists(manifestPath))
+            {
+                _logger?.LogWarning("升级接管：插件 '{Id}' 清单不存在，忽略保活条目", entry.PluginId);
+                continue;
+            }
+
+            PluginManifest? manifest;
+            try
+            {
+                var json = await File.ReadAllTextAsync(manifestPath, ct);
+                manifest = JsonSerializer.Deserialize(json, Adapters.PluginJsonContext.Default.PluginManifest);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "升级接管：读取插件 '{Id}' 清单失败", entry.PluginId);
+                continue;
+            }
+            if (manifest is null || manifest.Profile != PluginProfile.Resident)
+            {
+                continue;
+            }
+            if (File.Exists(Path.Combine(dir, ".disabled")) || File.Exists(Path.Combine(dir, ".manual_stop")))
+            {
+                _logger?.LogInformation("升级接管：插件 '{Id}' 处于禁用或人工停止状态，忽略保活条目", entry.PluginId);
+                continue;
+            }
+
+            if (!IsDetachedProcessAlive(entry.Pid, effectiveDir, entry.PluginId))
+            {
+                _logger?.LogInformation("升级接管：插件 '{Id}' 进程 PID={Pid} 已不存在，回落标准自启", entry.PluginId, entry.Pid);
+                continue;
+            }
+
+            if (entry.AllocatedPort.HasValue && !await IsPortReachableAsync(entry.AllocatedPort.Value, ct))
+            {
+                _logger?.LogWarning("升级接管：插件 '{Id}' 端口 {Port} 不可用，回落标准自启", entry.PluginId, entry.AllocatedPort.Value);
+                continue;
+            }
+
+            var sm = GetOrCreateStateMachine(manifest);
+            var ringBuffer = GetOrCreateLogBuffer(entry.PluginId);
+            if (_residentStrategy.TryAdopt(
+                    entry.PluginId,
+                    entry.Pid,
+                    entry.AllocatedPort,
+                    entry.InternalSecret,
+                    entry.StartedAtUtc,
+                    effectiveDir,
+                    sm,
+                    _portManager,
+                    ringBuffer,
+                    out var error))
+            {
+                adopted.Add(entry.PluginId);
+                _logger?.LogInformation("升级接管：已接管常驻插件 '{Id}' (PID: {Pid}, 端口: {Port})", entry.PluginId, entry.Pid, entry.AllocatedPort?.ToString() ?? "无");
+            }
+            else
+            {
+                _logger?.LogWarning("升级接管：插件 '{Id}' 接管失败，回落标准自启: {Error}", entry.PluginId, error);
+            }
+        }
+
+        return adopted;
+    }
+
+    private void TryDeleteDetachedPluginsFile()
+    {
+        try
+        {
+            var path = DetachedPluginsPath;
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch { }
+    }
+
+    private static List<DetachedPluginEntry> ParseDetachedEntries(string raw)
+    {
+        var result = new List<DetachedPluginEntry>();
+        using var doc = JsonDocument.Parse(raw);
+        JsonElement array;
+        if (doc.RootElement.ValueKind == JsonValueKind.Array)
+        {
+            array = doc.RootElement;
+        }
+        else if (doc.RootElement.ValueKind == JsonValueKind.Object
+                 && doc.RootElement.TryGetProperty("plugins", out var nested)
+                 && nested.ValueKind == JsonValueKind.Array)
+        {
+            array = nested;
+        }
+        else
+        {
+            return result;
+        }
+
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+            var pluginId = item.TryGetProperty("pluginId", out var idEl) && idEl.ValueKind == JsonValueKind.String
+                ? idEl.GetString() ?? ""
+                : "";
+            var pid = item.TryGetProperty("pid", out var pidEl) && pidEl.ValueKind == JsonValueKind.Number && pidEl.TryGetInt32(out var pidValue)
+                ? pidValue
+                : 0;
+            int? allocatedPort = item.TryGetProperty("allocatedPort", out var portEl) && portEl.ValueKind == JsonValueKind.Number && portEl.TryGetInt32(out var portValue)
+                ? portValue
+                : null;
+            string? internalSecret = item.TryGetProperty("internalSecret", out var secretEl) && secretEl.ValueKind == JsonValueKind.String
+                ? secretEl.GetString()
+                : null;
+            var startedAt = DateTime.UtcNow;
+            if (item.TryGetProperty("startedAtUtc", out var startedEl) && startedEl.ValueKind == JsonValueKind.String
+                && DateTime.TryParse(startedEl.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed))
+            {
+                startedAt = parsed.ToUniversalTime();
+            }
+            result.Add(new DetachedPluginEntry(pluginId, pid, allocatedPort, internalSecret, startedAt));
+        }
+        return result;
+    }
+
+    private static bool IsDetachedProcessAlive(int pid, string pluginDir, string pluginId)
+    {
+        if (pid <= 0)
+        {
+            return false;
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            var procDir = $"/proc/{pid}";
+            if (!Directory.Exists(procDir))
+            {
+                return false;
+            }
+            try
+            {
+                var statPath = Path.Combine(procDir, "stat");
+                if (File.Exists(statPath))
+                {
+                    var stat = File.ReadAllText(statPath);
+                    var closeIdx = stat.LastIndexOf(')');
+                    if (closeIdx >= 0 && closeIdx + 2 < stat.Length && stat[closeIdx + 2] == 'Z')
+                    {
+                        return false;
+                    }
+                }
+                var cmdlineRaw = File.ReadAllBytes(Path.Combine(procDir, "cmdline"));
+                if (cmdlineRaw.Length == 0)
+                {
+                    return false;
+                }
+                var cmdline = Encoding.UTF8.GetString(cmdlineRaw).Replace('\0', ' ');
+                if (!cmdline.Contains(pluginDir, StringComparison.OrdinalIgnoreCase)
+                    && !cmdline.Contains(pluginId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            return !proc.HasExited;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task<bool> IsPortReachableAsync(int port, CancellationToken ct)
+    {
+        try
+        {
+            using var client = new TcpClient();
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(500);
+            await client.ConnectAsync("127.0.0.1", port, timeoutCts.Token).ConfigureAwait(false);
+            return client.Connected;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -53,9 +524,25 @@ public sealed partial class PluginManager : IHostedService
         try
         {
             _logger?.LogInformation("开始执行常驻微服务开机健康探针与自启编排...");
+            var archivedIds = await GetArchivedPluginIdsSafeAsync();
             var plugins = await GetAllAsync(PluginProfile.Resident, ct);
             foreach (var p in plugins)
             {
+                // 0. 归档守卫：已归档插件绝不自动启动（统一状态机仲裁）
+                var governance = PluginLifecycleStateMachine.ResolveGovernanceState(archivedIds.Contains(p.Manifest.Id));
+                var bootDecision = PluginLifecycleStateMachine.Evaluate(governance, PluginLifecycleAction.AutoStartBoot);
+                if (!bootDecision.Allowed)
+                {
+                    _logger?.LogInformation("插件 '{Id}' 已归档，跳过开机自启", p.Manifest.Id);
+                    continue;
+                }
+
+                // 0. 升级接管守卫：已接管存活进程的插件跳过重复拉起
+                if (_adoptedPluginIds.Contains(p.Manifest.Id))
+                {
+                    continue;
+                }
+
                 // 1. 禁用守卫：若存在 .disabled 标记，绝对跳过自启
                 if (p.State == PluginState.Disabled || !p.IsEnabled)
                 {
@@ -70,8 +557,9 @@ public sealed partial class PluginManager : IHostedService
                     continue;
                 }
 
-                // 2. 自启配置策略：Resident 默认自启，显式指定 false 则跳过
-                var shouldAutoStart = p.Manifest.Supervision?.AutoStart ?? true;
+                // 2. 自启配置策略：列表读取时已合并「用户偏好 > 清单默认值」，
+                // 这里直接消费最终生效值，保证开机自启行为与 UI 展示严格一致。
+                var shouldAutoStart = PluginLifecycleStateMachine.ResolveEffectiveAutoStart(governance, p.AutoStart);
                 if (!shouldAutoStart)
                 {
                     continue;
@@ -136,9 +624,17 @@ public sealed partial class PluginManager : IHostedService
                     continue;
                 }
 
+                var archivedIds = await GetArchivedPluginIdsSafeAsync();
                 var plugins = await GetAllAsync(PluginProfile.Resident, ct);
                 foreach (var p in plugins)
                 {
+                    var governance = PluginLifecycleStateMachine.ResolveGovernanceState(archivedIds.Contains(p.Manifest.Id));
+                    var restartDecision = PluginLifecycleStateMachine.Evaluate(governance, PluginLifecycleAction.WatchdogRestart);
+                    if (!restartDecision.Allowed)
+                    {
+                        continue;
+                    }
+
                     if (p.Manifest.Supervision?.AutoRestart == true && p.State is PluginState.Backoff or PluginState.Crashed)
                     {
                         _logger?.LogInformation("守护进程自动拉起异常常驻插件: {Id}", p.Manifest.Id);

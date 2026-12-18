@@ -49,12 +49,13 @@
     .badge-danger { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
     .badge-warning { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
     .badge-info { background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.5rem; margin-bottom: 1.5rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 1.5rem; margin-bottom: 1.5rem; }
     .card {
       background: var(--card-bg);
       border: 1px solid var(--border);
       border-radius: 0.75rem;
       padding: 1.25rem;
+      min-width: 0;
       box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
     }
     .card-title {

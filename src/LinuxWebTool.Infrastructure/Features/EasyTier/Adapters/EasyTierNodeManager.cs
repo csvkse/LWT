@@ -73,24 +73,34 @@ public partial class EasyTierNodeManager(
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        if (!await lifecycle.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)) return;
+        // 停机阶段宿主 token 可能已取消；使用独立短超时令牌完成清理，且绝不向宿主抛出 OCE。
+        using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var cleanupToken = cleanupCts.Token;
         try
         {
-            logger.LogInformation("Stopping all active EasyTier nodes...");
-            foreach (var (id, state) in _runtimeStates)
+            if (!await lifecycle.WaitAsync(TimeSpan.FromSeconds(5), cleanupToken)) return;
+            try
             {
-                try
+                logger.LogInformation("Stopping all active EasyTier nodes...");
+                foreach (var (id, state) in _runtimeStates)
                 {
-                    await StopNodeInternalAsync(id, state.InstanceName, cancellationToken);
-                    _runtimeStates.TryRemove(id, out _);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "Error stopping EasyTier node {Name}", state.InstanceName);
+                    try
+                    {
+                        await StopNodeInternalAsync(id, state.InstanceName, cleanupToken);
+                        _runtimeStates.TryRemove(id, out _);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "Error stopping EasyTier node {Name}", state.InstanceName);
+                    }
                 }
             }
+            finally { lifecycle.Release(); }
         }
-        finally { lifecycle.Release(); }
+        catch (OperationCanceledException)
+        {
+            logger.LogWarning("EasyTier shutdown cleanup timed out or was canceled; continuing host shutdown.");
+        }
     }
 
     public async Task<IReadOnlyList<EasyTierNodeStatusDto>> GetAllNodeStatusesAsync(CancellationToken ct = default)

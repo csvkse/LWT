@@ -16,7 +16,9 @@ package provider
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,7 +59,36 @@ const (
 	// keeps its own config.json under the plugin volume, and the API key lives in
 	// a separate secrets.json next to it.
 	AgentDsh = "dsh"
+	AgentAgy = "agy"
+	// AgentUIAssistant is the LWT ui-assistant plugin. Its model and MCP
+	// configuration is owned by the plugin and reached through the host
+	// interop gateway instead of a local config file.
+	AgentUIAssistant = "ui-assistant"
+	// PluginTargetUIAssistant is the virtual target label shown in the console
+	// for the ui-assistant plugin.
+	PluginTargetUIAssistant = "plugin:ui-assistant"
 )
+
+// ErrPluginAgent reports that a profile targets an externally managed plugin
+// and therefore cannot be rendered into local files.
+var ErrPluginAgent = errors.New("agent is managed by an external plugin")
+
+// IsPluginAgent reports whether the agent is a plugin-backed target rather
+// than a local CLI/config file.
+func IsPluginAgent(agent string) bool {
+	return agent == AgentUIAssistant
+}
+
+// PluginTarget returns the virtual target label for a plugin agent.
+func PluginTarget(agent string) (string, bool) {
+	if agent == AgentUIAssistant {
+		return PluginTargetUIAssistant, true
+	}
+	return "", false
+}
+
+// PluginAgents returns the plugin-backed agent ids in stable order.
+func PluginAgents() []string { return []string{AgentUIAssistant} }
 
 // TargetSet maps an agent id to the config file a profile is rendered into.
 //
@@ -86,17 +117,29 @@ func DefaultTargets(home string) TargetSet {
 		AgentOpencode: filepath.Join(home, ".config", "opencode", "opencode.json"),
 		AgentCmdc:     filepath.Join(home, ".commandcode", "providers.json"),
 		AgentDsh:      dsh,
+		AgentAgy:      filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"),
 	}
 }
 
 // Targets is kept for callers that only need the default layout.
 var Targets = DefaultTargets("/root")
 
-// SupportedAgents returns the agent ids in a stable order.
+// SupportedAgents returns the agent ids in a stable order, including
+// plugin-backed agents that are managed through an interop adapter.
 func SupportedAgents() []string {
-	out := make([]string, 0, len(DefaultTargets("/root")))
+	seen := map[string]bool{}
+	out := make([]string, 0, len(DefaultTargets("/root"))+len(PluginAgents()))
 	for agent := range DefaultTargets("/root") {
-		out = append(out, agent)
+		if !seen[agent] {
+			seen[agent] = true
+			out = append(out, agent)
+		}
+	}
+	for _, agent := range PluginAgents() {
+		if !seen[agent] {
+			seen[agent] = true
+			out = append(out, agent)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -156,10 +199,12 @@ func Normalize(p Profile) (Profile, error) {
 		return p, fmt.Errorf("model is required")
 	}
 	seen := map[string]struct{}{}
+	fileTargets := DefaultTargets("/root")
 	agents := make([]string, 0, len(p.Agents))
 	for _, agent := range p.Agents {
 		agent = strings.ToLower(strings.TrimSpace(agent))
-		if _, ok := DefaultTargets("/root")[agent]; !ok {
+		_, isFile := fileTargets[agent]
+		if !isFile && !IsPluginAgent(agent) {
 			return p, fmt.Errorf("unsupported agent %q", agent)
 		}
 		if _, dup := seen[agent]; dup {
@@ -171,6 +216,23 @@ func Normalize(p Profile) (Profile, error) {
 	sort.Strings(agents)
 	if len(agents) > 1 {
 		return p, fmt.Errorf("a provider can target only one agent")
+	}
+	if len(agents) == 1 && IsPluginAgent(agents[0]) {
+		if p.Type != "custom" {
+			return p, fmt.Errorf("ui-assistant only supports custom profiles")
+		}
+		if p.Kind != "openai" {
+			return p, fmt.Errorf("ui-assistant only supports the openai protocol family")
+		}
+		if p.KeyEnv != "" {
+			return p, fmt.Errorf("ui-assistant does not accept keyEnv")
+		}
+		if p.SmallModel != "" {
+			return p, fmt.Errorf("ui-assistant does not accept smallModel")
+		}
+		if p.ContextWindow != 0 && (p.ContextWindow < 4096 || p.ContextWindow > 2000000) {
+			return p, fmt.Errorf("ui-assistant contextWindow must be between 4096 and 2000000")
+		}
 	}
 	if len(agents) == 1 && agents[0] != AgentCmdc && (p.Kind == "openai-responses" || p.KeyEnv != "") {
 		return p, fmt.Errorf("this protocol or key reference requires cmdc")
@@ -185,6 +247,9 @@ func Normalize(p Profile) (Profile, error) {
 // keys the operator set by hand survive. `existing` is the current file content
 // (empty when the file does not exist).
 func Render(agent string, profile Profile, apiKey string, existing []byte) ([]byte, error) {
+	if IsPluginAgent(agent) {
+		return nil, fmt.Errorf("%w: %s renders through the interop gateway, not a file", ErrPluginAgent, agent)
+	}
 	switch agent {
 	case "claude":
 		return renderClaude(profile, apiKey, existing)
@@ -196,6 +261,8 @@ func Render(agent string, profile Profile, apiKey string, existing []byte) ([]by
 		return renderDsh(profile, apiKey, existing)
 	case AgentCmdc:
 		return renderCmdc(profile, apiKey, existing)
+	case AgentAgy:
+		return renderAgy(profile, apiKey, existing)
 	default:
 		return nil, fmt.Errorf("unsupported agent %q", agent)
 	}
@@ -330,6 +397,78 @@ func renderClaude(p Profile, apiKey string, existing []byte) ([]byte, error) {
 // TOML is edited textually rather than with a library: the file mixes tables the
 // operator owns with the one we add, and a full parse/rewrite would reorder and
 // reformat their content.
+func upsertTopLevelTomlKey(existing []byte, key, formattedValue string, onlyIfMissing bool) []byte {
+	text := strings.ReplaceAll(string(existing), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	prefix := key + " ="
+	prefixCompact := key + "="
+	firstSection := len(lines)
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") {
+			firstSection = i
+			break
+		}
+		if strings.HasPrefix(trimmed, prefix) || strings.HasPrefix(trimmed, prefixCompact) {
+			if onlyIfMissing {
+				return existing
+			}
+			lines[i] = fmt.Sprintf("%s = %s", key, formattedValue)
+			return []byte(strings.Join(lines, "\n"))
+		}
+	}
+	insert := fmt.Sprintf("%s = %s", key, formattedValue)
+	out := make([]string, 0, len(lines)+2)
+	out = append(out, insert)
+	if firstSection == 0 && len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
+		out = append(out, "")
+	}
+	out = append(out, lines...)
+	return []byte(strings.TrimLeft(strings.Join(out, "\n"), "\n"))
+}
+
+// EnsureCodexAuthFile writes {"OPENAI_API_KEY": apiKey} to a Codex auth.json
+// file (0600) so `codex` can authenticate with custom OpenAI-compatible
+// providers without requiring `codex login` or manual shell env exports.
+func EnsureCodexAuthFile(path, apiKey string) error {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(apiKey) == "" {
+		return nil
+	}
+	doc := map[string]any{}
+	if existing, err := os.ReadFile(path); err == nil {
+		if trimmed := strings.TrimSpace(string(existing)); trimmed != "" {
+			_ = json.Unmarshal([]byte(trimmed), &doc)
+		}
+	}
+	doc["OPENAI_API_KEY"] = apiKey
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, out, 0o600)
+}
+
+// normalizeCodexBaseURL prepares a profile base URL for Codex. Codex appends
+// /responses directly to base_url without adding /v1, so the version segment
+// must survive. A bare origin (empty path) gets /v1 appended; any explicit path
+// is kept verbatim.
+func normalizeCodexBaseURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	if parsed.Path == "" {
+		parsed.Path = "/v1"
+		return parsed.String()
+	}
+	return trimmed
+}
+
 func renderCodex(p Profile, apiKey string, existing []byte) ([]byte, error) {
 	wire := "responses"
 	if p.Kind == "anthropic" {
@@ -341,12 +480,26 @@ func renderCodex(p Profile, apiKey string, existing []byte) ([]byte, error) {
 	block := strings.Builder{}
 	block.WriteString(fmt.Sprintf("[model_providers.%s]\n", p.ID))
 	block.WriteString(fmt.Sprintf("name = %q\n", p.Label))
-	block.WriteString(fmt.Sprintf("base_url = %q\n", strings.TrimSuffix(p.BaseURL, "/v1")))
+	block.WriteString(fmt.Sprintf("base_url = %q\n", normalizeCodexBaseURL(p.BaseURL)))
 	block.WriteString(fmt.Sprintf("wire_api = %q\n", wire))
 	if apiKey != "" {
-		block.WriteString(fmt.Sprintf("env_key = %q\n", "OPENAI_API_KEY"))
+		block.WriteString("requires_openai_auth = true\n")
 	}
-	return upsertTomlTable(existing, "model_providers."+p.ID, block.String())
+	merged, err := upsertTomlTable(existing, "model_providers."+p.ID, block.String())
+	if err != nil {
+		return nil, err
+	}
+	merged = upsertTopLevelTomlKey(merged, "model_provider", fmt.Sprintf("%q", p.ID), false)
+	if p.Model != "" {
+		merged = upsertTopLevelTomlKey(merged, "model", fmt.Sprintf("%q", p.Model), true)
+	}
+	if p.ContextWindow > 0 {
+		merged = upsertTopLevelTomlKey(merged, "model_context_window", fmt.Sprintf("%d", p.ContextWindow), false)
+	}
+	if p.Type != "official_api_key" {
+		merged = upsertTopLevelTomlKey(merged, "web_search", `"disabled"`, true)
+	}
+	return merged, nil
 }
 
 // renderOpenCode adds a provider entry to opencode.json.
@@ -548,6 +701,9 @@ func upsertTomlTable(existing []byte, table, block string) ([]byte, error) {
 
 // ReadTarget returns the current content of an agent's config file.
 func ReadTarget(targets TargetSet, agent string) ([]byte, string, error) {
+	if IsPluginAgent(agent) {
+		return nil, "", fmt.Errorf("%w: %s", ErrPluginAgent, agent)
+	}
 	path, ok := targets[agent]
 	if !ok {
 		return nil, "", fmt.Errorf("unsupported agent %q", agent)
@@ -564,6 +720,9 @@ func ReadTarget(targets TargetSet, agent string) ([]byte, string, error) {
 
 // WriteTarget replaces the file atomically, creating parent directories.
 func WriteTarget(targets TargetSet, agent string, content []byte) (string, error) {
+	if IsPluginAgent(agent) {
+		return "", fmt.Errorf("%w: %s", ErrPluginAgent, agent)
+	}
 	path, ok := targets[agent]
 	if !ok {
 		return "", fmt.Errorf("unsupported agent %q", agent)
@@ -595,8 +754,14 @@ func WriteTarget(targets TargetSet, agent string, content []byte) (string, error
 // .claude.json next to settings.json so Claude Code skips its interactive
 // OAuth login prompt when a third-party gateway token is configured.
 func EnsureClaudeOnboarding(settingsPath string) error {
-	dir := filepath.Dir(settingsPath)
-	claudeJSON := filepath.Join(dir, ".claude.json")
+	return EnsureClaudeOnboardingFile(filepath.Join(filepath.Dir(settingsPath), ".claude.json"))
+}
+
+// EnsureClaudeOnboardingFile does the same for an explicit .claude.json path.
+// It is additive: every other key (mcpServers, projects, oauth account fields)
+// is preserved so an existing login is never dropped.
+func EnsureClaudeOnboardingFile(claudeJSON string) error {
+	dir := filepath.Dir(claudeJSON)
 	doc := map[string]any{}
 	if raw, err := os.ReadFile(claudeJSON); err == nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, &doc); err != nil {
@@ -632,4 +797,312 @@ func EnsureClaudeOnboarding(settingsPath string) error {
 		return err
 	}
 	return os.Rename(name, claudeJSON)
+}
+
+// AgyGatewayRoot normalizes an agy/Gemini gateway base URL by trimming
+// surrounding spaces, trailing slashes and a trailing /v1 or /v1beta version
+// segment while preserving any non-version path prefix. Both settings.json
+// modelName rendering and env.sh GOOGLE_GEMINI_BASE_URL use this single root
+// so a base URL pasted with or without a version suffix yields identical files.
+func AgyGatewayRoot(raw string) string {
+	base := strings.TrimRight(strings.TrimSpace(raw), "/")
+	for _, suffix := range []string{"/v1beta", "/v1"} {
+		if strings.HasSuffix(base, suffix) {
+			base = strings.TrimSuffix(base, suffix)
+			break
+		}
+	}
+	return strings.TrimRight(base, "/")
+}
+
+// normalizeAgyBaseURL strips the scheme from AgyGatewayRoot so the
+// gemini-api://<host>/models/<model> format is well formed.
+func normalizeAgyBaseURL(raw string) string {
+	base := AgyGatewayRoot(raw)
+	base = strings.TrimPrefix(base, "https://")
+	base = strings.TrimPrefix(base, "http://")
+	return base
+}
+
+// IsMergeSafeConfig reports whether an agent's renderer merges provider-owned
+// fields into the existing file instead of replacing it wholesale. A config
+// file that changed outside AgentHub (for example because the CLI rewrote
+// unrelated fields) can still be updated safely when its format is merge-safe.
+func IsMergeSafeConfig(agent, path string) bool {
+	switch agent {
+	case AgentClaude, AgentAgy, AgentOpencode, AgentCmdc, AgentDsh:
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".json", ".jsonc":
+			return true
+		}
+	case AgentCodex:
+		return strings.EqualFold(filepath.Ext(path), ".toml")
+	}
+	return false
+}
+
+// ValidateMergeConfig verifies that a drifted merge-safe target is still
+// structurally readable. Invalid JSON is refused with an explicit path so the
+// caller can roll back and tell the operator which file needs repair.
+func ValidateMergeConfig(agent, path string, content []byte) error {
+	if agent == AgentCodex {
+		return nil
+	}
+	trimmed := strings.TrimSpace(string(content))
+	if trimmed == "" {
+		return nil
+	}
+	raw := trimmed
+	if agent == AgentOpencode {
+		raw = stripJSONComments(raw)
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
+		return fmt.Errorf("provider configuration %s is not valid JSON; repair or restore the file before saving: %w", path, err)
+	}
+	if root == nil {
+		return fmt.Errorf("provider configuration %s must be a JSON object; repair or restore the file before saving", path)
+	}
+	return nil
+}
+
+// RevertManaged removes the fields a provider rendered from the current file
+// while preserving unrelated changes made after activation. original is the
+// pre-activation snapshot: managed keys that existed there are restored, keys
+// the provider added are removed, and everything else in current is kept.
+// A nil result means the file should be removed.
+func RevertManaged(agent string, p Profile, original, current []byte) ([]byte, error) {
+	if agent == AgentCodex {
+		// TOML is edited textually and restoring original keeps recovery
+		// deterministic for files the operator may have restructured.
+		return original, nil
+	}
+	if len(strings.TrimSpace(string(current))) == 0 {
+		return original, nil
+	}
+	allowComments := agent == AgentOpencode
+	currentRoot, _, err := parseJSONObject(current, allowComments)
+	if err != nil {
+		return nil, fmt.Errorf("provider configuration is not valid JSON: %w", err)
+	}
+	var origRoot map[string]any
+	if len(strings.TrimSpace(string(original))) == 0 {
+		origRoot = map[string]any{}
+	} else {
+		origRoot, _, err = parseJSONObject(original, allowComments)
+		if err != nil {
+			// A baseline that is not parseable cannot be merged structurally;
+			// fall back to the exact snapshot rather than corrupting current.
+			return original, nil
+		}
+	}
+	switch agent {
+	case AgentClaude:
+		env, _ := currentRoot["env"].(map[string]any)
+		if env == nil {
+			env = map[string]any{}
+		}
+		origEnv, _ := origRoot["env"].(map[string]any)
+		for _, key := range []string{
+			"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+			"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+			"ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+			"CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_CONTEXT_WINDOW",
+		} {
+			restoreJSONKey(env, origEnv, key)
+		}
+		if _, origHad := origRoot["env"]; origHad || len(env) > 0 {
+			currentRoot["env"] = env
+		} else {
+			delete(currentRoot, "env")
+		}
+	case AgentAgy:
+		restoreJSONKey(currentRoot, origRoot, "modelProvider")
+		restoreJSONKey(currentRoot, origRoot, "model")
+		if p.Type == "custom" {
+			label := p.Label
+			if label == "" {
+				label = p.Model
+			}
+			modelName := fmt.Sprintf("gemini-api://%s/models/%s", normalizeAgyBaseURL(p.BaseURL), p.Model)
+			curCfg, _ := currentRoot["customModelsConfig"].(map[string]any)
+			origCfg, _ := origRoot["customModelsConfig"].(map[string]any)
+			cfg := map[string]any{}
+			for k, v := range curCfg {
+				cfg[k] = v
+			}
+			kept := make([]any, 0)
+			seen := map[string]bool{}
+			for _, entry := range toAnySlice(cfg["customModels"]) {
+				item, ok := entry.(map[string]any)
+				if !ok {
+					kept = append(kept, entry)
+					continue
+				}
+				if item["label"] == label || item["modelName"] == modelName {
+					continue
+				}
+				kept = append(kept, item)
+				seen[fmt.Sprint(item["modelName"])] = true
+			}
+			for _, entry := range toAnySlice(origCfg["customModels"]) {
+				item, ok := entry.(map[string]any)
+				if !ok {
+					kept = append(kept, entry)
+					continue
+				}
+				if seen[fmt.Sprint(item["modelName"])] {
+					continue
+				}
+				kept = append(kept, item)
+				seen[fmt.Sprint(item["modelName"])] = true
+			}
+			if len(kept) > 0 {
+				cfg["customModels"] = kept
+			} else {
+				delete(cfg, "customModels")
+			}
+			if len(cfg) > 0 {
+				currentRoot["customModelsConfig"] = cfg
+			} else {
+				delete(currentRoot, "customModelsConfig")
+			}
+		}
+	case AgentOpencode:
+		restoreJSONProviderEntry(currentRoot, origRoot, "provider", p.ID)
+		if _, ok := origRoot["$schema"]; ok {
+			currentRoot["$schema"] = origRoot["$schema"]
+		} else if currentRoot["$schema"] == "https://opencode.ai/config.json" {
+			delete(currentRoot, "$schema")
+		}
+	case AgentCmdc:
+		restoreJSONProviderEntry(currentRoot, origRoot, "provider", p.ID)
+	case AgentDsh:
+		for _, key := range []string{"deepseekBaseUrl", "defaultModel", "modelProtocol"} {
+			restoreJSONKey(currentRoot, origRoot, key)
+		}
+	default:
+		return original, nil
+	}
+	if len(currentRoot) == 0 {
+		return nil, nil
+	}
+	return marshalIndent(currentRoot)
+}
+
+func parseJSONObject(raw []byte, allowComments bool) (map[string]any, bool, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return map[string]any{}, false, nil
+	}
+	if allowComments {
+		trimmed = stripJSONComments(trimmed)
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &root); err != nil {
+		return nil, true, err
+	}
+	if root == nil {
+		return nil, true, fmt.Errorf("must be a JSON object")
+	}
+	return root, true, nil
+}
+
+func restoreJSONKey(dst, src map[string]any, key string) {
+	if value, ok := src[key]; ok {
+		dst[key] = value
+		return
+	}
+	delete(dst, key)
+}
+
+func restoreJSONProviderEntry(dst, src map[string]any, key, id string) {
+	current, _ := dst[key].(map[string]any)
+	if current == nil {
+		current = map[string]any{}
+	}
+	orig, hasOrig := src[key].(map[string]any)
+	if hasOrig {
+		if value, ok := orig[id]; ok {
+			current[id] = value
+		} else {
+			delete(current, id)
+		}
+	} else {
+		delete(current, id)
+	}
+	if len(current) == 0 {
+		if _, had := src[key]; had {
+			dst[key] = current
+		} else {
+			delete(dst, key)
+		}
+		return
+	}
+	dst[key] = current
+}
+
+func toAnySlice(value any) []any {
+	items, _ := value.([]any)
+	return items
+}
+
+func renderAgy(p Profile, apiKey string, existing []byte) ([]byte, error) {
+	root := map[string]any{}
+	if len(existing) > 0 {
+		trimmed := strings.TrimSpace(string(existing))
+		if trimmed != "" {
+			if err := json.Unmarshal([]byte(trimmed), &root); err != nil || root == nil {
+				return nil, fmt.Errorf("existing antigravity-cli settings.json must be a JSON object")
+			}
+		}
+	}
+	switch {
+	case p.Type == "official_api_key" && apiKey == "":
+		// Google OAuth login: the CLI owns the provider, only pin the model.
+		delete(root, "modelProvider")
+		if p.Model != "" {
+			root["model"] = p.Model
+		}
+	case p.Type == "official_api_key":
+		// Direct Gemini API key: the key itself travels via GEMINI_API_KEY.
+		root["modelProvider"] = "gemini"
+		if p.Model != "" {
+			root["model"] = p.Model
+		}
+	case p.Type == "custom":
+		root["modelProvider"] = "gemini"
+		label := p.Label
+		if label == "" {
+			label = p.Model
+		}
+		modelName := fmt.Sprintf("gemini-api://%s/models/%s", normalizeAgyBaseURL(p.BaseURL), p.Model)
+		config := nestedMap(root, "customModelsConfig")
+		entries, _ := config["customModels"].([]any)
+		updated := false
+		for i, entry := range entries {
+			item, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			if item["label"] == label || item["modelName"] == modelName {
+				item["modelName"] = modelName
+				item["label"] = label
+				entries[i] = item
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			entries = append(entries, map[string]any{"modelName": modelName, "label": label})
+		}
+		config["customModels"] = entries
+		root["model"] = label
+	default:
+		root["modelProvider"] = "gemini"
+		if p.Model != "" {
+			root["model"] = p.Model
+		}
+	}
+	return marshalIndent(root)
 }

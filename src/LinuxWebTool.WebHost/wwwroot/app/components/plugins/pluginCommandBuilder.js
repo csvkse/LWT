@@ -54,11 +54,11 @@ export const RUNTIME_DEFAULT_COMMANDS = {
 };
 
 export const DISTRO_TABS = [
-  { key: 'alpine', label: '🐧 Alpine Linux (Docker 推荐)' },
-  { key: 'debian', label: '🍥 Debian / Ubuntu' },
-  { key: 'rhel', label: '🎩 RHEL / CentOS' },
-  { key: 'arch', label: '🏹 Arch Linux' },
-  { key: 'windows', label: '🪟 Windows' },
+  { key: 'alpine', label: 'Alpine Linux (Docker 推荐)' },
+  { key: 'debian', label: 'Debian / Ubuntu' },
+  { key: 'rhel', label: 'RHEL / CentOS' },
+  { key: 'arch', label: 'Arch Linux' },
+  { key: 'windows', label: 'Windows' },
 ];
 
 export function resolveInstallDistro(scope, env = {}) {

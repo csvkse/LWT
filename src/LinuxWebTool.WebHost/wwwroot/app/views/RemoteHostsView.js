@@ -1,4 +1,4 @@
-import { defineComponent, ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { defineComponent, ref, reactive, computed, onActivated, onDeactivated, onMounted, onBeforeUnmount } from 'vue';
 import { http, httpDownload } from '../api/client.js';
 import { API } from '../config.js';
 import { openConfirm } from '../store/modal.js';
@@ -49,9 +49,10 @@ export default defineComponent({
   components: { AppIcon, TerminalKeyBar, Fab, EmptyState, PageHeader },
   setup() {
     const hosts = ref([]);
-    const loading = ref(false);
+    const loading = ref(true);
     const searchQuery = ref('');
     const protocolFilter = ref('all');
+    const showMobileFilter = ref(false);
     const testingMap = reactive({});
     const latenciesMap = reactive({});
 
@@ -78,6 +79,8 @@ export default defineComponent({
       reconnectTerminal,
       sendQuickCmd,
       disposeTerminal,
+      suspendTerminal,
+      resumeTerminal,
       QUICK_COMMANDS,
       keyModifiers,
       showKeyBar,
@@ -827,8 +830,26 @@ export default defineComponent({
     }
 
     // 生命周期
+    let mountedOnce = false;
+    let deactivated = false;
     onMounted(() => {
+      mountedOnce = true;
       loadHosts();
+    });
+
+    // KeepAlive 失活时挂起交互终端（断开 WS / 销毁 xterm），避免后台会话泄漏
+    onDeactivated(() => {
+      deactivated = true;
+      suspendTerminal();
+    });
+
+    onActivated(async () => {
+      if (!mountedOnce) return;
+      if (!loading.value) loadHosts();
+      if (deactivated) {
+        deactivated = false;
+        await resumeTerminal();
+      }
     });
 
     onBeforeUnmount(() => {
@@ -840,6 +861,7 @@ export default defineComponent({
       loading,
       searchQuery,
       protocolFilter,
+      showMobileFilter,
       testingMap,
       latenciesMap,
       filteredHosts,
@@ -984,11 +1006,35 @@ export default defineComponent({
           </button>
         </div>
       </div>
-      <!-- 搜索与协议筛选栏 -->
-      <div class="panel p-3 flex flex-col sm:flex-row sm:items-center gap-3 text-xs">
+      <!-- 移动端单行工具栏：搜索 + 筛选折叠 + 刷新 + 新建 -->
+      <div class="md:hidden panel mobile-toolbar" data-testid="hosts-mobile-toolbar">
+        <div class="relative flex-1 min-w-0">
+          <AppIcon class="absolute left-2 top-1/2 -translate-y-1/2 text-fg-muted pointer-events-none" name="search" :size="14" />
+          <input v-model="searchQuery" type="text" class="input pl-7 pr-2 w-full" placeholder="搜索主机…" aria-label="搜索主机" @keydown.esc="searchQuery = ''" />
+        </div>
+        <button type="button" class="btn btn-xs hit-target shrink-0 inline-flex items-center gap-1 whitespace-nowrap" :class="showMobileFilter ? '!border-action/50 text-action-soft bg-action/10' : ''" :aria-expanded="showMobileFilter ? 'true' : 'false'" aria-controls="hosts-mobile-filter" @click="showMobileFilter = !showMobileFilter">
+          <AppIcon name="sliders" :size="14" />
+          <span>筛选</span>
+          <AppIcon :name="showMobileFilter ? 'chevron-up' : 'chevron-down'" :size="14" />
+        </button>
+        <button type="button" class="btn btn-xs hit-target shrink-0" :disabled="loading" aria-label="刷新主机列表" @click="loadHosts()"><AppIcon name="refresh" :size="14" /></button>
+        <button type="button" class="btn btn-xs btn-primary hit-target shrink-0" aria-label="添加远程主机" @click="openAddModal()"><AppIcon name="plus" :size="14" /></button>
+      </div>
+      <div v-if="showMobileFilter" id="hosts-mobile-filter" class="md:hidden panel p-2 flex items-center gap-2 text-xs">
+        <span class="text-fg-secondary whitespace-nowrap">协议过滤</span>
+        <select v-model="protocolFilter" class="input flex-1 min-w-0">
+          <option value="all">全部协议</option>
+          <option value="ssh">SSH 协议</option>
+          <option value="winrm" disabled>WinRM (规划中)</option>
+          <option value="telnet" disabled>Telnet (规划中)</option>
+          <option value="agent" disabled>LWT Agent (规划中)</option>
+        </select>
+      </div>
+      <!-- 搜索与协议筛选栏（桌面端） -->
+      <div class="hidden md:flex panel p-3 flex-col sm:flex-row sm:items-center gap-3 text-xs">
         <div class="flex items-center gap-2 min-w-0">
           <span class="text-fg-secondary whitespace-nowrap">协议过滤:</span>
-          <select v-model="protocolFilter" class="input w-36 py-1 text-xs">
+          <select v-model="protocolFilter" class="input w-36">
             <option value="all">全部协议</option>
             <option value="ssh">SSH 协议</option>
             <option value="winrm" disabled>WinRM (规划中)</option>
@@ -1005,7 +1051,7 @@ export default defineComponent({
           <input
             v-model="searchQuery"
             type="text"
-            class="input py-1 pl-8 pr-7 text-xs w-full"
+            class="input pl-8 pr-7 w-full"
             placeholder="搜索名称、IP、端口、标签、备注..."
             @keydown.esc="searchQuery = ''"
           />
@@ -1018,8 +1064,10 @@ export default defineComponent({
           ><AppIcon name="close" :size="14" /></button>
         </div>
       </div>
+      <!-- 首帧加载占位，避免后端返回前误闪空态 -->
+      <div v-if="loading && filteredHosts.length === 0" class="panel p-8 min-h-[12rem] flex items-center justify-center text-fg-muted text-sm animate-pulse" data-testid="remote-hosts-loading">加载中…</div>
       <!-- 主机资产列表为空状态 -->
-      <div v-if="!loading && filteredHosts.length === 0" class="panel">
+      <div v-else-if="!loading && filteredHosts.length === 0" class="panel">
         <EmptyState
           icon="ops"
           title="暂无匹配的远程主机资产"
@@ -1079,19 +1127,19 @@ export default defineComponent({
               <span
                 v-if="latenciesMap[host.id]?.success"
                 class="badge border-success/40 text-success bg-success/10">
-                ⚡ {{ latenciesMap[host.id].latencyMs }} ms
+                <AppIcon name="zap" :size="12" /> {{ latenciesMap[host.id].latencyMs }} ms
               </span>
               <span
                 v-else-if="latenciesMap[host.id]?.error"
                 class="badge border-danger/40 text-danger bg-danger/10 truncate max-w-[120px]"
                 :title="latenciesMap[host.id].error">
-                ⚠ 连接异常
+                <AppIcon name="alert" :size="12" /> 连接异常
               </span>
               <span
                 v-if="host.hostKeyFingerprint"
                 class="badge border-info/40 text-info bg-info/10 font-mono text-xs"
                 :title="host.hostKeyFingerprint">
-                ✓ 指纹已存
+                <AppIcon name="check" :size="12" /> 指纹已存
               </span>
               <span
                 v-if="host.tags"
@@ -1110,21 +1158,21 @@ export default defineComponent({
             <!-- 核心功能入口: 终端 / 指令 / 文件 -->
             <div class="grid grid-cols-3 gap-1.5">
               <button
-                class="btn btn-secondary text-xs py-1.5 px-2 flex items-center justify-center gap-1 border-action/40 hover:bg-action/15 text-action-soft"
+                class="btn btn-secondary btn-xs flex items-center justify-center gap-1 border-action/40 hover:bg-action/15 text-action-soft"
                 title="开启交互式 Web 终端"
                 @click="openTerminal(host)">
                 <span><AppIcon name="terminal" :size="14" /></span>
                 <span>终端</span>
               </button>
               <button
-                class="btn btn-secondary text-xs py-1.5 px-2 flex items-center justify-center gap-1 hover:text-fg-primary"
+                class="btn btn-secondary btn-xs flex items-center justify-center gap-1 hover:text-fg-primary"
                 title="非交互式远程运行 Shell 指令"
                 @click="openExecModal(host)">
                 <span><AppIcon name="zap" :size="14" /></span>
                 <span>指令</span>
               </button>
               <button
-                class="btn btn-secondary text-xs py-1.5 px-2 flex items-center justify-center gap-1 hover:text-fg-primary"
+                class="btn btn-secondary btn-xs flex items-center justify-center gap-1 hover:text-fg-primary"
                 title="浏览 SFTP 远程文件系统"
                 @click="openFilesModal(host)">
                 <span><AppIcon name="folder" :size="14" /></span>
@@ -1132,27 +1180,21 @@ export default defineComponent({
               </button>
             </div>
             <!-- 次要操作: 测速 / 编辑 / 删除 -->
-            <div class="flex items-center justify-between text-xs text-fg-secondary">
+            <div class="card-actions">
               <button
-                class="hover:text-action-soft flex items-center gap-1 cursor-pointer"
+                class="btn btn-xs hit-target inline-flex items-center gap-1"
                 :disabled="testingMap[host.id]"
                 @click="testHostInline(host)">
                 <span v-if="testingMap[host.id]" class="animate-spin text-action"><AppIcon name="refresh" :size="14" /></span>
                 <span v-else><AppIcon name="zap" :size="14" /></span>
                 <span>测试连接</span>
               </button>
-              <div class="flex items-center gap-3">
-                <button
-                  class="hover:text-fg-primary cursor-pointer"
-                  @click="openEditModal(host)">
-                  编辑
-                </button>
-                <button
-                  class="hover:text-danger cursor-pointer"
-                  @click="deleteHost(host)">
-                  删除
-                </button>
-              </div>
+              <button class="btn btn-xs hit-target" @click="openEditModal(host)">
+                编辑
+              </button>
+              <button class="btn btn-xs hit-target btn-danger" @click="deleteHost(host)">
+                删除
+              </button>
             </div>
           </div>
         </div>
@@ -1262,7 +1304,7 @@ export default defineComponent({
                 <textarea
                   v-model="form.credential"
                   rows="4"
-                  class="input font-mono text-xs leading-tight"
+                  class="input font-mono leading-tight"
                   :required="!isEdit"
                   placeholder="-----BEGIN OPENSSH PRIVATE KEY----- 或 -----BEGIN RSA PRIVATE KEY-----"
                 ></textarea>
@@ -1293,7 +1335,7 @@ export default defineComponent({
               <input
                 v-model="form.hostKeyFingerprint"
                 type="text"
-                class="input font-mono text-xs"
+                class="input font-mono"
                 placeholder="SHA256:4x9j... (支持一键探测自动填充)"
               />
             </div>
@@ -1329,14 +1371,14 @@ export default defineComponent({
             </div>
             <!-- 连通性测试结果提示区 -->
             <div v-if="formTestResult" class="p-2.5 rounded text-xs border" :class="formTestResult.success ? 'bg-success/10 border-success/40 text-success' : 'bg-danger/10 border-danger/40 text-danger'">
-              <span v-if="formTestResult.success">✓ 测试连通正常，响应延迟: {{ formTestResult.latencyMs }} ms</span>
+              <span v-if="formTestResult.success" class="inline-flex items-center gap-1"><AppIcon name="checkCircle" :size="14" /> 测试连通正常，响应延迟: {{ formTestResult.latencyMs }} ms</span>
               <span v-else><AppIcon name="xCircle" :size="14" /> 测试连接失败: {{ formTestResult.error }}</span>
             </div>
             <!-- 操作按钮 -->
             <div class="flex items-center justify-between pt-3 border-t border-line-strong/60 mt-1">
               <button
                 type="button"
-                class="btn btn-secondary text-xs flex items-center gap-1"
+                class="btn btn-secondary btn-xs flex items-center gap-1"
                 :disabled="testingForm"
                 @click="testFormConnection()">
                 <span v-if="testingForm" class="animate-spin"><AppIcon name="refresh" :size="14" /></span>
@@ -1346,13 +1388,13 @@ export default defineComponent({
               <div class="flex items-center gap-2">
                 <button
                   type="button"
-                  class="btn btn-secondary text-xs"
+                  class="btn btn-secondary btn-xs"
                   @click="showEditModal = false">
                   取消
                 </button>
                 <button
                   type="submit"
-                  class="btn btn-primary text-xs">
+                  class="btn btn-primary btn-xs">
                   保存配置
                 </button>
               </div>
@@ -1387,7 +1429,7 @@ export default defineComponent({
             </div>
             <div class="flex items-center gap-2">
               <button
-                class="btn btn-secondary text-xs py-1 px-2 text-action-soft border-action/30 hover:bg-action/15"
+                class="btn btn-secondary btn-xs text-action-soft border-action/30 hover:bg-action/15"
                 @click="reconnectTerminal()">
                 重新连接
               </button>
@@ -1404,7 +1446,7 @@ export default defineComponent({
             <button
               v-for="cmd in QUICK_COMMANDS"
               :key="cmd.label"
-              class="btn btn-secondary text-xs py-0.5 px-2 text-fg-secondary hover:text-action-soft hover:border-action/50"
+              class="btn btn-secondary btn-xs text-fg-secondary hover:text-action-soft hover:border-action/50"
               @click="sendQuickCmd(cmd.cmd)">
               {{ cmd.label }}
             </button>
@@ -1452,7 +1494,7 @@ export default defineComponent({
               <textarea
                 v-model="execCommand"
                 rows="3"
-                class="input font-mono text-xs"
+                class="input font-mono"
                 placeholder="例如: docker ps -a 或 systemctl status nginx"
               ></textarea>
             </div>
@@ -1465,12 +1507,12 @@ export default defineComponent({
                   type="number"
                   min="1"
                   max="300"
-                  class="input w-20 py-1 text-xs"
+                  class="input w-20"
                 />
                 <span class="text-fg-muted">秒</span>
               </div>
               <button
-                class="btn btn-primary text-xs flex items-center gap-1 px-4"
+                class="btn btn-primary btn-xs flex items-center gap-1"
                 :disabled="executing"
                 @click="runExecCommand()">
                 <span v-if="executing" class="animate-spin"><AppIcon name="refresh" :size="16" /></span>
@@ -1525,7 +1567,7 @@ export default defineComponent({
             <!-- 面包屑与快速路径跳转 -->
             <div class="flex items-center gap-2 flex-1 min-w-0">
               <button
-                class="btn btn-secondary text-xs py-1 px-2 shrink-0"
+                class="btn btn-secondary btn-xs shrink-0"
                 :disabled="currentPath === '/'"
                 title="返回上一级"
                 @click="goUpDir()">
@@ -1548,12 +1590,12 @@ export default defineComponent({
                 <input
                   v-model="pathInput"
                   type="text"
-                  class="input py-1 text-xs w-44 font-mono rounded-r-none"
+                  class="input w-44 font-mono rounded-r-none"
                   placeholder="输入绝对路径"
                   @keyup.enter="jumpToPath()"
                 />
                 <button
-                  class="btn btn-secondary text-xs py-1 px-2.5 rounded-l-none border-l-0"
+                  class="btn btn-secondary btn-xs rounded-l-none border-l-0"
                   @click="jumpToPath()">
                   前往
                 </button>
@@ -1565,17 +1607,17 @@ export default defineComponent({
                 @change="onFileSelected($event)"
               />
               <button
-                class="btn btn-secondary text-xs py-1 px-2.5 flex items-center gap-1"
+                class="btn btn-secondary btn-xs flex items-center gap-1"
                 :disabled="filesLoading"
                 title="上传文件到当前目录"
                 @click="triggerFileUpload()">
                 <span></span>
                 <span>上传</span>
               </button>
-              <button class="btn btn-secondary text-xs py-1 px-2.5" @click="openMkdirDialog()">
+              <button class="btn btn-secondary btn-xs" @click="openMkdirDialog()">
                 <AppIcon name="plus" :size="14" /> 新建文件夹
               </button>
-              <button class="btn btn-secondary text-xs py-1 px-2" :disabled="filesLoading" @click="loadFiles(currentPath)">
+              <button class="btn btn-secondary btn-xs" :disabled="filesLoading" @click="loadFiles(currentPath)">
                 <span v-if="filesLoading" class="animate-spin"><AppIcon name="refresh" :size="16" /></span>
                 <span v-else><AppIcon name="refresh" :size="16" /></span>
               </button>
@@ -1583,7 +1625,7 @@ export default defineComponent({
           </div>
           <!-- 错误提示 -->
           <div v-if="filesError" class="p-3 bg-danger/10 border-b border-danger/40 text-danger text-xs flex items-center justify-between shrink-0">
-            <span>⚠ {{ filesError }}</span>
+            <span class="inline-flex items-start gap-1.5 min-w-0"><AppIcon class="shrink-0 mt-0.5" name="alert" :size="14" /><span class="break-words min-w-0">{{ filesError }}</span></span>
             <button class="text-danger hover:text-danger underline" @click="loadFiles('/')">返回根目录</button>
           </div>
           <!-- 文件列表区域 -->
@@ -1622,7 +1664,7 @@ export default defineComponent({
                   @click="navigateToFile(entry)">
                   <td class="font-medium text-fg-primary">
                     <div class="flex items-center gap-2">
-                      <span class="text-sm shrink-0">{{ entry.isDirectory ? '📁' : '📄' }}</span>
+                      <span class="text-sm shrink-0"><AppIcon :name="entry.isDirectory ? 'folder' : 'file'" :size="14" /></span>
                       <span class="truncate hover:text-action-soft" :title="entry.name">{{ entry.name }}</span>
                     </div>
                   </td>
@@ -1710,9 +1752,9 @@ export default defineComponent({
               字符数: {{ editorContent.length }} · UTF-8
             </span>
             <div class="flex items-center gap-2">
-              <button class="btn btn-secondary text-xs" @click="closeFileEditor()">取消</button>
+              <button class="btn btn-secondary btn-xs" @click="closeFileEditor()">取消</button>
               <button
-                class="btn btn-primary text-xs flex items-center gap-1"
+                class="btn btn-primary btn-xs flex items-center gap-1"
                 :disabled="editorSaving"
                 @click="saveFileEditor()">
                 <span v-if="editorSaving" class="animate-spin"><AppIcon name="refresh" :size="16" /></span>
@@ -1732,14 +1774,14 @@ export default defineComponent({
             <input
               v-model="newFolderName"
               type="text"
-              class="input text-xs"
+              class="input"
               placeholder="请输入文件夹名称"
               @keyup.enter="saveMkdir()"
             />
           </div>
           <div class="flex items-center justify-end gap-2">
-            <button class="btn btn-secondary text-xs" @click="showMkdirModal = false">取消</button>
-            <button class="btn btn-primary text-xs" @click="saveMkdir()">创建</button>
+            <button class="btn btn-secondary btn-xs" @click="showMkdirModal = false">取消</button>
+            <button class="btn btn-primary btn-xs" @click="saveMkdir()">创建</button>
           </div>
         </div>
       </div>
@@ -1752,14 +1794,14 @@ export default defineComponent({
             <input
               v-model="renameDestName"
               type="text"
-              class="input text-xs"
+              class="input"
               placeholder="请输入新名称"
               @keyup.enter="saveRename()"
             />
           </div>
           <div class="flex items-center justify-end gap-2">
-            <button class="btn btn-secondary text-xs" @click="showRenameModal = false">取消</button>
-            <button class="btn btn-primary text-xs" @click="saveRename()">确认</button>
+            <button class="btn btn-secondary btn-xs" @click="showRenameModal = false">取消</button>
+            <button class="btn btn-primary btn-xs" @click="saveRename()">确认</button>
           </div>
         </div>
       </div>
@@ -1773,14 +1815,14 @@ export default defineComponent({
             <input
               v-model="copyDestPath"
               type="text"
-              class="input text-xs font-mono"
+              class="input font-mono"
               placeholder="请输入完整目标路径"
               @keyup.enter="saveCopy()"
             />
           </div>
           <div class="flex items-center justify-end gap-2">
-            <button class="btn btn-secondary text-xs" @click="showCopyModal = false">取消</button>
-            <button class="btn btn-primary text-xs" :disabled="copySaving" @click="saveCopy()">
+            <button class="btn btn-secondary btn-xs" @click="showCopyModal = false">取消</button>
+            <button class="btn btn-primary btn-xs" :disabled="copySaving" @click="saveCopy()">
               <span v-if="copySaving" class="animate-spin mr-1"><AppIcon name="refresh" :size="14" /></span>
               <span>确认复制</span>
             </button>
@@ -1797,14 +1839,14 @@ export default defineComponent({
             <input
               v-model="moveDestPath"
               type="text"
-              class="input text-xs font-mono"
+              class="input font-mono"
               placeholder="请输入目标完整路径"
               @keyup.enter="saveMove()"
             />
           </div>
           <div class="flex items-center justify-end gap-2">
-            <button class="btn btn-secondary text-xs" @click="showMoveModal = false">取消</button>
-            <button class="btn btn-primary text-xs" :disabled="moveSaving" @click="saveMove()">
+            <button class="btn btn-secondary btn-xs" @click="showMoveModal = false">取消</button>
+            <button class="btn btn-primary btn-xs" :disabled="moveSaving" @click="saveMove()">
               <span v-if="moveSaving" class="animate-spin mr-1"><AppIcon name="refresh" :size="14" /></span>
               <span>确认移动</span>
             </button>

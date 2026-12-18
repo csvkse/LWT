@@ -1,0 +1,673 @@
+/* =============================================================================
+ * LinuxWebTool · Preview Suite Page Styles (L5 page layer)
+ * -----------------------------------------------------------------------------
+ * 承载 TXT 阅读器 Aa 排版抽屉、单行分块细条、图片全出血舞台、
+ * 低干扰视频播放环与渐变无框视频控制栏。只消费语义令牌，零裸 Hex。
+ * 视频控制层严禁 backdrop-filter（遵守 VIDEO-02 性能红线）。
+ *
+ * 注意：components.css / video-player.css / Tailwind Play CDN 均为未分层样式，
+ * 未分层规则恒优先于 @layer 内规则。本文件因此不进入 @layer，并通过
+ * [data-testid="file-preview-modal"] 作用域提升特异性，确保页面级控制类稳定生效。
+ * ============================================================================= */
+
+/* ---------- 无框 ghost 按钮（顶栏/章节栏/弹窗操作，透明底无硬框） ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-ghost-btn,
+[data-testid="file-preview-modal"] [data-testid="preview-topbar"] .btn.preview-icon-btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+[data-testid="file-preview-modal"] .lwt-pv-ghost-btn:hover,
+[data-testid="file-preview-modal"] [data-testid="preview-topbar"] .btn.preview-icon-btn:hover {
+  background: var(--surface-3);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+[data-testid="file-preview-modal"] .lwt-pv-ghost-btn:active,
+[data-testid="file-preview-modal"] [data-testid="preview-topbar"] .btn.preview-icon-btn:active {
+  background: var(--surface-4);
+  color: var(--text-primary);
+}
+[data-testid="file-preview-modal"] .lwt-pv-ghost-btn:focus-visible,
+[data-testid="file-preview-modal"] [data-testid="preview-topbar"] .btn.preview-icon-btn:focus-visible {
+  outline: 2px solid var(--action-focus);
+  outline-offset: 2px;
+}
+[data-testid="file-preview-modal"] .lwt-pv-ghost-btn:disabled {
+  background: transparent;
+  color: var(--text-disabled);
+}
+
+/* ---------- TXT 阅读器：无衬线居中版心（可调 3 档宽度） ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-reader-body {
+  max-width: var(--reader-max-w, 760px);
+  margin: 0 auto;
+  padding: 16px 18px 28px;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+@media (min-width: 768px) {
+  [data-testid="file-preview-modal"] .lwt-pv-reader-body {
+    padding: 24px 32px 36px;
+  }
+}
+[data-testid="file-preview-modal"] .lwt-pv-chapter-title {
+  font-size: 1.35em;
+  font-weight: 650;
+  line-height: 1.35;
+  margin: 24px 0 18px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+[data-testid="file-preview-modal"] .lwt-pv-para {
+  margin: 0 0 0.85em;
+  text-indent: 2em;
+  letter-spacing: 0.03em;
+  word-break: break-word;
+}
+[data-testid="file-preview-modal"] .lwt-pv-paged-viewport {
+  overflow: hidden;
+  height: 100%;
+  width: 100%;
+  position: relative;
+}
+[data-testid="file-preview-modal"] .lwt-pv-paged-inner {
+  height: 100%;
+  column-gap: 32px;
+  column-fill: auto;
+  transition: transform var(--dur-base) var(--ease-standard);
+}
+
+/* ---------- TXT 阅读器：Aa 排版抽屉 ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: var(--overlay-scrim);
+}
+[data-testid="file-preview-modal"] .lwt-pv-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: 36rem;
+  max-height: 75%;
+  overflow-y: auto;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  background: var(--surface-4);
+  color: var(--text-primary);
+  border-top: 1px solid var(--border-default);
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  box-shadow: var(--shadow-lg);
+}
+[data-testid="file-preview-modal"] .lwt-pv-sheet__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+[data-testid="file-preview-modal"] .lwt-pv-sheet__label {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+}
+
+/* ---------- TXT 阅读器：单行分块提示细条 ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-chunk-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 14px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: var(--font-meta);
+  line-height: var(--leading-meta);
+  white-space: nowrap;
+}
+[data-testid="file-preview-modal"] .lwt-pv-chunk-strip__link {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--action-soft);
+  font: inherit;
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+[data-testid="file-preview-modal"] .lwt-pv-chunk-strip__link:hover {
+  background: rgb(var(--action-rgb) / 0.14);
+}
+[data-testid="file-preview-modal"] .lwt-pv-chunk-strip__link:focus-visible {
+  outline: 2px solid var(--action-focus);
+  outline-offset: 2px;
+}
+
+/* ---------- 图片预览：全出血无框舞台 ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-media-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--surface-0);
+  user-select: none;
+}
+[data-testid="file-preview-modal"] .lwt-pv-counter {
+  position: absolute;
+  top: var(--space-3);
+  left: var(--space-3);
+  z-index: 4;
+  padding: var(--space-1) 10px;
+  border-radius: var(--radius-pill);
+  background: rgb(var(--surface-0-rgb) / 0.72);
+  border: 1px solid rgb(var(--text-primary-rgb) / 0.12);
+  color: var(--text-primary);
+  font-size: var(--font-meta);
+  font-weight: var(--weight-medium);
+  transition: opacity var(--dur-base) var(--ease-standard);
+}
+[data-testid="file-preview-modal"] .lwt-pv-exit-fs {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-3);
+  z-index: var(--z-sticky);
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  background: rgb(var(--surface-0-rgb) / 0.72);
+  border: 1px solid rgb(var(--text-primary-rgb) / 0.12);
+  color: var(--text-primary);
+  transition:
+    opacity var(--dur-base) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
+}
+[data-testid="file-preview-modal"] .lwt-pv-exit-fs:hover {
+  background: var(--surface-3);
+}
+[data-testid="file-preview-modal"] .lwt-pv-floating-bar {
+  position: absolute;
+  bottom: var(--space-4);
+  left: 50%;
+  z-index: 5;
+  max-width: calc(100% - 20px);
+  transform: translateX(-50%);
+  transition:
+    opacity var(--dur-base) var(--ease-standard),
+    transform var(--dur-base) var(--ease-standard);
+}
+
+/* ---------- 图片预览：悬浮胶囊内部态（32px 档、无框、圆形胶囊） ---------- */
+[data-testid="file-preview-modal"] .ds-capsule__item {
+  min-width: 34px;
+  height: 32px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--font-meta);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+[data-testid="file-preview-modal"] .ds-capsule__item:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+[data-testid="file-preview-modal"] .ds-capsule__item:active {
+  background: var(--surface-4);
+}
+[data-testid="file-preview-modal"] .ds-capsule__item:focus-visible {
+  outline: 2px solid var(--action-focus);
+  outline-offset: 2px;
+}
+[data-testid="file-preview-modal"] .ds-capsule__item:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+[data-testid="file-preview-modal"] .ds-capsule__item.is-active {
+  background: rgb(var(--action-rgb) / 0.14);
+  color: var(--action-soft);
+}
+[data-testid="file-preview-modal"] .ds-capsule__item.is-accent {
+  color: var(--accent);
+}
+[data-testid="file-preview-modal"] .ds-capsule__item.is-accent:hover {
+  background: rgb(var(--accent-rgb) / 0.14);
+}
+[data-testid="file-preview-modal"] .ds-capsule__item.is-accent.is-active {
+  background: rgb(var(--accent-rgb) / 0.14);
+  color: var(--accent);
+}
+[data-testid="file-preview-modal"] .ds-capsule__sep {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--space-1);
+  background: var(--border-subtle);
+}
+
+/* ---------- 视频播放器：低干扰播放环 ---------- */
+[data-testid="file-preview-modal"] .lwt-vp-play-ring {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 58px;
+  height: 58px;
+  min-width: 58px;
+  min-height: 58px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  background: rgb(var(--surface-0-rgb) / 0.62);
+  border: 1.5px solid rgb(var(--text-primary-rgb) / 0.72);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition:
+    opacity var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
+}
+[data-testid="file-preview-modal"] .lwt-vp-play-ring:hover {
+  background: rgb(var(--action-rgb) / 0.28);
+  border-color: var(--action-soft);
+  transform: scale(1.05);
+}
+[data-testid="file-preview-modal"] .lwt-vp-play-ring:focus-visible {
+  outline: 2px solid var(--action-focus);
+  outline-offset: 2px;
+}
+[data-testid="file-preview-modal"] .lwt-vp-root.is-playing .lwt-vp-play-ring {
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.92);
+}
+
+/* ---------- 视频播放器：渐变无框控制栏 ---------- */
+[data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom));
+  border: 0;
+  background: linear-gradient(
+    to top,
+    rgb(var(--surface-0-rgb) / 0.94) 0%,
+    rgb(var(--surface-0-rgb) / 0.62) 60%,
+    rgb(var(--surface-0-rgb) / 0) 100%
+  );
+  color: var(--text-primary);
+  transition:
+    opacity var(--dur-base) var(--ease-standard),
+    transform var(--dur-base) var(--ease-standard);
+}
+[data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-iconbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-md);
+  height: var(--control-md);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+[data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-iconbtn:hover {
+  background: rgb(var(--text-primary-rgb) / 0.14);
+}
+[data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-iconbtn:active {
+  background: rgb(var(--text-primary-rgb) / 0.22);
+}
+[data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-iconbtn:focus-visible {
+  outline: 2px solid var(--action-focus);
+  outline-offset: 2px;
+}
+
+/* ---------- 全屏防黑闪：统一原生 ::backdrop 与全屏底色 ---------- */
+:fullscreen::backdrop,
+:-webkit-full-screen::backdrop {
+  background: var(--surface-0);
+}
+html:fullscreen,
+html:-webkit-full-screen {
+  background: var(--surface-0);
+}
+[data-testid="file-preview-modal"][data-fullscreen-overlay="true"] {
+  background: var(--surface-0);
+}
+
+/* ---------- TXT 阅读器：连贯章节分隔线与续载提示 ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-chapter-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: 66ch;
+  margin: var(--space-4) auto 0;
+  padding: 0 22px;
+  color: var(--text-muted);
+  font-size: var(--font-meta);
+}
+[data-testid="file-preview-modal"] .lwt-pv-chapter-divider::before,
+[data-testid="file-preview-modal"] .lwt-pv-chapter-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+[data-testid="file-preview-modal"] .lwt-pv-chapter-more {
+  display: block;
+  width: 100%;
+  max-width: 66ch;
+  margin: 0 auto var(--space-4);
+  padding: var(--space-3) 22px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-meta);
+  text-align: center;
+  cursor: pointer;
+}
+[data-testid="file-preview-modal"] .lwt-pv-chapter-more:hover {
+  color: var(--action-soft);
+}
+
+/* ---------- HTML 预览：沙箱 iframe 舞台 ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-html-stage,
+[data-testid="file-preview-modal"] [data-testid="html-preview-stage"] {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--surface-0);
+}
+[data-testid="file-preview-modal"] .lwt-pv-html-frame,
+[data-testid="file-preview-modal"] [data-testid="html-preview-frame"] {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--surface-0);
+  color-scheme: light;
+}
+[data-testid="file-preview-modal"] .lwt-pv-html-stage[data-theme="dark"] .lwt-pv-html-frame,
+[data-testid="file-preview-modal"] [data-testid="html-preview-stage"][data-theme="dark"] [data-testid="html-preview-frame"] {
+  color-scheme: dark;
+}
+
+/* ---------- Word 预览：纸张舞台与护眼反色 ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-docx-stage,
+[data-testid="file-preview-modal"] [data-testid="docx-stage"] {
+  padding: var(--space-4) 0;
+  background: var(--surface-2);
+}
+[data-testid="file-preview-modal"] .lwt-pv-docx-stage .docx-wrapper,
+[data-testid="file-preview-modal"] [data-testid="docx-stage"] .docx-wrapper {
+  padding: 0 var(--space-3);
+  background: transparent;
+}
+[data-testid="file-preview-modal"] .lwt-pv-docx-stage .docx-wrapper > section.docx,
+[data-testid="file-preview-modal"] [data-testid="docx-stage"] .docx-wrapper > section.docx {
+  margin-bottom: var(--space-4);
+  box-shadow: var(--shadow-md);
+}
+[data-testid="file-preview-modal"] .lwt-pv-docx-stage.lwt-pv-docx-invert,
+[data-testid="file-preview-modal"] .lwt-pv-docx-invert {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* ---------- Excel 预览：工作表标签栏 ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-sheet-tabs,
+[data-testid="file-preview-modal"] [data-testid="excel-sheet-tabs"] {
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  overflow-x: auto;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border-subtle);
+  scrollbar-width: thin;
+}
+[data-testid="file-preview-modal"] .lwt-pv-sheet-tabs > button,
+[data-testid="file-preview-modal"] [data-testid="excel-sheet-tabs"] > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+[data-testid="file-preview-modal"] .lwt-pv-sheet-tabs > button[aria-selected="true"],
+[data-testid="file-preview-modal"] [data-testid="excel-sheet-tabs"] > button[aria-selected="true"] {
+  background: var(--action);
+  border-color: var(--action);
+  color: var(--on-action);
+}
+
+/* ---------- PPT 预览：工具栏、16:9 舞台、备注与缩略图条 ---------- */
+[data-testid="file-preview-modal"] .lwt-pv-pptx {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--font-meta);
+  line-height: var(--leading-meta);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-flip {
+  transform: rotate(180deg);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-counter {
+  min-width: 5ch;
+  text-align: center;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: var(--space-4);
+  background: var(--surface-2);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-slide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: 980px;
+  aspect-ratio: var(--lwt-pptx-ratio, 16 / 9);
+  padding: clamp(16px, 4vw, 40px);
+  overflow: auto;
+  background: var(--surface-1);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: clamp(18px, 2.4vw, 30px);
+  font-weight: var(--weight-semibold);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-paragraphs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: clamp(13px, 1.4vw, 17px);
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-paragraphs p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--text-primary);
+  font-size: var(--font-meta);
+  line-height: var(--leading-meta);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-table td {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-image {
+  max-width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-notes {
+  flex: none;
+  max-height: 30%;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  background: var(--surface-1);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--font-meta);
+  line-height: var(--leading-meta);
+  white-space: pre-wrap;
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-thumbs {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  overflow-x: auto;
+  background: var(--surface-1);
+  border-top: 1px solid var(--border-subtle);
+  scrollbar-width: thin;
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-thumb {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 180px;
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-meta);
+  line-height: var(--leading-meta);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-thumb:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-thumb:focus-visible {
+  outline: 2px solid var(--action-focus);
+  outline-offset: 2px;
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-thumb.is-active {
+  border-color: var(--action);
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-thumb__num {
+  flex: none;
+  min-width: 3ch;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+[data-testid="file-preview-modal"] .lwt-pv-pptx-thumb__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  [data-testid="file-preview-modal"] .lwt-pv-docx-stage,
+  [data-testid="file-preview-modal"] [data-testid="docx-stage"] {
+    padding: var(--space-2) 0;
+  }
+  [data-testid="file-preview-modal"] .lwt-pv-pptx-stage {
+    padding: var(--space-2);
+  }
+  [data-testid="file-preview-modal"] .lwt-pv-pptx-slide {
+    padding: var(--space-4);
+  }
+  [data-testid="file-preview-modal"] .lwt-pv-pptx-thumb {
+    max-width: 132px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="file-preview-modal"] .lwt-pv-counter,
+  [data-testid="file-preview-modal"] .lwt-pv-floating-bar,
+  [data-testid="file-preview-modal"] .lwt-pv-ghost-btn,
+  [data-testid="file-preview-modal"] .lwt-vp-play-ring,
+  [data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-controls,
+  [data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-iconbtn,
+  [data-testid="file-preview-modal"] .lwt-pv-pptx-thumb {
+    transition-duration: 0.01ms;
+  }
+}

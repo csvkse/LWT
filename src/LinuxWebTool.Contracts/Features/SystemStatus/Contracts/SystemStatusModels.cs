@@ -51,6 +51,8 @@ public sealed record DiskStatus
     public string Health { get; init; } = MountHealthState.Unknown.ToString();
     public string? Error { get; init; }
     public DateTime? LastCheckedAt { get; init; }
+    /// <summary>同一规范化挂载点在内核 mountinfo 中的叠挂层数（正常为 1，&gt;1 表示存在重复叠挂异常）。</summary>
+    public int MountStackCount { get; init; } = 1;
 }
 
 

@@ -1,4 +1,79 @@
+using System.Text.Json.Serialization;
+
 namespace LinuxWebTool.Contracts.Features.Services.Contracts;
+
+/// <summary>
+/// 服务运维操作的目标作用域：宿主机（特权容器通过 nsenter 穿透）或当前容器自身。
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ServiceTargetScope>))]
+public enum ServiceTargetScope
+{
+    Host = 0,
+    Container = 1
+}
+
+/// <summary>
+/// ServiceTargetScope 统一解析与展示辅助：兼容 query ?scope= 与请求头 X-LWT-Service-Scope，
+/// 非容器环境自动归一为 Host，避免误操作宿主机命名空间。
+/// </summary>
+public static class ServiceTargetScopeResolver
+{
+    public const string QueryParameterName = "scope";
+    public const string HeaderName = "X-LWT-Service-Scope";
+    public const string HostLabel = "宿主主机";
+    public const string ContainerLabel = "当前容器";
+
+    /// <summary>
+    /// 解析作用域字符串（大小写不敏感）；非法值或空值回退为 Host。
+    /// </summary>
+    public static ServiceTargetScope Parse(string? raw)
+    {
+        var value = (raw ?? "").Trim();
+        return value.Equals("container", StringComparison.OrdinalIgnoreCase)
+            ? ServiceTargetScope.Container
+            : ServiceTargetScope.Host;
+    }
+
+    /// <summary>
+    /// 解析请求作用域：query 优先于 header，非法值回退 Host；非容器环境强制归一为 Host。
+    /// </summary>
+    public static ServiceTargetScope Resolve(string? queryValue, string? headerValue, bool isContainerEnvironment)
+    {
+        if (!isContainerEnvironment) return ServiceTargetScope.Host;
+        var raw = !string.IsNullOrWhiteSpace(queryValue) ? queryValue : headerValue;
+        return Parse(raw);
+    }
+
+    public static string ToWireValue(ServiceTargetScope scope)
+        => scope == ServiceTargetScope.Container ? "container" : "host";
+
+    public static string ToShellTarget(ServiceTargetScope scope)
+        => scope == ServiceTargetScope.Container ? "container" : "host";
+
+    public static string Label(ServiceTargetScope scope)
+        => scope == ServiceTargetScope.Container ? ContainerLabel : HostLabel;
+
+    public static string PreviewPrefix(ServiceTargetScope scope) => $"[{Label(scope)}]";
+
+    /// <summary>
+    /// 为高危操作预览文案添加醒目的作用域前缀，避免跨作用域误确认。
+    /// </summary>
+    public static string ApplyPreviewPrefix(string? preview, ServiceTargetScope scope)
+    {
+        var body = preview ?? "";
+        const string hostPrefix = "[宿主主机]";
+        const string containerPrefix = "[当前容器]";
+        if (body.StartsWith(hostPrefix, StringComparison.Ordinal))
+        {
+            body = body[hostPrefix.Length..].TrimStart();
+        }
+        else if (body.StartsWith(containerPrefix, StringComparison.Ordinal))
+        {
+            body = body[containerPrefix.Length..].TrimStart();
+        }
+        return $"{PreviewPrefix(scope)} {body}";
+    }
+}
 
 /// <summary>
 /// 服务管理中枢宿主环境探测画像。
@@ -71,6 +146,11 @@ public sealed record ServiceEnvironmentInfo
     /// 宿主机已安装的可用脚本运行时列表（bash, powershell, pwsh, python3, node 等）。
     /// </summary>
     public IReadOnlyList<string> InstalledRunners { get; init; } = [];
+
+    /// <summary>
+    /// 当前请求实际生效的运维作用域（非容器环境始终为 Host）。
+    /// </summary>
+    public ServiceTargetScope EffectiveScope { get; init; } = ServiceTargetScope.Host;
 }
 
 /// <summary>
@@ -103,6 +183,11 @@ public sealed record ServiceActionResult
     public bool Success { get; init; }
     public string? Message { get; init; }
     public string? Output { get; init; }
+
+    /// <summary>
+    /// 本次操作实际生效的目标作用域（Host / Container）。
+    /// </summary>
+    public ServiceTargetScope EffectiveScope { get; init; } = ServiceTargetScope.Host;
 }
 
 public sealed record SystemdUnitFileResponse

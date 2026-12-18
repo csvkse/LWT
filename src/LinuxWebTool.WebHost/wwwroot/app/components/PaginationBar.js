@@ -59,7 +59,7 @@ export default defineComponent({
           <select
             :value="pageSize"
             @change="onPageSizeChange($event)"
-            class="input py-0.5 px-1.5 text-xs font-mono bg-surface-0 border-line-subtle/50 rounded"
+            class="input font-mono bg-surface-0 border-line-subtle/50"
             :disabled="disabled"
           >
             <option v-for="opt in pageSizeOptions" :key="opt" :value="opt">{{ opt }} 条</option>
@@ -70,7 +70,7 @@ export default defineComponent({
         <div class="inline-flex items-center gap-1">
           <button
             type="button"
-            class="btn btn-xs px-2"
+            class="btn btn-xs"
             :disabled="disabled || currentPage <= 1"
             @click="goPage(1)"
             title="首页"
@@ -79,7 +79,7 @@ export default defineComponent({
           </button>
           <button
             type="button"
-            class="btn btn-xs px-2"
+            class="btn btn-xs"
             :disabled="disabled || currentPage <= 1"
             @click="goPage(currentPage - 1)"
             title="上一页"
@@ -94,7 +94,7 @@ export default defineComponent({
 
           <button
             type="button"
-            class="btn btn-xs px-2"
+            class="btn btn-xs"
             :disabled="disabled || currentPage >= totalPages"
             @click="goPage(currentPage + 1)"
             title="下一页"
@@ -103,7 +103,7 @@ export default defineComponent({
           </button>
           <button
             type="button"
-            class="btn btn-xs px-2"
+            class="btn btn-xs"
             :disabled="disabled || currentPage >= totalPages"
             @click="goPage(totalPages)"
             title="末页"

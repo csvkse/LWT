@@ -43,7 +43,13 @@ public sealed record BackupSyncTaskItem
     public int KeepWeeks { get; init; } = 4;          // 保留最近 W 周
     public int KeepMonths { get; init; } = 12;        // 保留最近 M 月
 
-    // 过滤排除规则
+    // 过滤排除规则（.gitignore 语法多行文本）
+    public string ExcludeRules { get; init; } = string.Empty;
+
+    /// <summary>是否启用源目录内嵌套 .gitignore 规则（默认关闭）。</summary>
+    public bool IncludeTreeGitignores { get; init; }
+
+    /// <summary>已弃用：旧版分号分隔模式列表，仅作向后兼容的只读派生视图。</summary>
     public List<string> ExcludePatterns { get; init; } = [];
 
     // 运行状态跟踪
@@ -73,7 +79,12 @@ public sealed record SaveBackupSyncTaskRequest
     public int KeepDays { get; init; } = 7;
     public int KeepWeeks { get; init; } = 4;
     public int KeepMonths { get; init; } = 12;
+    /// <summary>.gitignore 语法排除规则文本（首选）。</summary>
+    public string? ExcludeRules { get; init; }
+    /// <summary>已弃用：旧版模式列表；当 ExcludeRules 为空时按旧规则转换后保存。</summary>
     public List<string>? ExcludePatterns { get; init; }
+    /// <summary>是否读取源目录树内 .gitignore（可选，默认关闭）。</summary>
+    public bool? IncludeTreeGitignores { get; init; }
 }
 
 /// <summary>快照元数据记录</summary>
@@ -252,4 +263,97 @@ public sealed record ProbeExcludesResponse
     public List<string> DetectedTechStacks { get; init; } = [];
     public List<ExcludeRecommendationItem> Recommendations { get; init; } = [];
     public List<ExcludePresetTemplate> PresetTemplates { get; init; } = [];
+}
+
+/// <summary>排除规则导入预演请求（支持 .gitignore / GoodSync .tix / LWT JSON）。</summary>
+public sealed record ExcludeRuleImportPreviewRequest
+{
+    public string Content { get; init; } = string.Empty;
+    public string Format { get; init; } = "auto"; // auto | gitignore | tix | json
+    public string? JobName { get; init; }         // .tix 多任务时指定任务名
+}
+
+public sealed record ExcludeImportJobSummary
+{
+    public string Name { get; init; } = string.Empty;
+    public int IncludedCount { get; init; }
+    public int ExcludedCount { get; init; }
+    public int RuleCount { get; init; }
+}
+
+public sealed record ExcludeRuleImportPreviewResponse
+{
+    public bool Success { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public string SourceFormat { get; init; } = string.Empty;
+    public string SelectedJob { get; init; } = string.Empty;
+    public string NormalizedRules { get; init; } = string.Empty;
+    public int RuleCount { get; init; }
+    public List<string> Warnings { get; init; } = [];
+    public List<ExcludeImportJobSummary> Jobs { get; init; } = [];
+}
+
+/// <summary>将排除规则直接应用到指定已保存任务。</summary>
+public sealed record ApplyTaskExcludeImportRequest
+{
+    public string Content { get; init; } = string.Empty;
+    public string Format { get; init; } = "auto";
+    public string? JobName { get; init; }
+    public bool? IncludeTreeGitignores { get; init; }
+}
+
+public sealed record ApplyTaskExcludeImportResponse
+{
+    public bool Success { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public string ExcludeRules { get; init; } = string.Empty;
+    public int RuleCount { get; init; }
+    public List<string> Warnings { get; init; } = [];
+}
+
+/// <summary>导出规则请求（gitignore | tix | json）。</summary>
+public sealed record ExportExcludeRulesRequest
+{
+    public string Rules { get; init; } = string.Empty;
+    public string Format { get; init; } = "gitignore";
+    public string? JobName { get; init; }
+}
+
+public sealed record ExportExcludeRulesResponse
+{
+    public bool Success { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public string Format { get; init; } = string.Empty;
+    public string Filename { get; init; } = string.Empty;
+    public string Content { get; init; } = string.Empty;
+    public List<string> Warnings { get; init; } = [];
+}
+
+/// <summary>LWT JSON 导出文档结构。</summary>
+public sealed record ExcludeRulesExportDocument
+{
+    public int Version { get; init; } = 1;
+    public string Format { get; init; } = "lwt-exclude-rules";
+    public string Syntax { get; init; } = "gitignore";
+    public string Rules { get; init; } = string.Empty;
+}
+
+/// <summary>测试相对路径命中哪条规则（调试工具）。</summary>
+public sealed record TestExcludeRuleRequest
+{
+    public string Rules { get; init; } = string.Empty;
+    public string Path { get; init; } = string.Empty;
+    public bool IsDirectory { get; init; }
+    public string? SourcePath { get; init; }
+    public bool IncludeTreeGitignores { get; init; }
+}
+
+public sealed record TestExcludeRuleResponse
+{
+    public bool Success { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public bool IsExcluded { get; init; }
+    public string? MatchedRule { get; init; }
+    public int MatchedLine { get; init; }
+    public string Source { get; init; } = "user"; // user | tree
 }

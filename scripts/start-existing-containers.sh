@@ -13,15 +13,19 @@ prepare_mounts() {
             echo "Shared mount source resolves to a different path: $path" >&2
             return 1
         fi
-        if ! findmnt -n -M "$path" >/dev/null; then
-            mount --bind "$path" "$path" || return 1
-        fi
-        propagation=$(findmnt -nro PROPAGATION -M "$path") || return 1
+        # 若目标路径所在挂载点本身已为 shared（如宿主机根分区 / 默认 shared:1），
+        # 无需再做 self-bind，避免把开机已挂载的子路径压在下方或制造 rshared 双生 peer 副本。
+        propagation=$(findmnt -nro PROPAGATION -T "$path") || return 1
         case "$propagation" in
-            shared|shared,*) ;;
-            *) mount --make-rshared "$path" || return 1 ;;
+            shared|shared,*) continue ;;
         esac
-        propagation=$(findmnt -nro PROPAGATION -M "$path") || return 1
+
+        if ! findmnt -n -M "$path" >/dev/null; then
+            # 使用 --rbind 保留已有子挂载，避免 --bind 遮蔽下层挂载点
+            mount --rbind "$path" "$path" || return 1
+        fi
+        mount --make-rshared "$path" || return 1
+        propagation=$(findmnt -nro PROPAGATION -T "$path") || return 1
         case "$propagation" in
             shared|shared,*) ;;
             *) echo "Mount propagation for $path is $propagation; expected shared" >&2; return 1 ;;

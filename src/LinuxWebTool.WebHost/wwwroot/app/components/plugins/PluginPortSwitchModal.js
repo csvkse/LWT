@@ -154,7 +154,7 @@ export default defineComponent({
             </span>
           </div>
           <div v-if="plugin?.isPortAvoided" class="mt-1 p-2 rounded bg-warning/10 border border-warning/30 text-warning text-xs">
-            ⚠️ {{ plugin.portConflictReason || '声明目标端口被外部进程占用，系统已自动避让启动。' }}
+            <span class="inline-flex items-start gap-1.5"><AppIcon class="shrink-0 mt-0.5" name="alert" :size="14" /><span>{{ plugin.portConflictReason || '声明目标端口被外部进程占用，系统已自动避让启动。' }}</span></span>
           </div>
         </div>
 
@@ -225,7 +225,7 @@ export default defineComponent({
             @click="handleConfirm()"
             :disabled="submitting || (checkResult && !checkResult.isAvailable)"
             type="button"
-            class="btn-primary text-xs px-4 py-1.5 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+            class="btn btn-primary btn-xs flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <span v-if="submitting" class="animate-spin text-xs"><AppIcon name="refresh" :size="16" /></span>
             <span>{{ submitting ? '正在切换...' : '确认切换' }}</span>

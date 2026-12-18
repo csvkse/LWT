@@ -1,5 +1,7 @@
+using LinuxWebTool.WebHost.Composition;
 using LinuxWebTool.WebHost.Features.Files.Adapters;
 using LinuxWebTool.WebHost.Features.Files.Factories;
+using LinuxWebTool.WebHost.Features.Files.Services;
 
 namespace LinuxWebTool.WebHost.Features.Files.Routes;
 
@@ -11,7 +13,7 @@ namespace LinuxWebTool.WebHost.Features.Files.Routes;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class FilesController(FileSystemAdapterFactory adapterFactory) : MinimalApi.ControllerBase
+public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavoriteStore favoriteStore) : MinimalApi.ControllerBase
 {
     private IFileSystemTargetAdapter ResolveAdapter(string? target)
     {
@@ -20,6 +22,38 @@ public class FilesController(FileSystemAdapterFactory adapterFactory) : MinimalA
             HttpContext.Items["FilesTarget"] = target;
         }
         return adapterFactory.GetAdapter(target);
+    }
+
+    private const string ReadOnlyMountMessage = "当前路径位于只读 (ro) 挂载点，禁止写入";
+
+    private IResult? GuardReadOnly(string? target, params string[] paths)
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        if (!string.IsNullOrWhiteSpace(target) && target.StartsWith("docker:", StringComparison.OrdinalIgnoreCase)) return null;
+
+        var isHostTarget = string.Equals(target, "host", StringComparison.OrdinalIgnoreCase);
+        var mountInfoPath = isHostTarget ? "/proc/1/mountinfo" : null;
+        foreach (var raw in paths)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+
+            string normalized;
+            try
+            {
+                normalized = isHostTarget ? HostPathResolver.NormalizePosixPath(raw) : FileBrowserPath.Normalize(raw);
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (ReadOnlyMountDetector.IsReadOnlyPath(normalized, mountInfoPath))
+            {
+                return Results.Json(new MessageResponse(ReadOnlyMountMessage), statusCode: StatusCodes.Status403Forbidden);
+            }
+        }
+
+        return null;
     }
 
     // ---------- 目录列表 ----------
@@ -36,16 +70,17 @@ public class FilesController(FileSystemAdapterFactory adapterFactory) : MinimalA
 
     /// <summary>读取文本文件内容（二进制/超限拒绝）。</summary>
     [HttpGet("Content")]
-    public async Task<IResult> ReadContent([FromQuery] string path, [FromQuery] string target = "container")
+    public async Task<IResult> ReadContent([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] string mode = "auto", [FromQuery] long offset = 0, [FromQuery] int maxBytes = 262144, [FromQuery] string encoding = "auto")
     {
         var adapter = ResolveAdapter(target);
-        return await adapter.ReadContentAsync(path, HttpContext, HttpContext.RequestAborted);
+        return await adapter.ReadContentAsync(path, HttpContext, mode, offset, maxBytes, encoding, HttpContext.RequestAborted);
     }
 
     /// <summary>写文本文件（新建或覆盖）。父目录必须存在。</summary>
     [HttpPost("Content")]
     public async Task<IResult> WriteContent([FromBody] SaveTextRequest request)
     {
+        var readOnly = GuardReadOnly(request.Target, request.Path); if (readOnly is not null) return readOnly;
         var adapter = ResolveAdapter(request.Target);
         return await adapter.WriteContentAsync(request.Path, request.Content, HttpContext, HttpContext.RequestAborted);
     }
@@ -56,6 +91,7 @@ public class FilesController(FileSystemAdapterFactory adapterFactory) : MinimalA
     [HttpPost("Mkdir")]
     public async Task<IResult> Mkdir([FromBody] PathRequest request)
     {
+        var readOnly = GuardReadOnly(request.Target, request.Path); if (readOnly is not null) return readOnly;
         var adapter = ResolveAdapter(request.Target);
         return await adapter.MkdirAsync(request.Path, HttpContext, HttpContext.RequestAborted);
     }
@@ -64,6 +100,7 @@ public class FilesController(FileSystemAdapterFactory adapterFactory) : MinimalA
     [HttpPost("Rename")]
     public async Task<IResult> Rename([FromBody] RenameRequest request)
     {
+        var readOnly = GuardReadOnly(request.Target, request.From, request.To); if (readOnly is not null) return readOnly;
         var adapter = ResolveAdapter(request.Target);
         return await adapter.RenameAsync(request.From, request.To, HttpContext, HttpContext.RequestAborted);
     }
@@ -72,6 +109,7 @@ public class FilesController(FileSystemAdapterFactory adapterFactory) : MinimalA
     [HttpDelete]
     public async Task<IResult> Delete([FromQuery] string path, [FromQuery] bool recursive = false, [FromQuery] string target = "container")
     {
+        var readOnly = GuardReadOnly(target, path); if (readOnly is not null) return readOnly;
         var adapter = ResolveAdapter(target);
         return await adapter.DeleteAsync(path, recursive, HttpContext, HttpContext.RequestAborted);
     }
@@ -80,16 +118,267 @@ public class FilesController(FileSystemAdapterFactory adapterFactory) : MinimalA
     [HttpPost("Upload")]
     public async Task<IResult> Upload([FromQuery] string path, IFormFile? file, [FromQuery] string target = "container")
     {
+        var readOnly = GuardReadOnly(target, path); if (readOnly is not null) return readOnly;
         var adapter = ResolveAdapter(target);
         return await adapter.UploadAsync(path, file, HttpContext, HttpContext.RequestAborted);
     }
 
     /// <summary>下载文件或将文件夹打包为 zip 下载。</summary>
     [HttpGet("Download")]
-    public async Task<IResult> Download([FromQuery] string path, [FromQuery] string target = "container")
+    public async Task<IResult> Download([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] bool inline = false)
     {
         var adapter = ResolveAdapter(target);
-        return await adapter.DownloadAsync(path, HttpContext, HttpContext.RequestAborted);
+        return await adapter.DownloadAsync(path, HttpContext, inline, HttpContext.RequestAborted);
+    }
+
+    // ---------- 复制 / 移动 / 链接 / 压缩 / 解压 ----------
+
+    /// <summary>复制文件或目录（支持多选批量）到目标目录。</summary>
+    [HttpPost("Copy")]
+    public async Task<IResult> Copy([FromBody] FileTransferRequest request)
+    {
+        var gatePaths = (request.SourcePaths ?? []).Append(request.DestinationDirectory).ToArray();
+        var readOnly = GuardReadOnly(request.Target, gatePaths); if (readOnly is not null) return readOnly;
+        var adapter = ResolveAdapter(request.Target);
+        return await adapter.CopyAsync(request, HttpContext, HttpContext.RequestAborted);
+    }
+
+    /// <summary>移动文件或目录（支持多选批量）到目标目录。</summary>
+    [HttpPost("Move")]
+    public async Task<IResult> Move([FromBody] FileTransferRequest request)
+    {
+        var gatePaths = (request.SourcePaths ?? []).Append(request.DestinationDirectory).ToArray();
+        var readOnly = GuardReadOnly(request.Target, gatePaths); if (readOnly is not null) return readOnly;
+        var adapter = ResolveAdapter(request.Target);
+        return await adapter.MoveAsync(request, HttpContext, HttpContext.RequestAborted);
+    }
+
+    /// <summary>创建软链接或硬链接。</summary>
+    [HttpPost("Link")]
+    public async Task<IResult> Link([FromBody] FileLinkRequest request)
+    {
+        var readOnly = GuardReadOnly(request.Target, request.SourcePath, request.DestinationPath); if (readOnly is not null) return readOnly;
+        var adapter = ResolveAdapter(request.Target);
+        return await adapter.LinkAsync(request, HttpContext, HttpContext.RequestAborted);
+    }
+
+    /// <summary>解压 zip/tar/tar.gz 压缩包到当前目录或指定目录。</summary>
+    [HttpPost("Extract")]
+    public async Task<IResult> Extract([FromBody] ArchiveExtractRequest request)
+    {
+        var gatePaths = new List<string> { request.ArchivePath };
+        try
+        {
+            string? baseVirtual;
+            if (!string.IsNullOrWhiteSpace(request.DestinationDirectory))
+            {
+                baseVirtual = request.DestinationDirectory;
+            }
+            else if (!string.IsNullOrWhiteSpace(request.ArchivePath))
+            {
+                var archiveNorm = NormalizeForTarget(request.Target, request.ArchivePath);
+                baseVirtual = FileBrowserPath.Parent(archiveNorm) ?? "/";
+            }
+            else
+            {
+                baseVirtual = null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(baseVirtual))
+            {
+                gatePaths.Add(baseVirtual);
+                if (request.CreateSubfolder && !string.IsNullOrWhiteSpace(request.ArchivePath))
+                {
+                    var archiveNorm = NormalizeForTarget(request.Target, request.ArchivePath);
+                    var subfolder = ArchivePathGuard.StripArchiveExtension(FileBrowserPath.Name(archiveNorm));
+                    if (!string.IsNullOrWhiteSpace(subfolder))
+                    {
+                        gatePaths.Add(FileBrowserPath.Join(baseVirtual, subfolder));
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 路径格式错误由适配器统一返回结构化校验错误
+        }
+
+        var readOnly = GuardReadOnly(request.Target, gatePaths.ToArray()); if (readOnly is not null) return readOnly;
+        var adapter = ResolveAdapter(request.Target);
+        return await adapter.ExtractArchiveAsync(request, HttpContext, HttpContext.RequestAborted);
+    }
+
+    /// <summary>将单文件、目录或多选路径压缩为 zip/tar/tar.gz。</summary>
+    [HttpPost("Compress")]
+    public async Task<IResult> Compress([FromBody] ArchiveCompressRequest request)
+    {
+        var gatePaths = new List<string>(request.SourcePaths ?? []);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(request.DestinationPath))
+            {
+                gatePaths.Add(request.DestinationPath);
+            }
+            else if (request.SourcePaths is { Length: > 0 })
+            {
+                var normalizedSources = request.SourcePaths
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Select(p => NormalizeForTarget(request.Target, p))
+                    .ToList();
+                gatePaths.Add(FileOperationService.ResolveDefaultArchiveVirtualPath(normalizedSources, request.Format, null));
+            }
+        }
+        catch
+        {
+            // 由适配器统一返回格式校验错误
+        }
+
+        var readOnly = GuardReadOnly(request.Target, gatePaths.ToArray()); if (readOnly is not null) return readOnly;
+        var adapter = ResolveAdapter(request.Target);
+        return await adapter.CompressAsync(request, HttpContext, HttpContext.RequestAborted);
+    }
+
+    private static string NormalizeForTarget(string? target, string path) =>
+        string.Equals(target, "host", StringComparison.OrdinalIgnoreCase)
+            ? HostPathResolver.NormalizePosixPath(path)
+            : FileBrowserPath.Normalize(path);
+
+    // ---------- 高级预览 ----------
+
+    private async Task<(string Normalized, IResult? Failure, ContainerFileSystemAdapter? Adapter)> PrepareContainerFileAsync(string path, string? target)
+    {
+        ResolveAdapter(target);
+        if (!string.IsNullOrWhiteSpace(target) && !string.Equals(target.Trim(), "container", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("", Results.BadRequest(new MessageResponse($"该预览接口仅支持 container 目标，不支持：{target}")), null);
+        }
+
+        var adapter = adapterFactory.GetAdapter("container") as ContainerFileSystemAdapter;
+        if (adapter is null)
+        {
+            return ("", Results.BadRequest(new MessageResponse("该预览接口仅支持 container 目标")), null);
+        }
+
+        if (!ContainerFileSystemAdapter.TryNormalize(path, out var normalized, out var failure))
+        {
+            return ("", failure, null);
+        }
+
+        var (allowed, error) = await adapter.CheckFileAccessAsync(normalized, isWrite: false, HttpContext);
+        if (!allowed)
+        {
+            return ("", Results.Json(new MessageResponse(error ?? "无权限访问该路径"), statusCode: StatusCodes.Status403Forbidden), null);
+        }
+
+        if (adapter.IsProtectedPath(normalized))
+        {
+            return ("", Results.BadRequest(new MessageResponse("受保护的路径不能预览")), null);
+        }
+
+        if (!System.IO.File.Exists(normalized))
+        {
+            return ("", Results.NotFound(new MessageResponse($"文件不存在：{normalized}")), null);
+        }
+
+        return (normalized, null, adapter);
+    }
+
+    /// <summary>按需生成并缓存图片缩略图（依赖 ffmpeg，失败时由前端降级为原图）。</summary>
+    [HttpGet("Thumbnail")]
+    public async Task<IResult> Thumbnail([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] int w = 1920)
+    {
+        var (normalized, failure, adapter) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        var result = await FilePreviewExtraService.GetThumbnailAsync(normalized, w, HttpContext, HttpContext.RequestAborted);
+        if (result is not null) return result;
+
+        return await adapter!.DownloadAsync(normalized, HttpContext, inline: true, HttpContext.RequestAborted);
+    }
+
+    /// <summary>读取 EPUB 元数据与章节清单。</summary>
+    [HttpGet("EpubMeta")]
+    public async Task<IResult> EpubMeta([FromQuery] string path, [FromQuery] string target = "container")
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        return FilePreviewExtraService.GetEpubMeta(normalized);
+    }
+
+    /// <summary>读取 EPUB 指定章节正文（已清理脚本与事件属性，并重写图片地址）。</summary>
+    [HttpGet("EpubChapter")]
+    public async Task<IResult> EpubChapter([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] int index = 0)
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        return FilePreviewExtraService.GetEpubChapter(normalized, index, path, target);
+    }
+
+    /// <summary>读取 EPUB 内部资源（图片 / 样式）。</summary>
+    [HttpGet("EpubAsset")]
+    public async Task<IResult> EpubAsset([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] string entry = "")
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        if (string.IsNullOrWhiteSpace(entry))
+        {
+            return Results.BadRequest(new MessageResponse("缺少 entry 参数"));
+        }
+
+        return await FilePreviewExtraService.GetEpubAssetAsync(normalized, entry, HttpContext);
+    }
+
+    /// <summary>列出 ZIP / TAR / TAR.GZ 压缩包内的条目清单。</summary>
+    [HttpGet("Archive")]
+    public async Task<IResult> Archive([FromQuery] string path, [FromQuery] string target = "container")
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        return FilePreviewExtraService.GetArchiveListing(normalized);
+    }
+
+    /// <summary>只读提取压缩包单个条目的预览文本或原样下载（512KB 预览 / 20MB 下载上限，禁止路径穿越）。</summary>
+    [HttpGet("ArchiveEntry")]
+    public async Task<IResult> ArchiveEntry([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] string entry = "", [FromQuery] bool download = false)
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        if (string.IsNullOrWhiteSpace(entry))
+        {
+            return Results.BadRequest(new MessageResponse("缺少 entry 参数"));
+        }
+
+        return await FilePreviewExtraService.GetArchiveEntryAsync(normalized, entry, download, HttpContext.RequestAborted);
+    }
+
+    // ---------- 路径收藏夹（跨设备持久化） ----------
+
+    /// <summary>读取当前用户的路径收藏夹（数据目录 file-favorites.json）。</summary>
+    [HttpGet("Favorites")]
+    public async Task<IResult> GetFavorites()
+    {
+        var favorites = await favoriteStore.GetAllAsync(HttpContext.RequestAborted);
+        var response = new FileFavoritesResponse { Favorites = favorites };
+        return Results.Json(response, AppJsonSerializerContext.Default.FileFavoritesResponse);
+    }
+
+    /// <summary>整体保存路径收藏夹（规范化、去重、上限 50，原子落盘）。</summary>
+    [HttpPut("Favorites")]
+    public async Task<IResult> SaveFavorites([FromBody] SaveFileFavoritesRequest request)
+    {
+        if (request?.Favorites is null)
+        {
+            return Results.Json(new MessageResponse("缺少 favorites 字段"), statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        var saved = await favoriteStore.SaveAsync(request.Favorites, HttpContext.RequestAborted);
+        var response = new FileFavoritesResponse { Favorites = saved };
+        return Results.Json(response, AppJsonSerializerContext.Default.FileFavoritesResponse);
     }
 
     // ---------- 请求模型 ----------

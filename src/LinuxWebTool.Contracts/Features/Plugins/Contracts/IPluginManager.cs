@@ -21,6 +21,7 @@ public interface IPluginManager
     ValueTask<PluginBatchImportResult> ApplyRepoModulesAsync(PluginRepoApplyRequest request, CancellationToken ct = default);
     ValueTask<PluginInstanceDto> ImportZipAsync(Stream zipStream, CancellationToken ct = default);
     ValueTask<bool> SetEnabledAsync(string id, bool enabled, CancellationToken ct = default);
+    ValueTask<bool> SetAutoStartAsync(string id, bool autoStart, CancellationToken ct = default);
     ValueTask<PluginSourceMetadata?> GetSourceMetadataAsync(string id, CancellationToken ct = default);
     ValueTask<PluginCodeDto> GetCodeAsync(string id, string? filePath = null, CancellationToken ct = default);
     ValueTask<bool> SaveCodeAsync(string id, PluginCodeSaveRequest request, CancellationToken ct = default);
@@ -36,6 +37,12 @@ public interface IPluginManager
     ValueTask<bool> SwitchRevisionAliasAsync(string id, string alias, string revisionName, CancellationToken ct = default);
     ValueTask<IReadOnlyList<ServiceDescriptorDto>> DiscoverServicesAsync(CancellationToken ct = default);
     ValueTask<PluginInvokeResponse> InvokeServiceAsync(PluginInvokeRequest request, CancellationToken ct = default);
+
+    /// <summary>以已认证的插件调用方身份执行透明互调（受目标清单 security.allowedCallers 约束）。</summary>
+    ValueTask<PluginInvokeResponse> InvokeServiceForCallerAsync(PluginInvokeRequest request, string callerPluginId, CancellationToken ct = default);
+
+    /// <summary>用插件内部密钥恒定时间比对运行中常驻插件密钥表，解析真实调用方插件 ID；无效返回 null。</summary>
+    string? ResolveCallerPluginId(string? internalSecret);
     ValueTask<PluginBuildResult> BuildPluginAsync(string id, CancellationToken ct = default);
     ValueTask<PluginConfigDocumentDto?> GetPluginConfigAsync(string id, CancellationToken ct = default);
     ValueTask<PluginConfigUpdateResponse> SavePluginConfigAsync(string id, PluginConfigUpdateRequest request, CancellationToken ct = default);

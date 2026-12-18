@@ -59,6 +59,9 @@ func main() {
 		log.Fatalf("[agents-hub] init failed: %v", err)
 	}
 	defer srv.Close()
+	// Warm the agent probe cache in the background so the first UI visit hits
+	// a warm cache instead of blocking on subprocess probes.
+	go srv.WarmCaches()
 
 	httpServer := &http.Server{
 		Handler:           srv.Handler(),

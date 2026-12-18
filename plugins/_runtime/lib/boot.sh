@@ -68,8 +68,12 @@ provision_node() {
     return 1
   fi
 
+  # glibc hosts (Debian) need the standard build; musl (Alpine) needs the unofficial musl build.
+  local libc_suffix="-musl"
+  if ! ls /lib/ld-musl-* >/dev/null 2>&1; then libc_suffix=""; fi
+
   node_root="$VOLUME_DIR/runtime/node"
-  if [ -x "$node_root/bin/node" ]; then
+  if [ -x "$node_root/bin/node" ] && "$node_root/bin/node" --version >/dev/null 2>&1; then
     return 0
   fi
 
@@ -80,12 +84,13 @@ provision_node() {
   # npmmirror first (reachable from the deployment host), then the official
   # unofficial-builds origin as a fallback.
   for url in \
-    "https://registry.npmmirror.com/-/binary/node/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}-musl.tar.gz" \
-    "https://unofficial-builds.nodejs.org/download/release/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}-musl.tar.gz"
+    "https://registry.npmmirror.com/-/binary/node/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}${libc_suffix}.tar.gz" \
+    "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}.tar.gz" \
+    "https://unofficial-builds.nodejs.org/download/release/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}${libc_suffix}.tar.gz"
   do
     archive="$tmp/node.tar.gz"
     rm -f "$archive"
-    log "downloading Node.js v${NODE_VERSION} (${arch}, musl) from ${url}"
+    log "downloading Node.js v${NODE_VERSION} (${arch}${libc_suffix}) from ${url}"
     if wget -q -T 120 -O "$archive" "$url" && [ -s "$archive" ]; then
       if tar -xzf "$archive" --strip-components=1 -C "$tmp" && [ -x "$tmp/bin/node" ]; then
         rm -f "$archive"
@@ -108,7 +113,7 @@ provision_node() {
 }
 
 NODE_BIN=""
-if [ -x "$VOLUME_DIR/runtime/node/bin/node" ]; then
+if [ -x "$VOLUME_DIR/runtime/node/bin/node" ] && "$VOLUME_DIR/runtime/node/bin/node" --version >/dev/null 2>&1; then
   NODE_BIN="$VOLUME_DIR/runtime/node/bin/node"
 elif command -v node >/dev/null 2>&1; then
   NODE_BIN="$(command -v node)"

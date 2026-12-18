@@ -49,9 +49,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Tar
 无需修改 `scripts/accept-live.ps1` 主循环，直接向 [scripts/acceptance-cases.json](../../scripts/acceptance-cases.json) 追加条目：
 
 1. **新增接口/插件探针（`http-probe`）**：声明 `method`、`path`、`auth`、`expectStatus`、`expectContains` / `expectContainsAll`；写操作必须使用 `qa-smoke-*` 并配置 `cleanup`。
-2. **新增容器/终端探针（`container-check`）**：使用 `{{CONTAINER}}` 占位符，脚本自动按 `-Target` 替换为 `linuxwebtool-dev` 或 `linuxwebtool`。
-3. **新增真机浏览器视觉/手势检查（`ui-guided`）**：补充 2~3 条可观测的验收步骤，`-Mode AutoOnly` 自动跳过、`-Mode Full`/`UiOnly` 执行引导。
-4. **改完必跑离线自检**：
+2. **插件未安装跳过（`requiresPlugin`，适用于任意 runner）**：声明插件 ID 字符串或数组。运行时执行器用管理员会话查询一次 `GET /api/Plugins` 并缓存；仅当条目缺失或 `state` 为 `MissingRuntime`（数值 `7`）时该用例记为 `SKIP` 并在报告写明原因。插件已安装但处于 `Stopped`/`Crashed`/`Error` 等状态时仍照常执行并如实 `FAIL`，不掩盖真实故障；插件清单查询失败时同样不跳过。
+2b. **目标容器缺少 CLI/路径时跳过（`requiresPath`，适用于任意 runner）**：声明容器内路径字符串或数组（如 `CLI-01` 的 `/root/.local/bin/claude`）。运行时在目标容器内探测 `test -e <path> || command -v <basename>`；路径与同名 CLI 均不存在时用例记为 `SKIP` 并写明原因（例如 Dev 容器未安装 claude CLI，shim 由 cloudcli 插件安装/启动时 `publishToPath` 惰性发布，镜像本身不内置）。只要路径存在，后续步骤仍照常执行并对 shim 内容或 `--version` 异常判 `FAIL`。 若宿主机存在 npm 全局安装（如 agents-hub 安装 `@anthropic-ai/claude-code` 到 `/root/.local/bin/claude` 裸软链）覆盖了 shim，cloudcli 启动/重发布会把该路径替换为带 `CLAUDE_CONFIG_DIR` 回退的 shim；安装/升级 CLI 后若被重新覆盖，重新触发 `POST /agents/publish` 或重启 cloudcli 插件即可自愈。
+3. **新增容器/终端探针（`container-check`）**：使用 `{{CONTAINER}}` 占位符，脚本自动按 `-Target` 替换为 `linuxwebtool-dev` 或 `linuxwebtool`。
+4. **新增真机浏览器视觉/手势检查（`ui-guided`）**：补充 2~3 条可观测的验收步骤，`-Mode AutoOnly` 自动跳过、`-Mode Full`/`UiOnly` 执行引导。
+5. **改完必跑离线自检**：
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -DryRun
    ```

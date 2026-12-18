@@ -161,7 +161,7 @@ export default defineComponent({
         <!-- 头部 -->
         <div class="flex items-center justify-between pb-3 border-b border-line-subtle/60">
           <div class="flex items-center gap-2">
-            <span class="text-xl">✨</span>
+            <AppIcon class="text-action" name="puzzle" :size="20" />
             <div>
               <h3 class="font-display font-semibold text-fg-primary text-sm">
                 创建新插件
@@ -171,7 +171,7 @@ export default defineComponent({
               </div>
             </div>
           </div>
-          <button type="button" class="btn-ghost p-1 text-fg-secondary hover:text-fg-primary" @click="handleClose()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
+          <button type="button" class="btn btn-ghost p-1 text-fg-secondary hover:text-fg-primary" @click="handleClose()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
         <!-- 表单 -->
@@ -209,19 +209,19 @@ export default defineComponent({
                 type="number"
                 min="1024"
                 max="65535"
-                class="input-base text-xs w-full mt-1 font-mono"
+                class="input-base w-full mt-1 font-mono"
                 placeholder="18090"
               />
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="text-fg-secondary font-medium">插件 ID (字母、数字、短横线):</label>
               <input
                 v-model="form.id"
                 type="text"
-                class="input-base text-xs w-full mt-1 font-mono"
+                class="input-base w-full mt-1 font-mono"
                 placeholder="例如: custom-monitor"
               />
             </div>
@@ -230,7 +230,7 @@ export default defineComponent({
               <input
                 v-model="form.name"
                 type="text"
-                class="input-base text-xs w-full mt-1"
+                class="input-base w-full mt-1"
                 placeholder="例如: 自定义系统巡检"
               />
             </div>
@@ -241,15 +241,15 @@ export default defineComponent({
             <input
               v-model="form.description"
               type="text"
-              class="input-base text-xs w-full mt-1"
+              class="input-base w-full mt-1"
               placeholder="简述插件的核心功能..."
             />
           </div>
 
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="text-fg-secondary font-medium">执行轮廓 (Profile):</label>
-              <select v-model.number="form.profile" class="input-base text-xs w-full mt-1">
+              <select v-model.number="form.profile" class="input-base w-full mt-1">
                 <option :value="0"> 常驻微服务与守护 (Resident)</option>
                 <option :value="1"> 脚本轻量扩展 (OneShot)</option>
                 <option :value="2"> 动态按需微服务 (Serverless FaaS)</option>
@@ -258,7 +258,7 @@ export default defineComponent({
             </div>
             <div>
               <label class="text-fg-secondary font-medium">运行语言 (Runtime):</label>
-              <select v-model.number="form.runtime" class="input-base text-xs w-full mt-1" @change="onRuntimeChange()">
+              <select v-model.number="form.runtime" class="input-base w-full mt-1" @change="onRuntimeChange()">
                 <option :value="1"> Python 3</option>
                 <option :value="0"> Node.js</option>
                 <option :value="6"> Go</option>
@@ -270,13 +270,13 @@ export default defineComponent({
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="text-fg-secondary font-medium">入口文件名 (Entrypoint):</label>
               <input
                 v-model="form.entrypoint"
                 type="text"
-                class="input-base text-xs w-full mt-1 font-mono"
+                class="input-base w-full mt-1 font-mono"
               />
             </div>
             <div>
@@ -284,7 +284,7 @@ export default defineComponent({
               <input
                 v-model="form.category"
                 type="text"
-                class="input-base text-xs w-full mt-1"
+                class="input-base w-full mt-1"
                 placeholder="例如: 监控 / 运维 / 工具"
               />
             </div>
@@ -293,7 +293,7 @@ export default defineComponent({
           <!-- 常驻与 Serverless 模式高级选项 -->
           <div v-if="form.profile === 0 || form.profile === 2" class="p-2.5 rounded bg-surface-1 border border-line-subtle/50 space-y-2">
             <div class="font-semibold text-fg-secondary">{{ form.profile === 2 ? '按需微服务 (Serverless) 选项:' : '常驻守护选项:' }}</div>
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <label class="flex items-center gap-1.5 cursor-pointer">
                 <input v-model="form.supportHttp" type="checkbox" class="rounded text-action" />
                 <span>对外暴露 HTTP 接口</span>
@@ -308,7 +308,7 @@ export default defineComponent({
           <!-- 存储开关 -->
           <div class="p-2.5 rounded bg-surface-1 border border-line-subtle/50 space-y-2">
             <div class="font-semibold text-fg-secondary">独立沙箱存储:</div>
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <label class="flex items-center gap-1.5 cursor-pointer">
                 <input v-model="form.enableKv" type="checkbox" class="rounded text-action" />
                 <span>启用 KV 键值数据库</span>
@@ -323,12 +323,12 @@ export default defineComponent({
 
         <!-- 底部 -->
         <div class="pt-3 border-t border-line-subtle/50 flex items-center justify-end gap-2">
-          <button type="button" class="btn-ghost text-xs" :disabled="saving" @click="handleClose()">
+          <button type="button" class="btn btn-ghost btn-xs" :disabled="saving" @click="handleClose()">
             取消
           </button>
           <button
             type="button"
-            class="btn-primary text-xs flex items-center gap-1.5"
+            class="btn btn-primary btn-xs flex items-center gap-1.5"
             :disabled="saving"
             @click="handleCreate()"
           >

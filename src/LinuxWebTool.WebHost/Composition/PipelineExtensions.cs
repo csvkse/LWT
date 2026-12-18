@@ -1,3 +1,4 @@
+using LinuxWebTool.WebHost.Features.Nodes;
 using LinuxWebTool.WebHost.MinimalApi;
 using LinuxWebTool.WebHost.Features.RemoteHost.Endpoints;
 using Microsoft.Extensions.FileProviders;
@@ -13,6 +14,13 @@ public static class PipelineExtensions
     {
         app.UseMiddleware<TraceContextMiddleware>();
         app.UseMiddleware<ExceptionHandlingMiddleware>();
+        // 代理节点门禁：位于健康检查、静态文件与全部业务路由之前；显式路由放在门禁之后，
+        // 确保 /_agent/invoke 重写目标路径后再执行端点匹配。
+        app.UseMiddleware<AgentModeGateMiddleware>();
+        app.UseRouting();
+
+        // 活动 HTTP 请求计数（排除健康检查、指标与自身更新查询接口，供 L3 空闲窗口判定）
+        app.UseMiddleware<LinuxWebTool.WebHost.Shared.Middleware.ActiveRequestCounterMiddleware>();
 
         app.MapGet("/health", async (DbConnectionFactory factory) =>
         {
@@ -47,7 +55,8 @@ public static class PipelineExtensions
             return Results.Json(snapshot, Composition.AppJsonSerializerContext.Default.AppMetricsSnapshot);
         }).AllowAnonymous();
 
-        // 根路径跳转到前端入口
+        // 根路径跳转到前端入口。始终注册，代理模式由最前端 AgentModeGateMiddleware 实时返回 404，
+        // 保证 full ↔ agent 运行时热切换毫秒级生效且无需重启。
         app.Use(async (context, next) =>
         {
             if (context.Request.Path == "/")
@@ -58,27 +67,36 @@ public static class PipelineExtensions
             await next();
         });
 
-        var webRoot = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
-        IFileProvider fileProvider = Directory.Exists(webRoot)
-            ? new PhysicalFileProvider(webRoot)
-            : new EmbeddedFileProvider(typeof(PipelineExtensions).Assembly, "LinuxWebTool.WebHost.wwwroot");
-
-        // DefaultFiles、StaticFiles 和 SPA fallback 必须共享同一个 provider。
-        app.Environment.WebRootFileProvider = fileProvider;
-        app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fileProvider });
-        app.UseStaticFiles(new StaticFileOptions
+        app.UseResponseCompression();
         {
-            FileProvider = fileProvider,
-            // 前端资源全部 no-cache：内网工具性能足够，保证版本更新后浏览器立即拿到新文件
-            OnPrepareResponse = context =>
+            var webRoot = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
+            IFileProvider baseProvider = Directory.Exists(webRoot)
+                ? new PhysicalFileProvider(webRoot)
+                : new EmbeddedFileProvider(typeof(PipelineExtensions).Assembly, "LinuxWebTool.WebHost.wwwroot");
+            // L1 前端热更：优先读取 runtime/wwwroot-live，热更切换后实时跟随新目录，缺失时回落镜像内 wwwroot
+            var fileProvider = new DynamicWebRootFileProvider(ResolveWwwrootLiveDirectories(app), baseProvider);
+
+            // DefaultFiles、StaticFiles 和 SPA fallback 必须共享同一个 provider。
+            app.Environment.WebRootFileProvider = fileProvider;
+            app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fileProvider });
+            app.UseStaticFiles(new StaticFileOptions
             {
-                var path = context.Context.Request.Path;
-                if (path.StartsWithSegments("/app"))
+                FileProvider = fileProvider,
+                // 第三方与设计系统静态资源稳定：缓存 7 天；业务文件保持 no-cache 以兼容前端秒级热更
+                OnPrepareResponse = context =>
                 {
-                    context.Context.Response.Headers.CacheControl = "no-cache";
-                }
-            },
-        });
+                    var path = context.Context.Request.Path;
+                    if (path.StartsWithSegments("/app"))
+                    {
+                        var cacheControl =
+                            path.StartsWithSegments("/app/vendor") || path.StartsWithSegments("/app/design-system")
+                                ? "public, max-age=604800"
+                                : "no-cache";
+                        context.Context.Response.Headers.CacheControl = cacheControl;
+                    }
+                },
+            });
+        }
 
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
         app.UseAuthentication();
@@ -88,6 +106,8 @@ public static class PipelineExtensions
         app.UseAntiforgery();
         app.UseMiddleware<LinuxWebTool.WebHost.Features.Plugins.Ingress.PluginIngressMiddleware>();
         app.MapAutoControllers();
+        app.MapManagedNodeProxyEndpoints();
+        app.MapManagedNodeScanEndpoints();
         app.MapTerminalEndpoints();
         app.MapRemoteTerminalEndpoints();
         app.MapMcpEndpoints();
@@ -179,15 +199,7 @@ public static class PipelineExtensions
 
             using var reqMsg = new HttpRequestMessage(new HttpMethod(context.Request.Method), targetUri);
 
-            foreach (var h in context.Request.Headers)
-            {
-                if (h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)) continue;
-                if (h.Key.StartsWith("X-LWT-Internal-", StringComparison.OrdinalIgnoreCase)) continue; // 剥离外部伪造的内部头
-                if (h.Key.Equals("X-LWT-Plugin-Id", StringComparison.OrdinalIgnoreCase) ||
-                    h.Key.Equals("X-LWT-Auth-User", StringComparison.OrdinalIgnoreCase) ||
-                    h.Key.Equals("X-LWT-Auth-Type", StringComparison.OrdinalIgnoreCase)) continue;
-                reqMsg.Headers.TryAddWithoutValidation(h.Key, h.Value.ToArray());
-            }
+            CopyInboundPluginProxyHeaders(context.Request, reqMsg);
 
             reqMsg.Headers.TryAddWithoutValidation("X-Forwarded-For", context.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1");
             reqMsg.Headers.TryAddWithoutValidation("X-Forwarded-Host", context.Request.Host.Value);
@@ -249,9 +261,41 @@ public static class PipelineExtensions
 
         // 静默处理浏览器自动发起的 /favicon.ico 请求，避免无必要的控制台 404 错误
         app.MapGet("/favicon.ico", () => Results.NoContent());
-
         app.MapFallbackToFile("app/index.html");
         return app;
+    }
+
+    private static string[] ResolveWwwrootLiveDirectories(WebApplication app)
+    {
+        var candidates = new List<string>();
+        var configuredRuntime = Environment.GetEnvironmentVariable("LWT_RUNTIME_DIR");
+        if (!string.IsNullOrWhiteSpace(configuredRuntime))
+        {
+            candidates.Add(Path.Combine(configuredRuntime, "wwwroot-live"));
+        }
+        var dataPaths = app.Services.GetService<LinuxWebTool.Infrastructure.Shared.Support.DataPaths>();
+        if (dataPaths is not null)
+        {
+            candidates.Add(Path.Combine(dataPaths.Root, "runtime", "wwwroot-live"));
+        }
+        candidates.Add(Path.Combine(app.Environment.ContentRootPath, "data", "runtime", "wwwroot-live"));
+        candidates.Add("/app/data/runtime/wwwroot-live");
+        return candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    /// <summary>
+    /// 复制旧式插件转发路径的入站请求头：跳过 Host，并无条件剔除全部 <c>X-LWT-*</c> 内部头，
+    /// 防止浏览器伪造 <c>X-LWT-Caller-Plugin</c> / <c>X-LWT-Internal-Secret</c>；
+    /// 与 <see cref="LinuxWebTool.WebHost.Features.Plugins.Gateway.PluginSubpathProxyTransformer"/> 保持一致。
+    /// </summary>
+    public static void CopyInboundPluginProxyHeaders(HttpRequest request, HttpRequestMessage reqMsg)
+    {
+        foreach (var h in request.Headers)
+        {
+            if (h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)) continue;
+            if (h.Key.StartsWith("X-LWT-", StringComparison.OrdinalIgnoreCase)) continue;
+            reqMsg.Headers.TryAddWithoutValidation(h.Key, h.Value.ToArray());
+        }
     }
 
     private static bool IsHopByHopHeader(string header) =>
@@ -263,4 +307,78 @@ public static class PipelineExtensions
         header.Equals("Trailer", StringComparison.OrdinalIgnoreCase) ||
         header.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) ||
         header.Equals("Upgrade", StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// 动态前端文件提供者：每次解析时优先命中 runtime/wwwroot-live（跟随软链切换或目录替换），
+/// 不存在时回落到原始 wwwroot 物理目录或内嵌资源。
+/// </summary>
+internal sealed class DynamicWebRootFileProvider : IFileProvider
+{
+    private readonly string[] _liveDirectories;
+    private readonly IFileProvider _fallback;
+    private readonly object _sync = new();
+    private PhysicalFileProvider? _liveProvider;
+    private string? _liveKey;
+
+    public DynamicWebRootFileProvider(IEnumerable<string> liveDirectories, IFileProvider fallback)
+    {
+        _liveDirectories = liveDirectories.ToArray();
+        _fallback = fallback;
+    }
+
+    public IFileInfo GetFileInfo(string subpath) => Resolve().GetFileInfo(subpath);
+
+    public IDirectoryContents GetDirectoryContents(string subpath) => Resolve().GetDirectoryContents(subpath);
+
+    public Microsoft.Extensions.Primitives.IChangeToken Watch(string filter) => Resolve().Watch(filter);
+
+    private IFileProvider Resolve()
+    {
+        var liveDirectory = TryResolveLiveDirectory();
+        if (liveDirectory is null)
+        {
+            return _fallback;
+        }
+
+        lock (_sync)
+        {
+            if (!string.Equals(_liveKey, liveDirectory, StringComparison.Ordinal))
+            {
+                _liveProvider?.Dispose();
+                _liveProvider = new PhysicalFileProvider(liveDirectory);
+                _liveKey = liveDirectory;
+            }
+            return _liveProvider!;
+        }
+    }
+
+    private string? TryResolveLiveDirectory()
+    {
+        foreach (var candidate in _liveDirectories)
+        {
+            try
+            {
+                if (!Directory.Exists(candidate))
+                {
+                    continue;
+                }
+                var info = new DirectoryInfo(candidate);
+                if (info.LinkTarget is not null)
+                {
+                    var finalTarget = Directory.ResolveLinkTarget(candidate, returnFinalTarget: true);
+                    if (finalTarget is not null && Directory.Exists(finalTarget.FullName))
+                    {
+                        return finalTarget.FullName;
+                    }
+                }
+                return info.FullName;
+            }
+            catch
+            {
+                // 软链损坏或权限受限时继续尝试下一候选路径
+            }
+        }
+        return null;
+    }
 }
