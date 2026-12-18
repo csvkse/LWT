@@ -164,6 +164,24 @@ export class CustomGroupFilterStrategy {
   }
 }
 
+export class ArchiveFilterStrategy {
+  apply(plugin, context) {
+    if (!context) {
+      return true;
+    }
+    const mode = context.archiveMode || 'active'; // 'active' | 'all' | 'archived'
+    if (mode === 'all') {
+      return true;
+    }
+    const archivedIds = Array.isArray(context.archivedIds) ? context.archivedIds : [];
+    const archived = Boolean(plugin?.id && archivedIds.includes(plugin.id));
+    if (mode === 'archived') {
+      return archived;
+    }
+    return !archived;
+  }
+}
+
 export class CompositePluginFilter {
   constructor(strategies) {
     this.strategies = strategies || [
@@ -175,6 +193,7 @@ export class CompositePluginFilter {
       new StateFilterStrategy(),
       new FavoriteFilterStrategy(),
       new CustomGroupFilterStrategy(),
+      new ArchiveFilterStrategy(),
     ];
   }
 
@@ -250,6 +269,8 @@ export function filterPlugins(plugins, {
   onlyFavorites = false,
   customGroupId = 'all',
   prefsMap = null,
+  archivedIds = [],
+  archiveMode = 'active',
 } = {}) {
   const filtered = defaultCompositeFilter.filter(plugins, {
     profile,
@@ -262,6 +283,8 @@ export function filterPlugins(plugins, {
     onlyFavorites,
     customGroupId,
     prefsMap,
+    archivedIds,
+    archiveMode,
   });
   return sortPluginsByState(filtered);
 }

@@ -17,6 +17,17 @@ func (s *Server) allowedRoots(cfg store.Settings) []string {
 		"/root/.codex",
 		"/root/.config/opencode",
 	}
+	// Built-in gemini/agy/cmdc skill target parents stay writable even when an older
+	// settings file predates those entries.
+	defaults := store.DefaultSettings(cfg.Root).Targets
+	for _, agent := range []string{"gemini", "agy", "cmdc"} {
+		if target := defaults[agent]; target != "" {
+			roots = append(roots, filepath.Dir(target))
+		}
+	}
+	// Isolated plugin homes derived from LWT_VOLUMES_ROOT / LWT_VOLUME_* so
+	// per-workbench skill targets can be materialised without manual settings.
+	roots = append(roots, isolatedHomeCandidates()...)
 	if cfg.Root != "" {
 		roots = append(roots, cfg.Root)
 	}

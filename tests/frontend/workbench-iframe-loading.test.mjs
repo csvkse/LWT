@@ -2,85 +2,325 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
-import { computed, defineComponent, markRaw, nextTick, ref, watch } from '../../src/LinuxWebTool.WebHost/wwwroot/app/vendor/vue.esm-browser.prod.js';
+import { computed, defineComponent, nextTick, ref, watch } from '../../src/LinuxWebTool.WebHost/wwwroot/app/vendor/vue.esm-browser.prod.js';
 
-test('workbench waits for Paseo content after iframe load and resets on reload', async () => {
+const appRoot = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/', import.meta.url);
+
+function syntheticModule(name, values, context) {
+  return new vm.SyntheticModule(Object.keys(values), function () {
+    for (const [key, value] of Object.entries(values)) this.setExport(key, value);
+  }, { identifier: name, context });
+}
+
+function makeStorage() {
+  const data = new Map();
+  return {
+    data,
+    readUiStorage(key, fallback = null) {
+      if (!data.has(key)) return fallback;
+      return JSON.parse(JSON.stringify(data.get(key)));
+    },
+    writeUiStorage(key, value) {
+      data.set(key, JSON.parse(JSON.stringify(value)));
+      return true;
+    },
+  };
+}
+
+function makePlugin(id, { state = 2, extraWebPort = true } = {}) {
+  return {
+    id,
+    name: `${id} 插件`,
+    state,
+    profile: 0,
+    gatewayUrl: `http://localhost:19000`,
+    manifest: {
+      ui: { entry: 'ui/index.html' },
+      network: {
+        mode: 'port',
+        port: 19000,
+        extraPorts: extraWebPort ? [{ name: 'web', port: 19001 }] : [],
+      },
+      ingress: {
+        enabled: true,
+        routes: [
+          {
+            name: `${id}-web`,
+            purpose: 'web',
+            match: { path: '/' },
+            transport: { mode: 'subpath_proxy' },
+          },
+        ],
+      },
+    },
+  };
+}
+
+async function bootWorkbench({
+  plugin,
+  storage = makeStorage(),
+  routeParams = { id: plugin.id },
+  httpImpl = async () => ({ ok: true, data: plugin }),
+  awaitMount = true,
+} = {}) {
   const timers = new Map();
   let timerId = 0;
-  let observer;
-  let mount;
-  let unmount;
+  const hooks = {};
+  const route = { params: routeParams };
+  const router = { push() {} };
+  const bridgeOptions = {};
+  const win = {
+    location: new URL(`http://localhost/app/#/workbench/${plugin.id}`),
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout() { return 0; },
+    clearTimeout() {},
+  };
   const context = vm.createContext({
     URL,
-    window: {
-      location: new URL('http://localhost/app/#/workbench/paseo'),
-      addEventListener() {},
-      removeEventListener() {}
-    },
+    console,
+    window: win,
     setTimeout(callback) {
-      timers.set(++timerId, callback);
-      return timerId;
+      const id = ++timerId;
+      timers.set(id, callback);
+      return id;
     },
-    clearTimeout: id => timers.delete(id),
+    clearTimeout(id) { timers.delete(id); },
     MutationObserver: class {
-      constructor(callback) { this.callback = callback; }
-      observe(root) { observer = { root, callback: this.callback }; }
-      disconnect() { observer = undefined; }
-    }
+      observe() {}
+      disconnect() {}
+    },
   });
-  const modules = {
-    vue: {
-      computed, defineComponent, ref, watch,
-      onMounted: callback => { mount = callback; },
-      onBeforeUnmount: callback => { unmount = callback; }
+  const configModule = syntheticModule('config', {
+    API: {
+      plugins: {
+        item: (id) => `/Plugins/${id}`,
+        asset: (id, file) => `/api/Plugins/${id}/Assets/${file}`,
+        gatewayUrl: (id) => `/plugins/${id}/`,
+      },
     },
-    'vue-router': { useRoute: () => ({ params: { id: 'paseo' } }), useRouter: () => ({}) },
-    '../api/client.js': { http: async () => ({ ok: true, data: { id: 'paseo' } }) },
-    '../config.js': { API: { plugins: { item: id => id } } },
-    '../utils/pluginUrlResolver.js': {
-      PluginUrlResolver: { hasWebview: () => true, getWebviewUrl: () => '/plugins/paseo/web/' }
-    },
-    '../store/auth.js': { auth: {} },
-    '../store/toast.js': { toast: {} },
-    '../utils/workbenchEnhancer.js': { applyWorkbenchEnhancers: async () => ({}) },
-    '../composables/useFloatingDrag.js': { useFloatingDrag: () => ({}) },
-    '../composables/usePluginIframeBridge.js': { usePluginIframeBridge: () => ({ postPluginEnv() {} }) }
+  }, context);
+  const clientModule = syntheticModule('client', {
+    http: httpImpl,
+    readUiStorage: storage.readUiStorage,
+    writeUiStorage: storage.writeUiStorage,
+  }, context);
+  const resolverSource = await readFile(new URL('utils/pluginUrlResolver.js', appRoot), 'utf8');
+  const resolverModule = new vm.SourceTextModule(resolverSource, { context, identifier: 'pluginUrlResolver.js' });
+  await resolverModule.link((specifier) => {
+    if (specifier === '../config.js') return configModule;
+    throw new Error(`unexpected resolver import ${specifier}`);
+  });
+  await resolverModule.evaluate();
+
+  const watchReal = watch;
+  const deps = {
+    vue: syntheticModule('vue', {
+      computed,
+      defineComponent,
+      ref,
+      watch: watchReal,
+      onActivated: (callback) => { hooks.activated = callback; },
+      onBeforeUnmount: (callback) => { hooks.unmount = callback; },
+      onMounted: (callback) => { hooks.mount = callback; },
+    }, context),
+    'vue-router': syntheticModule('vue-router', {
+      useRoute: () => route,
+      useRouter: () => router,
+    }, context),
+    '../api/client.js': clientModule,
+    '../config.js': configModule,
+    '../utils/pluginUrlResolver.js': resolverModule,
+    '../store/auth.js': syntheticModule('auth', { auth: { token: 'test-token' } }, context),
+    '../store/toast.js': syntheticModule('toast', {
+      toast: { warning() {}, error() {}, success() {}, info() {} },
+    }, context),
+    '../utils/workbenchEnhancer.js': syntheticModule('workbenchEnhancer', {
+      applyWorkbenchEnhancers: async () => ({ status: 'applied', cleanup() {} }),
+      readPluginColorPreset: () => 'follow',
+      syncPluginWorkbenchPrefs: async () => ({ perPluginWorkbench: {} }),
+    }, context),
+    '../utils/workbenchColor.js': syntheticModule('workbenchColor', {
+      buildWorkbenchPalette: () => null,
+      paletteToCssVars: () => null,
+      watchWorkbenchColor: () => ({ status: 'watching', cleanup() {} }),
+    }, context),
+    '../composables/useFloatingDrag.js': syntheticModule('useFloatingDrag', {
+      useFloatingDrag: () => ({
+        isDragging: ref(false),
+        floatStyle: ref(''),
+        reset() {},
+        reposition() {},
+        onPointerDown() {},
+        onPointerMove() {},
+        onPointerUp() {},
+        onClickCapture() {},
+      }),
+    }, context),
+    '../composables/usePluginIframeBridge.js': syntheticModule('usePluginIframeBridge', {
+      usePluginIframeBridge: (options) => {
+        Object.assign(bridgeOptions, options);
+        return { postPluginEnv: () => true, handleMessage() {} };
+      },
+    }, context),
+    '../components/AppIcon.js': syntheticModule('AppIcon', { default: {} }, context),
+    '../components/plugins/PluginConfigDrawer.js': syntheticModule('PluginConfigDrawer', { default: {} }, context),
+    '../components/plugins/WorkbenchEnhancePopover.js': syntheticModule('WorkbenchEnhancePopover', { default: {} }, context),
   };
-  const source = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/views/WorkbenchView.js', import.meta.url);
-  const module = new vm.SourceTextModule(await readFile(source, 'utf8'), { context });
-  await module.link(specifier => {
-    const exports = modules[specifier] ?? { default: {} };
-    return new vm.SyntheticModule(Object.keys(exports), function () {
-      for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
-    }, { context });
+  const source = await readFile(new URL('views/WorkbenchView.js', appRoot), 'utf8');
+  const module = new vm.SourceTextModule(source, { context, identifier: 'WorkbenchView.js' });
+  await module.link((specifier) => {
+    if (!deps[specifier]) throw new Error(`unexpected WorkbenchView import ${specifier}`);
+    return deps[specifier];
   });
   await module.evaluate();
-  const state = module.namespace.default.setup();
-  await mount();
+  const component = module.namespace.default;
+  const setupResult = component.setup();
+  const mountPromise = typeof hooks.mount === 'function' ? hooks.mount() : Promise.resolve();
+  if (awaitMount) await mountPromise;
   await nextTick();
-  assert.equal(state.iframeLoading.value, true);
+  return { vm: setupResult, hooks, timers, bridgeOptions, storage, mountPromise };
+}
 
-  const root = { innerText: '' };
-  const frame = markRaw({ contentDocument: { getElementById: id => id === 'root' ? root : null } });
-  state.iframeRef.value = frame;
-  state.handleIframeLoad({ currentTarget: frame });
-  assert.equal(state.iframeLoading.value, true);
-  assert.equal(observer.root, root);
-  root.innerText = 'Workspaces';
-  observer.callback();
-  assert.equal(state.iframeLoading.value, false);
-  assert.equal(timers.size, 0);
+function fakeFrame({ href, contentType = 'text/html', title = '', text = '' } = {}) {
+  return {
+    contentDocument: { contentType, title, body: { innerText: text } },
+    contentWindow: {
+      location: { href },
+      postMessage() {},
+    },
+  };
+}
 
-  state.handleReload();
+test('WB-01: 运行中的工作台插件首次打开直达工作台，不挂载控制台 iframe（无闪烁）', async () => {
+  const plugin = makePlugin('web-vscode');
+  const { vm: view } = await bootWorkbench({ plugin });
+  assert.equal(view.activePane.value, 'workbench');
+  assert.equal(view.workbenchUrl.value, '/plugins/web-vscode/');
+  assert.equal(view.workbenchMounted.value, true);
+  assert.equal(view.consoleMounted.value, false, '不得先挂载控制台 iframe');
+  assert.equal(view.iframeLoading.value, true);
+});
+
+test('WB-02: 插件未运行时仍落到控制台，不强行进入工作台', async () => {
+  const plugin = makePlugin('dsh', { state: 1 });
+  const { vm: view } = await bootWorkbench({ plugin });
+  assert.equal(view.activePane.value, 'console');
+  assert.equal(view.consoleMounted.value, true);
+  assert.equal(view.workbenchMounted.value, false);
+});
+
+test('WB-03: 仅控制台 Webview 的普通插件（无独立 web 端口）保持控制台行为', async () => {
+  const plugin = makePlugin('ai-gateway', { state: 2, extraWebPort: false });
+  const { vm: view } = await bootWorkbench({ plugin });
+  assert.equal(view.activePane.value, 'console');
+  assert.equal(view.consoleMounted.value, true);
+  assert.equal(view.workbenchUrl.value, '');
+});
+
+test('WB-04: 工作台 URL 加载失败（502/503/未运行）自动回退控制台', async () => {
+  const plugin = makePlugin('web-vscode');
+  const { vm: view } = await bootWorkbench({ plugin });
+  assert.equal(view.activePane.value, 'workbench');
+  view.workbenchIframeRef.value = fakeFrame({
+    href: 'http://localhost/plugins/web-vscode/',
+    contentType: 'application/json',
+    text: '{"message":"插件后端服务访问失败"}',
+  });
+  const frame = view.workbenchIframeRef.value;
+  view.handleIframeLoad('workbench', { currentTarget: frame });
   await nextTick();
-  assert.equal(state.iframeLoading.value, true);
-  timers.values().next().value();
-  assert.equal(state.iframeLoading.value, false);
-  assert.match(state.iframeLoadError.value, /超时/);
-  state.handleReload();
+  assert.equal(view.activePane.value, 'console');
+  assert.equal(view.consoleMounted.value, true);
+  assert.equal(view.workbenchMounted.value, false);
+  assert.equal(view.workbenchUrl.value, '/plugins/web-vscode/');
+});
+
+test('WB-05: 工作台加载超时自动回退控制台，不无限 loading', async () => {
+  const plugin = makePlugin('dsh');
+  const { vm: view, timers } = await bootWorkbench({ plugin });
+  assert.equal(view.activePane.value, 'workbench');
+  const timeoutCallbacks = [...timers.values()];
+  assert.ok(timeoutCallbacks.length > 0, '应设置加载超时定时器');
+  timeoutCallbacks[timeoutCallbacks.length - 1]();
   await nextTick();
-  assert.equal(state.iframeLoading.value, true);
-  assert.equal(state.iframeLoadError.value, '');
-  unmount();
-  assert.equal(timers.size, 0);
+  assert.equal(view.activePane.value, 'console');
+  assert.equal(view.consoleMounted.value, true);
+});
+
+test('WB-06: 手动切到控制台不被自动跳转抢回，切回工作台保活不刷新', async () => {
+  const plugin = makePlugin('dsh');
+  const { vm: view, bridgeOptions } = await bootWorkbench({ plugin });
+  const initialKey = view.workbenchIframeKey.value;
+  view.switchToConsole();
+  await nextTick();
+  assert.equal(view.activePane.value, 'console');
+  bridgeOptions.onOpenWorkbench({
+    url: '/plugins/dsh/',
+    title: 'DeepSeek Harness 工作台',
+    auto: true,
+    pluginId: 'dsh',
+  });
+  await nextTick();
+  assert.equal(view.activePane.value, 'console', '自动跳转不得抢回控制台');
+  view.switchToWorkbench();
+  await nextTick();
+  assert.equal(view.activePane.value, 'workbench');
+  assert.equal(view.workbenchIframeKey.value, initialKey, '切回工作台不得重建 iframe');
+});
+
+test('WB-07: 动态工作台 URL 经 readUiStorage/writeUiStorage 持久化，刷新后一步直达', async () => {
+  const storage = makeStorage();
+  const plugin = makePlugin('ai-gateway', { state: 2, extraWebPort: false });
+  const first = await bootWorkbench({ plugin, storage });
+  first.bridgeOptions.onOpenWorkbench({
+    url: '/plugins/ai-gateway/custom/',
+    title: 'AI 网关工作台',
+    auto: false,
+    pluginId: 'ai-gateway',
+  });
+  await nextTick();
+  assert.equal(first.vm.activePane.value, 'workbench');
+  assert.ok(storage.data.size > 0, '工作台 URL 必须经存储封装持久化');
+
+  const second = await bootWorkbench({ plugin, storage });
+  assert.equal(second.vm.activePane.value, 'workbench');
+  assert.equal(second.vm.workbenchUrl.value, '/plugins/ai-gateway/custom/');
+  assert.equal(second.vm.consoleMounted.value, false);
+});
+
+test('WB-08: 已持久化工作台 URL（/plugins/paseo/web/）优先于静态推导 /plugins/paseo/', async () => {
+  const storage = makeStorage();
+  storage.writeUiStorage('lwt_workbench_entries', {
+    paseo: { url: '/plugins/paseo/web/', title: 'Paseo 工作台' },
+  });
+  const plugin = makePlugin('paseo');
+  const { vm: view } = await bootWorkbench({ plugin, storage });
+  assert.equal(view.activePane.value, 'workbench');
+  assert.equal(view.workbenchUrl.value, '/plugins/paseo/web/');
+  assert.equal(view.workbenchTitle.value, 'Paseo 工作台');
+  assert.equal(view.consoleMounted.value, false);
+});
+
+test('WB-09: 首帧插件信息未就绪时保持中性加载态，不闪现“插件控制台”文案或空态', async () => {
+  const plugin = makePlugin('paseo');
+  let resolveHttp;
+  const deferred = new Promise((resolve) => { resolveHttp = resolve; });
+  const { vm: view, mountPromise } = await bootWorkbench({
+    plugin,
+    httpImpl: () => deferred,
+    awaitMount: false,
+  });
+  assert.equal(view.plugin.value, null);
+  assert.equal(view.loading.value, true);
+  assert.equal(view.activeUrl.value, '');
+  assert.equal(view.loadingText.value, '正在加载应用工作台...');
+  assert.doesNotMatch(view.loadingText.value, /插件控制台/);
+
+  resolveHttp({ ok: true, data: plugin });
+  await mountPromise;
+  await nextTick();
+  assert.equal(view.loading.value, false);
+  assert.equal(view.plugin.value.id, 'paseo');
+  assert.equal(view.workbenchUrl.value, '/plugins/paseo/');
 });

@@ -1,0 +1,231 @@
+{
+  "manifestVersion": 3,
+  "id": "ui-assistant",
+  "name": "前端 UI 通用助手",
+  "category": "AI",
+  "version": "0.1.0",
+  "description": "经登录态认证的通用 Agent：在用户权限范围内编排前端页面操作、LWT 后端 API 与 MCP 工具，带风险分级、人工确认与审计",
+  "icon": "🤖",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "ui-assistant",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18097,
+    "portEnv": "PORT",
+    "portConflictPolicy": "strict",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "ui-assistant-app",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "unbuffered"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": true,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "前端 UI 通用助手",
+    "icon": "🤖"
+  },
+  "layout": {
+    "sourceEntry": "cmd/ui-assistant/main.go",
+    "targetArtifact": "ui-assistant",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o ui-assistant ./cmd/ui-assistant",
+    "fallbackCommand": "go build -o ui-assistant ./cmd/ui-assistant",
+    "artifacts": [
+      "ui-assistant"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "ui-assistant"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "ui-assistant": {
+        "description": "会话管理、HTTP+SSE 工具桥、模型编排、风险策略、HITL 审批与审计",
+        "operations": [
+          "health",
+          "status",
+          "config/get",
+          "config/set",
+          "config/secret",
+          "sessions",
+          "events",
+          "messages",
+          "tool-results",
+          "approvals",
+          "takeover",
+          "audit",
+          "integration/status",
+          "integration/model/apply",
+          "integration/model/restore",
+          "integration/mcp/sync",
+          "integration/mcp/refresh",
+          "integration/mcp/clear"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "256Mi",
+      "pids": 80
+    },
+    "requests": {
+      "cpu": "100m",
+      "memory": "64Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "security": {
+    "allowedCallers": [
+      "agents-hub"
+    ]
+  },
+  "permissions": [
+    "network:listen",
+    "storage:readwrite"
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string",
+        "title": "模型协议",
+        "enum": [
+          "openai-compatible"
+        ],
+        "default": "openai-compatible"
+      },
+      "baseUrl": {
+        "type": "string",
+        "title": "模型端点 Base URL",
+        "default": "http://127.0.0.1:18096/v1"
+      },
+      "model": {
+        "type": "string",
+        "title": "模型名称",
+        "default": "example-model"
+      },
+      "temperature": {
+        "type": "number",
+        "title": "采样温度",
+        "default": 0.2
+      },
+      "allowR3": {
+        "type": "boolean",
+        "title": "允许 R3 高危工具（逐次强确认）",
+        "default": false
+      },
+      "allowLoopbackUpstream": {
+        "type": "boolean",
+        "title": "允许回环模型端点（本机 ai-gateway）",
+        "default": true
+      },
+      "maxSteps": {
+        "type": "integer",
+        "title": "单轮最大工具步数",
+        "default": 12
+      },
+      "requestTimeoutSec": {
+        "type": "integer",
+        "title": "模型请求超时(秒)",
+        "default": 60
+      },
+      "approvalTimeoutSec": {
+        "type": "integer",
+        "title": "人工审批超时(秒)",
+        "default": 120
+      },
+      "defaultMode": {
+        "type": "string",
+        "title": "默认会话模式",
+        "enum": [
+          "read_only",
+          "read_write",
+          "auto_approve"
+        ],
+        "default": "read_only"
+      }
+    }
+  }
+}

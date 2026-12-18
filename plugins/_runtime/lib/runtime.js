@@ -24,6 +24,19 @@ const { ensureDir, readJson, writeJsonAtomic } = require('./config');
 
 const API_VERSION = 1;
 
+function detectLibc() {
+  if (process.platform !== 'linux') return null;
+  try {
+    return fs.readdirSync('/lib').some((name) => name.startsWith('ld-musl-')) ? 'musl' : 'glibc';
+  } catch {
+    return 'glibc';
+  }
+}
+
+function isMusl() {
+  return detectLibc() === 'musl';
+}
+
 /**
  * @param {object} opts
  * @param {string} opts.volumeDir  Plugin data volume root.
@@ -80,7 +93,7 @@ function createRuntime(opts) {
   }
 
   function nodeInstalled() {
-    return fs.existsSync(managedNode);
+    return fs.existsSync(managedNode) && Boolean(versionOf(managedNode));
   }
 
   /**
@@ -238,4 +251,4 @@ function createRuntime(opts) {
   };
 }
 
-module.exports = { API_VERSION, createRuntime };
+module.exports = { API_VERSION, createRuntime, detectLibc, isMusl };

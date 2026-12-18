@@ -9,6 +9,7 @@ package guard
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -137,6 +138,53 @@ func mask(value string) string {
 		return "***"
 	}
 	return trimmed[:6] + "***"
+}
+
+// DenyReason reports whether a file name is denied regardless of contents.
+func DenyReason(path string) (string, bool) {
+	reason, denied := DenyNames[filepath.Base(path)]
+	return reason, denied
+}
+
+// ScanPaths scans only the given repository-relative paths. It mirrors Scan's
+// extension/size/binary rules and rejects paths that escape root.
+func ScanPaths(root string, relPaths []string) ([]Finding, error) {
+	findings := make([]Finding, 0)
+	seen := map[string]struct{}{}
+	add := func(f Finding) {
+		key := f.Rule + "\x00" + f.Path + "\x00" + f.Masked
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		findings = append(findings, f)
+	}
+	for _, rel := range relPaths {
+		cleaned := filepath.Clean(rel)
+		if cleaned == "." || cleaned == ".." || filepath.IsAbs(cleaned) ||
+			strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("path outside repository root: %s", rel)
+		}
+		slashRel := filepath.ToSlash(cleaned)
+		if reason, denied := DenyReason(cleaned); denied {
+			add(Finding{Rule: "dangerous-file", Path: slashRel, Line: 0, Masked: reason})
+			continue
+		}
+		if !scanExtensions[strings.ToLower(filepath.Ext(cleaned))] {
+			continue
+		}
+		full := filepath.Join(root, cleaned)
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > MaxBytes {
+			continue
+		}
+		raw, err := os.ReadFile(full)
+		if err != nil || bytes.IndexByte(raw, 0) >= 0 {
+			continue
+		}
+		scanContent(slashRel, raw, add)
+	}
+	return findings, nil
 }
 
 // ScanText is the in-memory variant used by tests and by the apply pipeline to

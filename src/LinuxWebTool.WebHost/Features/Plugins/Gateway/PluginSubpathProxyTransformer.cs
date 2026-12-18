@@ -250,6 +250,14 @@ public sealed partial class PluginSubpathProxyTransformer : HttpTransformer
 
         if (location[0] == '/')
         {
+            // 上游偶尔已返回带挂载前缀的根相对路径（如 /plugins/paseo/web/），
+            // 重复拼接会变成 /plugins/paseo/plugins/paseo/web/ 触发 404。仅对完整路径段做幂等判断，
+            // 避免 /plugins/paseo2 被误判为已前缀。
+            if (prefix.Length > 0 && IsAlreadyPrefixed(location, prefix))
+            {
+                return location;
+            }
+
             return prefix + location;
         }
 
@@ -269,6 +277,19 @@ public sealed partial class PluginSubpathProxyTransformer : HttpTransformer
 
         var pathAndQuery = absolute.PathAndQuery;
         return prefix + (pathAndQuery.Length == 0 ? "/" : pathAndQuery);
+    }
+
+    private static bool IsAlreadyPrefixed(string location, string prefix)
+    {
+        // 允许末尾斜杠差异：/plugins/paseo 与 /plugins/paseo/ 视为同一前缀。
+        if (string.Equals(location.TrimEnd('/'), prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return location.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase)
+            || location.StartsWith(prefix + "?", StringComparison.OrdinalIgnoreCase)
+            || location.StartsWith(prefix + "#", StringComparison.OrdinalIgnoreCase);
     }
 
     [GeneratedRegex(@"(?i)(;\s*path=)/(?=\s*(?:;|$))")]

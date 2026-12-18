@@ -1,0 +1,1143 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>LinuxWebTool · 文件管理与多模态预览 UI 设计预览</title>
+<style>
+/* ============================================================================
+ * CSS @layer 六层优先级契约（低 -> 高，彻底杜绝特异性战争与 !important 滥用）
+ *   L1 reset       -> design-system/reset.css
+ *   L2 tokens      -> design-system/tokens.primitive.css + tokens.semantic.css
+ *   L3 foundations -> design-system/foundations.css
+ *   L4 components  -> design-system/components/*.css
+ *   L5 page        -> features/files/*.css（页面样式由页面文件夹管理，不污染全局）
+ *   L6 overrides   -> 状态/全屏/无障碍显式覆写
+ * ============================================================================ */
+@layer reset, tokens, foundations, components, page, overrides;
+
+@layer reset {
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: none; }
+  svg { display: block; flex-shrink: 0; }
+}
+
+@layer tokens {
+  :root {
+    /* ---------- Primitive: Neutral (Slate-Navy) ---------- */
+    --n-0: #070b11; --n-1: #0e1621; --n-2: #15202d; --n-3: #1c2939;
+    --n-4: #243346; --n-5: #2d3d52; --n-6: #38495f; --n-7: #44576e;
+    --n-8: #6b84a1; --n-9: #93a5b8; --n-10: #b6c4d4; --n-11: #e9eff7;
+
+    /* ---------- Primitive: Theme (Cyan) ---------- */
+    --theme-200: #93e9f7; --theme-300: #57d9ee; --theme-400: #22c6e0;
+    --theme-500: #10a8c4; --theme-600: #0b879f; --theme-700: #0d6b7d;
+    --theme-800: #105264; --theme-950: #082733;
+
+    /* ---------- Primitive: Accent (Violet · 稀缺高阶/AI专属) ---------- */
+    --violet-100: #e3ddff; --violet-300: #a996ff; --violet-400: #8b72f7;
+    --violet-600: #5b3cc4; --violet-700: #4a309e; --violet-950: #1c1440;
+
+    /* ---------- Primitive: Status ---------- */
+    --green-300: #34c98a; --green-700: #177a50; --green-800: #166534; --green-950: #132e2e;
+    --amber-300: #e0a83a; --amber-700: #8f6210; --amber-800: #784e0a; --amber-950: #2a2822;
+    --red-300: #ff8f8f;   --red-700: #b5303a;   --red-800: #991b1b;   --red-950: #2c1d27;
+    --blue-300: #6fb0ff;  --blue-700: #1f5fae;  --blue-800: #1e40af;  --blue-950: #192a40;
+
+    /* ---------- Typography Scale (6 档，≥12px) ---------- */
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    --font-display: 28px; --font-h1: 20px; --font-h2: 16px;
+    --font-h3: 14px; --font-body: 14px; --font-meta: 12px;
+
+    /* ---------- Spacing Scale (4pt 基) ---------- */
+    --space-1: 4px; --space-2: 8px; --space-3: 12px;
+    --space-4: 16px; --space-5: 24px; --space-6: 32px;
+
+    /* ---------- Shape / Radius (父 ≥ 子) ---------- */
+    --radius-xs: 4px; --radius-sm: 6px; --radius-md: 8px;
+    --radius-lg: 12px; --radius-xl: 16px; --radius-pill: 999px;
+
+    /* ---------- Control & Motion ---------- */
+    --control-sm: 28px; --control-md: 36px; --control-lg: 44px;
+    --dur-fast: 120ms; --dur-base: 180ms; --dur-slow: 240ms;
+    --ease-std: cubic-bezier(0.4, 0, 0.2, 1);
+
+    /* ---------- Elevation & Z-Index ---------- */
+    --shadow-sm: 0 1px 2px rgba(0,0,0,.35);
+    --shadow-md: 0 6px 18px rgba(0,0,0,.42);
+    --shadow-lg: 0 12px 32px rgba(0,0,0,.52);
+    --z-sticky: 10; --z-nav: 40; --z-overlay: 60; --z-modal: 80; --z-sheet: 85; --z-toast: 90;
+  }
+
+  /* Semantic Mapping · Dark Theme (Default) */
+  :root, [data-theme="dark"] {
+    color-scheme: dark;
+    --surface-0: var(--n-0);
+    --surface-1: var(--n-1);
+    --surface-2: var(--n-2);
+    --surface-3: var(--n-3);
+    --surface-4: var(--n-4);
+    --surface-sunken: #04070b;
+    --surface-capsule: rgba(14, 22, 33, 0.86);
+
+    --border-subtle: #1b2836;
+    --border-default: #2a3a4c;
+    --border-strong: #41566d;
+    --border-control: var(--n-8);
+
+    --text-primary: var(--n-11);
+    --text-secondary: var(--n-10);
+    --text-muted: var(--n-9);
+    --text-disabled: #5a6c80;
+    --text-inverse: #06121a;
+
+    --action: var(--theme-500);
+    --action-hover: var(--theme-400);
+    --action-active: var(--theme-600);
+    --on-action: var(--theme-950);
+    --action-soft: var(--theme-300);
+    --action-surface: rgba(16, 168, 196, 0.14);
+    --action-focus: var(--theme-400);
+
+    --accent: var(--violet-300);
+    --accent-solid: var(--violet-600);
+    --accent-surface: rgba(139, 114, 247, 0.16);
+
+    --success: var(--green-300); --success-surface: var(--green-950);
+    --warning: var(--amber-300); --warning-surface: var(--amber-950);
+    --danger:  var(--red-300);   --danger-surface:  var(--red-950);
+    --info:    var(--blue-300);  --info-surface:    var(--blue-950);
+
+    --scrim: rgba(0, 0, 0, 0.62);
+    --reader-paper-bg: #26221b; --reader-paper-fg: #e7decb;
+    --reader-ink-bg: #020407;   --reader-ink-fg: #dbe4ef;
+  }
+
+  /* Semantic Mapping · Light Theme (只重映射 Semantic，组件零改动) */
+  [data-theme="light"] {
+    color-scheme: light;
+    --surface-0: #f4f7fb;
+    --surface-1: #ffffff;
+    --surface-2: #eef3f9;
+    --surface-3: #e3ebf5;
+    --surface-4: #ffffff;
+    --surface-sunken: #eaf0f7;
+    --surface-capsule: rgba(255, 255, 255, 0.92);
+
+    --border-subtle: #e3ebf4;
+    --border-default: #cbd6e3;
+    --border-strong: #9eb1c6;
+    --border-control: #6e8196;
+
+    --text-primary: #0b1724;
+    --text-secondary: #3a4c60;
+    --text-muted: #506377;
+    --text-disabled: #6a7c90;
+    --text-inverse: #ffffff;
+
+    --action: var(--theme-700);
+    --action-hover: var(--theme-600);
+    --action-active: var(--theme-800);
+    --on-action: #ffffff;
+    --action-soft: var(--theme-800);
+    --action-surface: rgba(13, 107, 125, 0.10);
+    --action-focus: var(--theme-700);
+
+    --accent: var(--violet-700);
+    --accent-solid: var(--violet-700);
+    --accent-surface: #f1efff;
+
+    --success: var(--green-800); --success-surface: #e7f5ee;
+    --warning: var(--amber-800); --warning-surface: #fbf3e2;
+    --danger:  var(--red-800);   --danger-surface:  #fbeaea;
+    --info:    var(--blue-800);  --info-surface:    #e8f0fc;
+
+    --scrim: rgba(11, 23, 36, 0.45);
+    --shadow-sm: 0 1px 2px rgba(11,23,36,.07);
+    --shadow-md: 0 6px 18px rgba(11,23,36,.10);
+    --shadow-lg: 0 14px 34px rgba(11,23,36,.16);
+    --reader-paper-bg: #f6f0e2; --reader-paper-fg: #2b2418;
+    --reader-ink-bg: #eef2f7;   --reader-ink-fg: #0b1724;
+  }
+}
+
+@layer foundations {
+  body {
+    font-family: var(--font-sans);
+    font-size: var(--font-body);
+    line-height: 1.55;
+    background: var(--surface-0);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--action-focus);
+    outline-offset: 2px;
+  }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mono { font-family: var(--font-mono); }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  }
+}
+
+/* ============================================================================
+ * L4 components · 无业务设计系统原子（design-system/components/*.css）
+ * ============================================================================ */
+@layer components {
+  .ds-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: var(--control-md); padding: 0 12px;
+    border-radius: var(--radius-md); font-size: 13px; font-weight: 500;
+    color: var(--text-secondary); background: var(--surface-2);
+    border: 1px solid var(--border-default);
+    transition: background-color var(--dur-fast) var(--ease-std),
+                border-color var(--dur-fast) var(--ease-std),
+                color var(--dur-fast) var(--ease-std),
+                transform var(--dur-fast) var(--ease-std);
+    white-space: nowrap;
+  }
+  .ds-btn:hover { background: var(--surface-3); color: var(--text-primary); border-color: var(--border-strong); }
+  .ds-btn:active { transform: scale(0.98); }
+  .ds-btn:disabled { color: var(--text-disabled); opacity: 0.55; pointer-events: none; }
+
+  .ds-btn--primary {
+    background: var(--action); color: var(--on-action); border-color: transparent; font-weight: 600;
+  }
+  .ds-btn--primary:hover { background: var(--action-hover); color: var(--on-action); border-color: transparent; }
+
+  .ds-btn--ghost {
+    background: transparent; border-color: transparent; color: var(--text-secondary);
+  }
+  .ds-btn--ghost:hover { background: var(--surface-3); color: var(--text-primary); border-color: transparent; }
+
+  .ds-btn--icon { width: var(--control-md); padding: 0; }
+  .ds-btn--sm { height: var(--control-sm); padding: 0 10px; font-size: 12px; border-radius: var(--radius-sm); }
+  .ds-btn--selected {
+    background: var(--action-surface); color: var(--action-soft); border-color: var(--action);
+  }
+  .ds-btn--accent {
+    background: var(--accent-surface); color: var(--accent); border-color: transparent;
+  }
+  .ds-btn--accent:hover { background: var(--accent-surface); border-color: var(--accent); color: var(--accent); }
+
+  /* 胶囊工具组：单一外轮廓，内部按钮无框，彻底消除密集边框噪音 */
+  .ds-capsule {
+    display: inline-flex; align-items: center; gap: 2px; padding: 4px;
+    background: var(--surface-capsule);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    box-shadow: var(--shadow-md);
+  }
+  .ds-capsule__item {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    min-width: 34px; height: 32px; padding: 0 8px;
+    border-radius: var(--radius-pill);
+    font-size: 12px; font-weight: 500; color: var(--text-secondary);
+    transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  }
+  .ds-capsule__item:hover { background: var(--surface-3); color: var(--text-primary); }
+  .ds-capsule__item.is-active { background: var(--action-surface); color: var(--action-soft); }
+  .ds-capsule__item.is-accent { color: var(--accent); }
+  .ds-capsule__item.is-accent.is-active { background: var(--accent-surface); color: var(--accent); }
+  .ds-capsule__sep { width: 1px; height: 16px; background: var(--border-subtle); margin: 0 4px; }
+
+  /* 语义徽章 */
+  .ds-badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 22px; padding: 0 8px; border-radius: var(--radius-sm);
+    font-size: 12px; font-weight: 500; white-space: nowrap;
+    background: var(--surface-2); color: var(--text-muted); border: 1px solid var(--border-subtle);
+  }
+  .ds-badge--theme { background: var(--action-surface); color: var(--action-soft); border-color: transparent; }
+  .ds-badge--accent { background: var(--accent-surface); color: var(--accent); border-color: transparent; }
+  .ds-badge--success { background: var(--success-surface); color: var(--success); border-color: transparent; }
+  .ds-badge--warning { background: var(--warning-surface); color: var(--warning); border-color: transparent; }
+  .ds-badge--danger { background: var(--danger-surface); color: var(--danger); border-color: transparent; }
+
+  /* 分段选择器 */
+  .ds-seg {
+    display: inline-flex; padding: 3px; gap: 2px;
+    background: var(--surface-2); border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+  }
+  .ds-seg__opt {
+    height: 28px; padding: 0 10px; border-radius: var(--radius-sm);
+    font-size: 12px; font-weight: 500; color: var(--text-muted);
+    transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  }
+  .ds-seg__opt:hover { color: var(--text-primary); }
+  .ds-seg__opt.is-active { background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow-sm); }
+
+  /* 输入框 */
+  .ds-input {
+    width: 100%; height: var(--control-md); padding: 0 12px;
+    background: var(--surface-2); color: var(--text-primary);
+    border: 1px solid var(--border-control); border-radius: var(--radius-md);
+    font-size: 13px;
+    transition: border-color var(--dur-fast) var(--ease-std), background-color var(--dur-fast) var(--ease-std);
+  }
+  .ds-input::placeholder { color: var(--text-muted); }
+  .ds-input:focus { outline: none; border-color: var(--action-focus); background: var(--surface-1); }
+
+  /* 卡片 */
+  .ds-card {
+    background: var(--surface-1); border: 1px solid var(--border-default);
+    border-radius: var(--radius-lg); padding: var(--space-4);
+  }
+}
+
+/* ============================================================================
+ * L5 page · 页面级专属样式（实际落地于 features/files/*.css，不放入全局样式）
+ * ============================================================================ */
+@layer page {
+  /* 预览外壳（文档评审控制台） */
+  .lwt-showcase-bar {
+    position: sticky; top: 0; z-index: var(--z-nav);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 20px; background: var(--surface-1); border-bottom: 1px solid var(--border-subtle);
+  }
+  .lwt-brand { display: flex; align-items: center; gap: 10px; }
+  .lwt-brand__title { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+  .lwt-brand__sub { font-size: 12px; color: var(--text-muted); }
+
+  .lwt-showcase-nav {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 20px 0;
+    max-width: 1240px; margin: 0 auto;
+  }
+  .lwt-tab {
+    height: 36px; padding: 0 14px; border-radius: var(--radius-md);
+    font-size: 13px; font-weight: 500; color: var(--text-muted);
+    background: transparent; border: 1px solid transparent;
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  }
+  .lwt-tab:hover { background: var(--surface-2); color: var(--text-primary); }
+  .lwt-tab.is-active {
+    background: var(--action-surface); color: var(--action-soft); border-color: var(--action);
+  }
+
+  .lwt-stage-wrap {
+    max-width: 1240px; margin: 16px auto 40px; padding: 0 20px;
+    display: grid; grid-template-columns: 1fr; gap: 20px;
+  }
+  .lwt-stage-layout {
+    display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start;
+  }
+  @media (max-width: 960px) { .lwt-stage-layout { grid-template-columns: 1fr; } }
+
+  /* 视口模拟器（Mobile 390×780 vs Desktop 自适应） */
+  .lwt-device-shell {
+    margin: 0 auto; width: 100%;
+    transition: max-width var(--dur-slow) var(--ease-std);
+  }
+  .lwt-device-shell[data-viewport="mobile"] { max-width: 394px; }
+  .lwt-device-shell[data-viewport="desktop"] { max-width: 100%; }
+
+  .lwt-pv-modal {
+    position: relative; overflow: hidden;
+    display: flex; flex-direction: column;
+    height: 760px;
+    background: var(--surface-1);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-lg);
+  }
+  .lwt-pv-handle {
+    display: flex; justify-content: center; padding: 8px 0 2px;
+  }
+  .lwt-pv-handle span {
+    width: 36px; height: 4px; border-radius: var(--radius-pill); background: var(--border-strong);
+  }
+  [data-viewport="desktop"] .lwt-pv-handle { display: none; }
+
+  /* 统一单行预览顶栏（48px） */
+  .lwt-pv-header {
+    display: flex; align-items: center; gap: 8px;
+    height: 48px; padding: 0 12px;
+    background: var(--surface-1);
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+  .lwt-pv-title { font-size: 14px; font-weight: 600; color: var(--text-primary); min-width: 0; flex: 1; }
+  .lwt-pv-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+
+  /* ---- features/files/preview-reader.css ---- */
+  .lwt-pv-searchbar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border-subtle);
+  }
+  .lwt-pv-reader-body {
+    flex: 1; min-height: 0; overflow-y: auto;
+    padding: 20px 22px 28px;
+    background: var(--surface-sunken);
+    color: var(--text-primary);
+    transition: background-color var(--dur-base) var(--ease-std), color var(--dur-base) var(--ease-std);
+  }
+  .lwt-pv-reader-body[data-rtheme="paper"] { background: var(--reader-paper-bg); color: var(--reader-paper-fg); }
+  .lwt-pv-reader-body[data-rtheme="ink"]   { background: var(--reader-ink-bg);   color: var(--reader-ink-fg); }
+  .lwt-pv-reader-inner { max-width: 66ch; margin: 0 auto; }
+  .lwt-pv-chapter-h { font-size: 18px; font-weight: 650; margin: 0 0 16px; letter-spacing: 0.01em; }
+  .lwt-pv-reader-inner p { margin: 0 0 1em; text-indent: 2em; }
+  .lwt-pv-reader-inner mark {
+    background: var(--action-surface); color: var(--action-soft);
+    padding: 0 3px; border-radius: 3px;
+  }
+
+  /* 轻量分块提示细条（无重框，不挤压正文） */
+  .lwt-pv-chunk-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 14px; font-size: 12px; color: var(--text-muted);
+    background: var(--surface-2); border-top: 1px solid var(--border-subtle);
+  }
+  .lwt-pv-chunk-strip__link {
+    color: var(--action-soft); font-weight: 600; font-size: 12px; padding: 2px 6px; border-radius: var(--radius-xs);
+  }
+  .lwt-pv-chunk-strip__link:hover { background: var(--action-surface); }
+
+  /* 单层阅读底栏（52px） */
+  .lwt-pv-reader-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    height: 52px; padding: 0 12px;
+    background: var(--surface-1); border-top: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+  .lwt-pv-chapter-pill {
+    flex: 1; min-width: 0; text-align: center;
+    font-size: 12px; color: var(--text-muted);
+  }
+
+  /* Aa 排版设置抽屉 + 目录抽屉（渐进披露） */
+  .lwt-pv-sheet-backdrop {
+    position: absolute; inset: 0; z-index: var(--z-overlay);
+    background: var(--scrim); display: flex; align-items: flex-end; justify-content: center;
+  }
+  .lwt-pv-sheet {
+    width: 100%; max-height: 75%; overflow-y: auto;
+    background: var(--surface-4); border-top: 1px solid var(--border-default);
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    padding: 14px 16px 18px; box-shadow: var(--shadow-lg);
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .lwt-pv-sheet__row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .lwt-pv-sheet__label { font-size: 13px; color: var(--text-secondary); font-weight: 500; }
+
+  /* ---- features/files/preview-media.css ---- */
+  .lwt-pv-media-stage {
+    position: relative; flex: 1; min-height: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: #04070b; overflow: hidden; user-select: none;
+  }
+  .lwt-pv-counter {
+    position: absolute; top: 12px; left: 12px; z-index: 4;
+    padding: 4px 10px; border-radius: var(--radius-pill);
+    background: rgba(7, 11, 17, 0.72); border: 1px solid rgba(255,255,255,0.12);
+    color: #e9eff7; font-size: 12px; font-weight: 500;
+    transition: opacity var(--dur-base) var(--ease-std);
+  }
+  .lwt-pv-floating-bar {
+    position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 5;
+    max-width: calc(100% - 20px);
+    transition: opacity var(--dur-base) var(--ease-std), transform var(--dur-base) var(--ease-std);
+  }
+  .lwt-pv-artwork {
+    width: 88%; max-width: 560px; aspect-ratio: 16 / 10; border-radius: 4px;
+    position: relative; overflow: hidden;
+    background: radial-gradient(circle at 50% 135%, #1d4e78 0%, #0d2238 42%, #050911 76%);
+    box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+    transition: transform var(--dur-base) var(--ease-std);
+  }
+  .lwt-pv-artwork::before {
+    content: ""; position: absolute; left: -12%; right: -12%; bottom: -46%; height: 95%;
+    border-radius: 50%;
+    border-top: 2px solid rgba(87, 217, 238, 0.55);
+    background: radial-gradient(ellipse at 50% 0%, rgba(224,168,58,0.42) 0%, rgba(16,168,196,0.12) 38%, transparent 72%);
+  }
+  .lwt-pv-ai-bubble {
+    position: absolute; top: 14%; right: 8%; max-width: 220px;
+    padding: 8px 10px; border-radius: var(--radius-md);
+    background: rgba(28, 20, 64, 0.90); border: 1px solid var(--violet-300);
+    color: #f1efff; font-size: 12px; line-height: 1.45;
+  }
+
+  /* 视频低干扰控制层（禁止 backdrop-blur，遵守 VIDEO-02） */
+  .lwt-vp-play-ring {
+    position: absolute; width: 58px; height: 58px; border-radius: var(--radius-pill);
+    background: rgba(7, 11, 17, 0.62); border: 1.5px solid rgba(233, 239, 247, 0.72);
+    color: #e9eff7; display: flex; align-items: center; justify-content: center;
+    transition: opacity var(--dur-fast) var(--ease-std), transform var(--dur-fast) var(--ease-std);
+  }
+  .lwt-vp-play-ring:hover { background: rgba(16, 168, 196, 0.28); border-color: var(--theme-300); transform: scale(1.05); }
+  .lwt-vp-hud {
+    position: absolute; top: 18%; left: 50%; transform: translateX(-50%);
+    padding: 6px 14px; border-radius: var(--radius-pill);
+    background: rgba(7, 11, 17, 0.86); border: 1px solid rgba(255,255,255,0.12);
+    color: #e9eff7; font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 8px;
+  }
+  .lwt-vp-controls {
+    position: absolute; left: 0; right: 0; bottom: 0; padding: 28px 12px 12px;
+    background: linear-gradient(to top, rgba(4,7,11,0.94) 0%, rgba(4,7,11,0.62) 60%, transparent 100%);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .lwt-vp-scrubber {
+    position: relative; height: 4px; border-radius: var(--radius-pill);
+    background: rgba(255,255,255,0.22); cursor: pointer;
+  }
+  .lwt-vp-scrubber__fill {
+    height: 100%; border-radius: var(--radius-pill); background: var(--theme-400);
+  }
+  .lwt-vp-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; color: #e9eff7;
+  }
+  .lwt-vp-iconbtn {
+    width: 34px; height: 34px; border-radius: var(--radius-md);
+    display: inline-flex; align-items: center; justify-content: center; color: #e9eff7;
+    transition: background-color var(--dur-fast) var(--ease-std);
+  }
+  .lwt-vp-iconbtn:hover { background: rgba(255,255,255,0.14); }
+
+  /* ---- features/files/files.css（文件列表与目录树 Sheet） ---- */
+  .lwt-files-topbar {
+    display: flex; align-items: center; gap: 10px;
+    height: 52px; padding: 0 12px;
+    background: var(--surface-1); border-bottom: 1px solid var(--border-subtle);
+  }
+  .lwt-files-pathbar {
+    display: flex; align-items: center; gap: 6px;
+    margin: 10px 12px 8px; padding: 4px 6px;
+    background: var(--surface-2); border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+  }
+  .lwt-files-list {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 16px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .lwt-file-row {
+    display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 10px;
+    border-radius: var(--radius-md); color: var(--text-primary);
+    transition: background-color var(--dur-fast) var(--ease-std);
+  }
+  .lwt-file-row:hover { background: var(--surface-2); }
+  .lwt-file-row__meta { font-size: 12px; color: var(--text-muted); }
+
+  /* 树形目录引导轨 */
+  .lwt-tree { display: flex; flex-direction: column; gap: 2px; }
+  .lwt-tree-row {
+    position: relative; display: flex; align-items: center; gap: 8px;
+    min-height: 44px; padding: 0 12px; border-radius: var(--radius-md);
+    font-size: 13px; color: var(--text-secondary);
+    transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  }
+  .lwt-tree-row:hover { background: var(--surface-3); color: var(--text-primary); }
+  .lwt-tree-row.is-current {
+    background: var(--action-surface); color: var(--action-soft); font-weight: 600;
+  }
+  .lwt-tree-row.is-current::before {
+    content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px;
+    border-radius: var(--radius-pill); background: var(--action);
+  }
+  .lwt-tree-indent {
+    display: inline-flex; align-items: center; align-self: stretch;
+  }
+  .lwt-tree-rail {
+    width: 14px; align-self: stretch; position: relative;
+  }
+  .lwt-tree-rail::before {
+    content: ""; position: absolute; left: 6px; top: 0; bottom: 0;
+    width: 1px; background: var(--border-subtle);
+  }
+
+  /* 右侧设计解说卡片 */
+  .lwt-spec-card { display: flex; flex-direction: column; gap: 12px; }
+  .lwt-spec-card h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); }
+  .lwt-spec-list { margin: 0; padding-left: 16px; font-size: 13px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 8px; }
+  .lwt-metric-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .lwt-metric {
+    padding: 10px; border-radius: var(--radius-md);
+    background: var(--surface-2); border: 1px solid var(--border-subtle);
+  }
+  .lwt-metric__val { font-size: 18px; font-weight: 650; color: var(--action-soft); }
+  .lwt-metric__lbl { font-size: 12px; color: var(--text-muted); }
+
+  /* 令牌审计面板 */
+  .lwt-token-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  .lwt-swatch {
+    border-radius: var(--radius-md); border: 1px solid var(--border-default);
+    overflow: hidden; background: var(--surface-1);
+  }
+  .lwt-swatch__chip { height: 48px; display: flex; align-items: flex-end; justify-content: space-between; padding: 6px 10px; font-size: 11px; font-weight: 600; }
+  .lwt-swatch__info { padding: 8px 10px; font-size: 12px; }
+}
+
+@layer overrides {
+  [hidden] { display: none !important; }
+  .is-chrome-hidden { opacity: 0; pointer-events: none; }
+}
+</style>
+</head>
+<body>
+  <!-- 顶部评审控制栏（复用已有 favicon.svg Logo） -->
+  <header class="lwt-showcase-bar">
+    <div class="lwt-brand">
+      <!-- 100% 复用 wwwroot/app/favicon.svg -->
+      <svg width="32" height="32" viewBox="0 0 64 64" aria-label="LinuxWebTool Logo">
+        <rect width="64" height="64" rx="14" fill="#0b1220"/>
+        <rect x="3" y="3" width="58" height="58" rx="11" fill="none" stroke="#22d3ee" stroke-width="2"/>
+        <path d="m15 20 12 12-12 12m18 0h16" fill="none" stroke="#67e8f9" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div>
+        <div class="lwt-brand__title">LinuxWebTool · UI 界面设计方案预览</div>
+        <div class="lwt-brand__sub">CSS @layer 6层优先级 · Neutral + Cyan + Violet · 单色图标 · 页面样式自治</div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div class="ds-seg" role="group" aria-label="视口切换">
+        <button class="ds-seg__opt is-active" data-vp="mobile">移动端 390px</button>
+        <button class="ds-seg__opt" data-vp="desktop">桌面端宽屏</button>
+      </div>
+      <div class="ds-seg" role="group" aria-label="主题切换">
+        <button class="ds-seg__opt is-active" data-set-theme="dark">暗色 Dark</button>
+        <button class="ds-seg__opt" data-set-theme="light">亮色 Light</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 场景切换栏 -->
+  <nav class="lwt-showcase-nav" aria-label="界面预览场景">
+    <button class="lwt-tab is-active" data-scene="reader">TXT 阅读器（核心重构）</button>
+    <button class="lwt-tab" data-scene="image">图片预览（全出血胶囊）</button>
+    <button class="lwt-tab" data-scene="video">视频播放器（低干扰交互）</button>
+    <button class="lwt-tab" data-scene="files">文件管理 &amp; 目录跳转树</button>
+    <button class="lwt-tab" data-scene="tokens">设计令牌 &amp; 门禁审计</button>
+  </nav>
+
+  <main class="lwt-stage-wrap">
+    <!-- ==================== 场景 1: TXT 阅读器 ==================== -->
+    <section class="lwt-stage-layout" data-panel="reader">
+      <div class="lwt-device-shell" data-viewport="mobile">
+        <div class="lwt-pv-modal" role="dialog" aria-modal="true" aria-label="TXT 小说阅读器预览">
+          <div class="lwt-pv-handle"><span></span></div>
+          <!-- 单行极简顶栏（48px） -->
+          <div class="lwt-pv-header">
+            <span class="lwt-pv-title truncate">鬼谷子的局I.txt</span>
+            <span class="ds-badge">只读</span>
+            <div class="lwt-pv-actions">
+              <button class="ds-btn ds-btn--ghost ds-btn--icon" id="btn-reader-search" aria-label="查找关键词" title="查找 (Ctrl+F)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              </button>
+              <button class="ds-btn ds-btn--ghost ds-btn--icon" id="btn-reader-aa" aria-label="阅读排版设置" title="排版设置 Aa">
+                <span style="font-size:13px;font-weight:650;">Aa</span>
+              </button>
+              <button class="ds-btn ds-btn--ghost ds-btn--icon" id="btn-reader-fs" aria-label="全屏沉浸" title="全屏">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+              </button>
+              <button class="ds-btn ds-btn--ghost ds-btn--icon" aria-label="关闭预览" title="关闭">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 按需展开搜索条（默认隐藏，零占位） -->
+          <div class="lwt-pv-searchbar" id="reader-searchbar" hidden>
+            <input class="ds-input" id="reader-search-input" placeholder="查找关键词（输入如：苏秦）" value="苏秦" />
+            <span class="ds-badge tabular" id="reader-match-badge">2 处</span>
+            <button class="ds-btn ds-btn--ghost ds-btn--icon" id="btn-search-close" aria-label="关闭查找">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+
+          <!-- 沉浸正文阅读区（≥80% 视口占比） -->
+          <article class="lwt-pv-reader-body" id="reader-body" data-rtheme="dark" style="font-size:16px;line-height:1.8;">
+            <div class="lwt-pv-reader-inner">
+              <h2 class="lwt-pv-chapter-h">第一章 鬼谷子说天下，二子破情关下山</h2>
+              <p>孙膑下山之后的头几日里，鬼谷四子的草舍里更见冷清。<mark>苏秦</mark>、张仪都如换了个人，一连数日，要么抱头大睡，要么并膝呆坐，要么进山闲逛，谁也不想看书，嘴巴上如同贴了封条，连走路都是低垂脑袋，脚步拖沓，状如落魄失魂。</p>
+              <p>如此这般连过了七日，张仪终是憋不住，于一日午后推开<mark>苏秦</mark>房门。苏秦正在席上闭目打坐，听声响知是张仪，眼皮不抬，依旧端坐如初。</p>
+              <p>张仪凝视苏秦一阵，见他仍无动静，重重咳嗽一声，开始他的习惯动作，绕着屋子转起圈来。通常情况下，只要他转到第三圈，苏秦准会睁眼相问；今日却异乎寻常，直到第七圈走完，席上之人依然稳如磐石。</p>
+              <p>窗外云岚缓缓流动，山风掠过竹林发出沙沙轻响。草舍深处，一卷竹简静静摊在案几上，墨迹在微光里泛着克制的温润。</p>
+            </div>
+          </article>
+
+          <!-- 轻量分块提示细条（加载完整后自动收起） -->
+          <div class="lwt-pv-chunk-strip" id="reader-chunk-strip">
+            <span class="tabular">已分段加载 256 KB / 415 KB</span>
+            <button class="lwt-pv-chunk-strip__link" id="btn-load-full">加载完整小说</button>
+          </div>
+
+          <!-- 单层章节底栏（52px） -->
+          <footer class="lwt-pv-reader-footer">
+            <button class="ds-btn ds-btn--ghost ds-btn--sm" id="btn-reader-toc">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+              目录
+            </button>
+            <div class="lwt-pv-chapter-pill truncate tabular">第 1 / 42 章 · 12%</div>
+            <div style="display:flex;gap:4px;">
+              <button class="ds-btn ds-btn--ghost ds-btn--sm" disabled>上一章</button>
+              <button class="ds-btn ds-btn--ghost ds-btn--sm">下一章</button>
+            </div>
+          </footer>
+
+          <!-- 渐进披露：Aa 排版设置 Bottom Sheet -->
+          <div class="lwt-pv-sheet-backdrop" id="reader-aa-sheet" hidden>
+            <div class="lwt-pv-sheet">
+              <div class="lwt-pv-sheet__row">
+                <strong style="font-size:14px;">阅读排版设置</strong>
+                <button class="ds-btn ds-btn--ghost ds-btn--sm" id="btn-close-aa">完成</button>
+              </div>
+              <div class="lwt-pv-sheet__row">
+                <span class="lwt-pv-sheet__label">字号</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button class="ds-btn ds-btn--sm" id="btn-font-dec">A-</button>
+                  <span class="tabular" id="reader-font-val" style="min-width:40px;text-align:center;font-size:13px;">16px</span>
+                  <button class="ds-btn ds-btn--sm" id="btn-font-inc">A+</button>
+                </div>
+              </div>
+              <div class="lwt-pv-sheet__row">
+                <span class="lwt-pv-sheet__label">阅读背景</span>
+                <div class="ds-seg" id="seg-rtheme">
+                  <button class="ds-seg__opt is-active" data-rt="dark">暗夜</button>
+                  <button class="ds-seg__opt" data-rt="paper">暖纸</button>
+                  <button class="ds-seg__opt" data-rt="ink">墨黑</button>
+                </div>
+              </div>
+              <div class="lwt-pv-sheet__row">
+                <span class="lwt-pv-sheet__label">行距</span>
+                <div class="ds-seg" id="seg-rlh">
+                  <button class="ds-seg__opt" data-lh="1.6">1.6×</button>
+                  <button class="ds-seg__opt is-active" data-lh="1.8">1.8×</button>
+                  <button class="ds-seg__opt" data-lh="2.0">2.0×</button>
+                </div>
+              </div>
+              <div class="lwt-pv-sheet__row">
+                <span class="lwt-pv-sheet__label">编码 / 换行</span>
+                <div style="display:flex;gap:6px;">
+                  <span class="ds-badge">自动 (GB18030)</span>
+                  <span class="ds-badge ds-badge--theme">自动换行: 开</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="ds-card lwt-spec-card">
+        <h3>TXT 阅读器重构要点（解决 D1 / D2）</h3>
+        <div class="lwt-metric-grid">
+          <div class="lwt-metric"><div class="lwt-metric__val tabular">33% → 82%</div><div class="lwt-metric__lbl">移动端正文视口占比</div></div>
+          <div class="lwt-metric"><div class="lwt-metric__val tabular">16 → 0</div><div class="lwt-metric__lbl">顶部冗余控件方框</div></div>
+        </div>
+        <ul class="lwt-spec-list">
+          <li><strong>渐进披露</strong>：将编码、背景主题、字号、行距、换行收进 <code>Aa</code> 面板，消除 5 层顶部堆叠与 <code>A- / A+</code> 跨行断裂。</li>
+          <li><strong>去重收敛</strong>：移除顶部重复的「上一章/下一章」，统一归属底部单行章节栏。</li>
+          <li><strong>按需搜索</strong>：点击顶栏放大镜展开查找栏，默认零占位。</li>
+          <li><strong>可交互验证</strong>：点击顶栏 <code>Aa</code>、<code>🔍</code> 与「加载完整小说」即可实时体验。</li>
+        </ul>
+      </aside>
+    </section>
+
+    <!-- ==================== 场景 2: 图片预览 ==================== -->
+    <section class="lwt-stage-layout" data-panel="image" hidden>
+      <div class="lwt-device-shell" data-viewport="mobile">
+        <div class="lwt-pv-modal" role="dialog" aria-modal="true" aria-label="图片预览">
+          <div class="lwt-pv-handle"><span></span></div>
+          <div class="lwt-pv-header" id="img-header">
+            <span class="lwt-pv-title truncate">nasa-Q1p7bh3SHj8-unsplash.jpg</span>
+            <span class="ds-badge">只读</span>
+            <div class="lwt-pv-actions">
+              <button class="ds-btn ds-btn--ghost ds-btn--icon" aria-label="更多操作">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg>
+              </button>
+              <button class="ds-btn ds-btn--ghost ds-btn--icon" aria-label="关闭">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 全出血无内框舞台（点击切换控制层显隐） -->
+          <div class="lwt-pv-media-stage" id="img-stage" title="点击舞台切换悬浮控制层显隐">
+            <div class="lwt-pv-counter tabular" id="img-counter">4 / 7</div>
+            <div class="lwt-pv-artwork" id="img-artwork">
+              <div class="lwt-pv-ai-bubble" id="img-ai-overlay" hidden>
+                <div style="font-weight:600;margin-bottom:2px;">AI 视觉译文（Violet Accent）</div>
+                低地球轨道夜间地平线：城市群灯光沿海岸线分布。
+              </div>
+            </div>
+
+            <!-- 统一单外框悬浮胶囊工具栏 -->
+            <div class="lwt-pv-floating-bar" id="img-floating-bar">
+              <div class="ds-capsule">
+                <span class="ds-capsule__item tabular" id="img-zoom-label" style="pointer-events:none;color:var(--text-muted);">100%</span>
+                <span class="ds-capsule__sep"></span>
+                <button class="ds-capsule__item" id="btn-img-zoom" title="缩放 1:1 / 适应">1:1</button>
+                <button class="ds-capsule__item" id="btn-img-rot" aria-label="旋转 90 度" title="旋转">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                </button>
+                <button class="ds-capsule__item" id="btn-img-strip" aria-label="长图阅读模式" title="单页 / 长图模式">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="5" y="3" width="14" height="7" rx="1.5"/><rect x="5" y="14" width="14" height="7" rx="1.5"/></svg>
+                </button>
+                <button class="ds-capsule__item is-accent" id="btn-img-ai" aria-label="AI 翻译覆盖层" title="AI 翻译（Accent 色专属）">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/></svg>
+                </button>
+                <button class="ds-capsule__item" aria-label="真全屏" title="全屏">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="ds-card lwt-spec-card">
+        <h3>图片预览重构要点（解决 D2 / D3）</h3>
+        <ul class="lwt-spec-list">
+          <li><strong>全出血画布</strong>：去掉内部冗余方框，图像直接贴合深色暗场 <code>#04070b</code>，消除双层嵌套框。</li>
+          <li><strong>统一悬浮胶囊</strong>：以单一 <code>ds-capsule</code> 取代 7 个独立方框按钮，视觉干净克制。</li>
+          <li><strong>强调色克制落地</strong>：仅在「AI 翻译」按钮激活时启用 Violet 强调色（<code>--accent</code>），与 Cyan 常规主操作清晰区隔。</li>
+          <li><strong>可交互验证</strong>：点击舞台空白处可同步隐显 <code>4/7</code> 与底部胶囊；点击星标可切换 AI 译文浮层。</li>
+        </ul>
+      </aside>
+    </section>
+
+    <!-- ==================== 场景 3: 视频播放器 ==================== -->
+    <section class="lwt-stage-layout" data-panel="video" hidden>
+      <div class="lwt-device-shell" data-viewport="mobile">
+        <div class="lwt-pv-modal" role="dialog" aria-modal="true" aria-label="视频播放器预览">
+          <div class="lwt-pv-handle"><span></span></div>
+          <div class="lwt-pv-header">
+            <span class="lwt-pv-title truncate">大丈夫 | 君の名は - YouTube_2020.mp4</span>
+            <span class="ds-badge">只读</span>
+            <div class="lwt-pv-actions">
+              <button class="ds-btn ds-btn--ghost ds-btn--icon" aria-label="更多">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg>
+              </button>
+              <button class="ds-btn ds-btn--ghost ds-btn--icon" aria-label="关闭">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="lwt-pv-media-stage" id="vp-stage">
+            <!-- 模拟电影画面 -->
+            <div style="width:100%;aspect-ratio:16/9;background:linear-gradient(180deg,#1a2f4d 0%,#3a4f6e 48%,#111927 100%);position:relative;display:flex;align-items:flex-end;justify-content:center;padding-bottom:14px;">
+              <span style="color:rgba(255,255,255,0.88);font-size:13px;text-shadow:0 1px 4px rgba(0,0,0,0.85);">世界が君の小さな肩に乗っているのが</span>
+            </div>
+
+            <!-- 手势 HUD（零 backdrop-blur，符合 VIDEO-02） -->
+            <div class="lwt-vp-hud tabular" id="vp-hud" hidden>快进 +10s · 01:13 / 02:42</div>
+
+            <!-- 低干扰居中播放环（播放时自动隐藏，不遮挡字幕） -->
+            <button class="lwt-vp-play-ring" id="vp-center-play" aria-label="播放或暂停">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><polygon points="8 5 19 12 8 19 8 5"/></svg>
+            </button>
+
+            <!-- 渐变无框底部控制层 -->
+            <div class="lwt-vp-controls">
+              <div class="lwt-vp-scrubber" id="vp-scrubber" title="拖动调整进度">
+                <div class="lwt-vp-scrubber__fill" id="vp-fill" style="width:39%;"></div>
+              </div>
+              <div class="lwt-vp-row">
+                <div style="display:flex;align-items:center;gap:4px;">
+                  <button class="lwt-vp-iconbtn" id="vp-btn-play" aria-label="播放/暂停">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><polygon points="7 5 18 12 7 19 7 5"/></svg>
+                  </button>
+                  <button class="lwt-vp-iconbtn" aria-label="静音">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+                  </button>
+                  <span class="tabular" id="vp-time" style="font-size:12px;color:#cbd6e3;">01:03 / 02:42</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:4px;">
+                  <span class="tabular" style="font-size:12px;color:#93a5b8;padding:0 4px;">9/47</span>
+                  <button class="lwt-vp-iconbtn tabular" id="vp-speed" style="width:auto;padding:0 8px;font-size:12px;font-weight:600;">1.0×</button>
+                  <button class="lwt-vp-iconbtn" aria-label="全屏">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="ds-card lwt-spec-card">
+        <h3>视频播放器重构要点（解决 D4）</h3>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button class="ds-btn ds-btn--sm" data-hud="快进 +10s · 01:13 / 02:42">模拟手势：进度</button>
+          <button class="ds-btn ds-btn--sm" data-hud="亮度 85%">模拟手势：左竖亮度</button>
+          <button class="ds-btn ds-btn--sm" data-hud="音量 70%">模拟手势：右竖音量</button>
+          <button class="ds-btn ds-btn--sm" data-hud="2.0× 倍速播放中">模拟长按 2×</button>
+        </div>
+        <ul class="lwt-spec-list">
+          <li><strong>不遮挡字幕</strong>：将实心高饱和青色大圆钮替换为低干扰半透明描边环，播放时立即隐身。</li>
+          <li><strong>去框化底栏</strong>：所有媒体控制钮去掉硬外框，仅靠渐变托底与按压高亮区分，沉浸感与 B 站/系统原生播放器一致。</li>
+          <li><strong>性能门禁</strong>：手势胶囊 HUD 严禁 <code>backdrop-blur</code>，遵守 <code>VIDEO-02</code> 零 GPU 抖动红线。</li>
+        </ul>
+      </aside>
+    </section>
+
+    <!-- ==================== 场景 4: 文件管理 & 目录跳转 Sheet ==================== -->
+    <section class="lwt-stage-layout" data-panel="files" hidden>
+      <div class="lwt-device-shell" data-viewport="mobile">
+        <div class="lwt-pv-modal" aria-label="文件管理与目录跳转">
+          <!-- 顶部栏：弹性布局防重叠，复用 Logo -->
+          <div class="lwt-files-topbar">
+            <svg width="26" height="26" viewBox="0 0 64 64" aria-hidden="true">
+              <rect width="64" height="64" rx="14" fill="#0b1220"/>
+              <rect x="3" y="3" width="58" height="58" rx="11" fill="none" stroke="#22d3ee" stroke-width="2"/>
+              <path d="m15 20 12 12-12 12m18 0h16" fill="none" stroke="#67e8f9" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <strong class="truncate" style="flex:1;min-width:0;font-size:15px;">文件管理</strong>
+            <button class="ds-btn ds-btn--sm">本机 ▾</button>
+            <button class="ds-btn ds-btn--ghost ds-btn--icon" aria-label="搜索">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+          </div>
+
+          <!-- 路径胶囊栏 -->
+          <div class="lwt-files-pathbar">
+            <button class="ds-btn ds-btn--ghost ds-btn--icon" style="height:32px;width:32px;" aria-label="上级目录">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+            <button class="ds-btn ds-btn--ghost truncate" id="btn-open-dir-sheet" style="flex:1;justify-content:flex-start;height:32px;color:var(--action-soft);font-size:13px;">
+              /data/lwt/rd/r755/f/... ▾
+            </button>
+            <button class="ds-btn ds-btn--ghost ds-btn--icon" style="height:32px;width:32px;" aria-label="刷新">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
+          </div>
+
+          <!-- 文件列表 -->
+          <div class="lwt-files-list">
+            <div class="lwt-file-row">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="color:var(--text-muted);"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+              <div style="flex:1;min-width:0;">
+                <div class="truncate" style="font-weight:500;">鬼谷子的局I.txt</div>
+                <div class="lwt-file-row__meta tabular">442.7 KB · 2015-04-15 13:05</div>
+              </div>
+              <button class="ds-btn ds-btn--sm">操作 ▾</button>
+            </div>
+            <div class="lwt-file-row">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="color:var(--text-muted);"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+              <div style="flex:1;min-width:0;">
+                <div class="truncate" style="font-weight:500;">鬼谷子的局II.txt</div>
+                <div class="lwt-file-row__meta tabular">445.5 KB · 2015-04-15 13:06</div>
+              </div>
+              <button class="ds-btn ds-btn--sm">操作 ▾</button>
+            </div>
+          </div>
+
+          <!-- 目录跳转 Bottom Sheet（默认展示，可关闭重开） -->
+          <div class="lwt-pv-sheet-backdrop" id="dir-sheet">
+            <div class="lwt-pv-sheet">
+              <div class="lwt-pv-sheet__row">
+                <div>
+                  <strong style="font-size:15px;">跳转到目录</strong>
+                  <div style="font-size:12px;color:var(--text-muted);" class="mono">/data/lwt/rd/r755/f/文本/精校小说/鬼谷子的局</div>
+                </div>
+                <button class="ds-btn ds-btn--ghost ds-btn--icon" id="btn-close-dir-sheet" aria-label="关闭目录跳转">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                </button>
+              </div>
+              <div class="lwt-tree" id="dir-tree"></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:4px;border-top:1px solid var(--border-subtle);">
+                <button class="ds-btn">手动输入路径</button>
+                <button class="ds-btn">复制当前路径</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="ds-card lwt-spec-card">
+        <h3>目录跳转树重构要点（解决 D5）</h3>
+        <ul class="lwt-spec-list">
+          <li><strong>垂直树形引导轨</strong>：每层目录以 <code>1px border-subtle</code> 纵向参考线对齐，视觉深度一目了然。</li>
+          <li><strong>当前目录强识别</strong>：<code>44px</code> 触控行高 + <code>--action-surface</code> 柔和底色 + 左侧 <code>3px</code> 主题指示条 + <code>当前</code> 徽章，彻底解决原版末级灰字看不清的问题。</li>
+          <li><strong>100% 单色图标</strong>：全部目录、文件、操作图标继承 <code>currentColor</code>，深浅主题自适应。</li>
+        </ul>
+      </aside>
+    </section>
+
+    <!-- ==================== 场景 5: 设计令牌 & 门禁审计 ==================== -->
+    <section data-panel="tokens" hidden style="display:flex;flex-direction:column;gap:16px;">
+      <div class="ds-card">
+        <h3 style="margin:0 0 12px;">1. 表面明度层级（Surface 0 → Surface 4）与语义色板</h3>
+        <div class="lwt-token-grid">
+          <div class="lwt-swatch"><div class="lwt-swatch__chip" style="background:var(--surface-0);color:var(--text-primary);"><span>surface-0</span><span>画布</span></div><div class="lwt-swatch__info">页面底色 / 暗场基准</div></div>
+          <div class="lwt-swatch"><div class="lwt-swatch__chip" style="background:var(--surface-1);color:var(--text-primary);"><span>surface-1</span><span>卡片</span></div><div class="lwt-swatch__info">弹窗主体 / 列表容器</div></div>
+          <div class="lwt-swatch"><div class="lwt-swatch__chip" style="background:var(--surface-2);color:var(--text-primary);"><span>surface-2</span><span>控件</span></div><div class="lwt-swatch__info">输入框 / 路径胶囊</div></div>
+          <div class="lwt-swatch"><div class="lwt-swatch__chip" style="background:var(--surface-3);color:var(--text-primary);"><span>surface-3</span><span>Hover</span></div><div class="lwt-swatch__info">悬停反馈 / 列表抬升</div></div>
+          <div class="lwt-swatch"><div class="lwt-swatch__chip" style="background:var(--surface-4);color:var(--text-primary);"><span>surface-4</span><span>浮层</span></div><div class="lwt-swatch__info">Aa 抽屉 / Bottom Sheet</div></div>
+          <div class="lwt-swatch"><div class="lwt-swatch__chip" style="background:var(--action);color:var(--on-action);"><span>action (Theme)</span><span>6.42:1</span></div><div class="lwt-swatch__info">主按钮 / 进度 / 选中</div></div>
+          <div class="lwt-swatch"><div class="lwt-swatch__chip" style="background:var(--accent-solid);color:#fff;"><span>accent (Violet)</span><span>AI专属</span></div><div class="lwt-swatch__info">AI 翻译 / 助手入口</div></div>
+          <div class="lwt-swatch"><div class="lwt-swatch__chip" style="background:var(--success-surface);color:var(--success);"><span>success</span><span>≥7.1:1</span></div><div class="lwt-swatch__info">完成 / 正常状态</div></div>
+        </div>
+      </div>
+
+      <div class="ds-card">
+        <h3 style="margin:0 0 12px;">2. 控件六态契约（Default · Hover · Active · Selected · Focus · Disabled）</h3>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+          <button class="ds-btn ds-btn--primary">主操作 Primary</button>
+          <button class="ds-btn">次要操作 Default</button>
+          <button class="ds-btn ds-btn--selected">已选中 Selected</button>
+          <button class="ds-btn ds-btn--accent">AI 能力 Accent</button>
+          <button class="ds-btn ds-btn--ghost">无框 Ghost</button>
+          <button class="ds-btn" disabled>禁用 Disabled</button>
+          <span class="ds-badge ds-badge--success">WCAG AA 达标</span>
+          <span class="ds-badge ds-badge--warning">只读提示</span>
+          <span class="ds-badge ds-badge--danger">危险告警</span>
+        </div>
+      </div>
+
+      <div class="ds-card">
+        <h3 style="margin:0 0 10px;">3. CSS @layer 六层优先级与页面样式自治边界</h3>
+        <div class="mono" style="font-size:12px;color:var(--text-secondary);background:var(--surface-sunken);padding:12px;border-radius:var(--radius-md);border:1px solid var(--border-subtle);overflow-x:auto;">
+          @layer reset &lt; tokens &lt; foundations &lt; components &lt; page (features/files/*.css) &lt; overrides;
+        </div>
+      </div>
+    </section>
+  </main>
+
+<script>
+(function () {
+  // 1. 主题与视口切换
+  document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.documentElement.setAttribute('data-theme', btn.dataset.setTheme);
+      document.querySelectorAll('[data-set-theme]').forEach((b) => b.classList.toggle('is-active', b === btn));
+    });
+  });
+  document.querySelectorAll('[data-vp]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const vp = btn.dataset.vp;
+      document.querySelectorAll('.lwt-device-shell').forEach((s) => s.setAttribute('data-viewport', vp));
+      document.querySelectorAll('[data-vp]').forEach((b) => b.classList.toggle('is-active', b === btn));
+    });
+  });
+
+  // 2. 场景 Tab 切换
+  document.querySelectorAll('[data-scene]').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const id = tab.dataset.scene;
+      document.querySelectorAll('[data-scene]').forEach((t) => t.classList.toggle('is-active', t === tab));
+      document.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== id; });
+    });
+  });
+
+  // 3. TXT 阅读器交互：搜索展开、Aa 面板、字号/背景/行距、分块加载
+  const searchBar = document.getElementById('reader-searchbar');
+  const aaSheet = document.getElementById('reader-aa-sheet');
+  const readerBody = document.getElementById('reader-body');
+  const fontVal = document.getElementById('reader-font-val');
+  let fontSize = 16;
+
+  document.getElementById('btn-reader-search').addEventListener('click', () => { searchBar.hidden = !searchBar.hidden; });
+  document.getElementById('btn-search-close').addEventListener('click', () => { searchBar.hidden = true; });
+  document.getElementById('btn-reader-aa').addEventListener('click', () => { aaSheet.hidden = false; });
+  document.getElementById('btn-close-aa').addEventListener('click', () => { aaSheet.hidden = true; });
+  aaSheet.addEventListener('click', (e) => { if (e.target === aaSheet) aaSheet.hidden = true; });
+
+  document.getElementById('btn-font-dec').addEventListener('click', () => {
+    fontSize = Math.max(13, fontSize - 1);
+    readerBody.style.fontSize = fontSize + 'px';
+    fontVal.textContent = fontSize + 'px';
+  });
+  document.getElementById('btn-font-inc').addEventListener('click', () => {
+    fontSize = Math.min(22, fontSize + 1);
+    readerBody.style.fontSize = fontSize + 'px';
+    fontVal.textContent = fontSize + 'px';
+  });
+  document.querySelectorAll('[data-rt]').forEach((b) => {
+    b.addEventListener('click', () => {
+      readerBody.setAttribute('data-rtheme', b.dataset.rt);
+      document.querySelectorAll('[data-rt]').forEach((x) => x.classList.toggle('is-active', x === b));
+    });
+  });
+  document.querySelectorAll('[data-lh]').forEach((b) => {
+    b.addEventListener('click', () => {
+      readerBody.style.lineHeight = b.dataset.lh;
+      document.querySelectorAll('[data-lh]').forEach((x) => x.classList.toggle('is-active', x === b));
+    });
+  });
+  document.getElementById('btn-load-full').addEventListener('click', () => {
+    document.getElementById('reader-chunk-strip').hidden = true;
+  });
+
+  // 4. 图片预览交互：舞台隐显、1:1、旋转、AI 翻译（Violet Accent）
+  let imgChrome = true, imgZoom = 1, imgRot = 0;
+  const imgArt = document.getElementById('img-artwork');
+  const imgZoomLbl = document.getElementById('img-zoom-label');
+  const updateImgTransform = () => { imgArt.style.transform = `scale(${imgZoom}) rotate(${imgRot}deg)`; };
+
+  document.getElementById('img-stage').addEventListener('click', (e) => {
+    if (e.target.closest('.ds-capsule')) return;
+    imgChrome = !imgChrome;
+    document.getElementById('img-counter').classList.toggle('is-chrome-hidden', !imgChrome);
+    document.getElementById('img-floating-bar').classList.toggle('is-chrome-hidden', !imgChrome);
+  });
+  document.getElementById('btn-img-zoom').addEventListener('click', (e) => {
+    imgZoom = imgZoom === 1 ? 1.35 : 1;
+    imgZoomLbl.textContent = Math.round(imgZoom * 100) + '%';
+    e.currentTarget.classList.toggle('is-active', imgZoom !== 1);
+    updateImgTransform();
+  });
+  document.getElementById('btn-img-rot').addEventListener('click', () => {
+    imgRot = (imgRot + 90) % 360;
+    updateImgTransform();
+  });
+  document.getElementById('btn-img-ai').addEventListener('click', (e) => {
+    const ov = document.getElementById('img-ai-overlay');
+    ov.hidden = !ov.hidden;
+    e.currentTarget.classList.toggle('is-active', !ov.hidden);
+  });
+
+  // 5. 视频播放器交互：播放/暂停、倍速、模拟手势 HUD
+  let vpPlaying = false;
+  const speeds = ['1.0×', '1.25×', '1.5×', '2.0×'];
+  let speedIdx = 0;
+  const centerPlay = document.getElementById('vp-center-play');
+  const togglePlay = () => {
+    vpPlaying = !vpPlaying;
+    centerPlay.classList.toggle('is-chrome-hidden', vpPlaying);
+  };
+  centerPlay.addEventListener('click', togglePlay);
+  document.getElementById('vp-btn-play').addEventListener('click', togglePlay);
+  document.getElementById('vp-speed').addEventListener('click', (e) => {
+    speedIdx = (speedIdx + 1) % speeds.length;
+    e.currentTarget.textContent = speeds[speedIdx];
+  });
+  let hudTimer = null;
+  const vpHud = document.getElementById('vp-hud');
+  document.querySelectorAll('[data-hud]').forEach((b) => {
+    b.addEventListener('click', () => {
+      vpHud.textContent = b.dataset.hud;
+      vpHud.hidden = false;
+      clearTimeout(hudTimer);
+      hudTimer = setTimeout(() => { vpHud.hidden = true; }, 1600);
+    });
+  });
+
+  // 6. 目录跳转树渲染与交互
+  const dirs = ['/', 'data', 'lwt', 'rd', 'r755', 'f', '文本', '精校小说', '鬼谷子的局'];
+  const treeEl = document.getElementById('dir-tree');
+  dirs.forEach((name, idx) => {
+    const row = document.createElement('button');
+    row.className = 'lwt-tree-row' + (idx === dirs.length - 1 ? ' is-current' : '');
+    const rails = '<span class="lwt-tree-indent">' + '<span class="lwt-tree-rail"></span>'.repeat(Math.min(idx, 6)) + '</span>';
+    const folderSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
+    const badge = idx === dirs.length - 1 ? '<span class="ds-badge ds-badge--theme" style="margin-left:auto;">当前</span>' : '';
+    row.innerHTML = rails + folderSvg + '<span class="truncate">' + name + '</span>' + badge;
+    treeEl.appendChild(row);
+  });
+  const dirSheet = document.getElementById('dir-sheet');
+  document.getElementById('btn-close-dir-sheet').addEventListener('click', () => { dirSheet.hidden = true; });
+  document.getElementById('btn-open-dir-sheet').addEventListener('click', () => { dirSheet.hidden = false; });
+})();
+</script>
+</body>
+</html>

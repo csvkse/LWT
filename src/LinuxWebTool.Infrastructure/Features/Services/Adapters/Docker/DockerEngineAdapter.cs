@@ -20,17 +20,30 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
     private readonly IServiceEnvironmentDetector _envDetector;
     private readonly ILogger<DockerEngineAdapter> _logger;
     private readonly HttpClient _httpClient;
+    private readonly HttpClient _longHttpClient;
+    private readonly Func<IReadOnlyCollection<string>> _selfIdsProvider;
 
     public DockerEngineAdapter(
         IShellExecutor shellExecutor,
         IServiceEnvironmentDetector envDetector,
         ILogger<DockerEngineAdapter> logger)
+        : this(shellExecutor, envDetector, logger, null, null)
+    {
+    }
+
+    public DockerEngineAdapter(
+        IShellExecutor shellExecutor,
+        IServiceEnvironmentDetector envDetector,
+        ILogger<DockerEngineAdapter> logger,
+        HttpMessageHandler? handler,
+        Func<IReadOnlyCollection<string>>? selfIdsProvider = null)
     {
         _shellExecutor = shellExecutor;
         _envDetector = envDetector;
         _logger = logger;
+        _selfIdsProvider = selfIdsProvider ?? ReadSelfContainerIds;
 
-        var handler = new SocketsHttpHandler
+        handler ??= new SocketsHttpHandler
         {
             ConnectCallback = async (context, cancellationToken) =>
             {
@@ -56,6 +69,11 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
         {
             BaseAddress = new Uri("http://localhost"),
             Timeout = TimeSpan.FromSeconds(15)
+        };
+        _longHttpClient = new HttpClient(handler, disposeHandler: false)
+        {
+            BaseAddress = new Uri("http://localhost"),
+            Timeout = TimeSpan.FromMinutes(5)
         };
     }
 
@@ -230,6 +248,7 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
         {
             var id = el.TryGetProperty("Id", out var pId) ? pId.GetString() ?? "" : "";
             var image = el.TryGetProperty("Image", out var pImg) ? pImg.GetString() ?? "" : "";
+            var imageId = el.TryGetProperty("ImageID", out var pImgId) ? pImgId.GetString() : null;
             var command = el.TryGetProperty("Command", out var pCmd) ? pCmd.GetString() : null;
             var created = el.TryGetProperty("Created", out var pCre) ? pCre.GetInt64() : 0;
             var state = el.TryGetProperty("State", out var pSt) ? pSt.GetString() ?? "unknown" : "unknown";
@@ -265,6 +284,7 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
                 Id = id,
                 Names = names,
                 Image = image,
+                ImageId = imageId,
                 Command = command,
                 Created = created,
                 State = state,

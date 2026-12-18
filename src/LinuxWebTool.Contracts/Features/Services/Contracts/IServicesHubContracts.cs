@@ -40,8 +40,41 @@ public interface IDockerEngineAdapter
     Task<DockerDiskUsageSummary?> GetDiskUsageAsync(CancellationToken cancellationToken = default);
     Task<DockerContainerExecResult> ExecuteCommandAsync(string containerId, DockerContainerExecRequest request, CancellationToken cancellationToken = default);
     Task<DockerContainerInspect?> InspectContainerAsync(string containerId, CancellationToken cancellationToken = default);
+    Task<DockerContainerConfigDetail?> InspectContainerConfigAsync(string containerId, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> UpdateContainerResourcesAsync(string containerId, DockerUpdateResourcesRequest request, CancellationToken cancellationToken = default);
+    Task<DockerRecreateResult> RecreateContainerAsync(string containerId, DockerRecreateContainerRequest request, CancellationToken cancellationToken = default);
+    Task<DockerUpgradeResult> UpgradeContainerImageAsync(string containerId, DockerUpgradeContainerRequest request, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DockerImageUpdateItem>> CheckImageUpdatesAsync(string? containerId = null, CancellationToken cancellationToken = default);
     Task<Stream?> GetArchiveAsync(string containerId, string path, CancellationToken cancellationToken = default);
     Task<bool> PutArchiveAsync(string containerId, string path, Stream tarStream, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// 宿主机运维适配器接口（主机/内核、进程、内存/Swap/CPU、全局代理）。
+/// </summary>
+public interface IHostOpsAdapter
+{
+    Task<HostOpsInfo> GetHostInfoAsync(ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> UpdateHostnameAsync(HostnameUpdateRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> UpdateTimezoneAsync(TimezoneUpdateRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<SysctlConfig> GetSysctlAsync(ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> UpdateSysctlAsync(SysctlUpdateRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+
+    Task<ProcessDetail?> GetProcessDetailAsync(int pid, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> SignalProcessAsync(int pid, ProcessSignalRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> ReniceProcessAsync(int pid, ProcessReniceRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+
+    Task<MemoryStateInfo> GetMemoryStateAsync(ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> UpdateSwappinessAsync(SwappinessUpdateRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> DropCachesAsync(DropCachesRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> ManageSwapfileAsync(SwapfileRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+
+    Task<CpuGovernorInfo> GetCpuGovernorAsync(ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> UpdateCpuGovernorAsync(CpuGovernorUpdateRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+
+    Task<ProxyConfigResponse> GetProxyConfigAsync(ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ServiceActionResult> UpdateProxyConfigAsync(ProxyConfigUpdateRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
+    Task<ProxyTestResult> TestProxyAsync(ProxyTestRequest request, ServiceTargetScope scope = ServiceTargetScope.Host, CancellationToken cancellationToken = default);
 }
 
 /// <summary>

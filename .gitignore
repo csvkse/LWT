@@ -6,6 +6,7 @@ data-custom/
 *.user
 .vs/
 .zcode/
+.commandcode/
 node_modules/
 publish/
 *.db
@@ -34,6 +35,13 @@ docs_secret/
 # disk-explorer 的 Go 构建产物同样禁止入库（PE 产物会触发杀软误报）
 /plugins/disk-explorer/disk-explorer
 /plugins/disk-explorer/disk-explorer.exe
+# tool-manager 与 ui-assistant 的 Go 构建产物禁止入库
+/plugins/tool-manager/tool-manager
+/plugins/tool-manager/tool-manager.exe
+/plugins/ui-assistant/ui-assistant
+/plugins/ui-assistant/ui-assistant.exe
+/plugins/ai-gateway/ai-gateway
+/plugins/ai-gateway/ai-gateway.exe
 # web-vscode 的运行时数据卷回退目录（config.json / secrets.json / node_modules 等）不得入库
 /plugins/web-vscode/storage/*
 !/plugins/web-vscode/storage/.gitkeep

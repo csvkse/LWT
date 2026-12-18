@@ -13,8 +13,9 @@ export default defineComponent({
     modelValue: { type: String, default: '' },
     path: { type: String, default: '' },
     readOnly: { type: Boolean, default: false },
+    wordWrap: { type: Boolean, default: true },
   },
-  emits: ['update:modelValue', 'save', 'dirty-change', 'ready', 'editor-error'],
+  emits: ['update:modelValue', 'save', 'dirty-change', 'ready', 'editor-error', 'toggle-word-wrap'],
   setup(props, { emit }) {
     const host = ref(null);
     const loading = ref(true);
@@ -53,7 +54,7 @@ export default defineComponent({
           fontSize: 13,
           tabSize: 4,
           renderWhitespace: 'selection',
-          wordWrap: 'off',
+          wordWrap: props.wordWrap ? 'on' : 'off',
         });
         editorRef.value = editor;
 
@@ -65,6 +66,9 @@ export default defineComponent({
         }));
         disposers.push(editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
           emit('save');
+        }));
+        disposers.push(editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.KeyZ, () => {
+          emit('toggle-word-wrap');
         }));
 
         loading.value = false;
@@ -101,6 +105,10 @@ export default defineComponent({
 
     watch(() => props.readOnly, (value) => {
       editorRef.value?.updateOptions({ readOnly: value });
+    });
+
+    watch(() => props.wordWrap, (value) => {
+      editorRef.value?.updateOptions({ wordWrap: value ? 'on' : 'off' });
     });
 
     onBeforeUnmount(() => {

@@ -93,8 +93,8 @@ public sealed class GoRuntimeAdapter : IRuntimeAdapter
     {
         "windows" => "winget install GoLang.Go",
         "alpine" => "apk update && apk add --no-cache go",
-        "debian" => "apt update && apk install -y golang-go",
-        "ubuntu" => "apt update && apk install -y golang-go",
+        "debian" => "apt update && apt install -y golang-go",
+        "ubuntu" => "apt update && apt install -y golang-go",
         "rhel" => "dnf install -y golang",
         _ => "apt update && apt install -y golang-go || apk add --no-cache go"
     };

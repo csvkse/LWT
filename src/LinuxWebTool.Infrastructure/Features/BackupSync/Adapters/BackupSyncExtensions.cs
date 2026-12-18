@@ -44,6 +44,7 @@ public static class BackupSyncExtensions
         services.AddSingleton<IExcludeDetectionStrategy, VcsDetectionStrategy>();
         services.AddSingleton<IExcludeDetectionStrategy, CommonTempAndLogsDetectionStrategy>();
         services.AddSingleton<ExcludeDetectionPipeline>();
+        services.AddSingleton<ExcludeRuleService>();
 
         // 统一协调器与调度
         services.AddSingleton<BackupSyncCoordinator>();

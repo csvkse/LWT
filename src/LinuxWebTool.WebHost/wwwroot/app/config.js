@@ -1,9 +1,41 @@
 // 端点常量与本地存储键 —— API 路径字符串仅允许出现在本文件（前端架构门禁 rule FE-API-OWNERSHIP）
 export const API_BASE = `${typeof window !== 'undefined' ? window.location.origin : ''}/api`;
-
 export const LS_KEYS = {
   token: 'lwt_token',
   user: 'lwt_user',
+  activeNode: 'lwt_active_node',
+};
+
+// 当前操作节点路由态（由 store/activeNode.js 同步），供请求层与 WebSocket URL 透明改写复用。
+let activeNodeRoute = null;
+export const setActiveNodeRoute = (node) => {
+  const id = node && typeof node === 'object' ? String(node.id || '').trim() : '';
+  activeNodeRoute = id ? {
+    id, name: String(node.name || node.nodeId || id), endpoint: String(node.endpoint || ''),
+    mode: String(node.mode || 'agent'), version: String(node.version || node.lastVersion || ''),
+  } : null;
+};
+export const getActiveNodeRoute = () => activeNodeRoute;
+export const isLocalOnlyApiPath = (originalPath) => /^\/api\/(?:Auth|Nodes)(?:\/|$)/i.test(String(originalPath || ''));
+
+// 业务路径解析：本机模式返回 null 保留 API_BASE 拼接；远程模式将业务 /api/... 与 /plugins/...
+// 重写为 /api/Nodes/{id}/proxy{originalPath}；Local-Only 白名单（含代理路径本身）永不再改写。
+export const resolveRequestPath = (url, node) => {
+  const raw = String(url || '');
+  if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(raw)) return raw;
+  const qi = raw.indexOf('?');
+  const pathname = qi >= 0 ? raw.slice(0, qi) : raw;
+  const query = qi >= 0 ? raw.slice(qi) : '';
+  if (!node || !node.id) return /^\/api(?:\/|$)/i.test(pathname) ? pathname + query : null;
+  let original = pathname;
+  if (!/^\/(?:api|plugins)(?:\/|$)/.test(original)) original = '/api' + (original.startsWith('/') ? original : '/' + original);
+  if (isLocalOnlyApiPath(original)) return original + query;
+  return `/api/Nodes/${encodeURIComponent(node.id)}/proxy${original}${query}`;
+};
+export const buildActiveNodeWsUrl = (fullPath) => {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const resolved = resolveRequestPath(fullPath, activeNodeRoute);
+  return protocol + '//' + window.location.host + (resolved === null ? fullPath : resolved);
 };
 
 export const API = {
@@ -47,6 +79,17 @@ export const API = {
     history: '/SystemStatus/History',
     resourceHistory: '/SystemStatus/ResourceHistory',
   },
+  selfUpdate: {
+    status: '/SelfUpdate/status',
+    workloads: '/SelfUpdate/workloads',
+    checkRelease: '/SelfUpdate/check-release',
+    stageRelease: '/SelfUpdate/stage-release',
+    stageLocal: '/SelfUpdate/stage-local',
+    activate: '/SelfUpdate/activate',
+    cancelPending: '/SelfUpdate/cancel-pending',
+    rollback: '/SelfUpdate/rollback',
+    slots: '/SelfUpdate/slots',
+  },
   smbMounts: {
     list: '/SmbMounts',
     support: '/SmbMounts/Support',
@@ -71,24 +114,35 @@ export const API = {
     testConnection: '/RcloneMounts/TestConnection',
   },
   mountTasks: { item: (id) => `/MountTasks/${id}` },
+  mounts: {
+    optionSchemas: '/Mounts/OptionSchemas',
+  },
   files: {
     list: '/Files',
     content: '/Files/Content',
     download: '/Files/Download',
+    thumbnail: '/Files/Thumbnail',
+    archive: '/Files/Archive',
+    archiveEntry: '/Files/ArchiveEntry',
+    copy: '/Files/Copy', move: '/Files/Move', link: '/Files/Link', extract: '/Files/Extract', compress: '/Files/Compress',
+    epubMeta: '/Files/EpubMeta',
+    epubChapter: '/Files/EpubChapter',
+    epubAsset: '/Files/EpubAsset',
     mkdir: '/Files/Mkdir',
     rename: '/Files/Rename',
     remove: () => '/Files',
     upload: () => '/Files/Upload',
+    favorites: '/Files/Favorites',
   },
   terminal: {
     support: '/Terminal/Support',
     sessions: '/Terminal/Sessions',
     session: (id) => '/Terminal/Sessions/' + encodeURIComponent(id),
     attachment: (id) => '/Terminal/Sessions/' + encodeURIComponent(id) + '/Attachment',
+    changeDirectory: (id) => '/Terminal/Sessions/' + encodeURIComponent(id) + '/ChangeDirectory',
     ws: (id, ticket, after = 0) => {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const query = '?v=2&ticket=' + encodeURIComponent(ticket) + '&after=' + encodeURIComponent(after);
-      return protocol + '//' + window.location.host + '/api/terminal/ws/' + encodeURIComponent(id) + query;
+      return buildActiveNodeWsUrl('/api/terminal/ws/' + encodeURIComponent(id) + query);
     },
   },
   transcode: {
@@ -105,6 +159,15 @@ export const API = {
     watchRuleItem: (id) => `/Transcode/WatchRules/${id}`,
     watchRuleToggle: (id) => `/Transcode/WatchRules/${id}/Toggle`,
     detectFfmpeg: '/Transcode/DetectFfmpeg',
+  },
+  nodes: {
+    list: '/Nodes', self: '/Nodes/self', selfAgentConfig: '/Nodes/self/agent-config', selfMode: '/Nodes/self/mode', selfMaintenance: '/Nodes/self/maintenance', selfToken: '/Nodes/self/token', selfTokenRotate: '/Nodes/self/token/rotate', scan: '/Nodes/scan', scanStream: '/api/Nodes/scan/stream', probeAll: '/Nodes/probe-all',
+    item: (id) => `/Nodes/${encodeURIComponent(id)}`, probe: (id) => `/Nodes/${encodeURIComponent(id)}/probe`,
+    opsSummary: (id) => `/Nodes/${encodeURIComponent(id)}/ops/summary`, opsPrepare: (id) => `/Nodes/${encodeURIComponent(id)}/ops/prepare`,
+    opsRotateToken: (id) => `/Nodes/${encodeURIComponent(id)}/ops/rotate-token`, opsSwitchMode: (id) => `/Nodes/${encodeURIComponent(id)}/ops/switch-mode`,
+    opsMaintenance: (id) => `/Nodes/${encodeURIComponent(id)}/ops/maintenance`, opsRestart: (id) => `/Nodes/${encodeURIComponent(id)}/ops/restart`,
+    opsPushKernel: (id) => `/Nodes/${encodeURIComponent(id)}/ops/push-kernel`, opsPullKernel: (id) => `/Nodes/${encodeURIComponent(id)}/ops/pull-kernel`,
+    opsUpgradeRelease: (id) => `/Nodes/${encodeURIComponent(id)}/ops/upgrade-release`, opsRollback: (id) => `/Nodes/${encodeURIComponent(id)}/ops/rollback`,
   },
   apiKeys: {
     list: '/ApiKeys',
@@ -157,7 +220,7 @@ export const API = {
     installGitHub: '/EasyTier/Engine/InstallGitHub',
   },
   backupSync: {
-    tasks: '/BackupSync/Tasks',
+    tasks: '/BackupSync/Tasks', importTaskExcludes: (id) => `/BackupSync/Tasks/${id}/Excludes/Import`, exportTaskExcludes: (id) => `/BackupSync/Tasks/${id}/Excludes/Export`,
     taskItem: (id) => `/BackupSync/Tasks/${id}`,
     taskRun: (id) => `/BackupSync/Tasks/${id}/Run`,
     taskResume: (id) => `/BackupSync/Tasks/${id}/Resume`,
@@ -173,7 +236,7 @@ export const API = {
     cronPreview: '/BackupSync/CronPreview',
     taskProgress: (id) => `/BackupSync/Tasks/${id}/Progress`,
     records: '/BackupSync/Records',
-    probeExcludes: '/BackupSync/ProbeExcludes',
+    probeExcludes: '/BackupSync/ProbeExcludes', previewExcludeImport: '/BackupSync/Excludes/PreviewImport', testExcludeRule: '/BackupSync/Excludes/Test', exportExcludes: '/BackupSync/Excludes/Export',
     clearRecords: '/BackupSync/Records/Clear',
   },
   workflows: {
@@ -198,9 +261,8 @@ export const API = {
     fileUpload: (id, path) => `/RemoteHosts/${id}/Files/Upload?path=${encodeURIComponent(path || '/')}`,
     fileDownload: (id, path) => `/RemoteHosts/${id}/Files/Download?path=${encodeURIComponent(path)}`,
     ws: (id, sessionId, token) => {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const query = token ? `?token=${encodeURIComponent(token)}` : '';
-      return `${protocol}//${window.location.host}/api/remote-hosts/${encodeURIComponent(id)}/terminal/ws/${encodeURIComponent(sessionId)}${query}`;
+      return buildActiveNodeWsUrl(`/api/remote-hosts/${encodeURIComponent(id)}/terminal/ws/${encodeURIComponent(sessionId)}${query}`);
     },
   },
   services: {
@@ -226,6 +288,28 @@ export const API = {
     dockerImages: '/Services/Docker/Images',
     dockerDiskUsage: '/Services/Docker/DiskUsage',
     dockerPrune: '/Services/Docker/Prune',
+    opsPrepare: '/Services/ops/prepare',
+    dockerInspect: (id) => `/Services/Docker/Containers/${encodeURIComponent(id || '')}/Inspect`,
+    dockerResources: (id) => `/Services/Docker/Containers/${encodeURIComponent(id || '')}/Resources`,
+    dockerRecreate: (id) => `/Services/Docker/Containers/${encodeURIComponent(id || '')}/Recreate`,
+    dockerUpgrade: (id) => `/Services/Docker/Containers/${encodeURIComponent(id || '')}/Upgrade`,
+    dockerImageUpdates: '/Services/docker/image-updates',
+    dockerImageUpdateScan: '/Services/docker/image-updates/scan',
+    dockerImageUpdateSchedule: '/Services/docker/image-updates/schedule',
+    hostInfo: '/Services/host/info',
+    hostHostname: '/Services/host/hostname',
+    hostTimezone: '/Services/host/timezone',
+    hostSysctl: '/Services/host/sysctl',
+    processDetail: (pid) => `/Services/processes/${encodeURIComponent(pid)}/detail`,
+    processSignal: (pid) => `/Services/processes/${encodeURIComponent(pid)}/signal`,
+    processRenice: (pid) => `/Services/processes/${encodeURIComponent(pid)}/renice`,
+    memoryState: '/Services/memory/state',
+    memorySwappiness: '/Services/memory/swappiness',
+    memoryDropCaches: '/Services/memory/drop-caches',
+    memorySwapfile: '/Services/memory/swapfile',
+    cpuGovernor: '/Services/cpu/governor',
+    proxyConfig: '/Services/proxy/config',
+    proxyTest: '/Services/proxy/test',
     sshConfig: '/Services/Config/Ssh',
     sambaConfig: '/Services/Config/Samba',
     sambaShares: '/Services/Config/Samba/Shares',
@@ -237,6 +321,27 @@ export const API = {
     dnsConfig: '/Services/Config/Dns',
     firewallConfig: '/Services/Config/Firewall',
     firewallRule: '/Services/Config/Firewall/Rule',
+    disksTopology: '/Services/disks/topology',
+    diskSmart: (dev) => `/Services/disks/${encodeURIComponent(dev || '')}/smart`,
+    diskMountToggle: '/Services/disks/mount-toggle',
+    diskPartition: '/Services/disks/partition',
+    diskFormat: '/Services/disks/format',
+    packagesStatus: '/Services/packages/status',
+    packagesList: ({ query, filter, limit, offset } = {}) => {
+      const params = new URLSearchParams();
+      if (query) params.set('query', query);
+      if (filter && filter !== 'all') params.set('filter', filter);
+      if (limit != null) params.set('limit', String(limit));
+      if (offset != null) params.set('offset', String(offset));
+      const qs = params.toString();
+      return `/Services/packages/list${qs ? '?' + qs : ''}`;
+    },
+    packagesAction: '/Services/packages/action',
+    networkInterfaces: '/Services/network/interfaces',
+    networkApply: '/Services/network/apply',
+    networkPending: '/Services/network/pending',
+    networkConfirmCommit: '/Services/network/confirm-commit',
+    networkRevertNow: '/Services/network/revert-now',
   },
   plugins: {
     list: (profile, keyword) => {
@@ -254,6 +359,7 @@ export const API = {
     delete: (id) => `/Plugins/${encodeURIComponent(id)}`,
     createOrUpdate: '/Plugins',
     setEnabled: (id, enabled) => `/Plugins/${encodeURIComponent(id)}/SetEnabled${typeof enabled === 'boolean' ? `?enabled=${enabled}` : ''}`,
+    setAutoStart: (id, autoStart) => `/Plugins/${encodeURIComponent(id)}/SetAutoStart${typeof autoStart === 'boolean' ? `?autoStart=${autoStart}` : ''}`,
     logs: (id, limit = 200) => `/Plugins/${encodeURIComponent(id)}/Logs${limit ? `?limit=${limit}` : ''}`,
     action: '/Plugins/Action',
     asset: (id, file) => (file ? `/api/Plugins/${encodeURIComponent(id)}/Assets/${file.split('/').map(encodeURIComponent).join('/')}` : `/api/Plugins/${encodeURIComponent(id)}/Assets`),
@@ -279,6 +385,7 @@ export const API = {
     preferences: '/Plugins/Preferences',
     uiPreference: '/Plugins/Preferences/Ui',
     pluginPreference: (id) => `/Plugins/${encodeURIComponent(id)}/Preference`,
+    workbenchPreference: (id) => `/Plugins/${encodeURIComponent(id)}/WorkbenchPreference`,
     trackUsage: (id) => `/Plugins/${encodeURIComponent(id)}/TrackUsage`,
     groups: '/Plugins/Groups',
     groupItem: (groupId) => `/Plugins/Groups/${encodeURIComponent(groupId)}`,

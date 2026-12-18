@@ -173,7 +173,7 @@ body {
 /* 容器实例网格 */
 .container-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 16px;
 }
 .container-card {
@@ -184,6 +184,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  overflow: hidden;
   transition: border-color 0.2s;
 }
 .container-card:hover { border-color: var(--border-active); }

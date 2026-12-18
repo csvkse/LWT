@@ -54,12 +54,12 @@ export default defineComponent({
 
       <!-- 基本配置 Tab -->
       <div v-if="activeTab === 'general'" class="space-y-2.5">
-        <div class="grid grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="text-fg-secondary block mb-1">程序目标 (ProgramRef):</label>
             <input
               type="text"
-              class="input w-full font-mono text-xs"
+              class="input w-full font-mono"
               :value="command?.programRef"
               :disabled="readonly"
               readonly
@@ -69,7 +69,7 @@ export default defineComponent({
             <label class="text-fg-secondary block mb-1">执行超时 (秒):</label>
             <input
               type="number"
-              class="input w-full font-mono text-xs"
+              class="input w-full font-mono"
               :value="command?.timeoutSeconds || 30"
               :disabled="readonly"
               readonly
@@ -77,12 +77,12 @@ export default defineComponent({
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="text-fg-secondary block mb-1">结果解析器 (ResultParser):</label>
             <input
               type="text"
-              class="input w-full font-mono text-xs"
+              class="input w-full font-mono"
               :value="command?.resultParser || 'bounded-text'"
               :disabled="readonly"
               readonly
@@ -92,7 +92,7 @@ export default defineComponent({
             <label class="text-fg-secondary block mb-1">进度解析器 (ProgressParser):</label>
             <input
               type="text"
-              class="input w-full font-mono text-xs"
+              class="input w-full font-mono"
               :value="command?.progressParser || 'none'"
               :disabled="readonly"
               readonly
@@ -125,7 +125,7 @@ export default defineComponent({
 
       <!-- 标准输入 Tab -->
       <div v-if="activeTab === 'stdin'" class="space-y-2">
-        <div class="grid grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="text-fg-secondary block mb-1">Stdin 模式:</label>
             <span class="font-mono text-action-soft font-semibold">{{ command?.stdinBinding?.mode || 'closed' }}</span>

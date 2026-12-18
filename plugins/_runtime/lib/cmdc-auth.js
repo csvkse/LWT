@@ -7,6 +7,9 @@ const { constants } = require('node:os');
 const { randomUUID } = require('node:crypto');
 
 const AUTH_FILE = '/root/.commandcode/auth.json';
+const AGY_CREDENTIAL_FILENAME = 'antigravity-oauth-token-unified';
+const AGY_SESSION_FILENAME = 'antigravity-oauth-token-unified-session';
+const MAX_AGY_CREDENTIAL_BYTES = 1024 * 1024;
 const names = ['cmdc', 'command-code', 'commandcode', 'cmd'];
 
 function executable(file) {
@@ -20,6 +23,25 @@ function executable(file) {
 
 function shellQuote(value) {
   return "'" + value.replaceAll("'", "'\"'\"'") + "'";
+}
+
+// Build the environment for a native cmdc launch. cmdc resolves its state
+// (mcp.json, settings.json incl. permissions.defaultMode, config.json,
+// providers.json, auth.json) from $HOME/.commandcode; a plugin's private HOME
+// would hide the operator's config. Point HOME at the operator home unless
+// the caller explicitly opted out with CMDC_PRESERVE_HOME.
+function buildCmdcLaunchEnv(baseEnv, authFile) {
+  const env = { ...baseEnv };
+  if (env.CMDC_PRESERVE_HOME) return env;
+  const operatorHome = path.dirname(path.dirname(authFile));
+  try {
+    if (!fs.existsSync(path.join(operatorHome, '.commandcode'))) return env;
+  } catch {
+    return env;
+  }
+  env.HOME = operatorHome;
+  env.USERPROFILE = operatorHome;
+  return env;
 }
 
 // Only the plugin process receives these command aliases. The daemon gets no
@@ -65,6 +87,309 @@ function linkUsageAuth(home) {
   }
 }
 
+// When CLAUDE_CONFIG_DIR is set, Claude Code reads onboarding state and
+// mcpServers from $CLAUDE_CONFIG_DIR/.claude.json instead of $HOME/.claude.json.
+// Link the operator's state into the plugin config dir without ever replacing
+// an existing regular file. Returns { linked, target? } and never throws.
+function ensureClaudeStateLink(claudeConfigDir, operatorHome = '/root') {
+  try {
+    if (!claudeConfigDir) return { linked: false };
+    const src = path.join(operatorHome, '.claude.json');
+    const dst = path.join(claudeConfigDir, '.claude.json');
+    if (path.resolve(src) === path.resolve(dst)) return { linked: false };
+    let sawConfigDir = false;
+    try {
+      sawConfigDir = fs.statSync(claudeConfigDir).isDirectory();
+    } catch {
+      sawConfigDir = false;
+    }
+    if (!sawConfigDir) return { linked: false };
+    try {
+      fs.lstatSync(dst);
+      return { linked: false };
+    } catch (error) {
+      if (error.code !== 'ENOENT') return { linked: false };
+    }
+    let sawSource = false;
+    try {
+      sawSource = fs.statSync(src).isFile();
+    } catch {
+      sawSource = false;
+    }
+    if (!sawSource) return { linked: false };
+    try {
+      fs.symlinkSync(src, dst);
+      return { linked: true, target: src };
+    } catch {
+      return { linked: false };
+    }
+  } catch {
+    return { linked: false };
+  }
+}
+
+function isDirectory(dir) {
+  try {
+    return !!dir && fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Resolve the single-source-of-truth skills directory shared by all agents.
+// Order: explicit option, platform-provided agents root, the container-wide
+// shared root when mounted, then the operator home fallback.
+function resolveAgentsSkillsRoot(options = {}) {
+  const operatorHome = options.operatorHome || '/root';
+  const candidates = [];
+  if (options.agentsSkillsRoot) candidates.push(options.agentsSkillsRoot);
+  if (process.env.LWT_AGENTS_ROOT) candidates.push(path.join(process.env.LWT_AGENTS_ROOT, 'skills'));
+  candidates.push('/data/lwt/.agents/skills');
+  candidates.push(path.join(operatorHome, '.agents', 'skills'));
+  for (const candidate of candidates) {
+    if (isDirectory(candidate)) return path.resolve(candidate);
+  }
+  return '';
+}
+
+// Link <home>/.gemini/skills to the shared agents skills directory. Only the
+// shared path is linked: .gemini/antigravity-cli (and its builtin/skills) is
+// never touched, and antigravity-cli/skills is never created. Returns
+// { linked, target?, reason? } and never throws.
+function ensureGeminiSkillsLink(home, options = {}) {
+  try {
+    if (!home) return { linked: false, reason: 'invalid-home' };
+    const source = resolveAgentsSkillsRoot(options);
+    if (!source) return { linked: false, reason: 'source-missing' };
+    const root = path.resolve(home);
+    const geminiDir = path.join(root, '.gemini');
+    const dst = path.join(geminiDir, 'skills');
+
+    try {
+      const stat = fs.lstatSync(dst);
+      if (!stat.isSymbolicLink()) return { linked: false, reason: 'target-exists' };
+      let resolvedLink = '';
+      try {
+        resolvedLink = fs.realpathSync(dst);
+      } catch {
+        const raw = fs.readlinkSync(dst);
+        resolvedLink = path.resolve(path.dirname(dst), raw);
+      }
+      const resolvedSource = (() => {
+        try { return fs.realpathSync(source); } catch { return source; }
+      })();
+      if (resolvedLink === resolvedSource) return { linked: true, target: source, existing: true };
+      return { linked: false, reason: 'target-exists' };
+    } catch (error) {
+      if (error.code !== 'ENOENT') return { linked: false, reason: error.code || 'error' };
+    }
+
+    try {
+      fs.mkdirSync(geminiDir, { recursive: true });
+      fs.symlinkSync(source, dst, 'dir');
+      return { linked: true, target: source };
+    } catch (error) {
+      return { linked: false, reason: error.code || 'error' };
+    }
+  } catch (error) {
+    return { linked: false, reason: (error && error.code) || 'error' };
+  }
+}
+
+// Synchronize the operator's file-backed Antigravity CLI (agy) Google OAuth
+// token into a plugin's isolated HOME as a regular 0600 file. Unlike skills,
+// the credential file MUST NOT be a symlink because Agents-Hub rejects symlink
+// traversal on credential targets. Never touches settings.json, env.sh, or
+// builtin/, and leaves an existing plugin-only login alone when the operator
+// home has no token. Returns { synced, target?, existing?, reason? } and never
+// throws.
+function syncAgyAuth(home, options = {}) {
+  try {
+    if (!home) return { synced: false, reason: 'invalid-home' };
+    const operatorHome = options.operatorHome || '/root';
+    const root = path.resolve(home);
+    const opRoot = path.resolve(operatorHome);
+    if (root === opRoot) return { synced: false, reason: 'same-home' };
+
+    const src = path.join(opRoot, '.gemini', 'antigravity-cli', AGY_CREDENTIAL_FILENAME);
+    let srcStat;
+    try {
+      srcStat = fs.lstatSync(src);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') return { synced: false, reason: 'source-missing' };
+      return { synced: false, reason: (error && error.code) || 'source-error' };
+    }
+    if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
+      return { synced: false, reason: 'source-invalid' };
+    }
+    if (srcStat.size === 0 || srcStat.size > MAX_AGY_CREDENTIAL_BYTES) {
+      return { synced: false, reason: 'source-invalid' };
+    }
+
+    let srcBuf;
+    try {
+      srcBuf = fs.readFileSync(src);
+      const parsed = JSON.parse(srcBuf.toString('utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { synced: false, reason: 'source-invalid' };
+      }
+    } catch {
+      return { synced: false, reason: 'source-invalid' };
+    }
+
+    const geminiDir = path.join(root, '.gemini');
+    const agyDir = path.join(geminiDir, 'antigravity-cli');
+    const dst = path.join(agyDir, AGY_CREDENTIAL_FILENAME);
+
+    for (const checkPath of [geminiDir, agyDir, dst]) {
+      try {
+        const st = fs.lstatSync(checkPath);
+        if (st.isSymbolicLink()) return { synced: false, reason: 'target-symlink' };
+        if (checkPath === dst && !st.isFile()) return { synced: false, reason: 'target-invalid' };
+        if (checkPath !== dst && !st.isDirectory()) return { synced: false, reason: 'target-invalid' };
+      } catch (error) {
+        if (!error || error.code !== 'ENOENT') {
+          return { synced: false, reason: (error && error.code) || 'target-error' };
+        }
+      }
+    }
+
+    const ensureSessionMarker = () => {
+      const marker = path.join(agyDir, AGY_SESSION_FILENAME);
+      try {
+        const st = fs.lstatSync(marker);
+        if (st.isSymbolicLink() || !st.isFile()) return;
+      } catch (error) {
+        if (!error || error.code !== 'ENOENT') return;
+        try {
+          fs.writeFileSync(marker, '', { mode: 0o600, flag: 'wx' });
+          try { fs.chmodSync(marker, 0o600); } catch { /* non-POSIX */ }
+        } catch { /* best-effort */ }
+      }
+    };
+
+    try {
+      const dstBuf = fs.readFileSync(dst);
+      if (Buffer.compare(srcBuf, dstBuf) === 0) {
+        ensureSessionMarker();
+        return { synced: true, existing: true, target: dst };
+      }
+    } catch (error) {
+      if (error && error.code !== 'ENOENT') {
+        return { synced: false, reason: error.code || 'target-error' };
+      }
+    }
+
+    fs.mkdirSync(agyDir, { recursive: true, mode: 0o700 });
+    const tmpFile = `${dst}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(tmpFile, srcBuf, { mode: 0o600, flag: 'wx' });
+      try { fs.chmodSync(tmpFile, 0o600); } catch { /* Windows / non-POSIX */ }
+      fs.renameSync(tmpFile, dst);
+      ensureSessionMarker();
+      return { synced: true, target: dst };
+    } catch (error) {
+      try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+      return { synced: false, reason: (error && error.code) || 'write-error' };
+    }
+  } catch (error) {
+    return { synced: false, reason: (error && error.code) || 'error' };
+  }
+}
+
+// Merge shared agent configuration (Claude/Codex/OpenCode homes and the
+// operator's ~/.local/bin) into an environment copied from `env`.
+function attachSharedAgentEnv(env, options = {}) {
+  const operatorHome = options.operatorHome || '/root';
+  const cloudcliVolume = options.cloudcliVolume || '';
+  const explicitClaudeSource = options.explicitClaudeSource || '';
+  const nextEnv = { ...env };
+
+  const existsDir = (dir) => {
+    try {
+      return !!dir && fs.statSync(dir).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const existsFile = (file) => {
+    try {
+      return !!file && fs.statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  if (!nextEnv.CLAUDE_CONFIG_DIR) {
+    let candidate = '';
+    if (explicitClaudeSource) {
+      candidate = /\.json$/i.test(explicitClaudeSource) && existsFile(explicitClaudeSource)
+        ? path.dirname(explicitClaudeSource)
+        : explicitClaudeSource;
+      if (!existsDir(candidate)) candidate = '';
+    }
+    if (!candidate && cloudcliVolume) {
+      const volDir = path.join(cloudcliVolume, 'home', '.claude');
+      if (existsFile(path.join(volDir, 'settings.json'))) candidate = volDir;
+    }
+    if (!candidate) {
+      const opDir = path.join(operatorHome, '.claude');
+      if (existsDir(opDir)) candidate = opDir;
+    }
+    if (candidate) nextEnv.CLAUDE_CONFIG_DIR = candidate;
+  }
+  if (nextEnv.CLAUDE_CONFIG_DIR) {
+    ensureClaudeStateLink(nextEnv.CLAUDE_CONFIG_DIR, operatorHome);
+  }
+
+  if (!nextEnv.CODEX_HOME) {
+    let candidate = '';
+    if (cloudcliVolume) {
+      const volDir = path.join(cloudcliVolume, 'home', '.codex');
+      if (existsFile(path.join(volDir, 'config.toml'))) candidate = volDir;
+    }
+    if (!candidate) {
+      const opDir = path.join(operatorHome, '.codex');
+      if (existsDir(opDir)) candidate = opDir;
+    }
+    if (candidate) nextEnv.CODEX_HOME = candidate;
+  }
+
+  if (!nextEnv.OPENCODE_CONFIG_DIR) {
+    let candidate = '';
+    if (cloudcliVolume) {
+      const volDir = path.join(cloudcliVolume, 'home', '.config', 'opencode');
+      if (existsFile(path.join(volDir, 'opencode.json'))) candidate = volDir;
+    }
+    if (!candidate) {
+      const opDir = path.join(operatorHome, '.config', 'opencode');
+      if (existsDir(opDir)) candidate = opDir;
+    }
+    if (candidate) nextEnv.OPENCODE_CONFIG_DIR = candidate;
+  }
+
+  const operatorBin = path.join(operatorHome, '.local', 'bin');
+  if (existsDir(operatorBin)) {
+    const currentPath = nextEnv.PATH || '';
+    const segments = currentPath.split(path.delimiter).filter(Boolean);
+    if (!segments.includes(operatorBin)) {
+      nextEnv.PATH = currentPath
+        ? [operatorBin, ...segments].join(path.delimiter)
+        : operatorBin;
+    }
+  }
+
+  const skillHomes = [];
+  if (nextEnv.HOME) skillHomes.push(nextEnv.HOME);
+  if (operatorHome && !skillHomes.some((h) => path.resolve(h) === path.resolve(operatorHome))) {
+    skillHomes.push(operatorHome);
+  }
+  for (const home of skillHomes) ensureGeminiSkillsLink(home, { operatorHome });
+  if (nextEnv.HOME) syncAgyAuth(nextEnv.HOME, { operatorHome });
+
+  return nextEnv;
+}
+
 function launch(native, authFile, args) {
   let key;
   try {
@@ -72,18 +397,28 @@ function launch(native, authFile, args) {
   } catch {
     // Report no file content or parsing details, even for invalid JSON.
   }
-  if (typeof key !== 'string' || !key.trim() || /[\s\0]/u.test(key)) {
+  const hasValidKey = typeof key === 'string' && !!key.trim() && !/[\s\0]/u.test(key);
+  let hasProviders = false;
+  try {
+    hasProviders = fs.existsSync(path.join(path.dirname(authFile), 'providers.json'));
+  } catch {
+    hasProviders = false;
+  }
+  if (!hasValidKey && !hasProviders) {
     console.error('cmdc: AgentHub official credentials are unavailable. Apply an official cmdc profile first.');
     process.exitCode = 1;
     return;
   }
-  if (args.some((arg) => ['--local', '--staging', '--local-only'].includes(arg))) {
+  if (hasValidKey && args.some((arg) => ['--local', '--staging', '--local-only'].includes(arg))) {
     console.error('cmdc: AgentHub official credentials require the production Command Code service.');
     process.exitCode = 2;
     return;
   }
-  const env = { ...process.env, COMMAND_CODE_API_KEY: key };
-  for (const variable of ['COMMANDCODE_API_URL', 'COMMANDCODE_API_ENV', 'COMMANDCODE_SANDBOX']) delete env[variable];
+  let env = buildCmdcLaunchEnv(process.env, authFile);
+  if (hasValidKey) {
+    env = { ...env, COMMAND_CODE_API_KEY: key };
+    for (const variable of ['COMMANDCODE_API_URL', 'COMMANDCODE_API_ENV', 'COMMANDCODE_SANDBOX']) delete env[variable];
+  }
   if (process.platform === 'linux' && typeof process.execve === 'function') {
     process.execve(native, [native, ...args], env);
     return;
@@ -105,4 +440,11 @@ if (require.main === module) {
   launch(native, authFile, args);
 }
 
-module.exports = { attachCmdcAuth };
+module.exports = {
+  attachCmdcAuth,
+  attachSharedAgentEnv,
+  ensureClaudeStateLink,
+  ensureGeminiSkillsLink,
+  syncAgyAuth,
+  buildCmdcLaunchEnv
+};

@@ -1,0 +1,46 @@
+<GoodSyncSettings>
+ProgOptions = <ProgramOptions>
+  TimeStamp = 0
+  SaveMonthsOldGens = 12
+</ProgramOptions>
+Jobs = { | <Job>
+Name = "项目公开同步示例"
+Side1 = <SideOptions>
+  AcctKey = "file://@"
+  ServerDir = "/E:/WorkProject"
+</SideOptions>
+Filters = <Filters>
+Included = <FileMask>
+Matches = (
+) </FileMask>
+Excluded = <FileMask>
+Matches = (
+    "*.log"
+    "*.nupkg"
+    ".git"
+    "name .vs"
+    "name __pycache__"
+    "node_modules"
+    "obj"
+    "path /C#/*/bin"
+    "path /C#/build"
+    "path /C#/\227;\128;\144;\228;\184;\170;\228;\186;\186;\233;\161;\185;\231;\155;\174;\227;\128;\145;/Web/log"
+    "size 100000"
+    "name dist"
+) </FileMask>
+</Filters>
+</Job>
+ | <Job>
+Name = "第二个任务"
+Filters = <Filters>
+Included = <FileMask>
+Matches = (
+    "keep.txt"
+) </FileMask>
+Excluded = <FileMask>
+Matches = (
+    "*.tmp"
+) </FileMask>
+</Filters>
+</Job>
+ } Groups = { } </GoodSyncSettings>

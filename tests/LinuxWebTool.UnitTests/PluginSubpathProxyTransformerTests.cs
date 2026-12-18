@@ -43,6 +43,15 @@ public class PluginSubpathProxyTransformerTests
     [InlineData(".", "/plugins/dsh/", ".")]
     [InlineData("next", "/plugins/dsh/", "next")]
     [InlineData("../up", "/plugins/dsh/", "../up")]
+    // 已带挂载前缀的根相对地址保持幂等，不得重复拼接前缀。
+    [InlineData("/plugins/paseo/web/", "/plugins/paseo/", "/plugins/paseo/web/")]
+    [InlineData("/plugins/paseo", "/plugins/paseo/", "/plugins/paseo")]
+    [InlineData("/plugins/paseo/", "/plugins/paseo/", "/plugins/paseo/")]
+    [InlineData("/plugins/paseo?a=1", "/plugins/paseo/", "/plugins/paseo?a=1")]
+    [InlineData("/plugins/paseo#hash", "/plugins/paseo/", "/plugins/paseo#hash")]
+    // 相似前缀（缺完整路径段边界）仍需正常拼接。
+    [InlineData("/plugins/paseo2/foo", "/plugins/paseo/", "/plugins/paseo/plugins/paseo2/foo")]
+    [InlineData("/plugins/paseo2?a=1", "/plugins/paseo/", "/plugins/paseo/plugins/paseo2?a=1")]
     public void RewriteLocation_PrefixesOnlyLocal(string? loc, string prefix, string? expected)
         => Assert.Equal(expected, PluginSubpathProxyTransformer.RewriteLocation(loc, prefix));
 

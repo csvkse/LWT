@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"linuxwebtool.local/agents-hub/internal/guard"
 	"linuxwebtool.local/agents-hub/internal/registry"
+	"linuxwebtool.local/agents-hub/internal/store"
 )
 
 // maxPromptBytes bounds generated prompt files; a global prompt above this is a
@@ -222,6 +224,8 @@ func probeCloudcliAgent(volume, name string) (string, string) {
 	current := filepath.Join(base, "current", "node_modules")
 	candidates := map[string][]string{
 		"claude": {
+			filepath.Join(current, "@anthropic-ai", "claude-agent-sdk-linux-x64", "claude"),
+			filepath.Join(current, "@anthropic-ai", "claude-agent-sdk-linux-arm64", "claude"),
 			filepath.Join(current, "@anthropic-ai", "claude-agent-sdk-linux-x64-musl", "claude"),
 			filepath.Join(current, "@anthropic-ai", "claude-agent-sdk-linux-arm64-musl", "claude"),
 		},
@@ -243,7 +247,12 @@ func probeCloudcliAgent(volume, name string) (string, string) {
 }
 
 func versionOf(path string) (string, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	return versionOfWithin(path, 8*time.Second)
+}
+
+// versionOfWithin probes `<path> --version` bounded by timeout.
+func versionOfWithin(path string, timeout time.Duration) (string, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	var cmd *exec.Cmd
@@ -303,6 +312,324 @@ func (s *Server) syncCloudcliMirrors(ctx context.Context, report func(int, strin
 	report(100, "done")
 	s.audit("sync-cloudcli", volume, fmt.Sprintf("copied %d skills, skipped %d", copied, len(skipped)), true)
 	return map[string]any{"copied": copied, "skipped": skipped}, nil
+}
+
+// ---------- skills materialisation ----------
+
+// skillTarget is one resolved skills destination.
+type skillTarget struct {
+	Agent string
+	Path  string
+}
+
+// SkillTargetResult reports what happened to one skills destination.
+type SkillTargetResult struct {
+	Agent   string   `json:"agent,omitempty"`
+	Path    string   `json:"path"`
+	Action  string   `json:"action"`
+	Linked  []string `json:"linked,omitempty"`
+	Skipped []string `json:"skipped,omitempty"`
+	Reason  string   `json:"reason,omitempty"`
+}
+
+// isolatedHomeCandidates returns candidate isolated home directories derived
+// from the platform-projected plugin volumes. Missing directories are kept so
+// allowedRoots can authorise them before they are created.
+func isolatedHomeCandidates() []string {
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(home string) {
+		home = strings.TrimSpace(home)
+		if home == "" {
+			return
+		}
+		home = filepath.Clean(home)
+		key := home
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, home)
+	}
+	for _, env := range []string{
+		"LWT_VOLUME_PASEO",
+		"LWT_VOLUME_CLOUDCLI",
+		"LWT_VOLUME_DSH",
+		"LWT_VOLUME_WEB_VSCODE",
+	} {
+		if volume := strings.TrimSpace(os.Getenv(env)); volume != "" {
+			add(filepath.Join(volume, "home"))
+		}
+	}
+	if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
+		if entries, err := os.ReadDir(root); err == nil {
+			for _, entry := range entries {
+				full := filepath.Join(root, entry.Name())
+				if info, statErr := os.Stat(full); statErr == nil && info.IsDir() {
+					add(filepath.Join(full, "home"))
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// discoverIsolatedHomes returns isolated homes that already exist on disk.
+func discoverIsolatedHomes() []string {
+	out := []string{}
+	for _, home := range isolatedHomeCandidates() {
+		if info, err := os.Stat(home); err == nil && info.IsDir() {
+			out = append(out, home)
+		}
+	}
+	return out
+}
+
+// resolveSkillTargets returns the de-duplicated skills targets: configured
+// targets plus any missing built-in defaults, plus auto-discovered isolated
+// homes under the plugin volumes.
+func (s *Server) resolveSkillTargets(cfg store.Settings) []skillTarget {
+	seen := map[string]bool{}
+	out := []skillTarget{}
+	add := func(agent, path string) {
+		p := strings.TrimSpace(path)
+		if p == "" {
+			return
+		}
+		p = filepath.Clean(p)
+		key := p
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, skillTarget{Agent: agent, Path: p})
+	}
+
+	defaults := store.DefaultSettings(cfg.Root).Targets
+	agents := make([]string, 0, len(cfg.Targets)+len(defaults))
+	for agent := range cfg.Targets {
+		agents = append(agents, agent)
+	}
+	sort.Strings(agents)
+	for _, agent := range agents {
+		add(agent, cfg.Targets[agent])
+	}
+	defaultAgents := make([]string, 0, len(defaults))
+	for agent := range defaults {
+		defaultAgents = append(defaultAgents, agent)
+	}
+	sort.Strings(defaultAgents)
+	for _, agent := range defaultAgents {
+		if _, configured := cfg.Targets[agent]; configured {
+			continue
+		}
+		add(agent, defaults[agent])
+	}
+	for _, home := range discoverIsolatedHomes() {
+		add("auto:"+filepath.Base(home), filepath.Join(home, ".gemini", "skills"))
+	}
+	return out
+}
+
+// forbiddenSkillTarget reports whether the target must never be touched.
+func forbiddenSkillTarget(path string) (string, bool) {
+	normalized := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
+	if strings.Contains(normalized, "antigravity-cli/builtin") {
+		return "antigravity-cli/builtin is reserved for built-in skills", true
+	}
+	if strings.Contains(normalized, "antigravity-cli/skills") {
+		return "antigravity-cli/skills would duplicate ~/.gemini/skills", true
+	}
+	return "", false
+}
+
+func samePath(a, b string) bool {
+	cleanA, cleanB := filepath.Clean(a), filepath.Clean(b)
+	if real, err := filepath.EvalSymlinks(cleanA); err == nil {
+		cleanA = real
+	}
+	if real, err := filepath.EvalSymlinks(cleanB); err == nil {
+		cleanB = real
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(cleanA, cleanB)
+	}
+	return cleanA == cleanB
+}
+
+func resolveLinkTarget(link, at string) string {
+	if !filepath.IsAbs(link) {
+		link = filepath.Join(filepath.Dir(at), link)
+	}
+	return filepath.Clean(link)
+}
+
+// linkOrCopy creates dest pointing at src, degraded to a copy when symlinks are
+// unavailable (for example Windows without the symlink privilege).
+func linkOrCopy(src, dest string) (string, error) {
+	if err := os.Symlink(src, dest); err == nil {
+		return "linked", nil
+	}
+	if err := copyTree(src, dest); err != nil {
+		return "", err
+	}
+	return "copied", nil
+}
+
+// materializeSkillTarget installs the shared skills directory at one target.
+// It never clears a user-owned directory.
+func (s *Server) materializeSkillTarget(target, sourceDir string, skills []registry.Skill, cfg store.Settings) SkillTargetResult {
+	result := SkillTargetResult{Path: target}
+	if reason, bad := forbiddenSkillTarget(target); bad {
+		result.Action = "rejected"
+		result.Reason = reason
+		return result
+	}
+	if !s.underAllowedRoot(target, cfg) {
+		result.Action = "rejected"
+		result.Reason = "outside allowed roots"
+		return result
+	}
+
+	info, err := os.Lstat(target)
+	switch {
+	case err != nil && !os.IsNotExist(err):
+		result.Action = "skipped"
+		result.Reason = err.Error()
+		return result
+	case os.IsNotExist(err):
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			result.Action = "skipped"
+			result.Reason = err.Error()
+			return result
+		}
+		action, err := linkOrCopy(sourceDir, target)
+		if err != nil {
+			result.Action = "skipped"
+			result.Reason = err.Error()
+			return result
+		}
+		result.Action = action
+		return result
+	case info.Mode()&os.ModeSymlink != 0:
+		link, err := os.Readlink(target)
+		if err != nil {
+			result.Action = "skipped"
+			result.Reason = err.Error()
+			return result
+		}
+		if samePath(resolveLinkTarget(link, target), sourceDir) {
+			result.Action = "unchanged"
+			return result
+		}
+		result.Action = "skipped"
+		result.Reason = "existing symlink points elsewhere: " + link
+		return result
+	case !info.IsDir():
+		result.Action = "skipped"
+		result.Reason = "target exists and is not a directory"
+		return result
+	}
+
+	// Target is a real directory: add only missing skills and keep user entries.
+	for _, skill := range skills {
+		dest := filepath.Join(target, skill.ID)
+		existing, statErr := os.Lstat(dest)
+		if statErr == nil {
+			if existing.Mode()&os.ModeSymlink != 0 {
+				if link, err := os.Readlink(dest); err == nil && samePath(resolveLinkTarget(link, dest), skill.Dir) {
+					continue
+				}
+			}
+			result.Skipped = append(result.Skipped, skill.ID)
+			continue
+		}
+		if !os.IsNotExist(statErr) {
+			result.Skipped = append(result.Skipped, skill.ID+": "+statErr.Error())
+			continue
+		}
+		_, linkErr := linkOrCopy(skill.Dir, dest)
+		if linkErr != nil {
+			result.Skipped = append(result.Skipped, skill.ID+": "+linkErr.Error())
+			continue
+		}
+		result.Linked = append(result.Linked, skill.ID)
+	}
+	switch {
+	case len(result.Linked) > 0:
+		result.Action = "merged"
+	case len(result.Skipped) > 0:
+		result.Action = "unchanged"
+	default:
+		result.Action = "unchanged"
+	}
+	return result
+}
+
+// materializeSkillsTargets installs the shared skills directory into every
+// resolved target and reports a structured per-target summary.
+func (s *Server) materializeSkillsTargets(ctx context.Context, cfg store.Settings, snap registry.Snapshot, report func(int, string)) map[string]any {
+	sourceDir := filepath.Join(cfg.Root, "skills")
+	targets := s.resolveSkillTargets(cfg)
+	results := make([]SkillTargetResult, 0, len(targets))
+	linked, skipped, rejected, failed := 0, 0, 0, 0
+	for i, target := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		result := s.materializeSkillTarget(target.Path, sourceDir, snap.Skills, cfg)
+		result.Agent = target.Agent
+		results = append(results, result)
+		switch result.Action {
+		case "linked", "copied", "merged":
+			linked++
+			skipped += len(result.Skipped)
+		case "unchanged":
+			skipped += len(result.Skipped)
+		case "rejected":
+			rejected++
+		default:
+			failed++
+		}
+		if report != nil && len(targets) > 0 {
+			report(10+80*(i+1)/len(targets), "materializing "+target.Path)
+		}
+	}
+	return map[string]any{
+		"source":   sourceDir,
+		"targets":  results,
+		"total":    len(results),
+		"linked":   linked,
+		"skipped":  skipped,
+		"rejected": rejected,
+		"failed":   failed,
+	}
+}
+
+// syncSkills job entry point shared by the HTTP handler.
+func (s *Server) syncSkills(ctx context.Context, report func(int, string)) (any, error) {
+	cfg := s.Settings()
+	snap, err := registry.Scan(cfg.Root)
+	if err != nil {
+		return nil, err
+	}
+	result := s.materializeSkillsTargets(ctx, cfg, snap, report)
+	success := result["failed"].(int) == 0 && result["rejected"].(int) == 0
+	s.audit("sync-skills", cfg.Root,
+		fmt.Sprintf("targets=%d linked=%d skipped=%d rejected=%d failed=%d",
+			result["total"], result["linked"], result["skipped"], result["rejected"], result["failed"]),
+		success)
+	if report != nil {
+		report(100, "done")
+	}
+	return result, nil
 }
 
 // copyTree replaces dest with src, so a removed file does not linger.

@@ -125,7 +125,8 @@ public sealed partial class PluginManager
             };
             await File.WriteAllTextAsync(Path.Combine(targetDir, "source.json"), JsonSerializer.Serialize(sourceMeta, PluginJsonContext.Default.PluginSourceMetadata), ct);
 
-            return BuildInstanceDto(manifest, targetDir);
+            var autoStartOverride = await GetAutoStartOverrideSafeAsync(manifest.Id);
+            return BuildInstanceDto(manifest, targetDir, autoStartOverride);
         }
         finally
         {

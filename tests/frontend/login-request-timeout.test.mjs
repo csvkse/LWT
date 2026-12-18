@@ -13,8 +13,13 @@ async function loadClient(fetch) {
   const source = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/api/client.js', import.meta.url), 'utf8');
   const client = new vm.SourceTextModule(source, { context });
   await client.link(specifier => {
-    if (specifier.endsWith('config.js')) return new vm.SyntheticModule(['API_BASE', 'LS_KEYS'], function () {
-      this.setExport('API_BASE', ''); this.setExport('LS_KEYS', { token: 'token', user: 'user' });
+    if (specifier.endsWith('config.js')) return new vm.SyntheticModule(['API_BASE', 'LS_KEYS', 'getActiveNodeRoute', 'resolveRequestPath'], function () {
+      this.setExport('API_BASE', ''); this.setExport('LS_KEYS', { token: 'token', user: 'user', activeNode: 'lwt_active_node' });
+      this.setExport('getActiveNodeRoute', () => null);
+      this.setExport('resolveRequestPath', (url) => (String(url).startsWith('/api/') ? String(url) : null));
+    }, { context });
+    if (specifier.endsWith('auth.js')) return new vm.SyntheticModule(['auth'], function () {
+      this.setExport('auth', { token: '' });
     }, { context });
     return new vm.SyntheticModule(['toast'], function () {
       this.setExport('toast', { error: message => notices.push(message) });

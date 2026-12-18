@@ -6,11 +6,22 @@ param(
     [ValidateSet("Auto", "Direct", "GitArchive", "GitPull", "Ghcr")]
     [string]$SyncMethod = "Auto",
 
-    [ValidateSet("Auto", "Ghcr", "Direct")]
+    [ValidateSet("Auto", "Ghcr", "Direct", "ReleaseBundle")]
     [string]$Source = "Auto",
 
     [switch]$FrontendOnly,
     [string]$HotUpdatePlugin = "",
+    [switch]$HotBundle,
+    [string]$HotBundlePath = "",
+    [string]$ReleaseTag = "",
+    [string]$ReleaseProxyPrefix = "",
+    [ValidateSet("Immediate", "WhenIdle", "Manual")]
+    [string]$UpdatePolicy = "Immediate",
+    [int]$IdleGraceSeconds = 30,
+    [switch]$DetachPlugins,
+    [switch]$ForceActivate,
+    [switch]$SelfUpdateRollback,
+    [switch]$RestoreDatabase,
     [switch]$SetupIncusHost,
 
     [string]$EnvFile,
@@ -18,13 +29,15 @@ param(
     [switch]$SkipDevCleanup,
     [switch]$CheckOnly,
     [switch]$Rollback,
+    [switch]$RecreateOnly,
     [switch]$PreflightCheck,
     [switch]$StartExisting,
     [ValidateSet("unless-stopped", "always", "no")]
     [string]$RestartPolicy = "unless-stopped",
     [string]$RemoteExec = "",
     [switch]$ProdForDev,
-    [switch]$IncludeProdForDev
+    [switch]$IncludeProdForDev,
+    [string]$Node = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,6 +54,36 @@ function Write-Warn([string]$msg) {
     Write-Host " [!] $msg" -ForegroundColor Yellow
 }
 
+# Resolve Windows bsdtar explicitly. A bare `tar.exe` resolves to Git for Windows'
+# GNU tar when Git's usr/bin precedes System32 in PATH; GNU tar cannot handle
+# `C:` drive paths and fails with "Cannot connect to C:".
+# Resolved lazily on first pack so modes that never pack (e.g. -CheckOnly,
+# -RemoteExec, -Rollback) do not depend on tar.exe being present.
+function Resolve-TarExe {
+    $roots = @()
+    if ($env:SystemRoot) { $roots += $env:SystemRoot }
+    if ($env:windir -and ($roots -notcontains $env:windir)) { $roots += $env:windir }
+    foreach ($root in $roots) {
+        $candidates = @()
+        # 32-bit PowerShell redirects System32 to SysWOW64; Sysnative reaches real System32.
+        if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+            $candidates += (Join-Path $root 'Sysnative\tar.exe')
+        }
+        $candidates += (Join-Path $root 'System32\tar.exe')
+        foreach ($candidate in $candidates) {
+            if (Test-Path -LiteralPath $candidate) { return $candidate }
+        }
+    }
+    $cmd = Get-Command 'tar.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
+    throw "No usable tar.exe found. Expected Windows bsdtar under System32."
+}
+$script:ResolvedTarExe = $null
+function Get-TarExe {
+    if (-not $script:ResolvedTarExe) { $script:ResolvedTarExe = Resolve-TarExe }
+    return $script:ResolvedTarExe
+}
+
 # Resolve the deployment mode before selecting its credential file.
 if ($ProdForDev) {
     $Mode = 'Official'
@@ -49,8 +92,83 @@ if ($ProdForDev) {
 }
 if (-not $EnvFile) {
     if ($ProdForDev) {
-        $prodForDevEnv = Join-Path $PSScriptRoot "../env/.envprodfordev"
-        $EnvFile = if (Test-Path $prodForDevEnv) { $prodForDevEnv } else { Join-Path $PSScriptRoot "../env/.envdev" }
+        $envDir = Join-Path $PSScriptRoot "../env"
+        $defaultProdForDevEnv = Join-Path $envDir ".envprodfordev"
+        $discoveredEnvFiles = @()
+        if (Test-Path $defaultProdForDevEnv) {
+            $discoveredEnvFiles += [PSCustomObject]@{ Label = "default"; Path = (Resolve-Path $defaultProdForDevEnv).Path }
+        }
+        $extraNodeFiles = Get-ChildItem -Path $envDir -Filter ".envprodfordev.*" -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like ".envprodfordev.*" -and $_.Name.Length -gt ".envprodfordev.".Length -and $_.Name -notmatch '\.(bak|backup|example|sample|tmp)$' } |
+            Sort-Object Name
+        foreach ($nf in $extraNodeFiles) {
+            $nodeSuffixName = $nf.Name.Substring(".envprodfordev.".Length)
+            if (-not [string]::IsNullOrWhiteSpace($nodeSuffixName)) {
+                $discoveredEnvFiles += [PSCustomObject]@{ Label = $nodeSuffixName; Path = $nf.FullName }
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($Node)) {
+            $reqNode = $Node.Trim()
+            if ($reqNode -ieq "all") {
+                if ($discoveredEnvFiles.Count -eq 0) {
+                    throw "'-Node all' requested, but no env/.envprodfordev* files found in $envDir."
+                }
+                Write-Step "Multi-node fan-out enabled for ProdForDev ($($discoveredEnvFiles.Count) node(s): $(($discoveredEnvFiles | ForEach-Object { $_.Label }) -join ', '))"
+                $nodeResults = @()
+                $failedNodes = @()
+                foreach ($entry in $discoveredEnvFiles) {
+                    Write-Step "========== [ProdForDev Node: $($entry.Label)] ($(Split-Path -Leaf $entry.Path)) =========="
+                    $forwardParams = @{}
+                    foreach ($kv in $PSBoundParameters.GetEnumerator()) {
+                        if ($kv.Key -eq 'Node' -or $kv.Key -eq 'EnvFile') { continue }
+                        $forwardParams[$kv.Key] = $kv.Value
+                    }
+                    $forwardParams['EnvFile'] = $entry.Path
+                    if ($entry.Label -ne "default") { $forwardParams['Node'] = $entry.Label }
+                    try {
+                        & $PSCommandPath @forwardParams
+                        $nodeResults += [PSCustomObject]@{ Node = $entry.Label; File = (Split-Path -Leaf $entry.Path); Status = 'OK'; Error = '' }
+                    } catch {
+                        $errMsg = $_.Exception.Message
+                        Write-Warn "[Node $($entry.Label)] Failed: $errMsg"
+                        $nodeResults += [PSCustomObject]@{ Node = $entry.Label; File = (Split-Path -Leaf $entry.Path); Status = 'FAILED'; Error = $errMsg }
+                        $failedNodes += $entry.Label
+                    }
+                }
+                Write-Step "Multi-node execution summary:"
+                foreach ($r in $nodeResults) {
+                    if ($r.Status -eq 'OK') {
+                        Write-Success "Node $($r.Node) ($($r.File)): OK"
+                    } else {
+                        Write-Warn "Node $($r.Node) ($($r.File)): FAILED - $($r.Error)"
+                    }
+                }
+                if ($failedNodes.Count -gt 0) {
+                    throw "Multi-node operation failed on node(s): $($failedNodes -join ', ')"
+                }
+                return
+            }
+
+            $candidateNodeFile = Join-Path $envDir ".envprodfordev.$reqNode"
+            if (Test-Path $candidateNodeFile) {
+                $EnvFile = $candidateNodeFile
+            } elseif (($reqNode -ieq "default") -and (Test-Path $defaultProdForDevEnv)) {
+                $EnvFile = $defaultProdForDevEnv
+            } elseif (Test-Path $defaultProdForDevEnv) {
+                $defaultRaw = Get-Content $defaultProdForDevEnv -Raw -Encoding UTF8
+                if ($defaultRaw -match "(?m)^DEPLOY_HOST=.*\.$([regex]::Escape($reqNode))\s*$") {
+                    $EnvFile = $defaultProdForDevEnv
+                }
+            }
+            if (-not $EnvFile) {
+                $availLabels = @($discoveredEnvFiles | ForEach-Object { $_.Label })
+                $availText = if ($availLabels.Count -gt 0) { " Available: $($availLabels -join ', ')." } else { "" }
+                throw "ProdForDev node '$reqNode' config not found (expected env/.envprodfordev.$reqNode).$availText"
+            }
+        } else {
+            $EnvFile = if (Test-Path $defaultProdForDevEnv) { $defaultProdForDevEnv } else { Join-Path $PSScriptRoot "../env/.envdev" }
+        }
     } else {
         $configName = if ($Mode -eq 'Dev') { '.envdev' } else { '.envprod' }
         $EnvFile = Join-Path $PSScriptRoot "../env/$configName"
@@ -105,6 +223,14 @@ foreach ($line in $lines) {
     }
 }
 
+$activeNode = if (-not [string]::IsNullOrWhiteSpace($Node)) {
+    $Node.Trim()
+} elseif ($ProdForDev -and (Split-Path -Leaf $resolvedEnvPath) -match '^\.envprodfordev\.(.+)$') {
+    $matches[1]
+} else {
+    ""
+}
+
 $deployHost = $envMap["DEPLOY_HOST"]
 $deployPort = if ($envMap["DEPLOY_PORT"]) { [int]$envMap["DEPLOY_PORT"] } else { 22 }
 $deployUser = if ($envMap["DEPLOY_USER"]) { $envMap["DEPLOY_USER"] } else { "root" }
@@ -141,7 +267,8 @@ if ($Mode -eq "Dev") {
         $devWorkdir = "/opt/lwt-prodfordev"
         $webBaseUrl = if ($envMap["WEB_BASE_URL"] -and $envMap["WEB_BASE_URL"] -notmatch ':5270/?$') { $envMap["WEB_BASE_URL"] } else { "http://${deployHost}:${webPort}/" }
         $devWebUrl = $webBaseUrl
-        $adapterTag = "OfficialProductionFsmAdapter [ProdForDev / 正式开发用]"
+        $nodeSuffix = if (-not [string]::IsNullOrWhiteSpace($activeNode)) { " / Node:$activeNode" } else { "" }
+        $adapterTag = "OfficialProductionFsmAdapter [ProdForDev / 正式开发用$nodeSuffix]"
     } else {
         $devPort = $webPort
         $devImage = "${containerName}:official"
@@ -176,22 +303,126 @@ try {
         return $str.Trim()
     }
 
-    function Invoke-RemoteSsh([string]$cmd) {
-        $cleanCmd = $cmd.Replace("`r`n", "`n")
-        $sshArgs = @(
+    # Quote one argument for a Windows command line (MSVC CRT rules) so
+    # Start-Process passes the remote command to ssh.exe as a single argv element.
+    function ConvertTo-WindowsArgument([string]$arg) {
+        if ($null -eq $arg -or $arg -eq '') { return '""' }
+        if ($arg -notmatch '[\s"]') { return $arg }
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append('"')
+        $slashes = 0
+        foreach ($ch in $arg.ToCharArray()) {
+            if ($ch -eq '\') { $slashes++; continue }
+            if ($ch -eq '"') {
+                [void]$sb.Append('\', ($slashes * 2) + 1)
+                [void]$sb.Append('"')
+                $slashes = 0
+            } else {
+                if ($slashes -gt 0) { [void]$sb.Append('\', $slashes); $slashes = 0 }
+                [void]$sb.Append($ch)
+            }
+        }
+        if ($slashes -gt 0) { [void]$sb.Append('\', $slashes * 2) }
+        [void]$sb.Append('"')
+        return $sb.ToString()
+    }
+
+    # Transient SSH connection drops (e.g. `kex_exchange_identification: Connection
+    # closed by remote host` seen once right after several rapid connections) are
+    # retried with exponential backoff. Chosen over Connection multiplexing
+    # (ControlMaster) and full batching: smallest change, success path unchanged,
+    # and streaming transfers still need their own connection.
+    $script:TransientSshPattern = 'kex_exchange_identification|Connection closed by remote host|Connection reset by peer|Broken pipe|Connection timed out|Operation timed out|banner exchange'
+    $script:MaxSshAttempts = 3
+
+    function Get-SshCommonArgs {
+        return @(
             "-i", $tempKeyPath,
-            "-p", $deployPort,
+            "-p", "$deployPort",
             "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null",
             "-o", "LogLevel=ERROR",
-            "$deployUser@$deployHost",
-            $cleanCmd
+            "-o", "ConnectTimeout=15",
+            "-o", "ServerAliveInterval=10",
+            "-o", "ServerAliveCountMax=3"
         )
-        $output = & ssh @sshArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "SSH command failed with exit code $($LASTEXITCODE): $cmd"
+    }
+
+    # Retry policy:
+    #   Retry (default) : read-only / idempotent remote calls — checks, docker ps/inspect/images,
+    #                     file/URL reads, mkdir -p, chmod, docker pull/build, prune.
+    #   -NoRetry        : side-effecting calls whose blind replay changes state or fails — docker run
+    #                     --name / docker rm / docker tag swaps, tar stream extraction, and POSTs
+    #                     (SelfUpdate rollback/stage-release/stage-local/activate, plugin Restart).
+    # Only transient transport errors matching $script:TransientSshPattern are retried (max 3).
+    function Invoke-SshWithRetry {
+        param(
+            [string]$label,
+            [scriptblock]$action,
+            [switch]$NoRetry
+        )
+        for ($attempt = 1; $attempt -le $script:MaxSshAttempts; $attempt++) {
+            try {
+                return (& $action)
+            } catch {
+                $msg = $_.Exception.Message
+                if ($NoRetry -or $attempt -ge $script:MaxSshAttempts -or ($msg -notmatch $script:TransientSshPattern)) { throw }
+                $delay = [int][Math]::Pow(2, $attempt)
+                Write-Warn "[SSH retry $attempt/$($script:MaxSshAttempts - 1)] $label failed transiently ($msg); retrying in ${delay}s..."
+                Start-Sleep -Seconds $delay
+            }
         }
-        return (Clean-SshOutput $output)
+    }
+
+    function Invoke-SshStream([string]$bundlePath, [string]$remoteCommand, [string]$label = "SSH stream") {
+        # Tar stream extraction is not replay-safe: disable retry.
+        Invoke-SshWithRetry -label $label -NoRetry -action {
+            $tempOut = [System.IO.Path]::GetTempFileName()
+            $tempErr = [System.IO.Path]::GetTempFileName()
+            try {
+                $streamArgs = @(Get-SshCommonArgs) + @("$deployUser@$deployHost", $remoteCommand)
+                $proc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs -RedirectStandardInput $bundlePath -RedirectStandardOutput $tempOut -RedirectStandardError $tempErr -NoNewWindow -Wait -PassThru
+                if ($proc.ExitCode -ne 0) {
+                    $stdout = Get-Content -LiteralPath $tempOut -Raw -ErrorAction SilentlyContinue
+                    $stderr = Get-Content -LiteralPath $tempErr -Raw -ErrorAction SilentlyContinue
+                    $detail = Clean-SshOutput (($stdout, $stderr) -join "`n")
+                    throw "$label failed with exit code $($proc.ExitCode): $detail"
+                }
+            }
+            finally {
+                foreach ($f in @($tempOut, $tempErr)) {
+                    if ($f -and (Test-Path $f)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        }
+    }
+
+    function Invoke-RemoteSsh([string]$cmd, [switch]$NoRetry) {
+        $cleanCmd = $cmd.Replace("`r`n", "`n")
+        return Invoke-SshWithRetry -label "remote ssh: $cleanCmd" -NoRetry:$NoRetry -action {
+            $tempOut = [System.IO.Path]::GetTempFileName()
+            $tempErr = [System.IO.Path]::GetTempFileName()
+            try {
+                $sshArgs = @(Get-SshCommonArgs) + @("$deployUser@$deployHost", $cleanCmd)
+                $argLine = ($sshArgs | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join ' '
+                $proc = Start-Process -FilePath "ssh" -ArgumentList $argLine -RedirectStandardOutput $tempOut -RedirectStandardError $tempErr -NoNewWindow -Wait -PassThru
+                # stdout-only return value; stderr is kept separately for error detail and
+                # transient-error classification so callers parsing stdout (e.g. docker images -q)
+                # are never polluted.
+                $stdout = Get-Content -LiteralPath $tempOut -Raw -ErrorAction SilentlyContinue
+                $stderr = Get-Content -LiteralPath $tempErr -Raw -ErrorAction SilentlyContinue
+                if ($proc.ExitCode -ne 0) {
+                    $detail = Clean-SshOutput (($stdout, $stderr) -join "`n")
+                    throw "SSH command failed with exit code $($proc.ExitCode): $cleanCmd :: $detail"
+                }
+                return (Clean-SshOutput $stdout)
+            }
+            finally {
+                foreach ($f in @($tempOut, $tempErr)) {
+                    if ($f -and (Test-Path $f)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        }
     }
 
     # Runs a shell script on the remote host.
@@ -210,40 +441,34 @@ try {
     # session prints `\e]133;C\a`. scp.exe parses that line as its protocol
     # header and aborts with `Received message too long`. Redirecting to files
     # (not pipes) on the .NET side also avoids the two-stream read deadlock.
-    function Invoke-RemoteScriptText([string]$scriptText, [string[]]$arguments = @()) {
+    function Invoke-RemoteScriptText([string]$scriptText, [string[]]$arguments = @(), [switch]$NoRetry) {
         $normalized = $scriptText.Replace("`r`n", "`n")
         if (-not $normalized.EndsWith("`n")) { $normalized += "`n" }
         $argLine = if ($arguments.Count -gt 0) { " $($arguments -join ' ')" } else { "" }
-        $tempLocal = [System.IO.Path]::GetTempFileName()
-        $tempOut = [System.IO.Path]::GetTempFileName()
-        $tempErr = [System.IO.Path]::GetTempFileName()
-        try {
-            [System.IO.File]::WriteAllText($tempLocal, $normalized, [System.Text.UTF8Encoding]::new($false))
-            $streamArgs = @(
-                "-i", $tempKeyPath,
-                "-p", "$deployPort",
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "UserKnownHostsFile=/dev/null",
-                "-o", "LogLevel=ERROR",
-                "$deployUser@$deployHost",
-                "sh -s --$argLine"
-            )
-            $proc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs `
-                -RedirectStandardInput $tempLocal `
-                -RedirectStandardOutput $tempOut `
-                -RedirectStandardError $tempErr `
-                -NoNewWindow -Wait -PassThru
-            $stdout = Get-Content -LiteralPath $tempOut -Raw -ErrorAction SilentlyContinue
-            $stderr = Get-Content -LiteralPath $tempErr -Raw -ErrorAction SilentlyContinue
-            if ($proc.ExitCode -ne 0) {
-                $detail = Clean-SshOutput (($stdout, $stderr) -join "`n")
-                throw "Remote script failed with exit code $($proc.ExitCode): $detail"
+        return Invoke-SshWithRetry -label "remote script" -NoRetry:$NoRetry -action {
+            $tempLocal = [System.IO.Path]::GetTempFileName()
+            $tempOut = [System.IO.Path]::GetTempFileName()
+            $tempErr = [System.IO.Path]::GetTempFileName()
+            try {
+                [System.IO.File]::WriteAllText($tempLocal, $normalized, [System.Text.UTF8Encoding]::new($false))
+                $streamArgs = @(Get-SshCommonArgs) + @("$deployUser@$deployHost", "sh -s --$argLine")
+                $proc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs `
+                    -RedirectStandardInput $tempLocal `
+                    -RedirectStandardOutput $tempOut `
+                    -RedirectStandardError $tempErr `
+                    -NoNewWindow -Wait -PassThru
+                $stdout = Get-Content -LiteralPath $tempOut -Raw -ErrorAction SilentlyContinue
+                $stderr = Get-Content -LiteralPath $tempErr -Raw -ErrorAction SilentlyContinue
+                if ($proc.ExitCode -ne 0) {
+                    $detail = Clean-SshOutput (($stdout, $stderr) -join "`n")
+                    throw "Remote script failed with exit code $($proc.ExitCode): $detail"
+                }
+                return (Clean-SshOutput $stdout)
             }
-            return (Clean-SshOutput $stdout)
-        }
-        finally {
-            foreach ($f in @($tempLocal, $tempOut, $tempErr)) {
-                if ($f -and (Test-Path $f)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+            finally {
+                foreach ($f in @($tempLocal, $tempOut, $tempErr)) {
+                    if ($f -and (Test-Path $f)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+                }
             }
         }
     }
@@ -330,7 +555,24 @@ try {
             }
         }
         $extraMountStr = if ($extraMounts.Count -gt 0) { " $($extraMounts -join ' ')" } else { '' }
-        return "docker run -d --pull=never --name $containerName $labels --restart $RestartPolicy --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun $network -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost} -v /var/run/docker.sock:/var/run/docker.sock -v ${dataVolume}:/app/data $assets $($hostVolumes -join ' ')$extraMountStr -v /usr/local/bin:/usr/local/bin:ro $image"
+        $proxyEnvs = @()
+        $httpProxyVal = if ($envMap['HTTP_PROXY']) { $envMap['HTTP_PROXY'] } else { $envMap['http_proxy'] }
+        $httpsProxyVal = if ($envMap['HTTPS_PROXY']) { $envMap['HTTPS_PROXY'] } else { $envMap['https_proxy'] }
+        $noProxyVal = if ($envMap['NO_PROXY']) { $envMap['NO_PROXY'] } else { $envMap['no_proxy'] }
+        if ($httpProxyVal) {
+            $proxyEnvs += "-e HTTP_PROXY=$httpProxyVal -e http_proxy=$httpProxyVal"
+        }
+        if ($httpsProxyVal) {
+            $proxyEnvs += "-e HTTPS_PROXY=$httpsProxyVal -e https_proxy=$httpsProxyVal"
+        }
+        if ($httpProxyVal -or $httpsProxyVal) {
+            if (-not $noProxyVal) {
+                $noProxyVal = 'localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16'
+            }
+            $proxyEnvs += "-e NO_PROXY=$noProxyVal -e no_proxy=$noProxyVal"
+        }
+        $proxyEnvStr = if ($proxyEnvs.Count -gt 0) { " $($proxyEnvs -join ' ')" } else { '' }
+        return "docker run -d --pull=never --name $containerName $labels --restart $RestartPolicy --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun $network -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost}$proxyEnvStr -v /var/run/docker.sock:/var/run/docker.sock -v ${dataVolume}:/app/data $assets $($hostVolumes -join ' ')$extraMountStr -v /usr/local/bin:/usr/local/bin:ro $image"
     }
 
     function Wait-ContainerHealth([int]$timeoutSeconds) {
@@ -436,8 +678,8 @@ incus version
             throw "Rollback image ${containerName}:previous does not exist on remote host! Cannot perform automated rollback."
         }
         Initialize-ContainerMounts
-        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
-        Invoke-RemoteSsh (New-ContainerRunCommand "${containerName}:previous")
+        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true" -NoRetry
+        Invoke-RemoteSsh (New-ContainerRunCommand "${containerName}:previous") -NoRetry
         Write-Success "Rollback container launched. Verifying health..."
         if (-not (Wait-ContainerHealth 45)) {
             throw "Rollback container $containerName failed its health check on port $devPort."
@@ -446,7 +688,24 @@ incus version
         return
     }
 
-    if ($PreflightCheck -or ($Mode -eq "Official" -and -not $CheckOnly -and -not $RemoteExec -and -not $Rollback -and -not $FrontendOnly)) {
+    if ($RecreateOnly) {
+        Write-Step "[RecreateOnly] Recreating container $containerName from existing image $devImage..."
+        $curImg = (Invoke-RemoteSsh "docker images -q $devImage 2>/dev/null || true").Trim()
+        if (-not $curImg) {
+            throw "Existing image $devImage does not exist on remote host!"
+        }
+        Initialize-ContainerMounts
+        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true" -NoRetry
+        Invoke-RemoteSsh (New-ContainerRunCommand $devImage) -NoRetry
+        Write-Success "Container recreated. Verifying health..."
+        if (-not (Wait-ContainerHealth 45)) {
+            throw "Recreated container $containerName failed its health check on port $devPort."
+        }
+        Write-Success "Container healthy: $devWebUrl"
+        return
+    }
+
+    if ($PreflightCheck -or ($Mode -eq "Official" -and -not $CheckOnly -and -not $RemoteExec -and -not $Rollback -and -not $FrontendOnly -and -not $SelfUpdateRollback -and $Source -ne "ReleaseBundle")) {
         Write-Step "[Preflight Check] Validating security gate and local credentials..."
         if (Get-Command "node" -ErrorAction SilentlyContinue) {
             $secOutput = & node .githooks/security-gate.cjs --staged 2>&1
@@ -459,6 +718,274 @@ incus version
     }
 
     # =========================================================================
+    # Fast In-Container SelfUpdate Channels: -SelfUpdateRollback / -Source ReleaseBundle / -HotBundle
+    # =========================================================================
+    if ($SelfUpdateRollback -or $HotBundle -or ($Source -eq "ReleaseBundle")) {
+        $containerRunning = (Invoke-RemoteSsh "docker ps -q --filter name=^/${containerName}$").Trim()
+        if (-not $containerRunning) {
+            throw "Container $containerName is not running. SelfUpdate fast channel requires a running container."
+        }
+
+        function Invoke-SelfUpdateApi([string]$Method, [string]$Path, [string]$BodyJson = "{}") {
+            $bodyB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($BodyJson))
+            $envPwd = if ($envMap.ContainsKey("WEB_ADMIN_PASSWORD")) { $envMap["WEB_ADMIN_PASSWORD"] } else { "" }
+            $envPwdB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($envPwd))
+            $apiScript = @"
+python3 - << 'EOF'
+import base64, json, subprocess, urllib.request, urllib.error
+
+container = '${containerName}'
+port = '${devPort}'
+method = '${Method}'
+path = '${Path}'
+body_bytes = base64.b64decode('${bodyB64}')
+env_pwd = base64.b64decode('${envPwdB64}').decode('utf-8').strip()
+
+passwords = []
+if env_pwd:
+    passwords.append(env_pwd)
+try:
+    raw_admin = subprocess.check_output(['docker', 'exec', container, 'cat', '/app/data/admin.json'], stderr=subprocess.DEVNULL).decode('utf-8')
+    admin_obj = json.loads(raw_admin)
+    gen_pwd = (admin_obj.get('generatedPassword') or '').strip()
+    if gen_pwd and gen_pwd not in passwords:
+        passwords.append(gen_pwd)
+except Exception:
+    pass
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+token = None
+last_auth_err = 'no password candidate'
+for pwd in passwords:
+    try:
+        req = urllib.request.Request(
+            f'http://127.0.0.1:{port}/api/Auth/Login',
+            data=json.dumps({'userName': 'admin', 'password': pwd}).encode('utf-8'),
+            headers={'Content-Type': 'application/json'}
+        )
+        with opener.open(req, timeout=15) as resp:
+            token = json.loads(resp.read().decode('utf-8')).get('token')
+            if token:
+                break
+    except Exception as ex:
+        last_auth_err = str(ex)
+
+if not token:
+    raise SystemExit(f'AUTH_FAILED: {last_auth_err}')
+
+headers = {'Authorization': 'Bearer ' + token}
+data = None
+if method.upper() != 'GET':
+    headers['Content-Type'] = 'application/json'
+    data = body_bytes
+
+req = urllib.request.Request(f'http://127.0.0.1:{port}{path}', data=data, headers=headers, method=method.upper())
+try:
+    with opener.open(req, timeout=300) as resp:
+        print(resp.read().decode('utf-8'))
+except urllib.error.HTTPError as he:
+    err_body = he.read().decode('utf-8', errors='replace')
+    raise SystemExit(f'HTTP_{he.code}: {err_body}')
+EOF
+"@
+            $rawResp = (Invoke-RemoteScriptText $apiScript -NoRetry:($Method -ne "GET")).Trim()
+            if (-not $rawResp) { return $null }
+            return ($rawResp | ConvertFrom-Json)
+        }
+
+        function Wait-SelfUpdateHealth([int]$TimeoutSeconds = 35) {
+            Write-Step "Waiting for $containerName /health after in-container switch (timeout ${TimeoutSeconds}s)..."
+            Start-Sleep -Seconds 2
+            $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+            while ((Get-Date) -lt $deadline) {
+                $code = (Invoke-RemoteSsh "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${devPort}/health 2>/dev/null || echo 000").Trim()
+                if ($code -eq "200") {
+                    Write-Success "Health check passed (HTTP 200) on http://${deployHost}:${devPort}/health"
+                    return $true
+                }
+                Start-Sleep -Seconds 1
+            }
+            throw "Container $containerName did not become healthy within ${TimeoutSeconds}s after SelfUpdate switch."
+        }
+
+        $statusObj = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
+        Write-Host "Target SelfUpdate status: version=$($statusObj.currentVersion), arch=$($statusObj.arch), libc=$($statusObj.libc), runtime=$($statusObj.runtimeMode), launcherActive=$($statusObj.launcherActive), slot=$($statusObj.runningSlotId)" -ForegroundColor DarkCyan
+
+        if ($SelfUpdateRollback) {
+            Write-Step "Triggering fast in-container rollback on $containerName (restoreDatabase=$($RestoreDatabase.IsPresent), force=$($ForceActivate.IsPresent))..."
+            $rbPayload = @{
+                restoreDatabase = $RestoreDatabase.IsPresent
+                force = $ForceActivate.IsPresent
+            } | ConvertTo-Json -Compress
+            $rbRes = Invoke-SelfUpdateApi "POST" "/api/SelfUpdate/rollback" $rbPayload
+            if (-not $rbRes.success) {
+                throw "SelfUpdate rollback failed: $($rbRes.message)"
+            }
+            Write-Success "Rollback accepted: $($rbRes.message)"
+            if ($rbRes.stopping) {
+                Wait-SelfUpdateHealth 35 | Out-Null
+                $afterStatus = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
+                Write-Success "Active slot after rollback: $($afterStatus.runningSlotId) (version=$($afterStatus.currentVersion))"
+            }
+            return
+        }
+
+        if ($Source -eq "ReleaseBundle") {
+            if (-not $statusObj.launcherActive) {
+                throw "Container $containerName is not running under lwt-launcher yet. Perform one base image upgrade first (e.g. -Mode $Mode$(if ($ProdForDev) { ' -ProdForDev' }) -Source Direct) to enable container-internal ReleaseBundle upgrades."
+            }
+            Write-Step "Staging GitHub Release bundle inside $containerName (tag=$(if ($ReleaseTag) { $ReleaseTag } else { 'latest' }), policy=$UpdatePolicy)..."
+            $relPayload = @{
+                tag = if ($ReleaseTag) { $ReleaseTag } else { $null }
+                proxyPrefix = if ($ReleaseProxyPrefix) { $ReleaseProxyPrefix } else { $null }
+                policy = $UpdatePolicy
+                idleGraceSeconds = $IdleGraceSeconds
+                autoApplyHotLayers = $true
+                detachPlugins = $DetachPlugins.IsPresent
+            } | ConvertTo-Json -Compress
+            $stageRes = Invoke-SelfUpdateApi "POST" "/api/SelfUpdate/stage-release" $relPayload
+            if (-not $stageRes.success) {
+                throw "StageRelease failed: $($stageRes.message)"
+            }
+            Write-Success "Release staged: layer=$($stageRes.layer), slot=$($stageRes.slotId), appliedHot=$($stageRes.appliedHot), requiresRestart=$($stageRes.requiresRestart)"
+            if ($stageRes.requiresRestart -and $UpdatePolicy -eq "Immediate") {
+                Write-Step "Activating slot $($stageRes.slotId) (detachPlugins=$($DetachPlugins.IsPresent), force=$($ForceActivate.IsPresent))..."
+                $actPayload = @{
+                    slotId = $stageRes.slotId
+                    force = $ForceActivate.IsPresent
+                    policy = "Immediate"
+                    idleGraceSeconds = $IdleGraceSeconds
+                    detachPlugins = $DetachPlugins.IsPresent
+                } | ConvertTo-Json -Compress
+                $actRes = Invoke-SelfUpdateApi "POST" "/api/SelfUpdate/activate" $actPayload
+                if (-not $actRes.success) {
+                    throw "Activate failed: $($actRes.message)"
+                }
+                if ($actRes.stopping) {
+                    Wait-SelfUpdateHealth 35 | Out-Null
+                    $afterStatus = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
+                    Write-Success "In-container ReleaseBundle upgrade complete! Slot=$($afterStatus.runningSlotId), Version=$($afterStatus.currentVersion), Zero container recreation."
+                } else {
+                    Write-Warn "Activation deferred: $($actRes.message)"
+                }
+            } elseif ($stageRes.requiresRestart) {
+                Write-Success "Update staged as pending ($UpdatePolicy, idleGrace=${IdleGraceSeconds}s). Active workloads: $($statusObj.workloads.totalActive)."
+            }
+            return
+        }
+
+        if ($HotBundle) {
+            if (-not $statusObj.launcherActive) {
+                throw "Container $containerName is not running under lwt-launcher yet. Perform one base image upgrade first (e.g. -Mode $Mode$(if ($ProdForDev) { ' -ProdForDev' }) -Source Direct) to enable -HotBundle."
+            }
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $candidateId = "cli-" + (Get-Date -Format "yyyyMMddHHmmss")
+            $tempStageRoot = Join-Path ([System.IO.Path]::GetTempPath()) "lwt-hotbundle-$candidateId"
+            $tarBundlePath = Join-Path ([System.IO.Path]::GetTempPath()) "lwt-hotbundle-$candidateId.tar.gz"
+            try {
+                New-Item -ItemType Directory -Path $tempStageRoot -Force | Out-Null
+                if (-not [string]::IsNullOrWhiteSpace($HotBundlePath)) {
+                    if (-not (Test-Path $HotBundlePath)) {
+                        throw "Specified -HotBundlePath does not exist: $HotBundlePath"
+                    }
+                    Write-Step "Packing pre-built HotBundle from $HotBundlePath..."
+                    & (Get-TarExe) -czf $tarBundlePath -C $HotBundlePath .
+                    if ($LASTEXITCODE -ne 0) { throw "Failed to pack HotBundlePath" }
+                } else {
+                    if ($statusObj.runtimeMode -ne "jit" -and $Mode -ne "Dev" -and -not $ProdForDev) {
+                        throw "Target container $containerName runs in '$($statusObj.runtimeMode)' (AOT) mode. For AOT containers, use '-Source ReleaseBundle' (GitHub Release) or pass a pre-built musl/glibc bundle directory via '-HotBundlePath <dir>'."
+                    }
+                    Write-Step "Building local JIT HotBundle (Release, no-AOT) for $containerName ($($statusObj.arch)/$($statusObj.libc))..."
+                    $binOut = Join-Path $tempStageRoot "bin"
+                    $wwwOut = Join-Path $tempStageRoot "wwwroot"
+                    & dotnet publish "src/LinuxWebTool.WebHost/LinuxWebTool.WebHost.csproj" -c Release -o $binOut /p:PublishAot=false /p:CompressionEnabled=false --nologo
+                    if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for HotBundle" }
+                    Copy-Item -Path "src/LinuxWebTool.WebHost/wwwroot" -Destination $wwwOut -Recurse -Force
+                    $gitCommit = try { (& git rev-parse --short HEAD 2>$null).Trim() } catch { "local" }
+                    $manifestObj = @{
+                        schemaVersion = 1
+                        version = "local-$gitCommit-$candidateId"
+                        commit = $gitCommit
+                        buildTimeUtc = (Get-Date).ToUniversalTime().ToString("o")
+                        arch = $statusObj.arch
+                        libc = $statusObj.libc
+                        runtimeMode = "jit"
+                        entry = @{
+                            command = "/usr/share/dotnet/dotnet"
+                            args = @("LinuxWebTool.WebHost.dll")
+                        }
+                        layers = @{
+                            frontend = @{ fileCount = (Get-ChildItem -Path $wwwOut -Recurse -File).Count }
+                            backend = @{ sha256 = $gitCommit }
+                        }
+                    }
+                    $manifestJson = $manifestObj | ConvertTo-Json -Depth 6
+                    [System.IO.File]::WriteAllText((Join-Path $tempStageRoot "manifest.json"), $manifestJson, [System.Text.UTF8Encoding]::new($false))
+                    & (Get-TarExe) -czf $tarBundlePath -C $tempStageRoot .
+                    if ($LASTEXITCODE -ne 0) { throw "Failed to archive HotBundle" }
+                }
+
+                $remoteStageDir = "/tmp/lwt-hotbundle/$candidateId"
+                Write-Step "Streaming HotBundle to ${containerName}:${remoteStageDir}..."
+                Invoke-RemoteSsh "docker exec $containerName sh -c 'rm -rf $remoteStageDir && mkdir -p $remoteStageDir'"
+                Invoke-SshStream $tarBundlePath "docker exec -i $containerName tar -xzf - -C $remoteStageDir" "HotBundle stream"
+
+                # Copy container's existing liblinuxwebtool_pty.so if local Windows build did not include Linux .so
+                Invoke-RemoteSsh "docker exec $containerName sh -c 'if [ -d $remoteStageDir/bin ] && [ ! -f $remoteStageDir/bin/liblinuxwebtool_pty.so ] && [ -f /app/liblinuxwebtool_pty.so ]; then cp -f /app/liblinuxwebtool_pty.so $remoteStageDir/bin/liblinuxwebtool_pty.so; fi'"
+
+                Write-Step "Staging HotBundle via /api/SelfUpdate/stage-local (policy=$UpdatePolicy)..."
+                $localPayload = @{
+                    sourcePath = $remoteStageDir
+                    versionLabel = $candidateId
+                    policy = $UpdatePolicy
+                    idleGraceSeconds = $IdleGraceSeconds
+                    autoApplyHotLayers = $true
+                    detachPlugins = $DetachPlugins.IsPresent
+                } | ConvertTo-Json -Compress
+                $stageRes = Invoke-SelfUpdateApi "POST" "/api/SelfUpdate/stage-local" $localPayload
+                if (-not $stageRes.success) {
+                    throw "StageLocal failed: $($stageRes.message)"
+                }
+                Write-Success "HotBundle staged: layer=$($stageRes.layer), slot=$($stageRes.slotId), appliedHot=$($stageRes.appliedHot), requiresRestart=$($stageRes.requiresRestart)"
+
+                if ($stageRes.requiresRestart -and $UpdatePolicy -eq "Immediate") {
+                    Write-Step "Activating slot $($stageRes.slotId) (detachPlugins=$($DetachPlugins.IsPresent), force=$($ForceActivate.IsPresent))..."
+                    $actPayload = @{
+                        slotId = $stageRes.slotId
+                        force = $ForceActivate.IsPresent
+                        policy = "Immediate"
+                        idleGraceSeconds = $IdleGraceSeconds
+                        detachPlugins = $DetachPlugins.IsPresent
+                    } | ConvertTo-Json -Compress
+                    $actRes = Invoke-SelfUpdateApi "POST" "/api/SelfUpdate/activate" $actPayload
+                    if (-not $actRes.success) {
+                        throw "Activate failed: $($actRes.message)"
+                    }
+                    if ($actRes.stopping) {
+                        Wait-SelfUpdateHealth 35 | Out-Null
+                        $afterStatus = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
+                        $sw.Stop()
+                        Write-Success "HotBundle active in $([Math]::Round($sw.Elapsed.TotalSeconds, 1))s! Slot=$($afterStatus.runningSlotId), Version=$($afterStatus.currentVersion), Zero container recreation."
+                    } else {
+                        Write-Warn "Activation deferred: $($actRes.message)"
+                    }
+                } elseif ($stageRes.requiresRestart) {
+                    $sw.Stop()
+                    Write-Success "HotBundle queued ($UpdatePolicy, idleGrace=${IdleGraceSeconds}s) in $([Math]::Round($sw.Elapsed.TotalSeconds, 1))s."
+                } else {
+                    $sw.Stop()
+                    Write-Success "HotBundle applied with 0s downtime in $([Math]::Round($sw.Elapsed.TotalSeconds, 1))s!"
+                }
+                return
+            }
+            finally {
+                if (Test-Path $tempStageRoot) { Remove-Item $tempStageRoot -Recurse -Force -ErrorAction SilentlyContinue }
+                if (Test-Path $tarBundlePath) { Remove-Item $tarBundlePath -Force -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+
+    # =========================================================================
     # Fast Frontend HotSync Strategy (Zero-downtime wwwroot overlay)
     # =========================================================================
     if ($FrontendOnly) {
@@ -467,42 +994,28 @@ incus version
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             if (Test-Path $feBundle) { Remove-Item $feBundle -Force }
-            & tar.exe -czf $feBundle -C src/LinuxWebTool.WebHost/wwwroot .
+            & (Get-TarExe) -czf $feBundle -C src/LinuxWebTool.WebHost/wwwroot .
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path $feBundle)) {
                 throw "Failed to create frontend bundle at $feBundle"
             }
 
             # 1. 同步到远程宿主机工作区
             Invoke-RemoteSsh "mkdir -p $devWorkdir/src/LinuxWebTool.WebHost/wwwroot"
-            $feStreamArgs = @(
-                "-i", $tempKeyPath,
-                "-p", "$deployPort",
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "UserKnownHostsFile=/dev/null",
-                "-o", "LogLevel=ERROR",
-                "$deployUser@$deployHost",
-                "tar -xzf - -C $devWorkdir/src/LinuxWebTool.WebHost/wwwroot"
-            )
-            $feProc = Start-Process -FilePath "ssh" -ArgumentList $feStreamArgs -RedirectStandardInput $feBundle -NoNewWindow -Wait -PassThru
-            if ($feProc.ExitCode -ne 0) {
-                throw "Frontend host sync failed with exit code $($feProc.ExitCode)"
-            }
+            Invoke-SshStream $feBundle "tar -xzf - -C $devWorkdir/src/LinuxWebTool.WebHost/wwwroot" "Frontend host sync"
 
             # 2. 如果开发容器正在运行，直接热补丁到容器内部 /app/wwwroot（无需构建与重启）
             $containerRunning = (Invoke-RemoteSsh "docker ps -q --filter name=$containerName").Trim()
             if ($containerRunning) {
-                $containerStreamArgs = @(
-                    "-i", $tempKeyPath,
-                    "-p", "$deployPort",
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "UserKnownHostsFile=/dev/null",
-                    "-o", "LogLevel=ERROR",
-                    "$deployUser@$deployHost",
-                    "docker exec -i $containerName tar -xzf - -C /app/wwwroot"
-                )
-                $cProc = Start-Process -FilePath "ssh" -ArgumentList $containerStreamArgs -RedirectStandardInput $feBundle -NoNewWindow -Wait -PassThru
-                if ($cProc.ExitCode -ne 0) {
-                    Write-Warn "Direct container patch exited with code $($cProc.ExitCode)"
+                $containerPatched = $true
+                try {
+                    Invoke-SshStream $feBundle "docker exec -i $containerName tar -xzf - -C /app/wwwroot" "Frontend container patch"
+                } catch {
+                    $containerPatched = $false
+                    Write-Warn "Direct container patch failed: $($_.Exception.Message)"
+                }
+                if ($containerPatched) {
+                    # 若容器当前运行在 SelfUpdate 槽位或启用了 wwwroot-live，同步镜像到活跃前端目录，确保立即生效
+                    Invoke-RemoteSsh "docker exec $containerName sh -c 'for d in /app/data/runtime/wwwroot-live /app/data/runtime/current/bin/wwwroot /app/data/runtime/current/wwwroot; do if [ -d `"`$d`" ]; then cp -rf /app/wwwroot/. `"`$d`"/; fi; done'"
                 }
             }
 
@@ -570,25 +1083,13 @@ incus version
         $pluginBundle = "plugin-$HotUpdatePlugin-bundle.tar.gz"
         try {
             if (Test-Path $pluginBundle) { Remove-Item $pluginBundle -Force }
-            & tar.exe -czf $pluginBundle --exclude=.git --exclude=data --exclude=.runtime --exclude=*.tmp --exclude=*.tar.gz -C $pluginRelDir .
+            & (Get-TarExe) -czf $pluginBundle --exclude=.git --exclude=data --exclude=.runtime --exclude=*.tmp --exclude=*.tar.gz -C $pluginRelDir .
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pluginBundle)) {
                 throw "Failed to create plugin bundle at $pluginBundle"
             }
 
             Invoke-RemoteSsh "mkdir -p $devWorkdir/plugins/$HotUpdatePlugin"
-            $pluginStreamArgs = @(
-                "-i", $tempKeyPath,
-                "-p", "$deployPort",
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "UserKnownHostsFile=/dev/null",
-                "-o", "LogLevel=ERROR",
-                "$deployUser@$deployHost",
-                "tar -xzf - -C $devWorkdir/plugins/$HotUpdatePlugin"
-            )
-            $pProc = Start-Process -FilePath "ssh" -ArgumentList $pluginStreamArgs -RedirectStandardInput $pluginBundle -NoNewWindow -Wait -PassThru
-            if ($pProc.ExitCode -ne 0) {
-                throw "Plugin host sync failed with exit code $($pProc.ExitCode)"
-            }
+            Invoke-SshStream $pluginBundle "tar -xzf - -C $devWorkdir/plugins/$HotUpdatePlugin" "Plugin host sync"
             Invoke-RemoteSsh "chmod -R +x $devWorkdir/plugins/$HotUpdatePlugin 2>/dev/null || true"
 
             # 3. 检查容器运行态并执行热更新原子切替
@@ -629,7 +1130,7 @@ except Exception as ex:
     print('RELOAD_API_FALLBACK:', ex)
 EOF
 "@
-            $reloadOutput = Invoke-RemoteScriptText $reloadScript
+            $reloadOutput = Invoke-RemoteScriptText $reloadScript -NoRetry
             Write-Host "Reload API result: $reloadOutput" -ForegroundColor DarkCyan
 
             # 5. 等待微服务拉起并探活
@@ -739,25 +1240,13 @@ EOF
             Write-Step "1/4 [Dev - Direct Sync] Packaging live working tree via native tar (decoupled from Git)..."
             $localBundle = "dev-bundle-$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()).tar.gz"
             try {
-                & tar.exe -czf $localBundle --exclude=.git --exclude=bin --exclude=obj --exclude=node_modules --exclude=env --exclude=*.tmp --exclude=*.tar.gz Directory.Build.props Directory.Packages.props Dockerfile.dev src plugins
+                & (Get-TarExe) -czf $localBundle --exclude=.git --exclude=bin --exclude=obj --exclude=node_modules --exclude=env --exclude=*.tmp --exclude=*.tar.gz Directory.Build.props Directory.Packages.props Dockerfile.dev Dockerfile.prodfordev src plugins tools
                 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $localBundle)) {
                     throw "Failed to create direct workspace bundle at $localBundle"
                 }
 
                 Invoke-RemoteSsh "mkdir -p $devWorkdir"
-                $streamArgs = @(
-                    "-i", $tempKeyPath,
-                    "-p", "$deployPort",
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "UserKnownHostsFile=/dev/null",
-                    "-o", "LogLevel=ERROR",
-                    "$deployUser@$deployHost",
-                    "tar -xzf - -C $devWorkdir"
-                )
-                $streamProc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs -RedirectStandardInput $localBundle -NoNewWindow -Wait -PassThru
-                if ($streamProc.ExitCode -ne 0) {
-                    throw "Direct SSH stream extraction failed with exit code $($streamProc.ExitCode)"
-                }
+                Invoke-SshStream $localBundle "tar -xzf - -C $devWorkdir" "Direct workspace sync"
                 Invoke-RemoteSsh "chmod -R +x $devWorkdir/plugins 2>/dev/null || true"
                 Write-Success "Live workspace synchronized to $devWorkdir in <1s (Uncommitted edits included, Git decoupled)!"
             }
@@ -776,19 +1265,7 @@ EOF
                 }
 
                 Invoke-RemoteSsh "mkdir -p $devWorkdir"
-                $streamArgs = @(
-                    "-i", $tempKeyPath,
-                    "-p", "$deployPort",
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "UserKnownHostsFile=/dev/null",
-                    "-o", "LogLevel=ERROR",
-                    "$deployUser@$deployHost",
-                    "tar -xzf - -C $devWorkdir"
-                )
-                $streamProc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs -RedirectStandardInput $localBundle -NoNewWindow -Wait -PassThru
-                if ($streamProc.ExitCode -ne 0) {
-                    throw "SSH stream extraction failed with exit code $($streamProc.ExitCode)"
-                }
+                Invoke-SshStream $localBundle "tar -xzf - -C $devWorkdir" "GitArchive workspace sync"
                 Write-Success "Git HEAD bundle synchronized to $devWorkdir in <1s!"
             }
             finally {
@@ -831,8 +1308,8 @@ git -C "$devWorkdir" log -1 --oneline
 
         Write-Step "3/4 [Dev] Launching development container ($containerName on port $devPort)..."
         Initialize-ContainerMounts
-        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
-        Invoke-RemoteSsh (New-ContainerRunCommand $devImage)
+        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true" -NoRetry
+        Invoke-RemoteSsh (New-ContainerRunCommand $devImage) -NoRetry
         Write-Success "Dev container launched (Live volume mounts for wwwroot and plugins active)!"
 
         Write-Step "4/4 [Dev] Waiting for dev container health..."
@@ -915,18 +1392,19 @@ git -C "$devWorkdir" log -1 --oneline
 
     Write-Step "1/5 [Official FSM] Snapshotting current production state and previous image..."
     try {
-        $currentImg = (Invoke-RemoteSsh "docker inspect --format '{{.Image}}' $containerName 2>/dev/null || true").Trim()
-        if ($currentImg) {
-            Invoke-RemoteSsh "docker tag $currentImg ${containerName}:previous 2>/dev/null || true"
+        $snapshotOut = Invoke-RemoteSsh ("docker inspect --format '{{.Image}}' $containerName > /tmp/lwt_cur_img 2>/dev/null || true; " + "if [ -s /tmp/lwt_cur_img ]; then docker tag `$(cat /tmp/lwt_cur_img) ${containerName}:previous 2>/dev/null || true && echo TAGGED_PREVIOUS; fi; " + "docker exec $containerName cat /app/data/admin.json > /tmp/lwt_admin_backup.json 2>/dev/null || true") -NoRetry
+        if ($snapshotOut -match 'TAGGED_PREVIOUS') {
             Write-Success "Current running image tagged as ${containerName}:previous for disaster recovery!"
         }
-        Invoke-RemoteSsh "docker exec $containerName cat /app/data/admin.json > /tmp/lwt_admin_backup.json 2>/dev/null || true"
     } catch {
         Write-Warn "Snapshot notice: $($_.Exception.Message)"
     }
 
     $prodImageTag = "${containerName}:official"
 
+    if ($ProdForDev -and $effectiveProdSource -eq "Ghcr") {
+        throw "ProdForDev now uses a Debian (glibc) image built via Dockerfile.prodfordev; -Source Ghcr (Alpine/musl) is not allowed. Use -Source Direct."
+    }
     if ($effectiveProdSource -eq "Ghcr") {
         Write-Step "2/5 [Official - Ghcr] Pulling official Docker image ($dockerImage)..."
         Invoke-RemoteSsh "docker pull $dockerImage"
@@ -963,25 +1441,13 @@ git -C "$devWorkdir" log -1 --oneline
 
         $prodBundle = "prod-bundle-$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()).tar.gz"
         try {
-            & tar.exe -czf $prodBundle --exclude=.git --exclude=bin --exclude=obj --exclude=node_modules --exclude=env --exclude=*.tmp --exclude=*.tar.gz Directory.Build.props Directory.Packages.props Dockerfile.dev src plugins
+            & (Get-TarExe) -czf $prodBundle --exclude=.git --exclude=bin --exclude=obj --exclude=node_modules --exclude=env --exclude=*.tmp --exclude=*.tar.gz Directory.Build.props Directory.Packages.props Dockerfile.dev Dockerfile.prodfordev src plugins tools
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path $prodBundle)) {
                 throw "Failed to create production workspace bundle at $prodBundle"
             }
 
             Invoke-RemoteSsh "mkdir -p $devWorkdir"
-            $streamArgs = @(
-                "-i", $tempKeyPath,
-                "-p", "$deployPort",
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "UserKnownHostsFile=/dev/null",
-                "-o", "LogLevel=ERROR",
-                "$deployUser@$deployHost",
-                "tar -xzf - -C $devWorkdir"
-            )
-            $streamProc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs -RedirectStandardInput $prodBundle -NoNewWindow -Wait -PassThru
-            if ($streamProc.ExitCode -ne 0) {
-                throw "Direct SSH stream extraction failed with exit code $($streamProc.ExitCode)"
-            }
+            Invoke-SshStream $prodBundle "tar -xzf - -C $devWorkdir" "Production workspace sync"
             Invoke-RemoteSsh "chmod -R +x $devWorkdir/plugins 2>/dev/null || true"
             Write-Success "Production workspace synchronized to $devWorkdir!"
         }
@@ -1003,16 +1469,17 @@ git -C "$devWorkdir" log -1 --oneline
         } catch {}
 
         Write-Step "Building official production image ($prodImageTag) on remote host..."
-        Invoke-RemoteSsh "docker build -f $devWorkdir/Dockerfile.dev -t $prodImageTag $devWorkdir"
+        $officialDockerfile = if ($ProdForDev) { "Dockerfile.prodfordev" } else { "Dockerfile.dev" }
+        Invoke-RemoteSsh "DOCKER_BUILDKIT=1 docker build -f $devWorkdir/$officialDockerfile -t $prodImageTag $devWorkdir"
         Write-Success "Official production image built successfully (Zero downtime during build)!"
     }
 
     Write-Step "3/5 [Official Cutover] Atomic swap: Recreating production container on port $webPort..."
     Initialize-ContainerMounts
-    Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
+    Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true" -NoRetry
     $launchSucceeded = $false
     try {
-        Invoke-RemoteSsh (New-ContainerRunCommand $prodImageTag)
+        Invoke-RemoteSsh (New-ContainerRunCommand $prodImageTag) -NoRetry
         $launchSucceeded = $true
         Write-Success "New production container launched."
     } catch {
@@ -1028,8 +1495,8 @@ git -C "$devWorkdir" log -1 --oneline
         }
         Write-Warn "CRITICAL: Container failed to start or become healthy. Activating rollback to ${containerName}:previous..."
         Initialize-ContainerMounts
-        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true"
-        Invoke-RemoteSsh (New-ContainerRunCommand "${containerName}:previous")
+        Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true" -NoRetry
+        Invoke-RemoteSsh (New-ContainerRunCommand "${containerName}:previous") -NoRetry
         if (-not (Wait-ContainerHealth 45)) {
             throw "Production deployment failed and rollback to ${containerName}:previous did not become healthy."
         }
@@ -1040,8 +1507,7 @@ git -C "$devWorkdir" log -1 --oneline
 
     Write-Step "5/5 [Finalize & Hygiene] Updating tags and cleaning temporary layers..."
     try {
-        Invoke-RemoteSsh "docker tag $prodImageTag ${containerName}:latest 2>/dev/null || true"
-        Invoke-RemoteSsh "docker image prune -f >/dev/null 2>&1 || true"
+        Invoke-RemoteSsh "docker tag $prodImageTag ${containerName}:latest 2>/dev/null || true; docker image prune -f >/dev/null 2>&1 || true" -NoRetry
         Write-Success "Hygiene complete: Tagged ${containerName}:latest and purged untagged layers!"
     } catch { }
 
@@ -1051,7 +1517,9 @@ git -C "$devWorkdir" log -1 --oneline
     if (-not $ProdForDev) {
         if ($IncludeProdForDev) {
             Write-Step "[Official -> ProdForDev] Explicit -IncludeProdForDev requested: updating ProdForDev container (linuxwebtool-prodfordev)..."
-            & $PSCommandPath -Mode Official -ProdForDev -Source $effectiveProdSource -RestartPolicy $RestartPolicy
+            $pfdParams = @{ Mode = 'Official'; ProdForDev = $true; Source = 'Direct'; RestartPolicy = $RestartPolicy }
+            if (-not [string]::IsNullOrWhiteSpace($Node)) { $pfdParams['Node'] = $Node }
+            & $PSCommandPath @pfdParams
         } else {
             Write-Host " [i] ProdForDev container (linuxwebtool-prodfordev, 正式开发用) skipped by default. Pass -IncludeProdForDev or -Mode Official -ProdForDev only when explicitly requested." -ForegroundColor DarkGray
         }

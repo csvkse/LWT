@@ -48,6 +48,22 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
     {
         lock (gate) return runtimes.Values.Select(r => r.Snapshot).ToArray();
     }
+    /// <summary>同步内核 mountinfo 中各挂载点的叠挂层数（1 为正常，&gt;1 为重复叠挂异常）。</summary>
+    public void UpdateMountStackCounts(IReadOnlyDictionary<string, int> stackCountsByNormalizedPath)
+    {
+        lock (gate)
+        {
+            foreach (var r in runtimes.Values)
+            {
+                var key = MountOperationCoordinator.NormalizePath(r.Descriptor.Path);
+                var count = stackCountsByNormalizedPath.TryGetValue(key, out var observed) && observed > 0 ? observed : 1;
+                if (r.Snapshot.MountStackCount != count)
+                {
+                    r.Snapshot = r.Snapshot with { MountStackCount = count };
+                }
+            }
+        }
+    }
     public SmbMountStatus GetCachedStatus(string backend, Guid id)
     {
         lock (gate) return runtimes.TryGetValue(new(backend, id), out var r) ? r.ObservedStatus : SmbMountStatus.NotMounted;
@@ -78,10 +94,10 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
             if (runtimes.TryGetValue(descriptor.Key, out var old))
                 SystemStatusProvider.ManagedMountPoints.TryRemove(MountOperationCoordinator.NormalizePath(old.Descriptor.Path), out _);
             CancelQueued(descriptor.Key, "配置已变化，旧任务取消");
-            runtimes[descriptor.Key] = new Runtime(descriptor) { Paused = old?.Paused == true,
+            runtimes[descriptor.Key] = new Runtime(descriptor) { Paused = descriptor.UserPaused,
                 ObservedStatus = old?.ObservedStatus ?? SmbMountStatus.NotMounted };
             var updated = runtimes[descriptor.Key];
-            updated.Snapshot = updated.Snapshot with { Backend = descriptor.Key.Backend, ManagementMode = Mode(updated) };
+            updated.Snapshot = ApplyPolicy(updated.Snapshot, updated);
             Register(descriptor);
             EnqueueCheck(updated, "Configuration", DateTime.UtcNow);
         }
@@ -117,7 +133,7 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
                 var runtime = runtimes.TryGetValue(descriptor.Key, out var current) && current.Descriptor.Version > descriptor.Version
                     ? current : Ensure(descriptor);
                 descriptor = runtime.Descriptor;
-                runtime.Paused = action is "Unmount" or "Delete";
+                if (action is "Unmount" or "Delete") runtime.Paused = true;
                 if (runtime.ActiveAction == "Check") runtime.ActiveCancellation?.Cancel();
                 CancelQueued(descriptor.Key, "手动操作替代检查任务");
                 var task = new MountTaskInfo { TaskId = Guid.NewGuid(), Backend = backend, MountId = id, Action = action };
@@ -329,6 +345,7 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
             else
             {
                 lock (gate) runtime.ObservedStatus = descriptor.Status();
+                await SetUserPausedAsync(job, descriptor, runtime, paused: true);
                 Finish(runtime, job, MountHealthState.NotMounted, "已卸载，自动恢复已暂停");
             }
             return;
@@ -354,9 +371,13 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
         {
             Finish(runtime, job, status == SmbMountStatus.Mounted ? MountHealthState.Unknown : MountHealthState.NotMounted, "配置已禁用"); return;
         }
-        bool automatic;
-        lock (gate) automatic = descriptor.Enabled && descriptor.AutoMount && !runtime.Paused;
-        if (status == SmbMountStatus.NotMounted && !automatic && job.Action != "Mount")
+        bool startupAllowed, recoverAllowed;
+        lock (gate)
+        {
+            startupAllowed = MountPolicy.CanAutoMountFromNotMounted(descriptor, runtime.Paused);
+            recoverAllowed = MountPolicy.CanRecoverMounted(descriptor, runtime.Paused);
+        }
+        if (status == SmbMountStatus.NotMounted && !startupAllowed && job.Action != "Mount")
         {
             Finish(runtime, job, MountHealthState.NotMounted, "未挂载"); return;
         }
@@ -372,38 +393,28 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
         }
         if (status == SmbMountStatus.Mounted)
         {
-            var startupSmb = job.Trigger == "Startup" && job.Action == "Check" && descriptor.Key.Backend == "smb" && automatic;
-            var startupIdentity = startupSmb ? SmbMountService.ReadIdentity(descriptor.Path) : null;
-            if (startupSmb)
-                logger.LogInformation("SMB startup rebuild CorrelationId={CorrelationId} MountId={MountId} Identity={Identity} Reason=StartupPolicy SkipExistingAccessProbe=True",
-                    job.CorrelationId, descriptor.Key.Id, startupIdentity);
-            if (startupSmb)
+            // 启动时已挂载的会话走正常健康验证，不再无条件重建/卸载健康挂载。
+            var verified = await Measure("ExistingAccess", () => descriptor.Verify(ct));
+            ct.ThrowIfCancellationRequested();
+            if (verified.Kind == MountFailureKind.PermissionDenied) { Failed(job, verified); return; }
+            if (verified.Success)
             {
-                if (startupIdentity is null || SmbMountService.ReadIdentity(descriptor.Path) != startupIdentity)
-                {
-                    Failed(job, new(false, MountFailureKind.Conflict, "启动重建时挂载身份变化，停止操作")); return;
-                }
+                if (job.Action == "Mount") await SetUserPausedAsync(job, descriptor, runtime, paused: false);
+                Finish(runtime, job, MountHealthState.Healthy, "现有挂载访问验证通过，本轮未重新挂载"); return;
             }
-            else
+            int failures;
+            lock (gate)
             {
-                var verified = await Measure("ExistingAccess", () => descriptor.Verify(ct));
-                ct.ThrowIfCancellationRequested();
-                if (verified.Kind == MountFailureKind.PermissionDenied) { Failed(job, verified); return; }
-                if (verified.Success) { Finish(runtime, job, MountHealthState.Healthy, "现有挂载访问验证通过，本轮未重新挂载"); return; }
-                int failures;
-                lock (gate)
-                {
-                    failures = Math.Min(1000, runtime.Snapshot.FailureCount + 1);
-                    runtime.Snapshot = runtime.Snapshot with { FailureCount = failures };
-                }
-                if (failures < 3 || !automatic)
-                {
-                    Failed(job, verified, MountHealthState.Stale, incrementAttempt: false); return;
-                }
-                var remote = await Measure("Remote", () => descriptor.Remote(ct));
-                ct.ThrowIfCancellationRequested();
-                if (!remote.Success) { Failed(job, remote); return; }
+                failures = Math.Min(1000, runtime.Snapshot.FailureCount + 1);
+                runtime.Snapshot = runtime.Snapshot with { FailureCount = failures };
             }
+            if (failures < 3 || !recoverAllowed)
+            {
+                Failed(job, verified, MountHealthState.Stale, incrementAttempt: false); return;
+            }
+            var remote = await Measure("Remote", () => descriptor.Remote(ct));
+            ct.ThrowIfCancellationRequested();
+            if (!remote.Success) { Failed(job, remote); return; }
             SetPhase(runtime, job, MountExecutionPhase.Unmounting);
             ct.ThrowIfCancellationRequested();
             var unmountLazy = descriptor.Key.Backend == "smb" || MountProbeProcessGuard.IsBlocked(descriptor.Path);
@@ -422,7 +433,11 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
         var final = runtime.ObservedStatus == SmbMountStatus.Mounted ? await Measure("NewAccess", () => descriptor.Verify(ct))
             : new MountOperationResult(false, MountFailureKind.Conflict, "挂载后身份验证失败");
         ct.ThrowIfCancellationRequested();
-        if (final.Success) Finish(runtime, job, MountHealthState.Healthy, "挂载与访问验证通过");
+        if (final.Success)
+        {
+            if (job.Action == "Mount") await SetUserPausedAsync(job, descriptor, runtime, paused: false);
+            Finish(runtime, job, MountHealthState.Healthy, "挂载与访问验证通过");
+        }
         else Failed(job, final);
     }
 
@@ -438,13 +453,34 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
             r.RemoteVerifiedAt = null;
             r.ObservedStatus = descriptor.Supported ? descriptor.Status() : SmbMountStatus.Unsupported;
             Register(descriptor);
+            r.Paused = descriptor.UserPaused;
         }
         r.Descriptor = descriptor;
-        r.Snapshot = r.Snapshot with { ManagementMode = Mode(r), Backend = descriptor.Key.Backend };
+        r.Snapshot = ApplyPolicy(r.Snapshot, r);
         return r;
     }
     private static MountManagementMode Mode(Runtime r) => !r.Descriptor.Enabled ? MountManagementMode.Disabled
-        : r.Paused ? MountManagementMode.ManualPaused : r.Descriptor.AutoMount ? MountManagementMode.Automatic : MountManagementMode.MonitorOnly;
+        : r.Paused ? MountManagementMode.ManualPaused
+        : r.Descriptor.AutoMountOnStartup || r.Descriptor.AutoRecover ? MountManagementMode.Automatic : MountManagementMode.MonitorOnly;
+    private static MountHealthSnapshot ApplyPolicy(MountHealthSnapshot snapshot, Runtime r) => snapshot with
+    {
+        Backend = r.Descriptor.Key.Backend,
+        ManagementMode = Mode(r),
+        AutoMount = r.Descriptor.AutoMount,
+        AutoMountOnStartup = r.Descriptor.AutoMountOnStartup,
+        AutoRecover = r.Descriptor.AutoRecover,
+        UserPaused = r.Paused,
+    };
+    private async Task SetUserPausedAsync(Job job, MountDescriptor descriptor, Runtime runtime, bool paused)
+    {
+        try { await catalog.SetUserPausedAsync(descriptor.Key, paused, CancellationToken.None); }
+        catch (Exception ex) { logger.LogWarning(ex, "挂载用户暂停意图持久化失败 CorrelationId={CorrelationId} Backend={Backend} MountId={MountId}", job.CorrelationId, descriptor.Key.Backend, descriptor.Key.Id); }
+        lock (gate)
+        {
+            runtime.Paused = paused;
+            runtime.Snapshot = ApplyPolicy(runtime.Snapshot, runtime);
+        }
+    }
     private void SetPhase(Runtime r, Job job, MountExecutionPhase phase)
     {
         logger.LogDebug("Mount phase CorrelationId={CorrelationId} MountId={MountId} Phase={Phase}", job.CorrelationId, job.Key.Id, phase);
@@ -458,9 +494,9 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
     {
         if (r.Snapshot.State != state || job.DidMutate || job.TaskId.HasValue)
             logger.LogInformation("Mount state CorrelationId={CorrelationId} MountId={MountId} Before={Before} After={After} Reason={Reason}", job.CorrelationId, job.Key.Id, r.Snapshot.State, state, message);
-        lock (gate) r.Snapshot = r.Snapshot with { State = state, ExecutionPhase = MountExecutionPhase.Idle,
-            ManagementMode = Mode(r), LastCheckedAt = DateTime.UtcNow, NextCheckAt = DateTime.UtcNow.AddSeconds(30 + Random.Shared.Next(0, 6)),
-            FailureKind = MountFailureKind.None, LastError = null, FailureCount = 0, RecoveryAttemptCount = 0, NextAttemptAt = null };
+        lock (gate) r.Snapshot = ApplyPolicy(r.Snapshot with { State = state, ExecutionPhase = MountExecutionPhase.Idle,
+            LastCheckedAt = DateTime.UtcNow, NextCheckAt = DateTime.UtcNow.AddSeconds(30 + Random.Shared.Next(0, 6)),
+            FailureKind = MountFailureKind.None, LastError = null, FailureCount = 0, RecoveryAttemptCount = 0, NextAttemptAt = null }, r);
         Complete(job, new(true, Error: message));
     }
     private void Failed(Job job, MountOperationResult result, MountHealthState? state = null, bool incrementAttempt = true)
@@ -475,14 +511,14 @@ public sealed class MountStateMachineService(MountBackendCatalog catalog, MountO
                 var attempts = r.Snapshot.RecoveryAttemptCount + (incrementAttempt && result.Kind != MountFailureKind.Cancelled ? 1 : 0);
                 var seconds = incrementAttempt ? new[] { 15, 30, 60, 120, 300, 600 }[Math.Clamp(attempts - 1, 0, 5)] : 30;
                 var due = DateTime.UtcNow.AddSeconds(seconds + Random.Shared.Next(0, Math.Max(2, seconds / 5)));
-                r.Snapshot = r.Snapshot with { State = state ?? (result.Kind == MountFailureKind.Cancelled ? MountHealthState.Unknown
+                r.Snapshot = ApplyPolicy(r.Snapshot with { State = state ?? (result.Kind == MountFailureKind.Cancelled ? MountHealthState.Unknown
                     : result.Kind == MountFailureKind.Unreachable ? MountHealthState.ServerUnreachable
                     : result.Kind == MountFailureKind.Unsupported ? MountHealthState.Unsupported : MountHealthState.RecoveryFailed),
                     ExecutionPhase = waitAction ? MountExecutionPhase.WaitingAction : result.Kind == MountFailureKind.Cancelled ? MountExecutionPhase.Idle : MountExecutionPhase.WaitingRetry,
-                    ManagementMode = Mode(r), FailureKind = result.Kind, LastError = result.Error, LastCheckedAt = DateTime.UtcNow,
+                    FailureKind = result.Kind, LastError = result.Error, LastCheckedAt = DateTime.UtcNow,
                     FailureCount = result.Kind is MountFailureKind.Unreachable or MountFailureKind.AuthenticationFailed or MountFailureKind.Conflict or MountFailureKind.Unsupported ? 0 : r.Snapshot.FailureCount,
                     RecoveryAttemptCount = attempts, NextCheckAt = waitAction ? null : result.Kind == MountFailureKind.Cancelled ? DateTime.UtcNow : due,
-                    NextAttemptAt = waitAction || result.Kind == MountFailureKind.Cancelled ? null : due };
+                    NextAttemptAt = waitAction || result.Kind == MountFailureKind.Cancelled ? null : due }, r);
                 logger.LogWarning("Mount retry CorrelationId={CorrelationId} MountId={MountId} Phase={Phase} Failures={Failures} Attempts={Attempts} NextCheck={NextCheck}",
                     job.CorrelationId, job.Key.Id, r.Snapshot.ExecutionPhase, r.Snapshot.FailureCount, attempts, r.Snapshot.NextCheckAt);
             }

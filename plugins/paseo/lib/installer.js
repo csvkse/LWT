@@ -76,7 +76,17 @@ async function invokeNpm(registry, jobId, config, args, cwd) {
   });
 }
 
+function isMuslHost() {
+  try {
+    return require('node:fs').readdirSync('/lib').some((f) => f.startsWith('ld-musl-'));
+  } catch {
+    return false;
+  }
+}
+
 async function fetchMuslPty(registry, jobId, config) {
+  // glibc hosts (Debian/Ubuntu) must keep node-pty's own prebuild.
+  if (!isMuslHost()) return null;
   if (process.platform !== 'linux') return null;
 
   const cacheDir = path.join(runtime.RUNTIME_DIR, 'pty-musl');
@@ -223,7 +233,7 @@ async function installPaseo(registry, jobId) {
   if (muslPty && runtime.replacePtyBinary(versionRoot, muslPty)) {
     registry.log(jobId, 'patched node-pty with musl prebuild');
   } else if (!muslPty) {
-    registry.log(jobId, 'skipping musl PTY patch');
+    registry.log(jobId, 'skipping musl PTY patch (non-musl host)');
   }
 
   registry.update(jobId, { step: 'verify', percent: 85 });

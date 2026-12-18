@@ -14,4 +14,8 @@ public interface IScheduleManager
 
     /// <summary>应用启动时按当前启用任务全量重建调度（内存调度重启即清空，天然一致）。</summary>
     Task SyncAllAsync(IReadOnlyList<ScheduleTask> tasks);
+
+    /// <summary>获取当前正在执行的定时任务名称列表（供活跃任务探针判定）。</summary>
+    Task<IReadOnlyList<string>> GetRunningJobsAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<string>>([]);
 }

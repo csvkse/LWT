@@ -36,19 +36,123 @@ public class TerminalController(IPtySessionManager pty, TerminalDependencyServic
         ? Results.Json(new TerminalAttachmentTicket(ticket), AppJsonSerializerContext.Default.TerminalAttachmentTicket)
         : NotFound(new MessageResponse("会话不存在或附着请求过多"));
 
+    private static IResult? ValidateHostDirectory(string normalized)
+    {
+        var physical = normalized;
+        if (OperatingSystem.IsLinux())
+        {
+            try { physical = HostPathResolver.ResolvePhysicalPath(normalized); }
+            catch (ArgumentException) { return Results.BadRequest(new MessageResponse("工作目录必须是有效的绝对路径")); }
+            if (!Directory.Exists(HostPathResolver.HostProcRoot)) physical = normalized;
+        }
+        if (!Directory.Exists(physical))
+            return Results.BadRequest(new MessageResponse("工作目录不存在或不是目录"));
+        try
+        {
+            using var entries = Directory.EnumerateFileSystemEntries(physical).GetEnumerator();
+            entries.MoveNext();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.Json(new MessageResponse("无权限访问工作目录"), statusCode: StatusCodes.Status403Forbidden);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
+        {
+            return Results.BadRequest(new MessageResponse("无法访问工作目录"));
+        }
+        return null;
+    }
+
+    private static IResult? ValidateDockerDirectory(int containerPid, string normalized)
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        var procRoot = containerPid > 0 ? $"/proc/{containerPid}/root" : "";
+        if (procRoot.Length == 0 || !Directory.Exists(procRoot))
+            return Results.Json(new TerminalCodedError("container_unavailable", "容器运行进程不可用"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+        var physical = normalized == "/" ? procRoot : $"{procRoot}{normalized}";
+        if (!Directory.Exists(physical))
+            return Results.BadRequest(new MessageResponse("工作目录不存在或不是目录"));
+        try
+        {
+            using var entries = Directory.EnumerateFileSystemEntries(physical).GetEnumerator();
+            entries.MoveNext();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.Json(new MessageResponse("无权限访问工作目录"), statusCode: StatusCodes.Status403Forbidden);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
+        {
+            return Results.BadRequest(new MessageResponse("无法访问工作目录"));
+        }
+        return null;
+    }
+
+    private static bool TryPrepareContainerDirectory(string? requested, out string normalized, out IResult? error)
+    {
+        normalized = "";
+        error = null;
+        var candidate = requested?.Trim() ?? "";
+        if (candidate.Length == 0 || candidate.Length > 4096 || candidate.Any(char.IsControl) || !Path.IsPathFullyQualified(candidate))
+        {
+            error = Results.BadRequest(new MessageResponse("工作目录必须是有效的绝对路径"));
+            return false;
+        }
+        try
+        {
+            normalized = Path.GetFullPath(candidate);
+            if (!Directory.Exists(normalized))
+            {
+                error = Results.BadRequest(new MessageResponse("工作目录不存在或不是目录"));
+                return false;
+            }
+            using var entries = Directory.EnumerateFileSystemEntries(normalized).GetEnumerator();
+            entries.MoveNext();
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            error = Results.Json(new MessageResponse("无权限访问工作目录"), statusCode: StatusCodes.Status403Forbidden);
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
+        {
+            error = Results.BadRequest(new MessageResponse("无法访问工作目录"));
+            return false;
+        }
+    }
+
+    private static bool TryNormalizePosixDirectory(string requested, out string normalized, out IResult? error)
+    {
+        normalized = "";
+        error = null;
+        try
+        {
+            normalized = HostPathResolver.NormalizePosixPath(requested);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            error = Results.BadRequest(new MessageResponse("工作目录必须是有效的绝对路径"));
+            return false;
+        }
+    }
+
     [HttpPost("Sessions")]
     public async Task<IResult> CreateSession([FromBody] TerminalSessionCreateRequest request)
     {
-        var targetStr = request.Target?.Trim() ?? "container";
-        var isHost = string.Equals(targetStr, "host", StringComparison.OrdinalIgnoreCase);
-        var isDocker = targetStr.StartsWith("docker:", StringComparison.OrdinalIgnoreCase);
+        var rawTarget = request.Target?.Trim() ?? "container";
+        var normalizedTarget = TerminalTargetNormalizer.Normalize(rawTarget);
+        var isHost = string.Equals(normalizedTarget, "host", StringComparison.OrdinalIgnoreCase);
+        var isDocker = normalizedTarget.StartsWith("docker:", StringComparison.OrdinalIgnoreCase);
 
-        var resolvedTarget = targetStr;
-        var cwd = isHost ? "/root" : (isDocker ? "/" : Directory.GetCurrentDirectory());
+        var resolvedTarget = normalizedTarget;
+        int? targetPid = TerminalTargetNormalizer.ExtractDockerProcessId(rawTarget);
+        string cwd;
 
         if (isDocker && dockerAdapter != null)
         {
-            var rawId = targetStr["docker:".Length..].Trim();
+            var rawId = TerminalTargetNormalizer.NormalizeDockerId(rawTarget);
             var inspect = await dockerAdapter.InspectContainerAsync(rawId, HttpContext.RequestAborted);
             if (inspect == null)
             {
@@ -58,39 +162,61 @@ public class TerminalController(IPtySessionManager pty, TerminalDependencyServic
             {
                 return BadRequest(new MessageResponse($"容器 [{inspect.Name}] 未处于运行状态，无法打开交互终端"));
             }
-            resolvedTarget = $"docker:{inspect.Id}:{inspect.Pid}";
-            cwd = !string.IsNullOrWhiteSpace(request.WorkingDirectory) ? request.WorkingDirectory.Trim() :
-                  (!string.IsNullOrWhiteSpace(inspect.WorkingDir) ? inspect.WorkingDir : "/");
-        }
-        else if (request.WorkingDirectory is not null)
-        {
-            var requested = request.WorkingDirectory;
-            if (string.IsNullOrWhiteSpace(requested) || requested.Length > 4096 || requested.Any(char.IsControl)
-                || !Path.IsPathFullyQualified(requested))
-                return BadRequest(new MessageResponse("工作目录必须是有效的绝对路径"));
-            if (isHost)
+            resolvedTarget = $"docker:{inspect.Id}";
+            targetPid = inspect.Pid;
+            if (request.WorkingDirectory is not null)
             {
-                cwd = requested.Trim();
+                if (!TryNormalizePosixDirectory(request.WorkingDirectory, out var normalizedDockerDir, out var dirError))
+                    return dirError!;
+                var validation = ValidateDockerDirectory(inspect.Pid, normalizedDockerDir);
+                if (validation != null) return validation;
+                cwd = normalizedDockerDir;
             }
             else
             {
-                try
+                cwd = "/";
+                if (!string.IsNullOrWhiteSpace(inspect.WorkingDir)
+                    && TryNormalizePosixDirectory(inspect.WorkingDir, out var defaultDockerDir, out _)
+                    && ValidateDockerDirectory(inspect.Pid, defaultDockerDir) == null)
                 {
-                    cwd = Path.GetFullPath(requested);
-                    if (!Directory.Exists(cwd))
-                        return BadRequest(new MessageResponse("工作目录不存在或不是目录"));
-                    using var entries = Directory.EnumerateFileSystemEntries(cwd).GetEnumerator();
-                    entries.MoveNext();
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse("无权限访问工作目录"));
-                }
-                catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
-                {
-                    return BadRequest(new MessageResponse("无法访问工作目录"));
+                    cwd = defaultDockerDir;
                 }
             }
+        }
+        else if (isDocker)
+        {
+            if (request.WorkingDirectory is not null)
+            {
+                if (!TryNormalizePosixDirectory(request.WorkingDirectory, out var normalizedDockerDir, out var dirError))
+                    return dirError!;
+                cwd = normalizedDockerDir;
+            }
+            else
+            {
+                cwd = "/";
+            }
+        }
+        else if (isHost)
+        {
+            cwd = "/root";
+            if (request.WorkingDirectory is not null)
+            {
+                if (!TryNormalizePosixDirectory(request.WorkingDirectory, out var normalizedHostDir, out var dirError))
+                    return dirError!;
+                var validation = ValidateHostDirectory(normalizedHostDir);
+                if (validation != null) return validation;
+                cwd = normalizedHostDir;
+            }
+        }
+        else if (request.WorkingDirectory is not null)
+        {
+            if (!TryPrepareContainerDirectory(request.WorkingDirectory, out var containerDir, out var containerError))
+                return containerError!;
+            cwd = containerDir;
+        }
+        else
+        {
+            cwd = Directory.GetCurrentDirectory();
         }
 
         var apiKey = HttpContext.Items["CurrentApiKey"] as ApiKeyEntity;
@@ -118,7 +244,8 @@ public class TerminalController(IPtySessionManager pty, TerminalDependencyServic
             WorkingDirectory: cwd,
             Columns: request.Columns > 0 ? request.Columns : 80,
             Rows: request.Rows > 0 ? request.Rows : 24,
-            Target: resolvedTarget);
+            Target: resolvedTarget,
+            TargetPid: targetPid);
 
         try
         {
@@ -129,6 +256,75 @@ public class TerminalController(IPtySessionManager pty, TerminalDependencyServic
         {
             return StatusCode(StatusCodes.Status409Conflict, new MessageResponse(ex.Message));
         }
+    }
+
+    [HttpPost("Sessions/{sessionId}/ChangeDirectory")]
+    public async Task<IResult> ChangeDirectory(string sessionId, [FromBody] TerminalChangeDirectoryRequest request)
+    {
+        var info = pty.GetSessionInfo(sessionId);
+        if (info is null) return NotFound(new MessageResponse("会话不存在或服务已重启"));
+        if (string.Equals(info.State, "Exited", StringComparison.OrdinalIgnoreCase))
+            return Results.Json(new TerminalCodedError("session_exited", "会话已结束"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+
+        var sessionTarget = TerminalTargetNormalizer.Normalize(info.Target);
+        var requestedTarget = string.IsNullOrWhiteSpace(request.Target) ? sessionTarget : TerminalTargetNormalizer.Normalize(request.Target);
+        if (!TerminalTargetNormalizer.AreEqual(sessionTarget, requestedTarget))
+            return Results.Json(new TerminalCodedError("target_mismatch", "目标环境与会话不匹配"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+
+        var requested = request.WorkingDirectory;
+        if (string.IsNullOrWhiteSpace(requested) || requested.Length > 4096 || requested.Any(char.IsControl))
+            return BadRequest(new MessageResponse("工作目录必须是有效的绝对路径"));
+
+        var isHost = string.Equals(sessionTarget, "host", StringComparison.OrdinalIgnoreCase);
+        var isDocker = sessionTarget.StartsWith("docker:", StringComparison.OrdinalIgnoreCase);
+        string normalized;
+
+        if (isDocker)
+        {
+            if (!TryNormalizePosixDirectory(requested, out normalized, out var dirError))
+                return dirError!;
+            var containerId = sessionTarget["docker:".Length..];
+            if (dockerAdapter != null)
+            {
+                var inspect = await dockerAdapter.InspectContainerAsync(containerId, HttpContext.RequestAborted);
+                if (inspect is null) return NotFound(new MessageResponse($"容器 [{containerId}] 不存在"));
+                if (!inspect.Running || inspect.Pid <= 0)
+                    return Results.Json(new TerminalCodedError("container_unavailable", "容器未处于运行状态"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+                var validation = ValidateDockerDirectory(inspect.Pid, normalized);
+                if (validation != null) return validation;
+            }
+        }
+        else if (isHost)
+        {
+            if (!TryNormalizePosixDirectory(requested, out normalized, out var dirError))
+                return dirError!;
+            var validation = ValidateHostDirectory(normalized);
+            if (validation != null) return validation;
+        }
+        else
+        {
+            if (!TryPrepareContainerDirectory(requested, out normalized, out var dirError))
+                return dirError!;
+        }
+
+        var apiKey = HttpContext.Items["CurrentApiKey"] as ApiKeyEntity;
+        if (!string.IsNullOrWhiteSpace(apiKey?.AllowedPaths) && !isDocker)
+        {
+            if (!PathScopeGuard.IsAllowed(normalized, apiKey.AllowedPaths, out var failureReason))
+                return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse(failureReason ?? "工作目录超出 API Key 授权范围"));
+        }
+
+        var accepted = await pty.TryChangeDirectoryAsync(sessionId, normalized, HttpContext.RequestAborted).ConfigureAwait(false);
+        if (!accepted)
+        {
+            var latest = pty.GetSessionInfo(sessionId);
+            if (latest is null) return NotFound(new MessageResponse("会话不存在或服务已重启"));
+            if (string.Equals(latest.State, "Exited", StringComparison.OrdinalIgnoreCase))
+                return Results.Json(new TerminalCodedError("session_exited", "会话已结束"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+            return Results.Json(new TerminalCodedError("session_busy", "会话当前忙碌，无法安全切换目录"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+        }
+
+        return Results.Json(new TerminalChangeDirectoryResponse(normalized, sessionTarget, "accepted"), AppJsonSerializerContext.Default.TerminalChangeDirectoryResponse);
     }
 
     [HttpDelete("Sessions/{sessionId}")]

@@ -14,6 +14,18 @@ public sealed partial class PluginManager
             return new PluginActionResult { Status = "failed", Message = $"非法插件 ID: {request.PluginId}" };
         }
 
+        var lifecycle = await EvaluateLifecycleActionAsync(request.PluginId, PluginLifecycleAction.ExecuteAction, ct);
+        if (!lifecycle.Allowed)
+        {
+            return new PluginActionResult
+            {
+                Status = "failed",
+                ErrorCode = lifecycle.ReasonCode,
+                Message = lifecycle.Message,
+                Error = lifecycle.Message
+            };
+        }
+
         var dir = Path.Combine(_pluginsRoot, request.PluginId);
         if (!Directory.Exists(dir))
         {

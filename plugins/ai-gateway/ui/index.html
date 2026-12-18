@@ -1,0 +1,1675 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 网关助手</title>
+<link rel="stylesheet" href="/app/design-system/tokens.primitive.css">
+<link rel="stylesheet" href="/app/design-system/tokens.semantic.css">
+<link rel="stylesheet" href="/app/design-system/foundations.css">
+<link rel="stylesheet" href="/app/design-system/components.css">
+<style>
+  :root {
+    --gw-bg: var(--surface-0, #070b11);
+    --gw-surface: var(--surface-1, #0e1621);
+    --gw-surface-2: var(--surface-2, #15202d);
+    --gw-surface-3: var(--surface-3, #1c2939);
+    --gw-border: var(--border-subtle, #1b2836);
+    --gw-border-strong: var(--border-default, #2a3a4c);
+    --gw-control: var(--border-control, #6b84a1);
+    --gw-text: var(--text-primary, #e9eff7);
+    --gw-text-2: var(--text-secondary, #b6c4d4);
+    --gw-muted: var(--text-muted, #93a5b8);
+    --gw-action: var(--action, #10a8c4);
+    --gw-action-hover: var(--action-hover, #22c6e0);
+    --gw-on-action: var(--on-action, #082733);
+    --gw-action-soft: var(--action-soft, #57d9ee);
+    --gw-success: var(--success, #34c98a);
+    --gw-warning: var(--warning, #e0a83a);
+    --gw-danger: var(--danger, #ff8f8f);
+    --gw-info: var(--info, #6fb0ff);
+    --gw-radius: var(--radius-md, 8px);
+    --gw-radius-sm: var(--radius-sm, 6px);
+    --gw-sunken: var(--sunken, #04070b);
+    --gw-mono: ui-monospace, "JetBrains Mono", Consolas, "Courier New", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; height: 100dvh; overflow: hidden;
+    display: flex; flex-direction: column;
+    background: var(--gw-bg); color: var(--gw-text);
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 13px; line-height: 1.45;
+  }
+  .gw-mono { font-family: var(--gw-mono); font-variant-numeric: tabular-nums; }
+  .gw-muted { color: var(--gw-muted); }
+  .gw-num { font-variant-numeric: tabular-nums; }
+  .gw-spacer { flex: 1; }
+
+  header.gw-top {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--gw-surface);
+    border-bottom: 1px solid var(--gw-border);
+  }
+  .gw-top h1 { font-size: 18px; font-weight: 650; margin: 0; letter-spacing: .01em; }
+  .gw-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .gw-badge {
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 1.6;
+    border: 1px solid var(--gw-border-strong); background: var(--gw-surface-2); color: var(--gw-muted);
+  }
+  .gw-badge .gw-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
+  .gw-badge.is-ok { color: var(--gw-success); border-color: color-mix(in srgb, var(--gw-success) 45%, var(--gw-border)); }
+  .gw-badge.is-warn { color: var(--gw-warning); border-color: color-mix(in srgb, var(--gw-warning) 45%, var(--gw-border)); }
+  .gw-badge.is-bad { color: var(--gw-danger); border-color: color-mix(in srgb, var(--gw-danger) 45%, var(--gw-border)); }
+  .gw-badge.is-info { color: var(--gw-info); border-color: color-mix(in srgb, var(--gw-info) 45%, var(--gw-border)); }
+  .gw-badge.is-action { color: var(--gw-action-soft); border-color: color-mix(in srgb, var(--gw-action-soft) 45%, var(--gw-border)); }
+  .gw-chip {
+    display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px;
+    border: 1px solid var(--gw-border-strong); background: var(--gw-surface-2); color: var(--gw-text-2);
+    white-space: nowrap; font-family: var(--gw-mono);
+  }
+
+  .gw-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 30px; padding: 0 11px; white-space: nowrap;
+    border-radius: var(--gw-radius-sm); border: 1px solid var(--gw-border-strong);
+    background: var(--gw-surface-2); color: var(--gw-text);
+    font: inherit; font-size: 12px; cursor: pointer;
+    transition: background-color .12s ease, border-color .12s ease;
+  }
+  .gw-btn:hover { background: var(--gw-surface-3); border-color: var(--gw-control); }
+  .gw-btn:disabled { opacity: .55; cursor: not-allowed; }
+  .gw-btn.gw-primary { background: var(--gw-action); border-color: var(--gw-action); color: var(--gw-on-action); font-weight: 600; }
+  .gw-btn.gw-primary:hover { background: var(--gw-action-hover); border-color: var(--gw-action-hover); }
+  .gw-btn.gw-danger { color: var(--gw-danger); border-color: color-mix(in srgb, var(--gw-danger) 40%, var(--gw-border)); }
+  .gw-btn.gw-danger:hover { background: color-mix(in srgb, var(--gw-danger) 12%, var(--gw-surface-2)); }
+  .gw-btn.gw-xs { height: 24px; padding: 0 7px; font-size: 12px; border-radius: 5px; }
+  .gw-btn.gw-icon { width: 30px; padding: 0; font-size: 16px; line-height: 1; }
+
+  .gw-banner {
+    display: none; margin: 8px 16px 0; padding: 8px 12px; border-radius: var(--gw-radius);
+    border: 1px solid color-mix(in srgb, var(--gw-danger) 50%, var(--gw-border));
+    background: var(--gw-surface-2); color: var(--gw-danger); white-space: pre-wrap;
+  }
+  .gw-banner.show { display: block; }
+
+  main.gw-main { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+
+  .gw-kpis { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+  .gw-kpi {
+    min-width: 0; background: var(--gw-surface); border: 1px solid var(--gw-border);
+    border-radius: var(--gw-radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .gw-kpi-label { color: var(--gw-muted); font-size: 12px; }
+  .gw-kpi-value { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.25; }
+  .gw-kpi-sub { color: var(--gw-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .gw-tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--gw-border); }
+  .gw-tab {
+    position: relative; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+    padding: 7px 12px; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0;
+    background: transparent; color: var(--gw-muted); font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .gw-tab:hover { color: var(--gw-text); background: var(--gw-surface); }
+  .gw-tab[aria-selected="true"] { color: var(--gw-action-soft); background: var(--gw-surface); border-color: var(--gw-border); font-weight: 600; }
+  .gw-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--gw-action); }
+  .gw-tab-count { font-size: 12px; padding: 0 6px; border-radius: 999px; background: var(--gw-surface-2); color: var(--gw-muted); font-variant-numeric: tabular-nums; }
+
+  .gw-view { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  .gw-view[hidden] { display: none; }
+
+  .gw-panel {
+    min-width: 0; background: var(--gw-surface); border: 1px solid var(--gw-border);
+    border-radius: var(--gw-radius); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .gw-panel-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 9px 12px; border-bottom: 1px solid var(--gw-border); background: var(--gw-surface);
+  }
+  .gw-panel-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .gw-panel-head .gw-sub { color: var(--gw-muted); font-size: 12px; }
+  .gw-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .gw-toolbar input, .gw-toolbar select { width: auto; min-width: 120px; height: 30px; }
+
+  .gw-callout {
+    display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px;
+    border: 1px solid var(--gw-border); border-left: 3px solid var(--gw-action);
+    border-radius: var(--gw-radius-sm); background: var(--gw-surface);
+    color: var(--gw-text-2); font-size: 12px;
+  }
+  .gw-callout strong { color: var(--gw-text); }
+
+  .gw-table-wrap { overflow: auto; max-height: calc(100dvh - 280px); min-height: 160px; background: var(--gw-surface); }
+  table.gw-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .gw-table th {
+    position: sticky; top: 0; z-index: 1; text-align: left; white-space: nowrap;
+    padding: 7px 10px; background: var(--gw-surface-2); color: var(--gw-muted); font-weight: 600;
+    border-bottom: 1px solid var(--gw-border);
+  }
+  .gw-table td { padding: 7px 10px; border-bottom: 1px solid var(--gw-border); vertical-align: top; }
+  .gw-table tr:last-child td { border-bottom: none; }
+  .gw-table tbody tr:hover td { background: var(--gw-surface-2); }
+  .gw-cell-main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+  .gw-cell-sub { margin-top: 2px; color: var(--gw-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+  .gw-name { font-weight: 600; color: var(--gw-text); max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gw-url { font-family: var(--gw-mono); font-size: 12px; color: var(--gw-text-2); max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gw-note { margin-top: 3px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; max-width: 240px; }
+  .gw-note.ok { color: var(--gw-success); }
+  .gw-note.bad { color: var(--gw-danger); }
+  .gw-actions-cell { text-align: right; }
+  .gw-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; white-space: nowrap; }
+  .gw-target-list { display: flex; flex-direction: column; gap: 2px; min-width: 200px; }
+  .gw-target { display: flex; align-items: center; gap: 4px; white-space: nowrap; max-width: 420px; overflow: hidden; }
+  .gw-target-ch { max-width: 130px; overflow: hidden; text-overflow: ellipsis; color: var(--gw-text-2); }
+  .gw-target-arrow { color: var(--gw-muted); }
+  .gw-target-model { max-width: 170px; overflow: hidden; text-overflow: ellipsis; color: var(--gw-text); }
+  .gw-pri { flex: 0 0 auto; color: var(--gw-muted); font-size: 12px; }
+  .gw-empty { padding: 26px 12px; text-align: center; color: var(--gw-muted); }
+  .gw-empty strong { display: block; color: var(--gw-text-2); margin-bottom: 4px; }
+
+  .gw-reveal {
+    border: 1px solid color-mix(in srgb, var(--gw-success) 45%, var(--gw-border));
+    background: var(--gw-surface); border-radius: var(--gw-radius); padding: 12px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .gw-reveal[hidden] { display: none; }
+  .gw-reveal-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .gw-reveal-head h2 { margin: 0; font-size: 14px; color: var(--gw-success); }
+  .gw-key-box {
+    display: block; width: 100%; padding: 8px 10px; border-radius: var(--gw-radius-sm);
+    border: 1px solid var(--gw-border-strong); background: var(--gw-sunken);
+    color: var(--gw-text); font-family: var(--gw-mono); font-size: 12px; overflow-wrap: anywhere;
+  }
+  .gw-snippets { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+  .gw-snippet { min-width: 0; border: 1px solid var(--gw-border); border-radius: var(--gw-radius-sm); background: var(--gw-surface-2); display: flex; flex-direction: column; }
+  .gw-snippet-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--gw-border); }
+  .gw-snippet-head strong { font-size: 12px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gw-snippet pre {
+    margin: 0; padding: 8px; background: var(--gw-sunken); color: var(--gw-text-2);
+    font-family: var(--gw-mono); font-size: 12px; line-height: 1.5;
+    overflow: auto; max-height: 180px; white-space: pre; border-radius: 0 0 var(--gw-radius-sm) var(--gw-radius-sm);
+  }
+
+  .gw-overlay {
+    position: fixed; inset: 0; z-index: 1000; display: flex; justify-content: flex-end;
+    background: var(--overlay-scrim-strong, rgba(0, 0, 0, .7));
+  }
+  .gw-overlay[hidden] { display: none; }
+  .gw-drawer {
+    width: min(520px, 100vw); height: 100%; max-height: 100dvh;
+    background: var(--gw-surface); border-left: 1px solid var(--gw-border-strong);
+    display: flex; flex-direction: column; box-shadow: -8px 0 28px rgba(0, 0, 0, .35);
+    animation: gw-slide-in .16s ease-out;
+  }
+  @keyframes gw-slide-in { from { transform: translateX(24px); opacity: .6; } to { transform: none; opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .gw-drawer { animation: none; } }
+  .gw-drawer-head {
+    flex: 0 0 auto; display: flex; align-items: flex-start; gap: 10px;
+    padding: 14px 18px 12px; border-bottom: 1px solid var(--gw-border);
+  }
+  .gw-drawer-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+  .gw-drawer-sub { margin: 2px 0 0; color: var(--gw-muted); font-size: 12px; }
+  .gw-drawer-form { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .gw-drawer-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+  .gw-drawer-foot { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; justify-content: flex-end; padding: 10px 18px; border-top: 1px solid var(--gw-border); background: var(--gw-surface); }
+  .gw-field { display: flex; flex-direction: column; gap: 4px; color: var(--gw-muted); font-size: 12px; min-width: 0; }
+  .gw-field > span { color: var(--gw-text-2); font-weight: 500; }
+  .gw-field small { color: var(--gw-muted); font-size: 12px; }
+  input, select, textarea {
+    width: 100%; min-width: 0; padding: 6px 8px; border-radius: var(--gw-radius-sm);
+    border: 1px solid var(--gw-control); background: var(--gw-surface-2); color: var(--gw-text);
+    font: inherit; font-size: 13px;
+  }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible {
+    outline: 2px solid var(--gw-action-hover); outline-offset: 1px;
+  }
+  input[readonly] { opacity: .7; }
+  textarea { min-height: 76px; resize: vertical; font-family: var(--gw-mono); font-size: 12px; }
+  .gw-grid2 { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+  .gw-checks { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 2px 0; }
+  .gw-check { display: inline-flex; align-items: center; gap: 6px; color: var(--gw-text); font-size: 12px; white-space: nowrap; }
+  .gw-check input { width: auto; margin: 0; }
+  .gw-hint { color: var(--gw-muted); font-size: 12px; }
+  .gw-inline-note { padding: 7px 9px; border-radius: var(--gw-radius-sm); border: 1px solid var(--gw-border); background: var(--gw-surface-2); color: var(--gw-text-2); font-size: 12px; }
+
+  .gw-targets-editor { display: flex; flex-direction: column; gap: 8px; }
+  .gw-targets-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .gw-targets-head strong { flex: 1; color: var(--gw-text-2); font-size: 12px; font-weight: 500; }
+  .gw-target-rows { display: flex; flex-direction: column; gap: 6px; }
+  .gw-target-row {
+    display: grid; gap: 6px; align-items: center;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr) 68px auto;
+    padding: 6px; border: 1px solid var(--gw-border); border-radius: var(--gw-radius-sm); background: var(--gw-surface-2);
+  }
+  .gw-target-row .gw-row-actions { display: inline-flex; gap: 3px; white-space: nowrap; }
+  .gw-model-picker { max-height: 220px; overflow: auto; display: grid; gap: 4px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); padding: 6px; border: 1px solid var(--gw-border); border-radius: var(--gw-radius-sm); background: var(--gw-surface-2); }
+  .gw-model-option { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--gw-text-2); }
+  .gw-model-option input { width: auto; margin: 0; flex: 0 0 auto; }
+  .gw-model-option span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--gw-mono); }
+
+  .gw-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .gw-chip-btn {
+    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer;
+    padding: 2px 8px; border-radius: 999px; border: 1px solid var(--gw-border-strong);
+    background: var(--gw-surface-2); color: var(--gw-text-2); font-size: 12px;
+  }
+  .gw-chip-btn.is-on { border-color: var(--gw-action); color: var(--gw-action-soft); background: color-mix(in srgb, var(--gw-action) 14%, var(--gw-surface-2)); }
+  .gw-chip-btn input { display: none; }
+
+  .gw-toasts { position: fixed; right: 16px; bottom: 16px; z-index: 1200; display: flex; flex-direction: column; gap: 6px; max-width: min(360px, calc(100vw - 32px)); }
+  .gw-toast {
+    padding: 8px 12px; border-radius: var(--gw-radius-sm); font-size: 12px;
+    background: var(--gw-surface-3); color: var(--gw-text); border: 1px solid var(--gw-border-strong);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, .35); overflow-wrap: anywhere;
+  }
+  .gw-toast.ok { border-color: color-mix(in srgb, var(--gw-success) 50%, var(--gw-border)); color: var(--gw-success); }
+  .gw-toast.bad { border-color: color-mix(in srgb, var(--gw-danger) 50%, var(--gw-border)); color: var(--gw-danger); }
+
+  @media (max-width: 720px) {
+    header.gw-top { padding: 8px 10px; }
+    main.gw-main { padding: 10px; }
+    .gw-table-wrap { max-height: none; }
+    .gw-drawer { width: 100vw; }
+    .gw-target-row { grid-template-columns: minmax(0, 1fr); }
+    .gw-cell-sub { max-width: 180px; }
+  }
+</style>
+</head>
+<body>
+<header class="gw-top">
+  <h1>AI 网关助手</h1>
+  <div class="gw-badges">
+    <span id="badge-plane" class="gw-badge">数据面: 加载中</span>
+    <span id="badge-version" class="gw-badge">版本 -</span>
+    <span id="badge-snap" class="gw-badge">快照 -</span>
+    <span id="badge-listen" class="gw-badge gw-mono">-</span>
+  </div>
+  <div class="gw-spacer"></div>
+  <span id="refresh-time" class="gw-muted">尚未刷新</span>
+  <button id="btn-refresh" type="button" class="gw-btn">刷新</button>
+  <button id="btn-toggle-plane" type="button" class="gw-btn gw-primary">切换数据面</button>
+</header>
+<div id="banner" class="gw-banner" role="alert"></div>
+
+<main class="gw-main">
+  <section class="gw-kpis" aria-label="状态概览">
+    <div class="gw-kpi">
+      <span class="gw-kpi-label">上游渠道</span>
+      <span id="kpi-channels" class="gw-kpi-value">-</span>
+      <span id="kpi-channels-sub" class="gw-kpi-sub">-</span>
+    </div>
+    <div class="gw-kpi">
+      <span class="gw-kpi-label">模型别名</span>
+      <span id="kpi-aliases" class="gw-kpi-value">-</span>
+      <span id="kpi-aliases-sub" class="gw-kpi-sub">-</span>
+    </div>
+    <div class="gw-kpi">
+      <span class="gw-kpi-label">客户端 Key</span>
+      <span id="kpi-clients" class="gw-kpi-value">-</span>
+      <span id="kpi-clients-sub" class="gw-kpi-sub">-</span>
+    </div>
+    <div class="gw-kpi">
+      <span class="gw-kpi-label">最近请求 / 用量</span>
+      <span id="kpi-requests" class="gw-kpi-value">-</span>
+      <span id="kpi-requests-sub" class="gw-kpi-sub">-</span>
+    </div>
+  </section>
+
+  <nav class="gw-tabs" role="tablist" aria-label="AI 网关控制面分区">
+    <button type="button" class="gw-tab" role="tab" id="tab-channels" aria-controls="view-channels" aria-selected="true" data-tab="channels">上游渠道 <span id="tab-count-channels" class="gw-tab-count">0</span></button>
+    <button type="button" class="gw-tab" role="tab" id="tab-aliases" aria-controls="view-aliases" aria-selected="false" data-tab="aliases">模型别名 <span id="tab-count-aliases" class="gw-tab-count">0</span></button>
+    <button type="button" class="gw-tab" role="tab" id="tab-clients" aria-controls="view-clients" aria-selected="false" data-tab="clients">客户端 Key <span id="tab-count-clients" class="gw-tab-count">0</span></button>
+    <button type="button" class="gw-tab" role="tab" id="tab-logs" aria-controls="view-logs" aria-selected="false" data-tab="logs">请求日志与审计</button>
+  </nav>
+
+  <div id="view-channels" class="gw-view" role="tabpanel" aria-labelledby="tab-channels">
+    <div class="gw-callout">
+      <span><strong>渠道 = 物理线路与凭证。</strong> 配置上游 Base URL、协议、Key 池（只写不回显）与熔断状态；模型别名负责把它暴露成客户端调用的逻辑模型名。</span>
+    </div>
+    <section class="gw-panel">
+      <div class="gw-panel-head">
+        <h2>上游渠道</h2>
+        <span id="channels-sub" class="gw-sub"></span>
+        <div class="gw-spacer"></div>
+        <button id="btn-channel-reset" type="button" class="gw-btn gw-primary">新建渠道</button>
+      </div>
+      <div class="gw-table-wrap">
+        <table class="gw-table" style="min-width: 980px">
+          <thead>
+            <tr>
+              <th>渠道</th>
+              <th>协议 / 认证</th>
+              <th>Base URL</th>
+              <th>状态</th>
+              <th>已同步模型</th>
+              <th style="text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="channels-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div id="view-aliases" class="gw-view" role="tabpanel" aria-labelledby="tab-aliases" hidden>
+    <div class="gw-callout">
+      <span><strong>别名 = 客户端看到的模型名。</strong> 先在上游渠道同步模型，再为别名添加目标行（渠道 + 上游模型 + 优先级）；优先级数字越小越先尝试，失败按熔断与优先级回退。</span>
+    </div>
+    <section class="gw-panel">
+      <div class="gw-panel-head">
+        <h2>模型别名</h2>
+        <span id="aliases-sub" class="gw-sub"></span>
+        <div class="gw-spacer"></div>
+        <button id="btn-batch-alias" type="button" class="gw-btn">从渠道模型批量建别名</button>
+        <button id="btn-alias-reset" type="button" class="gw-btn gw-primary">新建别名</button>
+      </div>
+      <div class="gw-table-wrap">
+        <table class="gw-table" style="min-width: 820px">
+          <thead>
+            <tr>
+              <th>别名</th>
+              <th>路由目标（渠道 → 模型 · 优先级）</th>
+              <th>状态</th>
+              <th style="text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="aliases-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div id="view-clients" class="gw-view" role="tabpanel" aria-labelledby="tab-clients" hidden>
+    <section id="key-reveal" class="gw-reveal" hidden aria-live="polite">
+      <div class="gw-reveal-head">
+        <h2 id="key-reveal-title">新客户端 Key（仅显示一次）</h2>
+        <div class="gw-spacer"></div>
+        <button id="btn-copy-key" type="button" class="gw-btn gw-xs">复制 Key</button>
+        <button id="btn-hide-key" type="button" class="gw-btn gw-xs">隐藏并清空</button>
+      </div>
+      <code id="key-value" class="gw-key-box"></code>
+      <div class="gw-snippets" id="snippet-list"></div>
+    </section>
+    <section class="gw-panel">
+      <div class="gw-panel-head">
+        <h2>客户端 Key</h2>
+        <span id="clients-sub" class="gw-sub"></span>
+        <div class="gw-spacer"></div>
+        <button id="btn-client-reset" type="button" class="gw-btn gw-primary">新建 Key</button>
+      </div>
+      <div class="gw-table-wrap">
+        <table class="gw-table" style="min-width: 860px">
+          <thead>
+            <tr>
+              <th>名称 / ID</th>
+              <th>状态</th>
+              <th>作用域</th>
+              <th>最近使用</th>
+              <th style="text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="clients-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div id="view-logs" class="gw-view" role="tabpanel" aria-labelledby="tab-logs" hidden>
+    <section class="gw-panel">
+      <div class="gw-panel-head">
+        <h2>请求日志</h2>
+        <span class="gw-sub">仅元数据，无正文 / 无 Key</span>
+        <div class="gw-spacer"></div>
+        <div class="gw-toolbar">
+          <select id="log-status-filter" aria-label="按状态筛选请求日志">
+            <option value="all">全部状态</option>
+            <option value="ok">2xx 成功</option>
+            <option value="4xx">4xx 客户端错误</option>
+            <option value="5xx">5xx 服务端错误</option>
+            <option value="error">全部错误（≥400 或错误码）</option>
+          </select>
+          <input id="log-query" type="search" placeholder="筛选别名 / 渠道 / Request ID" aria-label="按别名、渠道或 Request ID 筛选">
+          <button id="btn-logs" type="button" class="gw-btn">刷新日志</button>
+        </div>
+      </div>
+      <div class="gw-table-wrap">
+        <table class="gw-table" style="min-width: 1020px">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>Request ID / 路由</th>
+              <th>协议</th>
+              <th>状态 / 错误码</th>
+              <th>延迟 / 首字 TTFB</th>
+              <th>Tokens（输入/输出/合计）</th>
+              <th>流</th>
+            </tr>
+          </thead>
+          <tbody id="logs-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="gw-panel">
+      <div class="gw-panel-head">
+        <h2>控制面审计</h2>
+        <span id="audit-sub" class="gw-sub"></span>
+        <div class="gw-spacer"></div>
+        <button id="btn-audit" type="button" class="gw-btn">刷新审计</button>
+      </div>
+      <div class="gw-table-wrap" style="max-height: 300px">
+        <table class="gw-table" style="min-width: 560px">
+          <thead><tr><th>时间</th><th>动作</th><th>对象</th><th>结果</th></tr></thead>
+          <tbody id="audit-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+
+<!-- 渠道抽屉 -->
+<div id="drawer-channel" class="gw-overlay" hidden>
+  <aside class="gw-drawer" role="dialog" aria-modal="true" aria-labelledby="channel-drawer-title">
+    <div class="gw-drawer-head">
+      <div style="flex:1;min-width:0">
+        <h2 id="channel-drawer-title">新建渠道</h2>
+        <p id="channel-drawer-sub" class="gw-drawer-sub">上游物理线路与凭证，Key 只写不回显</p>
+      </div>
+      <button type="button" class="gw-btn gw-icon" data-close-drawer aria-label="关闭渠道抽屉">×</button>
+    </div>
+    <form id="channel-form" class="gw-drawer-form">
+      <div class="gw-drawer-body">
+        <div class="gw-grid2">
+          <label class="gw-field"><span>ID</span>
+            <input id="ch-id" required placeholder="my-channel" pattern="[a-z0-9][a-z0-9_\-]{1,63}" autocomplete="off">
+            <small>小写字母、数字、- 或 _，保存后不可修改</small>
+          </label>
+          <label class="gw-field"><span>名称</span>
+            <input id="ch-name" required placeholder="主渠道">
+          </label>
+        </div>
+        <div class="gw-grid2">
+          <label class="gw-field"><span>上游协议</span>
+            <select id="ch-proto">
+              <option value="openai_chat">openai_chat（OpenAI 兼容）</option>
+              <option value="anthropic_messages">anthropic_messages（Claude）</option>
+              <option value="gemini_native">gemini_native（Gemini）</option>
+              <option value="openai_responses">openai_responses（OpenAI Responses）</option>
+            </select>
+          </label>
+          <label class="gw-field"><span>认证方式</span>
+            <select id="ch-auth">
+              <option value="bearer">bearer（Authorization: Bearer）</option>
+              <option value="x-api-key">x-api-key（Anthropic）</option>
+              <option value="x-goog-api-key">x-goog-api-key（Gemini）</option>
+            </select>
+          </label>
+        </div>
+        <label class="gw-field"><span>Base URL</span>
+          <input id="ch-base" required placeholder="https://api.example.com/v1" autocomplete="off">
+        </label>
+        <label class="gw-field"><span>上游 Key（单 Key 或多 Key 池，每行一个）</span>
+          <textarea id="ch-keys" autocomplete="new-password" spellcheck="false" placeholder="留空保留已有 Key；每行填入一个 Key"></textarea>
+          <small id="ch-key-hint">Key 仅加密写入，永不回显；多 Key 按请求轮询，最多 50 个。</small>
+        </label>
+        <div class="gw-checks">
+          <label class="gw-check"><input id="ch-enabled" type="checkbox" checked> 启用</label>
+          <label class="gw-check"><input id="ch-clear" type="checkbox"> 清空已有 Key</label>
+          <label class="gw-check"><input id="ch-insecure" type="checkbox"> 允许 HTTP</label>
+          <label class="gw-check"><input id="ch-private" type="checkbox"> 允许私网地址</label>
+          <label class="gw-check"><input id="ch-passthrough" type="checkbox"> 允许透传未宣告模型</label>
+        </div>
+        <div class="gw-grid2">
+          <label class="gw-field"><span>优先级</span>
+            <input id="ch-priority" type="number" value="0" step="1">
+          </label>
+          <label class="gw-field"><span>超时 (ms，0 使用默认)</span>
+            <input id="ch-timeout" type="number" value="0" min="0" step="1000" placeholder="1000 ~ 600000">
+          </label>
+        </div>
+        <div class="gw-inline-note">保存渠道后可在列表行内「同步模型」，随后在「模型别名」中把模型暴露给客户端。</div>
+      </div>
+      <div class="gw-drawer-foot">
+        <button type="button" class="gw-btn" data-close-drawer>取消</button>
+        <button id="btn-channel-save" type="submit" class="gw-btn gw-primary">保存渠道</button>
+      </div>
+    </form>
+  </aside>
+</div>
+
+<!-- 别名抽屉 -->
+<div id="drawer-alias" class="gw-overlay" hidden>
+  <aside class="gw-drawer" role="dialog" aria-modal="true" aria-labelledby="alias-drawer-title">
+    <div class="gw-drawer-head">
+      <div style="flex:1;min-width:0">
+        <h2 id="alias-drawer-title">新建别名</h2>
+        <p class="gw-drawer-sub">别名指向一个或多个渠道模型目标，按优先级升序路由与回退</p>
+      </div>
+      <button type="button" class="gw-btn gw-icon" data-close-drawer aria-label="关闭别名抽屉">×</button>
+    </div>
+    <form id="alias-form" class="gw-drawer-form">
+      <div class="gw-drawer-body">
+        <div class="gw-grid2">
+          <label class="gw-field"><span>别名</span>
+            <input id="al-name" required placeholder="fast-chat" autocomplete="off">
+            <small>客户端请求的 model 名，不含空白字符，≤200 字符</small>
+          </label>
+          <div class="gw-field"><span>状态</span>
+            <label class="gw-check" style="margin-top:6px"><input id="al-enabled" type="checkbox" checked> 启用该别名</label>
+          </div>
+        </div>
+        <div class="gw-targets-editor">
+          <div class="gw-targets-head">
+            <strong>目标行（渠道 + 上游模型 + 优先级，数字越小越优先）</strong>
+            <button id="btn-add-target" type="button" class="gw-btn gw-xs">＋ 添加目标</button>
+          </div>
+          <div id="alias-rows" class="gw-target-rows"></div>
+          <div class="gw-hint">上游模型可从该渠道已同步模型下拉选择，也允许手填；多条目标自动按优先级回退。</div>
+        </div>
+        <div class="gw-inline-note">没有可用渠道时，请先到「上游渠道」新建渠道并点击「同步模型」。</div>
+      </div>
+      <div class="gw-drawer-foot">
+        <button type="button" class="gw-btn" data-close-drawer>取消</button>
+        <button id="btn-alias-save" type="submit" class="gw-btn gw-primary">保存别名</button>
+      </div>
+    </form>
+  </aside>
+</div>
+
+<!-- 批量建别名抽屉 -->
+<div id="drawer-batch" class="gw-overlay" hidden>
+  <aside class="gw-drawer" role="dialog" aria-modal="true" aria-labelledby="batch-drawer-title">
+    <div class="gw-drawer-head">
+      <div style="flex:1;min-width:0">
+        <h2 id="batch-drawer-title">从渠道已同步模型批量建别名</h2>
+        <p class="gw-drawer-sub">为勾选的模型创建同名别名（已存在则更新为指向该渠道）</p>
+      </div>
+      <button type="button" class="gw-btn gw-icon" data-close-drawer aria-label="关闭批量建别名抽屉">×</button>
+    </div>
+    <form id="batch-form" class="gw-drawer-form">
+      <div class="gw-drawer-body">
+        <label class="gw-field"><span>选择渠道</span>
+          <select id="batch-channel"></select>
+        </label>
+        <div class="gw-grid2">
+          <label class="gw-field"><span>目标优先级</span>
+            <input id="batch-priority" type="number" value="1" min="0" step="1">
+          </label>
+          <div class="gw-field"><span>快捷选择</span>
+            <div class="gw-toolbar" style="margin-top:4px">
+              <button id="btn-batch-all" type="button" class="gw-btn gw-xs">全选</button>
+              <button id="btn-batch-none" type="button" class="gw-btn gw-xs">清空</button>
+            </div>
+          </div>
+        </div>
+        <div class="gw-field"><span>模型列表（来自该渠道已同步结果）</span>
+          <div id="batch-models" class="gw-model-picker"></div>
+        </div>
+        <div class="gw-hint">若模型列表为空，请先关闭抽屉并在渠道行执行「同步模型」。</div>
+      </div>
+      <div class="gw-drawer-foot">
+        <button type="button" class="gw-btn" data-close-drawer>取消</button>
+        <button id="btn-batch-save" type="submit" class="gw-btn gw-primary">批量创建别名</button>
+      </div>
+    </form>
+  </aside>
+</div>
+
+<!-- 客户端 Key 抽屉 -->
+<div id="drawer-client" class="gw-overlay" hidden>
+  <aside class="gw-drawer" role="dialog" aria-modal="true" aria-labelledby="client-drawer-title">
+    <div class="gw-drawer-head">
+      <div style="flex:1;min-width:0">
+        <h2 id="client-drawer-title">创建客户端 Key</h2>
+        <p class="gw-drawer-sub">明文只在创建成功后显示一次，可一键复制接入片段</p>
+      </div>
+      <button type="button" class="gw-btn gw-icon" data-close-drawer aria-label="关闭客户端 Key 抽屉">×</button>
+    </div>
+    <form id="client-form" class="gw-drawer-form">
+      <div class="gw-drawer-body">
+        <div class="gw-grid2">
+          <label class="gw-field"><span>名称</span>
+            <input id="cl-name" required placeholder="codex-agent">
+          </label>
+          <label class="gw-field"><span>RPM（0 不限）</span>
+            <input id="cl-rpm" type="number" min="0" max="100000" value="0">
+          </label>
+        </div>
+        <div class="gw-field"><span>允许别名（不选 = 全部）</span>
+          <div id="cl-alias-chips" class="gw-chips"></div>
+        </div>
+        <div class="gw-field"><span>允许协议（不选 = 全部）</span>
+          <div class="gw-chips">
+            <label class="gw-chip-btn"><input type="checkbox" name="cl-proto" value="openai_chat">openai_chat</label>
+            <label class="gw-chip-btn"><input type="checkbox" name="cl-proto" value="anthropic_messages">anthropic_messages</label>
+            <label class="gw-chip-btn"><input type="checkbox" name="cl-proto" value="gemini_native">gemini_native</label>
+            <label class="gw-chip-btn"><input type="checkbox" name="cl-proto" value="openai_responses">openai_responses</label>
+          </div>
+        </div>
+        <div class="gw-inline-note">网关统一入口：OpenAI 协议 <span class="gw-mono">http://127.0.0.1:18096/v1</span> · Anthropic <span class="gw-mono">http://127.0.0.1:18096</span> · Gemini <span class="gw-mono">http://127.0.0.1:18096/v1beta</span></div>
+      </div>
+      <div class="gw-drawer-foot">
+        <button type="button" class="gw-btn" data-close-drawer>取消</button>
+        <button id="btn-client-save" type="submit" class="gw-btn gw-primary">创建 ClientKey</button>
+      </div>
+    </form>
+  </aside>
+</div>
+
+<div id="toasts" class="gw-toasts" aria-live="polite"></div>
+
+<script type="module">
+const path = location.pathname;
+let base;
+if (/^\/api\/Plugins\/[^/]+\/Assets(?:\/|$)/.test(path)) {
+  // 静态资产挂载 (/api/Plugins/<id>/Assets/...) 时，API 必须走插件网关子路径
+  base = '/plugins/ai-gateway/';
+} else {
+  base = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1);
+  if (base.endsWith('/index.html')) base = base.slice(0, -'index.html'.length);
+  if (base.endsWith('/ui/')) base = base.slice(0, -3);
+}
+const API = base + 'api/';
+const GATEWAY_ORIGIN = 'http://127.0.0.1:18096';
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  status: null,
+  channels: [],
+  aliases: [],
+  clients: [],
+  logs: [],
+  audit: [],
+  tab: 'channels',
+  editingChannelId: null,
+  editingAliasName: null,
+  busy: new Set(),
+  notes: {},
+  reveal: null,
+  snippets: {},
+  lastRefresh: null,
+};
+
+const HEALTH_LABEL = { healthy: '正常', degraded: '降级', open: '熔断', half_open: '半开', disabled: '已禁用' };
+const HEALTH_CLASS = { healthy: 'is-ok', degraded: 'is-warn', open: 'is-bad', half_open: 'is-warn', disabled: '' };
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+function showError(err) {
+  const box = $('banner');
+  box.textContent = err ? String(err) : '';
+  box.classList.toggle('show', !!err);
+}
+
+function toast(message, kind = '') {
+  const el = document.createElement('div');
+  el.className = 'gw-toast' + (kind ? ' ' + kind : '');
+  el.textContent = message;
+  $('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(API + path, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (_) { data = null; }
+  if (!res.ok || (data && data.ok === false)) {
+    const msg = data?.error?.message || data?.message || `请求失败 (HTTP ${res.status})`;
+    throw new Error(`${msg} [${data?.error?.code || res.status}]`);
+  }
+  return data;
+}
+
+function fmtTime(s) {
+  if (!s) return '-';
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? s : d.toLocaleString();
+}
+
+function fmtShort(s) {
+  if (!s) return '-';
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return String(s);
+  return d.toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function parseList(value) {
+  return value.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+function channelById(id) {
+  return state.channels.find((c) => c.id === id);
+}
+
+function channelLabel(ch) {
+  return `${ch.name || ch.id} (${ch.id})`;
+}
+
+function busyKey(action, id) { return `${action}:${id || ''}`; }
+function isBusy(action, id) { return state.busy.has(busyKey(action, id)); }
+
+function setBusy(action, id, on) {
+  const key = busyKey(action, id);
+  if (on) state.busy.add(key); else state.busy.delete(key);
+}
+
+/* ---------- Tabs ---------- */
+
+function setTab(tab) {
+  state.tab = tab;
+  for (const btn of document.querySelectorAll('.gw-tab[data-tab]')) {
+    btn.setAttribute('aria-selected', btn.dataset.tab === tab ? 'true' : 'false');
+  }
+  for (const name of ['channels', 'aliases', 'clients', 'logs']) {
+    $('view-' + name).hidden = name !== tab;
+  }
+}
+
+/* ---------- Status / KPIs ---------- */
+
+function renderStatus() {
+  const st = state.status;
+  if (!st) return;
+  const plane = $('badge-plane');
+  plane.textContent = st.dataPlaneEnabled ? '数据面: 已启用' : '数据面: 已禁用';
+  plane.className = 'gw-badge ' + (st.dataPlaneEnabled ? 'is-ok' : 'is-bad');
+  $('badge-version').textContent = '版本 ' + st.version;
+  $('badge-snap').textContent = '快照 v' + st.snapshotVersion;
+  $('badge-listen').textContent = st.listen;
+  const toggle = $('btn-toggle-plane');
+  toggle.textContent = st.dataPlaneEnabled ? '禁用数据面' : '启用数据面';
+  toggle.className = 'gw-btn ' + (st.dataPlaneEnabled ? 'gw-danger' : 'gw-primary');
+}
+
+function renderKpis() {
+  const st = state.status || {};
+  const channels = state.channels;
+  const healthy = channels.filter((c) => c.health === 'healthy').length;
+  const open = channels.filter((c) => c.health === 'open').length;
+  $('kpi-channels').textContent = channels.length ? `${healthy}/${channels.length}` : '0';
+  $('kpi-channels-sub').textContent = `正常 ${healthy} · 熔断 ${open} · 共 ${channels.length} 条渠道`;
+
+  const enabledAliases = state.aliases.filter((a) => a.enabled).length;
+  $('kpi-aliases').textContent = String(state.aliases.length);
+  $('kpi-aliases-sub').textContent = `启用 ${enabledAliases} · 禁用 ${state.aliases.length - enabledAliases}`;
+
+  const activeClients = state.clients.filter((c) => c.status === 'active').length;
+  $('kpi-clients').textContent = `${activeClients}/${state.clients.length}`;
+  $('kpi-clients-sub').textContent = `活跃 / 全部${st.clientTotal != null ? ' · 运行 ' + st.uptimeSeconds + 's' : ''}`;
+
+  const logs = state.logs;
+  const errors = logs.filter((l) => l.httpStatus >= 400 || l.errorCode).length;
+  const totalTokens = logs.reduce((sum, l) => sum + (l.totalTokens || 0), 0);
+  const promptTokens = logs.reduce((sum, l) => sum + (l.promptTokens || 0), 0);
+  const completionTokens = logs.reduce((sum, l) => sum + (l.completionTokens || 0), 0);
+  $('kpi-requests').textContent = `${logs.length}`;
+  $('kpi-requests-sub').textContent = `错误 ${errors} · Tokens ${totalTokens}（${promptTokens}/${completionTokens}）`;
+}
+
+/* ---------- Channels ---------- */
+
+function channelHealthBadge(ch) {
+  const key = ch.health || 'disabled';
+  const cls = HEALTH_CLASS[key] || '';
+  return `<span class="gw-badge ${cls}"><span class="gw-dot"></span>${esc(HEALTH_LABEL[key] || key)}</span>`;
+}
+
+function renderChannels() {
+  const body = $('channels-body');
+  $('tab-count-channels').textContent = String(state.channels.length);
+  $('channels-sub').textContent = `共 ${state.channels.length} 条`;
+  if (!state.channels.length) {
+    body.innerHTML = '<tr><td colspan="6" class="gw-empty"><strong>暂无上游渠道</strong>点击右上角「新建渠道」添加上游线路与加密 Key。</td></tr>';
+    return;
+  }
+  body.innerHTML = state.channels.map((ch) => {
+    const note = state.notes[ch.id];
+    const testBusy = isBusy('test', ch.id);
+    const syncBusy = isBusy('sync', ch.id);
+    const resetBusy = isBusy('reset', ch.id);
+    const health = ch.health || 'disabled';
+    return `<tr>
+      <td>
+        <div class="gw-cell-main"><span class="gw-name" title="${esc(ch.name)}">${esc(ch.name)}</span></div>
+        <div class="gw-cell-sub gw-mono" title="${esc(ch.id)}">${esc(ch.id)}</div>
+      </td>
+      <td>
+        <div class="gw-cell-main"><span class="gw-chip">${esc(ch.upstreamProtocol)}</span></div>
+        <div class="gw-cell-sub">${esc(ch.authStyle)}</div>
+      </td>
+      <td>
+        <div class="gw-url" title="${esc(ch.baseUrl)}">${esc(ch.baseUrl)}</div>
+        <div class="gw-cell-sub">优先级 p${esc(ch.priority ?? 0)} · 超时 ${ch.timeoutMs ? esc(ch.timeoutMs) + 'ms' : '默认'}</div>
+      </td>
+      <td>
+        <div class="gw-cell-main">
+          ${channelHealthBadge(ch)}
+          ${ch.enabled ? '' : '<span class="gw-badge">已禁用</span>'}
+        </div>
+        <div class="gw-cell-sub" title="${esc(ch.lastErrorCode || '')}">Key ${ch.keyCount ? ch.keyCount + ' 个' : (ch.hasKey ? '已配置' : '未配置')}${ch.lastErrorCode ? ' · ' + esc(ch.lastErrorCode) : ''}</div>
+        ${note ? `<div class="gw-note ${note.kind === 'ok' ? 'ok' : 'bad'}">${esc(note.text)}</div>` : ''}
+      </td>
+      <td>
+        <div class="gw-cell-main gw-num">${ch.modelsCount || 0} 个</div>
+        <div class="gw-cell-sub">${ch.modelsSyncedAt ? '同步于 ' + esc(fmtShort(ch.modelsSyncedAt)) : '尚未同步'}</div>
+      </td>
+      <td class="gw-actions-cell">
+        <div class="gw-actions">
+          <button type="button" class="gw-btn gw-xs" data-action="edit-channel" data-id="${esc(ch.id)}">编辑</button>
+          <button type="button" class="gw-btn gw-xs" data-action="test-channel" data-id="${esc(ch.id)}" ${testBusy ? 'disabled' : ''}>${testBusy ? '测试中…' : '测试'}</button>
+          <button type="button" class="gw-btn gw-xs" data-action="sync-models" data-id="${esc(ch.id)}" ${syncBusy ? 'disabled' : ''}>${syncBusy ? '同步中…' : '同步模型'}</button>
+          <button type="button" class="gw-btn gw-xs" data-action="reset-breaker" data-id="${esc(ch.id)}" ${resetBusy ? 'disabled' : ''}>${resetBusy ? '重置中…' : (health === 'open' || health === 'half_open' ? '重置熔断' : '重置熔断')}</button>
+          <button type="button" class="gw-btn gw-xs" data-action="channel-alias" data-id="${esc(ch.id)}">建别名</button>
+          <button type="button" class="gw-btn gw-xs gw-danger" data-action="delete-channel" data-id="${esc(ch.id)}">删除</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function openChannelDrawer(ch) {
+  const form = $('channel-form');
+  form.reset();
+  state.editingChannelId = ch ? ch.id : null;
+  $('channel-drawer-title').textContent = ch ? '编辑渠道' : '新建渠道';
+  $('channel-drawer-sub').textContent = ch ? `编辑 ${ch.id} · Key 只写不回显` : '上游物理线路与凭证，Key 只写不回显';
+  $('ch-id').readOnly = !!ch;
+  if (ch) {
+    $('ch-id').value = ch.id;
+    $('ch-name').value = ch.name || '';
+    $('ch-proto').value = ch.upstreamProtocol;
+    $('ch-auth').value = ch.authStyle;
+    $('ch-base').value = ch.baseUrl || '';
+    $('ch-priority').value = ch.priority ?? 0;
+    $('ch-timeout').value = ch.timeoutMs ?? 0;
+    $('ch-enabled').checked = !!ch.enabled;
+    $('ch-insecure').checked = !!ch.allowInsecureHttp;
+    $('ch-private').checked = !!ch.allowPrivate;
+    $('ch-passthrough').checked = !!ch.allowPassthroughModels;
+    $('ch-key-hint').textContent = ch.keyCount
+      ? `当前已配置 ${ch.keyCount} 个 Key（不回显）；留空保留已有，填写则替换整个 Key 池。`
+      : '当前未配置 Key；Key 仅加密写入，永不回显。';
+    $('ch-keys').placeholder = ch.keyCount ? '已配置，留空保留；每行一个新 Key' : '每行填入一个 Key';
+  } else {
+    $('ch-id').value = '';
+    $('ch-enabled').checked = true;
+    $('ch-priority').value = 0;
+    $('ch-timeout').value = 0;
+    $('ch-key-hint').textContent = 'Key 仅加密写入，永不回显；多 Key 按请求轮询，最多 50 个。';
+    $('ch-keys').placeholder = '留空保留已有 Key；每行填入一个 Key';
+  }
+  openDrawer('drawer-channel', 'ch-id');
+}
+
+/* ---------- Aliases ---------- */
+
+function renderAliases() {
+  const body = $('aliases-body');
+  $('tab-count-aliases').textContent = String(state.aliases.length);
+  $('aliases-sub').textContent = `共 ${state.aliases.length} 个`;
+  if (!state.aliases.length) {
+    body.innerHTML = '<tr><td colspan="4" class="gw-empty"><strong>暂无模型别名</strong>为渠道同步模型后点击「从渠道模型批量建别名」，或手动新建别名。</td></tr>';
+    return;
+  }
+  body.innerHTML = state.aliases.map((a) => {
+    const targets = (a.targets || []).slice().sort((x, y) => (x.priority ?? 0) - (y.priority ?? 0));
+    const targetHtml = targets.map((t) => {
+      const ch = channelById(t.channelId);
+      const title = `${ch ? channelLabel(ch) : t.channelId} → ${t.upstreamModel} · 优先级 ${t.priority}`;
+      return `<div class="gw-target" title="${esc(title)}">
+        <span class="gw-target-ch" title="${esc(ch ? channelLabel(ch) : t.channelId)}">${esc(ch ? ch.name || ch.id : t.channelId)} <span class="gw-mono gw-muted">(${esc(t.channelId)})</span></span>
+        <span class="gw-target-arrow">→</span>
+        <span class="gw-target-model gw-mono">${esc(t.upstreamModel)}</span>
+        <span class="gw-pri">p${esc(t.priority ?? 0)}</span>
+      </div>`;
+    }).join('');
+    return `<tr>
+      <td>
+        <div class="gw-cell-main"><span class="gw-name gw-mono" title="${esc(a.alias)}">${esc(a.alias)}</span></div>
+        <div class="gw-cell-sub">策略 ${esc(a.strategy || 'priority')}</div>
+      </td>
+      <td><div class="gw-target-list">${targetHtml || '<span class="gw-muted">无目标</span>'}</div></td>
+      <td>${a.enabled ? '<span class="gw-badge is-ok"><span class="gw-dot"></span>启用</span>' : '<span class="gw-badge">禁用</span>'}</td>
+      <td class="gw-actions-cell">
+        <div class="gw-actions">
+          <button type="button" class="gw-btn gw-xs" data-action="edit-alias" data-id="${esc(a.alias)}">编辑</button>
+          <button type="button" class="gw-btn gw-xs" data-action="alias-key" data-id="${esc(a.alias)}">建 Key</button>
+          <button type="button" class="gw-btn gw-xs gw-danger" data-action="delete-alias" data-id="${esc(a.alias)}">删除</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function modelOptionsForChannel(channelId, selected) {
+  const ch = channelById(channelId);
+  const models = (ch && ch.syncedModels) || [];
+  if (!models.length) return `<option value="${esc(selected || '')}"></option>`;
+  return models.map((m) => `<option value="${esc(m)}"${m === selected ? ' selected' : ''}></option>`).join('');
+}
+
+function channelSelectHtml(selectedId) {
+  if (!state.channels.length) return '<option value="">（暂无渠道）</option>';
+  return state.channels.map((ch) => `<option value="${esc(ch.id)}"${ch.id === selectedId ? ' selected' : ''}>${esc(channelLabel(ch))} · ${esc(ch.upstreamProtocol)} · ${esc(HEALTH_LABEL[ch.health] || ch.health)}</option>`).join('');
+}
+
+function renderAliasTargetRows(rows) {
+  const wrap = $('alias-rows');
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="gw-inline-note">尚未添加目标行，点击「＋ 添加目标」。</div>';
+    return;
+  }
+  wrap.innerHTML = rows.map((row, i) => {
+    const chId = row.channelId || (state.channels[0] && state.channels[0].id) || '';
+    const models = (channelById(chId) && channelById(chId).syncedModels) || [];
+    const listId = `alias-models-${i}`;
+    return `<div class="gw-target-row" data-row="${i}">
+      <select data-field="channel" aria-label="目标渠道">${channelSelectHtml(chId)}</select>
+      <input data-field="model" list="${listId}" value="${esc(row.upstreamModel || '')}" placeholder="${models.length ? '选择或输入上游模型' : '手填上游模型'}" aria-label="上游模型" autocomplete="off">
+      <datalist id="${listId}">${models.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist>
+      <input data-field="priority" type="number" min="0" step="1" value="${esc(row.priority ?? i + 1)}" aria-label="优先级">
+      <div class="gw-row-actions">
+        <button type="button" class="gw-btn gw-xs" data-target-action="up" aria-label="上移目标" title="上移">↑</button>
+        <button type="button" class="gw-btn gw-xs" data-target-action="down" aria-label="下移目标" title="下移">↓</button>
+        <button type="button" class="gw-btn gw-xs gw-danger" data-target-action="remove" aria-label="删除目标行" title="删除">删除</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function readAliasRowsFromDom() {
+  return [...document.querySelectorAll('#alias-rows .gw-target-row')].map((row) => ({
+    channelId: row.querySelector('[data-field="channel"]').value,
+    upstreamModel: row.querySelector('[data-field="model"]').value.trim(),
+    priority: Number(row.querySelector('[data-field="priority"]').value || 0),
+  }));
+}
+
+function openAliasDrawer(alias, presetChannelId) {
+  state.editingAliasName = alias ? alias.alias : null;
+  $('alias-drawer-title').textContent = alias ? '编辑别名' : '新建别名';
+  $('al-name').value = alias ? alias.alias : '';
+  $('al-name').readOnly = !!alias;
+  $('al-enabled').checked = alias ? !!alias.enabled : true;
+  let rows = alias && alias.targets && alias.targets.length
+    ? alias.targets.map((t) => ({ channelId: t.channelId, upstreamModel: t.upstreamModel, priority: t.priority ?? 0 }))
+    : [];
+  if (!rows.length) {
+    const chId = presetChannelId || (state.channels[0] && state.channels[0].id) || '';
+    rows = [{ channelId: chId, upstreamModel: '', priority: 1 }];
+  }
+  state.aliasDraftRows = rows;
+  renderAliasTargetRows(rows);
+  openDrawer('drawer-alias', 'al-name');
+}
+
+/* ---------- Batch aliases ---------- */
+
+function renderBatchModels() {
+  const channelId = $('batch-channel').value;
+  const ch = channelById(channelId);
+  const models = (ch && ch.syncedModels) || [];
+  const picker = $('batch-models');
+  if (!models.length) {
+    picker.innerHTML = '<div class="gw-empty" style="padding:14px">该渠道尚未同步模型，请先在渠道行点击「同步模型」。</div>';
+    return;
+  }
+  picker.innerHTML = models.map((m) => `<label class="gw-model-option">
+    <input type="checkbox" value="${esc(m)}" data-batch-model>
+    <span title="${esc(m)}">${esc(m)}</span>
+  </label>`).join('');
+}
+
+function openBatchDrawer() {
+  const select = $('batch-channel');
+  select.innerHTML = state.channels.map((ch) => `<option value="${esc(ch.id)}">${esc(channelLabel(ch))} · 已同步 ${ch.modelsCount || 0} 个模型</option>`).join('');
+  if (!state.channels.length) {
+    select.innerHTML = '<option value="">（暂无渠道）</option>';
+  }
+  $('batch-priority').value = 1;
+  renderBatchModels();
+  openDrawer('drawer-batch', 'batch-channel');
+}
+
+/* ---------- Clients & snippets ---------- */
+
+function buildSnippets(apiKey, alias) {
+  const model = alias || 'fast-chat';
+  return {
+    claude: `# Claude Code（Anthropic 协议，Base URL 不带 /v1）\nexport ANTHROPIC_BASE_URL=${GATEWAY_ORIGIN}\nexport ANTHROPIC_AUTH_TOKEN=${apiKey}\nexport ANTHROPIC_MODEL=${model}`,
+    codex: `# Codex（~/.codex/config.toml）\nmodel = "${model}"\nmodel_provider = "lwt"\n\n[model_providers.lwt]\nname = "LWT AI Gateway"\nbase_url = "${GATEWAY_ORIGIN}/v1"\nenv_key = "LWT_AI_GATEWAY_KEY"\nwire_api = "responses"\n\n# 终端环境\nexport LWT_AI_GATEWAY_KEY=${apiKey}`,
+    cmdc: `# cmdc（OpenAI 兼容自定义 Provider）\nexport OPENAI_BASE_URL=${GATEWAY_ORIGIN}/v1\nexport OPENAI_API_KEY=${apiKey}\nexport OPENAI_MODEL=${model}`,
+    agy: `# agy（自定义 Gemini 网关，Base URL 不带 /v1beta）\nexport GEMINI_API_KEY=${apiKey}\nexport GOOGLE_GEMINI_BASE_URL=${GATEWAY_ORIGIN}\n# settings.json customModelsConfig.customModels[]:\n# {"modelName":"gemini-api://${GATEWAY_ORIGIN}/models/${model}","label":"lwt-${model}"}`,
+    curl: `# curl（OpenAI Chat Completions）\ncurl ${GATEWAY_ORIGIN}/v1/chat/completions \\\n  -H "Authorization: Bearer ${apiKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${model}","messages":[{"role":"user","content":"ping"}]}'`,
+  };
+}
+
+function renderReveal() {
+  const panel = $('key-reveal');
+  const reveal = state.reveal;
+  if (!reveal) {
+    panel.hidden = true;
+    $('key-value').textContent = '';
+    $('snippet-list').innerHTML = '';
+    state.snippets = {};
+    return;
+  }
+  panel.hidden = false;
+  $('key-reveal-title').textContent = reveal.placeholder
+    ? '接入模板（请将 <CLIENT_KEY> 替换为真实 Key）'
+    : '新客户端 Key（仅显示一次）';
+  $('key-value').textContent = reveal.key;
+  $('btn-copy-key').hidden = !!reveal.placeholder;
+  state.snippets = buildSnippets(reveal.key, reveal.alias);
+  const labels = {
+    claude: 'Claude Code', codex: 'Codex', cmdc: 'cmdc', agy: 'agy', curl: 'curl',
+  };
+  $('snippet-list').innerHTML = Object.keys(labels).map((name) => `<div class="gw-snippet">
+    <div class="gw-snippet-head">
+      <strong>${esc(labels[name])}</strong>
+      <button type="button" class="gw-btn gw-xs" data-copy-snippet="${esc(name)}">复制片段</button>
+    </div>
+    <pre id="snippet-${esc(name)}"></pre>
+  </div>`).join('');
+  for (const name of Object.keys(labels)) {
+    $('snippet-' + name).textContent = state.snippets[name];
+  }
+}
+
+function renderClients() {
+  const body = $('clients-body');
+  $('tab-count-clients').textContent = String(state.clients.length);
+  $('clients-sub').textContent = `共 ${state.clients.length} 个`;
+  if (!state.clients.length) {
+    body.innerHTML = '<tr><td colspan="5" class="gw-empty"><strong>暂无客户端 Key</strong>点击右上角「新建 Key」签发，并一键复制 Claude / Codex / cmdc / agy / curl 接入片段。</td></tr>';
+    return;
+  }
+  body.innerHTML = state.clients.map((c) => {
+    const scopes = [];
+    scopes.push((c.allowedAliases || []).length ? '别名: ' + c.allowedAliases.join(', ') : '别名: 全部');
+    scopes.push((c.allowedProtocols || []).length ? '协议: ' + c.allowedProtocols.join(', ') : '协议: 全部');
+    scopes.push(c.rateLimitRpm ? `RPM: ${c.rateLimitRpm}` : 'RPM: 不限');
+    const scopeHtml = scopes.map((s) => `<span class="gw-chip" style="font-family:inherit" title="${esc(s)}">${esc(s)}</span>`).join(' ');
+    return `<tr>
+      <td>
+        <div class="gw-cell-main"><span class="gw-name" title="${esc(c.name)}">${esc(c.name)}</span></div>
+        <div class="gw-cell-sub gw-mono" title="${esc(c.id)}">${esc(c.id)}</div>
+      </td>
+      <td>${c.status === 'active' ? '<span class="gw-badge is-ok"><span class="gw-dot"></span>active</span>' : '<span class="gw-badge is-bad"><span class="gw-dot"></span>' + esc(c.status) + '</span>'}</td>
+      <td><div class="gw-cell-main" style="gap:4px">${scopeHtml}</div></td>
+      <td><span class="gw-muted">${c.lastUsedAt ? esc(fmtShort(c.lastUsedAt)) : '未使用'}</span></td>
+      <td class="gw-actions-cell">
+        <div class="gw-actions">
+          <button type="button" class="gw-btn gw-xs" data-action="client-template" data-id="${esc(c.id)}">接入模板</button>
+          ${c.status === 'active' ? `<button type="button" class="gw-btn gw-xs gw-danger" data-action="revoke-client" data-id="${esc(c.id)}">撤销</button>` : '<span class="gw-muted">-</span>'}
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function renderClientAliasChips(selected) {
+  const set = new Set(selected || []);
+  const wrap = $('cl-alias-chips');
+  if (!state.aliases.length) {
+    wrap.innerHTML = '<span class="gw-muted">暂无别名；留空表示允许全部（当前没有可限制的别名）。</span>';
+    return;
+  }
+  wrap.innerHTML = state.aliases.map((a) => `<label class="gw-chip-btn${set.has(a.alias) ? ' is-on' : ''}">
+    <input type="checkbox" name="cl-alias" value="${esc(a.alias)}"${set.has(a.alias) ? ' checked' : ''}>
+    <span>${esc(a.alias)}</span>
+  </label>`).join('');
+}
+
+function openClientDrawer(presetAlias) {
+  $('client-form').reset();
+  $('cl-rpm').value = 0;
+  renderClientAliasChips(presetAlias ? [presetAlias] : []);
+  for (const input of document.querySelectorAll('input[name="cl-proto"]')) {
+    input.parentElement.classList.toggle('is-on', input.checked);
+  }
+  openDrawer('drawer-client', 'cl-name');
+}
+
+function syncChipStates() {
+  for (const input of document.querySelectorAll('.gw-chip-btn input[type="checkbox"]')) {
+    input.parentElement.classList.toggle('is-on', input.checked);
+  }
+}
+
+/* ---------- Logs & audit ---------- */
+
+function logStatusBadge(l) {
+  const code = l.httpStatus || 0;
+  const cls = code >= 500 ? 'is-bad' : (code >= 400 ? 'is-warn' : (code >= 200 && code < 300 ? 'is-ok' : ''));
+  const label = code ? String(code) : 'ERR';
+  const err = l.errorCode || (l.clientCancelled ? 'client_cancelled' : '');
+  return `<div class="gw-cell-main"><span class="gw-badge ${cls}">${esc(label)}</span></div>
+    <div class="gw-cell-sub" title="${esc(err)}">${esc(err || '—')}</div>`;
+}
+
+function filteredLogs() {
+  const status = $('log-status-filter').value;
+  const query = $('log-query').value.trim().toLowerCase();
+  return state.logs.slice().reverse().filter((l) => {
+    const code = l.httpStatus || 0;
+    if (status === 'ok' && !(code >= 200 && code < 300)) return false;
+    if (status === '4xx' && !(code >= 400 && code < 500)) return false;
+    if (status === '5xx' && !(code >= 500 && code < 600)) return false;
+    if (status === 'error' && !(code >= 400 || l.errorCode)) return false;
+    if (query) {
+      const hay = [l.alias, l.channelId, l.requestId, l.upstreamModel, l.clientKeyId].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+}
+
+function renderLogs() {
+  const body = $('logs-body');
+  const logs = filteredLogs();
+  if (!logs.length) {
+    const empty = state.logs.length ? '当前筛选条件下没有日志' : '暂无日志';
+    body.innerHTML = `<tr><td colspan="7" class="gw-empty"><strong>${esc(empty)}</strong>${state.logs.length ? '调整状态筛选或关键词后重试。' : '发起一次网关请求后此处显示元数据、TTFB 与 Token 用量。'}</td></tr>`;
+    return;
+  }
+  body.innerHTML = logs.map((l) => {
+    const noUsage = !l.promptTokens && !l.completionTokens && !l.totalTokens;
+    const proto = esc(l.ingressProtocol || '-') + (l.upstreamProtocol && l.upstreamProtocol !== l.ingressProtocol ? ' → ' + esc(l.upstreamProtocol) : '');
+    return `<tr>
+      <td title="${esc(fmtTime(l.createdAt))}" style="white-space:nowrap">${esc(fmtShort(l.createdAt))}</td>
+      <td>
+        <div class="gw-cell-main"><span class="gw-mono" style="max-width:170px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(l.requestId)}">${esc(l.requestId || '-')}</span></div>
+        <div class="gw-cell-sub" title="${esc((l.alias || '-') + ' · ' + (l.channelId || '-'))}">${esc(l.alias || '-')}${l.channelId ? ' · ' + esc(l.channelId) : ''}${l.upstreamModel ? ' · ' + esc(l.upstreamModel) : ''}</div>
+      </td>
+      <td><span class="gw-chip">${proto}</span></td>
+      <td>${logStatusBadge(l)}</td>
+      <td>
+        <div class="gw-cell-main gw-num">总延迟 ${esc(l.latencyMs ?? 0)} ms</div>
+        <div class="gw-cell-sub gw-num">首字 TTFB ${esc(l.ttfbMs ?? 0)} ms</div>
+      </td>
+      <td>
+        <div class="gw-cell-main gw-num">${esc(l.totalTokens ?? 0)}</div>
+        <div class="gw-cell-sub gw-num" title="输入 / 输出 / 合计">${esc(l.promptTokens ?? 0)}/${esc(l.completionTokens ?? 0)}/${esc(l.totalTokens ?? 0)}${noUsage ? ' · 未提供' : ''}</div>
+      </td>
+      <td><span class="gw-chip">${l.stream ? 'SSE' : 'JSON'}</span></td>
+    </tr>`;
+  }).join('');
+}
+
+function renderAudit() {
+  const body = $('audit-body');
+  $('audit-sub').textContent = `共 ${state.audit.length} 条`;
+  if (!state.audit.length) {
+    body.innerHTML = '<tr><td colspan="4" class="gw-empty"><strong>暂无审计记录</strong>控制面写操作会记录在此。</td></tr>';
+    return;
+  }
+  body.innerHTML = state.audit.slice().reverse().map((a) => `<tr>
+    <td title="${esc(fmtTime(a.createdAt))}" style="white-space:nowrap">${esc(fmtShort(a.createdAt))}</td>
+    <td><span class="gw-chip">${esc(a.action)}</span></td>
+    <td class="gw-mono">${esc(a.target)}</td>
+    <td>${a.result === 'ok' ? '<span class="gw-badge is-ok">ok</span>' : `<span class="gw-badge ${a.result === 'fail' ? 'is-bad' : ''}">${esc(a.result)}</span>`}</td>
+  </tr>`).join('');
+}
+
+/* ---------- Refresh ---------- */
+
+async function refreshAll() {
+  try {
+    const [status, channels, aliases, clients, logs, audit] = await Promise.all([
+      api('status'), api('channels'), api('aliases'), api('clients'),
+      api('logs?limit=200'), api('audit?limit=100'),
+    ]);
+    state.status = status;
+    state.channels = channels.channels || [];
+    state.aliases = aliases.aliases || [];
+    state.clients = clients.clients || [];
+    state.logs = logs.logs || [];
+    state.audit = audit.audit || [];
+    state.lastRefresh = new Date();
+    renderStatus();
+    renderKpis();
+    renderChannels();
+    renderAliases();
+    renderClients();
+    renderLogs();
+    renderAudit();
+    $('refresh-time').textContent = '上次刷新 ' + state.lastRefresh.toLocaleTimeString();
+    showError('');
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+async function refreshLogs() {
+  try {
+    const logs = await api('logs?limit=200');
+    state.logs = logs.logs || [];
+    renderKpis();
+    renderLogs();
+  } catch (err) { showError(err.message); }
+}
+
+async function refreshAudit() {
+  try {
+    const audit = await api('audit?limit=100');
+    state.audit = audit.audit || [];
+    renderAudit();
+  } catch (err) { showError(err.message); }
+}
+
+/* ---------- Drawer helpers ---------- */
+
+let lastFocus = null;
+function openDrawer(id, focusId) {
+  lastFocus = document.activeElement;
+  const el = $(id);
+  el.hidden = false;
+  const focusEl = focusId ? $(focusId) : null;
+  if (focusEl && !focusEl.readOnly) focusEl.focus();
+  else if (focusEl) focusEl.focus();
+}
+function closeDrawer(id) {
+  const el = $(id);
+  if (!el || el.hidden) return;
+  el.hidden = true;
+  if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+}
+function closeAllDrawers() {
+  for (const el of document.querySelectorAll('.gw-overlay')) el.hidden = true;
+}
+
+function setChannelNote(id, kind, text) {
+  state.notes[id] = { kind, text };
+  renderChannels();
+}
+
+/* ---------- Event wiring ---------- */
+
+$('btn-refresh').addEventListener('click', refreshAll);
+$('btn-logs').addEventListener('click', refreshLogs);
+$('btn-audit').addEventListener('click', refreshAudit);
+$('btn-channel-reset').addEventListener('click', () => openChannelDrawer(null));
+$('btn-alias-reset').addEventListener('click', () => openAliasDrawer(null));
+$('btn-batch-alias').addEventListener('click', openBatchDrawer);
+$('btn-client-reset').addEventListener('click', () => openClientDrawer(null));
+$('log-status-filter').addEventListener('change', renderLogs);
+$('log-query').addEventListener('input', renderLogs);
+
+document.addEventListener('click', (ev) => {
+  const tabBtn = ev.target.closest('.gw-tab[data-tab]');
+  if (tabBtn) setTab(tabBtn.dataset.tab);
+});
+document.addEventListener('change', (ev) => {
+  const chipInput = ev.target.closest('.gw-chip-btn input[type="checkbox"]');
+  if (!chipInput) return;
+  const chip = chipInput.closest('.gw-chip-btn');
+  if (chip) chip.classList.toggle('is-on', chipInput.checked);
+});
+
+for (const overlay of document.querySelectorAll('.gw-overlay')) {
+  overlay.addEventListener('mousedown', (ev) => {
+    if (ev.target === overlay) closeDrawer(overlay.id);
+  });
+}
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape') return;
+  for (const overlay of document.querySelectorAll('.gw-overlay')) {
+    if (!overlay.hidden) { closeDrawer(overlay.id); break; }
+  }
+});
+document.addEventListener('click', (ev) => {
+  const closeBtn = ev.target.closest('[data-close-drawer]');
+  if (closeBtn) {
+    const overlay = closeBtn.closest('.gw-overlay');
+    if (overlay) closeDrawer(overlay.id);
+  }
+});
+
+$('btn-toggle-plane').addEventListener('click', async () => {
+  if (!state.status) return;
+  const next = !state.status.dataPlaneEnabled;
+  if (!next && !window.confirm('确认禁用数据面？禁用后所有 /v1/* 请求将返回 404。')) return;
+  const btn = $('btn-toggle-plane');
+  btn.disabled = true;
+  try {
+    await api('settings', {
+      method: 'PUT',
+      body: JSON.stringify({ dataPlaneEnabled: next, confirm: true }),
+    });
+    toast(next ? '数据面已启用' : '数据面已禁用', 'ok');
+    await refreshAll();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* ---------- Channel form ---------- */
+
+$('channel-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const saveBtn = $('btn-channel-save');
+  const keys = $('ch-keys').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const payload = {
+    id: $('ch-id').value.trim(),
+    name: $('ch-name').value.trim(),
+    upstreamProtocol: $('ch-proto').value,
+    baseUrl: $('ch-base').value.trim(),
+    authStyle: $('ch-auth').value,
+    enabled: $('ch-enabled').checked,
+    allowInsecureHttp: $('ch-insecure').checked,
+    allowPrivate: $('ch-private').checked,
+    allowPassthroughModels: $('ch-passthrough').checked,
+    priority: Number($('ch-priority').value || 0),
+    timeoutMs: Number($('ch-timeout').value || 0),
+    clearKey: $('ch-clear').checked,
+    confirm: true,
+  };
+  if (keys.length) payload.apiKeys = keys;
+  if (payload.clearKey && keys.length) {
+    showError('清空 Key 与填写新 Key 不能同时进行');
+    return;
+  }
+  saveBtn.disabled = true;
+  saveBtn.textContent = '保存中…';
+  try {
+    await api('channels', { method: 'PUT', body: JSON.stringify(payload) });
+    $('ch-keys').value = '';
+    $('ch-clear').checked = false;
+    closeDrawer('drawer-channel');
+    toast('渠道已保存', 'ok');
+    await refreshAll();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = '保存渠道';
+  }
+});
+
+/* ---------- Alias drawer targets ---------- */
+
+$('btn-add-target').addEventListener('click', () => {
+  const rows = readAliasRowsFromDom();
+  rows.push({
+    channelId: (state.channels[0] && state.channels[0].id) || '',
+    upstreamModel: '',
+    priority: rows.length + 1,
+  });
+  state.aliasDraftRows = rows;
+  renderAliasTargetRows(rows);
+});
+
+$('alias-rows').addEventListener('change', (ev) => {
+  const select = ev.target.closest('[data-field="channel"]');
+  if (!select) return;
+  const row = select.closest('.gw-target-row');
+  const input = row.querySelector('[data-field="model"]');
+  const list = row.querySelector('datalist');
+  const ch = channelById(select.value);
+  const models = (ch && ch.syncedModels) || [];
+  list.innerHTML = models.map((m) => `<option value="${esc(m)}"></option>`).join('');
+  input.placeholder = models.length ? '选择或输入上游模型' : '手填上游模型';
+});
+
+$('alias-rows').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-target-action]');
+  if (!btn) return;
+  const row = btn.closest('.gw-target-row');
+  const rows = readAliasRowsFromDom();
+  const idx = Number(row.dataset.row);
+  const action = btn.dataset.targetAction;
+  if (action === 'remove') rows.splice(idx, 1);
+  else if (action === 'up' && idx > 0) [rows[idx - 1], rows[idx]] = [rows[idx], rows[idx - 1]];
+  else if (action === 'down' && idx < rows.length - 1) [rows[idx + 1], rows[idx]] = [rows[idx], rows[idx + 1]];
+  state.aliasDraftRows = rows;
+  renderAliasTargetRows(rows);
+});
+
+$('alias-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const saveBtn = $('btn-alias-save');
+  const targets = readAliasRowsFromDom();
+  if (!targets.length) {
+    showError('至少需要添加一个目标行');
+    return;
+  }
+  for (const [i, t] of targets.entries()) {
+    if (!t.channelId) { showError(`第 ${i + 1} 个目标未选择渠道`); return; }
+    if (!t.upstreamModel) { showError(`第 ${i + 1} 个目标未填写上游模型`); return; }
+  }
+  saveBtn.disabled = true;
+  saveBtn.textContent = '保存中…';
+  try {
+    await api('aliases', {
+      method: 'PUT',
+      body: JSON.stringify({
+        alias: $('al-name').value.trim(),
+        enabled: $('al-enabled').checked,
+        strategy: 'priority',
+        targets,
+        confirm: true,
+      }),
+    });
+    closeDrawer('drawer-alias');
+    toast('别名已保存', 'ok');
+    await refreshAll();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = '保存别名';
+  }
+});
+
+/* ---------- Batch aliases ---------- */
+
+$('batch-channel').addEventListener('change', renderBatchModels);
+$('btn-batch-all').addEventListener('click', () => {
+  for (const cb of document.querySelectorAll('#batch-models [data-batch-model]')) cb.checked = true;
+});
+$('btn-batch-none').addEventListener('click', () => {
+  for (const cb of document.querySelectorAll('#batch-models [data-batch-model]')) cb.checked = false;
+});
+$('batch-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const channelId = $('batch-channel').value;
+  const models = [...document.querySelectorAll('#batch-models [data-batch-model]:checked')].map((cb) => cb.value);
+  if (!channelId) { showError('请选择渠道'); return; }
+  if (!models.length) { showError('请至少勾选一个模型'); return; }
+  const saveBtn = $('btn-batch-save');
+  saveBtn.disabled = true;
+  saveBtn.textContent = '创建中…';
+  try {
+    const res = await api('aliases/batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        channelId, models,
+        priority: Number($('batch-priority').value || 1),
+        enabled: true,
+        strategy: 'priority',
+        confirm: true,
+      }),
+    });
+    closeDrawer('drawer-batch');
+    toast(`批量完成：新建 ${res.created ?? 0} 个，更新 ${res.updated ?? 0} 个`, 'ok');
+    await refreshAll();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = '批量创建别名';
+  }
+});
+
+/* ---------- Client create & reveal ---------- */
+
+$('client-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const saveBtn = $('btn-client-save');
+  const allowedAliases = [...document.querySelectorAll('#cl-alias-chips input[name="cl-alias"]:checked')].map((i) => i.value);
+  const allowedProtocols = [...document.querySelectorAll('input[name="cl-proto"]:checked')].map((i) => i.value);
+  saveBtn.disabled = true;
+  saveBtn.textContent = '创建中…';
+  try {
+    const data = await api('clients', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: $('cl-name').value.trim(),
+        allowedAliases,
+        allowedProtocols,
+        rateLimitRpm: Number($('cl-rpm').value || 0),
+        confirm: true,
+      }),
+    });
+    const firstAlias = allowedAliases[0] || (state.aliases[0] && state.aliases[0].alias) || 'fast-chat';
+    state.reveal = { key: data.apiKey || '', alias: firstAlias, placeholder: false };
+    closeDrawer('drawer-client');
+    setTab('clients');
+    renderReveal();
+    toast('ClientKey 已创建，明文仅显示一次', 'ok');
+    await refreshAll();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = '创建 ClientKey';
+  }
+});
+
+$('btn-copy-key').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(state.reveal ? state.reveal.key : $('key-value').textContent);
+    toast('Key 已复制', 'ok');
+  } catch (_) {
+    showError('复制失败，请手动选择复制');
+  }
+});
+$('btn-hide-key').addEventListener('click', () => {
+  state.reveal = null;
+  renderReveal();
+});
+
+document.addEventListener('click', async (ev) => {
+  const copyBtn = ev.target.closest('[data-copy-snippet]');
+  if (!copyBtn) return;
+  const text = state.snippets[copyBtn.dataset.copySnippet] || '';
+  try {
+    await navigator.clipboard.writeText(text);
+    const old = copyBtn.textContent;
+    copyBtn.textContent = '已复制';
+    setTimeout(() => { copyBtn.textContent = old; }, 1500);
+  } catch (_) {
+    showError('复制失败，请手动选择片段文本');
+  }
+});
+
+/* ---------- Row actions ---------- */
+
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  const action = btn.dataset.action;
+  try {
+    if (action === 'edit-channel') {
+      const ch = state.channels.find((c) => c.id === id);
+      if (ch) openChannelDrawer(ch);
+    } else if (action === 'channel-alias') {
+      openAliasDrawer(null, id);
+    } else if (action === 'edit-alias') {
+      const alias = state.aliases.find((a) => a.alias === id);
+      if (alias) openAliasDrawer(alias);
+    } else if (action === 'alias-key') {
+      openClientDrawer(id);
+    } else if (action === 'client-template') {
+      const client = state.clients.find((c) => c.id === id);
+      const firstAlias = (client && client.allowedAliases && client.allowedAliases[0]) || (state.aliases[0] && state.aliases[0].alias) || 'fast-chat';
+      state.reveal = { key: '<CLIENT_KEY>', alias: firstAlias, placeholder: true };
+      setTab('clients');
+      renderReveal();
+    } else if (action === 'test-channel') {
+      setBusy('test', id, true);
+      renderChannels();
+      try {
+        const result = await api(`channels/${encodeURIComponent(id)}/test`, { method: 'POST', body: '{}' });
+        setChannelNote(id, 'ok', `测试通过 · HTTP ${result.statusCode || 200} · ${result.latencyMs ?? 0}ms`);
+        toast(`渠道 ${id} 测试通过`, 'ok');
+      } catch (err) {
+        setChannelNote(id, 'bad', `测试失败：${err.message}`);
+        showError(`测试失败: ${err.message}`);
+      } finally {
+        setBusy('test', id, false);
+        await refreshAll();
+      }
+    } else if (action === 'sync-models') {
+      setBusy('sync', id, true);
+      renderChannels();
+      try {
+        const result = await api(`channels/${encodeURIComponent(id)}/sync-models`, { method: 'POST', body: '{}' });
+        setChannelNote(id, 'ok', `已同步 ${result.count ?? (result.models || []).length} 个模型`);
+        toast(`渠道 ${id} 同步 ${result.count ?? 0} 个模型`, 'ok');
+      } catch (err) {
+        setChannelNote(id, 'bad', `同步失败：${err.message}`);
+        showError(err.message);
+      } finally {
+        setBusy('sync', id, false);
+        await refreshAll();
+      }
+    } else if (action === 'reset-breaker') {
+      setBusy('reset', id, true);
+      renderChannels();
+      try {
+        await api(`channels/${encodeURIComponent(id)}/reset-breaker`, { method: 'POST', body: '{}' });
+        setChannelNote(id, 'ok', '熔断器已重置');
+        toast(`渠道 ${id} 熔断器已重置`, 'ok');
+      } catch (err) {
+        setChannelNote(id, 'bad', `重置失败：${err.message}`);
+        showError(err.message);
+      } finally {
+        setBusy('reset', id, false);
+        await refreshAll();
+      }
+    } else if (action === 'delete-channel') {
+      if (!window.confirm(`确认删除渠道 ${id}？被别名引用时会被拒绝。`)) return;
+      await api(`channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      delete state.notes[id];
+      toast('渠道已删除', 'ok');
+      await refreshAll();
+    } else if (action === 'delete-alias') {
+      if (!window.confirm(`确认删除别名 ${id}？`)) return;
+      await api(`aliases/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toast('别名已删除', 'ok');
+      await refreshAll();
+    } else if (action === 'revoke-client') {
+      if (!window.confirm('确认撤销该 ClientKey？撤销后立即失效。')) return;
+      await api(`clients/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toast('ClientKey 已撤销', 'ok');
+      await refreshAll();
+    }
+  } catch (err) {
+    showError(err.message);
+    btn.disabled = false;
+  }
+});
+
+refreshAll();
+setInterval(() => {
+  if (document.hidden) return;
+  if (state.tab === 'logs') refreshLogs().catch(() => {});
+}, 15000);
+</script>
+</body>
+</html>

@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,7 +12,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"linuxwebtool.local/agents-hub/internal/interop"
 	"linuxwebtool.local/agents-hub/internal/provider"
 	"linuxwebtool.local/agents-hub/internal/store"
 )
@@ -26,6 +29,7 @@ type ProviderView struct {
 
 // handleProviders lists providers and the current active id.
 func (s *Server) handleProviders(w http.ResponseWriter, _ *http.Request) {
+	s.migrateLegacyMultiTargetProviders()
 	cfg := s.Settings()
 	keys, err := s.store.ProviderSecretState()
 	if err != nil {
@@ -34,24 +38,85 @@ func (s *Server) handleProviders(w http.ResponseWriter, _ *http.Request) {
 	}
 	views := make([]ProviderView, 0, len(cfg.Providers))
 	for _, p := range cfg.Providers {
+		if len(p.Agents) != 1 {
+			continue
+		}
 		views = append(views, ProviderView{
 			ProviderProfile: p,
 			HasKey:          keys[p.ID],
 			Active:          slicesContainsProvider(cfg.ActiveByAgent, p.ID),
 		})
 	}
+	targets := s.resolveTargets()
+	targets[provider.AgentUIAssistant] = provider.PluginTargetUIAssistant
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"providers":     views,
 		"active":        cfg.ActiveProvider,
 		"activeByAgent": cfg.ActiveByAgent,
-		"legacyAgents":  legacyProviderAgents(cfg),
 		"agents":        provider.SupportedAgents(),
-		// The resolved paths make it obvious where a profile would be written,
-		// which is what tells an operator the config went somewhere the agent
-		// does not read.
-		"targets": s.resolveTargets(),
+		"targets":       targets,
 	})
+}
+
+// migrateLegacyMultiTargetProviders automatically splits any legacy multi-agent
+// profiles into per-agent entries and drops obsolete empty-agent drafts.
+func (s *Server) migrateLegacyMultiTargetProviders() {
+	s.providerMu.Lock()
+	defer s.providerMu.Unlock()
+	cfg := s.Settings()
+	needsMigration := false
+	for _, p := range cfg.Providers {
+		if len(p.Agents) != 1 {
+			needsMigration = true
+			break
+		}
+	}
+	if !needsMigration {
+		return
+	}
+
+	next := cfg
+	next.Providers = make([]store.ProviderProfile, 0, len(cfg.Providers))
+	if next.ActiveByAgent == nil {
+		next.ActiveByAgent = map[string]string{}
+	} else {
+		next.ActiveByAgent = maps.Clone(next.ActiveByAgent)
+	}
+	usedIDs := map[string]bool{}
+	for _, p := range cfg.Providers {
+		if len(p.Agents) == 1 {
+			next.Providers = append(next.Providers, p)
+			usedIDs[p.ID] = true
+		}
+	}
+	allSecrets, _ := s.store.LoadProviderSecrets()
+	for _, p := range cfg.Providers {
+		if len(p.Agents) <= 1 {
+			continue
+		}
+		origKey := allSecrets[p.ID]
+		for _, agent := range p.Agents {
+			newID := p.ID + "-" + agent
+			if usedIDs[newID] {
+				continue
+			}
+			usedIDs[newID] = true
+			cloned := p
+			cloned.ID = newID
+			cloned.Agents = []string{agent}
+			next.Providers = append(next.Providers, cloned)
+			if origKey != "" {
+				_ = s.store.SaveProviderSecret(newID, origKey)
+			}
+			if cfg.ActiveProvider == p.ID || cfg.ActiveByAgent[agent] == p.ID {
+				next.ActiveByAgent[agent] = newID
+			}
+		}
+	}
+	if err := s.store.SaveSettings(next); err == nil {
+		s.settings = next
+	}
 }
 
 func legacyProviderAgents(cfg store.Settings) []string {
@@ -115,16 +180,27 @@ func (s *Server) handlePutProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(normalized.Agents) != 1 {
+		writeErr(w, http.StatusBadRequest, "INVALID_PROFILE", "each provider must belong to exactly one agent")
+		return
+	}
+
 	if normalized.Type == "official_api_key" && len(normalized.Agents) == 0 && strings.TrimSpace(req.APIKey) != "" {
 		writeErr(w, http.StatusBadRequest, "NO_TARGETS", "choose the platform before saving its official API key")
 		return
 	}
 	s.mu.Lock()
-	next := s.settings
-	if slicesContainsProvider(next.ActiveByAgent, normalized.ID) {
-		s.mu.Unlock()
-		writeErr(w, http.StatusConflict, "PROVIDER_ACTIVE", "switch to another provider before editing this profile")
-		return
+	original := s.settings
+	next := original
+	active := slicesContainsProvider(next.ActiveByAgent, normalized.ID)
+	activeAgent := ""
+	if active {
+		for agent, activeID := range next.ActiveByAgent {
+			if activeID == normalized.ID {
+				activeAgent = agent
+				break
+			}
+		}
 	}
 	next.Providers = append([]store.ProviderProfile(nil), next.Providers...)
 	replaced := false
@@ -145,6 +221,60 @@ func (s *Server) handlePutProvider(w http.ResponseWriter, r *http.Request) {
 		next.Providers = append(next.Providers, toStored(normalized))
 	}
 	s.mu.Unlock()
+
+	if active {
+		// Editing the active provider must keep the target agents consistent:
+		// moving the profile to a different agent would leave the old agent's
+		// active mapping pointing at a profile that no longer targets it.
+		if activeAgent == "" || len(normalized.Agents) != 1 || normalized.Agents[0] != activeAgent {
+			writeErr(w, http.StatusConflict, "PROVIDER_ACTIVE_AGENT_CHANGED", "deactivate this provider before changing its agent")
+			return
+		}
+		apiKey := strings.TrimSpace(req.APIKey)
+		secretTouched := false
+		keys, err := s.store.LoadProviderSecrets()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "SECRETS_READ_FAILED", err.Error())
+			return
+		}
+		oldKey := keys[normalized.ID]
+		if apiKey != "" {
+			if err := s.store.SaveProviderSecret(normalized.ID, apiKey); err != nil {
+				s.audit("provider-update", normalized.ID, "credential write failed", false)
+				writeErr(w, http.StatusInternalServerError, "SECRET_SAVE_FAILED", "could not save provider credential")
+				return
+			}
+			secretTouched = true
+		}
+		s.providerEditOldKey = oldKey
+		s.providerEditOldKeySet = true
+		applied, err := s.applyProviderLocked(r.Context(), next, normalized.ID, activeAgent, "")
+		s.providerEditOldKey = ""
+		s.providerEditOldKeySet = false
+		if err != nil {
+			var rollbackErr error
+			rollbackErr = errors.Join(rollbackErr, s.store.SaveSettings(original))
+			if secretTouched {
+				rollbackErr = errors.Join(rollbackErr, s.store.SaveProviderSecret(normalized.ID, oldKey))
+			}
+			s.audit("provider-update", normalized.ID, err.Error(), false)
+			message := err.Error()
+			if rollbackErr != nil {
+				message += "; rollback incomplete: " + rollbackErr.Error()
+			}
+			writeErr(w, http.StatusConflict, "REAPPLY_FAILED", message)
+			return
+		}
+		s.audit("provider-update", normalized.ID, fmt.Sprintf("active reapply kind=%s model=%s agents=%s keySet=%t",
+			normalized.Kind, normalized.Model, strings.Join(normalized.Agents, ","), apiKey != ""), true)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"provider":  toStored(normalized),
+			"reapplied": true,
+			"apply":     applied,
+		})
+		return
+	}
 
 	if err := s.store.SaveSettings(next); err != nil {
 		s.audit("provider-save", normalized.ID, err.Error(), false)
@@ -242,7 +372,38 @@ func (s *Server) handleProviderPreview(w http.ResponseWriter, r *http.Request) {
 	if len(profile.Agents) == 1 {
 		current = cfg.ActiveByAgent[profile.Agents[0]]
 	}
+	if len(profile.Agents) == 1 && provider.IsPluginAgent(profile.Agents[0]) {
+		keys, err := s.store.LoadProviderSecrets()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "SECRETS_READ_FAILED", err.Error())
+			return
+		}
+		hasKey := keys[profile.ID] != ""
+		rendered, message := pluginProviderPreview(profile.Agents[0], profile, hasKey)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rendered": rendered, "currentProvider": current, "message": message})
+		return
+	}
 	if profile.Type == "official_api_key" {
+		if slices.Equal(profile.Agents, []string{provider.AgentAgy}) {
+			keys, err := s.store.LoadProviderSecrets()
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "SECRETS_READ_FAILED", err.Error())
+				return
+			}
+			rendered, err := renderAll(s.resolveTargets(), profile, keys[profile.ID])
+			if err != nil {
+				writeErr(w, http.StatusConflict, "RENDER_FAILED", err.Error())
+				return
+			}
+			message := "将写入 Antigravity CLI 的 ~/.gemini/antigravity-cli/settings.json。"
+			if keys[profile.ID] != "" {
+				message += "API Key 将写入 ~/.gemini/antigravity-cli/env.sh 的 GEMINI_API_KEY，新开终端运行 agy 即自动加载。"
+			} else {
+				message += "API Key 留空：将删除 env.sh，使用 agy login 走 Google OAuth 登录。"
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rendered": rendered, "currentProvider": current, "message": message})
+			return
+		}
 		message := "This agent has no official credential configuration adapter."
 		if slices.Equal(profile.Agents, []string{provider.AgentCmdc}) {
 			message = "将备份并替换 Command Code 原生登录凭据。新开的 cmdc 会话读取此配置；终端环境变量 COMMAND_CODE_API_KEY 仍优先。"
@@ -301,7 +462,7 @@ func (s *Server) handleProviderActivate(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusConflict, "LEGACY_PROFILE", "save a single-target copy before applying this provider")
 		return
 	}
-	if profile.Type == "official_api_key" && profile.Agents[0] != provider.AgentCmdc {
+	if profile.Type == "official_api_key" && profile.Agents[0] != provider.AgentCmdc && profile.Agents[0] != provider.AgentAgy {
 		writeErr(w, http.StatusConflict, "OFFICIAL_LAUNCH_UNSUPPORTED", "the official key is not connected to this CLI startup environment")
 		return
 	}
@@ -342,24 +503,78 @@ func (s *Server) deactivateProvider(ctx context.Context, id string) (any, error)
 	if !cfg.AllowWrites || !found || len(profile.Agents) != 1 || cfg.ActiveByAgent[profile.Agents[0]] != id {
 		return nil, fmt.Errorf("provider is not active or writes are disabled")
 	}
+	if profile.Agents[0] == provider.AgentUIAssistant {
+		return s.deactivatePluginProviderLocked(ctx, cfg, profile, id)
+	}
 	agent := profile.Agents[0]
+	if s.accountRecoveryPending(agent) {
+		return nil, fmt.Errorf("account recovery is pending (RECOVERY_PENDING); inspect and roll back official subscription accounts before deactivating the provider")
+	}
 	records, err := s.store.LoadProviderRecovery()
 	if err != nil {
 		return nil, err
 	}
 	record, found := records[agent]
-	if !found && profile.Type != "official_api_key" {
-		return nil, fmt.Errorf("provider has no recovery baseline")
+	if !found {
+		// Legacy providers activated before recovery baselines were tracked
+		// have no file snapshot to restore; clear managed settings fields (for
+		// Claude this removes a stale gateway override) before clearing active
+		// state so the user is never permanently stuck unable to deactivate.
+		if agent == provider.AgentClaude {
+			for _, path := range s.agentMirrorTargets(agent) {
+				current, readErr := readProviderFile(path)
+				if readErr != nil {
+					return nil, readErr
+				}
+				if len(strings.TrimSpace(string(current))) == 0 {
+					continue
+				}
+				next, revertErr := provider.RevertManaged(agent, toProviderProfile(profile), nil, current)
+				if revertErr != nil {
+					return nil, revertErr
+				}
+				if restoreErr := restoreProviderTarget(provider.TargetSet{agent: path}, agent, next); restoreErr != nil {
+					return nil, restoreErr
+				}
+			}
+		}
+		cfg.ActiveByAgent = maps.Clone(cfg.ActiveByAgent)
+		delete(cfg.ActiveByAgent, agent)
+		if cfg.ActiveProvider == id {
+			cfg.ActiveProvider = ""
+		}
+		if err := s.store.SaveSettings(cfg); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		s.settings = cfg
+		s.mu.Unlock()
+		s.audit("provider-deactivate", id, "agent="+agent+" legacy-no-baseline", true)
+		return map[string]any{"agent": agent, "legacyCleared": true}, nil
 	}
-	if err := checkProviderRecovery(record, s.resolveTargets()[agent]); err != nil {
+	if err := checkProviderRecovery(record, s.resolveTargets()[agent], agent); err != nil {
 		return nil, err
 	}
 	current := map[string][]byte{}
-	for file := range record.Files {
+	planned := map[string][]byte{}
+	for file, snapshot := range record.Files {
 		current[file], err = readProviderFile(file)
 		if err != nil {
 			return nil, err
 		}
+		if file == cmdcAuthPath() {
+			planned[file] = snapshot.Original
+			continue
+		}
+		if providerFingerprint(current[file]) != snapshot.Applied && provider.IsMergeSafeConfig(agent, file) {
+			next, revertErr := provider.RevertManaged(agent, toProviderProfile(profile), snapshot.Original, current[file])
+			if revertErr != nil {
+				return nil, fmt.Errorf("could not clear provider fields from %s: %w", file, revertErr)
+			}
+			planned[file] = next
+			continue
+		}
+		planned[file] = snapshot.Original
 	}
 	pending := record
 	pending.Pending = true
@@ -379,15 +594,34 @@ func (s *Server) deactivateProvider(ctx context.Context, id string) (any, error)
 		}
 		return errors.Join(cause, restoreErr)
 	}
-	for file, snapshot := range record.Files {
-		if err := restoreProviderTarget(provider.TargetSet{agent: file}, agent, snapshot.Original); err != nil {
+	for file := range record.Files {
+		if err := restoreProviderTarget(provider.TargetSet{agent: file}, agent, planned[file]); err != nil {
 			return nil, rollback(err)
 		}
 		restored = append(restored, file)
 	}
+	if agent == provider.AgentAgy {
+		if paths := s.agentMirrorTargets(agent); len(paths) > 0 {
+			envPath := filepath.Join(filepath.Dir(paths[0]), "env.sh")
+			if _, tracked := record.Files[envPath]; !tracked {
+				if err := os.Remove(envPath); err != nil && !os.IsNotExist(err) {
+					return nil, rollback(err)
+				}
+			}
+			if err := removeAgySourceBlocks(envPath); err != nil {
+				return nil, rollback(err)
+			}
+		}
+	}
 	oldSettings := cfg
 	cfg.ActiveByAgent = maps.Clone(cfg.ActiveByAgent)
 	delete(cfg.ActiveByAgent, agent)
+	// ActiveProvider is the legacy single-agent field. Clear it whenever it
+	// still names the provider being removed so reads no longer report the
+	// agent as active through the legacy path.
+	if cfg.ActiveProvider == id {
+		cfg.ActiveProvider = ""
+	}
 	if err := s.store.SaveSettings(cfg); err != nil {
 		return nil, rollback(err)
 	}
@@ -408,29 +642,51 @@ func (s *Server) deactivateProvider(ctx context.Context, id string) (any, error)
 func (s *Server) applyProvider(ctx context.Context, id, agent, reviewedLegacy string) (any, error) {
 	s.providerMu.Lock()
 	defer s.providerMu.Unlock()
+	return s.applyProviderLocked(ctx, s.Settings(), id, agent, reviewedLegacy)
+}
+
+// applyProviderLocked performs activation under providerMu. cfg is the settings
+// snapshot to persist on success, which lets an in-place active-provider edit
+// include the updated profile in the same transaction.
+func (s *Server) applyProviderLocked(ctx context.Context, cfg store.Settings, id, agent, reviewedLegacy string) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cfg := s.Settings()
 	profile, ok := findProfile(cfg, id)
 	if !cfg.AllowWrites || !ok || len(profile.Agents) != 1 || profile.Agents[0] != agent {
 		return nil, fmt.Errorf("provider or write permission changed before activation")
 	}
-	targets := s.resolveTargets()
-	filename := targets[agent]
+	if provider.IsPluginAgent(agent) {
+		return s.applyPluginProviderLocked(ctx, cfg, profile, id)
+	}
 	if cfg.ActiveByAgent[agent] == "" && slices.Contains(legacyProviderAgents(cfg), agent) && reviewedLegacy != cfg.ActiveProvider {
 		return nil, fmt.Errorf("legacy activation must be reviewed before applying providers")
 	}
+	if s.accountRecoveryPending(agent) {
+		return nil, fmt.Errorf("account recovery is pending (RECOVERY_PENDING); inspect and roll back official subscription accounts before activating a provider")
+	}
 	official := profile.Type == "official_api_key"
-	if official && agent != provider.AgentCmdc {
+	if official && agent != provider.AgentCmdc && agent != provider.AgentAgy {
 		return nil, fmt.Errorf("this agent has no official credential configuration adapter")
 	}
-	if err := validateProviderPath(filename); err != nil {
-		return nil, err
+	// Write every file the agent reads so the terminal CLI and CloudCLI/Paseo
+	// see identical configuration. One agent may span several files.
+	mainPaths := s.agentMirrorTargets(agent)
+	for _, path := range mainPaths {
+		if err := validateProviderPath(path); err != nil {
+			return nil, err
+		}
 	}
 	for other := range cfg.ActiveByAgent {
-		if other != agent && sameProviderPath(filename, targets[other]) {
-			return nil, fmt.Errorf("configuration is also used by %s", other)
+		if other == agent {
+			continue
+		}
+		for _, left := range mainPaths {
+			for _, right := range s.agentMirrorTargets(other) {
+				if sameProviderPath(left, right) {
+					return nil, fmt.Errorf("configuration is also used by %s", other)
+				}
+			}
 		}
 	}
 	keys, err := s.store.LoadProviderSecrets()
@@ -441,13 +697,9 @@ func (s *Server) applyProvider(ctx context.Context, id, agent, reviewedLegacy st
 		keys[cfg.ActiveByAgent[agent]] != "" && keys[id] == "" {
 		return nil, fmt.Errorf("stop the current provider before switching to a profile without a key")
 	}
-	existing, _, err := provider.ReadTarget(targets, agent)
-	if err != nil {
-		return nil, err
-	}
-	content := existing
-	if !official {
-		content, err = provider.Render(agent, toProviderProfile(profile), keys[id], existing)
+	mainOriginals := make(map[string][]byte, len(mainPaths))
+	for _, path := range mainPaths {
+		mainOriginals[path], err = readProviderFile(path)
 		if err != nil {
 			return nil, err
 		}
@@ -457,29 +709,38 @@ func (s *Server) applyProvider(ctx context.Context, id, agent, reviewedLegacy st
 		return nil, err
 	}
 	previous, existed := records[agent]
-	if err := checkProviderRecovery(previous, filename); err != nil {
+	if err := checkProviderRecovery(previous, mainPaths[0], agent); err != nil {
 		return nil, err
 	}
 	_, managedNativeAuth := previous.Files[cmdcAuthPath()]
+	// extras holds companion files: cmdc's native auth.json, dsh's secrets.json,
+	// or the .claude.json onboarding marker.
 	extras := provider.TargetSet{}
+	var extraOriginals map[string][]byte
 	switch {
 	case agent == provider.AgentCmdc && (official || managedNativeAuth):
 		extras["secret"] = cmdcAuthPath()
 	case agent == provider.AgentDsh && keys[id] != "":
-		extras["secret"] = filepath.Join(filepath.Dir(filename), "secrets.json")
-	case agent == provider.AgentClaude && keys[id] != "":
-		extras["secret"] = filepath.Join(filepath.Dir(filename), ".claude.json")
+		extras["secret"] = filepath.Join(filepath.Dir(mainPaths[0]), "secrets.json")
+	case agent == provider.AgentCodex && keys[id] != "":
+		for i, cfgPath := range mainPaths {
+			extras[fmt.Sprintf("auth-%d", i)] = filepath.Join(filepath.Dir(cfgPath), "auth.json")
+		}
+	case agent == provider.AgentAgy:
+		extras["env"] = filepath.Join(filepath.Dir(mainPaths[0]), "env.sh")
 	}
-	var extraOriginal []byte
-	if extra := extras["secret"]; extra != "" {
-		extraOriginal, err = readProviderFile(extra)
-		if err != nil {
-			return nil, err
+	if len(extras) > 0 {
+		extraOriginals = make(map[string][]byte, len(extras))
+		for key, path := range extras {
+			extraOriginals[key], err = readProviderFile(path)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if agent == provider.AgentCmdc && !official {
-		baseline := existing
-		if snapshot, ok := previous.Files[filename]; ok {
+		baseline := mainOriginals[mainPaths[0]]
+		if snapshot, ok := previous.Files[mainPaths[0]]; ok {
 			baseline = snapshot.Original
 		}
 		if provider.HasCmdcProvider(baseline, id) {
@@ -487,12 +748,12 @@ func (s *Server) applyProvider(ctx context.Context, id, agent, reviewedLegacy st
 		}
 	}
 	var nativeAuth []byte
-	if official {
+	if official && agent == provider.AgentCmdc {
 		nativeAuth, err = provider.RenderCmdcAuth(keys[id])
 		if err != nil {
 			return nil, err
 		}
-	} else if agent == provider.AgentCmdc {
+	} else if !official && agent == provider.AgentCmdc {
 		if snapshot, managed := previous.Files[extras["secret"]]; managed {
 			nativeAuth = snapshot.Original
 		} else {
@@ -503,27 +764,27 @@ func (s *Server) applyProvider(ctx context.Context, id, agent, reviewedLegacy st
 	if record.Files == nil {
 		record.Files = map[string]store.ProviderFileRecovery{}
 	}
-	if _, found := record.Files[filename]; !found && !official {
-		record.Files[filename] = store.ProviderFileRecovery{Original: existing}
+	if !official {
+		for _, path := range mainPaths {
+			if _, found := record.Files[path]; !found {
+				record.Files[path] = store.ProviderFileRecovery{Original: mainOriginals[path]}
+			}
+		}
 	}
-	if extra := extras["secret"]; extra != "" {
-		if _, found := record.Files[extra]; !found {
-			record.Files[extra] = store.ProviderFileRecovery{Original: extraOriginal}
+	for key, path := range extras {
+		if _, found := record.Files[path]; !found {
+			record.Files[path] = store.ProviderFileRecovery{Original: extraOriginals[key]}
 		}
 	}
 	records[agent] = record
 	if err := s.store.SaveProviderRecovery(records); err != nil {
 		return nil, err
 	}
-	mainWritten := false
-	extraWritten := false
+	written := map[string][]byte{}
 	rollback := func(cause error) error {
 		var err error
-		if mainWritten {
-			err = restoreProviderTarget(targets, agent, existing)
-		}
-		if extraWritten {
-			err = errors.Join(err, restoreProviderTarget(extras, "secret", extraOriginal))
+		for path, original := range written {
+			err = errors.Join(err, restoreProviderTarget(provider.TargetSet{agent: path}, agent, original))
 		}
 		if err == nil {
 			if existed {
@@ -538,24 +799,56 @@ func (s *Server) applyProvider(ctx context.Context, id, agent, reviewedLegacy st
 		}
 		return cause
 	}
-	if !official {
-		if _, err := provider.WriteTarget(targets, agent, content); err != nil {
+	if !official || agent == provider.AgentAgy {
+		for _, path := range mainPaths {
+			content, err := provider.Render(agent, toProviderProfile(profile), keys[id], mainOriginals[path])
+			if err != nil {
+				return nil, rollback(err)
+			}
+			if _, err := provider.WriteTarget(provider.TargetSet{agent: path}, agent, content); err != nil {
+				return nil, rollback(err)
+			}
+			written[path] = mainOriginals[path]
+			if _, statErr := os.Stat(path); statErr != nil {
+				return nil, rollback(fmt.Errorf("write %s reported success but file is missing: %w", path, statErr))
+			}
+		}
+	}
+	if agent == provider.AgentAgy {
+		if err := applyAgyEnv(mainPaths, profile, keys[id]); err != nil {
 			return nil, rollback(err)
 		}
-		mainWritten = true
-	}
-	if extras["secret"] != "" {
-		if agent == provider.AgentCmdc {
-			err = restoreProviderTarget(extras, "secret", nativeAuth)
-		} else if agent == provider.AgentDsh {
-			err = provider.WriteDshSecret(filename, keys[id])
-		} else {
-			err = provider.EnsureClaudeOnboarding(filename)
+		if envKey, ok := extras["env"]; ok {
+			written[envKey] = extraOriginals[envKey]
 		}
-		if err != nil {
+	}
+	for key, path := range extras {
+		var writeErr error
+		switch {
+		case agent == provider.AgentCmdc:
+			writeErr = restoreProviderTarget(provider.TargetSet{key: path}, key, nativeAuth)
+		case agent == provider.AgentDsh:
+			writeErr = provider.WriteDshSecret(mainPaths[0], keys[id])
+		case agent == provider.AgentCodex:
+			writeErr = provider.EnsureCodexAuthFile(path, keys[id])
+		case agent == provider.AgentAgy:
+			writeErr = nil
+		default:
+			writeErr = provider.EnsureClaudeOnboardingFile(path)
+		}
+		if writeErr != nil {
 			return nil, rollback(fmt.Errorf("could not update the agent credential configuration"))
 		}
-		extraWritten = true
+		written[key] = extraOriginals[key]
+	}
+	// Mark Claude onboarding complete in live .claude.json runtime state files.
+	// Never track .claude.json in recovery fingerprints because Claude Code
+	// mutates it on every CLI invocation (startup counters, tipsHistory, etc.).
+	if agent == provider.AgentClaude && keys[id] != "" {
+		for _, statePath := range s.claudeStateFiles() {
+			_ = provider.EnsureClaudeOnboardingFile(statePath)
+			delete(record.Files, statePath)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, rollback(err)
@@ -589,18 +882,296 @@ func (s *Server) applyProvider(ctx context.Context, id, agent, reviewedLegacy st
 	s.settings = cfg
 	s.mu.Unlock()
 	s.audit("provider-activate", id, "agent="+agent, true)
-	if official {
-		filename = extras["secret"]
+	primary := mainPaths[0]
+	if official && agent != provider.AgentAgy {
+		primary = extras["secret"]
 	}
-	return map[string]any{"agent": agent, "path": filename, "registeredOnly": !official && (agent == provider.AgentCmdc || agent == provider.AgentOpencode || agent == provider.AgentCodex)}, nil
+	outPaths := append([]string{}, mainPaths...)
+	if extras["secret"] != "" {
+		outPaths = append(outPaths, extras["secret"])
+	}
+	return map[string]any{
+		"agent":          agent,
+		"path":           primary,
+		"paths":          outPaths,
+		"registeredOnly": !official && (agent == provider.AgentCmdc || agent == provider.AgentOpencode || agent == provider.AgentCodex),
+	}, nil
 }
 
 func cmdcAuthPath() string {
 	return filepath.Join(filepath.Dir(provider.DefaultTargets(os.Getenv("HOME"))[provider.AgentCmdc]), "auth.json")
 }
 
+// pluginModelPreview is the redacted representation of what the interop
+// adapter will push to ui-assistant. The API key is never included.
+type pluginModelPreview struct {
+	Provider      string `json:"provider"`
+	BaseURL       string `json:"baseUrl"`
+	Model         string `json:"model"`
+	ContextWindow int    `json:"contextWindow,omitempty"`
+	APIKey        string `json:"apiKey,omitempty"`
+}
+
+func pluginProviderPreview(agent string, profile store.ProviderProfile, hasKey bool) ([]map[string]string, string) {
+	preview := pluginModelPreview{
+		Provider:      "openai-compatible",
+		BaseURL:       profile.BaseURL,
+		Model:         profile.Model,
+		ContextWindow: profile.ContextWindow,
+	}
+	if hasKey {
+		preview.APIKey = "***"
+	}
+	raw, _ := json.MarshalIndent(preview, "", "  ")
+	content := string(append(raw, '\n'))
+	message := "将通过宿主互调网关写入 ui-assistant 模型配置。"
+	if hasKey {
+		message += "API Key 已脱敏为 ***，激活时会发送给 ui-assistant 加密保存。"
+	} else {
+		message += "未配置 Key：激活时不会覆盖 ui-assistant 已有 Key（若两端都无 Key，激活成功后仍会提示缺少 Key）。"
+	}
+	rendered := []map[string]string{{
+		"agent":   agent,
+		"path":    "plugin:ui-assistant/api/internal/integration/model",
+		"content": content,
+	}}
+	return rendered, message
+}
+
+// applyPluginProviderLocked applies a profile to a plugin-backed agent through
+// the interop gateway. ActiveByAgent is updated only after the plugin accepts
+// the configuration; no file-based ProviderRecovery snapshot is written.
+func (s *Server) applyPluginProviderLocked(ctx context.Context, cfg store.Settings, profile store.ProviderProfile, id string) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	agent := profile.Agents[0]
+	client, err := interop.NewFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	keys, err := s.store.LoadProviderSecrets()
+	if err != nil {
+		return nil, fmt.Errorf("could not load provider secrets")
+	}
+	apiKey := keys[id]
+
+	previousCfg := s.Settings()
+	previousID := previousCfg.ActiveByAgent[agent]
+	previousProfile, hasPrevious := findProfile(previousCfg, previousID)
+	previousKey := keys[previousID]
+	if previousID == id && s.providerEditOldKeySet {
+		previousKey = s.providerEditOldKey
+	}
+
+	status, err := client.ApplyModel(ctx, interop.ApplyModelRequest{
+		Source:        interop.SourceAgentsHub,
+		ProfileID:     id,
+		Provider:      "openai-compatible",
+		BaseURL:       profile.BaseURL,
+		Model:         profile.Model,
+		ContextWindow: profile.ContextWindow,
+		APIKey:        apiKey,
+		ClearKey:      false,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	next := cfg
+	next.ActiveByAgent = maps.Clone(cfg.ActiveByAgent)
+	if next.ActiveByAgent == nil {
+		next.ActiveByAgent = map[string]string{}
+	}
+	next.ActiveByAgent[agent] = id
+	if saveErr := s.store.SaveSettings(next); saveErr != nil {
+		var rollbackErr error
+		if hasPrevious {
+			_, rollbackErr = client.ApplyModel(ctx, interop.ApplyModelRequest{
+				Source:        interop.SourceAgentsHub,
+				ProfileID:     previousID,
+				Provider:      "openai-compatible",
+				BaseURL:       previousProfile.BaseURL,
+				Model:         previousProfile.Model,
+				ContextWindow: previousProfile.ContextWindow,
+				APIKey:        previousKey,
+				ClearKey:      false,
+			})
+		} else {
+			_, rollbackErr = client.RestoreModel(ctx)
+		}
+		if rollbackErr != nil {
+			return nil, errors.Join(fmt.Errorf("save provider settings: %w", saveErr), fmt.Errorf("rollback ui-assistant model: %w", rollbackErr))
+		}
+		return nil, fmt.Errorf("save provider settings: %w", saveErr)
+	}
+	s.mu.Lock()
+	s.settings = next
+	s.mu.Unlock()
+	s.audit("provider-activate", id, fmt.Sprintf("agent=%s profileId=%s model=%s keySet=%t",
+		agent, id, profile.Model, apiKey != ""), true)
+	return map[string]any{
+		"agent":          agent,
+		"path":           provider.PluginTargetUIAssistant,
+		"paths":          []string{provider.PluginTargetUIAssistant},
+		"registeredOnly": false,
+		"applied":        status,
+	}, nil
+}
+
+// deactivatePluginProviderLocked restores ui-assistant's pre-management model
+// configuration and only clears ActiveByAgent after the plugin accepts it.
+func (s *Server) deactivatePluginProviderLocked(ctx context.Context, cfg store.Settings, profile store.ProviderProfile, id string) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	agent := profile.Agents[0]
+	client, err := interop.NewFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := client.RestoreModel(ctx); err != nil {
+		return nil, err
+	}
+	next := cfg
+	next.ActiveByAgent = maps.Clone(cfg.ActiveByAgent)
+	delete(next.ActiveByAgent, agent)
+	if next.ActiveProvider == id {
+		next.ActiveProvider = ""
+	}
+	if err := s.store.SaveSettings(next); err != nil {
+		// The plugin already restored its pre-management config; re-apply the
+		// still-active profile so local and remote state stay consistent.
+		keys, keysErr := s.store.LoadProviderSecrets()
+		var reapplyErr error
+		if keysErr == nil {
+			_, reapplyErr = client.ApplyModel(ctx, interop.ApplyModelRequest{
+				Source:        interop.SourceAgentsHub,
+				ProfileID:     id,
+				Provider:      "openai-compatible",
+				BaseURL:       profile.BaseURL,
+				Model:         profile.Model,
+				ContextWindow: profile.ContextWindow,
+				APIKey:        keys[id],
+				ClearKey:      false,
+			})
+		} else {
+			reapplyErr = keysErr
+		}
+		if reapplyErr != nil {
+			return nil, errors.Join(fmt.Errorf("save provider settings: %w", err), fmt.Errorf("reapply ui-assistant model: %w", reapplyErr))
+		}
+		return nil, fmt.Errorf("save provider settings: %w", err)
+	}
+	s.mu.Lock()
+	s.settings = next
+	s.mu.Unlock()
+	s.audit("provider-deactivate", id, "agent="+agent, true)
+	return map[string]any{"agent": agent}, nil
+}
+
+const agyEnvBlockStart = "# >>> agents-hub: agy env >>>"
+const agyEnvBlockEnd = "# <<< agents-hub: agy env <<<"
+
+// shellQuoteSingle renders a value as a single-quoted POSIX shell word.
+func shellQuoteSingle(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+}
+
+// applyAgyEnv writes ~/.gemini/antigravity-cli/env.sh with GEMINI_API_KEY (and
+// GOOGLE_GEMINI_BASE_URL for custom Gemini gateways), and sources it from
+// ~/.bashrc and ~/.profile. When apiKey is empty (Google OAuth mode) the env
+// file is removed so the CLI falls back to `agy login`.
+func applyAgyEnv(mainPaths []string, profile store.ProviderProfile, apiKey string) error {
+	envPath := filepath.Join(filepath.Dir(mainPaths[0]), "env.sh")
+	if apiKey == "" {
+		if err := os.Remove(envPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return removeAgySourceBlocks(envPath)
+	}
+	var b strings.Builder
+	quotedKey := shellQuoteSingle(apiKey)
+	b.WriteString("export GEMINI_API_KEY=")
+	b.WriteString(quotedKey)
+	b.WriteString("\n")
+	if profile.Type == "custom" && strings.TrimSpace(profile.BaseURL) != "" {
+		b.WriteString("export GOOGLE_GEMINI_BASE_URL=" + shellQuoteSingle(provider.AgyGatewayRoot(profile.BaseURL)) + "\n")
+	}
+	if err := writeFileAtomic(envPath, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	home := filepath.Dir(filepath.Dir(filepath.Dir(envPath)))
+	for _, rc := range []string{filepath.Join(home, ".bashrc"), filepath.Join(home, ".profile")} {
+		if err := ensureAgySourceBlock(rc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeAgySourceBlocks removes the managed source block from the rc files
+// for the home that owns envPath, preserving any user content around it.
+func removeAgySourceBlocks(envPath string) error {
+	home := filepath.Dir(filepath.Dir(filepath.Dir(envPath)))
+	for _, rc := range []string{filepath.Join(home, ".bashrc"), filepath.Join(home, ".profile")} {
+		existing, err := os.ReadFile(rc)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		start := strings.Index(string(existing), agyEnvBlockStart)
+		if start < 0 {
+			continue
+		}
+		endRel := strings.Index(string(existing[start:]), agyEnvBlockEnd)
+		if endRel < 0 {
+			continue
+		}
+		end := start + endRel + len(agyEnvBlockEnd)
+		if end < len(existing) && existing[end] == '\n' {
+			end++
+		}
+		cleaned := append(append([]byte{}, existing[:start]...), existing[end:]...)
+		if err := writeFileAtomic(rc, cleaned, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureAgySourceBlock appends a managed source block to rc so new shells
+// load the agy env file. Existing blocks are left untouched.
+func ensureAgySourceBlock(rc string) error {
+	existing, err := os.ReadFile(rc)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if strings.Contains(string(existing), agyEnvBlockStart) {
+		return nil
+	}
+	block := agyEnvBlockStart + "\n" +
+		`[ -f "$HOME/.gemini/antigravity-cli/env.sh" ] && . "$HOME/.gemini/antigravity-cli/env.sh"` + "\n" +
+		agyEnvBlockEnd + "\n"
+	content := existing
+	if len(content) > 0 && content[len(content)-1] != '\n' {
+		content = append(content, '\n')
+	}
+	content = append(content, []byte(block)...)
+	return writeFileAtomic(rc, content, 0o644)
+}
+
+func isNativeAuthPath(file string) bool {
+	if file == cmdcAuthPath() {
+		return true
+	}
+	return filepath.Base(file) == "auth.json" && filepath.Base(filepath.Dir(file)) == ".codex"
+}
+
 func readProviderFile(file string) ([]byte, error) {
-	if err := checkProviderFilePath(file, file == cmdcAuthPath()); err != nil {
+	if err := checkProviderFilePath(file, isNativeAuthPath(file)); err != nil {
 		return nil, err
 	}
 	content, err := os.ReadFile(file)
@@ -617,7 +1188,7 @@ func providerFingerprint(content []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(content))
 }
 
-func checkProviderRecovery(record store.ProviderRecovery, target string) error {
+func checkProviderRecovery(record store.ProviderRecovery, target, agent string) error {
 	if record.Pending {
 		return fmt.Errorf("provider recovery is pending; inspect the target before retrying")
 	}
@@ -628,13 +1199,35 @@ func checkProviderRecovery(record store.ProviderRecovery, target string) error {
 		}
 	}
 	for file, snapshot := range record.Files {
+		// Claude Code mutates .claude.json on every CLI run; never block
+		// deactivate/activate if a legacy recovery record tracked it.
+		if filepath.Base(file) == ".claude.json" {
+			continue
+		}
 		current, err := readProviderFile(file)
 		if err != nil {
 			return err
 		}
-		if providerFingerprint(current) != snapshot.Applied {
-			return fmt.Errorf("provider configuration changed outside AgentHub")
+		if providerFingerprint(current) == snapshot.Applied {
+			continue
 		}
+		// CLIs and manual edits legitimately change unrelated fields after
+		// activation. Renderers merge provider-owned fields into the current
+		// disk content, so only structural damage (invalid JSON) blocks the
+		// operation; otherwise refresh the Applied fingerprint on success.
+		if agent == provider.AgentCmdc && filepath.Base(file) == "auth.json" {
+			return fmt.Errorf("native cmdc login changed %s after activation; review it before deactivating", file)
+		}
+		if agent == provider.AgentCodex && filepath.Base(file) == "auth.json" {
+			return fmt.Errorf("codex auth.json changed outside AgentHub (for example a native codex login); review it before deactivating")
+		}
+		if provider.IsMergeSafeConfig(agent, file) {
+			if err := provider.ValidateMergeConfig(agent, file, current); err != nil {
+				return err
+			}
+			continue
+		}
+		return fmt.Errorf("provider configuration changed outside AgentHub")
 	}
 	return nil
 }
@@ -773,12 +1366,12 @@ func (s *Server) resolveTargets() provider.TargetSet {
 	}
 	if volume != "" {
 		// Mirror the layout the CloudCLI plugin actually launches with:
-		// home/.claude (CLAUDE_CONFIG_DIR), home/.codex (CODEX_HOME),
-		// home/.config/opencode (XDG_CONFIG_HOME).
+		// home/.config/opencode (XDG_CONFIG_HOME). Claude and Codex are handled
+		// by agentMirrorTargets: the home file is primary and the cloud volume
+		// file is written in lockstep, because the terminal claude/codex read
+		// the operator's home while CloudCLI reads inside its volume.
 		home := filepath.Join(volume, "home")
 		if info, err := os.Stat(home); err == nil && info.IsDir() {
-			targets[provider.AgentClaude] = filepath.Join(home, ".claude", "settings.json")
-			targets[provider.AgentCodex] = filepath.Join(home, ".codex", "config.toml")
 			targets[provider.AgentOpencode] = filepath.Join(home, ".config", "opencode", "opencode.json")
 		}
 	}
@@ -810,4 +1403,173 @@ func (s *Server) resolveTargets() provider.TargetSet {
 		}
 	}
 	return targets
+}
+
+// homeTarget resolves an agent's config under an explicit home directory.
+func homeTarget(agent, home string) string {
+	return provider.DefaultTargets(home)[agent]
+}
+
+// agentMirrorTargets returns every config file an agent reads so a single
+// provider can be applied to all launch contexts at once:
+//
+//	claude  <home>/.claude/settings.json  +  <cloudHome>/.claude/settings.json
+//	codex   <home>/.codex/config.toml     +  <cloudHome>/.codex/config.toml
+//	opencode <home>/.config/...           +  <cloudHome>/.config/...
+//
+// The terminal CLI reads the operator's home, while CloudCLI/Paseo launch with
+// CLAUDE_CONFIG_DIR / CODEX_HOME pointing inside their own volume. Writing only
+// one of them leaves the other context with a stale or missing gateway config.
+// An explicit providerTargets override stays authoritative on its own.
+func (s *Server) agentMirrorTargets(agent string) []string {
+	if override := strings.TrimSpace(s.Settings().ProviderTargets[agent]); override != "" {
+		return []string{override}
+	}
+	home := agentHomeDir()
+	if home == "" {
+		home = "/root"
+	}
+	primary := homeTarget(agent, home)
+	out := []string{primary}
+	volume := strings.TrimSpace(s.resolveCloudcliVolume(s.Settings()))
+	if volume == "" {
+		return out
+	}
+	cloudHome := filepath.Join(volume, "home")
+	if info, err := os.Stat(cloudHome); err != nil || !info.IsDir() {
+		return out
+	}
+	mirror := homeTarget(agent, cloudHome)
+	if mirror != primary {
+		out = append(out, mirror)
+	}
+	return out
+}
+
+// claudeStateFiles lists the .claude.json files Claude Code consults for its
+// onboarding state: the operator's home (standard terminal mode) plus the
+// CloudCLI CLAUDE_CONFIG_DIR locations the plugin can launch with.
+func (s *Server) claudeStateFiles() []string {
+	home := agentHomeDir()
+	if home == "" {
+		home = "/root"
+	}
+	out := []string{filepath.Join(home, ".claude.json")}
+	volume := strings.TrimSpace(s.resolveCloudcliVolume(s.Settings()))
+	if volume == "" {
+		return out
+	}
+	cloudHome := filepath.Join(volume, "home")
+	if info, err := os.Stat(cloudHome); err != nil || !info.IsDir() {
+		return out
+	}
+	out = append(out,
+		filepath.Join(cloudHome, ".claude.json"),
+		filepath.Join(cloudHome, ".claude", ".claude.json"),
+	)
+	return out
+}
+
+// handleProviderTest probes a saved provider endpoint with an 8s timeout without echoing any secret.
+func (s *Server) handleProviderTest(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cfg := s.Settings()
+	profile, ok := findProfile(cfg, id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "PROVIDER_NOT_FOUND", "no provider named "+id)
+		return
+	}
+	if len(profile.Agents) == 1 && provider.IsPluginAgent(profile.Agents[0]) {
+		client, err := interop.NewFromEnv()
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": false, "statusCode": 0, "latencyMs": int64(0),
+				"message": "ui-assistant 未运行或不可达：" + err.Error(),
+			})
+			return
+		}
+		statusCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		_, statusErr := client.Status(statusCtx)
+		cancel()
+		if statusErr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": false, "statusCode": 0, "latencyMs": int64(0),
+				"message": "ui-assistant 未运行或不可达：" + statusErr.Error(),
+			})
+			return
+		}
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/")
+	if baseURL == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"statusCode": 0,
+			"latencyMs":  int64(0),
+			"message":    "官方 API Key 模式不配置自定义 Base URL，已跳过端点探测",
+		})
+		return
+	}
+	allSecrets, _ := s.store.LoadProviderSecrets()
+	key := allSecrets[id]
+	if key == "" && strings.TrimSpace(profile.KeyEnv) != "" {
+		key = strings.TrimSpace(os.Getenv(strings.TrimSpace(profile.KeyEnv)))
+	}
+
+	isAgy := len(profile.Agents) == 1 && profile.Agents[0] == provider.AgentAgy
+	probeURL := baseURL + "/models"
+	if isAgy {
+		probeURL = provider.AgyGatewayRoot(profile.BaseURL) + "/v1beta/models"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": false, "statusCode": 0, "latencyMs": int64(0), "message": "无效的请求地址: " + err.Error(),
+		})
+		return
+	}
+	if key != "" {
+		switch {
+		case isAgy:
+			req.Header.Set("x-goog-api-key", key)
+		case strings.EqualFold(profile.Kind, "anthropic"):
+			req.Header.Set("x-api-key", key)
+			req.Header.Set("anthropic-version", "2023-06-01")
+		default:
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+	}
+	start := time.Now()
+	client := &http.Client{Timeout: 8 * time.Second}
+	resp, err := client.Do(req)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": false, "statusCode": 0, "latencyMs": latency, "message": "连接失败: " + err.Error(),
+		})
+		return
+	}
+	defer resp.Body.Close()
+
+	reachable := resp.StatusCode >= 200 && resp.StatusCode < 500 && resp.StatusCode != 401 && resp.StatusCode != 403
+	msg := fmt.Sprintf("HTTP %d (%dms)", resp.StatusCode, latency)
+	if isAgy && (resp.StatusCode == 404 || resp.StatusCode == 405 || resp.StatusCode == 501) {
+		reachable = false
+		msg = fmt.Sprintf("端点可达，但网关未提供 Gemini 兼容探测路径 /v1beta/models（HTTP %d，%dms）；请确认 Base URL 与 Gemini 兼容性", resp.StatusCode, latency)
+	} else if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		msg = fmt.Sprintf("鉴权失败 HTTP %d，请检查 API Key (%dms)", resp.StatusCode, latency)
+	} else if resp.StatusCode >= 500 {
+		msg = fmt.Sprintf("服务端错误 HTTP %d (%dms)", resp.StatusCode, latency)
+	} else if resp.StatusCode == 404 {
+		msg = fmt.Sprintf("端点已连通（/models 返回 404，属部分兼容网关常见行为，%dms）", latency)
+	} else {
+		msg = fmt.Sprintf("连接正常 HTTP %d (%dms)", resp.StatusCode, latency)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         reachable,
+		"statusCode": resp.StatusCode,
+		"latencyMs":  latency,
+		"message":    msg,
+	})
 }

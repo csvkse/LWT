@@ -127,7 +127,7 @@ export default defineComponent({
           加载固定工具中…
         </div>
         <div v-else-if="dockedItems.length === 0" class="py-4 px-2 text-center text-xs text-fg-muted">
-          暂无固定工具，可在插件中心「🎨 自定义」中勾选「固定到顶部快速栏」
+          暂无固定工具，可在插件中心「自定义」中勾选「固定到顶部快速栏」
         </div>
         <button
           v-for="item in dockedItems"

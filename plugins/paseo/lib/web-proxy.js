@@ -14,6 +14,8 @@
 
 const http = require('node:http');
 const net = require('node:net');
+const zlib = require('node:zlib');
+const crypto = require('node:crypto');
 
 const WEB_PREFIX = '/web';
 const MOUNT = `${(process.env.LWT_INGRESS_PREFIX || '/plugins/paseo').replace(/\/+$/, '')}${WEB_PREFIX}`;
@@ -153,6 +155,119 @@ function buildShimScript(port) {
 const SHIM_PATH = `${WEB_PREFIX}/__lwt_shim.js`;
 const EXPO_ENTRY_PATH = /^\/web\/_expo\/static\/js\/web\/index-[a-f0-9]+\.js$/i;
 
+const ENTRY_CACHE_LIMIT = 4;
+const ENTRY_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+const BROTLI_FAST_OPTS = { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } };
+const GZIP_FAST_OPTS = { level: 6 };
+const entryRewriteCache = new Map();
+
+function pickEncoding(acceptEncoding) {
+  const header = String(acceptEncoding || '').toLowerCase();
+  if (!header) return null;
+  if (/\bbr\b/.test(header)) return 'br';
+  if (/\bgzip\b/.test(header)) return 'gzip';
+  return null;
+}
+
+function isCompressibleContentType(contentType) {
+  const value = String(contentType || '').toLowerCase();
+  if (!value) return false;
+  return value.startsWith('text/')
+    || value.indexOf('application/javascript') !== -1
+    || value.indexOf('text/javascript') !== -1
+    || value.indexOf('application/json') !== -1
+    || value.indexOf('image/svg+xml') !== -1;
+}
+
+function looksLikeHtmlPath(pathname) {
+  if (pathname === WEB_PREFIX || pathname === '/' || pathname.endsWith('/')) return true;
+  if (/\.html?$/i.test(pathname)) return true;
+  return !/\.[a-z0-9]{1,8}$/i.test(pathname);
+}
+
+function mergeVary(existing, value) {
+  if (!existing) return value;
+  const current = String(existing);
+  return current.toLowerCase().split(',').map((item) => item.trim()).includes(value.toLowerCase())
+    ? current
+    : `${current}, ${value}`;
+}
+function entryCacheKey(pathname, upstreamEtag, upstreamLastMod, workspacesRoot) {
+  return [pathname, upstreamEtag || '', upstreamLastMod || '', MOUNT, workspacesRoot || ''].join('|');
+}
+
+function rememberEntry(key, entry) {
+  entryRewriteCache.delete(key);
+  entryRewriteCache.set(key, entry);
+  while (entryRewriteCache.size > ENTRY_CACHE_LIMIT) {
+    entryRewriteCache.delete(entryRewriteCache.keys().next().value);
+  }
+}
+
+function findEntryForPathname(pathname, workspacesRoot) {
+  const ws = workspacesRoot || '';
+  for (const [key, entry] of entryRewriteCache) {
+    if (entry.pathname === pathname && entry.workspacesRoot === ws) return { key, entry };
+  }
+  return null;
+}
+
+function etagMatches(ifNoneMatch, etag) {
+  if (!ifNoneMatch || !etag) return false;
+  return String(ifNoneMatch)
+    .split(',')
+    .map((value) => value.trim())
+    .some((value) => value === etag || value === '*');
+}
+
+function entryEtag(body) {
+  const digest = crypto.createHash('sha256').update(body).digest('hex').slice(0, 16);
+  return `W/"lwt-${digest}"`;
+}
+
+function encodeEntryBody(cached, encoding) {
+  if (encoding === 'br') {
+    if (!cached.br) cached.br = zlib.brotliCompressSync(cached.raw, BROTLI_FAST_OPTS);
+    return cached.br;
+  }
+  if (encoding === 'gzip') {
+    if (!cached.gzip) cached.gzip = zlib.gzipSync(cached.raw, GZIP_FAST_OPTS);
+    return cached.gzip;
+  }
+  return cached.raw;
+}
+
+function sendEntryNotModified(res, etag) {
+  res.writeHead(304, {
+    etag,
+    'cache-control': ENTRY_CACHE_CONTROL,
+    vary: 'Accept-Encoding'
+  });
+  res.end();
+}
+
+function sendCachedEntry(req, res, cached) {
+  const encoding = pickEncoding(req.headers['accept-encoding']);
+  const body = encodeEntryBody(cached, encoding);
+  const headers = {
+    'content-type': cached.contentType || 'application/javascript; charset=utf-8',
+    'content-length': String(body.length),
+    'cache-control': ENTRY_CACHE_CONTROL,
+    etag: cached.etag,
+    vary: 'Accept-Encoding'
+  };
+  if (encoding) headers['content-encoding'] = encoding;
+  res.writeHead(200, headers);
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+
+function cacheEntryResponse(req, res, cached) {
+  if (etagMatches(req.headers['if-none-match'], cached.etag)) {
+    sendEntryNotModified(res, cached.etag);
+    return;
+  }
+  sendCachedEntry(req, res, cached);
+}
 function isWebPath(pathname) {
   return pathname === WEB_PREFIX || pathname.startsWith(`${WEB_PREFIX}/`);
 }
@@ -197,7 +312,6 @@ function injectShim(html) {
   }
   return tag + html;
 }
-
 function rewriteExpoRouter(source, workspacesRoot) {
   // Expo Router's static export captures the browser path before the app mounts.
   // Strip the ingress prefix for matching and restore it when generating links.
@@ -234,7 +348,6 @@ function isAllowedUpgradeOrigin(headers) {
   return !headers.origin || headers.origin === `http://${headers.host}` ||
     headers.origin === `https://${headers.host}`;
 }
-
 function notRunning(res, reason) {
   const body = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>Paseo 未运行</title>
 <style>body{font:14px/1.6 system-ui,sans-serif;background:#0b1220;color:#e2e8f0;display:grid;place-items:center;height:100vh;margin:0}
@@ -261,6 +374,7 @@ function createWebProxy(opts) {
   function handle(req, res) {
     const urlPath = (req.url || '/').split('?')[0];
     const expoEntry = EXPO_ENTRY_PATH.test(urlPath);
+    const isHtml = looksLikeHtmlPath(urlPath);
 
     if (urlPath === SHIM_PATH) {
       const script = buildShimScript(getPort());
@@ -276,10 +390,20 @@ function createWebProxy(opts) {
     const port = getPort();
     if (!port) return notRunning(res, 'Paseo 进程未启动');
 
+    if (expoEntry && (req.method === 'GET' || req.method === 'HEAD')) {
+      const cached = findEntryForPathname(urlPath, opts.getWorkspacesRoot?.());
+      if (cached) {
+        cacheEntryResponse(req, res, cached.entry);
+        return;
+      }
+    }
+    const textRewrite = isHtml || expoEntry;
     const headers = {};
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase();
-      if (HOP_BY_HOP.has(lower) || lower === 'accept-encoding' || lower.startsWith('x-lwt-')) continue;
+      if (HOP_BY_HOP.has(lower) || lower.startsWith('x-lwt-')) continue;
+      // Text responses must stay uncompressed so the bridge can rewrite them.
+      if (lower === 'accept-encoding' && textRewrite) continue;
       if (expoEntry && ['if-none-match', 'if-modified-since', 'range', 'if-range'].includes(lower)) continue;
       headers[lower] = value;
     }
@@ -314,12 +438,45 @@ function createWebProxy(opts) {
       const contentType = String(upstreamRes.headers['content-type'] || '');
       const htmlResponse = contentType.includes('text/html');
       const expoResponse = expoEntry && upstreamRes.statusCode === 200 && /(?:java|ecma)script/i.test(contentType);
-      if (req.method !== 'HEAD' && (htmlResponse || expoResponse)) {
+      if (req.method !== 'HEAD' && expoResponse) {
+        const workspacesRoot = opts.getWorkspacesRoot?.();
+        const key = entryCacheKey(urlPath, upstreamRes.headers.etag, upstreamRes.headers['last-modified'], workspacesRoot);
+        const cached = entryRewriteCache.get(key);
+        if (cached) {
+          upstreamRes.resume();
+          cacheEntryResponse(req, res, cached);
+          return;
+        }
         const chunks = [];
         upstreamRes.on('data', (chunk) => chunks.push(chunk));
         upstreamRes.on('end', () => {
           const source = Buffer.concat(chunks).toString('utf8');
-          const updated = expoResponse ? rewriteExpoRouter(source, opts.getWorkspacesRoot?.()) : injectShim(rewriteRootRelativeAttributes(source))
+          const raw = Buffer.from(rewriteExpoRouter(source, workspacesRoot), 'utf8');
+          const entry = {
+            pathname: urlPath,
+            workspacesRoot: workspacesRoot || '',
+            raw,
+            br: null,
+            gzip: null,
+            etag: entryEtag(raw),
+            contentType: contentType || 'application/javascript; charset=utf-8'
+          };
+          rememberEntry(key, entry);
+          cacheEntryResponse(req, res, entry);
+        });
+        upstreamRes.on('error', () => {
+          if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: 'upstream stream failed' }));
+        });
+        return;
+      }
+
+      if (req.method !== 'HEAD' && htmlResponse) {
+        const chunks = [];
+        upstreamRes.on('data', (chunk) => chunks.push(chunk));
+        upstreamRes.on('end', () => {
+          const source = Buffer.concat(chunks).toString('utf8');
+          const updated = injectShim(rewriteRootRelativeAttributes(source))
             .replace(/(<script\b[^>]*\bsrc=["'][^"']*\/_expo\/static\/js\/web\/index-[a-f0-9]+\.js)(?=["'])/gi,
               '$1?lwtRouter=3');
           const body = Buffer.from(updated, 'utf8');
@@ -327,7 +484,7 @@ function createWebProxy(opts) {
           delete outHeaders['last-modified'];
           delete outHeaders['accept-ranges'];
           outHeaders['content-length'] = String(body.length);
-          outHeaders['cache-control'] = 'no-store';
+          outHeaders['cache-control'] = 'no-cache';
           res.writeHead(upstreamRes.statusCode || 200, outHeaders);
           res.end(body);
         });
@@ -335,6 +492,23 @@ function createWebProxy(opts) {
           if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ ok: false, error: 'upstream stream failed' }));
         });
+        return;
+      }
+      const encoding = req.method !== 'HEAD' && upstreamRes.statusCode === 200
+        && !outHeaders['content-encoding'] && isCompressibleContentType(contentType)
+        ? pickEncoding(req.headers['accept-encoding'])
+        : null;
+      if (encoding) {
+        delete outHeaders['content-length'];
+        outHeaders['content-encoding'] = encoding;
+        outHeaders.vary = mergeVary(outHeaders.vary, 'Accept-Encoding');
+        res.writeHead(upstreamRes.statusCode || 200, outHeaders);
+        const compressor = encoding === 'br'
+          ? zlib.createBrotliCompress(BROTLI_FAST_OPTS)
+          : zlib.createGzip(GZIP_FAST_OPTS);
+        compressor.on('error', () => res.destroy());
+        res.on('close', () => upstreamRes.destroy());
+        upstreamRes.pipe(compressor).pipe(res);
         return;
       }
 
@@ -353,7 +527,6 @@ function createWebProxy(opts) {
 
     req.pipe(upstreamReq);
   }
-
   function handleUpgrade(req, socket, head) {
     const urlPath = (req.url || '/').split('?')[0];
     if (!isWebPath(urlPath)) {
@@ -413,5 +586,7 @@ module.exports = {
   rewriteRootRelativeAttributes,
   rewriteSetCookie,
   rewriteExpoRouter,
-  injectShim
+  injectShim,
+  pickEncoding,
+  isCompressibleContentType
 };

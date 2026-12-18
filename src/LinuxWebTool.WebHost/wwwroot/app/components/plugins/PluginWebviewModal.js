@@ -196,7 +196,7 @@ export default defineComponent({
         >
           <div v-if="!isFullscreen" class="px-2 sm:px-4 py-1.5 sm:py-2.5 bg-surface-1 border-b border-line-subtle/60 flex items-center justify-between gap-1.5 sm:gap-3 shrink-0">
             <div class="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
-              <button v-if="overrideUrl" type="button" class="btn-ghost text-xs p-1 sm:px-2 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0" title="返回插件控制台" aria-label="返回插件控制台" @click="closeWorkbench()">
+              <button v-if="overrideUrl" type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0" title="返回插件控制台" aria-label="返回插件控制台" @click="closeWorkbench()">
                 <AppIcon name="back" :size="14" /><span class="hidden sm:inline whitespace-nowrap">返回控制台</span>
               </button>
               <AppIcon v-else class="text-lg shrink-0" name="server" :size="16" />
@@ -212,16 +212,16 @@ export default defineComponent({
 
             <div class="flex items-center gap-0.5 sm:gap-2 shrink-0 flex-nowrap">
               <WorkbenchEnhancePopover :plugin="plugin" :status-info="enhanceStatus" @apply="applyEnhance()" />
-              <button type="button" class="btn-ghost text-xs p-1 sm:px-2.5 sm:py-1 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0 whitespace-nowrap" title="切换全屏工作台模式" aria-label="全屏" @click="enterFullscreen()">
+              <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2.5 sm:py-1 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0 whitespace-nowrap" title="切换全屏工作台模式" aria-label="全屏" @click="enterFullscreen()">
                 <AppIcon name="maximize" :size="14" /><span class="hidden sm:inline shrink-0 whitespace-nowrap">全屏</span>
               </button>
-              <button type="button" class="btn-ghost text-xs p-1 sm:px-2.5 sm:py-1 text-fg-secondary hover:text-fg-primary flex items-center gap-1 shrink-0 whitespace-nowrap" title="重新加载页面" aria-label="刷新" @click="handleReload()">
+              <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2.5 sm:py-1 text-fg-secondary hover:text-fg-primary flex items-center gap-1 shrink-0 whitespace-nowrap" title="重新加载页面" aria-label="刷新" @click="handleReload()">
                 <AppIcon name="refresh" :size="14" /><span class="hidden sm:inline shrink-0 whitespace-nowrap">刷新</span>
               </button>
-              <button type="button" class="btn-ghost text-xs p-1 sm:px-2.5 sm:py-1 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0 whitespace-nowrap" title="在新标签页中打开" aria-label="新标签页" @click="handleOpenTab()">
+              <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2.5 sm:py-1 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0 whitespace-nowrap" title="在新标签页中打开" aria-label="新标签页" @click="handleOpenTab()">
                 <AppIcon name="external" :size="14" /><span class="hidden sm:inline shrink-0 whitespace-nowrap">新标签页</span>
               </button>
-              <button type="button" class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary shrink-0" title="关闭" aria-label="关闭" @click="handleClose()">
+              <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-fg-primary shrink-0" title="关闭" aria-label="关闭" @click="handleClose()">
                 <AppIcon name="close" :size="16" />
               </button>
             </div>
@@ -255,17 +255,17 @@ export default defineComponent({
               <span class="px-0.5 text-fg-muted flex items-center shrink-0" aria-hidden="true">
                 <AppIcon name="more" :size="12" />
               </span>
-              <button type="button" data-testid="webview-exit-fullscreen" class="btn-ghost text-xs px-2 py-1 text-fg-primary hover:text-action-soft flex items-center gap-1 rounded-full shrink-0 whitespace-nowrap" title="退出全屏 (Esc)" aria-label="退出全屏" @click="exitFullscreen()">
+              <button type="button" data-testid="webview-exit-fullscreen" class="btn btn-ghost btn-xs text-fg-primary hover:text-action-soft flex items-center gap-1 rounded-full shrink-0 whitespace-nowrap" title="退出全屏 (Esc)" aria-label="退出全屏" @click="exitFullscreen()">
                 <AppIcon name="minimize" :size="14" /><span class="shrink-0 whitespace-nowrap">退出全屏</span>
               </button>
               <span class="w-px h-3.5 bg-line-subtle/80 shrink-0" aria-hidden="true"></span>
-              <button type="button" class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary rounded-full shrink-0" title="重新加载页面" aria-label="重新加载页面" @click="handleReload()">
+              <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-fg-primary rounded-full shrink-0" title="重新加载页面" aria-label="重新加载页面" @click="handleReload()">
                 <AppIcon name="refresh" :size="14" />
               </button>
-              <button type="button" class="btn-ghost text-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
+              <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
                 <AppIcon name="external" :size="14" />
               </button>
-              <button type="button" class="btn-ghost text-xs p-1 text-fg-secondary hover:text-danger rounded-full shrink-0" title="关闭视图" aria-label="关闭视图" @click="handleClose()">
+              <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-danger rounded-full shrink-0" title="关闭视图" aria-label="关闭视图" @click="handleClose()">
                 <AppIcon name="close" :size="14" />
               </button>
             </div>

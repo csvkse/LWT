@@ -1,0 +1,227 @@
+# -----------------------------------------------------------------------------
+# LinuxWebTool 正式开发工作站镜像 - Ubuntu 24.04 (glibc) 版 (Dockerfile.prodfordev)
+# 适用目标：linuxwebtool-prodfordev (10.126.1.70:5272)
+# 特点：
+#   1. 基于官方 .NET 10 默认标签（Ubuntu 24.04 noble，glibc）底座，兼容通用开发工具链
+#      （Python manylinux wheel、Node 原生 addon、C/C++、Claude Code / Codex 等）
+#   2. 使用 JIT 模式增量构建，保留与 Dockerfile.dev 一致的多阶段缓存加速
+#   3. 预置清华源与全量多语言开发环境（.NET 10 SDK / Node 22 / Python 3 + uv / Go / GCC）
+# -----------------------------------------------------------------------------
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
+ARG TARGETARCH
+WORKDIR /app
+EXPOSE 5270
+
+ENV TZ=Asia/Shanghai \
+    LANG=en_US.UTF-8 \
+    LC_ALL=en_US.UTF-8 \
+    DEBIAN_FRONTEND=noninteractive \
+    DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false \
+    PATH="/usr/local/go/bin:/usr/share/dotnet:/usr/local/bin:$PATH"
+
+# 配置清华源并安装系统运维工具、通用开发编译链与基础运行时
+RUN sed -i 's#archive.ubuntu.com#mirrors.tuna.tsinghua.edu.cn#g; s#security.ubuntu.com#mirrors.tuna.tsinghua.edu.cn#g; s#deb.debian.org#mirrors.tuna.tsinghua.edu.cn#g; s#security.debian.org#mirrors.tuna.tsinghua.edu.cn#g' \
+      /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+      bash procps usbutils pciutils kmod util-linux cifs-utils rclone fuse3 nethogs findutils \
+      openssh-client git curl wget ca-certificates gnupg xz-utils tzdata locales \
+      iproute2 net-tools dnsutils jq vim-tiny \
+      ffmpeg libva-dev vainfo \
+      caddy python3 python3-pip python3-venv \
+      build-essential cmake pkg-config linux-libc-dev && \
+    sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen && \
+    locale-gen && \
+    ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && \
+    echo $TZ > /etc/timezone && \
+    (pip3 install -i https://pypi.tuna.tsinghua.edu.cn/simple --no-cache-dir uv --break-system-packages || true) && \
+    rm -rf /var/lib/apt/lists/*
+
+# 安装新版 Node.js 22 LTS (glibc) 与新版 Go 工具链（避免 Debian apt 默认版本过旧；下载失败自动回退 apt）
+ARG NODE_VERSION=22.24.0
+ARG GO_VERSION=1.24.2
+RUN set -e; \
+    ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "${ARCH}" in \
+      arm64|aarch64) NODE_ARCH="arm64"; GO_ARCH="arm64" ;; \
+      *)             NODE_ARCH="x64";   GO_ARCH="amd64" ;; \
+    esac; \
+    \
+    # 1. Node.js 22 LTS
+    node_ok=0; \
+    for url in \
+      "https://registry.npmmirror.com/-/binary/node/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" \
+      "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"; do \
+      if curl -fsSL --connect-timeout 15 --max-time 180 "$url" -o /tmp/node.tar.xz; then \
+        rm -rf /opt/node && mkdir -p /opt/node && tar -xJf /tmp/node.tar.xz --strip-components=1 -C /opt/node && \
+        rm -f /tmp/node.tar.xz && node_ok=1 && break; \
+      fi; \
+      rm -f /tmp/node.tar.xz; \
+    done; \
+    if [ "$node_ok" -ne 1 ]; then \
+      echo "Fallback: installing nodejs/npm via apt-get"; \
+      apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*; \
+    fi; \
+    \
+    # 2. Go SDK
+    go_ok=0; \
+    for url in \
+      "https://mirrors.aliyun.com/golang/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" \
+      "https://golang.google.cn/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" \
+      "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz"; do \
+      if curl -fsSL --connect-timeout 15 --max-time 180 "$url" -o /tmp/go.tar.gz; then \
+        rm -rf /usr/local/go && tar -xzf /tmp/go.tar.gz -C /usr/local && \
+        rm -f /tmp/go.tar.gz && go_ok=1 && break; \
+      fi; \
+      rm -f /tmp/go.tar.gz; \
+    done; \
+    if [ "$go_ok" -ne 1 ]; then \
+      echo "Fallback: installing golang-go via apt-get"; \
+      mkdir -p /usr/local/go && \
+      apt-get update && apt-get install -y --no-install-recommends golang-go && rm -rf /var/lib/apt/lists/*; \
+    fi; \
+    # 宿主机 /usr/local/bin 会被 bind mount 覆盖容器内同名目录，因此 Node/Go 必须链接到 /usr/bin。
+    if [ -x /opt/node/bin/node ]; then \
+      for b in node npm npx corepack; do ln -sf /opt/node/bin/$b /usr/bin/$b; done; \
+    fi; \
+    if [ -x /usr/local/go/bin/go ]; then ln -sf /usr/local/go/bin/go /usr/bin/go; ln -sf /usr/local/go/bin/gofmt /usr/bin/gofmt; fi; \
+    node -v && npm -v && go version
+
+# ---------- 阶段 2：极速 JIT 构建 (Ubuntu glibc) ----------
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG TARGETARCH
+WORKDIR /src
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    GOTOOLCHAIN=auto \
+    GOPROXY=https://goproxy.cn,direct \
+    GOSUMDB=sum.golang.google.cn \
+    PATH="/usr/local/go/bin:$PATH"
+
+# 复用 base 阶段已准备好的 Go 工具链，并安装 C 编译器以构建 glibc 版 PTY 动态库
+COPY --from=base /usr/local/go /usr/local/go
+RUN sed -i 's#archive.ubuntu.com#mirrors.tuna.tsinghua.edu.cn#g; s#security.ubuntu.com#mirrors.tuna.tsinghua.edu.cn#g; s#deb.debian.org#mirrors.tuna.tsinghua.edu.cn#g; s#security.debian.org#mirrors.tuna.tsinghua.edu.cn#g' \
+      /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends build-essential && \
+    (command -v go >/dev/null 2>&1 || apt-get install -y --no-install-recommends golang-go) && \
+    rm -rf /var/lib/apt/lists/*
+
+# 缓存依赖还原层
+COPY ["Directory.Build.props", "Directory.Packages.props", "./"]
+COPY ["src/LinuxWebTool.Contracts/LinuxWebTool.Contracts.csproj", "src/LinuxWebTool.Contracts/"]
+COPY ["src/LinuxWebTool.Application/LinuxWebTool.Application.csproj", "src/LinuxWebTool.Application/"]
+COPY ["src/LinuxWebTool.Infrastructure/LinuxWebTool.Infrastructure.csproj", "src/LinuxWebTool.Infrastructure/"]
+COPY ["src/LinuxWebTool.WebHost/LinuxWebTool.WebHost.csproj", "src/LinuxWebTool.WebHost/"]
+
+RUN --mount=type=cache,target=/root/.nuget/packages dotnet restore "src/LinuxWebTool.WebHost/LinuxWebTool.WebHost.csproj"
+
+# ---------- 状态转移 1：预编译低频上游基础层 (Contracts / Application / Infrastructure) ----------
+COPY src/LinuxWebTool.Contracts ./src/LinuxWebTool.Contracts
+COPY src/LinuxWebTool.Application ./src/LinuxWebTool.Application
+COPY src/LinuxWebTool.Infrastructure ./src/LinuxWebTool.Infrastructure
+
+RUN --mount=type=cache,target=/root/.nuget/packages dotnet build "src/LinuxWebTool.Application/LinuxWebTool.Application.csproj" \
+        -c Release \
+        --no-restore \
+        -m \
+        /p:PublishAot=false && \
+    dotnet build "src/LinuxWebTool.Infrastructure/LinuxWebTool.Infrastructure.csproj" \
+        -c Release \
+        --no-restore \
+        -m \
+        /p:PublishAot=false
+
+# 编译 Ubuntu 24.04 (glibc) 版 PTY 原生动态库
+RUN cc -shared -fPIC -O2 -Wall -Wextra -Werror src/LinuxWebTool.Infrastructure/Features/Terminal/Platform/native/linuxwebtool_pty.c -o /tmp/liblinuxwebtool_pty.so -lutil
+
+# ---------- 状态转移 2：编译高频变动宿主层 (WebHost / wwwroot / plugins) ----------
+COPY src/LinuxWebTool.WebHost ./src/LinuxWebTool.WebHost
+COPY plugins ./plugins
+COPY tools/lwt-launcher ./tools/lwt-launcher
+
+# 编译静态零依赖 lwt-launcher（CGO_ENABLED=0，输出 /tmp/lwt-launcher，最终阶段安装到 /usr/local/bin）
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    set -e; \
+    ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "${ARCH}" in \
+      arm64|aarch64) GOARCH="arm64" ;; \
+      amd64|x86_64)  GOARCH="amd64" ;; \
+      *)             GOARCH="amd64" ;; \
+    esac; \
+    cd tools/lwt-launcher && \
+    CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -trimpath -ldflags "-s -w" -o /tmp/lwt-launcher .
+
+# 自动发现并构建全部 runtime=native 的 Go 插件（含 ai-gateway / ui-assistant / agents-hub / lxc-manager / mcp-bridge 等）
+RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/root/go/pkg/mod \
+    sed -i 's/\r$//' plugins/_runtime/build-native-plugins.sh && \
+    sh plugins/_runtime/build-native-plugins.sh plugins /app/publish/native-plugins
+
+# 标准 JIT 快速发布（禁用 PublishAot，禁用构建期静态资源预压缩）
+RUN --mount=type=cache,target=/root/.nuget/packages dotnet publish "src/LinuxWebTool.WebHost/LinuxWebTool.WebHost.csproj" \
+    -c Release \
+    -o /app/publish \
+    --no-restore \
+    -m \
+    /p:PublishAot=false \
+    /p:CompressionEnabled=false
+
+RUN cp /tmp/liblinuxwebtool_pty.so /app/publish/liblinuxwebtool_pty.so
+
+# ---------- 阶段 3：最终运行镜像 ----------
+FROM base AS final
+ARG IMAGE_BUILD_ID=""
+ARG IMAGE_BASE_VERSION="2026.12.0"
+WORKDIR /app
+
+# 内置完整微软官方 .NET 10 SDK（支持顶级语句与 C# 微服务原地编译运行）
+COPY --from=build /usr/share/dotnet /usr/share/dotnet
+ENV PATH="/data/lwt/sf_data/bin:/data/lwt/sf_data/_mise/data/shims:/usr/local/go/bin:/usr/share/dotnet:/usr/local/bin:$PATH" \
+    DOTNET_ROOT="/usr/share/dotnet" \
+    MISE_DATA_DIR="/data/lwt/sf_data/_mise/data" \
+    MISE_CONFIG_DIR="/data/lwt/sf_data/_mise/config" \
+    MISE_CACHE_DIR="/data/lwt/sf_data/_mise/cache" \
+    XDG_CONFIG_HOME="/data/lwt/sf_data/_xdg/config" \
+    XDG_DATA_HOME="/data/lwt/sf_data/_xdg/data" \
+    XDG_CACHE_HOME="/data/lwt/sf_data/_xdg/cache" \
+    GH_CONFIG_DIR="/data/lwt/sf_data/gh/config"
+
+COPY --from=build /app/publish .
+COPY plugins ./plugins
+# 插件桥接共享库：所有 Resident 桥接插件以绝对路径 require 它，避免各自复制一份
+COPY plugins/_runtime/lib /opt/lwt/lib
+RUN chmod +x /opt/lwt/lib/boot.sh
+# 统一注入全部已构建的原生 Go 插件二进制，并将 mcp-bridge 同步至系统 PATH
+RUN if [ -d /app/native-plugins ]; then \
+        for pdir in /app/native-plugins/*/; do \
+            [ -d "$pdir" ] || continue; \
+            pid="$(basename "$pdir")"; \
+            mkdir -p "/app/plugins/$pid"; \
+            cp -f "$pdir"* "/app/plugins/$pid/"; \
+            chmod +x "/app/plugins/$pid/"*; \
+        done; \
+        rm -rf /app/native-plugins; \
+    fi && \
+    if [ -f /app/plugins/mcp-bridge/mcp-bridge ]; then \
+        cp -f /app/plugins/mcp-bridge/mcp-bridge /usr/local/bin/mcp-bridge && \
+        chmod +x /usr/local/bin/mcp-bridge; \
+    fi
+
+COPY --from=build /tmp/lwt-launcher /opt/lwt/bin/lwt-launcher
+RUN mkdir -p /opt/lwt/bin && chmod 0755 /opt/lwt/bin/lwt-launcher && \
+    BUILD_ID="${IMAGE_BUILD_ID:-$(date -u +%Y%m%d%H%M%S)}" && \
+    printf '%s\n' "${BUILD_ID}" > /app/IMAGE_BUILD_ID && \
+    printf '%s\n' "${IMAGE_BASE_VERSION}" > /app/IMAGE_BASE_VERSION && \
+    chmod 0644 /app/IMAGE_BUILD_ID /app/IMAGE_BASE_VERSION
+
+# 确保脚本行尾纯净 (LF) 并软链接 dotnet
+RUN sed -i 's/\r$//' /app/terminal-bashrc.sh 2>/dev/null || true && \
+    ln -sf /usr/share/dotnet/dotnet /usr/bin/dotnet
+
+VOLUME ["/app/data"]
+
+HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -q --spider http://127.0.0.1:5270/health || exit 1
+
+ENTRYPOINT ["/opt/lwt/bin/lwt-launcher", "--", "/usr/share/dotnet/dotnet", "LinuxWebTool.WebHost.dll"]

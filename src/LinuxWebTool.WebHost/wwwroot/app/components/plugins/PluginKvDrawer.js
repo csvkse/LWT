@@ -141,7 +141,7 @@ export default defineComponent({
           </div>
           <button
             type="button"
-            class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary"
+            class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-fg-primary"
             @click="handleClose()"
            aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
@@ -153,20 +153,20 @@ export default defineComponent({
             <input
               v-model="keyInput"
               type="text"
-              class="input-base text-xs font-mono col-span-1"
+              class="input-base font-mono col-span-1"
               placeholder="键名 (Key)"
             />
             <input
               v-model="valInput"
               type="text"
-              class="input-base text-xs font-mono col-span-2"
+              class="input-base font-mono col-span-2"
               placeholder="键值 (Value 字符串或 JSON)"
             />
           </div>
           <div class="flex justify-end">
             <button
               type="button"
-              class="btn-primary text-xs px-3 py-1 flex items-center gap-1.5"
+              class="btn btn-primary btn-xs flex items-center gap-1.5"
               :disabled="saving || !keyInput.trim()"
               @click="handleSet()"
             >
@@ -197,13 +197,13 @@ export default defineComponent({
             <div class="flex items-center gap-1 shrink-0 pt-0.5">
               <button
                 type="button"
-                class="btn-ghost p-1 text-fg-secondary hover:text-action-soft"
+                class="btn btn-ghost p-1 text-fg-secondary hover:text-action-soft"
                 title="编辑此项"
                 @click="editItem(item)"
                aria-label="编辑"><AppIcon name="edit" :size="16" /></button>
               <button
                 type="button"
-                class="btn-ghost p-1 text-fg-secondary hover:text-danger"
+                class="btn btn-ghost p-1 text-fg-secondary hover:text-danger"
                 title="删除此项"
                 @click="handleDelete(item.key)"
                aria-label="删除"><AppIcon name="trash" :size="16" /></button>

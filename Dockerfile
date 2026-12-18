@@ -133,18 +133,20 @@ RUN set -e; \
     done
 ENV GOTOOLCHAIN=auto
 COPY plugins ./plugins
-# 编译 MCP Bridge 原生 Go 独立二进制微服务（优先复用有效 Linux ELF 预编译产物，否则从源码静态编译）
-RUN if [ -f plugins/mcp-bridge/mcp-bridge ] && [ "$(head -c 4 plugins/mcp-bridge/mcp-bridge 2>/dev/null)" = "$(printf '\177ELF')" ]; then \
-        echo "Using valid prebuilt Linux ELF mcp-bridge binary" && \
-        mkdir -p /app/publish && cp plugins/mcp-bridge/mcp-bridge /app/publish/mcp-bridge; \
-    else \
-        echo "Building mcp-bridge from source for Linux" && \
-        cd plugins/mcp-bridge && CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" -o /app/publish/mcp-bridge ./cmd/mcp-bridge; \
-    fi
-# 构建与目标架构一致的 LXC 管理插件，避免依赖生产镜像中的 Go 编译器。
-RUN set -e; ARCH="${TARGETARCH:-$(go env GOARCH)}"; \
-    case "$ARCH" in amd64|arm64) ;; *) echo "unsupported lxc-manager architecture: $ARCH" >&2; exit 1 ;; esac; \
-    mkdir -p /app/publish; cd plugins/lxc-manager; CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -ldflags "-s -w" -o /app/publish/lxc-manager ./cmd/lxc-manager
+COPY tools/lwt-launcher ./tools/lwt-launcher
+# 编译静态零依赖守护拉起器（CGO_ENABLED=0，输出 /tmp/lwt-launcher，最终阶段安装到 /usr/local/bin）
+RUN set -e; \
+    ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "${ARCH}" in \
+      arm64|aarch64) GOARCH="arm64" ;; \
+      amd64|x86_64)  GOARCH="amd64" ;; \
+      *)             GOARCH="amd64" ;; \
+    esac; \
+    cd tools/lwt-launcher && \
+    CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -trimpath -ldflags "-s -w" -o /tmp/lwt-launcher .
+# 自动发现并构建全部 runtime=native 的 Go 插件（含 ai-gateway / ui-assistant / agents-hub / lxc-manager / mcp-bridge 等）
+RUN sed -i 's/\r$//' plugins/_runtime/build-native-plugins.sh && \
+    sh plugins/_runtime/build-native-plugins.sh plugins /app/publish/native-plugins
 RUN cc -shared -fPIC -O2 -Wall -Wextra -Werror src/LinuxWebTool.Infrastructure/Features/Terminal/Platform/native/linuxwebtool_pty.c -o /tmp/liblinuxwebtool_pty.so -lutil
 RUN set -e; \
     ARCH="${TARGETARCH:-$(uname -m)}"; \
@@ -169,18 +171,49 @@ RUN find /app/publish -type f -name "*.pdb" -delete
 
 # ---------- 阶段 3：最终生产镜像 ----------
 FROM base AS final
+ARG IMAGE_BUILD_ID=""
+ARG IMAGE_BASE_VERSION="2026.12.0"
 WORKDIR /app
+ENV PATH="/data/lwt/sf_data/bin:/data/lwt/sf_data/_mise/data/shims:$PATH" \
+    MISE_DATA_DIR="/data/lwt/sf_data/_mise/data" \
+    MISE_CONFIG_DIR="/data/lwt/sf_data/_mise/config" \
+    MISE_CACHE_DIR="/data/lwt/sf_data/_mise/cache" \
+    XDG_CONFIG_HOME="/data/lwt/sf_data/_xdg/config" \
+    XDG_DATA_HOME="/data/lwt/sf_data/_xdg/data" \
+    XDG_CACHE_HOME="/data/lwt/sf_data/_xdg/cache" \
+    GH_CONFIG_DIR="/data/lwt/sf_data/gh/config"
+
 COPY --from=build --chown=appuser:appgroup /app/publish .
 COPY --chown=appuser:appgroup plugins ./plugins
 # 插件桥接共享库：所有 Resident 桥接插件以绝对路径 require 它，避免各自复制一份
 COPY --chown=appuser:appgroup plugins/_runtime/lib /opt/lwt/lib
 RUN chmod +x /opt/lwt/lib/boot.sh
-COPY --from=build --chown=appuser:appgroup /app/publish/lxc-manager /app/plugins/lxc-manager/lxc-manager
 RUN test -x /app/LinuxWebTool.WebHost
 
-RUN cp /app/mcp-bridge /usr/local/bin/mcp-bridge 2>/dev/null || true && \
-    chmod +x /usr/local/bin/mcp-bridge 2>/dev/null || true && \
-    cp /usr/local/bin/mcp-bridge /app/plugins/mcp-bridge/mcp-bridge 2>/dev/null || true
+# 安装 lwt-launcher 并写入镜像构建标识（用于本地热更 override 仲裁与升级包兼容性校验）
+COPY --from=build /tmp/lwt-launcher /usr/local/bin/lwt-launcher
+RUN chmod 0755 /usr/local/bin/lwt-launcher && \
+    BUILD_ID="${IMAGE_BUILD_ID:-$(date -u +%Y%m%d%H%M%S)}" && \
+    printf '%s\n' "${BUILD_ID}" > /app/IMAGE_BUILD_ID && \
+    printf '%s\n' "${IMAGE_BASE_VERSION}" > /app/IMAGE_BASE_VERSION && \
+    chmod 0644 /app/IMAGE_BUILD_ID /app/IMAGE_BASE_VERSION
+
+# 统一注入全部已构建的原生 Go 插件二进制，并将 mcp-bridge 同步至系统 PATH
+RUN if [ -d /app/native-plugins ]; then \
+        for pdir in /app/native-plugins/*/; do \
+            [ -d "$pdir" ] || continue; \
+            pid="$(basename "$pdir")"; \
+            mkdir -p "/app/plugins/$pid"; \
+            cp -f "$pdir"* "/app/plugins/$pid/"; \
+            chmod +x "/app/plugins/$pid/"*; \
+            chown -R appuser:appgroup "/app/plugins/$pid"; \
+        done; \
+        rm -rf /app/native-plugins; \
+    fi && \
+    if [ -f /app/plugins/mcp-bridge/mcp-bridge ]; then \
+        cp -f /app/plugins/mcp-bridge/mcp-bridge /usr/local/bin/mcp-bridge && \
+        chmod +x /usr/local/bin/mcp-bridge; \
+    fi
 
 # 确保启动脚本与终端配置为 LF 纯净格式
 RUN sed -i 's/\r$//' /app/terminal-bashrc.sh 2>/dev/null || true
@@ -194,4 +227,4 @@ VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD wget -q --spider http://127.0.0.1:5270/health || exit 1
 
-ENTRYPOINT ["./LinuxWebTool.WebHost"]
+ENTRYPOINT ["/usr/local/bin/lwt-launcher", "--", "./LinuxWebTool.WebHost"]

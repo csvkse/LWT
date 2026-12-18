@@ -17,6 +17,8 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const runtime = require('./runtime');
 const { ensureDir } = require('./config');
+const { resolveLib } = require('./runtime-lib');
+const { attachCmdcAuth, ensureClaudeStateLink, ensureGeminiSkillsLink, syncAgyAuth } = resolveLib('cmdc-auth');
 
 const MAX_LOG_LINES = 400;
 const HEALTH_TIMEOUT_MS = 1500;
@@ -71,6 +73,7 @@ class CloudcliSupervisor {
     const home = path.join(process.env.CLOUDCLI_VOLUME_DIR || runtime.RUNTIME_DIR, 'home');
     ensureDir(home);
     ensureDir(config.claudeConfigDir);
+    ensureClaudeStateLink(config.claudeConfigDir, process.env.HOME || '/root');
     ensureDir(config.codexHome);
     ensureDir(config.opencodeConfigDir);
     ensureDir(config.workspacesRoot);
@@ -92,20 +95,16 @@ class CloudcliSupervisor {
     };
 
     // CloudCLI shells out to `claude` (both SDK subprocesses and the built-in
-    // Shell tab's `claude --resume`). Ensure the published shim directories
-    // (e.g. /root/.local/bin) are on PATH so `bash -c "claude ..."` always finds
-    // them, and set CLAUDE_CLI_PATH to the bundled binary.
-    const { SHIM_DIR_CANDIDATES } = require('./agents');
-    const userLocalBin = path.join(process.env.HOME || '/root', '.local', 'bin');
-    const pathEntries = (env.PATH || '').split(path.delimiter).filter(Boolean);
-    const prepend = [];
-    for (const dir of [userLocalBin, ...(SHIM_DIR_CANDIDATES || [])]) {
-      if (dir && !pathEntries.includes(dir) && fs.existsSync(dir)) {
-        prepend.push(dir);
-      }
-    }
-    if (prepend.length > 0) {
-      env.PATH = [...prepend, ...pathEntries].join(path.delimiter);
+    // Shell tab's `claude --resume`). Prepend only CloudCLI's own private shim
+    // directory (inside the plugin volume) so its children find the bundled
+    // binaries; global PATH directories are owned by agents-hub and left as
+    // inherited. CLAUDE_CLI_PATH points at the bundled binary as well.
+    const { privateShimDir } = require('./agents');
+    const ownShims = privateShimDir();
+    if (fs.existsSync(ownShims)) {
+      const pathEntries = (env.PATH || '').split(path.delimiter).filter(Boolean);
+      const rest = pathEntries.filter((dir) => dir !== ownShims);
+      env.PATH = [ownShims, ...rest].join(path.delimiter);
     }
     const override = (config.claudeCliPathOverride || '').trim();
     const bundled = override ? (fs.existsSync(override) ? override : null) : runtime.findBundledClaude();
@@ -124,9 +123,14 @@ class CloudcliSupervisor {
     }
 
     // Provider credential from the plugin secret store, when configured.
+    const operatorHome = process.env.HOME || '/root';
+    ensureGeminiSkillsLink(env.HOME || home, { operatorHome });
+    if (typeof syncAgyAuth === 'function') {
+      syncAgyAuth(env.HOME || home, { operatorHome });
+    }
     const secrets = require('./config').loadSecrets();
     if (secrets.anthropicApiKey) env.ANTHROPIC_API_KEY = secrets.anthropicApiKey;
-    return env;
+    return attachCmdcAuth(env, path.join(process.env.CLOUDCLI_VOLUME_DIR || runtime.RUNTIME_DIR), { usageHome: home });
   }
 
   health() {

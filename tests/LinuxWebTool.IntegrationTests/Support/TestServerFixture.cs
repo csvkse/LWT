@@ -35,6 +35,7 @@ public static class TestServerFixture
             ["Admin:UserName"] = "admin",
             ["Admin:Password"] = "integration-test-password",
             ["Swagger:Enabled"] = "false",
+            ["Discovery:Enabled"] = "false",
         });
 
         builder.AddApplicationServices();

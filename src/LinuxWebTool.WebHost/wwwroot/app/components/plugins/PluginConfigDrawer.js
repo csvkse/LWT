@@ -207,7 +207,7 @@ export default defineComponent({
           </div>
           <button
             type="button"
-            class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary"
+            class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-fg-primary"
             @click="handleClose()"
            aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
@@ -244,7 +244,7 @@ export default defineComponent({
               v-else-if="field.kind === 'enum'"
               :id="'plugin-config-' + field.key"
               v-model="values[field.key]"
-              class="input-base text-xs font-mono w-full"
+              class="input-base font-mono w-full"
             >
               <option value="">（未设置）</option>
               <option v-for="option in field.enumOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
@@ -255,7 +255,7 @@ export default defineComponent({
               :id="'plugin-config-' + field.key"
               v-model="values[field.key]"
               type="number"
-              class="input-base text-xs font-mono w-full"
+              class="input-base font-mono w-full"
               :placeholder="field.placeholder || '请输入数值'"
             />
 
@@ -265,7 +265,7 @@ export default defineComponent({
               v-model="values[field.key]"
               type="password"
               autocomplete="new-password"
-              class="input-base text-xs font-mono w-full"
+              class="input-base font-mono w-full"
               :placeholder="secretSet[field.key] ? '已设置，留空保持不变' : '请输入密钥'"
             />
 
@@ -274,7 +274,7 @@ export default defineComponent({
               :id="'plugin-config-' + field.key"
               v-model="values[field.key]"
               type="text"
-              class="input-base text-xs font-mono w-full"
+              class="input-base font-mono w-full"
               :placeholder="field.placeholder || '请输入配置值'"
             />
           </div>
@@ -287,10 +287,10 @@ export default defineComponent({
             <span class="text-fg-secondary">保存并在需要时自动重启</span>
           </label>
           <div class="flex items-center gap-2">
-            <button type="button" class="btn-ghost text-xs px-3 py-1" @click="handleClose()">取消</button>
+            <button type="button" class="btn btn-ghost btn-xs" @click="handleClose()">取消</button>
             <button
               type="button"
-              class="btn-primary text-xs px-3 py-1 flex items-center gap-1.5"
+              class="btn btn-primary btn-xs flex items-center gap-1.5"
               :disabled="saving || loading || !hasSchema"
               @click="handleSave()"
             >

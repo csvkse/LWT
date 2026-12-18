@@ -44,6 +44,7 @@ public sealed record PluginUserPrefDto
     public string? GroupId { get; init; }
     public bool IsFavorite { get; init; }
     public bool PinToDock { get; init; }
+    public bool IsArchived { get; init; }
     public string? ColorToken { get; init; }
     public string? CustomIcon { get; init; }
     public string? Alias { get; init; }
@@ -57,6 +58,7 @@ public sealed record PluginUserPrefUpdateRequest
     public string? GroupId { get; init; }
     public bool? IsFavorite { get; init; }
     public bool? PinToDock { get; init; }
+    public bool? IsArchived { get; init; }
     public string? ColorToken { get; init; }
     public string? CustomIcon { get; init; }
     public string? Alias { get; init; }
@@ -69,6 +71,18 @@ public sealed record WorkspaceUiPrefUpdateRequest
 {
     public string Key { get; init; } = "";
     public string Value { get; init; } = "";
+}
+
+/// <summary>单插件工作台增强与色彩跟随配置（JSON 原文由前端 schema 归一化）。</summary>
+public sealed record WorkbenchPreferenceDto
+{
+    public string PluginId { get; init; } = "";
+    public string ConfigJson { get; init; } = "";
+}
+
+public sealed record WorkbenchPreferenceUpdateRequest
+{
+    public string? ConfigJson { get; init; }
 }
 
 public sealed record PluginPreferencesBundleDto

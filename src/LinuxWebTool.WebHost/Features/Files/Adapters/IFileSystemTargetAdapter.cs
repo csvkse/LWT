@@ -1,3 +1,5 @@
+using LinuxWebTool.WebHost.Features.Files.Routes;
+
 namespace LinuxWebTool.WebHost.Features.Files.Adapters;
 
 /// <summary>
@@ -17,9 +19,19 @@ public interface IFileSystemTargetAdapter
     Task<IResult> ListAsync(string path, HttpContext httpContext, CancellationToken ct = default);
 
     /// <summary>
-    /// 读取文本内容（支持大文本阻断与二进制文件探测）
+    /// 读取文本或二进制内容（支持指定偏移、最大字节数与文本/Hex 模式）
     /// </summary>
     Task<IResult> ReadContentAsync(string path, HttpContext httpContext, CancellationToken ct = default);
+
+    /// <summary>
+    /// 读取文本或二进制内容（支持指定偏移、最大字节数与文本/Hex 模式，默认实现委托至基础读取）
+    /// </summary>
+    Task<IResult> ReadContentAsync(string path, HttpContext httpContext, string mode, long offset, int maxBytes, CancellationToken ct = default) => ReadContentAsync(path, httpContext, ct);
+
+    /// <summary>
+    /// 读取文本或二进制内容（支持指定偏移、最大字节数、文本/Hex 模式与字符编码）
+    /// </summary>
+    Task<IResult> ReadContentAsync(string path, HttpContext httpContext, string mode, long offset, int maxBytes, string encoding, CancellationToken ct = default) => ReadContentAsync(path, httpContext, mode, offset, maxBytes, ct);
 
     /// <summary>
     /// 写入文本文件（支持新建与覆盖）
@@ -47,7 +59,27 @@ public interface IFileSystemTargetAdapter
     Task<IResult> UploadAsync(string path, IFormFile? file, HttpContext httpContext, CancellationToken ct = default);
 
     /// <summary>
-    /// 下载文件或将目录打包为 ZIP 下载
+    /// 下载文件或将目录打包为 ZIP 下载（inline 时以真实 Content-Type 流式预览）
     /// </summary>
     Task<IResult> DownloadAsync(string path, HttpContext httpContext, CancellationToken ct = default);
+
+    /// <summary>
+    /// 下载文件或将目录打包为 ZIP 下载（inline 时以真实 Content-Type 流式预览，默认实现委托至基础下载）
+    /// </summary>
+    Task<IResult> DownloadAsync(string path, HttpContext httpContext, bool inline, CancellationToken ct = default) => DownloadAsync(path, httpContext, ct);
+
+    /// <summary>复制文件/目录（多选）到目标目录。</summary>
+    Task<IResult> CopyAsync(FileTransferRequest request, HttpContext httpContext, CancellationToken ct = default);
+
+    /// <summary>移动文件/目录（多选）到目标目录。</summary>
+    Task<IResult> MoveAsync(FileTransferRequest request, HttpContext httpContext, CancellationToken ct = default);
+
+    /// <summary>创建软链接或硬链接。</summary>
+    Task<IResult> LinkAsync(FileLinkRequest request, HttpContext httpContext, CancellationToken ct = default);
+
+    /// <summary>解压 zip/tar/tar.gz 压缩包。</summary>
+    Task<IResult> ExtractArchiveAsync(ArchiveExtractRequest request, HttpContext httpContext, CancellationToken ct = default);
+
+    /// <summary>压缩单文件/目录/多选为 zip/tar/tar.gz。</summary>
+    Task<IResult> CompressAsync(ArchiveCompressRequest request, HttpContext httpContext, CancellationToken ct = default);
 }

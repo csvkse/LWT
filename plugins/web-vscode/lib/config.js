@@ -18,7 +18,9 @@ const { createConfigStore } = resolveLib('config');
 const VOLUME_DIR = process.env.WEBVSCODE_VOLUME_DIR || path.join(__dirname, '..', 'storage');
 
 function defaultWorkspacesRoot() {
-  for (const candidate of ['/data/lwt/works', '/workspaces', '/var/works']) {
+  const projected = (process.env.LWT_WORKSPACES_ROOT || '').trim();
+  for (const candidate of [projected, '/data/lwt/works', '/workspaces', '/var/works']) {
+    if (!candidate || !path.isAbsolute(candidate)) continue;
     try {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) return candidate;
     } catch { /* try next */ }

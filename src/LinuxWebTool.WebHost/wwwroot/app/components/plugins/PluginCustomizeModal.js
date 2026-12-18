@@ -80,13 +80,13 @@ export default defineComponent({
         <div class="space-y-3 text-xs">
           <label class="block">
             <span class="text-fg-secondary mb-1 block">自定义显示别名（留空使用原名）</span>
-            <input v-model="form.alias" type="text" class="input text-xs bg-surface-1/90 border-line-subtle text-fg-primary" placeholder="例如：本地 AI 网关" />
+            <input v-model="form.alias" type="text" class="input bg-surface-1/90 border-line-subtle text-fg-primary" placeholder="例如：本地 AI 网关" />
           </label>
 
           <div>
             <span class="text-fg-secondary mb-1 block">自定义图标（Emoji）</span>
             <div class="flex items-center gap-2">
-              <input v-model="form.customIcon" type="text" class="input text-xs w-20 text-center bg-surface-1/90 border-line-subtle text-fg-primary" placeholder="默认" />
+              <input v-model="form.customIcon" type="text" class="input w-20 text-center bg-surface-1/90 border-line-subtle text-fg-primary" placeholder="默认" />
               <div class="flex flex-wrap gap-1 flex-1">
                 <button v-for="ic in PRESET_ICONS" :key="ic" type="button" class="px-1.5 py-1 rounded border border-line-subtle/60 bg-surface-1/80 hover:border-action-hover text-xs" @click="form.customIcon = ic">{{ ic }}</button>
                 <button v-if="form.customIcon" type="button" class="px-1.5 py-1 rounded border border-line-subtle/60 text-xs text-fg-secondary hover:text-fg-primary" @click="form.customIcon = ''">默认</button>
@@ -114,7 +114,7 @@ export default defineComponent({
 
           <label class="block">
             <span class="text-fg-secondary mb-1 block">所属自定义分组</span>
-            <select v-model="form.groupId" class="input text-xs bg-surface-1/90 border-line-subtle text-fg-primary">
+            <select v-model="form.groupId" class="input bg-surface-1/90 border-line-subtle text-fg-primary">
               <option value="">未分组</option>
               <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.icon }} {{ g.name }}</option>
             </select>
@@ -127,7 +127,7 @@ export default defineComponent({
             </label>
             <label class="flex items-center gap-2 cursor-pointer text-fg-primary">
               <input v-model="form.pinToDock" type="checkbox" class="rounded border-line-subtle bg-surface-1 text-action" />
-              <span>📌 固定到顶部快速栏</span>
+              <span class="inline-flex items-center gap-1.5"><AppIcon name="star" :size="14" /> 固定到顶部快速栏</span>
             </label>
           </div>
         </div>

@@ -38,6 +38,7 @@ INSERT INTO backup_sync_task (
     Id, Name, Mode, SourcePath, TargetPath, Enabled, CronExpression, CronDescription,
     SyncDirection, DeleteHandling, TrashRetentionDays,
     KeepLastCount, KeepDays, KeepWeeks, KeepMonths, ExcludePatterns,
+    ExcludeRules, ExcludeRulesVersion, ExcludeRulesLegacy, IncludeTreeGitignores,
     LastRunTime, LastRunStatus, LastRunMessage, NextRunTime,
     ConsecutiveFailures, AutoPausedReason,
     CreateTime, UpdateTime
@@ -45,6 +46,7 @@ INSERT INTO backup_sync_task (
     @Id, @Name, @Mode, @SourcePath, @TargetPath, @Enabled, @CronExpression, @CronDescription,
     @SyncDirection, @DeleteHandling, @TrashRetentionDays,
     @KeepLastCount, @KeepDays, @KeepWeeks, @KeepMonths, @ExcludePatterns,
+    @ExcludeRules, @ExcludeRulesVersion, @ExcludeRulesLegacy, @IncludeTreeGitignores,
     @LastRunTime, @LastRunStatus, @LastRunMessage, @NextRunTime,
     @ConsecutiveFailures, @AutoPausedReason,
     @CreateTime, @UpdateTime
@@ -73,6 +75,10 @@ UPDATE backup_sync_task SET
     KeepWeeks = @KeepWeeks,
     KeepMonths = @KeepMonths,
     ExcludePatterns = @ExcludePatterns,
+    ExcludeRules = @ExcludeRules,
+    ExcludeRulesVersion = @ExcludeRulesVersion,
+    ExcludeRulesLegacy = @ExcludeRulesLegacy,
+    IncludeTreeGitignores = @IncludeTreeGitignores,
     UpdateTime = @UpdateTime
 WHERE Id = @Id COLLATE NOCASE";
         await db.ExecuteAsync(sql, task);

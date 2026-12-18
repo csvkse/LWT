@@ -3,6 +3,7 @@ import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
 import { PluginStateMachine } from '../../utils/pluginStateMachine.js';
+import { resolvePluginCapabilities } from '../../utils/pluginCapabilities.js';
 import { PluginUrlResolver } from '../../utils/pluginUrlResolver.js';
 import { PluginVisualAdapter } from '../../utils/pluginVisualAdapter.js';
 import AppIcon from '../AppIcon.js';
@@ -28,19 +29,25 @@ export default defineComponent({
     show: { type: Boolean, default: false },
     plugin: { type: Object, default: null },
     initialTab: { type: String, default: '概览' },
+    archived: { type: Boolean, default: false },
   },
   emits: ['close', 'start', 'stop', 'restart', 'delete', 'open-config', 'open-logs', 'open-code',
     'open-kv', 'open-invoke', 'open-customize', 'open-port-switch', 'open-workbench',
-    'open-guide', 'action', 'toggle-enabled', 'open-webview'],
+    'open-guide', 'action', 'toggle-enabled', 'toggle-auto-start', 'open-webview', 'archive', 'unarchive'],
   setup(props, { emit }) {
     const activeTab = ref('概览');
     const logs = ref([]);
     const logsLoading = ref(false);
 
+    const capabilities = computed(() => resolvePluginCapabilities(props.plugin, { archived: Boolean(props.archived) }));
+    const isArchived = computed(() => capabilities.value.archived);
     const isRunning = computed(() => props.plugin?.state === 2);
-    const canStart = computed(() => PluginStateMachine.canStart(props.plugin));
+    const canStart = computed(() => capabilities.value.canStart);
     const canStop = computed(() => PluginStateMachine.canStop(props.plugin));
-    const canRestart = computed(() => PluginStateMachine.canRestart(props.plugin));
+    const canRestart = computed(() => capabilities.value.canRestart);
+    const canToggleAutoStart = computed(() => capabilities.value.canToggleAutoStart);
+    const canExecute = computed(() => capabilities.value.canExecute);
+    const canOpenWorkbench = computed(() => capabilities.value.canOpenWorkbench);
     const stateMeta = computed(() => PluginStateMachine.getStateMeta(props.plugin));
     const runtimeMeta = computed(() => PluginStateMachine.getRuntimeMeta(props.plugin?.runtime));
     const visual = computed(() => PluginVisualAdapter.adapt(props.plugin, null, []));
@@ -71,18 +78,27 @@ export default defineComponent({
       return Object.entries(allocated).map(([name, port]) => ({ name, port }));
     });
     const primaryLabel = computed(() => {
+      if (capabilities.value.archived) return '已归档，无法运行';
       if (isRunning.value && (hasWebview.value || hasHttpService.value)) return '打开工作台';
       if (canStart.value) return '启动服务';
       return '打开工作台';
     });
-    const primaryIcon = computed(() => (primaryLabel.value === '启动服务' ? 'play' : 'external'));
+    const primaryIcon = computed(() => {
+      if (capabilities.value.archived) return 'box';
+      return primaryLabel.value === '启动服务' ? 'play' : 'external';
+    });
 
     function handlePrimary() {
+      const caps = capabilities.value;
+      if (!caps.canOpenWorkbench && !caps.canStart) {
+        if (caps.blockReason) toast.warning(caps.blockReason);
+        return;
+      }
       if (isRunning.value && (hasWebview.value || hasHttpService.value)) {
         emit('open-workbench', props.plugin);
         return;
       }
-      if (canStart.value) {
+      if (caps.canStart) {
         emit('start', props.plugin);
         return;
       }
@@ -90,6 +106,10 @@ export default defineComponent({
     }
 
     function handleAction(action) {
+      if (!capabilities.value.canExecute) {
+        if (capabilities.value.blockReason) toast.warning(capabilities.value.blockReason);
+        return;
+      }
       emit('action', { plugin: props.plugin, action });
     }
 
@@ -125,9 +145,10 @@ export default defineComponent({
 
     return {
       TABS, OPS, activeTab, logs, logsLoading, canStart, canStop, canRestart,
+      capabilities, canToggleAutoStart, canExecute, canOpenWorkbench,
       stateMeta, runtimeMeta, visual, hasConfigSchema, configFields, envRefs, extraPortEntries,
       primaryLabel, primaryIcon, handlePrimary, loadLogs, handleAction,
-      hasWebview, hasDualEntry, customActions, isEnabled, isAutoStart,
+      hasWebview, hasDualEntry, customActions, isEnabled, isAutoStart, isArchived,
       hasMissingPrerequisites, missingMessage,
     };
   },
@@ -145,7 +166,7 @@ export default defineComponent({
           <div class="w-10 h-1 rounded-full bg-line-strong"></div>
         </div>
 
-        <div class="px-4 pb-3 flex items-start gap-3 shrink-0">
+        <div class="px-4 pt-1 md:pt-4 pb-3 flex items-start gap-3 shrink-0">
           <div class="w-10 h-10 rounded-md flex items-center justify-center text-lg shrink-0 border" :class="visual.iconBoxClass">{{ visual.icon }}</div>
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2 flex-wrap">
@@ -158,18 +179,18 @@ export default defineComponent({
               <span v-for="entry in extraPortEntries" :key="'hp-' + entry.name" class="ml-1">{{ entry.name }}:{{ entry.port }}</span>
             </div>
           </div>
-          <button type="button" class="btn-ghost p-1.5 text-fg-secondary hover:text-fg-primary shrink-0" title="关闭检查器" aria-label="关闭检查器" @click="$emit('close')"><AppIcon name="close" :size="18" /></button>
+          <button type="button" class="btn btn-ghost p-1.5 text-fg-secondary hover:text-fg-primary shrink-0" title="关闭检查器" aria-label="关闭检查器" @click="$emit('close')"><AppIcon name="close" :size="18" /></button>
         </div>
 
         <div class="px-4 pb-3 flex items-center gap-2 shrink-0">
-          <button type="button" class="btn-primary rounded-lg flex-1 min-h-[40px] text-xs flex items-center justify-center gap-1.5" @click="handlePrimary()">
+          <button type="button" class="btn btn-primary btn-xs flex-1 min-h-[40px] flex items-center justify-center gap-1.5 disabled:opacity-50" :disabled="!canOpenWorkbench" @click="handlePrimary()">
             <AppIcon :name="primaryIcon" :size="16" /><span>{{ primaryLabel }}</span>
           </button>
-          <button v-if="hasDualEntry" type="button" class="btn-secondary rounded-lg min-h-[40px] px-3 text-xs flex items-center gap-1.5 text-action-soft" title="打开插件自带的静态控制台视图" @click="$emit('open-webview', plugin)">
+          <button v-if="hasDualEntry" type="button" class="btn btn-secondary btn-xs min-h-[40px] flex items-center gap-1.5 text-action-soft" title="打开插件自带的静态控制台视图" @click="$emit('open-webview', plugin)">
             <AppIcon name="server" :size="16" /><span>控制台视图</span>
           </button>
-          <button v-if="canStop" type="button" class="btn-secondary rounded-lg min-h-[40px] px-3 text-xs text-warning" title="停止" @click="$emit('stop', plugin)"><AppIcon name="stop" :size="16" /></button>
-          <button v-if="canRestart" type="button" class="btn-secondary rounded-lg min-h-[40px] px-3 text-xs text-action-soft" title="重启" @click="$emit('restart', plugin)"><AppIcon name="refresh" :size="16" /></button>
+          <button v-if="canStop" type="button" class="btn btn-secondary btn-xs min-h-[40px] text-warning" title="停止" @click="$emit('stop', plugin)"><AppIcon name="stop" :size="16" /></button>
+          <button v-if="canRestart" type="button" class="btn btn-secondary btn-xs min-h-[40px] text-action-soft" title="重启" @click="$emit('restart', plugin)"><AppIcon name="refresh" :size="16" /></button>
         </div>
 
         <div class="flex items-center gap-1 px-3 pb-2 border-b border-line-subtle shrink-0">
@@ -188,6 +209,16 @@ export default defineComponent({
         <div class="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
           <template v-if="activeTab === '概览'">
             <div
+              v-if="isArchived"
+              class="panel p-3 border border-warning/40 bg-warning/10 text-xs text-warning flex items-start gap-2"
+            >
+              <AppIcon name="box" :size="14" class="mt-0.5 shrink-0" />
+              <div class="min-w-0">
+                <div class="font-semibold">已归档，无法运行</div>
+                <div class="text-fg-secondary mt-0.5">请先取消归档，再启动服务、重启或执行动作。</div>
+              </div>
+            </div>
+            <div
               v-if="hasMissingPrerequisites"
               class="panel p-3 border border-warning/40 bg-warning/10 flex items-start justify-between gap-2"
             >
@@ -195,7 +226,7 @@ export default defineComponent({
                 <div class="font-semibold text-warning flex items-center gap-1"><AppIcon name="alert" :size="14" /><span>依赖状态异常</span></div>
                 <div class="text-warning font-mono break-all mt-0.5">{{ missingMessage }}</div>
               </div>
-              <button type="button" class="btn-secondary rounded-lg min-h-[38px] px-2.5 text-xs text-warning flex items-center gap-1 shrink-0" @click="$emit('open-guide', plugin)">
+              <button type="button" class="btn btn-secondary btn-xs min-h-[38px] text-warning flex items-center gap-1 shrink-0" @click="$emit('open-guide', plugin)">
                 <AppIcon name="wrench" :size="14" /><span>依赖与安装指引</span>
               </button>
             </div>
@@ -211,12 +242,18 @@ export default defineComponent({
 
             <div class="panel p-3 space-y-2 text-xs">
               <div class="flex items-center justify-between gap-2"><span class="text-fg-secondary">运行状态</span><span class="px-2 py-0.5 rounded-full font-medium" :class="stateMeta.color">{{ stateMeta.label }}</span></div>
-              <div class="flex items-center justify-between gap-2"><span class="text-fg-secondary">自启模式</span><span class="px-2 py-0.5 rounded border font-medium" :class="isAutoStart ? 'bg-success/10 border-success/30 text-success' : 'bg-surface-2 border-line-strong text-fg-secondary'">{{ isAutoStart ? '自启' : '手动' }}</span></div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-fg-secondary">自启模式</span>
+                <span class="flex items-center gap-1.5">
+                  <span class="px-2 py-0.5 rounded border font-medium" :class="isAutoStart ? 'bg-success/10 border-success/30 text-success' : 'bg-surface-2 border-line-strong text-fg-secondary'">{{ isAutoStart ? '自启' : '手动' }}</span>
+                  <button type="button" class="btn btn-ghost btn-xs border border-line-subtle text-action-soft disabled:opacity-40" :disabled="!canToggleAutoStart" :title="!canToggleAutoStart ? '已归档，无法开启自启' : (isAutoStart ? '改为手动启动' : '改为开机自启')" @click="$emit('toggle-auto-start', plugin)">{{ isAutoStart ? '设为手动' : '设为自启' }}</button>
+                </span>
+              </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-fg-secondary">启用状态</span>
                 <span class="flex items-center gap-1.5">
                   <span class="px-2 py-0.5 rounded border font-medium" :class="isEnabled ? 'bg-success/10 border-success/30 text-success' : 'bg-surface-2 border-line-strong text-fg-secondary'">{{ isEnabled ? '已启用' : '已禁用' }}</span>
-                  <button type="button" class="btn-ghost px-1.5 py-0.5 rounded-md border border-line-subtle text-action-soft" :title="isEnabled ? '禁用该插件' : '启用该插件'" @click="$emit('toggle-enabled', plugin)">{{ isEnabled ? '禁用' : '启用' }}</button>
+                  <button type="button" class="btn btn-ghost btn-xs border border-line-subtle text-action-soft" :title="isEnabled ? '禁用该插件' : '启用该插件'" @click="$emit('toggle-enabled', plugin)">{{ isEnabled ? '禁用' : '启用' }}</button>
                 </span>
               </div>
               <div class="flex items-center justify-between gap-2"><span class="text-fg-secondary">分配端口</span><span class="font-mono text-action-soft">{{ plugin.allocatedPort || '-' }}</span></div>
@@ -232,7 +269,8 @@ export default defineComponent({
                   v-for="act in customActions"
                   :key="act.action || act.name || act.label"
                   type="button"
-                  class="btn-secondary rounded-lg min-h-[34px] px-2.5 text-xs flex items-center gap-1.5"
+                  class="btn btn-secondary btn-xs flex items-center gap-1.5 disabled:opacity-40"
+                  :disabled="!canExecute"
                   @click="handleAction(act)"
                 >
                   <AppIcon name="zap" :size="14" /><span>{{ act.label || act.name || act.action }}</span>
@@ -244,12 +282,13 @@ export default defineComponent({
               <div class="text-fg-secondary">共享环境注入 (envRefs)</div>
               <span v-for="ref in envRefs" :key="'env-' + ref" class="inline-block mr-1.5 px-2 py-0.5 rounded border border-line-subtle text-action-soft font-mono">{{ ref }}</span>
             </div>
-            <div class="grid grid-cols-2 gap-2">
-              <button v-if="canStart" type="button" class="btn-secondary rounded-lg min-h-[38px] text-xs flex items-center justify-center gap-1.5 text-success" @click="$emit('start', plugin)"><AppIcon name="play" :size="16" /><span>启动服务</span></button>
-              <button v-if="canStop" type="button" class="btn-secondary rounded-lg min-h-[38px] text-xs flex items-center justify-center gap-1.5 text-warning" @click="$emit('stop', plugin)"><AppIcon name="stop" :size="16" /><span>停止服务</span></button>
-              <button v-if="canRestart" type="button" class="btn-secondary rounded-lg min-h-[38px] text-xs flex items-center justify-center gap-1.5 text-action-soft" @click="$emit('restart', plugin)"><AppIcon name="refresh" :size="16" /><span>重启服务</span></button>
-              <button type="button" class="btn-secondary rounded-lg min-h-[38px] text-xs flex items-center justify-center gap-1.5" @click="$emit('open-customize', plugin)"><AppIcon name="palette" :size="16" /><span>自定义样式</span></button>
-              <button type="button" class="btn-secondary rounded-lg min-h-[38px] text-xs flex items-center justify-center gap-1.5 text-danger" @click="$emit('delete', plugin)"><AppIcon name="trash" :size="16" /><span>卸载插件</span></button>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button v-if="canStart" type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center justify-center gap-1.5 text-success" @click="$emit('start', plugin)"><AppIcon name="play" :size="16" /><span>启动服务</span></button>
+              <button v-if="canStop" type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center justify-center gap-1.5 text-warning" @click="$emit('stop', plugin)"><AppIcon name="stop" :size="16" /><span>停止服务</span></button>
+              <button v-if="canRestart" type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center justify-center gap-1.5 text-action-soft" @click="$emit('restart', plugin)"><AppIcon name="refresh" :size="16" /><span>重启服务</span></button>
+              <button type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center justify-center gap-1.5" @click="$emit('open-customize', plugin)"><AppIcon name="palette" :size="16" /><span>自定义样式</span></button>
+              <button type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center justify-center gap-1.5" :class="archived ? 'text-action-soft' : ''" @click="$emit(archived ? 'unarchive' : 'archive', plugin)"><AppIcon :name="archived ? 'rotateCcw' : 'box'" :size="16" /><span>{{ archived ? '取消归档' : '归档插件' }}</span></button>
+              <button type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center justify-center gap-1.5 text-danger" @click="$emit('delete', plugin)"><AppIcon name="trash" :size="16" /><span>卸载插件</span></button>
             </div>
           </template>
 
@@ -270,7 +309,7 @@ export default defineComponent({
             <button
               v-if="hasConfigSchema"
               type="button"
-              class="btn-primary rounded-lg w-full min-h-[38px] text-xs flex items-center justify-center gap-1.5"
+              class="btn btn-primary btn-xs w-full min-h-[38px] flex items-center justify-center gap-1.5"
               @click="$emit('open-config', plugin)"
             ><AppIcon name="settings" :size="16" /><span>打开配置抽屉</span></button>
             <div v-else class="panel rounded-lg p-3 text-xs text-fg-muted flex items-center gap-1.5">
@@ -281,8 +320,8 @@ export default defineComponent({
 
           <template v-else-if="activeTab === '日志'">
             <div class="flex items-center gap-2">
-              <button type="button" class="btn-secondary rounded-lg min-h-[38px] px-3 text-xs flex items-center gap-1.5" @click="loadLogs(true)"><AppIcon name="refresh" :size="16" /><span>刷新</span></button>
-              <button type="button" class="btn-secondary rounded-lg min-h-[38px] px-3 text-xs flex items-center justify-center gap-1.5 flex-1" @click="$emit('open-logs', plugin)"><AppIcon name="book" :size="16" /><span>展开完整日志</span></button>
+              <button type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center gap-1.5" @click="loadLogs(true)"><AppIcon name="refresh" :size="16" /><span>刷新</span></button>
+              <button type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center justify-center gap-1.5 flex-1" @click="$emit('open-logs', plugin)"><AppIcon name="book" :size="16" /><span>展开完整日志</span></button>
             </div>
             <div class="panel p-2 max-h-[52vh] overflow-y-auto font-mono text-xs space-y-1 select-text">
               <div v-if="logsLoading" class="text-fg-muted italic py-4 text-center">正在读取日志...</div>

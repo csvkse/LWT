@@ -3,9 +3,10 @@ namespace LinuxWebTool.Infrastructure.Features.Terminal.Platform;
 internal sealed class TerminalDirectoryReportParser
 {
     private string pending = "";
-    private string? pendingDirectory;
     public bool IsAtPrompt { get; private set; }
-    public void ResetPrompt() { IsAtPrompt = false; pendingDirectory = null; pending = ""; }
+    public bool HasReceivedPromptMarker { get; private set; }
+    public string? LastReportedDirectory { get; private set; }
+    public void ResetPrompt() { IsAtPrompt = false; pending = ""; }
     public string? Feed(string text)
     {
         pending += text;
@@ -27,14 +28,12 @@ internal sealed class TerminalDirectoryReportParser
             pending = pending[(end + (end == st ? 2 : 1))..];
             if (content == "133;A")
             {
+                // 133;A only marks prompt/idle state; OSC 7 directory reporting is independent.
                 IsAtPrompt = true;
-                latest = pendingDirectory;
-                pendingDirectory = null;
+                HasReceivedPromptMarker = true;
                 continue;
             }
             if (!content.StartsWith("7;", StringComparison.Ordinal)) continue;
-            IsAtPrompt = false;
-            pendingDirectory = null;
             var report = content[2..];
             if (report.Length > 4096 || !Uri.TryCreate(report, UriKind.Absolute, out var uri)
                 || !uri.IsFile || uri.Query.Length != 0 || uri.Fragment.Length != 0
@@ -42,7 +41,8 @@ internal sealed class TerminalDirectoryReportParser
                     || uri.Host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase))) continue;
             var path = uri.LocalPath;
             if (path.Length > 4096 || path.Any(char.IsControl) || !Path.IsPathFullyQualified(path)) continue;
-            pendingDirectory = path;
+            LastReportedDirectory = path;
+            latest = path;
         }
         return latest;
     }

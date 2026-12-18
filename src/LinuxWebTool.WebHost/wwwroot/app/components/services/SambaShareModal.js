@@ -127,20 +127,21 @@ export default defineComponent({
     <div v-if="visible" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Samba 共享文件夹编辑" @click.self="handleBackdropClick()">
       <div class="panel max-w-lg w-full flex flex-col border-action/40 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div class="p-3.5 border-b border-line-subtle/50 flex items-center justify-between sticky top-0 bg-surface-1/90 backdrop-blur z-10">
-          <span class="font-display font-semibold text-fg-primary text-sm">
-            {{ editingShare ? '✏️ 编辑 Samba 共享 [' + editingShare.name + ']' : '➕ 新建 Samba 共享文件夹' }}
+          <span class="font-display font-semibold text-fg-primary text-sm inline-flex items-center gap-1.5 min-w-0">
+            <AppIcon :name="editingShare ? 'edit' : 'plus'" :size="14" class="shrink-0" />
+            <span class="truncate">{{ editingShare ? '编辑 Samba 共享 [' + editingShare.name + ']' : '新建 Samba 共享文件夹' }}</span>
           </span>
           <button type="button" class="btn btn-xs" @click="$emit('close')"><AppIcon name="close" :size="14" /> 关闭</button>
         </div>
         <div class="p-4 space-y-3">
           <div>
             <label class="block text-xs text-fg-secondary mb-1">共享名称 (Section Name)</label>
-            <input type="text" v-model="form.name" :disabled="Boolean(editingShare)" placeholder="如 public, movies, backup" class="input text-xs w-full disabled:opacity-60" />
+            <input type="text" v-model="form.name" :disabled="Boolean(editingShare)" placeholder="如 public, movies, backup" class="input w-full disabled:opacity-60" />
             <p v-if="editingShare" class="text-xs text-fg-muted mt-0.5">编辑模式下共享名称不可修改</p>
           </div>
           <div>
             <label class="block text-xs text-fg-secondary mb-1">物理宿主绝对路径 (Path)</label>
-            <input type="text" v-model="form.path" placeholder="/var/docker/shares" class="input text-xs font-mono w-full" />
+            <input type="text" v-model="form.path" placeholder="/var/docker/shares" class="input font-mono w-full" />
             <p class="text-xs text-fg-muted mt-0.5">若宿主机目录不存在，保存时将自动创建并配置 0775 读写权限</p>
           </div>
           <div class="flex items-center justify-between pt-1">
@@ -173,14 +174,15 @@ export default defineComponent({
                 <AppIcon name="check" :size="16" />{{ form.selectedUsers.includes(u.username) ? ' ' : '+ ' }}{{ u.username }}
               </button>
             </div>
-            <div v-else class="text-xs text-warning mb-2">
-              ⚠️ 当前尚未配置 Samba 凭据用户，请先在「凭据用户」Tab 中添加用户，或开启「允许访客匿名访问」。
+            <div v-else class="text-xs text-warning mb-2 flex items-start gap-1.5">
+              <AppIcon name="alert" :size="14" class="shrink-0 mt-0.5" />
+              <span>当前尚未配置 Samba 凭据用户，请先在「凭据用户」Tab 中添加用户，或开启「允许访客匿名访问」。</span>
             </div>
             <input
               type="text"
               v-model="form.customUsers"
               placeholder="手动补充其他用户或组（如 user1, @smbgroup）"
-              class="input text-xs font-mono w-full"
+              class="input font-mono w-full"
             />
           </div>
 
@@ -206,7 +208,7 @@ export default defineComponent({
 
               <div class="flex items-center justify-between">
                 <div>
-                  <div class="text-xs font-medium text-fg-primary">♻️ 局域网防误删回收站 (VFS Recycle)</div>
+                  <div class="text-xs font-medium text-fg-primary inline-flex items-center gap-1.5"><AppIcon name="rotateCcw" :size="14" /> 局域网防误删回收站 (VFS Recycle)</div>
                   <div class="text-xs text-fg-muted">删除文件自动安全移动至 .recycle 隔离目录</div>
                 </div>
                 <input type="checkbox" v-model="form.enableRecycleBin" class="toggle" />
@@ -214,7 +216,7 @@ export default defineComponent({
 
               <div class="flex items-center justify-between">
                 <div>
-                  <div class="text-xs font-medium text-fg-primary">🍎 macOS / Apple 优化 (VFS Fruit)</div>
+                  <div class="text-xs font-medium text-fg-primary inline-flex items-center gap-1.5"><AppIcon name="star" :size="14" /> macOS / Apple 优化 (VFS Fruit)</div>
                   <div class="text-xs text-fg-muted">消除 .DS_Store 冲突并加速 Mac 局域网访问</div>
                 </div>
                 <input type="checkbox" v-model="form.enableAppleFruit" class="toggle" />
@@ -222,24 +224,24 @@ export default defineComponent({
 
               <div>
                 <label class="block text-xs text-fg-secondary mb-1">可写用户白名单 (write list)</label>
-                <input type="text" v-model="form.writeList" placeholder="如 admin, @managers (留空继承只读设置)" class="input text-xs font-mono w-full" />
+                <input type="text" v-model="form.writeList" placeholder="如 admin, @managers (留空继承只读设置)" class="input font-mono w-full" />
               </div>
 
               <div>
                 <label class="block text-xs text-fg-secondary mb-1">只读用户白名单 (read list)</label>
-                <input type="text" v-model="form.readList" placeholder="如 guest, readonly_user (可选)" class="input text-xs font-mono w-full" />
+                <input type="text" v-model="form.readList" placeholder="如 guest, readonly_user (可选)" class="input font-mono w-full" />
               </div>
 
               <div>
                 <label class="block text-xs text-fg-secondary mb-1">强制归属用户 (force user)</label>
-                <input type="text" v-model="form.forceUser" placeholder="统一文件创建属主（如 root 或 nobody）" class="input text-xs font-mono w-full" />
+                <input type="text" v-model="form.forceUser" placeholder="统一文件创建属主（如 root 或 nobody）" class="input font-mono w-full" />
               </div>
             </div>
           </div>
 
           <div>
             <label class="block text-xs text-fg-secondary mb-1">描述与备注 (Comment)</label>
-            <input type="text" v-model="form.comment" placeholder="可选备注说明" class="input text-xs w-full" />
+            <input type="text" v-model="form.comment" placeholder="可选备注说明" class="input w-full" />
           </div>
         </div>
         <div class="p-3 border-t border-line-subtle/50 flex justify-end gap-2 sticky bottom-0 bg-surface-1/90 backdrop-blur">

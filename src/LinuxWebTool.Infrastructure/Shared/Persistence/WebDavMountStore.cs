@@ -41,8 +41,8 @@ public partial class WebDavMountStore(DbConnectionFactory factory)
         mount.UpdateTime = DateTime.Now;
         using var db = factory.CreateConnection();
         await db.ExecuteAsync("""
-            INSERT INTO webdav_mount (Id, Name, Url, LocalPath, Username, Password, AutoMount, Enabled, Description, CreateTime, UpdateTime)
-            VALUES (@Id, @Name, @Url, @LocalPath, @Username, @Password, @AutoMount, @Enabled, @Description, @CreateTime, @UpdateTime)
+            INSERT INTO webdav_mount (Id, Name, Url, LocalPath, Username, Password, Options, AutoMount, AutoMountOnStartup, AutoRecover, UserPaused, Enabled, Description, CreateTime, UpdateTime)
+            VALUES (@Id, @Name, @Url, @LocalPath, @Username, @Password, @Options, @AutoMount, @AutoMountOnStartup, @AutoRecover, @UserPaused, @Enabled, @Description, @CreateTime, @UpdateTime)
             """, mount);
     }
 
@@ -52,7 +52,9 @@ public partial class WebDavMountStore(DbConnectionFactory factory)
         using var db = factory.CreateConnection();
         await db.ExecuteAsync("""
             UPDATE webdav_mount SET Name=@Name, Url=@Url, LocalPath=@LocalPath, Username=@Username,
-              Password=@Password, AutoMount=@AutoMount, Enabled=@Enabled, Description=@Description, UpdateTime=@UpdateTime
+              Password=@Password, Options=@Options, AutoMount=@AutoMount,
+              AutoMountOnStartup=@AutoMountOnStartup, AutoRecover=@AutoRecover, UserPaused=@UserPaused,
+              Enabled=@Enabled, Description=@Description, UpdateTime=@UpdateTime
             WHERE Id=@Id COLLATE NOCASE
             """, mount);
     }

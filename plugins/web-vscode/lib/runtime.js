@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { VOLUME_DIR } = require('./config');
 const { resolveLib } = require('./runtime-lib');
-const { createRuntime } = resolveLib('runtime');
+const { createRuntime, detectLibc } = resolveLib('runtime');
 
 const rt = createRuntime({ volumeDir: VOLUME_DIR });
 
@@ -56,7 +56,7 @@ function readState() {
 }
 
 function writeState(patch) {
-  return rt.writeState(patch);
+  return rt.writeState({ libc: detectLibc(), ...patch });
 }
 
 function pruneVersions(keepVersion) {
@@ -88,5 +88,6 @@ module.exports = {
   writeState,
   pruneVersions,
   directorySize,
-  invalidateCache
+  invalidateCache,
+  detectLibc
 };

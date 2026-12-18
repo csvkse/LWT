@@ -84,7 +84,7 @@ public sealed class MountHealthService(
 
         if (status == SmbMountStatus.NotMounted)
         {
-            if (!mount.AutoMount || !mount.Enabled)
+            if (!mount.EffectiveAutoMountOnStartup || !mount.Enabled || mount.UserPaused)
             {
                 return Update(previous, mount, MountHealthState.NotMounted, null);
             }
@@ -144,7 +144,7 @@ public sealed class MountHealthService(
         CancellationToken cancellationToken)
     {
         var failureCount = previous.FailureCount + 1;
-        if (failureCount < 3 || !mount.AutoMount || !mount.Enabled)
+        if (failureCount < 3 || !mount.EffectiveAutoRecover || !mount.Enabled || mount.UserPaused)
         {
             return Update(previous, mount, MountHealthState.Stale, error, failureCount: failureCount);
         }

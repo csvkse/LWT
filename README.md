@@ -78,6 +78,7 @@
   - [2. YARP 智能网关与端口转发](#2-yarp-智能网关与端口转发)
   - [3. AI 智能体集成：MCP Server 连接配置](#3-ai-智能体集成mcp-server-连接配置)
   - [4. FFmpeg 硬件转码加速与 GPU 直通排查](#4-ffmpeg-硬件转码加速与-gpu-直通排查)
+  - [5. 代理节点部署模式（Agent Mode）与多节点统一管理](#5-代理节点部署模式agent-mode与多节点统一管理)
 - [安全体系与权限控制](#安全体系与权限控制)
   - [凭据优先级体系](#凭据优先级体系)
   - [安全戳记与改密即刻失效机制](#安全戳记与改密即刻失效机制)
@@ -118,6 +119,7 @@
 | **EasyTier 虚拟组网**| `/api/EasyTier`<br/>`/#/easytier` | 深度集成 Rust 驱动去中心化全互联 P2P 局域网；支持 Web 端内核云端一键升级与本地双模热重载，提供完整网络拓扑可视化与 UDP 打洞。 |
 | **FRP 反向穿透隧道**| `/api/FrpTunnel`<br/>`/#/frp` | 基于 HTTP-over-WebSocket 的反向代理隧道；支持多线路智能轮询容灾、302 自动重定向代理与私网代拉，安全穿透内网服务。 |
 | **家庭智能网关** | `/api/Gateway`<br/>`/#/gateway` | 基于高性能 YARP 引擎构建；支持 L7 网站即席代理、正则路由重写、访问白名单与安全阻断，以及 L4 高吞吐 TCP/UDP 端口转发。 |
+| **多节点与代理模式** | `/api/Nodes`<br/>`/#/nodes`<br/>`/_agent/invoke` | 支持以纯代理模式（`LWT_DEPLOY_MODE=agent`）部署受控节点，隐藏全部自带 UI 与非管理接口；主控端支持局域网双轨自动扫描、节点增删查改、YARP 透明代理与顶栏一键切换操作节点。 |
 | **AI MCP 服务端** | `GET /mcp/sse`<br/>`POST /mcp` | 原生兼容 Model Context Protocol 协议规范；采用 Channels 异步下行管道（零 CPU 空转），赋能 AI 智能体直接调用 LinuxWebTool。 |
 | **细粒度 API Key** | `/api/ApiKeys`<br/>`/#/keys` | 针对第三方调用与 MCP 客户端提供权限矩阵控制；支持 Scopes 细分，纳秒级前缀格式拦截，实行 Default-Deny 默认拒绝原则。 |
 | **安全认证与续签** | `/api/Auth`<br/>`/#/login` | 单管理员机制、随机盐哈希加密；安全戳记（SecurityStamp）改密即刻失效旧会话；JWT 无感滑动窗口自动续期；连续 10 次密码错误 IP 锁定。 |
@@ -418,6 +420,51 @@ LinuxWebTool 原生实现了 **Model Context Protocol (MCP)** 规范，可通过
 - **AMD 核显/独显**：要求映射 `/dev/dri`，系统自动加载 `mesa-va-gallium` 驱动层。
 - **NVIDIA 独显**：宿主机安装 `nvidia-container-toolkit` 后，通过 `--gpus all` 注入驱动。
 
+### 5. 代理节点部署模式（Agent Mode）与多节点统一管理
+
+当需要在一台主控端统一管理局域网（或 EasyTier 虚拟网）内的多台 Linux 主机时，可将受控端以**代理节点模式（`agent`）**部署，在主控端通过 `#/nodes` 纳管并用顶栏「全局节点切换器」透明操作各节点（与面向无代理 SSH/SFTP 主机的 `#/remote-hosts` 互补）。
+
+#### 1) 启动代理节点（Agent Mode）
+
+```bash
+docker run -d --restart unless-stopped \
+  --name lwt-agent \
+  --net=host \
+  -v lwt-agent-data:/app/data \
+  -e LWT_DEPLOY_MODE=agent \
+  -e LWT_AGENT_TOKEN="<32字节高熵随机令牌>" \
+  -e LWT_DISCOVERY_ENABLED=true \
+  ghcr.io/csvkse/lwt:latest
+```
+
+> 若需自定义监听端口（例如同机运行多实例监听 `5278`），**必须同时传入 `URLS` 与 `ASPNETCORE_URLS`**，并按需调整 UDP 发现端口 `LWT_DISCOVERY_PORT`：
+> ```bash
+> -e URLS=http://0.0.0.0:5278 -e ASPNETCORE_URLS=http://0.0.0.0:5278 -e LWT_DISCOVERY_PORT=5289
+> ```
+
+| 环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `LWT_DEPLOY_MODE` | `full` | 部署模式：`full`（完整主控）或 `agent`（纯代理节点，禁用自带 UI 与非管理接口） |
+| `LWT_AGENT_TOKEN` | 自动生成 | 唯一控制入口鉴权令牌；`agent` 模式未配置时首次启动自动生成 256-bit 随机令牌并打印一次到启动日志，磁盘仅保存 SHA-256 哈希（`data/agent-token.sha256`） |
+| `LWT_DISCOVERY_ENABLED` | `true` | 是否响应局域网轻量指纹探测（`GET /_agent/ping` 与 UDP Beacon，不含敏感信息）；设为 `false` 可彻底静默 |
+| `LWT_DISCOVERY_PORT` | `5279` | 局域网 UDP 指纹发现监听端口（绑定失败时自动降级，不影响主服务启动） |
+| `LWT_AGENT_ALLOWED_CIDRS` | 空（不限） | 可选：允许调用 `/_agent/invoke` 的主控来源 IP/CIDR 白名单（逗号分隔，如 `10.126.1.70/32,10.126.1.0/24`） |
+| `LWT_AGENT_ENABLE_PLUGINS` | `false` | `agent` 模式下是否允许启动插件微服务（默认关闭以保持最小攻击面） |
+
+#### 2) 主控端扫描纳管与全局节点切换
+
+1. 登录主控端进入 **【远程节点】**（`#/nodes`），点击 **「局域网扫描」**（支持双轨发现：UDP 广播 Beacon + 本机私网 CIDR 并发探测，并支持手动填 CIDR、候选端口及勾选合并 EasyTier 虚拟网对端）。
+2. 在扫描结果中点击未纳管节点的 **「一键纳管」**，自动回填名称、地址、模式与 `nodeId`，填入对应节点 Token 即可完成绑定并探活。
+3. 点击页面顶部 **「全局节点切换器」** 选择目标节点后，顶栏会以高亮徽章提示当前处于远程节点上下文；此时仪表盘、系统状态、终端、文件、服务、插件等页面请求均经主控端 YARP 透明转发至 `/api/Nodes/{id}/proxy/...`（含 REST / SSE / WebSocket），节点密钥永不暴露到浏览器；操作完毕后可一键 **「切回本机」**。
+
+#### 3) 注意事项与安全边界
+
+- **严格接口收敛**：`agent` 模式下，外部直接访问 `/`、`/app/*`、`/api/Auth/*`、`/api/*`、`/plugins/*`、`/mcp`、`/proxy`、`/s/*` 及非回环 `/health` 统一返回 **`404`**；仅本机回环（`127.0.0.1` / `::1`）放行 `/health` 供容器探活，唯一受控入口为 `/_agent/invoke/{**path}`。
+- **自定义端口覆写**：镜像内 `appsettings.json` 的 `Urls` 优先级高于 `ASPNETCORE_URLS`，修改代理节点端口时务必同时传入 `-e URLS=http://0.0.0.0:<port>`。
+- **Docker 网络模式与扫描范围**：`--net=host` 容器可直接发现宿主机物理局域网；桥接容器（如 `-p 5271:5270`）仅可见 Docker 桥接网段，界面会给出提示，此时请在高级扫描选项中手动填写局域网 CIDR（单网段上限 `/22`，即最多 1024 IP）或勾选合并 EasyTier 节点。
+- **权限与凭据隔离**：`/api/Nodes` 仅允许管理员 JWT 访问（禁止普通 API Key 越权调用）；主控端使用 AES-256-GCM（`data/master.key`）加密保存节点 Token 且永不回显明文；主控代理层内置防递归校验，禁止嵌套调用 `/_agent/*` 或 `/api/Nodes/.../proxy/*`。
+- **网络安全建议**：代理节点同样具备宿主级运维能力，务必部署在私有局域网或 EasyTier 加密组网内，建议配合 `LWT_AGENT_ALLOWED_CIDRS` 锁定主控 IP，切勿将代理端口裸露在公网。
+
 ---
 
 ## 安全体系与权限控制
@@ -477,7 +524,13 @@ LinuxWebTool 原生实现了 **Model Context Protocol (MCP)** 规范，可通过
 
 | 配置键名 | 默认值 | 对应环境变量 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `Urls` | `http://localhost:5270` | `ASPNETCORE_URLS` | 监听端口与地址（容器内已锁定为 `0.0.0.0:5270`） |
+| `Urls` | `http://localhost:5270` | `URLS` / `ASPNETCORE_URLS` | 监听端口与地址（容器内自定义端口时需同时传 `URLS` 以覆盖 `appsettings.json`） |
+| `Deployment:Mode` | `full` | `LWT_DEPLOY_MODE` | 部署模式：`full`（完整控制台）或 `agent`（纯代理节点，仅开放 `/_agent/invoke`） |
+| `Agent:Token` | 自动生成 | `LWT_AGENT_TOKEN` | 代理节点控制入口鉴权令牌（磁盘仅保存 SHA-256 哈希，永不落盘明文） |
+| `Agent:DiscoveryEnabled` | `true` | `LWT_DISCOVERY_ENABLED` | 是否开启局域网轻量指纹探测（`/_agent/ping` 与 UDP Beacon） |
+| `Agent:DiscoveryPort` | `5279` | `LWT_DISCOVERY_PORT` | 局域网 UDP 指纹发现监听端口 |
+| `Agent:AllowedCidrs` | 空 | `LWT_AGENT_ALLOWED_CIDRS` | 可选：允许访问 `/_agent/invoke` 的主控来源 IP/CIDR 白名单（逗号分隔） |
+| `Agent:EnablePlugins` | `false` | `LWT_AGENT_ENABLE_PLUGINS` | `agent` 模式下是否允许运行插件微服务 |
 | `Data:Directory` | `data` | `Data__Directory` | 单持久化数据根目录（相对路径锚定应用执行根） |
 | `Jwt:ExpireHours` | `168` (7天) | `Jwt__ExpireHours` | JWT Token 默认有效期时长（小时） |
 | `Jwt:RefreshThresholdHours`| `72` (3天) | `Jwt__RefreshThresholdHours` | 触发滑动无感续签的剩余时长阈值（小时） |

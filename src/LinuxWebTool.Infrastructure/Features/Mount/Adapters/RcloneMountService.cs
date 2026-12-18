@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text;
@@ -10,6 +11,7 @@ public sealed class RcloneMountService(DataPaths dataPaths, ILogger<RcloneMountS
     private const string ConfigFolder = "rclone-config";
     private const string CacheFolder = "rclone-cache";
     private const string SshKeyFolder = "ssh-keys";
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _mountLocks = new(StringComparer.Ordinal);
 
     public static bool IsSupported => WebDavMountService.IsSupported;
 
@@ -18,9 +20,7 @@ public sealed class RcloneMountService(DataPaths dataPaths, ILogger<RcloneMountS
         if (!OperatingSystem.IsLinux()) return SmbMountStatus.Unsupported;
         try
         {
-            var path = MountOperationCoordinator.NormalizePath(mount.LocalPath);
-            var entry = LinuxMountInfoParser.Parse(File.ReadAllText("/proc/self/mountinfo"), includeVirtual: true)
-                .LastOrDefault(m => MountOperationCoordinator.NormalizePath(m.MountPoint) == path);
+            var entry = ReadMount(mount.LocalPath);
             if (entry is null) return SmbMountStatus.NotMounted;
             return entry.FileSystem == "fuse.rclone" && entry.Source.Contains(mount.Id.ToString("N"), StringComparison.OrdinalIgnoreCase)
                 ? SmbMountStatus.Mounted : SmbMountStatus.Abnormal;
@@ -28,9 +28,24 @@ public sealed class RcloneMountService(DataPaths dataPaths, ILogger<RcloneMountS
         catch { return SmbMountStatus.Abnormal; }
     }
 
+    private static MountMetadata? ReadMount(string localPath)
+    {
+        var path = MountOperationCoordinator.NormalizePath(localPath);
+        return LinuxMountInfoParser.Parse(File.ReadAllText("/proc/self/mountinfo"), includeVirtual: true)
+            .LastOrDefault(m => MountOperationCoordinator.NormalizePath(m.MountPoint) == path);
+    }
+
     public async Task<(bool Success, string Message)> MountAsync(RcloneMount mount, CancellationToken cancellationToken = default)
     {
         if (!IsSupported) return (false, "需要 Linux、rclone 和 /dev/fuse；请检查容器设备与权限");
+        var semaphore = _mountLocks.GetOrAdd(MountOperationCoordinator.NormalizePath(mount.LocalPath), _ => new SemaphoreSlim(1, 1));
+        await semaphore.WaitAsync(cancellationToken);
+        try { return await MountLockedAsync(mount, cancellationToken); }
+        finally { semaphore.Release(); }
+    }
+
+    private async Task<(bool Success, string Message)> MountLockedAsync(RcloneMount mount, CancellationToken cancellationToken)
+    {
         var status = GetStatus(mount);
         if (status == SmbMountStatus.Mounted) return (true, "已挂载");
         if (status == SmbMountStatus.Abnormal) return (false, "挂载点已被其他文件系统占用");
@@ -42,9 +57,13 @@ public sealed class RcloneMountService(DataPaths dataPaths, ILogger<RcloneMountS
             var config = await EnsureConfigAsync(mount, cancellationToken);
             var cache = Path.Combine(dataPaths.Resolve(CacheFolder), mount.Id.ToString("N"));
             Directory.CreateDirectory(cache);
-            var result = await RunAsync(["--config", config, "mount", Remote(mount), mount.LocalPath,
-                "--daemon", "--daemon-wait", "30s", "--vfs-cache-mode", "writes",
-                "--cache-dir", cache, "--vfs-cache-max-size", "1G"], null, TimeSpan.FromSeconds(40), cancellationToken, guardedPath: mount.LocalPath);
+            var args = new List<string>
+            {
+                "--config", config, "mount", Remote(mount), mount.LocalPath,
+                "--daemon", "--daemon-wait", "30s", "--cache-dir", cache,
+            };
+            args.AddRange(OptionAdapter(mount.Kind).BuildRuntimeArgs(mount.Options));
+            var result = await RunAsync(args, null, TimeSpan.FromSeconds(40), cancellationToken, guardedPath: mount.LocalPath);
             if (result.ExitCode != 0) return (false, $"rclone 挂载失败（exit {result.ExitCode}）：{Redact(result.Stderr, mount)}");
             if (GetStatus(mount) != SmbMountStatus.Mounted)
                 return (false, "rclone 返回成功，但未找到匹配的 FUSE 挂载记录");
@@ -58,12 +77,30 @@ public sealed class RcloneMountService(DataPaths dataPaths, ILogger<RcloneMountS
 
     public async Task<(bool Success, string Message)> UnmountAsync(RcloneMount mount, CancellationToken cancellationToken = default)
     {
-        var status = GetStatus(mount);
-        if (status == SmbMountStatus.NotMounted) return (true, "挂载点当前未挂载");
-        if (status != SmbMountStatus.Mounted) return (false, "挂载点并非当前配置，拒绝卸载");
-        var result = await RunProcessAsync("umount", ["--", mount.LocalPath], null, TimeSpan.FromSeconds(40), cancellationToken, guardedPath: mount.LocalPath);
-        if (result.ExitCode != 0) return (false, $"卸载失败（exit {result.ExitCode}）：{Redact(result.Stderr, mount)}");
-        return (true, "已卸载；待上传缓存保留");
+        if (GetStatus(mount) == SmbMountStatus.NotMounted) return (true, "挂载点当前未挂载");
+        var semaphore = _mountLocks.GetOrAdd(MountOperationCoordinator.NormalizePath(mount.LocalPath), _ => new SemaphoreSlim(1, 1));
+        await semaphore.WaitAsync(cancellationToken);
+        try
+        {
+            var status = GetStatus(mount);
+            if (status == SmbMountStatus.NotMounted) return (true, "挂载点当前未挂载");
+            if (status != SmbMountStatus.Mounted) return (false, "挂载点并非当前配置，拒绝卸载");
+            var before = ReadMount(mount.LocalPath);
+            if (before is null) return (true, "挂载点当前未挂载");
+            for (var attempt = 1; ; attempt++)
+            {
+                var result = await RunProcessAsync("umount", ["--", mount.LocalPath], null, TimeSpan.FromSeconds(40), cancellationToken, guardedPath: mount.LocalPath);
+                if (result.ExitCode != 0) return (false, $"卸载失败（exit {result.ExitCode}）：{Redact(result.Stderr, mount)}");
+                var after = ReadMount(mount.LocalPath);
+                if (after is null) return (true, "已卸载；待上传缓存保留");
+                if (!LinuxMountInfoParser.IsLowerMountLayer(before.MountId, after.MountId))
+                    return (false, "卸载后挂载身份变化，停止操作并等待检查");
+                if (attempt >= LinuxMountInfoParser.MaxUnmountLayerAttempts)
+                    return (false, $"叠挂层数超过 {LinuxMountInfoParser.MaxUnmountLayerAttempts}，仍有挂载记录残留");
+                before = after;
+            }
+        }
+        finally { semaphore.Release(); }
     }
 
     public async Task<(bool Success, bool CredentialsRejected, string? Error)> ProbeRemoteAsync(
@@ -260,6 +297,9 @@ public sealed class RcloneMountService(DataPaths dataPaths, ILogger<RcloneMountS
 
     private string ConfigPath(Guid id) => Path.Combine(dataPaths.Resolve(ConfigFolder), id.ToString("N") + ".conf");
     private string KnownHostsPath(Guid id) => Path.Combine(dataPaths.Resolve(ConfigFolder), id.ToString("N") + ".known_hosts");
+    private static IMountOptionAdapter OptionAdapter(string kind) =>
+        string.Equals(kind, "s3", StringComparison.OrdinalIgnoreCase) ? new S3MountOptionAdapter() : new SftpMountOptionAdapter();
+
     private static string RemoteName(RcloneMount mount) => "rclone_" + mount.Id.ToString("N");
     private static string Remote(RcloneMount mount) => RemoteName(mount) + ":" +
         (mount.Kind == "s3" ? mount.Bucket + (string.IsNullOrEmpty(mount.RemotePath) ? "" : "/" + mount.RemotePath.Trim('/'))

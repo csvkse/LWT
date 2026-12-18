@@ -213,7 +213,7 @@ export default defineComponent({
             <div class="flex items-center gap-2">
               <select
                 v-model="selectedServiceId"
-                class="input select-compact text-xs py-1.5 px-2 bg-surface-0 border border-line-subtle/80 text-fg-primary focus:border-action-hover rounded-md flex-1"
+                class="input select-compact bg-surface-0 border border-line-subtle/80 text-fg-primary focus:border-action-hover flex-1"
               >
                 <option v-for="s in services" :key="s.id" :value="s.id">
                   {{ s.name }} ({{ s.id }}) - [{{ s.protocol || 'Default' }}]
@@ -222,7 +222,7 @@ export default defineComponent({
             </div>
 
             <!-- 当前选中服务明细 -->
-            <div v-if="currentService" class="text-xs grid grid-cols-2 gap-2 pt-2 border-t border-line-subtle/40 text-fg-secondary font-mono">
+            <div v-if="currentService" class="text-xs grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-line-subtle/40 text-fg-secondary font-mono">
               <div>协议: <span class="text-action-soft font-medium">{{ currentService.protocol || 'Default' }}</span></div>
               <div>生命周期: <span class="text-accent-soft font-medium">{{ currentService.lifecycle || 'Default' }}</span></div>
               <div v-if="currentService.port">监听端口: <span class="text-warning">:{{ currentService.port }}</span></div>
@@ -256,7 +256,7 @@ export default defineComponent({
             <input
               v-model="selectedOperation"
               type="text"
-              class="input text-xs py-1.5 px-2 bg-surface-0 border border-line-subtle/80 text-fg-primary font-mono rounded-md w-full focus:border-action-hover"
+              class="input bg-surface-0 border border-line-subtle/80 text-fg-primary font-mono w-full focus:border-action-hover"
               placeholder="例如: add / calc / ping / status"
             />
           </div>
@@ -270,7 +270,7 @@ export default defineComponent({
             <textarea
               v-model="requestPayload"
               rows="5"
-              class="input text-xs font-mono p-2.5 bg-surface-0 border border-line-subtle/80 text-action-soft rounded-md w-full focus:border-action-hover focus:ring-1 focus:ring-action-focus/30 resize-y"
+              class="input font-mono p-2.5 bg-surface-0 border border-line-subtle/80 text-action-soft w-full focus:border-action-hover focus:ring-1 focus:ring-action-focus/30 resize-y"
               placeholder="{}"
             ></textarea>
           </div>
@@ -279,7 +279,7 @@ export default defineComponent({
           <div class="flex justify-end">
             <button
               type="button"
-              class="btn-primary py-2 px-5 text-xs flex items-center gap-2 bg-gradient-to-r from-action to-info hover:from-action hover:to-info text-fg-primary font-medium shadow-md disabled:opacity-50"
+              class="btn btn-primary btn-xs flex items-center gap-2 bg-gradient-to-r from-action to-info hover:from-action hover:to-info text-fg-primary font-medium shadow-md disabled:opacity-50"
               :disabled="invoking || !selectedOperation"
               @click="handleInvoke()"
             >

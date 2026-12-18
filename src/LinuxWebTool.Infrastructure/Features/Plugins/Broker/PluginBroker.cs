@@ -11,10 +11,30 @@ namespace LinuxWebTool.Infrastructure.Features.Plugins.Broker;
 /// </summary>
 public sealed class PluginBroker
 {
-    private static readonly HttpClient _httpClient = new()
+    private static readonly HttpClient SharedHttpClient = new()
     {
-        Timeout = TimeSpan.FromSeconds(30)
+        Timeout = Timeout.InfiniteTimeSpan
     };
+
+    public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(30);
+    public const int DefaultMaxResponseBytes = 256 * 1024;
+
+    private readonly HttpClient _httpClient;
+    private readonly TimeSpan _requestTimeout;
+    private readonly int _maxResponseBytes;
+
+    public PluginBroker()
+        : this(SharedHttpClient, DefaultRequestTimeout, DefaultMaxResponseBytes)
+    {
+    }
+
+    /// <summary>可注入 HTTP 客户端、超时与响应体上限（单元测试与更严格上限场景）。</summary>
+    public PluginBroker(HttpClient httpClient, TimeSpan? requestTimeout = null, int maxResponseBytes = DefaultMaxResponseBytes)
+    {
+        _httpClient = httpClient;
+        _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
+        _maxResponseBytes = maxResponseBytes > 0 ? maxResponseBytes : DefaultMaxResponseBytes;
+    }
 
     /// <summary>
     /// 扫描并发现所有已安装插件暴露的标准服务元数据清单。
@@ -136,6 +156,8 @@ public sealed class PluginBroker
         PluginStateMachine? stateMachine,
         PluginPortManager portManager,
         Func<PluginActionRequest, CancellationToken, ValueTask<PluginActionResult>> executeAction,
+        string? targetInternalSecret = null,
+        string? callerPluginId = null,
         CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
@@ -183,6 +205,18 @@ public sealed class PluginBroker
                         };
                     }
 
+                    if (stateMachine is not null && stateMachine.State != PluginState.Running)
+                    {
+                        sw.Stop();
+                        return new PluginInvokeResponse
+                        {
+                            Success = false,
+                            StatusCode = 503,
+                            Output = $"插件 [{manifest.Id}] 当前状态为 {stateMachine.State}，不可调用",
+                            DurationMs = sw.ElapsedMilliseconds
+                        };
+                    }
+
                     var opPath = (request.Operation ?? "").TrimStart('/');
                     var targetUrl = $"http://127.0.0.1:{port}/{opPath}";
 
@@ -198,26 +232,108 @@ public sealed class PluginBroker
                             string.IsNullOrWhiteSpace(request.ContentType) ? "application/json" : request.ContentType);
                     }
 
+                    // 无条件剔除调用方传入的全部 X-LWT-* 内部头（含伪造的密钥/Caller），再由宿主注入可信值。
                     if (request.Headers != null)
                     {
                         foreach (var (k, v) in request.Headers)
                         {
+                            if (string.IsNullOrWhiteSpace(k)) continue;
+                            if (k.Equals("Host", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (PluginInteropAuth.IsReservedHeader(k)) continue;
                             httpReq.Headers.TryAddWithoutValidation(k, v);
                         }
                     }
 
-                    using var httpRes = await _httpClient.SendAsync(httpReq, ct);
-                    var body = await httpRes.Content.ReadAsStringAsync(ct);
-                    sw.Stop();
-
-                    return new PluginInvokeResponse
+                    if (!string.IsNullOrEmpty(targetInternalSecret))
                     {
-                        Success = httpRes.IsSuccessStatusCode,
-                        StatusCode = (int)httpRes.StatusCode,
-                        ContentType = httpRes.Content.Headers.ContentType?.ToString() ?? "text/plain",
-                        Output = body,
-                        DurationMs = sw.ElapsedMilliseconds
-                    };
+                        httpReq.Headers.TryAddWithoutValidation(
+                            PluginInteropAuth.InternalSecretHeaderName, targetInternalSecret);
+                    }
+
+                    httpReq.Headers.TryAddWithoutValidation(PluginInteropAuth.PluginIdHeaderName, manifest.Id);
+
+                    if (!string.IsNullOrWhiteSpace(callerPluginId))
+                    {
+                        httpReq.Headers.TryAddWithoutValidation(
+                            PluginInteropAuth.CallerPluginHeaderName, callerPluginId);
+                        httpReq.Headers.TryAddWithoutValidation(
+                            PluginInteropAuth.CallerAuthHeaderName, "plugin");
+                    }
+
+                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeoutCts.CancelAfter(_requestTimeout);
+
+                    try
+                    {
+                        using var httpRes = await _httpClient.SendAsync(
+                            httpReq,
+                            HttpCompletionOption.ResponseHeadersRead,
+                            timeoutCts.Token);
+                        sw.Stop();
+
+                        if (httpRes.Content.Headers.ContentLength is long declaredLength && declaredLength > _maxResponseBytes)
+                        {
+                            return new PluginInvokeResponse
+                            {
+                                Success = false,
+                                StatusCode = 502,
+                                Output = $"插件 [{manifest.Id}] 响应体超过上限 ({_maxResponseBytes} 字节)",
+                                DurationMs = sw.ElapsedMilliseconds
+                            };
+                        }
+
+                        using var stream = await httpRes.Content.ReadAsStreamAsync(timeoutCts.Token);
+                        using var buffer = new MemoryStream();
+                        var chunk = new byte[16 * 1024];
+                        while (true)
+                        {
+                            var read = await stream.ReadAsync(chunk, timeoutCts.Token);
+                            if (read <= 0) break;
+                            if (buffer.Length + read > _maxResponseBytes)
+                            {
+                                return new PluginInvokeResponse
+                                {
+                                    Success = false,
+                                    StatusCode = 502,
+                                    Output = $"插件 [{manifest.Id}] 响应体超过上限 ({_maxResponseBytes} 字节)",
+                                    DurationMs = sw.ElapsedMilliseconds
+                                };
+                            }
+                            buffer.Write(chunk, 0, read);
+                        }
+
+                        var body = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+                        return new PluginInvokeResponse
+                        {
+                            Success = httpRes.IsSuccessStatusCode,
+                            StatusCode = (int)httpRes.StatusCode,
+                            ContentType = httpRes.Content.Headers.ContentType?.ToString() ?? "text/plain",
+                            Output = body,
+                            DurationMs = sw.ElapsedMilliseconds
+                        };
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        sw.Stop();
+                        return new PluginInvokeResponse
+                        {
+                            Success = false,
+                            StatusCode = 504,
+                            Output = $"调用插件 [{manifest.Id}] 超时（上限 {_requestTimeout.TotalSeconds:0.###}s）",
+                            DurationMs = sw.ElapsedMilliseconds
+                        };
+                    }
+                    catch (HttpRequestException ex)
+                    {
+                        sw.Stop();
+                        return new PluginInvokeResponse
+                        {
+                            Success = false,
+                            StatusCode = 502,
+                            Output = $"插件 [{manifest.Id}] 连接失败: {ex.Message}",
+                            DurationMs = sw.ElapsedMilliseconds
+                        };
+                    }
                 }
 
                 case InterfaceProtocol.UnixSocket:

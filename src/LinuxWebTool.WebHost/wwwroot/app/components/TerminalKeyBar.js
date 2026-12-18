@@ -134,6 +134,7 @@ export default defineComponent({
 
     onBeforeUnmount(() => {
       if (sizeObserver) { sizeObserver.disconnect(); sizeObserver = null; }
+      if (typeof document !== 'undefined') document.documentElement.style.removeProperty('--kb-bar-height');
     });
 
     return {

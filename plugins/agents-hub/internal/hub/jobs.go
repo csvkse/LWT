@@ -25,6 +25,16 @@ const (
 
 const maxJobs = 50
 
+// PartialJobError lets a job fail while still exposing structured result data,
+// for example a commit that succeeded before the push failed.
+type PartialJobError struct {
+	Result any
+	Err    error
+}
+
+func (e *PartialJobError) Error() string { return e.Err.Error() }
+func (e *PartialJobError) Unwrap() error { return e.Err }
+
 // Job is one asynchronous operation.
 type Job struct {
 	ID         string   `json:"id"`
@@ -126,6 +136,10 @@ func (r *jobRegistry) start(kind string, fn func(ctx context.Context, report fun
 		case err != nil:
 			current.State = JobFailed
 			current.Error = err.Error()
+			var partial *PartialJobError
+			if errors.As(err, &partial) {
+				current.Result = partial.Result
+			}
 		default:
 			current.State = JobSucceeded
 			current.Percent = 100

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Sockets;
 namespace LinuxWebTool.Infrastructure.Features.Mount.Adapters;
@@ -12,6 +13,9 @@ public sealed record SmbMountIdentity(string MountId, string Source, string File
 public sealed class SmbMountService(DataPaths dataPaths, ILogger<SmbMountService> logger) : ISmbMountOperations
 {
     private const int ProcessTimeoutMs = 30_000;
+
+    /// <summary>同一挂载点的挂载/卸载串行化，防止并发检查后重复 mount 造成叠挂。</summary>
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _mountLocks = new(StringComparer.Ordinal);
 
     /// <summary>当前环境是否支持（Linux；Windows 开发机返回 Unsupported 状态）。</summary>
     public static bool IsSupported => OperatingSystem.IsLinux();
@@ -43,6 +47,26 @@ public sealed class SmbMountService(DataPaths dataPaths, ILogger<SmbMountService
             return (false, "当前系统不支持 SMB 挂载管理（仅 Linux；Windows 开发机不可用）");
         }
 
+        return await RunWithMountLockAsync(mount.LocalPath, () => MountLockedAsync(mount, cancellationToken), cancellationToken);
+    }
+
+    internal async Task<T> RunWithMountLockAsync<T>(string localPath, Func<Task<T>> action, CancellationToken cancellationToken)
+    {
+        var semaphore = _mountLocks.GetOrAdd(NormalizePath(localPath), _ => new SemaphoreSlim(1, 1));
+        await semaphore.WaitAsync(cancellationToken);
+        try
+        {
+            return await action();
+        }
+        finally
+        {
+            semaphore.Release();
+        }
+    }
+
+    private async Task<(bool Success, string Message)> MountLockedAsync(SmbMount mount, CancellationToken cancellationToken)
+    {
+        // 持锁后重新探测真实挂载表，作为幂等判定依据，避免检查与 mount 之间的并发叠挂。
         var status = GetStatus(mount);
         if (status == SmbMountStatus.Mounted) return (true, "已挂载");
         if (status == SmbMountStatus.Abnormal) return (false, "挂载身份冲突，拒绝覆盖挂载");
@@ -61,8 +85,7 @@ public sealed class SmbMountService(DataPaths dataPaths, ILogger<SmbMountService
 
         // TCP 445 连通性预检，失败时给出可读的错误而不是 mount 的原始报错
         var host = ExtractHost(mount.Server);
-        var portOption = (mount.Options ?? "").Split(',').FirstOrDefault(o => o.Trim().StartsWith("port=", StringComparison.Ordinal));
-        var port = portOption is not null && int.TryParse(portOption.Trim()[5..], out var configuredPort) ? configuredPort : 445;
+        var port = SmbMountOptionAdapter.ResolvePort(mount.Options);
         if (!await IsPortOpenAsync(host, port, cancellationToken))
         {
             return (false, $"服务器 {host}:{port} 不可达：请检查主机地址、防火墙与 NAS 的 SMB 服务是否开启");
@@ -72,6 +95,10 @@ public sealed class SmbMountService(DataPaths dataPaths, ILogger<SmbMountService
 
         var options = BuildOptions(mount);
         var args = new List<string> { "-t", "cifs", mount.Server, mount.LocalPath };
+        if (HasReadOnlyOption(mount))
+        {
+            args.Insert(0, "-r");
+        }
         if (options.Length > 0)
         {
             args.Add("-o");
@@ -122,51 +149,97 @@ public sealed class SmbMountService(DataPaths dataPaths, ILogger<SmbMountService
             return (false, "当前系统不支持 SMB 挂载管理（仅 Linux）");
         }
 
+        return await RunWithMountLockAsync(mount.LocalPath, () => UnmountLockedAsync(mount, lazy, cancellationToken), cancellationToken);
+    }
+
+    private async Task<(bool Success, string Message)> UnmountLockedAsync(SmbMount mount, bool lazy, CancellationToken cancellationToken)
+    {
         var status = GetStatus(mount);
         if (status == SmbMountStatus.Abnormal) return (false, "挂载身份冲突，拒绝卸载");
-        if (status == SmbMountStatus.NotMounted)
-        {
-            SystemStatusProvider.ManagedMountPoints.TryRemove(NormalizePath(mount.LocalPath), out _);
-            return (true, "挂载点当前未挂载");
-        }
+        if (status == SmbMountStatus.NotMounted) return CleanupUnmounted(mount);
 
-        var args = lazy ? new List<string> { "-l", mount.LocalPath } : new List<string> { mount.LocalPath };
         var before = ReadIdentity(mount.LocalPath);
-        var (exitCode, _, stderr) = await RunAsync("umount", args, cancellationToken, mount.LocalPath);
-        var after = ReadIdentity(mount.LocalPath);
-        if (exitCode == -1 && stderr == "命令执行超时" && after == before)
+        if (before is null) return CleanupUnmounted(mount);
+
+        for (var attempt = 1; ; attempt++)
         {
-            foreach (var delay in new[] { 1000, 2000 })
+            var args = lazy ? new List<string> { "-l", mount.LocalPath } : new List<string> { mount.LocalPath };
+            var (exitCode, _, stderr) = await RunAsync("umount", args, cancellationToken, mount.LocalPath);
+            var after = ReadIdentity(mount.LocalPath);
+            if (exitCode == -1 && stderr == "命令执行超时" && after == before)
             {
-                await Task.Delay(delay, cancellationToken);
-                after = ReadIdentity(mount.LocalPath);
-                if (after != before) break;
+                foreach (var delay in new[] { 1000, 2000 })
+                {
+                    await Task.Delay(delay, cancellationToken);
+                    after = ReadIdentity(mount.LocalPath);
+                    if (after != before) break;
+                }
             }
-        }
-        var alive = MountProbeProcessGuard.IsBlocked(mount.LocalPath);
-        logger.LogInformation("SMB unmount reconciled MountId={MountId} Path={Path} Lazy={Lazy} CommandExit={Exit} Before={Before} After={After} StillAlive={StillAlive}",
-            mount.Id, mount.LocalPath, lazy, exitCode, before, after, alive);
-        if (after is null && !alive)
-        {
-            SystemStatusProvider.ManagedMountPoints.TryRemove(NormalizePath(mount.LocalPath), out _);
-            return (true, exitCode == 0 ? "已卸载" : "命令未报告成功，但实际挂载已解除");
-        }
-        if (after != before && after is not null) return (false, "卸载后挂载身份变化，停止操作并等待检查");
-        if (alive) return (false, "卸载命令超时，旧进程尚未退出；暂停后续操作");
-        if (exitCode != 0)
-        {
-            var reason = FirstLine(stderr);
-            return (false, $"卸载失败（exit {exitCode}）：{reason}" + (!lazy && reason.Contains("busy", StringComparison.OrdinalIgnoreCase) ? "。可尝试懒卸载" : ""));
-        }
+            var alive = MountProbeProcessGuard.IsBlocked(mount.LocalPath);
+            logger.LogInformation("SMB unmount reconciled MountId={MountId} Path={Path} Lazy={Lazy} Attempt={Attempt} CommandExit={Exit} Before={Before} After={After} StillAlive={StillAlive}",
+                mount.Id, mount.LocalPath, lazy, attempt, exitCode, before, after, alive);
+            if (after is null && !alive)
+            {
+                SystemStatusProvider.ManagedMountPoints.TryRemove(NormalizePath(mount.LocalPath), out _);
+                logger.LogInformation("SMB 卸载：{LocalPath}", mount.LocalPath);
+                return (true, exitCode == 0 ? "已卸载" : "命令未报告成功，但实际挂载已解除");
+            }
+            if (alive) return (false, "卸载命令超时，旧进程尚未退出；暂停后续操作");
+            if (after is not null && after == before)
+            {
+                if (exitCode == 0) return (false, "卸载命令成功但挂载记录仍存在");
+                var reason = FirstLine(stderr);
+                return (false, $"卸载失败（exit {exitCode}）：{reason}" + (!lazy && reason.Contains("busy", StringComparison.OrdinalIgnoreCase) ? "。可尝试懒卸载" : ""));
+            }
+            if (exitCode != 0)
+            {
+                var reason = FirstLine(stderr);
+                return (false, $"卸载失败（exit {exitCode}）：{reason}" + (!lazy && reason.Contains("busy", StringComparison.OrdinalIgnoreCase) ? "。可尝试懒卸载" : ""));
+            }
+            if (after is null) return (true, "已卸载");
 
-        if (after is not null) return (false, "卸载命令成功但挂载记录仍存在");
+            // 顶层已卸下且仍有挂载记录：仅当暴露的是下层叠挂时继续清理，并发重挂则停止等待检查。
+            if (!LinuxMountInfoParser.IsLowerMountLayer(before.MountId, after.MountId))
+            {
+                return (false, "卸载后挂载身份变化，停止操作并等待检查");
+            }
+            if (attempt >= LinuxMountInfoParser.MaxUnmountLayerAttempts)
+            {
+                logger.LogWarning("SMB 卸载超过最大叠挂层数 Path={Path} Attempts={Attempts} Remaining={Remaining}",
+                    mount.LocalPath, attempt, after);
+                return (false, $"叠挂层数超过 {LinuxMountInfoParser.MaxUnmountLayerAttempts}，仍有挂载记录残留");
+            }
+            before = after;
+        }
+    }
 
+    private static (bool Success, string Message) CleanupUnmounted(SmbMount mount)
+    {
         SystemStatusProvider.ManagedMountPoints.TryRemove(NormalizePath(mount.LocalPath), out _);
-        logger.LogInformation("SMB 卸载：{LocalPath}", mount.LocalPath);
-        return (true, "已卸载");
+        return (true, "挂载点当前未挂载");
     }
 
     // ---------- 状态探测 ----------
+
+    /// <summary>读取挂载点上的全部挂载记录（按 mountinfo 顺序，末条为顶层生效挂载）。</summary>
+    internal static IReadOnlyList<MountMetadata> ReadMountsAtPath(string mountInfoContent, string path)
+    {
+        var target = NormalizePath(path);
+        return LinuxMountInfoParser.Parse(mountInfoContent, includeVirtual: true)
+            .Where(e => NormalizePath(e.MountPoint) == target)
+            .ToArray();
+    }
+
+    /// <summary>纯函数状态判定：以挂载点最后一条记录（顶层）判断是否为本配置的 cifs 挂载。</summary>
+    internal static SmbMountStatus EvaluateStatus(string mountInfoContent, string path, string server)
+    {
+        var mounts = ReadMountsAtPath(mountInfoContent, path);
+        if (mounts.Count == 0) return SmbMountStatus.NotMounted;
+        var entry = mounts[^1];
+        return entry.FileSystem == "cifs" && string.Equals(entry.Source.Replace('\\', '/').TrimEnd('/'),
+            server.Replace('\\', '/').TrimEnd('/'), StringComparison.OrdinalIgnoreCase)
+            ? SmbMountStatus.Mounted : SmbMountStatus.Abnormal;
+    }
 
     public static SmbMountIdentity? ReadIdentity(string path)
     {
@@ -179,7 +252,7 @@ public sealed class SmbMountService(DataPaths dataPaths, ILogger<SmbMountService
     public static bool Matches(SmbMountIdentity? identity, string server) => identity is { FileSystem: "cifs" }
         && string.Equals(identity.Source.Replace('\\', '/').TrimEnd('/'), server.Replace('\\', '/').TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>实时状态：解析 /proc/self/mounts，无需启动子进程。</summary>
+    /// <summary>实时状态：解析 /proc/self/mountinfo，无需启动子进程。</summary>
     public SmbMountStatus GetStatus(SmbMount mount)
     {
         if (!IsSupported)
@@ -189,12 +262,7 @@ public sealed class SmbMountService(DataPaths dataPaths, ILogger<SmbMountService
 
         try
         {
-            var entry = LinuxMountInfoParser.Parse(File.ReadAllText("/proc/self/mountinfo"), includeVirtual: true)
-                .LastOrDefault(e => NormalizePath(e.MountPoint) == NormalizePath(mount.LocalPath));
-            if (entry is null) return SmbMountStatus.NotMounted;
-            return entry.FileSystem == "cifs" && string.Equals(entry.Source.Replace('\\', '/').TrimEnd('/'),
-                mount.Server.Replace('\\', '/').TrimEnd('/'), StringComparison.OrdinalIgnoreCase)
-                ? SmbMountStatus.Mounted : SmbMountStatus.Abnormal;
+            return EvaluateStatus(File.ReadAllText("/proc/self/mountinfo"), mount.LocalPath, mount.Server);
         }
         catch { return SmbMountStatus.Abnormal; }
     }
@@ -335,32 +403,16 @@ public sealed class SmbMountService(DataPaths dataPaths, ILogger<SmbMountService
 
     // ---------- 工具 ----------
 
-    /// <summary>组合挂载选项：用户选项优先，缺 iocharset 时补 utf8；凭据走 credentials= 文件。</summary>
+    /// <summary>组合挂载选项：统一委托 SmbMountOptionAdapter（默认注入 echo_interval=10 心跳参数，凭据走 credentials= 文件）。</summary>
     internal string BuildOptions(SmbMount mount)
     {
-        var parts = new List<string>();
-        var userOptions = (mount.Options ?? string.Empty)
-            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        var hasCharset = userOptions.Any(o => o.StartsWith("iocharset=", StringComparison.OrdinalIgnoreCase));
-
-        if (!hasCharset)
-        {
-            parts.Add("iocharset=utf8");
-        }
-        parts.AddRange(userOptions);
-
-        // 默认注入 echo_interval=10 心跳参数，防止远端 SMB 失联时内核进程长期卡死在 D 状态（TASK_UNINTERRUPTIBLE）
-        if (!userOptions.Any(o => o.StartsWith("echo_interval=", StringComparison.OrdinalIgnoreCase)))
-        {
-            parts.Add("echo_interval=10");
-        }
-
-        if (!string.IsNullOrEmpty(mount.Username) || !string.IsNullOrEmpty(mount.Password))
-        {
-            parts.Add($"credentials={CredentialFilePath(mount.Id)}");
-        }
-        return string.Join(",", parts);
+        var credentialFile = !string.IsNullOrEmpty(mount.Username) || !string.IsNullOrEmpty(mount.Password)
+            ? CredentialFilePath(mount.Id)
+            : null;
+        return SmbMountOptionAdapter.Default.BuildOptions(mount.Options, credentialFile);
     }
+
+    private static bool HasReadOnlyOption(SmbMount mount) => SmbMountOptionAdapter.HasReadOnlyOption(mount.Options);
 
     /// <summary>//host/share 或 \\host\share → host（支持 host:port 写法）。</summary>
     private static string ExtractHost(string server)

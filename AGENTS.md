@@ -38,7 +38,10 @@ AI Agent 在日常开发与修复排障时，**必须依据修改范围精准选
 | :--- | :--- | :--- | :--- | :--- |
 | **插件微服务逻辑/代码/配置** (`plugins/<id>/`) | MCP 智能安全网关、SOCKS5 代理、插件专属 webview 页面、`plugin.json`、Go/Node 业务代码修复 | **插件在线热更新** (`-HotUpdatePlugin <id>` 或 [`scripts/hot-update-mcp-bridge.ps1`](file:///e:/WorkProject/CSharp/PrivateProject/Web/WebToolForLinux/scripts/hot-update-mcp-bridge.ps1)) | **~5-8 秒** | **0 秒（零容器停机）** |
 | **主系统前端静态资源** (`src/.../wwwroot/`) | 页面样式、前端 Vue/ESM 组件、主系统视图布局 | **前端静态热更** (`-FrontendOnly`，自动区分 Dev/Official) | **~4-5 秒** | **0 秒（零容器停机）** |
-| **开发环境全量验证** | C# 控制器、中间件、PtyNative、EasyTier、主数据库结构在 5271 验证 | **开发镜像快速重建** (`-Mode Dev`) | **~40-50 秒** | 重启 `linuxwebtool-dev` |
+| **容器内免重建快速热更（C# / 全量）** | Dev / ProdForDev (JIT) 已跑在 `lwt-launcher` 底座上，无需重建 Docker 镜像 | **容器内 HotBundle 通道** (`-HotBundle`，支持 `-UpdatePolicy WhenIdle` + `-DetachPlugins`) | **~10-15 秒** | **0 容器重建**（WebHost 切链 ~1-2s，常驻插件可保活） |
+| **容器内免换镜像 Release 升级** | Prod / ProdForDev / Dev 直接从 GitHub Release 拉 30–50MB 升级包 | **ReleaseBundle 通道** (`-Source ReleaseBundle`，支持 `-UpdatePolicy WhenIdle` + `-DetachPlugins`) | **~10-20 秒** | **0 容器重建**（看门狗失败 2s 自动回滚 + SQLite 热备） |
+| **容器内快速槽位回滚** | HotBundle / ReleaseBundle 升级后需秒级回退（可选恢复升级前 DB 快照） | **SelfUpdate 回滚** (`-SelfUpdateRollback` + 可选 `-RestoreDatabase`) | **~2 秒** | **0 容器重建** |
+| **开发环境全量验证** | 首次升级 `lwt-launcher` 底座，或改动 `Dockerfile.dev` 系统依赖 | **开发镜像快速重建** (`-Mode Dev`) | **~40-50 秒** | 重启 `linuxwebtool-dev` |
 | **ProdForDev（正式开发用 Pro 容器）** | 仅在**用户明确要求**时更新 Dev70 的 `linuxwebtool-prodfordev` (`10.126.1.70:5272`，共享挂载 `/data/lwt:/data/lwt:rshared` 含 `/data/lwt/works` 与 `/data/lwt/.agents`，及 `/root` 持久化卷) | **显式指定更新** (`-Mode Official -ProdForDev -Source Direct`) | **~45 秒** | 原子热切换 < 1.5 秒（默认不随正式 Pro 更新） |
 | **生产环境极速发布** | 缺陷修复完成交付生产 `10.126.1.60:5270` | **生产直推发布** (`-Mode Official -Source Direct`) | **~45 秒** | **原子热切换 < 1.5 秒** (失败自动回滚) |
 | **正式云端 AOT 发版** | 功能全量回归、准备发布 GitHub 正式 Tag | **官方云端部署** (`-Mode Official -Source Ghcr`) | **~8-15 分钟** | **原子热切换 < 1.5 秒** (失败自动回滚) |
@@ -159,23 +162,51 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Officia
 powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -Rollback
 ```
 
-#### 5. ProdForDev 正式开发用 Pro 容器 (`linuxwebtool-prodfordev`, `10.126.1.70:5272`) — 默认隔离、显式触发
-
-> [!IMPORTANT]
-> **默认不更新红线**：Dev70 服务器上的 `linuxwebtool-prodfordev` 容器标记为 `lwt.role=prod-for-dev`、`lwt.purpose=official-dev`、`lwt.auto_update_with_official=false`（独立配置文件 `env/.envprodfordev`，独立数据卷 `linuxwebtool-prodfordev-data`，统一共享挂载 `/data/lwt:/data/lwt:rshared` 与持久化开发目录 `linuxwebtool-prodfordev-root:/root`，端口 `5272`，推荐始终用 `-Source Direct` 保留完整 SDK 工具链）。执行常规 `-Mode Official` 更新正式 Pro（`10.126.1.60:5270`）时**默认跳过该容器，除非用户明确要求更新**！
+#### 5. 容器内免换镜像快速通道 (`-HotBundle` / `-Source ReleaseBundle` / `-SelfUpdateRollback`)
+> 前提：目标容器已完成一次含 `lwt-launcher` 的底座镜像升级（`Dockerfile` / `Dockerfile.dev` / `Dockerfile.prodfordev` 均已内置）。详参 [`docs/self-update-and-in-container-upgrade-architecture-plan.md`](file:///e:/Works/CSharp/PrivateProject/Web/WebToolForLinux/docs/self-update-and-in-container-upgrade-architecture-plan.md)。
 
 ```powershell
-# 仅在用户明确要求时：单独更新 ProdForDev 容器（自动读取 env/.envprodfordev，推荐 -Source Direct 保留完整 SDK 工具链）
-powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Source Direct
-powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Source Ghcr
+# 1. Dev / ProdForDev (JIT) 容器免重建镜像快速热更（本地 publish -> staging -> 原子切链，常驻插件保活）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Dev -HotBundle -DetachPlugins
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -HotBundle -DetachPlugins
 
-# 仅在用户明确要求时：发布正式 Pro (10.126.1.60:5270) 后顺带同步更新 ProdForDev (10.126.1.70:5272)
-powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -Source Direct -IncludeProdForDev
+# 2. 空闲窗无损切换（有转码/备份/终端任务时自动等待空闲 30s 后切链）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -HotBundle -UpdatePolicy WhenIdle -IdleGraceSeconds 30 -DetachPlugins
 
-# ProdForDev 容器前端热更 / 回滚
-powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -FrontendOnly
-powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Rollback
+# 3. Prod / ProdForDev / Dev 容器内直接拉取 GitHub Release 升级包（免拉取 Docker 镜像）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -Source ReleaseBundle -UpdatePolicy WhenIdle -DetachPlugins
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Node 71 -Source ReleaseBundle -ReleaseTag v1.5.0 -DetachPlugins
+
+# 4. 容器内秒级槽位回滚（可选 -RestoreDatabase 同步恢复升级前 SQLite VACUUM INTO 热备）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -SelfUpdateRollback -RestoreDatabase
 ```
+
+#### 5. ProdForDev 正式开发用 Pro 容器 (`linuxwebtool-prodfordev`, 多节点 `10.126.1.70:5272` / `10.126.1.71:5272`) — 默认隔离、显式触发
+
+> [!IMPORTANT]
+> **默认不更新红线**：ProdForDev 容器标记为 `lwt.role=prod-for-dev`、`lwt.purpose=official-dev`、`lwt.auto_update_with_official=false`（默认节点配置 `env/.envprodfordev`，扩展节点使用独立文件 `env/.envprodfordev.<node>` 如 `env/.envprodfordev.71`，独立数据卷 `linuxwebtool-prodfordev-data`，统一共享挂载 `/data/lwt:/data/lwt:rshared` 与持久化开发目录 `linuxwebtool-prodfordev-root:/root`，端口 `5272`，必须使用 `-Source Direct` 构建 `Dockerfile.prodfordev`）。执行常规 `-Mode Official` 更新正式 Pro（`10.126.1.60:5270`）时**默认跳过所有 ProdForDev 节点，除非用户明确要求更新**！
+
+```powershell
+# 仅在用户明确要求时：单独更新默认节点 (70) / 指定节点 (71) / 全量节点 (all)
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Source Direct
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Node 71 -Source Direct
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Node all -Source Direct
+
+# 仅在用户明确要求时：发布正式 Pro (10.126.1.60:5270) 后顺带同步更新 ProdForDev（可加 -Node 71 或 -Node all）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -Source Direct -IncludeProdForDev
+
+# ProdForDev 容器只读检查 / 前端热更 / 插件热更 / 回滚（均支持 -Node 70|71|all）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Node 71 -CheckOnly
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Node 71 -FrontendOnly
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Official -ProdForDev -Node 71 -Rollback
+
+# ProdForDev 节点间配置同步（Lightweight 轻量核心配置 / Full 全量含工作台运行时与 /root；详参 docs/dev/prodfordev-multi-node-and-config-sync.md）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sync-prodfordev-config.ps1 -SourceNode 70 -TargetNode 71 -DryRun
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sync-prodfordev-config.ps1 -SourceNode 70 -TargetNode 71
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sync-prodfordev-config.ps1 -SourceNode 70 -TargetNode 71 -Mode Full
+```
+
+> 完整多节点配置约定、同步范围/隔离边界与回滚手册，见 [`docs/dev/prodfordev-multi-node-and-config-sync.md`](file:///e:/Works/CSharp/PrivateProject/Web/WebToolForLinux/docs/dev/prodfordev-multi-node-and-config-sync.md)。
 
 ---
 
@@ -221,35 +252,79 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
 
 - **核心资产**：
   - 执行脚本：`scripts/accept-live.ps1`（只测不改、单项失败不中断、自动 `cleanup`、凭据全脱敏）
-  - 声明式用例表：`scripts/acceptance-cases.json`（覆盖 `SYS-*` / `PLG-*` / `FE-*` / `CLI-*` / `UI-*`）
+  - 声明式用例表：`scripts/acceptance-cases.json`（覆盖 `SYS-*` / `PLG-*` / `FE-*` / `CLI-*` / `AIGW-*` / `ASST-*` / `UI-*`）
   - UI & Agent 契约回归：`scripts/verify-ui-and-agent-contracts.mjs`
   - 前端静态门禁：`src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs`（含 `FE-KEEPALIVE-ROUTE`、`FE-IFRAME-DRAG-GUARD`、`FE-POPOVER-TELEPORT` 等）
 
-- **快速执行命令**：
+- **快速执行命令**（推荐优先使用 `pwsh`；`ProdForDev` 目标自动读取 `env/.envprodfordev` 与容器 `linuxwebtool-prodfordev`，隔离正式生产）：
   ```powershell
   # 1. 本地静态与契约回归门禁（秒级）
   node scripts/verify-ui-and-agent-contracts.mjs
   node scripts/token-lint.cjs
 
   # 2. 离线校验验收用例表（不发网络请求，改完用例必跑）
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -DryRun
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -DryRun
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -DryRun
 
-  # 3. Dev 主机全自动在线快检（HTTP/API + Ingress 负例 + 前端 ESM + 容器与 claude shim）
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode AutoOnly
+  # 3. Dev / ProdForDev 主机全自动在线快检（支持 -Node 71 指定独立节点配置 env/.envprodfordev.71）
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode AutoOnly
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -Mode AutoOnly
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -Node 71 -Mode AutoOnly
 
-  # 4. 定向抽检（按 Case ID 前缀）或全量验收（含真机浏览器 UI 引导）
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode AutoOnly -CaseFilter "PLG-*"
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode Full
+  # 4. 定向抽检（按 Case ID 前缀，如 AI 网关 AIGW-* / 前端助手 ASST-* / 插件 PLG-*）或全量验收
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -Mode AutoOnly -CaseFilter "AIGW-*"
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -Mode AutoOnly -CaseFilter "ASST-*"
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode AutoOnly -CaseFilter "PLG-*"
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode Full
   ```
 
 - **新增验收项目约定（零代码扩展）**：
   - 只需向 `scripts/acceptance-cases.json` 追加条目，**无需修改 `accept-live.ps1`**：
+    - 可选 `requiresPlugin`（字符串或数组）：插件条目缺失或 `state=MissingRuntime(7)` 时记 `SKIP` 并写明原因（不再 `FAIL`）；已安装但 `Stopped/Crashed/Error` 仍照常执行并 `FAIL`，`-DryRun` 同步展示该标注；
     - 接口/资产/安全负例用 `"runner": "http-probe"`（写探针须使用 `qa-smoke-*` 命名并在 `cleanup` 中删除）；
-    - 容器/CLI 核验用 `"runner": "container-check"`（使用 `{{CONTAINER}}` 占位符自动适配 Dev/Official）；
+    - 容器/CLI 核验用 `"runner": "container-check"`（使用 `{{CONTAINER}}` 占位符自动适配 Dev/ProdForDev/Official）；
     - 视觉与手势留证用 `"runner": "ui-guided"`。
   - 每轮验收产物自动落盘至 `artifacts/live-acceptance/acceptance-<yyyyMMdd-HHmmss>/`（`report.md` / `report.json`，已被 `.gitignore` 忽略）。
 
-- **子路径 Webview 插件交付门禁**：新增此类插件、升级上游前端，或修改其路由、连接与代理时，补齐或更新 `tests/frontend/*.test.mjs` 的行为回归，并在目标环境执行 `UI-03`。自动回归应覆盖挂载路径下的导航与深链接。使用 WebSocket 的插件还需覆盖实际握手、上游收到的路径和 Origin，以及与清单安全策略对应的拒绝分支。浏览器验收需确认连接后页面收到服务端数据。配对与直连分别记录结果。
+- **子路径 Webview 插件交付门禁**：新增此类插件、升级上游前端，或修改其路由、连接与代理时，补齐或更新 `tests/frontend/*.test.mjs` 的行为回归，并在目标环境执行 `UI-03`。自动回归应覆盖挂载路径下的导航与深链接。使用 WebSocket 的插件还需 Shows 还需覆盖实际握手、上游收到的路径和 Origin，以及与清单安全策略对应的拒绝分支。浏览器验收需确认连接后页面收到服务端数据。配对与直连分别记录结果。
+
+### 5.2 多 Agent 远程浏览器与 MCP 统一验收指南
+
+多 Agent（`claude` / `cmdc` / `codex` / `dsh` / `opencode` / `gemini` / `qwen`）远程浏览器验收与 MCP 统一分发，按 [`docs/testing/multi-agent-browser-mcp-verification-playbook.md`](docs/testing/multi-agent-browser-mcp-verification-playbook.md) 执行；架构背景见 [`docs/remote-browser-plugin-feasibility-and-architecture-plan.md`](docs/remote-browser-plugin-feasibility-and-architecture-plan.md)。
+
+- **关键入口**：
+  - `remote-browser` 仅回环 CDP 代理：`http://127.0.0.1:18093`（不对外暴露；控制面 `18091`、Web 代理 `18092`、Sidecar 内部 `18094/18095`）。
+  - `agents-hub`：`http://127.0.0.1:18084`，在 LWT 插件中心「MCP 管理」中编辑统一 MCP 服务库、配置 MCP×Agent 批量分发矩阵并一键下发；凭据隔离于 `mcp_secrets.json`（`0600`）。
+- **快速核验命令**（占位符与脱敏规则遵循 Section 7）：
+  ```bash
+  # Sidecar 仅回环与隔离
+  docker exec <CONTAINER> ss -tlnp | grep -E '1809[1-5]'
+  docker exec <CONTAINER> curl -s http://127.0.0.1:18093/json/version
+
+  # agents-hub 缓存热路径 / 强制重探 / 批量下发
+  curl -s http://127.0.0.1:18084/mcp        -o /dev/null
+  curl -s 'http://127.0.0.1:18084/mcp?refresh=1' -o /dev/null
+  curl -s -X POST http://127.0.0.1:18084/mcp/sync -H 'Content-Type: application/json' -d '{"refresh":true}'
+
+  # Agent CLI 识别核验
+  cmdc mcp list && claude mcp list
+  ```
+
+### 5.3 多 Agent 配置策略、工作台隔离排障与验证手册
+
+多 Agent 配置地图、6 步端到端验证闭环、7 大高频踩坑根因与可复用命令模板，按 [`docs/testing/multi-agent-config-and-workbench-troubleshooting.md`](docs/testing/multi-agent-config-and-workbench-troubleshooting.md) 执行；凭据与网络地址一律使用占位符（`https://api.example.com/v1` / `sk-proj-test-secret-key-1234567890` / `<CONTAINER>`）。
+
+- **速查入口**：配置文件路径与 CloudCLI 卷镜像、`agy` 的 3 种认证形态（OAuth / API Key / 自定义 Gemini 网关）、`GET/PUT /agents/{id}/defaults` 合法枚举（`cmdc` `dont-ask`、`claude` `bypassPermissions`、`codex` `approval_policy`/`sandbox_mode`/`web_search`、`opencode` `permission`、`agy` `agentMode`/`toolPermission`）。
+- **官方订阅登录与自定义 Provider 切换指南**：[`docs/feature-guides/agents-official-subscription-and-provider-switching.md`](docs/feature-guides/agents-official-subscription-and-provider-switching.md)（涵盖 `claude` / `codex` / `agy` / `cmdc` 官方订阅无头登录、启用/停用双向切换、`agy` 环境变量刷新与原生登录漂移保护）。
+- **一键回归命令**：
+  ```bash
+  cd plugins/agents-hub && go test ./...
+  node --experimental-vm-modules --test tests/frontend/shared-agent-env.test.mjs tests/frontend/paseo-plugin-contract.test.mjs tests/frontend/web-vscode-claude-env.test.mjs
+  node --test plugins/_runtime/tests/cmdc-auth.test.cjs
+  node src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs && node scripts/verify-ui-and-agent-contracts.mjs
+  ```
+- **高频排障**：`claude` `Select login method`（`ensureClaudeStateLink` 软链 `.claude.json`）、`cmdc` `0 servers`（`buildCmdcLaunchEnv` / `agenthub-cmdc-bin`）、Codex `base_url` 缺 `/v1` 与 `web_search="disabled"`、`PluginEnvironmentSanitizer` 代理白名单、`/usr/local/bin:ro` 遮蔽与 Paseo `node:sqlite`（Node >= 22.16）。
+- **全局 PATH 归属（cloudcli × agents-hub）**：`~/.local/bin` 由 `agents-hub` 作为单一所有者发布 `claude`/`codex` 包装 shim（带 `CLAUDE_CONFIG_DIR`/`CODEX_HOME` 卷目录回退）；`cloudcli` 只写入插件卷私有目录 `runtime/agent-bin` 并仅注入自身子进程 PATH，不再写 `/usr/local/sbin`、`/usr/local/bin`、`~/.local/bin`，升级时仅清理带 `# managed by lwt-cloudcli-agents` 标记的旧普通文件 shim（详参 [`docs/dev/cloudcli-agentshub-path-ownership.md`](docs/dev/cloudcli-agentshub-path-ownership.md)）。
 
 ---
 
@@ -294,4 +369,42 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
 ### 4. 自动化提交门禁与验证机制
 - **Git 预提交钩子 (Pre-commit Hook)**：仓库通过 `git config core.hooksPath .githooks` 启用了 `.githooks/pre-commit`。每次 `git commit` 时会自动调用 `.githooks/security-gate.cjs --staged` 对暂存区增量行进行香农熵与凭据规则检测，毫秒级阻断违规提交。
 - **架构测试与 CI 兜底**：后端架构门禁 `LinuxArch068`、本地验证脚本 `./scripts/verify-fast.ps1` 与 GitHub Actions CI 会执行 `node .githooks/security-gate.cjs --full` 进行全仓深度核验，确保即使绕过本地钩子亦无法合入主干。
+
+---
+
+## 8. 功能介绍与用户上手文档规范
+
+每当交付新功能、新插件，或用户询问“某功能有什么用、怎么使用”时，AI Agent 应优先遵循 [`docs/feature-guides/TEMPLATE.md`](docs/feature-guides/TEMPLATE.md) 的结构输出功能介绍，并在需要沉淀时将具体指南落盘至 `docs/feature-guides/<feature-slug>.md`：
+
+- **模板位置**：[`docs/feature-guides/TEMPLATE.md`](docs/feature-guides/TEMPLATE.md)
+- **参考示例**：
+  - [`docs/feature-guides/ai-gateway-and-ui-assistant.md`](docs/feature-guides/ai-gateway-and-ui-assistant.md)
+  - [`docs/feature-guides/agents-official-subscription-and-provider-switching.md`](docs/feature-guides/agents-official-subscription-and-provider-switching.md)
+- **核心约束**：
+  1. 只写已落地并验证的能力，明确区分现阶段能力与后续规划；
+  2. 先讲「现在有什么用」（业务价值 + 安全/默认开关），再讲「怎么使用」（3–5 步明确入口与操作），多模块协作以「一句话总结」收束；
+  3. 严格遵守 Section 7 凭据安全红线，示例地址与密钥一律使用占位符。
+
+---
+
+## 9. 前端移动端与桌面端 UI / 交互设计规范与工程手册
+
+所有主系统前端视图、弹窗、子组件与设计系统样式的新增或重构，**必须遵循** [`docs/ui/standards/frontend-ui-and-interaction-handbook.md`](docs/ui/standards/frontend-ui-and-interaction-handbook.md) 中的双端设计令牌、交互模式与防坑红线：
+
+- **设计令牌与缓存铁律**：
+  - 移动端（`<= 767px`）统一消费 `tokens.primitive.css` 令牌（`--mobile-control-h: 36px` / `-h-sm: 32px` / `--mobile-toolbar-pad|gap`），控件禁止手写 `!py-*` / `!h-*` / `text-[11px]` 覆写；
+  - 凡改动 `wwwroot/app/design-system/*.css`，必须同步递增 `wwwroot/app/index.html` 中 5 个 `<link>` 的 `?v=` 缓存版本（服务端强缓存 7 天），且 CSS 注释内严禁出现 `*/` 提前闭合注释。
+- **双端统一交互规范**：
+  - 移动端顶部操作区统一收敛为单行 `.panel.mobile-toolbar` + 折叠抽屉（`aria-expanded` + `aria-controls`），宽表格（含 `app/components/**/*.js` 子组件）必须提供 `md:hidden` 卡片/列表降级，空态统一复用 `EmptyState`，弹窗表单采用 `grid-cols-1 sm:grid-cols-2` 与单层滚动，图标统一使用 `AppIcon`；
+  - 全站悬浮动作统一接入可插拔 [`FloatingActionDock`](src/LinuxWebTool.WebHost/wwwroot/app/components/FloatingActionDock.js)（`registerFloatingAction` / `useFloatingActionRegistration` / `<Fab>`），移动端单动作直触、多动作自动收拢为 Speed-Dial；
+  - 新增 `keepAlive: true` 视图必须实现 `onDeactivated`/`onActivated` 轮询与 WS 生命周期管理；首帧 `loading = ref(true)` 时须使用独立 `loadInFlight` 防重入，禁止用 `loading.value` 自锁 `load()`。
+- **必跑回归门禁**：
+  ```powershell
+  node src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs
+  node scripts/verify-ui-and-agent-contracts.mjs
+  node scripts/token-lint.cjs
+  node --experimental-vm-modules --test tests/frontend/assistant-mvp.test.mjs tests/frontend/mobile-responsive-gates.test.mjs tests/frontend/floating-dock.test.mjs tests/frontend/route-transition-stability.test.mjs
+  ```
+
+
 

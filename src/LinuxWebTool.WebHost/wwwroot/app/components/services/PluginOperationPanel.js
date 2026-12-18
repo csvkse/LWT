@@ -87,11 +87,9 @@ export default defineComponent({
       <!-- 结果/消息展示 -->
       <div v-if="operation?.result" class="space-y-2 pt-2 border-t border-line-subtle/30 text-xs">
         <div class="flex items-center justify-between">
-          <span
-            class="font-medium"
-            :class="operation.result.status === 'succeeded' ? 'text-success' : 'text-danger'"
-          >
-            {{ operation.result.status === 'succeeded' ? '✅ 执行完成' : '❌ 执行异常' }}
+          <span class="inline-flex items-center gap-1.5 font-medium" :class="operation.result.status === 'succeeded' ? 'text-success' : 'text-danger'">
+            <AppIcon :name="operation.result.status === 'succeeded' ? 'checkCircle' : 'xCircle'" :size="14" />
+            {{ operation.result.status === 'succeeded' ? '执行完成' : '执行异常' }}
           </span>
           <span v-if="operation.result.exitCode != null" class="text-xs font-mono text-fg-secondary">
             退出码: {{ operation.result.exitCode }}
@@ -113,13 +111,13 @@ export default defineComponent({
 
         <!-- 产物列表 -->
         <div v-if="operation.result.artifactRefs && operation.result.artifactRefs.length" class="space-y-1 pt-1">
-          <div class="text-xs text-action-soft font-medium">📦 产物下载：</div>
+          <div class="text-xs text-action-soft font-medium inline-flex items-center gap-1.5"><AppIcon name="package" :size="14" /> 产物下载：</div>
           <div class="flex flex-wrap gap-2">
             <button
               v-for="art in operation.result.artifactRefs"
               :key="art.artifactId"
               type="button"
-              class="btn btn-xs border-action/40 text-action-soft hover:bg-action/20 flex items-center gap-1 font-mono text-xs"
+              class="btn btn-xs border-action/40 text-action-soft hover:bg-action/20 flex items-center gap-1 font-mono"
               @click="$emit('download-artifact', operation.operationId, art.artifactId)"
             >
               <span><AppIcon name="save" :size="14" /> {{ art.filename || art.artifactId }}</span>

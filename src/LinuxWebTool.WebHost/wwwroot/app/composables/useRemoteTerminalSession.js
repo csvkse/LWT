@@ -231,6 +231,25 @@ export function useRemoteTerminalSession() {
     keyInput.detachKeyboardInset();
   }
 
+  // KeepAlive 失活：断开 WS 并销毁 xterm，避免后台保持远程会话与监听
+  function suspendTerminal() {
+    if (!showTerminalModal.value) return;
+    cleanupTerminal();
+    keyInput.detachKeyboardInset();
+    if (terminalStatus.value === 'connected' || terminalStatus.value === 'connecting') {
+      terminalStatus.value = 'disconnected';
+    }
+  }
+
+  // KeepAlive 重新激活：若终端弹窗仍处于打开状态，重建会话并恢复软键栏监听
+  async function resumeTerminal() {
+    if (!showTerminalModal.value || !terminalHost.value || terminalSessionId.value) return;
+    terminalStatus.value = 'connecting';
+    await nextTick();
+    await initTerminalSession();
+    keyInput.attachKeyboardInset();
+  }
+
   return {
     showTerminalModal,
     terminalHost,
@@ -243,6 +262,8 @@ export function useRemoteTerminalSession() {
     reconnectTerminal,
     sendQuickCmd,
     disposeTerminal,
+    suspendTerminal,
+    resumeTerminal,
     QUICK_COMMANDS,
     // 移动端软键栏
     keyModifiers: keyInput.modifiers,

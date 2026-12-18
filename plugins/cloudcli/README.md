@@ -131,20 +131,20 @@ workspaces/          # CloudCLI 项目根
 
 ---
 
-## 5. 内置 Agent（终端可直接调用）
+## 5. 内置 Agent（CloudCLI 私有发布）
 
-CloudCLI 自带 `claude` 与 `codex`。本插件会把可用的可执行文件发布到容器 PATH：
+CloudCLI 自带 `claude` 与 `codex`。本插件会把可用的可执行文件发布到**插件卷内的私有目录** `runtime/agent-bin`：
 
-| 目标目录 | 条件 |
+| 维度 | 约定 |
 | :--- | :--- |
-| `/usr/local/sbin` | 存在且可写（生产 privileged 容器） |
-| `/usr/local/bin` | 同上 |
-| `~/.local/bin` | 前两者均只读时（非特权容器），并在 `~/.bashrc` 与 `~/.profile` 的标记块内追加 PATH |
-
-- **完整性校验**：完整 `npm install` 后，平台包二进制可能被截断为 1 字节且 npm 仍认为「已是最新」。安装流程会按最小体积阈值检测，命中则**先删除平台包目录再定向重装**。
-- **自愈**：每次安装与每次桥接启动都会重新校验并发布；插件停止时移除自己创建的 shim。
-- **手动操作**：控制台「内置 Agent」面板的 **校验并修复 Agent** / **重新发布到 PATH**，对应 `POST /agents/repair` 与 `POST /agents/publish`。
-- **验证**：`bash -lc 'claude --version'` 与 `codex --version` 应分别返回版本号。
+| 发布位置 | `<插件卷>/runtime/agent-bin`（仅本插件独占） |
+| 生效范围 | 仅注入 CloudCLI 自身及其子进程（含内置 Shell 标签页）的 `PATH` |
+| 全局 `claude`/`codex` | 由 `agents-hub` 单一所有者发布到 `~/.local/bin`，本插件不再写入 `/usr/local/sbin`、`/usr/local/bin` 或 `~/.local/bin` |
+| 旧版本迁移 | 启动/发布时仅删除带 `# managed by lwt-cloudcli-agents` 标记的普通文件 shim；符号链接与外部文件绝不触碰 |
+| 完整性校验 | 完整 `npm install` 后，平台包二进制可能被截断为 1 字节且 npm 仍认为「已是最新」。安装流程会按最小体积阈值检测，命中则**先删除平台包目录再定向重装**。 |
+| 自愈 | 每次安装与每次桥接启动都会重新校验并发布；插件停止时不再清理私有目录 |
+| 手动操作 | 控制台「内置 Agent」面板的 **校验并修复 Agent** / **重新发布到 PATH**，对应 `POST /agents/repair` 与 `POST /agents/publish` |
+| 验证 | CloudCLI 子进程内 `claude --version` 与 `codex --version` 应分别返回版本号；详情见 [`docs/dev/cloudcli-agentshub-path-ownership.md`](../../docs/dev/cloudcli-agentshub-path-ownership.md) |
 
 > 可执行 ≠ 已认证。真正执行推理仍需 `ANTHROPIC_API_KEY`（控制台字段）或 CloudCLI 内 `claude /login`。
 

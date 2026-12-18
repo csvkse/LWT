@@ -1,0 +1,2124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>白名单反代浏览器 · LinuxWebTool</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0f172a;
+      --panel-2: #111c30;
+      --border: rgba(56, 189, 248, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.12), transparent 60%), var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      font-size: 13px;
+    }
+    button {
+      font: inherit; cursor: pointer; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      padding: 7px 12px; transition: all 0.15s ease;
+    }
+    button:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(16,185,129,0.18)); border-color: rgba(56,189,248,0.5); color: #e0f2fe; }
+    button.danger { border-color: rgba(244,63,94,0.45); color: #fecdd3; }
+    button.tiny { padding: 4px 9px; font-size: 11.5px; border-radius: 7px; }
+    a.button {
+      display: inline-flex; align-items: center; font: inherit; cursor: pointer; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      padding: 7px 12px; text-decoration: none; transition: all 0.15s ease;
+    }
+    a.button:hover { border-color: var(--cyan); color: var(--cyan); }
+    a.button.primary { background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(16,185,129,0.18)); border-color: rgba(56,189,248,0.5); color: #e0f2fe; }
+    input, select, textarea {
+      width: 100%; font: inherit; color: var(--text); background: #0a1220;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px; padding: 7px 10px;
+    }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--cyan); }
+    input[type="checkbox"] { width: auto; accent-color: var(--cyan); }
+    label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; letter-spacing: 0.3px; }
+    .shell { min-height: 100vh; display: flex; flex-direction: column; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      padding: 14px 20px; border-bottom: 1px solid var(--border); background: rgba(7, 11, 20, 0.7);
+      position: sticky; top: 0; z-index: 10; backdrop-filter: blur(8px);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; font-size: 17px;
+      background: linear-gradient(135deg, rgba(56,189,248,0.25), rgba(167,139,250,0.25));
+      border: 1px solid var(--border);
+    }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.3px; }
+    header .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--border); background: rgba(15,23,42,0.65); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px rgba(16,185,129,0.7); }
+    .dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,0.6); }
+    .dot.err { background: var(--rose); box-shadow: 0 0 8px rgba(244,63,94,0.6); }
+    .dot.busy { background: var(--cyan); animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    main { flex: 1 1 auto; padding: 16px 20px 40px; display: flex; flex-direction: column; gap: 14px; max-width: 1400px; width: 100%; margin: 0 auto; }
+    .banner { border-radius: 12px; padding: 12px 16px; border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.08); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .banner.switch { border-color: rgba(56,189,248,0.45); background: rgba(56,189,248,0.08); }
+    .banner strong { color: #fde68a; }
+    .banner.switch strong { color: #bae6fd; }
+    .banner p { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
+    .section-head h2 { margin: 0; font-size: 13px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+    .section-head .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .card.disabled { opacity: 0.62; }
+    .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .card-title { font-size: 14px; font-weight: 600; word-break: break-word; }
+    .card-url { color: var(--muted); font-size: 11.5px; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; }
+    .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid rgba(148,163,184,0.3); color: var(--muted); background: rgba(148,163,184,0.08); }
+    .badge.proxy { border-color: rgba(56,189,248,0.45); color: #7dd3fc; background: rgba(56,189,248,0.1); }
+    .badge.browser { border-color: rgba(167,139,250,0.5); color: #c4b5fd; background: rgba(167,139,250,0.12); }
+    .badge.persistent { border-color: rgba(16,185,129,0.45); color: #6ee7b7; background: rgba(16,185,129,0.1); }
+    .badge.ephemeral { border-color: rgba(245,158,11,0.4); color: #fcd34d; background: rgba(245,158,11,0.08); }
+    .card-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: auto; padding-top: 4px; }
+    .empty { border: 1px dashed rgba(148,163,184,0.3); border-radius: 12px; padding: 28px; text-align: center; color: var(--muted); }
+    .hint { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 0; }
+    .hint code { background: rgba(148,163,184,0.14); padding: 1px 5px; border-radius: 4px; }
+    .backdrop { position: fixed; inset: 0; background: rgba(2, 6, 16, 0.66); z-index: 40; display: flex; justify-content: flex-end; }
+    .backdrop.center { align-items: center; justify-content: center; padding: 20px; }
+    .backdrop.hidden { display: none; }
+    .drawer { width: min(540px, 96vw); height: 100%; background: #0b1322; border-left: 1px solid var(--border); display: flex; flex-direction: column; box-shadow: -20px 0 60px rgba(0,0,0,0.5); }
+    .drawer.wide { width: min(760px, 96vw); }
+    .drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+    .drawer-head h3 { margin: 0; font-size: 14px; }
+    .drawer-body { padding: 16px 18px 28px; overflow-y: auto; flex: 1 1 auto; display: flex; flex-direction: column; gap: 12px; }
+    .drawer-foot { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+    .modal { width: min(480px, 96vw); background: #0b1322; border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 80px rgba(0,0,0,0.6); overflow: hidden; }
+    .modal .drawer-body { padding: 16px 18px; }
+    .field { margin-bottom: 2px; }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 620px) { .row2 { grid-template-columns: 1fr; } main { padding: 12px 12px 30px; } header { padding: 12px; } }
+    .check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 12px; margin: 0; cursor: pointer; }
+    .preset-item { border: 1px solid rgba(148,163,184,0.2); border-radius: 10px; padding: 10px 12px; background: rgba(15,23,42,0.55); }
+    .preset-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+    .preset-item .meta { color: var(--muted); font-size: 11.5px; line-height: 1.55; word-break: break-all; }
+    .diag-list { display: flex; flex-direction: column; gap: 8px; }
+    .diag-item { border: 1px solid rgba(148,163,184,0.18); border-radius: 8px; padding: 8px 10px; background: #080f1c; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: #a9bdd4; }
+    .toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; padding: 11px 14px; border-radius: 10px; background: #0b1526; border: 1px solid var(--border); box-shadow: 0 12px 40px rgba(0,0,0,0.55); opacity: 0; transform: translateY(10px); transition: all 0.2s ease; pointer-events: none; font-size: 12px; z-index: 60; }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.ok { border-color: rgba(16,185,129,0.5); }
+    .toast.err { border-color: rgba(244,63,94,0.5); }
+    .muted { color: var(--muted); }
+
+    .preview-panel { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+    .preview-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; background: rgba(7, 11, 20, 0.85); border-bottom: 1px solid var(--border); }
+    .preview-head strong { font-size: 13px; color: #e0f2fe; }
+    .preview-head #preview-label { flex: 1 1 auto; min-width: 160px; color: var(--muted); font-size: 11.5px; word-break: break-word; }
+    .preview-status { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 7px 12px; background: rgba(15, 23, 42, 0.65); color: var(--muted); font-size: 11.5px; border-bottom: 1px solid var(--border); }
+    .preview-status b, .preview-status code { color: var(--text); font-weight: 600; }
+    #preview-host { background: #ffffff; min-height: 240px; }
+    #preview-host iframe { width: 100%; height: 680px; border: 0; display: block; background: #ffffff; }
+    @media (max-width: 620px) { #preview-host iframe { height: 520px; } }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">🧭</div>
+      <div>
+        <h1>白名单反代浏览器</h1>
+        <div class="sub" id="subtitle">控制面连接中…</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="pill"><span class="dot" id="dot-enabled"></span><span id="txt-enabled">未启用</span></span>
+      <button id="btn-toggle-enabled" class="tiny">启用</button>
+      <span class="pill"><span class="dot" id="dot-rammerhead"></span><span>Rammerhead</span></span>
+      <span class="pill"><span class="dot" id="dot-remote"></span><span>真浏览器</span></span>
+      <button id="btn-debug" class="tiny">调试：关</button>
+      <span class="pill" id="debug-ttl-pill" style="display:none">TTL <span id="debug-countdown">--:--</span></span>
+      <button id="btn-presets" class="tiny">指纹预设</button>
+      <button id="btn-diagnostics" class="tiny">诊断</button>
+      <button id="btn-refresh" class="tiny" title="刷新状态">↻</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="risk-banner" class="banner hidden" style="display:none">
+      <div>
+        <strong>L1.5 独立端口风险告知</strong>
+        <p>数据面运行在独立端口（默认 18099）实现 Origin 隔离；在未配置独立 HTTPS 域名（L2）前，请确认只访问已登记的白名单站点，并接受 Cookie 域隔离边界。确认后方可打开站点会话。</p>
+      </div>
+      <div>
+        <button id="btn-ack-risk" class="primary">我已知悉并确认</button>
+      </div>
+    </div>
+
+    <div id="dataplane-banner" class="banner">
+      <div style="width:100%">
+        <strong>proxy 数据面外部入口</strong>
+        <p id="dataplane-status">加载中…</p>
+        <div class="row2">
+          <div class="field">
+            <label for="f-dataPlaneOrigin">dataPlaneOrigin（外部独立 http(s) Origin，仅协议+主机+可选端口，禁止路径/查询/片段/凭据）</label>
+            <input id="f-dataPlaneOrigin" placeholder="https://pb-data.example.com" autocomplete="off" />
+          </div>
+          <div class="field" style="display:flex;align-items:flex-end;gap:14px;padding-bottom:8px;">
+            <label class="check"><input type="checkbox" id="f-allowLoopbackDataPlane" /> 仅本地测试：显式允许 127.0.0.1 回环数据面地址</label>
+          </div>
+        </div>
+        <button id="btn-save-dataplane" class="tiny primary">保存数据面入口</button>
+        <p class="hint">未配置外部 Origin 且未显式开启本地测试时，proxy 会话会在创建前拒绝，不会向客户端发放回环地址。同主机不同端口不保证 Cookie 域隔离，建议使用独立域名 + HTTPS 入口反向代理到回环数据面。</p>
+      </div>
+    </div>
+
+    <div id="switch-banners"></div>
+
+    <section id="preview-card" class="card preview-panel" style="display:none" aria-label="交互预览" data-upstream="" data-path="" data-http="" data-session="" data-resource="" data-form="">
+      <div class="preview-head">
+        <strong>交互预览（白名单站内安全渲染）</strong>
+        <span id="preview-label">等待打开…</span>
+        <button id="preview-back" type="button" class="tiny" disabled>← 返回</button>
+        <button id="preview-close" type="button" class="tiny">关闭预览</button>
+      </div>
+      <div class="preview-status">
+        <span>上游: <b id="status-upstream">-</b></span>
+        <span>路径: <code id="status-path">-</code></span>
+        <span>HTTP: <b id="status-http">-</b></span>
+        <span>会话: <b id="status-session">-</b></span>
+        <span>资源: <b id="status-resource">-</b></span>
+        <span>表单: <b id="status-form">-</b></span>
+      </div>
+      <div id="preview-host"></div>
+    </section>
+    <div id="open-fallback" class="banner" style="display:none">
+      <div>
+        <strong id="open-fallback-title">会话已就绪</strong>
+        <p id="open-fallback-desc"></p>
+      </div>
+      <div>
+        <a id="open-fallback-link" class="button primary" target="_blank" rel="noopener">在新窗口打开</a>
+      </div>
+    </div>
+
+    <div class="section-head">
+      <h2>白名单站点</h2>
+      <div class="actions">
+        <button id="btn-new-site" class="primary">+ 新增站点</button>
+        <button id="btn-refresh-sites">刷新列表</button>
+      </div>
+    </div>
+
+    <div id="site-cards" class="cards"></div>
+    <div id="site-empty" class="empty" style="display:none">暂无白名单站点。点击「新增站点」登记目标站点、通道与持久化策略。</div>
+
+    <p class="hint">
+      <code>proxy</code> 通道仅固定出口与 HTTP 请求头（UA / Sec-CH-UA / Accept-Language），若目标站存在严格设备指纹或风控，请切换为 <code>browser</code> 通道。
+      数据面转发前会剥离 <code>lwt_token</code>、<code>Authorization</code> 与全部 <code>X-LWT-*</code> 头。
+    </p>
+  </main>
+</div>
+
+<!-- Site drawer -->
+<div id="site-backdrop" class="backdrop hidden">
+  <div class="drawer">
+    <div class="drawer-head">
+      <h3 id="site-form-title">新增站点</h3>
+      <button id="btn-close-site" class="tiny">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="row2">
+        <div class="field">
+          <label for="f-siteId">站点 ID (siteId)</label>
+          <input id="f-siteId" placeholder="例如 intranet-nas" />
+        </div>
+        <div class="field">
+          <label for="f-name">显示名称</label>
+          <input id="f-name" placeholder="例如 内网 NAS" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="f-entryUrl">入口 URL</label>
+        <input id="f-entryUrl" placeholder="https://example.com/" />
+      </div>
+      <div class="field">
+        <label for="f-authority">主域名 (authority，可选，需与入口 URL 主机一致)</label>
+        <input id="f-authority" placeholder="留空则自动取入口 URL 主机" />
+      </div>
+      <div class="row2">
+        <div class="field">
+          <label for="f-channel">访问通道</label>
+          <select id="f-channel">
+            <option value="proxy">proxy（反代轻量）</option>
+            <option value="browser">browser（真浏览器）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-persistence">登录态持久化</label>
+          <select id="f-persistence">
+            <option value="ephemeral">ephemeral（临时，关闭即销毁）</option>
+            <option value="persistent">persistent（持久，跨端复用）</option>
+          </select>
+        </div>
+      </div>
+      <div class="row2">
+        <div class="field">
+          <label for="f-egressMode">出口策略</label>
+          <select id="f-egressMode">
+            <option value="public-only">public-only（仅公网）</option>
+            <option value="internal-allow">internal-allow（允许内网，仍阻断自环端口）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-fingerprintPresetId">指纹预设</label>
+          <select id="f-fingerprintPresetId"></select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="f-allowedResourceHosts">资源域名白名单（逗号或换行分隔，支持 *.cdn.example.com）</label>
+        <textarea id="f-allowedResourceHosts" rows="2" placeholder="*.cdn.example.com, static.example.com"></textarea>
+      </div>
+      <div class="field">
+        <label for="f-upstreamProxyUrl">固定出口上游代理（可选，http/https）</label>
+        <input id="f-upstreamProxyUrl" placeholder="http://proxy.example.com:8080" />
+      </div>
+      <label class="check"><input type="checkbox" id="f-enabled" checked /> 启用该站点</label>
+      <p class="hint">持久化站点清除登录态：proxy 通道删除加密会话目录；browser 通道删除 Profile 子目录。</p>
+    </div>
+    <div class="drawer-foot">
+      <button id="btn-cancel-site">取消</button>
+      <button id="btn-save-site" class="primary">保存站点</button>
+    </div>
+  </div>
+</div>
+
+<!-- Presets drawer -->
+<div id="preset-backdrop" class="backdrop hidden">
+  <div class="drawer wide">
+    <div class="drawer-head">
+      <h3>指纹预设管理</h3>
+      <button id="btn-close-presets" class="tiny">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div id="preset-list" class="diag-list"></div>
+      <div class="section-head">
+        <h2>新增 / 编辑预设</h2>
+      </div>
+      <div class="row2">
+        <div class="field">
+          <label for="p-presetId">presetId</label>
+          <input id="p-presetId" placeholder="例如 desktop-default" />
+        </div>
+        <div class="field">
+          <label for="p-name">名称</label>
+          <input id="p-name" placeholder="桌面浏览器" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="p-userAgent">User-Agent</label>
+        <input id="p-userAgent" />
+      </div>
+      <div class="field">
+        <label for="p-secChUa">Sec-CH-UA</label>
+        <input id="p-secChUa" />
+      </div>
+      <div class="row2">
+        <div class="field">
+          <label for="p-acceptLanguage">Accept-Language</label>
+          <input id="p-acceptLanguage" />
+        </div>
+        <div class="field">
+          <label for="p-timezone">时区</label>
+          <input id="p-timezone" />
+        </div>
+      </div>
+      <div class="row2">
+        <div class="field">
+          <label for="p-viewport">视口 (WxH)</label>
+          <input id="p-viewport" placeholder="1440x900" />
+        </div>
+        <div class="field" style="display:flex;align-items:flex-end;gap:14px;padding-bottom:8px;">
+          <label class="check"><input type="checkbox" id="p-antiAutomationFlags" /> 防自动化特征</label>
+          <label class="check"><input type="checkbox" id="p-blockWebRtcLeak" /> 阻断 WebRTC 泄漏</label>
+        </div>
+      </div>
+      <div class="drawer-foot" style="padding:0;border:none;">
+        <button id="btn-reset-preset">清空表单</button>
+        <button id="btn-save-preset" class="primary">保存预设</button>
+      </div>
+      <p class="hint">预设保存后，站点卡片的时间区/视口/UA 等参数将同时传递给 <code>proxy</code> 固定头与 <code>browser</code> 通道 Profile。</p>
+    </div>
+  </div>
+</div>
+
+<!-- Diagnostics drawer -->
+<div id="diag-backdrop" class="backdrop hidden">
+  <div class="drawer wide">
+    <div class="drawer-head">
+      <h3>脱敏诊断</h3>
+      <button id="btn-close-diag" class="tiny">✕</button>
+    </div>
+    <div class="drawer-body">
+      <p id="diag-hint" class="hint">仅当调试模式开启且未过 TTL 时可用。诊断输出永不包含查询串、Cookie、Authorization 或一次性票据明文。</p>
+      <div class="row2">
+        <div class="field">
+          <label for="diag-session">活动会话</label>
+          <select id="diag-session"></select>
+        </div>
+        <div class="field" style="display:flex;align-items:flex-end;">
+          <button id="btn-load-diag" class="primary">加载诊断</button>
+        </div>
+      </div>
+      <div id="diag-list" class="diag-list"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Cross-site switch confirmation modal -->
+<div id="switch-backdrop" class="backdrop center hidden">
+  <div class="modal">
+    <div class="drawer-head">
+      <h3>跨白名单站点切换确认</h3>
+      <button id="btn-close-switch" class="tiny">✕</button>
+    </div>
+    <div class="drawer-body">
+      <p class="hint" id="switch-message">目标站点属于另一条白名单策略，确认后将隔离并关闭旧会话，再为目标站点创建全新会话。</p>
+      <input type="hidden" id="switch-session-id" />
+      <div class="field">
+        <label for="switch-target-id">目标站点 siteId</label>
+        <input id="switch-target-id" />
+      </div>
+      <p class="hint" id="switch-target-name"></p>
+    </div>
+    <div class="drawer-foot">
+      <button id="btn-cancel-switch">取消（保持原会话）</button>
+      <button id="btn-confirm-switch" class="primary">确认切换并隔离旧会话</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script type="module">
+function resolveApiBase() {
+  const path = (location.pathname || '/').replace(/\/+$/, '') || '/';
+  const control = path.indexOf('/_control');
+  if (control !== -1) {
+    return `${location.origin}${path.slice(0, control)}/_control`;
+  }
+  const plugin = path.indexOf('/plugins/proxy-browser');
+  if (plugin !== -1) {
+    return `${location.origin}${path.slice(0, plugin)}/plugins/proxy-browser/_control`;
+  }
+  if (/\/api\/plugins\/proxy-browser\b/i.test(path)) {
+    return `${location.origin}/plugins/proxy-browser/_control`;
+  }
+  const root = path.replace(/\/ui(?:\/index\.html)?$/, '');
+  return `${location.origin}${root === '/' ? '' : root}`;
+}
+
+const API_BASE = resolveApiBase();
+const token = new URLSearchParams(location.search).get('token') || '';
+const $ = (id) => document.getElementById(id);
+const toastEl = $('toast');
+let toastTimer = null;
+let pollTimer = null;
+let debugTickTimer = null;
+
+const state = {
+  config: null,
+  status: null,
+  sites: [],
+  presets: [],
+  risk: null,
+  debug: null,
+  sessions: [],
+  debugRemaining: 0,
+  editingSiteId: null,
+  switchSession: null
+};
+
+function toast(message, kind) {
+  toastEl.textContent = message;
+  toastEl.className = `toast show ${kind || ''}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 4200);
+}
+
+function escapeHtml(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    cache: 'no-store',
+    credentials: 'same-origin'
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) {
+    const message = (data && (data.message || data.error)) || `HTTP ${res.status}`;
+    const err = new Error(message);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function formatCountdown(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const mm = String(Math.floor(total / 60)).padStart(2, '0');
+  const ss = String(total % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function updateDebugCountdown() {
+  const pill = $('debug-ttl-pill');
+  if (state.debug && state.debug.enabled && state.debugRemaining > 0) {
+    pill.style.display = '';
+    $('debug-countdown').textContent = formatCountdown(state.debugRemaining);
+    $('btn-debug').textContent = '调试：开';
+  } else {
+    pill.style.display = 'none';
+    $('btn-debug').textContent = '调试：关';
+  }
+}
+
+function renderDataPlaneSettings() {
+  const cfg = state.config || {};
+  const originInput = $('f-dataPlaneOrigin');
+  const loopbackInput = $('f-allowLoopbackDataPlane');
+  if (originInput && document.activeElement !== originInput) originInput.value = cfg.dataPlaneOrigin || '';
+  if (loopbackInput) loopbackInput.checked = cfg.allowLoopbackDataPlane === true;
+  const statusEl = $('dataplane-status');
+  if (!statusEl) return;
+  const nav = (state.status && state.status.dataPlane && state.status.dataPlane.navigation) || {};
+  if (nav.ready) {
+    statusEl.textContent = nav.mode === 'local-loopback'
+      ? `当前仅本地回环测试模式：${nav.origin}（远程客户端不可用）`
+      : `当前外部数据面 Origin：${nav.origin}`;
+  } else {
+    statusEl.textContent = nav.message || '未配置外部数据面 Origin，proxy 会话将拒绝创建。';
+  }
+}
+
+function renderHeader() {
+  const cfg = state.config || {};
+  const enabled = Boolean(cfg.enabled);
+  $('dot-enabled').className = `dot ${enabled ? 'ok' : 'warn'}`;
+  $('txt-enabled').textContent = enabled ? '已启用' : '未启用';
+  $('btn-toggle-enabled').textContent = enabled ? '停用' : '启用';
+
+  const engines = (state.status && state.status.engines) || {};
+  const rh = engines.rammerhead || {};
+  const rb = engines.remoteBrowser || {};
+  $('dot-rammerhead').className = `dot ${rh.rammerheadInstalled ? 'ok' : 'warn'}`;
+  $('dot-remote').className = `dot ${rb.available ? 'ok' : 'warn'}`;
+  $('subtitle').textContent = `控制面 ${API_BASE} · 数据面 ${(state.status && state.status.dataPlane && state.status.dataPlane.port) || '—'}`;
+
+  state.risk = state.status && state.status.riskNotice ? state.status.riskNotice : state.risk;
+  state.debug = state.status && state.status.debug ? state.status.debug : state.debug;
+  if (state.debug) state.debugRemaining = state.debug.remainingSeconds || 0;
+  const riskBanner = $('risk-banner');
+  const needAck = state.risk && state.risk.acknowledged === false;
+  riskBanner.style.display = needAck ? '' : 'none';
+  riskBanner.className = `banner${needAck ? '' : ' hidden'}`;
+  updateDebugCountdown();
+}
+
+function presetName(presetId) {
+  const preset = state.presets.find((item) => item.presetId === presetId);
+  return preset ? preset.name || preset.presetId : (presetId || '默认');
+}
+
+function renderSwitchBanners() {
+  const container = $('switch-banners');
+  const switching = state.sessions.filter((session) => session.state === 'switching');
+  if (switching.length === 0) {
+    container.innerHTML = '';
+    return;
+  }
+  container.innerHTML = switching.map((session) => {
+    const target = session.switchTarget || {};
+    const targetId = target.siteId || '';
+    const targetSite = state.sites.find((site) => site.siteId === targetId);
+    const label = targetSite ? (targetSite.name || targetSite.siteId) : (targetId || '未知站点');
+    return `<div class="banner switch">
+      <div>
+        <strong>会话检测到跨白名单站点跳转</strong>
+        <p>会话 ${escapeHtml(session.sessionId)} 试图跳转到目标站点：${escapeHtml(label)}（${escapeHtml(target.host || '')}）。确认后将隔离并关闭旧会话。</p>
+      </div>
+      <div><button class="primary tiny" data-switch-session="${escapeHtml(session.sessionId)}" data-switch-target="${escapeHtml(targetId)}">切换确认</button></div>
+    </div>`;
+  }).join('');
+}
+
+function renderSites() {
+  const container = $('site-cards');
+  const empty = $('site-empty');
+  if (!state.sites.length) {
+    container.innerHTML = '';
+    empty.style.display = '';
+    return;
+  }
+  empty.style.display = 'none';
+  container.innerHTML = state.sites.map((site) => {
+    const channel = site.channel === 'browser' ? 'browser' : 'proxy';
+    const persistence = site.persistence === 'persistent' ? 'persistent' : 'ephemeral';
+    const persistenceLabel = persistence === 'persistent' ? '持久' : '临时';
+    const hosts = Array.isArray(site.allowedResourceHosts) && site.allowedResourceHosts.length
+      ? site.allowedResourceHosts.join(', ')
+      : '—';
+    const disabledClass = site.enabled === false ? ' disabled' : '';
+    return `<div class="card${disabledClass}">
+      <div class="card-head">
+        <div style="min-width:0">
+          <div class="card-title">${escapeHtml(site.name || site.siteId)}</div>
+          <div class="card-url">${escapeHtml(site.entryUrl)}</div>
+        </div>
+      </div>
+      <div class="badges">
+        <span class="badge ${channel}">${channel}</span>
+        <span class="badge ${persistence}">${persistenceLabel}</span>
+        <span class="badge">${escapeHtml(site.egressMode || 'public-only')}</span>
+        <span class="badge">指纹：${escapeHtml(presetName(site.fingerprintPresetId))}</span>
+        <span class="badge">${site.enabled === false ? '已停用' : '已启用'}</span>
+      </div>
+      <p class="hint">资源域：${escapeHtml(hosts)}${site.upstreamProxyUrl ? ` · 上游代理：${escapeHtml(site.upstreamProxyUrl)}` : ''}</p>
+      <div class="card-actions">
+        <button class="primary tiny" data-preview-site="${escapeHtml(site.siteId)}">交互预览</button>
+        <button class="tiny" data-open-site="${escapeHtml(site.siteId)}">打开</button>
+        <button class="tiny" data-open-browser="${escapeHtml(site.siteId)}">转真浏览器打开</button>
+        <button class="tiny" data-clear-state="${escapeHtml(site.siteId)}">清除登录态</button>
+        <button class="tiny" data-edit-site="${escapeHtml(site.siteId)}">编辑</button>
+        <button class="tiny danger" data-delete-site="${escapeHtml(site.siteId)}">删除</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderAll() {
+  renderHeader();
+  renderDataPlaneSettings();
+  renderSwitchBanners();
+  renderSites();
+  refreshPresetSelectOptions();
+  renderPresetList();
+  renderDiagSessionOptions();
+}
+
+function refreshPresetSelectOptions() {
+  const select = $('f-fingerprintPresetId');
+  const current = select.value;
+  select.innerHTML = '<option value="">（使用默认预设）</option>'
+    + state.presets.map((preset) => `<option value="${escapeHtml(preset.presetId)}">${escapeHtml(preset.name || preset.presetId)}</option>`).join('');
+  if (current) select.value = current;
+}
+
+function renderPresetList() {
+  const container = $('preset-list');
+  if (!state.presets.length) {
+    container.innerHTML = '<div class="empty">暂无指纹预设</div>';
+    return;
+  }
+  container.innerHTML = state.presets.map((preset) => `<div class="preset-item">
+    <div class="preset-item-head">
+      <strong>${escapeHtml(preset.name || preset.presetId)}</strong>
+      <div>
+        <button class="tiny" data-edit-preset="${escapeHtml(preset.presetId)}">编辑</button>
+        <button class="tiny danger" data-delete-preset="${escapeHtml(preset.presetId)}">删除</button>
+      </div>
+    </div>
+    <div class="meta">id: ${escapeHtml(preset.presetId)} · TZ: ${escapeHtml(preset.timezone)} · 视口: ${escapeHtml(preset.viewport)} · 防自动化: ${preset.antiAutomationFlags ? '开' : '关'} · WebRTC 阻断: ${preset.blockWebRtcLeak ? '开' : '关'}</div>
+    <div class="meta">UA: ${escapeHtml(preset.userAgent)}</div>
+  </div>`).join('');
+}
+
+function renderDiagSessionOptions() {
+  const select = $('diag-session');
+  const current = select.value;
+  if (!state.sessions.length) {
+    select.innerHTML = '<option value="">（无活动会话）</option>';
+    return;
+  }
+  select.innerHTML = state.sessions.map((session) => `<option value="${escapeHtml(session.sessionId)}">${escapeHtml(session.siteId)} · ${escapeHtml(session.channel)} · ${escapeHtml(session.state)} (${escapeHtml(session.sessionId.slice(0, 14))}…)</option>`).join('');
+  if (current) select.value = current;
+}
+
+async function loadAll() {
+  try {
+    const [status, sitesRes, presetsRes, sessionsRes, configRes] = await Promise.all([
+      api('/status'),
+      api('/sites'),
+      api('/presets'),
+      api('/sessions'),
+      api('/config')
+    ]);
+    state.status = status;
+    state.config = (configRes && configRes.config) || status.config || {};
+    state.sites = sitesRes.sites || [];
+    state.presets = presetsRes.presets || [];
+    state.sessions = sessionsRes.sessions || [];
+    state.risk = status.riskNotice || configRes.riskNotice || null;
+    state.debug = status.debug || configRes.debug || null;
+    if (state.debug) state.debugRemaining = state.debug.remainingSeconds || 0;
+    renderAll();
+  } catch (err) {
+    toast(`加载失败：${err.message}`, 'err');
+  }
+}
+
+async function saveConfig(patch) {
+  try {
+    const res = await api('/config', { method: 'PUT', body: patch });
+    state.config = res.config || state.config;
+    if (res.debug) state.debug = res.debug;
+    if (res.riskNotice) state.risk = res.riskNotice;
+    toast('配置已保存', 'ok');
+    await loadAll();
+  } catch (err) {
+    toast(`保存失败：${err.message}`, 'err');
+  }
+}
+
+function reservePopup() {
+  // Open the popup synchronously during the click gesture so popup blockers can
+  // report failure accurately, then sever opener while the window is blank and
+  // same-origin, before navigating to the target (which may be cross-origin).
+  const popup = window.open('about:blank', '_blank');
+  if (!popup) return null;
+  try {
+    popup.opener = null;
+  } catch {
+    try { popup.close(); } catch { /* ignore */ }
+    return null;
+  }
+  return popup;
+}
+
+function cancelPopup(popup) {
+  if (!popup) return;
+  try {
+    if (!popup.closed) popup.close();
+  } catch { /* ignore */ }
+}
+
+function openInNewTab(url, popup) {
+  if (!url) {
+    cancelPopup(popup);
+    toast('未返回可打开的页面地址', 'err');
+    return false;
+  }
+  if (!popup || popup.closed) {
+    toast('浏览器拦截了新窗口，请允许弹出窗口后重试', 'err');
+    return false;
+  }
+  try {
+    popup.location.replace(url);
+    return true;
+  } catch {
+    cancelPopup(popup);
+    toast('新窗口打开失败，请允许弹出窗口后重试', 'err');
+    return false;
+  }
+}
+
+const REMOTE_BROWSER_WEB_PREFIX = '/plugins/remote-browser/web';
+
+function isEmbeddedInHost() {
+  try {
+    return Boolean(window.parent && window.parent !== window);
+  } catch {
+    return true;
+  }
+}
+
+function normalizeRemoteWorkbenchUrl(rawUrl) {
+  if (!rawUrl) return null;
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl), location.origin);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== location.origin) return null;
+  if (parsed.pathname !== REMOTE_BROWSER_WEB_PREFIX && !parsed.pathname.startsWith(`${REMOTE_BROWSER_WEB_PREFIX}/`)) {
+    return null;
+  }
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+}
+
+function requestHostOpenWorkbench(path) {
+  if (!isEmbeddedInHost()) return false;
+  try {
+    window.parent.postMessage({
+      type: 'LWT_OPEN_WORKBENCH',
+      pluginId: 'proxy-browser',
+      url: path,
+      title: '真浏览器工作台',
+      auto: false
+    }, location.origin);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function showOpenFallback({ title, description, url }) {
+  const banner = $('open-fallback');
+  const link = $('open-fallback-link');
+  if (!banner || !link || !url) return;
+  $('open-fallback-title').textContent = title;
+  $('open-fallback-desc').textContent = description;
+  link.href = url;
+  link.textContent = '在新窗口打开';
+  banner.style.display = '';
+  banner.classList.remove('hidden');
+}
+
+function parseHostname(rawUrl) {
+  try {
+    return new URL(String(rawUrl)).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function isLoopbackHostname(host) {
+  return host === 'localhost' || host.endsWith('.localhost') || host === '::1'
+    || host === '0.0.0.0' || host.startsWith('127.');
+}
+
+function isLoopbackUrl(rawUrl) {
+  const host = parseHostname(rawUrl);
+  return Boolean(host) && isLoopbackHostname(host);
+}
+
+function sharesAppHostname(rawUrl) {
+  const host = parseHostname(rawUrl);
+  const appHost = parseHostname(location.origin);
+  return Boolean(host) && Boolean(appHost) && host === appHost;
+}
+
+function isAllowedLocalLoopbackTest(rawUrl, allowLoopback) {
+  return allowLoopback === true && isLoopbackUrl(rawUrl) && isLoopbackUrl(location.origin);
+}
+
+function openReadySession(res, popup, embedded) {
+  if (res.channel === 'browser') {
+    const workbenchPath = normalizeRemoteWorkbenchUrl(res.workbenchUrl);
+    if (!workbenchPath) {
+      cancelPopup(popup);
+      toast('远程工作台地址不在允许的同源 /plugins/remote-browser/web/ 范围内', 'err');
+      return false;
+    }
+    if (embedded) {
+      const sent = requestHostOpenWorkbench(workbenchPath);
+      showOpenFallback({
+        title: '真浏览器会话已就绪',
+        description: sent
+          ? '已请求在当前 LWT 工作台切换远程浏览器；若未自动切换，可点击右侧按钮在新窗口打开。'
+          : '当前嵌入环境无法自动切换工作台，请点击右侧按钮在新窗口打开远程浏览器。',
+        url: workbenchPath
+      });
+      toast(sent ? '真浏览器会话已就绪，正在打开远程工作台' : '真浏览器会话已就绪，请点击按钮打开远程工作台', '');
+      return true;
+    }
+    if (openInNewTab(workbenchPath, popup)) {
+      toast('已打开真浏览器会话', 'ok');
+      return true;
+    }
+    return false;
+  }
+  if (!res.navigationUrl) {
+    cancelPopup(popup);
+    toast('未返回可打开的页面地址', 'err');
+    return false;
+  }
+  if (sharesAppHostname(res.navigationUrl)
+    && !isAllowedLocalLoopbackTest(res.navigationUrl, state.config && state.config.allowLoopbackDataPlane === true)) {
+    cancelPopup(popup);
+    toast('数据面地址与 LWT 应用共享主机名（Cookie 不按端口隔离），已拒绝打开；请配置独立主机名的 dataPlaneOrigin', 'err');
+    return false;
+  }
+  if (isLoopbackUrl(res.navigationUrl) && !isLoopbackUrl(location.origin)) {
+    cancelPopup(popup);
+    toast('数据面返回了仅本机可用的回环地址；请管理员配置可从客户端访问的 dataPlaneOrigin', 'err');
+    return false;
+  }
+  if (embedded) {
+    showOpenFallback({
+      title: 'proxy 会话已就绪',
+      description: '受 LWT 沙箱限制，请点击右侧按钮在新窗口打开 proxy 会话页面。',
+      url: res.navigationUrl
+    });
+    toast('proxy 会话已就绪，请点击按钮打开会话页面', '');
+    return true;
+  }
+  if (openInNewTab(res.navigationUrl, popup)) {
+    toast('已创建 proxy 会话', 'ok');
+    return true;
+  }
+  return false;
+}
+
+async function openSite(siteId, overrideChannel) {
+  const embedded = isEmbeddedInHost();
+  const popup = embedded ? null : reservePopup();
+  if (!embedded && !popup) {
+    toast('浏览器拦截了新窗口，请允许弹出窗口后重试', 'err');
+    return;
+  }
+  try {
+    const body = { siteId };
+    if (state.risk && state.risk.currentVersion) body.riskNoticeAckVersion = state.risk.currentVersion;
+    if (overrideChannel) body.overrideChannel = overrideChannel;
+    const res = await api('/sessions', { method: 'POST', body });
+    openReadySession(res, popup, embedded);
+    await loadAll();
+  } catch (err) {
+    cancelPopup(popup);
+    if (err.data && err.data.code === 'risk_notice_not_acknowledged') {
+      renderHeader();
+      toast('请先确认 L1.5 风险告知', 'err');
+      await loadAll();
+      return;
+    }
+    if (err.data && (err.data.code === 'data_plane_origin_unconfigured' || err.data.code === 'data_plane_origin_invalid')) {
+      toast(err.message || '请先配置 proxy 数据面外部 Origin', 'err');
+      await loadAll();
+      return;
+    }
+    toast(`打开失败：${err.message}`, 'err');
+  }
+}
+
+async function clearPersistentState(siteId) {
+  if (!window.confirm(`确认清除站点「${siteId}」的后端持久化登录态？这会断开该站点活跃会话并删除加密会话目录或浏览器 Profile 子目录。`)) return;
+  try {
+    const res = await api(`/sites/${encodeURIComponent(siteId)}/persistent-state`, { method: 'DELETE' });
+    toast(res.removed ? '持久化登录态已清除' : '目录已为空', 'ok');
+    await loadAll();
+  } catch (err) {
+    toast(`清除失败：${err.message}`, 'err');
+  }
+}
+
+/* ------------------------------ site drawer ------------------------------ */
+
+function openSiteDrawer(site) {
+  state.editingSiteId = site ? site.siteId : null;
+  $('site-form-title').textContent = site ? `编辑站点 · ${site.siteId}` : '新增站点';
+  $('f-siteId').value = site ? site.siteId : '';
+  $('f-siteId').disabled = Boolean(site);
+  $('f-name').value = site ? site.name || '' : '';
+  $('f-entryUrl').value = site ? site.entryUrl || '' : '';
+  $('f-authority').value = site ? site.authority || '' : '';
+  $('f-channel').value = site ? site.channel || 'proxy' : 'proxy';
+  $('f-persistence').value = site ? site.persistence || 'ephemeral' : 'ephemeral';
+  $('f-egressMode').value = site ? site.egressMode || 'public-only' : 'public-only';
+  $('f-fingerprintPresetId').value = site ? site.fingerprintPresetId || '' : '';
+  $('f-allowedResourceHosts').value = site && Array.isArray(site.allowedResourceHosts)
+    ? site.allowedResourceHosts.join(', ')
+    : '';
+  $('f-upstreamProxyUrl').value = site ? site.upstreamProxyUrl || '' : '';
+  $('f-enabled').checked = site ? site.enabled !== false : true;
+  $('site-backdrop').classList.remove('hidden');
+}
+
+function closeSiteDrawer() {
+  $('site-backdrop').classList.add('hidden');
+  state.editingSiteId = null;
+}
+
+async function saveSiteForm() {
+  const siteId = $('f-siteId').value.trim();
+  const body = {
+    siteId,
+    name: $('f-name').value.trim(),
+    entryUrl: $('f-entryUrl').value.trim(),
+    authority: $('f-authority').value.trim(),
+    channel: $('f-channel').value,
+    persistence: $('f-persistence').value,
+    egressMode: $('f-egressMode').value,
+    fingerprintPresetId: $('f-fingerprintPresetId').value,
+    allowedResourceHosts: $('f-allowedResourceHosts').value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean),
+    upstreamProxyUrl: $('f-upstreamProxyUrl').value.trim(),
+    enabled: $('f-enabled').checked
+  };
+  if (!body.authority) delete body.authority;
+  try {
+    if (state.editingSiteId) {
+      await api(`/sites/${encodeURIComponent(state.editingSiteId)}`, { method: 'PUT', body });
+    } else {
+      await api('/sites', { method: 'POST', body });
+    }
+    toast('站点已保存', 'ok');
+    closeSiteDrawer();
+    await loadAll();
+  } catch (err) {
+    toast(`保存失败：${err.message}`, 'err');
+  }
+}
+
+/* ----------------------------- preset drawer ----------------------------- */
+
+function fillPresetForm(preset) {
+  $('p-presetId').value = preset ? preset.presetId : '';
+  $('p-presetId').disabled = Boolean(preset);
+  $('p-name').value = preset ? preset.name || '' : '';
+  $('p-userAgent').value = preset ? preset.userAgent || '' : '';
+  $('p-secChUa').value = preset ? preset.secChUa || '' : '';
+  $('p-acceptLanguage').value = preset ? preset.acceptLanguage || '' : '';
+  $('p-timezone').value = preset ? preset.timezone || '' : 'Asia/Shanghai';
+  $('p-viewport').value = preset ? preset.viewport || '' : '1440x900';
+  $('p-antiAutomationFlags').checked = preset ? preset.antiAutomationFlags !== false : true;
+  $('p-blockWebRtcLeak').checked = preset ? preset.blockWebRtcLeak !== false : true;
+}
+
+async function savePresetForm() {
+  const presetId = $('p-presetId').value.trim();
+  if (!presetId) {
+    toast('presetId 必填', 'err');
+    return;
+  }
+  const body = {
+    presetId,
+    name: $('p-name').value.trim(),
+    userAgent: $('p-userAgent').value.trim(),
+    secChUa: $('p-secChUa').value.trim(),
+    acceptLanguage: $('p-acceptLanguage').value.trim(),
+    timezone: $('p-timezone').value.trim(),
+    viewport: $('p-viewport').value.trim(),
+    antiAutomationFlags: $('p-antiAutomationFlags').checked,
+    blockWebRtcLeak: $('p-blockWebRtcLeak').checked
+  };
+  try {
+    await api(`/presets/${encodeURIComponent(presetId)}`, { method: 'PUT', body });
+    toast('预设已保存', 'ok');
+    fillPresetForm(null);
+    await loadAll();
+  } catch (err) {
+    toast(`保存失败：${err.message}`, 'err');
+  }
+}
+
+async function deletePreset(presetId) {
+  if (!window.confirm(`确认删除指纹预设「${presetId}」？`)) return;
+  try {
+    await api(`/presets/${encodeURIComponent(presetId)}`, { method: 'DELETE' });
+    toast('预设已删除', 'ok');
+    await loadAll();
+  } catch (err) {
+    toast(`删除失败：${err.message}`, 'err');
+  }
+}
+
+/* --------------------------- diagnostics drawer --------------------------- */
+
+function openDiagnostics() {
+  renderDiagSessionOptions();
+  $('diag-list').innerHTML = '';
+  const enabled = state.debug && state.debug.enabled;
+  $('diag-hint').textContent = enabled
+    ? '仅当调试模式开启且未过 TTL 时可用。诊断输出永不包含查询串、Cookie、Authorization 或一次性票据明文。'
+    : '调试模式当前未开启，请先在顶部开启「调试」并在 TTL 内查看。诊断输出已脱敏。';
+  $('diag-backdrop').classList.remove('hidden');
+}
+
+async function loadDiagnostics() {
+  const sessionId = $('diag-session').value;
+  if (!sessionId) {
+    toast('没有可查看的活动会话', 'err');
+    return;
+  }
+  try {
+    const res = await api(`/sessions/${encodeURIComponent(sessionId)}/diagnostics`);
+    const list = res.diagnostics || [];
+    $('diag-list').innerHTML = list.length
+      ? list.map((entry) => `<div class="diag-item">${escapeHtml(JSON.stringify(entry))}</div>`).join('')
+      : '<div class="empty">暂无诊断记录</div>';
+  } catch (err) {
+    $('diag-list').innerHTML = '';
+    toast(`诊断加载失败：${err.message}`, 'err');
+  }
+}
+
+/* ---------------------------- switch confirmation ------------------------ */
+
+function openSwitchModal(sessionId, targetSiteId) {
+  state.switchSession = { sessionId, targetSiteId: targetSiteId || '' };
+  $('switch-session-id').value = sessionId;
+  $('switch-target-id').value = targetSiteId || '';
+  const targetSite = state.sites.find((site) => site.siteId === targetSiteId);
+  $('switch-target-name').textContent = targetSite
+    ? `目标站点：${targetSite.name || targetSite.siteId} · 通道 ${targetSite.channel} · 持久化 ${targetSite.persistence}`
+    : '';
+  $('switch-message').textContent = `会话 ${sessionId} 触发跨白名单站点跳转。确认后将隔离并关闭旧会话，再为目标站点创建全新会话；取消则保持原会话。`;
+  $('switch-backdrop').classList.remove('hidden');
+}
+
+function closeSwitchModal() {
+  $('switch-backdrop').classList.add('hidden');
+  state.switchSession = null;
+}
+
+async function confirmSwitch() {
+  const sessionId = $('switch-session-id').value.trim();
+  const targetSiteId = $('switch-target-id').value.trim();
+  if (!sessionId || !targetSiteId) {
+    toast('缺少会话或目标站点', 'err');
+    return;
+  }
+  const embedded = isEmbeddedInHost();
+  const popup = embedded ? null : reservePopup();
+  if (!embedded && !popup) {
+    toast('浏览器拦截了新窗口，请允许弹出窗口后重试', 'err');
+    return;
+  }
+  try {
+    const body = { targetSiteId };
+    if (state.risk && state.risk.currentVersion) body.riskNoticeAckVersion = state.risk.currentVersion;
+    const res = await api(`/sessions/${encodeURIComponent(sessionId)}/switch-confirm`, { method: 'POST', body });
+    closeSwitchModal();
+    const opened = openReadySession(res, popup, embedded);
+    if (opened && !embedded) toast('已确认切换并隔离旧会话', 'ok');
+    await loadAll();
+  } catch (err) {
+    cancelPopup(popup);
+    toast(`切换失败：${err.message}`, 'err');
+  }
+}
+
+/* --------------------------- interactive preview --------------------------- */
+const PV_MAX = {
+  messageJson: 4096,
+  modelJson: 260000,
+  payloadKeys: 8,
+  formValue: 120,
+  formTotal: 300,
+  base64Len: 900000
+};
+const PV_SAFE_MSG_ID = /^a-[0-9]{1,6}$/;
+const PV_SAFE_ACTION_ID = /^[a-z0-9-]{1,32}$/;
+const PV_SAFE_ACTION = /^[a-z][a-z0-9-]{0,31}$/;
+const PV_SAFE_PAGE = /^page-[0-9]{1,5}$/;
+const PV_SAFE_LINK = /^l-[0-9]{1,4}$/;
+const PV_SAFE_RESOURCE = /^r-[0-9]{1,4}$/;
+const PV_SAFE_FORM = /^f-[0-9]{1,3}$/;
+const PV_SAFE_FIELD = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+const PV_SAFE_TEXT = /^[^\x00-\x1f\x7f]*$/;
+const PV_MIME_OK = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const PV_BASE64_RE = /^[A-Za-z0-9+/=]{1,900000}$/;
+
+function pvEl(id) { return document.getElementById(id); }
+function pvIsPlain(value) { return !!value && Object.prototype.toString.call(value) === '[object Object]'; }
+function pvSafeJson(value) { try { return JSON.stringify(value); } catch (_) { return null; } }
+function pvSafeError(err) {
+  const raw = (err && err.data && (err.data.code || err.data.error)) || (err && err.code) || (err && err.message) || '';
+  return /^[a-z0-9_]{1,48}$/i.test(String(raw)) ? String(raw) : 'preview_error';
+}
+function pvRandomNonce() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (const b of bytes) out += b.toString(16).padStart(2, '0');
+  return out;
+}
+function pvPageModel(page) {
+  return { pageId: page.pageId, title: page.title, nodes: page.nodes };
+}
+function pvSetBusy(busy) {
+  const p = state.preview;
+  if (!p) return;
+  p.busy = Boolean(busy);
+  const back = pvEl('preview-back');
+  if (back) back.disabled = p.busy || !(p.current && p.current.canGoBack);
+}
+function pvUpdateChrome(page) {
+  const p = state.preview;
+  if (!p || !page) return;
+  p.current = page;
+  const card = pvEl('preview-card');
+  if (card) {
+    card.dataset.upstream = page.upstream && page.upstream.host ? page.upstream.host : '';
+    card.dataset.path = page.upstream && page.upstream.path ? page.upstream.path : '';
+    card.dataset.http = String(page.status || '');
+    card.dataset.session = page.session && page.session.state ? page.session.state : '';
+  }
+  if (pvEl('status-upstream')) pvEl('status-upstream').textContent = (page.upstream && page.upstream.host) || '-';
+  if (pvEl('status-path')) pvEl('status-path').textContent = (page.upstream && page.upstream.path) || '-';
+  if (pvEl('status-http')) pvEl('status-http').textContent = String(page.status || '-');
+  if (pvEl('status-session')) pvEl('status-session').textContent = page.session ? `${page.session.state} · cookies=${page.session.cookieCount}` : '-';
+  if (pvEl('preview-label')) pvEl('preview-label').textContent = `${page.title || '页面'} · ${(page.upstream && page.upstream.host) || ''}${(page.upstream && page.upstream.path) || ''}`;
+  const back = pvEl('preview-back');
+  if (back) back.disabled = p.busy || !page.canGoBack;
+}
+
+function pvChildSkeleton() {
+  const nonce = pvRandomNonce();
+  const childSource = pvChildRuntime.toString().replace(/<\/script/gi, '<\\/script');
+  const csp = [
+    "default-src 'none'",
+    "script-src 'nonce-" + nonce + "'",
+    "style-src 'nonce-" + nonce + "'",
+    "img-src data:",
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'",
+    "object-src 'none'"
+  ].join('; ');
+  return '<!doctype html><html><head><meta charset="utf-8">'
+    + '<meta http-equiv="Content-Security-Policy" content="' + csp + '">'
+    + '<meta name="referrer" content="no-referrer">'
+    + '<style nonce="' + nonce + '">'
+    + 'html,body{margin:0;padding:0;background:#ffffff;color:#1f2937;font-family:"Segoe UI",system-ui,sans-serif;}'
+    + '*{box-sizing:border-box;}'
+    + '#lwt-preview-root{padding:16px 18px 22px;font-size:14px;line-height:1.55;overflow-wrap:anywhere;}'
+    + 'h1{font-size:24px;line-height:1.2;margin:0 0 10px;padding-bottom:6px;border-bottom:1px solid #e5e7eb;color:#111827;}'
+    + 'h2{font-size:18px;line-height:1.25;margin:16px 0 8px;color:#111827;}'
+    + 'h3,h4,h5,h6{font-size:15px;margin:12px 0 6px;color:#111827;}'
+    + 'p{margin:0 0 10px;} ul,ol{margin:0 0 10px;padding-left:22px;} li{margin:2px 0;}'
+    + 'a[role="link"]{color:#1d4ed8;text-decoration:underline;cursor:pointer;}'
+    + 'a[role="link"]:hover{color:#1e40af;}'
+    + 'img.real-image{display:block;max-width:100%;height:auto;margin:8px 0 12px;border:1px solid #d1d5db;border-radius:6px;background:#f3f4f6;}'
+    + 'form.real-form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 14px;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;}'
+    + 'form.real-form input,form.real-form textarea{flex:1 1 220px;min-width:160px;padding:8px 10px;border:1px solid #94a3b8;border-radius:7px;font:inherit;color:#0f172a;background:#ffffff;}'
+    + 'form.real-form button{padding:8px 14px;border:0;border-radius:7px;background:#1d4ed8;color:#ffffff;font:inherit;font-weight:600;cursor:pointer;}'
+    + 'form.real-form[aria-busy="true"]{opacity:.65;pointer-events:none;}'
+    + 'form.real-form button[disabled]{cursor:default;background:#64748b;}'
+    + 'div.real-notice{margin:0 0 12px;padding:10px 12px;border:1px solid #f59e0b;border-radius:8px;background:#fffbeb;color:#78350f;font-size:13px;line-height:1.5;}'
+    + 'div.real-notice strong{display:block;margin-bottom:4px;color:#92400e;}'
+    + 'div.real-notice[data-kind="error"]{border-color:#fca5a5;background:#fef2f2;color:#7f1d1d;}'
+    + 'div.real-notice[data-kind="error"] strong{color:#991b1b;}'
+    + 'table{border-collapse:collapse;width:100%;margin:8px 0 12px;font-size:13px;} th,td{border:1px solid #e5e7eb;padding:5px 7px;vertical-align:top;text-align:left;}'
+    + 'th{background:#f3f4f6;} pre,code{font-family:Consolas,"Courier New",monospace;font-size:12px;background:#f8fafc;} pre{padding:8px;overflow:auto;border-radius:6px;}'
+    + 'blockquote{margin:8px 0;padding:4px 10px;border-left:3px solid #cbd5e1;color:#374151;}'
+    + 'figure{margin:8px 0;} figcaption{font-size:12px;color:#4b5563;}'
+    + '</style>'
+    + '<style id="lwt-preview-page-style" nonce="' + nonce + '"></style>'
+    + '</head><body><div id="lwt-preview-root"></div>'
+    + '<script nonce="' + nonce + '">(' + childSource + ')();' + '<' + '/script>'
+    + '</body></html>';
+}
+
+/* Child runtime: runs inside the opaque sandbox iframe with nonce CSP. */
+function pvChildRuntime() {
+  'use strict';
+  const root = document.getElementById('lwt-preview-root');
+  const pageStyle = document.getElementById('lwt-preview-page-style');
+  const MAX_NODES = 320;
+  const SAFE_PAGE = /^page-[0-9]{1,5}$/;
+  const SAFE_LINK = /^l-[0-9]{1,4}$/;
+  const SAFE_RESOURCE = /^r-[0-9]{1,4}$/;
+  const SAFE_FORM = /^f-[0-9]{1,3}$/;
+  const SAFE_FIELD = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+  const SAFE_BASE64 = /^[A-Za-z0-9+/=]{1,900000}$/;
+  const SAFE_TEXT = /^[^\x00-\x1f\x7f]*$/;
+  const CHILD_TAGS = new Set([
+    'main', 'header', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'li',
+    'table', 'thead', 'tbody', 'tr', 'th', 'td', 'strong', 'em', 'b', 'i', 'code', 'pre',
+    'blockquote', 'div', 'span', 'a', 'form', 'label', 'input', 'textarea', 'button', 'img',
+    'output', 'br', 'hr', 'sup', 'sub', 'figure', 'figcaption', 'dl', 'dt', 'dd'
+  ]);
+  const MIME_OK = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+  const state = {
+    port: null, seq: 0, pending: new Map(), pageId: null, pageTitle: null,
+    renderedNodes: 0, modelRejections: 0, formResultText: '', resources: {},
+    violations: [], messagesFromParent: 0, invalidParentMessages: 0, lastActionError: null,
+    notice: null, formBusy: false
+  };
+  window.addEventListener('securitypolicyviolation', (event) => {
+    if (state.violations.length >= 12) return;
+    let blocked = String(event.blockedURI || '');
+    try { if (/^https?:\/\//i.test(blocked)) blocked = new URL(blocked).pathname; } catch (_) {}
+    state.violations.push({
+      directive: String(event.effectiveDirective || event.violatedDirective || ''),
+      blocked: blocked.slice(0, 80),
+      disposition: String(event.disposition || '')
+    });
+  });
+  function isPlainObject(value) { return !!value && Object.prototype.toString.call(value) === '[object Object]'; }
+  function errorName(err) {
+    if (!err) return 'Error';
+    const code = String(err.code || '').trim();
+    if (/^[a-z0-9_]{1,48}$/i.test(code)) return code;
+    const message = String(err.message || '').trim();
+    if (/^[a-z0-9_]{1,48}$/i.test(message)) return message;
+    return err.name ? String(err.name) : 'Error';
+  }
+  function postRaw(message) {
+    if (!state.port) return false;
+    try { state.port.postMessage(message); return true; } catch (_) { return false; }
+  }
+  function request(action, payload) {
+    return new Promise((resolve, reject) => {
+      if (!state.port) { reject(new Error('no_port')); return; }
+      const id = 'a-' + (++state.seq);
+      const timer = setTimeout(() => { state.pending.delete(id); reject(new Error('broker_timeout')); }, 25000);
+      state.pending.set(id, { resolve, reject, timer, action });
+      state.port.postMessage({ type: 'action', id, action, payload: payload || {} });
+    });
+  }
+  function normalizeNotice(input) {
+    if (!isPlainObject(input)) return null;
+    const kind = input.kind === 'verification' ? 'verification' : (input.kind === 'error' ? 'error' : 'info');
+    const title = typeof input.title === 'string' ? input.title.slice(0, 120) : '';
+    const detail = typeof input.detail === 'string' ? input.detail.slice(0, 500) : '';
+    if (!title && !detail) return null;
+    const reason = typeof input.reason === 'string' && /^[a-z0-9_]{1,48}$/i.test(input.reason) ? input.reason : '';
+    const blockedHost = typeof input.blockedHost === 'string' && /^[a-z0-9.-]{1,253}$/.test(input.blockedHost) ? input.blockedHost : '';
+    const querySummary = typeof input.querySummary === 'string' ? input.querySummary.slice(0, 160) : '';
+    return { kind: kind, title: title, detail: detail, reason: reason, blockedHost: blockedHost, querySummary: querySummary };
+  }
+  function renderNotice() {
+    const old = document.getElementById('lwt-preview-notice');
+    if (old) old.remove();
+    const notice = state.notice;
+    if (!notice) return;
+    const box = document.createElement('div');
+    box.id = 'lwt-preview-notice';
+    box.className = 'real-notice';
+    box.setAttribute('role', 'status');
+    box.dataset.kind = notice.kind;
+    if (notice.reason) box.dataset.reason = notice.reason;
+    const title = document.createElement('strong');
+    title.textContent = notice.title;
+    box.appendChild(title);
+    const detail = document.createElement('div');
+    detail.textContent = notice.detail + (notice.querySummary ? ' 已保留搜索词：' + notice.querySummary : '');
+    box.appendChild(detail);
+    root.insertBefore(box, root.firstChild);
+  }
+  function setNotice(input) {
+    state.notice = normalizeNotice(input);
+    renderNotice();
+  }
+  function friendlyError(code) {
+    const c = String(code || 'preview_error');
+    if (c === 'upstream_timeout' || c === 'broker_timeout') return { title: '请求超时', detail: '站点响应超时，当前页面和搜索词已保留，可稍后重试（' + c + '）。' };
+    if (c === 'preview_busy') return { title: '预览正忙', detail: '上一个请求仍在处理中，请稍候重试。' };
+    if (c === 'session_inactive' || c === 'preview_closed') return { title: '预览会话已结束', detail: '请关闭后重新打开交互预览。' };
+    return { title: '请求未完成', detail: '当前页面和搜索词已保留，可重试（' + c + '）。' };
+  }
+  function formQuerySummary(form) {
+    const parts = [];
+    for (const field of Array.from(form.querySelectorAll('input[name], textarea[name]'))) {
+      if (field.tagName !== 'INPUT' && field.tagName !== 'TEXTAREA') continue;
+      const val = String(field.value || '').replace(/\s+/g, ' ').trim();
+      if (val) parts.push(val.slice(0, 80));
+      if (parts.length >= 2) break;
+    }
+    return parts.join(' / ');
+  }
+  function handleParentMessage(message) {
+    state.messagesFromParent += 1;
+    if (!isPlainObject(message)) { state.invalidParentMessages += 1; return; }
+    if (message.type === 'page') {
+      if (typeof message.pageId === 'string' && SAFE_PAGE.test(message.pageId) && isPlainObject(message.model)) renderModel(message.model);
+      else state.invalidParentMessages += 1;
+      return;
+    }
+    if (message.type === 'action-result') {
+      if (typeof message.id !== 'string' || !state.pending.has(message.id)) { state.invalidParentMessages += 1; return; }
+      const pending = state.pending.get(message.id);
+      clearTimeout(pending.timer);
+      state.pending.delete(message.id);
+      if (message.ok !== true) {
+        state.lastActionError = typeof message.error === 'string' ? message.error.slice(0, 48) : 'broker_error';
+        const failure = new Error(state.lastActionError);
+        failure.code = state.lastActionError;
+        pending.reject(failure);
+        return;
+      }
+      pending.resolve(message.data);
+      return;
+    }
+    state.invalidParentMessages += 1;
+  }
+  function makeEl(tag, attrs, children) {
+    if (!CHILD_TAGS.has(tag)) { state.modelRejections += 1; return null; }
+    const node = document.createElement(tag);
+    for (const key of Object.keys(attrs || {}).slice(0, 12)) {
+      const value = attrs[key];
+      if (value === undefined || value === null) continue;
+      if (key === 'class') {
+        if (typeof value === 'string' && /^[a-z0-9 _-]{1,60}$/.test(value)) node.className = value;
+        else state.modelRejections += 1;
+      } else if (tag === 'input') {
+        if (key === 'type') { if (['text', 'search', 'email'].includes(value)) node.setAttribute('type', value); else state.modelRejections += 1; }
+        else if (key === 'name') { if (typeof value === 'string' && SAFE_FIELD.test(value)) node.setAttribute('name', value); else state.modelRejections += 1; }
+        else if (key === 'placeholder') { if (typeof value === 'string') node.setAttribute('placeholder', value.slice(0, 80)); }
+        else if (key === 'maxlength') { if (/^\d{1,3}$/.test(String(value))) node.setAttribute('maxlength', String(value)); }
+        else if (key === 'required') { if (value === true) node.setAttribute('required', ''); }
+        else state.modelRejections += 1;
+      } else if (tag === 'textarea') {
+        if (key === 'name') { if (typeof value === 'string' && SAFE_FIELD.test(value)) node.setAttribute('name', value); else state.modelRejections += 1; }
+        else if (key === 'placeholder') { if (typeof value === 'string') node.setAttribute('placeholder', value.slice(0, 80)); }
+        else if (key === 'maxlength') { if (/^\d{1,3}$/.test(String(value))) node.setAttribute('maxlength', String(value)); }
+        else if (key === 'rows') { node.setAttribute('rows', String(value).slice(0, 2)); }
+        else state.modelRejections += 1;
+      } else if (tag === 'button') {
+        if (key === 'type') { if (value === 'submit') node.setAttribute('type', 'submit'); else state.modelRejections += 1; }
+        else state.modelRejections += 1;
+      } else if (key === 'data-result') {
+        if (typeof value === 'string') node.setAttribute('data-result', value.slice(0, 40));
+      } else if (key === 'for') {
+        if (typeof value === 'string') node.setAttribute('for', value.slice(0, 60));
+      } else {
+        state.modelRejections += 1;
+      }
+    }
+    for (const child of children || []) addChild(node, child);
+    return node;
+  }
+  function addChild(parent, node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.t === 'text') {
+      if (typeof node.text === 'string') parent.appendChild(document.createTextNode(node.text));
+      return;
+    }
+    if (node.t === 'img') {
+      const attrs = node.attrs || {};
+      const resourceId = attrs.resourceId;
+      if (typeof resourceId !== 'string' || !SAFE_RESOURCE.test(resourceId)) { state.modelRejections += 1; return; }
+      const img = document.createElement('img');
+      if (typeof attrs.alt === 'string') img.alt = attrs.alt.slice(0, 120);
+      if (typeof attrs.width === 'number' && attrs.width > 0) img.width = attrs.width;
+      if (typeof attrs.height === 'number' && attrs.height > 0) img.height = attrs.height;
+      if (typeof attrs.class === 'string' && /^[a-z0-9 _-]{1,60}$/.test(attrs.class)) img.className = attrs.class;
+      img.dataset.resource = resourceId;
+      img.dataset.state = 'pending';
+      parent.appendChild(img);
+      loadResource(img, resourceId);
+      return;
+    }
+    if (node.t === 'a') {
+      const linkId = node.linkId;
+      if (typeof linkId !== 'string' || !SAFE_LINK.test(linkId)) { state.modelRejections += 1; return; }
+      const a = document.createElement('a');
+      a.setAttribute('role', 'link');
+      a.tabIndex = 0;
+      a.dataset.link = linkId;
+      if (node.attrs && typeof node.attrs.class === 'string' && /^[a-z0-9 _-]{1,60}$/.test(node.attrs.class)) a.className = node.attrs.class;
+      for (const child of node.children || []) addChild(a, child);
+      const go = (event) => {
+        event.preventDefault();
+        if (a.dataset.busy === '1') return;
+        a.dataset.busy = '1';
+        navigateTo(linkId).finally(() => { delete a.dataset.busy; });
+      };
+      a.addEventListener('click', go);
+      a.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); go(event); }
+      });
+      parent.appendChild(a);
+      return;
+    }
+    if (node.t === 'form') {
+      const formId = node.formId;
+      if (typeof formId !== 'string' || !SAFE_FORM.test(formId)) { state.modelRejections += 1; return; }
+      const form = document.createElement('form');
+      form.dataset.form = formId;
+      if (node.attrs && typeof node.attrs.class === 'string' && /^[a-z0-9 _-]{1,60}$/.test(node.attrs.class)) form.className = node.attrs.class;
+      for (const child of node.children || []) addChild(form, child);
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        submitForm(form, formId);
+      });
+      form.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        const target = event.target;
+        if (!target || target.tagName !== 'INPUT') return;
+        event.preventDefault();
+        submitForm(form, formId);
+      });
+      parent.appendChild(form);
+      return;
+    }
+    if (node.t === 'el') {
+      const childEl = makeEl(node.tag, node.attrs, node.children);
+      if (childEl) parent.appendChild(childEl);
+      return;
+    }
+    state.modelRejections += 1;
+  }
+  function countNodes(list) {
+    let n = 0;
+    for (const node of list || []) {
+      n += 1;
+      if (node && Array.isArray(node.children)) n += countNodes(node.children);
+    }
+    return n;
+  }
+  function renderModel(model) {
+    state.messagesFromParent += 1;
+    if (!isPlainObject(model) || typeof model.pageId !== 'string' || !SAFE_PAGE.test(model.pageId) || typeof model.title !== 'string' || !Array.isArray(model.nodes)) {
+      state.modelRejections += 1;
+      return;
+    }
+    state.notice = null;
+    root.textContent = '';
+    state.pageId = model.pageId;
+    state.pageTitle = model.title.slice(0, 120);
+    document.title = state.pageTitle;
+    let css = typeof model.css === 'string' ? model.css.slice(0, 12000) : '';
+    if (/url\s*\(|@import|expression\s*\(|javascript:/i.test(css)) { state.modelRejections += 1; css = ''; }
+    pageStyle.textContent = css;
+    state.renderedNodes = 0;
+    for (const node of model.nodes.slice(0, MAX_NODES)) addChild(root, node);
+    state.renderedNodes = Math.min(countNodes(model.nodes), MAX_NODES);
+  }
+  async function navigateTo(linkId) {
+    if (!SAFE_LINK.test(linkId)) return;
+    try {
+      const data = await request('navigate', { linkId });
+      if (isPlainObject(data) && typeof data.pageId === 'string' && isPlainObject(data.model)) renderModel(data.model);
+      else state.modelRejections += 1;
+    } catch (err) {
+      const code = errorName(err);
+      state.lastActionError = code;
+      const msg = friendlyError(code);
+      setNotice({ kind: 'error', title: '链接打开失败：' + msg.title, detail: msg.detail });
+    }
+  }
+  async function submitForm(form, formId) {
+    if (!form || form.dataset.busy === '1') return;
+    const values = {};
+    const fields = form.querySelectorAll('input[name], textarea[name]');
+    if (fields.length > 4) { state.lastActionError = 'too_many_fields'; return; }
+    for (const field of Array.from(fields)) {
+      const name = field.getAttribute('name') || '';
+      if (!SAFE_FIELD.test(name)) continue;
+      const val = String(field.value || '');
+      if (val.length > 120) {
+        state.lastActionError = 'field_too_long';
+        const msg = friendlyError('field_too_long');
+        setNotice({ kind: 'error', title: '输入内容无效：' + msg.title, detail: msg.detail });
+        return;
+      }
+      if (!SAFE_TEXT.test(val)) {
+        state.lastActionError = 'field_invalid';
+        const msg = friendlyError('field_invalid');
+        setNotice({ kind: 'error', title: '输入内容无效：' + msg.title, detail: msg.detail });
+        return;
+      }
+      values[name] = val;
+    }
+    const querySummary = formQuerySummary(form);
+    const buttons = Array.from(form.querySelectorAll('button[type="submit"], button'));
+    form.dataset.busy = '1';
+    form.setAttribute('aria-busy', 'true');
+    state.formBusy = true;
+    for (const b of buttons) b.disabled = true;
+    setNotice({ kind: 'info', title: '正在提交搜索…', detail: '预览通过服务端转发请求，请稍候。', querySummary: querySummary });
+    try {
+      const data = await request('submit-form', { formId, values });
+      if (isPlainObject(data) && data.blocked === true) {
+        const info = isPlainObject(data.form) ? data.form : {};
+        const reason = typeof info.reason === 'string' && /^[a-z0-9_]{1,48}$/i.test(info.reason) ? info.reason : 'external_redirect_blocked';
+        const blockedHost = typeof info.blockedHost === 'string' && /^[a-z0-9.-]{1,253}$/.test(info.blockedHost) ? info.blockedHost : '';
+        const summary = isPlainObject(data.result) && typeof data.result.summary === 'string' ? data.result.summary.slice(0, 500) : '';
+        state.lastActionError = reason;
+        state.formResultText = summary;
+        const detail = reason === 'verification_required'
+          ? '目标站点要求人机/安全验证' + (blockedHost ? '（' + blockedHost + '）' : '') + '，预览已阻止跟随验证页，未获得搜索结果。'
+          : '目标站点跳转到未授权的外部页面' + (blockedHost ? '（' + blockedHost + '）' : '') + '（通常为安全校验），预览已阻止跟随，未获得搜索结果。';
+        setNotice({
+          kind: 'verification',
+          reason: reason,
+          blockedHost: blockedHost,
+          title: '搜索未完成：站点要求验证',
+          detail: detail + ' 可修改关键词后重试；或关闭预览，使用控制台「转真浏览器打开」在官方站点自行完成验证（不发送任何 LWT 凭据）。',
+          querySummary: querySummary
+        });
+        return;
+      }
+      if (!isPlainObject(data) || data.formId !== formId || !isPlainObject(data.result) || typeof data.result.summary !== 'string') {
+        state.modelRejections += 1;
+        setNotice({ kind: 'error', title: '响应无效', detail: '预览服务返回了无法识别的结果，当前页面和搜索词已保留。', querySummary: querySummary });
+        return;
+      }
+      if (isPlainObject(data.page) && isPlainObject(data.page.model)) renderModel(data.page.model);
+      state.formResultText = data.result.summary.slice(0, 500);
+    } catch (err) {
+      const code = errorName(err);
+      state.lastActionError = code;
+      const msg = friendlyError(code);
+      setNotice({ kind: 'error', title: '搜索未完成：' + msg.title, detail: msg.detail, querySummary: querySummary });
+    } finally {
+      state.formBusy = false;
+      delete form.dataset.busy;
+      form.removeAttribute('aria-busy');
+      for (const b of buttons) b.disabled = false;
+    }
+  }
+  async function loadResource(img, resourceId) {
+    try {
+      const data = await request('resource-request', { resourceId });
+      if (!isPlainObject(data) || data.resourceId !== resourceId || !MIME_OK.has(data.mime) || typeof data.base64 !== 'string' || !SAFE_BASE64.test(data.base64)) {
+        img.dataset.state = 'rejected';
+        state.modelRejections += 1;
+        return;
+      }
+      img.addEventListener('load', () => {
+        img.dataset.state = 'loaded';
+        img.dataset.loaded = '1';
+        state.resources[resourceId] = { loaded: true, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight, mime: data.mime, base64Bytes: data.base64.length };
+      }, { once: true });
+      img.addEventListener('error', () => {
+        img.dataset.state = 'error';
+        img.dataset.loaded = '0';
+        state.resources[resourceId] = { loaded: false };
+      }, { once: true });
+      img.src = 'data:' + data.mime + ';base64,' + data.base64;
+    } catch (err) {
+      img.dataset.state = 'rejected';
+      state.resources[resourceId] = { loaded: false, error: errorName(err) };
+    }
+  }
+  window.addEventListener('message', function onWindowMessage(event) {
+    if (event.source !== window.parent) return;
+    if (!isPlainObject(event.data) || event.data.type !== 'lwt-preview-init') return;
+    if (!event.ports || event.ports.length !== 1) return;
+    window.removeEventListener('message', onWindowMessage);
+    state.port = event.ports[0];
+    state.port.onmessage = (portEvent) => handleParentMessage(portEvent.data);
+    state.port.start();
+    postRaw({ type: 'broker-ready' });
+  });
+  window.parent.postMessage({ type: 'lwt-preview-ready' }, '*');
+  window.__LWT_PREVIEW_CHILD__ = {
+    snapshot: function () {
+      const text = String(root.textContent || '').replace(/\s+/g, ' ').trim();
+      return {
+        windowOrigin: String(window.origin),
+        locationOrigin: String(location.origin),
+        pageId: state.pageId,
+        pageTitle: state.pageTitle,
+        renderedNodes: state.renderedNodes,
+        modelRejections: state.modelRejections,
+        scriptsInDom: document.querySelectorAll('script').length,
+        formResultText: state.formResultText,
+        notice: state.notice,
+        formBusy: state.formBusy,
+        resources: state.resources,
+        cspViolations: state.violations.slice(0, 12),
+        invalidParentMessages: state.invalidParentMessages,
+        messagesFromParent: state.messagesFromParent,
+        lastActionError: state.lastActionError,
+        textLength: text.length,
+        textSample: text.slice(0, 500),
+        rootText: text.slice(0, 6000)
+      };
+    },
+    sendRaw: function (message) { return postRaw(message); }
+  };
+}
+
+function pvSendActionError(id, action, error, extraCounter) {
+  const p = state.preview;
+  if (!p) return;
+  p.counters.actionsRejected += 1;
+  if (extraCounter && p.counters[extraCounter] !== undefined) p.counters[extraCounter] += 1;
+  const safeAction = typeof action === 'string' && PV_SAFE_ACTION.test(action) ? action : 'unknown';
+  p.lastError = { id: typeof id === 'string' && PV_SAFE_ACTION_ID.test(id) ? id : null, action: safeAction, error };
+  if (typeof id === 'string' && PV_SAFE_ACTION_ID.test(id) && p.port) {
+    try { p.port.postMessage({ type: 'action-result', id, ok: false, action: safeAction, error }); } catch (_) {}
+  }
+}
+
+async function pvCallAction(body) {
+  const p = state.preview;
+  if (!p) throw new Error('preview_closed');
+  return api(`/previews/${encodeURIComponent(p.previewId)}/actions`, { method: 'POST', body });
+}
+
+async function pvHandleAction(message) {
+  const p = state.preview;
+  if (!p || !p.port) return;
+  const id = message.id;
+  const action = message.action;
+  const payload = message.payload === undefined ? {} : message.payload;
+  const raw = pvSafeJson({ id, action, payload });
+  if (!raw) return pvSendActionError(id, action, 'invalid_message', 'invalidMessages');
+  if (raw.length > PV_MAX.messageJson) return pvSendActionError(id, action, 'payload_too_large');
+  if (typeof id !== 'string' || !PV_SAFE_MSG_ID.test(id)) return pvSendActionError(null, action, 'invalid_id', 'invalidMessages');
+  if (typeof action !== 'string' || !PV_SAFE_ACTION.test(action)) return pvSendActionError(id, action, 'invalid_action', 'invalidMessages');
+  if (!pvIsPlain(payload) || Object.keys(payload).length > PV_MAX.payloadKeys) return pvSendActionError(id, action, 'invalid_payload', 'invalidMessages');
+  if (p.busy) return pvSendActionError(id, action, 'preview_busy');
+  const pageId = p.current && p.current.pageId;
+
+  if (action === 'navigate') {
+    const keys = Object.keys(payload);
+    if (keys.length !== 1 || keys[0] !== 'linkId' || typeof payload.linkId !== 'string' || !PV_SAFE_LINK.test(payload.linkId)) {
+      return pvSendActionError(id, action, 'link_not_allowed');
+    }
+    pvSetBusy(true);
+    try {
+      const res = await pvCallAction({ action: 'navigate', pageId, linkId: payload.linkId });
+      if (!pvIsPlain(res.page) || !PV_SAFE_PAGE.test(res.page.pageId || '')) throw new Error('model_rejected');
+      pvSetBusy(false);
+      pvUpdateChrome(res.page);
+      p.counters.actionsAllowed += 1;
+      p.lastAction = { id, action, linkId: payload.linkId, host: res.page.upstream.host, path: res.page.upstream.path };
+      p.port.postMessage({ type: 'action-result', id, ok: true, action, data: { pageId: res.page.pageId, model: pvPageModel(res.page) } });
+    } catch (err) {
+      pvSetBusy(false);
+      pvSendActionError(id, action, pvSafeError(err));
+    }
+    return;
+  }
+  if (action === 'resource-request') {
+    const keys = Object.keys(payload);
+    if (keys.length !== 1 || keys[0] !== 'resourceId' || typeof payload.resourceId !== 'string' || !PV_SAFE_RESOURCE.test(payload.resourceId)) {
+      p.counters.resourcesRejected += 1;
+      return pvSendActionError(id, action, 'resource_not_allowed');
+    }
+    try {
+      const res = await pvCallAction({ action: 'resource-request', pageId, resourceId: payload.resourceId });
+      const resource = res.resource;
+      if (!pvIsPlain(resource) || resource.resourceId !== payload.resourceId || !PV_MIME_OK.has(resource.mime)
+        || typeof resource.base64 !== 'string' || resource.base64.length === 0 || resource.base64.length > PV_MAX.base64Len || !PV_BASE64_RE.test(resource.base64)) {
+        p.counters.resourcesRejected += 1;
+        return pvSendActionError(id, action, 'resource_rejected');
+      }
+      p.counters.resourcesAllowed += 1;
+      p.counters.actionsAllowed += 1;
+      p.lastResource = { resourceId: payload.resourceId, host: resource.upstream.host, path: resource.upstream.path, status: resource.status, bytes: resource.bytes, mime: resource.mime };
+      if (pvEl('status-resource')) pvEl('status-resource').textContent = `#${payload.resourceId} ${resource.bytes}B ${resource.mime} · ${resource.upstream.host}`;
+      const card = pvEl('preview-card');
+      if (card) card.dataset.resource = `granted:${resource.bytes}:${resource.mime}:${resource.upstream.host}`;
+      p.port.postMessage({ type: 'action-result', id, ok: true, action, data: { resourceId: payload.resourceId, mime: resource.mime, base64: resource.base64 } });
+    } catch (err) {
+      p.counters.resourcesRejected += 1;
+      pvSendActionError(id, action, pvSafeError(err));
+    }
+    return;
+  }
+  if (action === 'submit-form') {
+    const keys = Object.keys(payload);
+    if (keys.length !== 2 || !keys.includes('formId') || !keys.includes('values')) return pvSendActionError(id, action, 'invalid_payload', 'invalidMessages');
+    if (typeof payload.formId !== 'string' || !PV_SAFE_FORM.test(payload.formId)) {
+      p.counters.formsRejected += 1;
+      return pvSendActionError(id, action, 'form_not_allowed');
+    }
+    const values = payload.values;
+    if (!pvIsPlain(values) || Object.keys(values).length > PV_MAX.payloadKeys) {
+      p.counters.formsRejected += 1;
+      return pvSendActionError(id, action, 'invalid_values', 'invalidMessages');
+    }
+    const clean = {};
+    let total = 0;
+    for (const key of Object.keys(values)) {
+      if (!PV_SAFE_FIELD.test(key)) { p.counters.formsRejected += 1; return pvSendActionError(id, action, 'field_not_allowed'); }
+      const val = values[key];
+      if (typeof val !== 'string') { p.counters.formsRejected += 1; return pvSendActionError(id, action, 'field_invalid'); }
+      if (val.length > PV_MAX.formValue || !PV_SAFE_TEXT.test(val)) { p.counters.formsRejected += 1; return pvSendActionError(id, action, 'field_invalid'); }
+      clean[key] = val;
+      total += val.length;
+    }
+    if (total > PV_MAX.formTotal) { p.counters.formsRejected += 1; return pvSendActionError(id, action, 'payload_too_large'); }
+    pvSetBusy(true);
+    try {
+      const res = await pvCallAction({ action: 'submit-form', pageId, formId: payload.formId, values: clean });
+      if (res && res.blocked === true) {
+        if (!pvIsPlain(res.form) || res.form.blocked !== true) throw new Error('model_rejected');
+        const reason = typeof res.form.reason === 'string' && /^[a-z0-9_]{1,48}$/i.test(res.form.reason) ? res.form.reason : 'external_redirect_blocked';
+        const blockedHost = typeof res.form.blockedHost === 'string' && /^[a-z0-9.-]{1,253}$/.test(res.form.blockedHost) ? res.form.blockedHost : '';
+        const queryFields = Array.isArray(res.form.queryFields)
+          ? res.form.queryFields.filter((f) => typeof f === 'string' && PV_SAFE_FIELD.test(f)).slice(0, PV_MAX.payloadKeys)
+          : [];
+        const summary = `站点要求验证或跳转外部校验页${blockedHost ? '（' + blockedHost + '）' : ''}，预览已阻止跟随；未获得搜索结果，搜索词已保留`;
+        pvSetBusy(false);
+        p.formSequence = (p.formSequence || 0) + 1;
+        p.lastSubmission = {
+          formId: payload.formId, method: 'GET', blocked: true, reason, blockedHost,
+          queryFields, inputEchoMatched: false, status: null, host: blockedHost || null, path: null, summary
+        };
+        p.counters.formsBlocked = (p.counters.formsBlocked || 0) + 1;
+        if (pvEl('status-form')) pvEl('status-form').textContent = `blocked · ${reason}${blockedHost ? ' · ' + blockedHost : ''}`;
+        const card = pvEl('preview-card');
+        if (card) card.dataset.form = `blocked:${reason}`;
+        p.lastAction = { id, action, formId: payload.formId, blocked: true, reason, blockedHost };
+        p.port.postMessage({
+          type: 'action-result', id, ok: true, action,
+          data: {
+            formId: payload.formId,
+            blocked: true,
+            form: { blocked: true, reason, blockedHost, queryFields },
+            result: { summary }
+          }
+        });
+        return;
+      }
+      if (!pvIsPlain(res.page) || !pvIsPlain(res.form)) throw new Error('model_rejected');
+      pvSetBusy(false);
+      pvUpdateChrome(res.page);
+      const summary = `GET 表单已提交；HTTP ${res.page.status}；路径 ${res.page.upstream.path}；输入回显：${res.form.inputEchoMatched ? '是' : '否'}`;
+      p.formSequence = (p.formSequence || 0) + 1;
+      p.lastSubmission = {
+        formId: payload.formId, method: 'GET', queryFields: res.form.queryFields || Object.keys(clean).sort(),
+        inputEchoMatched: !!res.form.inputEchoMatched, status: res.page.status,
+        host: res.page.upstream.host, path: res.page.upstream.path, summary
+      };
+      if (pvEl('status-form')) pvEl('status-form').textContent = `GET submitted · echo=${res.form.inputEchoMatched ? 'matched' : 'missing'}`;
+      const card = pvEl('preview-card');
+      if (card) card.dataset.form = `submitted:echo=${res.form.inputEchoMatched ? 'true' : 'false'}`;
+      p.counters.formsAccepted += 1;
+      p.counters.actionsAllowed += 1;
+      p.lastAction = { id, action, formId: payload.formId, host: res.page.upstream.host, path: res.page.upstream.path };
+      p.port.postMessage({
+        type: 'action-result', id, ok: true, action,
+        data: { formId: payload.formId, result: { summary }, page: { pageId: res.page.pageId, model: pvPageModel(res.page) } }
+      });
+    } catch (err) {
+      pvSetBusy(false);
+      p.counters.formsRejected += 1;
+      pvSendActionError(id, action, pvSafeError(err));
+    }
+    return;
+  }
+  pvSendActionError(id, action, 'unknown_action');
+}
+
+function pvHandlePortMessage(message) {
+  const p = state.preview;
+  if (!p) return;
+  p.counters.messages += 1;
+  if (!pvIsPlain(message)) { p.counters.invalidMessages += 1; p.counters.actionsRejected += 1; return; }
+  if (message.type === 'broker-ready') {
+    if (p.bound) { p.counters.unknownMessages += 1; return; }
+    p.bound = true;
+    if (p.pendingPage && p.port) {
+      const page = p.pendingPage;
+      p.pendingPage = null;
+      p.port.postMessage({ type: 'page', pageId: page.pageId, model: pvPageModel(page) });
+    }
+    return;
+  }
+  if (message.type === 'action') {
+    pvHandleAction(message);
+    return;
+  }
+  p.counters.unknownMessages += 1;
+  p.lastError = { error: 'unknown_message_type' };
+}
+
+function pvOnWindowMessage(event) {
+  const p = state.preview;
+  if (!p || !p.iframe) return;
+  if (event.source !== p.iframe.contentWindow) return;
+  if (event.origin !== 'null') { p.lastError = { error: 'unexpected_child_origin' }; return; }
+  const data = event.data;
+  if (!pvIsPlain(data) || data.type !== 'lwt-preview-ready' || p.bound || p.portTransferred) {
+    p.counters.unknownMessages += 1;
+    return;
+  }
+  window.removeEventListener('message', pvOnWindowMessage);
+  p.portTransferred = true;
+  const channel = new MessageChannel();
+  p.channel = channel;
+  p.port = channel.port1;
+  p.port.onmessage = (portEvent) => pvHandlePortMessage(portEvent.data);
+  p.port.start();
+  p.iframe.contentWindow.postMessage({ type: 'lwt-preview-init' }, '*', [channel.port2]);
+}
+
+function pvStartFrame(page) {
+  const p = state.preview;
+  if (!p) return;
+  const host = pvEl('preview-host');
+  if (!host) return;
+  host.textContent = '';
+  const iframe = document.createElement('iframe');
+  iframe.id = 'preview-frame';
+  iframe.title = 'Opaque sandboxed allowlisted site preview';
+  iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
+  iframe.setAttribute('referrerpolicy', 'no-referrer');
+  iframe.style.width = '100%';
+  iframe.style.height = '680px';
+  iframe.style.border = '0';
+  iframe.style.display = 'block';
+  iframe.style.background = '#ffffff';
+  iframe.srcdoc = pvChildSkeleton();
+  p.iframe = iframe;
+  p.pendingPage = page;
+  p.bound = false;
+  p.portTransferred = false;
+  host.appendChild(iframe);
+  window.addEventListener('message', pvOnWindowMessage);
+  pvUpdateChrome(page);
+}
+
+function pvDestroyFrame() {
+  const p = state.preview;
+  if (!p) return;
+  window.removeEventListener('message', pvOnWindowMessage);
+  try { if (p.port) p.port.close(); p.cleanup.portClosed = true; } catch (_) { p.cleanup.portClosed = false; }
+  try { if (p.channel && p.channel.port2) p.channel.port2.close(); } catch (_) {}
+  try {
+    if (p.iframe && p.iframe.parentNode) p.iframe.parentNode.removeChild(p.iframe);
+    p.cleanup.iframeRemoved = !!(p.iframe && !p.iframe.parentNode);
+  } catch (_) { p.cleanup.iframeRemoved = false; }
+  p.bound = false;
+  p.portTransferred = false;
+  p.cleanup.destroyed = true;
+}
+
+async function pvGoBack() {
+  const p = state.preview;
+  if (!p || p.busy || !(p.current && p.current.canGoBack)) return;
+  pvSetBusy(true);
+  try {
+    const res = await pvCallAction({ action: 'back' });
+    if (!pvIsPlain(res.page) || !PV_SAFE_PAGE.test(res.page.pageId || '')) throw new Error('model_rejected');
+    pvSetBusy(false);
+    pvUpdateChrome(res.page);
+    p.counters.actionsAllowed += 1;
+    p.lastAction = { action: 'back', host: res.page.upstream.host, path: res.page.upstream.path };
+    if (p.port) p.port.postMessage({ type: 'page', pageId: res.page.pageId, model: pvPageModel(res.page) });
+  } catch (err) {
+    pvSetBusy(false);
+    p.lastError = { action: 'back', error: pvSafeError(err) };
+    toast(`返回失败：${pvSafeError(err)}`, 'err');
+  }
+}
+
+async function closePreview() {
+  const p = state.preview;
+  if (!p) return;
+  const previewId = p.previewId;
+  pvDestroyFrame();
+  state.preview = null;
+  const card = pvEl('preview-card');
+  if (card) card.style.display = 'none';
+  const host = pvEl('preview-host');
+  if (host) host.textContent = '';
+  try { await api(`/previews/${encodeURIComponent(previewId)}`, { method: 'DELETE' }); } catch (_) {}
+}
+
+async function openPreview(siteId) {
+  if (state.preview) await closePreview();
+  const card = pvEl('preview-card');
+  if (card) card.style.display = '';
+  if (pvEl('preview-label')) pvEl('preview-label').textContent = '正在加载白名单站点…';
+  if (pvEl('status-upstream')) pvEl('status-upstream').textContent = '-';
+  if (pvEl('status-path')) pvEl('status-path').textContent = '-';
+  if (pvEl('status-http')) pvEl('status-http').textContent = '-';
+  if (pvEl('status-session')) pvEl('status-session').textContent = '-';
+  if (pvEl('status-resource')) pvEl('status-resource').textContent = '-';
+  if (pvEl('status-form')) pvEl('status-form').textContent = '-';
+  try {
+    const body = { siteId };
+    if (state.risk && state.risk.currentVersion) body.riskNoticeAckVersion = state.risk.currentVersion;
+    const res = await api('/previews', { method: 'POST', body });
+    state.preview = {
+      previewId: res.previewId,
+      siteId: res.siteId,
+      siteName: res.siteName,
+      current: null,
+      pendingPage: null,
+      iframe: null,
+      port: null,
+      channel: null,
+      bound: false,
+      portTransferred: false,
+      busy: false,
+      formSequence: 0,
+      lastError: null,
+      lastAction: null,
+      lastSubmission: null,
+      lastResource: null,
+      counters: {
+        messages: 0, actionsAllowed: 0, actionsRejected: 0, resourcesAllowed: 0, resourcesRejected: 0,
+        formsAccepted: 0, formsRejected: 0, formsBlocked: 0, unknownMessages: 0, invalidMessages: 0
+      },
+      cleanup: { destroyed: false, portClosed: false, iframeRemoved: false }
+    };
+    pvStartFrame(res.page);
+    toast('交互预览已打开', 'ok');
+  } catch (err) {
+    if (card) card.style.display = 'none';
+    if (err.data && err.data.code === 'risk_notice_not_acknowledged') {
+      renderHeader();
+      toast('请先确认 L1.5 风险告知后再使用交互预览', 'err');
+      await loadAll();
+      return;
+    }
+    toast(`预览打开失败：${pvSafeError(err)}`, 'err');
+  }
+}
+
+window.__LWT_PREVIEW__ = {
+  snapshot: function () {
+    const p = state.preview;
+    if (!p) return { state: 'closed' };
+    const page = p.current || {};
+    return {
+      state: p.bound ? 'rendering' : 'waiting-child',
+      bound: p.bound,
+      previewId: p.previewId,
+      siteId: p.siteId,
+      pageId: page.pageId || null,
+      title: page.title || null,
+      currentPath: (page.upstream && page.upstream.path) || null,
+      canGoBack: !!(page.canGoBack),
+      historyLength: page.canGoBack ? 2 : 1,
+      lastPageMeta: page.upstream ? { host: page.upstream.host, path: page.upstream.path, status: page.status, bytes: page.bytes, redirects: page.redirects, session: page.session } : null,
+      counters: JSON.parse(JSON.stringify(p.counters)),
+      handshake: { portTransferred: p.portTransferred, frameBound: p.bound, readyOrigin: p.portTransferred ? 'null' : null },
+      lastSubmission: p.lastSubmission,
+      lastAction: p.lastAction,
+      lastResource: p.lastResource,
+      lastError: p.lastError,
+      cleanup: JSON.parse(JSON.stringify(p.cleanup))
+    };
+  },
+  destroy: function () { return closePreview(); }
+};
+
+/* ------------------------------- wiring ---------------------------------- */
+
+$('btn-toggle-enabled').addEventListener('click', () => {
+  const current = Boolean(state.config && state.config.enabled);
+  saveConfig({ enabled: !current });
+});
+
+$('btn-ack-risk').addEventListener('click', () => {
+  const version = (state.risk && state.risk.currentVersion) || '';
+  saveConfig({ riskNoticeAckVersion: version });
+});
+
+$('btn-debug').addEventListener('click', () => {
+  const enabled = Boolean(state.debug && state.debug.enabled);
+  saveConfig({ debugMode: !enabled });
+});
+
+$('btn-refresh').addEventListener('click', loadAll);
+$('btn-refresh-sites').addEventListener('click', loadAll);
+$('btn-save-dataplane').addEventListener('click', () => {
+  const dataPlaneOrigin = $('f-dataPlaneOrigin').value.trim();
+  const allowLoopbackDataPlane = $('f-allowLoopbackDataPlane').checked;
+  if (dataPlaneOrigin && sharesAppHostname(dataPlaneOrigin)
+    && !isAllowedLocalLoopbackTest(dataPlaneOrigin, allowLoopbackDataPlane)) {
+    toast('dataPlaneOrigin 不能与 LWT 应用共享主机名（Cookie 不按端口隔离），请使用独立主机名', 'err');
+    return;
+  }
+  saveConfig({ dataPlaneOrigin, allowLoopbackDataPlane });
+});
+$('btn-new-site').addEventListener('click', () => openSiteDrawer(null));
+$('btn-close-site').addEventListener('click', closeSiteDrawer);
+$('btn-cancel-site').addEventListener('click', closeSiteDrawer);
+$('btn-save-site').addEventListener('click', saveSiteForm);
+
+$('btn-presets').addEventListener('click', () => {
+  renderPresetList();
+  fillPresetForm(null);
+  $('preset-backdrop').classList.remove('hidden');
+});
+$('btn-close-presets').addEventListener('click', () => $('preset-backdrop').classList.add('hidden'));
+$('btn-reset-preset').addEventListener('click', () => fillPresetForm(null));
+$('btn-save-preset').addEventListener('click', savePresetForm);
+
+$('btn-diagnostics').addEventListener('click', openDiagnostics);
+$('btn-close-diag').addEventListener('click', () => $('diag-backdrop').classList.add('hidden'));
+$('preview-back').addEventListener('click', () => { pvGoBack(); });
+$('preview-close').addEventListener('click', () => { closePreview(); });
+$('btn-load-diag').addEventListener('click', loadDiagnostics);
+
+$('btn-close-switch').addEventListener('click', closeSwitchModal);
+$('btn-cancel-switch').addEventListener('click', closeSwitchModal);
+$('btn-confirm-switch').addEventListener('click', confirmSwitch);
+
+$('site-cards').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-preview-site],button[data-open-site],button[data-open-browser],button[data-clear-state],button[data-edit-site],button[data-delete-site]');
+  if (!button) return;
+  const siteId = button.dataset.previewSite || button.dataset.openSite || button.dataset.openBrowser || button.dataset.clearState || button.dataset.editSite || button.dataset.deleteSite;
+  if (button.dataset.previewSite) openPreview(siteId);
+  else if (button.dataset.openSite) openSite(siteId, null);
+  else if (button.dataset.openBrowser) openSite(siteId, 'browser');
+  else if (button.dataset.clearState) clearPersistentState(siteId);
+  else if (button.dataset.editSite) {
+    const site = state.sites.find((item) => item.siteId === siteId);
+    if (site) openSiteDrawer(site);
+  } else if (button.dataset.deleteSite) {
+    if (window.confirm(`确认删除白名单站点「${siteId}」？`)) {
+      api(`/sites/${encodeURIComponent(siteId)}`, { method: 'DELETE' })
+        .then(() => { toast('站点已删除', 'ok'); return loadAll(); })
+        .catch((err) => toast(`删除失败：${err.message}`, 'err'));
+    }
+  }
+});
+
+$('switch-banners').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-switch-session]');
+  if (!button) return;
+  openSwitchModal(button.dataset.switchSession, button.dataset.switchTarget);
+});
+
+$('preset-list').addEventListener('click', (event) => {
+  const editButton = event.target.closest('button[data-edit-preset]');
+  if (editButton) {
+    const preset = state.presets.find((item) => item.presetId === editButton.dataset.editPreset);
+    if (preset) fillPresetForm(preset);
+    return;
+  }
+  const deleteButton = event.target.closest('button[data-delete-preset]');
+  if (deleteButton) deletePreset(deleteButton.dataset.deletePreset);
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  closeSiteDrawer();
+  closeSwitchModal();
+  $('preset-backdrop').classList.add('hidden');
+  $('diag-backdrop').classList.add('hidden');
+});
+
+debugTickTimer = setInterval(() => {
+  if (state.debug && state.debug.enabled && state.debugRemaining > 0) {
+    state.debugRemaining -= 1;
+    updateDebugCountdown();
+  }
+}, 1000);
+
+pollTimer = setInterval(() => {
+  if (document.visibilityState === 'visible') loadAll();
+}, 8000);
+
+loadAll();
+</script>
+</body>
+</html>

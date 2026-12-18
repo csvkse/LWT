@@ -11,9 +11,10 @@ export default defineComponent({
     plugin: { type: Object, required: true },
     pref: { type: Object, default: null },
     groups: { type: Array, default: () => [] },
+    archived: { type: Boolean, default: false },
   },
   emits: ['start', 'stop', 'restart', 'action', 'webview', 'toggle-enabled', 'install-guide',
-    'switch-port', 'toggle-favorite', 'inspect', 'open-workbench'],
+    'switch-port', 'toggle-favorite', 'inspect', 'open-workbench', 'archive', 'unarchive'],
   setup(props, { emit }) {
     const isResident = computed(() => props.plugin.profile === 0);
     const isServiceLike = computed(() => props.plugin.profile === 0 || props.plugin.profile === 2);
@@ -94,6 +95,7 @@ export default defineComponent({
             <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="[stateMeta.dotClass || 'bg-fg-muted', stateMeta.isAnimated ? 'animate-pulse' : '']"></span>
             <span>{{ stateMeta.label }}</span>
           </span>
+          <button type="button" class="shrink-0 transition-colors" :class="archived ? 'text-action-soft' : 'text-fg-muted hover:text-fg-primary'" :title="archived ? '取消归档' : '归档到归档中心'" :aria-label="archived ? '取消归档' : '归档'" @click.stop="emit(archived ? 'unarchive' : 'archive', plugin)"><AppIcon :name="archived ? 'rotateCcw' : 'box'" :size="15" /></button>
           <button type="button" class="shrink-0 transition-colors" :class="visual.isFavorite ? 'text-warning' : 'text-fg-muted hover:text-warning'" :title="visual.isFavorite ? '取消收藏' : '收藏置顶'" @click.stop="emit('toggle-favorite', plugin)"><AppIcon name="star" :size="15" /></button>
         </div>
 
@@ -131,9 +133,9 @@ export default defineComponent({
           >
             <AppIcon :name="mainCta.icon" :size="14" /><span class="truncate">{{ mainCta.label }}</span>
           </button>
-          <button v-if="canStop && (isRunning || isDegradedOrError || isProbing)" type="button" class="btn-ghost min-h-[30px] px-2 text-fg-muted hover:text-warning rounded hover:bg-warning/10 shrink-0" title="停止" @click.stop="emit('stop', plugin)"><AppIcon name="stop" :size="15" /></button>
-          <button v-if="isRunning" type="button" class="btn-ghost min-h-[30px] px-2 text-fg-muted hover:text-fg-primary rounded hover:bg-surface-2 disabled:opacity-40 shrink-0" :disabled="!canRestart" title="重启" @click.stop="emit('restart', plugin)"><AppIcon name="refresh" :size="15" /></button>
-          <button type="button" class="btn-ghost min-h-[30px] px-2 text-xs text-fg-secondary hover:text-fg-primary flex items-center gap-1 shrink-0 rounded hover:bg-surface-2" title="打开详情检查器" @click.stop="emit('inspect', plugin)"><AppIcon name="info" :size="14" /><span>详情</span></button>
+          <button v-if="canStop && (isRunning || isDegradedOrError || isProbing)" type="button" class="btn btn-ghost btn-xs min-h-[30px] text-fg-muted hover:text-warning hover:bg-warning/10 shrink-0" title="停止" @click.stop="emit('stop', plugin)"><AppIcon name="stop" :size="15" /></button>
+          <button v-if="isRunning" type="button" class="btn btn-ghost btn-xs min-h-[30px] text-fg-muted hover:text-fg-primary hover:bg-surface-2 disabled:opacity-40 shrink-0" :disabled="!canRestart" title="重启" @click.stop="emit('restart', plugin)"><AppIcon name="refresh" :size="15" /></button>
+          <button type="button" class="btn btn-ghost btn-xs min-h-[30px] text-fg-secondary hover:text-fg-primary flex items-center gap-1 shrink-0 hover:bg-surface-2" title="打开详情检查器" @click.stop="emit('inspect', plugin)"><AppIcon name="info" :size="14" /><span>详情</span></button>
         </div>
       </div>
     </div>

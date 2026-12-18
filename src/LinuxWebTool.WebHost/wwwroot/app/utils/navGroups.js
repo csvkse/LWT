@@ -14,6 +14,7 @@ export const NAV_GROUPS = [
     collectionPath: '/ops',
     children: [
       { path: '/remote-hosts', label: '远程主机', desc: '多协议远端服务器管理、终端与文件' },
+      { path: '/nodes', label: '远程节点', desc: '纳管 LWT 节点、全局切换与局域网自动扫描' },
       { path: '/terminal', label: 'Web 终端', desc: '网页交互式 PTY 终端会话' },
       { path: '/commands', label: '指令管理', desc: 'Linux 常用脚本库与执行' },
       { path: '/workflows', label: '工作流编排', desc: '串并行流水线与多活动编排' },
@@ -48,10 +49,11 @@ export const NAV_GROUPS = [
   },
   {
     key: 'security',
-    label: '安全与审计',
+    label: '安全与设置',
     icon: 'key',
     collectionPath: '/security',
     children: [
+      { path: '/settings', label: '系统设置', desc: '本机被纳管令牌、在线更新、账号安全与外观' },
       { path: '/keys', label: 'API 密钥', desc: 'REST & MCP 细粒度权限凭据' },
       { path: '/history', label: '执行历史', desc: '指令运行记录与历史输出' },
       { path: '/logs', label: '系统日志', desc: '审计日志与系统服务日志' },
@@ -90,8 +92,8 @@ export const PRIMARY_TABS = [
     path: '/system',
     kind: 'direct',
     matches: [
-      '/system', '/services', '/gateway', '/frp', '/easytier', '/keys', '/history', '/logs',
-      '/mounts', '/backup-sync', '/ops', '/network', '/storage', '/security',
+      '/system', '/services', '/gateway', '/frp', '/easytier', '/nodes', '/keys', '/history', '/logs',
+      '/mounts', '/backup-sync', '/ops', '/network', '/storage', '/security', '/settings',
     ],
   },
 ];

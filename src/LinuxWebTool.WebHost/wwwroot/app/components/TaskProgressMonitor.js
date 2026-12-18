@@ -112,7 +112,7 @@ export default defineComponent({
             <span>{{ formatSpeed(progress?.speedBytesPerSec) }}</span>
           </span>
           <span v-if="progress?.estimatedRemainingMs > 0" class="text-warning flex items-center gap-0.5">
-            <span>⏳</span>
+            <AppIcon name="clock" :size="14" />
             <span>约 {{ formatEta(progress?.estimatedRemainingMs) }}</span>
           </span>
         </div>

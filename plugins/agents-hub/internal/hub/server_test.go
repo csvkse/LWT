@@ -355,11 +355,8 @@ func TestSingleTargetProviderSwitch(t *testing.T) {
 			t.Fatalf("save %s = %d: %v", id, code, body)
 		}
 	}
-	save("draft", []string{}, "", http.StatusOK)
+	save("draft", []string{}, "", http.StatusBadRequest)
 	save("multi", []string{"cmdc", "dsh"}, "", http.StatusBadRequest)
-	if code, body := do(t, srv, http.MethodPost, "/providers/draft/activate", map[string]any{"confirm": true}); code != http.StatusBadRequest {
-		t.Fatalf("apply draft = %d: %v", code, body)
-	}
 	for _, data := range []struct{ id, target string }{{"a", "cmdc"}, {"d", "dsh"}, {"b", "cmdc"}} {
 		save(data.id, []string{data.target}, "", http.StatusOK)
 		if _, err := srv.applyProvider(t.Context(), data.id, data.target, ""); err != nil {
@@ -455,8 +452,9 @@ func mustJSON(t *testing.T, value any) string {
 	return string(raw)
 }
 
-// CloudCLI launches Claude with CLAUDE_CONFIG_DIR inside its volume. A profile
-// written to the operator's home would never be read, so the volume wins.
+// A profile must reach both the terminal CLI (home) and CloudCLI (its volume),
+// so the primary target stays in the operator's home and the cloud path is a
+// mirror, not a replacement.
 func TestProviderTargetsPreferCloudcliVolume(t *testing.T) {
 	srv, _ := newTestServer(t)
 	volume := t.TempDir()
@@ -467,10 +465,97 @@ func TestProviderTargetsPreferCloudcliVolume(t *testing.T) {
 		"cloudcliVolume": volume, "allowWrites": true, "confirm": true,
 	})
 
-	targets := srv.resolveTargets()
-	want := filepath.Join(volume, "home", ".claude", "settings.json")
-	if targets[provider.AgentClaude] != want {
-		t.Errorf("claude target = %q, want %q", targets[provider.AgentClaude], want)
+	mirrors := srv.agentMirrorTargets(provider.AgentClaude)
+	home := agentHomeDir()
+	wantPrimary := filepath.Join(home, ".claude", "settings.json")
+	wantCloud := filepath.Join(volume, "home", ".claude", "settings.json")
+	if len(mirrors) != 2 || mirrors[0] != wantPrimary || mirrors[1] != wantCloud {
+		t.Fatalf("claude mirrors = %v, want [%s %s]", mirrors, wantPrimary, wantCloud)
+	}
+	codex := srv.agentMirrorTargets(provider.AgentCodex)
+	if len(codex) != 2 || codex[1] != filepath.Join(volume, "home", ".codex", "config.toml") {
+		t.Fatalf("codex mirrors = %v", codex)
+	}
+}
+
+// Activating a custom claude provider writes both settings.json files and marks
+// hasCompletedOnboarding in both .claude.json files without dropping keys.
+func TestClaudeActivationMirrorsAndSkipsOnboarding(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	homeState := filepath.Join(home, ".claude.json")
+	if err := os.WriteFile(homeState, []byte(`{"mcpServers":{"keep":{}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	volume := t.TempDir()
+	cloudSettings := filepath.Join(volume, "home", ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(cloudSettings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cloudSettings, []byte(`{"env":{"KEEP":"yes"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{
+		"cloudcliVolume": volume, "allowWrites": true, "confirm": true,
+	})
+	if code, body := do(t, srv, http.MethodPut, "/providers/gw", map[string]any{
+		"id": "gw", "baseUrl": "https://example.com/v1", "model": "m",
+		"agents": []string{"claude"}, "apiKey": "provider-key-for-test", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save = %d: %v", code, body)
+	}
+	if res, err := srv.applyProvider(t.Context(), "gw", "claude", ""); err != nil {
+		t.Fatalf("apply: %v", err)
+	} else {
+		t.Logf("apply result: %#v", res)
+		t.Logf("mirrors: %v home=%s", srv.agentMirrorTargets("claude"), agentHomeDir())
+	}
+	for _, path := range []string{filepath.Join(home, ".claude", "settings.json"), cloudSettings} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if !strings.Contains(string(raw), "ANTHROPIC_BASE_URL") {
+			t.Errorf("%s missing ANTHROPIC_BASE_URL", path)
+		}
+	}
+	for _, path := range []string{homeState, filepath.Join(volume, "home", ".claude.json"), filepath.Join(volume, "home", ".claude", ".claude.json")} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("%s not JSON: %v", path, err)
+		}
+		if doc["hasCompletedOnboarding"] != true {
+			t.Errorf("%s onboarding not set", path)
+		}
+	}
+	raw, _ := os.ReadFile(homeState)
+	if !strings.Contains(string(raw), `"mcpServers"`) {
+		t.Error("existing .claude.json keys were dropped")
+	}
+
+	if _, err := srv.deactivateProvider(t.Context(), "gw"); err != nil {
+		t.Fatalf("deactivate: %v", err)
+	}
+	if srv.Settings().ActiveByAgent["claude"] != "" {
+		t.Error("activeByAgent claude not cleared")
+	}
+	for _, path := range []string{filepath.Join(home, ".claude", "settings.json"), cloudSettings} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if strings.Contains(string(raw), "ANTHROPIC_BASE_URL") {
+			t.Errorf("%s still has ANTHROPIC_BASE_URL after deactivate", path)
+		}
 	}
 }
 
@@ -503,5 +588,797 @@ func TestProviderTargetsExplicitOverrideWins(t *testing.T) {
 	})
 	if got := srv.resolveTargets()[provider.AgentClaude]; got != override {
 		t.Errorf("override ignored: %q", got)
+	}
+}
+
+// CloudCLI & Paseo launch Claude with CLAUDE_CONFIG_DIR=<cloudHome>/.claude and
+// Codex with CODEX_HOME=<cloudHome>/.codex, while the standard terminal reads
+// ~/.claude.json and ~/.codex/config.toml. mcpTargets must keep the home path
+// as the primary target and mirror every cloudcli config path in ExtraPaths.
+func TestMCPTargetsMirrorCloudcliLayouts(t *testing.T) {
+	srv, _ := newTestServer(t)
+	volume := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(volume, "home", ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(volume, "home", ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{
+		"cloudcliVolume": volume, "allowWrites": true, "confirm": true,
+	})
+
+	targets := srv.mcpTargets()
+	byAgent := map[string]struct {
+		config string
+		extras []string
+	}{}
+	for _, tg := range targets {
+		byAgent[tg.ID] = struct {
+			config string
+			extras []string
+		}{tg.ConfigPath, tg.ExtraPaths}
+	}
+
+	cloudHome := filepath.Join(volume, "home")
+	claude := byAgent["claude"]
+	if claude.config != filepath.Join(agentHomeDir(), ".claude.json") {
+		t.Errorf("claude primary = %q", claude.config)
+	}
+	for _, want := range []string{
+		filepath.Join(cloudHome, ".claude.json"),
+		filepath.Join(cloudHome, ".claude", ".claude.json"),
+	} {
+		if !slicesContains(claude.extras, want) {
+			t.Errorf("claude extras missing %q: %v", want, claude.extras)
+		}
+	}
+	codex := byAgent["codex"]
+	if codex.config != filepath.Join(agentHomeDir(), ".codex", "config.toml") {
+		t.Errorf("codex primary = %q", codex.config)
+	}
+	if !slicesContains(codex.extras, filepath.Join(cloudHome, ".codex", "config.toml")) {
+		t.Errorf("codex extras missing cloudcli CODEX_HOME path: %v", codex.extras)
+	}
+}
+
+func slicesContains(list []string, needle string) bool {
+	for _, item := range list {
+		if item == needle {
+			return true
+		}
+	}
+	return false
+}
+
+func TestActiveProviderEditReappliesTransactionally(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	target := filepath.Join(t.TempDir(), "opencode.json")
+	original := []byte(`{"keep":"yes"}`)
+	if err := os.WriteFile(target, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{
+		"providerTargets": map[string]string{"opencode": target},
+		"allowWrites":     true,
+		"confirm":         true,
+	})
+	save := func(baseURL, model, key string, want int) map[string]any {
+		t.Helper()
+		code, body := do(t, srv, http.MethodPut, "/providers/gw", map[string]any{
+			"id": "gw", "label": "Gateway", "kind": "openai", "baseUrl": baseURL,
+			"model": model, "agents": []string{"opencode"}, "apiKey": key, "confirm": true,
+		})
+		if code != want {
+			t.Fatalf("save = %d, want %d: %v", code, want, body)
+		}
+		return body
+	}
+	save("https://old.example.com/v1", "old-model", "synthetic-old-key", http.StatusOK)
+	if _, err := srv.applyProvider(t.Context(), "gw", "opencode", ""); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	activated, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(activated), "old-model") || !strings.Contains(string(activated), "synthetic-old-key") {
+		t.Fatalf("activation did not render profile: %s", activated)
+	}
+
+	body := save("https://new.example.com/v1", "new-model", "synthetic-new-key", http.StatusOK)
+	if body["reapplied"] != true {
+		t.Fatalf("active edit response missing reapplied=true: %v", body)
+	}
+	updated, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"https://new.example.com/v1", "new-model", "synthetic-new-key"} {
+		if !strings.Contains(string(updated), want) {
+			t.Errorf("reapplied target missing %q: %s", want, updated)
+		}
+	}
+	cfg := srv.Settings()
+	if cfg.ActiveByAgent["opencode"] != "gw" {
+		t.Fatalf("active mapping changed: %v", cfg.ActiveByAgent)
+	}
+	profile, ok := findProfile(cfg, "gw")
+	if !ok || profile.Model != "new-model" || profile.BaseURL != "https://new.example.com/v1" {
+		t.Fatalf("settings profile not updated: %#v", profile)
+	}
+	secrets, err := srv.store.LoadProviderSecrets()
+	if err != nil || secrets["gw"] != "synthetic-new-key" {
+		t.Fatalf("stored secret not updated: %v %v", secrets["gw"], err)
+	}
+	records, err := srv.store.LoadProviderRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := records["opencode"]
+	if string(record.Files[target].Original) != string(original) {
+		t.Fatal("reapply overwrote the pre-activation recovery baseline")
+	}
+	if record.Files[target].Applied != providerFingerprint(updated) || record.Pending {
+		t.Fatal("recovery fingerprint not refreshed after reapply")
+	}
+
+	// Editing again without a key keeps the stored credential and baseline.
+	save("https://new.example.com/v1", "newer-model", "", http.StatusOK)
+	final, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(final), "newer-model") || !strings.Contains(string(final), "synthetic-new-key") {
+		t.Fatalf("keyless edit lost model or key: %s", final)
+	}
+	records, _ = srv.store.LoadProviderRecovery()
+	if string(records["opencode"].Files[target].Original) != string(original) {
+		t.Fatal("second reapply overwrote the pre-activation recovery baseline")
+	}
+}
+
+func TestActiveProviderEditRollbackKeepsOriginalBaseline(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config.json")
+	original := []byte(`{"workspacesRoot":"/data/lwt/works","keep":true}`)
+	if err := os.WriteFile(target, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{
+		"providerTargets": map[string]string{"dsh": target},
+		"allowWrites":     true,
+		"confirm":         true,
+	})
+	code, body := do(t, srv, http.MethodPut, "/providers/dsh-gw", map[string]any{
+		"id": "dsh-gw", "kind": "openai", "baseUrl": "https://old.example.com/v1",
+		"model": "old-model", "agents": []string{"dsh"}, "confirm": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("save = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "dsh-gw", "dsh", ""); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	activated, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An invalid sibling secrets.json makes the credential write fail after the
+	// main config has already been rendered.
+	if err := os.WriteFile(filepath.Join(dir, "secrets.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, body = do(t, srv, http.MethodPut, "/providers/dsh-gw", map[string]any{
+		"id": "dsh-gw", "kind": "openai", "baseUrl": "https://new.example.com/v1",
+		"model": "new-model", "agents": []string{"dsh"},
+		"apiKey": "synthetic-new-key", "confirm": true,
+	})
+	if code != http.StatusConflict || body["code"] != "REAPPLY_FAILED" {
+		t.Fatalf("failed reapply = %d: %v", code, body)
+	}
+	current, err := os.ReadFile(target)
+	if err != nil || string(current) != string(activated) {
+		t.Fatalf("failed reapply did not restore target config: %v %s", err, current)
+	}
+	cfg := srv.Settings()
+	profile, _ := findProfile(cfg, "dsh-gw")
+	if cfg.ActiveByAgent["dsh"] != "dsh-gw" || profile.Model != "old-model" {
+		t.Fatalf("failed reapply changed settings: active=%v profile=%#v", cfg.ActiveByAgent, profile)
+	}
+	secrets, _ := srv.store.LoadProviderSecrets()
+	if secrets["dsh-gw"] != "" {
+		t.Fatalf("failed reapply left the new secret behind: %q", secrets["dsh-gw"])
+	}
+	records, err := srv.store.LoadProviderRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := records["dsh"]
+	if record.Pending || string(record.Files[target].Original) != string(original) ||
+		record.Files[target].Applied != providerFingerprint(activated) {
+		t.Fatalf("failed reapply corrupted recovery baseline: %#v", record)
+	}
+}
+
+func TestProviderTestAgyUsesGeminiProbePathAndHeader(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+		var gotPath, gotKey, gotAuth string
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotKey = r.Header.Get("x-goog-api-key")
+			gotAuth = r.Header.Get("Authorization")
+			w.WriteHeader(status)
+		}))
+		srv, _ := newTestServer(t)
+		_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+		code, saveBody := do(t, srv, http.MethodPut, "/providers/agy-gw", map[string]any{
+			"id": "agy-gw", "type": "custom", "baseUrl": upstream.URL + "/v1",
+			"model": "gemini-2.5-pro", "agents": []string{"agy"},
+			"apiKey": "synthetic-agy-key", "confirm": true,
+		})
+		if code != http.StatusOK {
+			upstream.Close()
+			t.Fatalf("save agy = %d: %v", code, saveBody)
+		}
+		code, body := do(t, srv, http.MethodPost, "/providers/agy-gw/test", nil)
+		upstream.Close()
+		if code != http.StatusOK {
+			t.Fatalf("test agy = %d: %v", code, body)
+		}
+		if gotPath != "/v1beta/models" || gotKey != "synthetic-agy-key" || gotAuth != "" {
+			t.Fatalf("agy probe path=%q key=%q auth=%q", gotPath, gotKey, gotAuth)
+		}
+		if status == http.StatusOK {
+			if body["ok"] != true {
+				t.Errorf("200 probe reported failure: %v", body)
+			}
+		} else {
+			message, _ := body["message"].(string)
+			if body["ok"] != false || !strings.Contains(message, "/v1beta/models") || !strings.Contains(message, "404") {
+				t.Errorf("404 probe misreported: %v", body)
+			}
+		}
+	}
+}
+
+func TestAgyEnvAndSettingsNormalizeBaseURLIdentically(t *testing.T) {
+	home := t.TempDir()
+	settingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	var firstEnv, firstSettings string
+	for i, base := range []string{"https://api.example.com/v1", "https://api.example.com"} {
+		profile := store.ProviderProfile{
+			ID: "agy-gw", Type: "custom", BaseURL: base, Model: "gemini-2.5-pro",
+			Label: "Gemini", Agents: []string{"agy"},
+		}
+		rendered, err := provider.Render(provider.AgentAgy, toProviderProfile(profile), "synthetic-agy-key", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := applyAgyEnv([]string{settingsPath}, profile, "synthetic-agy-key"); err != nil {
+			t.Fatal(err)
+		}
+		envRaw, err := os.ReadFile(filepath.Join(filepath.Dir(settingsPath), "env.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		envText := string(envRaw)
+		if !strings.Contains(envText, "export GOOGLE_GEMINI_BASE_URL='https://api.example.com'") ||
+			strings.Contains(envText, "/v1") {
+			t.Errorf("base %q env.sh = %s", base, envText)
+		}
+		if i == 0 {
+			firstEnv, firstSettings = envText, string(rendered)
+		} else if envText != firstEnv || string(rendered) != firstSettings {
+			t.Errorf("base %q produced different config than /v1 form", base)
+		}
+	}
+}
+
+func TestAgentConfigFileReadWriteAndAllowlist(t *testing.T) {
+	srv, _ := newTestServer(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+
+	// GET returns the whitelist and the default active file.
+	code, body := do(t, srv, http.MethodGet, "/agents/claude/config-file", nil)
+	if code != http.StatusOK {
+		t.Fatalf("get config-file = %d: %v", code, body)
+	}
+	files, _ := body["files"].([]any)
+	if len(files) == 0 {
+		t.Fatal("config-file returned no whitelisted files")
+	}
+	foundClaude := false
+	for _, f := range files {
+		m, _ := f.(map[string]any)
+		if m["path"] == claudePath {
+			foundClaude = true
+			if m["format"] != "json" {
+				t.Errorf("claude format = %v, want json", m["format"])
+			}
+		}
+	}
+	if !foundClaude {
+		t.Fatalf("whitelist %v missing %q", files, claudePath)
+	}
+
+	// PUT without confirm is refused with a typed error.
+	code, body = do(t, srv, http.MethodPut, "/agents/claude/config-file", map[string]any{
+		"path":    claudePath,
+		"content": `{"a":1}`,
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("put without confirm = %d: %v", code, body)
+	}
+	if body["code"] != "CONFIRM_REQUIRED" {
+		t.Errorf("code = %v, want CONFIRM_REQUIRED", body["code"])
+	}
+
+	// A path outside the whitelist is rejected with 403.
+	code, body = do(t, srv, http.MethodPut, "/agents/claude/config-file", map[string]any{
+		"path":    filepath.Join(home, ".claude", "not-allowed.json"),
+		"content": `{"a":1}`,
+		"confirm": true,
+	})
+	if code != http.StatusForbidden {
+		t.Fatalf("put outside allowlist = %d: %v", code, body)
+	}
+	if body["code"] != "PATH_NOT_ALLOWED" {
+		t.Errorf("code = %v, want PATH_NOT_ALLOWED", body["code"])
+	}
+
+	// Invalid JSON for a json target is rejected.
+	code, body = do(t, srv, http.MethodPut, "/agents/claude/config-file", map[string]any{
+		"path":    claudePath,
+		"content": `{not json`,
+		"confirm": true,
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("put invalid json = %d: %v", code, body)
+	}
+	if body["code"] != "INVALID_JSON" {
+		t.Errorf("code = %v, want INVALID_JSON", body["code"])
+	}
+
+	// Valid JSON is written and can be read back.
+	content := `{"model":"test-model"}`
+	code, body = do(t, srv, http.MethodPut, "/agents/claude/config-file", map[string]any{
+		"path":    claudePath,
+		"content": content,
+		"confirm": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("put valid json = %d: %v", code, body)
+	}
+	if body["path"] != claudePath {
+		t.Errorf("put path = %v, want %q", body["path"], claudePath)
+	}
+	written, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatalf("config not written: %v", err)
+	}
+	if string(written) != content {
+		t.Errorf("written = %q, want %q", string(written), content)
+	}
+
+	code, body = do(t, srv, http.MethodGet, "/agents/claude/config-file?path="+claudePath, nil)
+	if code != http.StatusOK {
+		t.Fatalf("read back config-file = %d: %v", code, body)
+	}
+	if body["exists"] != true {
+		t.Errorf("exists = %v, want true", body["exists"])
+	}
+	if body["content"] != content {
+		t.Errorf("content = %q, want %q", body["content"], content)
+	}
+}
+
+func TestAgyActiveSaveAfterExternalSettingsDriftPreservesFields(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	target := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(`{"theme":"dark","keep":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+	code, body := do(t, srv, http.MethodPut, "/providers/agy-gw", map[string]any{
+		"id": "agy-gw", "label": "Gemini", "type": "custom",
+		"baseUrl": "https://old.example.com/v1", "model": "old-model",
+		"agents": []string{"agy"}, "apiKey": "synthetic-agy-old-key", "confirm": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("save agy provider = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "agy-gw", "agy", ""); err != nil {
+		t.Fatalf("activate agy: %v", err)
+	}
+	// Simulate the agy CLI or an operator rewriting unrelated fields.
+	drifted := map[string]any{
+		"theme":         "light",
+		"keep":          true,
+		"modelProvider": "gemini",
+		"model":         "Gemini",
+		"customModelsConfig": map[string]any{
+			"customModels": []any{
+				map[string]any{"modelName": "gemini-api://old.example.com/models/old-model", "label": "Gemini"},
+			},
+		},
+		"lastUsedModel": "gemini-3-pro",
+		"cliVersion":    "9.9.9",
+	}
+	raw, _ := json.MarshalIndent(drifted, "", "    ")
+	raw = append(raw, '\n')
+	if err := os.WriteFile(target, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body = do(t, srv, http.MethodPut, "/providers/agy-gw", map[string]any{
+		"id": "agy-gw", "label": "Gemini", "type": "custom",
+		"baseUrl": "https://new.example.com/v1", "model": "new-model",
+		"agents": []string{"agy"}, "apiKey": "synthetic-agy-new-key", "confirm": true,
+	})
+	if code != http.StatusOK || body["reapplied"] != true {
+		t.Fatalf("active save after drift = %d: %v", code, body)
+	}
+	updated, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(updated)
+	for _, want := range []string{
+		"gemini-api://new.example.com/models/new-model",
+		"\"lastUsedModel\"", "\"cliVersion\"", "\"theme\": \"light\"", "\"keep\": true",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("re-applied agy settings missing %q: %s", want, text)
+		}
+	}
+	records, err := srv.store.LoadProviderRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := records["agy"]
+	if record.Files[target].Applied != providerFingerprint(updated) || record.Pending {
+		t.Fatal("agy recovery fingerprint not refreshed after drift-aware reapply")
+	}
+	if string(record.Files[target].Original) != `{"theme":"dark","keep":true}` {
+		t.Fatal("drift-aware reapply overwrote the pre-activation baseline")
+	}
+
+	// A later out-of-band edit must not lock deactivation either, and unrelated
+	// fields must survive the managed-field reversion.
+	post, _ := os.ReadFile(target)
+	var doc map[string]any
+	if err := json.Unmarshal(post, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["laterExternalField"] = "kept"
+	post, _ = json.MarshalIndent(doc, "", "  ")
+	if err := os.WriteFile(target, post, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.deactivateProvider(t.Context(), "agy-gw"); err != nil {
+		t.Fatalf("deactivate after drift: %v", err)
+	}
+	restored, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finalDoc map[string]any
+	if err := json.Unmarshal(restored, &finalDoc); err != nil {
+		t.Fatalf("restored settings invalid JSON: %v\n%s", err, restored)
+	}
+	if finalDoc["laterExternalField"] != "kept" || finalDoc["theme"] != "light" || finalDoc["keep"] != true {
+		t.Errorf("external fields lost on deactivate: %v", finalDoc)
+	}
+	if _, ok := finalDoc["customModelsConfig"]; ok {
+		t.Errorf("managed customModelsConfig survived deactivate: %v", finalDoc)
+	}
+	if _, ok := finalDoc["modelProvider"]; ok {
+		t.Errorf("managed modelProvider survived deactivate: %v", finalDoc)
+	}
+}
+
+func TestAgentConfigFileSaveKeepsActiveProviderEditableAndDeactivatable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	target := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+	code, body := do(t, srv, http.MethodPut, "/providers/agy-gw", map[string]any{
+		"id": "agy-gw", "label": "Gemini", "type": "custom",
+		"baseUrl": "https://old.example.com/v1", "model": "old-model",
+		"agents": []string{"agy"}, "apiKey": "synthetic-agy-key", "confirm": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("save agy provider = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "agy-gw", "agy", ""); err != nil {
+		t.Fatalf("activate agy: %v", err)
+	}
+	// Save the same file through AgentHub's config-file editor with an added field.
+	edited := map[string]any{
+		"modelProvider": "gemini",
+		"model":         "Gemini",
+		"manualField":   "from-agenthub",
+		"customModelsConfig": map[string]any{
+			"customModels": []any{
+				map[string]any{"modelName": "gemini-api://old.example.com/models/old-model", "label": "Gemini"},
+			},
+		},
+	}
+	raw, _ := json.MarshalIndent(edited, "", "  ")
+	code, body = do(t, srv, http.MethodPut, "/agents/agy/config-file", map[string]any{
+		"path": target, "content": string(raw), "confirm": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("config-file save = %d: %v", code, body)
+	}
+	records, err := srv.store.LoadProviderRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records["agy"].Files[target].Applied != providerFingerprint(raw) {
+		t.Fatal("config-file save did not refresh recovery fingerprint")
+	}
+
+	code, body = do(t, srv, http.MethodPut, "/providers/agy-gw", map[string]any{
+		"id": "agy-gw", "label": "Gemini", "type": "custom",
+		"baseUrl": "https://new.example.com/v1", "model": "new-model",
+		"agents": []string{"agy"}, "apiKey": "", "confirm": true,
+	})
+	if code != http.StatusOK || body["reapplied"] != true {
+		t.Fatalf("active save after config-file edit = %d: %v", code, body)
+	}
+	updated, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(updated), "from-agenthub") || !strings.Contains(string(updated), "models/new-model") {
+		t.Fatalf("reapply after config-file edit lost data: %s", updated)
+	}
+	if _, err := srv.deactivateProvider(t.Context(), "agy-gw"); err != nil {
+		t.Fatalf("deactivate after config-file edit: %v", err)
+	}
+	if srv.Settings().ActiveByAgent["agy"] != "" {
+		t.Fatal("active mapping not cleared after deactivate")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		final, readErr := os.ReadFile(target)
+		t.Fatalf("deactivate did not restore the pre-activation baseline: err=%v content=%s", readErr, final)
+	}
+}
+
+func TestAgyInvalidJSONDriftFailsClearlyAndRollsBack(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	target := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+	code, body := do(t, srv, http.MethodPut, "/providers/agy-gw", map[string]any{
+		"id": "agy-gw", "label": "Gemini", "type": "custom",
+		"baseUrl": "https://old.example.com/v1", "model": "old-model",
+		"agents": []string{"agy"}, "apiKey": "synthetic-agy-old-key", "confirm": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("save agy provider = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "agy-gw", "agy", ""); err != nil {
+		t.Fatalf("activate agy: %v", err)
+	}
+	broken := []byte("{broken json")
+	if err := os.WriteFile(target, broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, body = do(t, srv, http.MethodPut, "/providers/agy-gw", map[string]any{
+		"id": "agy-gw", "label": "Gemini", "type": "custom",
+		"baseUrl": "https://new.example.com/v1", "model": "new-model",
+		"agents": []string{"agy"}, "apiKey": "synthetic-agy-new-key", "confirm": true,
+	})
+	if code != http.StatusConflict || body["code"] != "REAPPLY_FAILED" {
+		t.Fatalf("save with corrupt config = %d: %v", code, body)
+	}
+	message, _ := body["error"].(string)
+	if !strings.Contains(message, "not valid JSON") || !strings.Contains(message, target) {
+		t.Errorf("invalid JSON error not actionable: %q", message)
+	}
+	still, err := os.ReadFile(target)
+	if err != nil || string(still) != string(broken) {
+		t.Fatalf("corrupt config was not preserved for repair: %v %q", err, still)
+	}
+	cfg := srv.Settings()
+	profile, _ := findProfile(cfg, "agy-gw")
+	if cfg.ActiveByAgent["agy"] != "agy-gw" || profile.BaseURL != "https://old.example.com/v1" || profile.Model != "old-model" {
+		t.Fatalf("failed save changed settings: active=%v profile=%#v", cfg.ActiveByAgent, profile)
+	}
+	secrets, _ := srv.store.LoadProviderSecrets()
+	if secrets["agy-gw"] != "synthetic-agy-old-key" {
+		t.Fatalf("failed save left the new secret behind: %q", secrets["agy-gw"])
+	}
+	records, err := srv.store.LoadProviderRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records["agy"].Pending {
+		t.Fatal("failed save left recovery pending")
+	}
+	if _, err := srv.deactivateProvider(t.Context(), "agy-gw"); err == nil || !strings.Contains(err.Error(), "not valid JSON") {
+		t.Fatalf("deactivate with corrupt config error = %v", err)
+	}
+	records, _ = srv.store.LoadProviderRecovery()
+	if records["agy"].Pending || srv.Settings().ActiveByAgent["agy"] != "agy-gw" {
+		t.Fatal("failed deactivate corrupted active state or left recovery pending")
+	}
+}
+
+func TestCodexDeactivateRestoresAuthAndBlocksNativeLoginDrift(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	authPath := filepath.Join(home, ".codex", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"tokens":{"access_token":"synthetic-token"},"last_refresh":"keep"}`)
+	if err := os.WriteFile(authPath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+	if code, body := do(t, srv, http.MethodPut, "/providers/cx", map[string]any{
+		"id": "cx", "kind": "openai", "baseUrl": "https://example.com/v1", "model": "m",
+		"agents": []string{"codex"}, "apiKey": "synthetic-codex-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "cx", "codex", ""); err != nil {
+		t.Fatal(err)
+	}
+	active, _ := os.ReadFile(authPath)
+	if !strings.Contains(string(active), "synthetic-codex-key") || !strings.Contains(string(active), "synthetic-token") {
+		t.Fatalf("activation did not inject key or dropped tokens: %s", active)
+	}
+	if _, err := srv.deactivateProvider(t.Context(), "cx"); err != nil {
+		t.Fatal(err)
+	}
+	restored, _ := os.ReadFile(authPath)
+	if string(restored) != string(original) {
+		t.Fatalf("deactivate did not restore auth.json: %s", restored)
+	}
+	if _, err := srv.applyProvider(t.Context(), "cx", "codex", ""); err != nil {
+		t.Fatal(err)
+	}
+	newLogin := []byte(`{"tokens":{"access_token":"fresh-login"},"OPENAI_API_KEY":"synthetic-codex-key"}`)
+	if err := os.WriteFile(authPath, newLogin, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.deactivateProvider(t.Context(), "cx"); err == nil || !strings.Contains(err.Error(), "codex auth.json changed") {
+		t.Fatalf("deactivate after native login err = %v", err)
+	}
+	after, _ := os.ReadFile(authPath)
+	if string(after) != string(newLogin) {
+		t.Fatal("drift deactivate overwrote the new auth.json")
+	}
+}
+
+func TestAgyDeactivateRemovesEnvAndSourceBlocks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rcPath := filepath.Join(home, ".bashrc")
+	originalRC := []byte("# user shell config\nexport KEEP=1\n")
+	if err := os.WriteFile(rcPath, originalRC, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+	if code, body := do(t, srv, http.MethodPut, "/providers/agy-gw", map[string]any{
+		"id": "agy-gw", "kind": "openai", "baseUrl": "https://example.com", "model": "m",
+		"agents": []string{"agy"}, "apiKey": "synthetic-agy-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "agy-gw", "agy", ""); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(home, ".gemini", "antigravity-cli", "env.sh")
+	if raw, err := os.ReadFile(envPath); err != nil || !strings.Contains(string(raw), "GEMINI_API_KEY") {
+		t.Fatalf("env.sh not written: %v %s", err, raw)
+	}
+	if raw, _ := os.ReadFile(rcPath); !strings.Contains(string(raw), agyEnvBlockStart) {
+		t.Fatal("source block not added to .bashrc")
+	}
+	if _, err := srv.deactivateProvider(t.Context(), "agy-gw"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(envPath); !os.IsNotExist(err) {
+		t.Fatalf("env.sh survived deactivate: %v", err)
+	}
+	rc, _ := os.ReadFile(rcPath)
+	if string(rc) != string(originalRC) {
+		t.Fatalf(".bashrc not restored: %q", rc)
+	}
+}
+
+func TestCmdcNativeLoginDriftBlocksDeactivate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	auth := cmdcAuthPath()
+	if err := os.MkdirAll(filepath.Dir(auth), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(auth, []byte(`{"apiKey":"baseline-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+	if code, body := do(t, srv, http.MethodPut, "/providers/official", map[string]any{
+		"id": "official", "type": "official_api_key", "agents": []string{"cmdc"},
+		"apiKey": "synthetic-official-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "official", "cmdc", ""); err != nil {
+		t.Fatal(err)
+	}
+	newLogin := []byte(`{"apiKey":"fresh-native-login"}`)
+	if err := os.WriteFile(auth, newLogin, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.deactivateProvider(t.Context(), "official"); err == nil || !strings.Contains(err.Error(), "native cmdc login changed") {
+		t.Fatalf("deactivate after native cmdc login err = %v", err)
+	}
+	if raw, _ := os.ReadFile(auth); string(raw) != string(newLogin) {
+		t.Fatal("drift deactivate overwrote fresh cmdc login")
+	}
+}
+
+func TestClaudeLegacyDeactivateCleansManagedSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	settings := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://example.com","ANTHROPIC_AUTH_TOKEN":"synthetic-gw-key","KEEP":"yes"},"theme":"dark"}`)
+	if err := os.WriteFile(settings, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	_, _ = do(t, srv, http.MethodPut, "/config", map[string]any{"allowWrites": true, "confirm": true})
+	if code, body := do(t, srv, http.MethodPut, "/providers/gw", map[string]any{
+		"id": "gw", "kind": "anthropic", "baseUrl": "https://example.com/v1", "model": "m",
+		"agents": []string{"claude"}, "apiKey": "synthetic-gw-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save = %d: %v", code, body)
+	}
+	cfg := srv.Settings()
+	cfg.ActiveByAgent = map[string]string{"claude": "gw"}
+	if err := srv.store.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv.mu.Lock()
+	srv.settings = cfg
+	srv.mu.Unlock()
+	if _, err := srv.deactivateProvider(t.Context(), "gw"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "ANTHROPIC_BASE_URL") || strings.Contains(string(raw), "ANTHROPIC_AUTH_TOKEN") || strings.Contains(string(raw), "synthetic-gw-key") {
+		t.Fatalf("legacy managed fields survived deactivate: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"KEEP": "yes"`) || !strings.Contains(string(raw), `"theme": "dark"`) {
+		t.Fatalf("user fields lost: %s", raw)
 	}
 }

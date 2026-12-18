@@ -43,10 +43,12 @@ public partial class RcloneMountStore(DbConnectionFactory factory)
         await db.ExecuteAsync("""
             INSERT INTO rclone_mount
             (Id, Name, Kind, LocalPath, RemotePath, Host, Port, Username, Password, KeyFile, HostKey,
-             Endpoint, Bucket, Region, AccessKeyId, SecretAccessKey, AutoMount, Enabled, Description, CreateTime, UpdateTime)
+             Endpoint, Bucket, Region, AccessKeyId, SecretAccessKey, Options, AutoMount,
+             AutoMountOnStartup, AutoRecover, UserPaused, Enabled, Description, CreateTime, UpdateTime)
             VALUES
             (@Id, @Name, @Kind, @LocalPath, @RemotePath, @Host, @Port, @Username, @Password, @KeyFile, @HostKey,
-             @Endpoint, @Bucket, @Region, @AccessKeyId, @SecretAccessKey, @AutoMount, @Enabled, @Description, @CreateTime, @UpdateTime)
+             @Endpoint, @Bucket, @Region, @AccessKeyId, @SecretAccessKey, @Options, @AutoMount,
+             @AutoMountOnStartup, @AutoRecover, @UserPaused, @Enabled, @Description, @CreateTime, @UpdateTime)
             """, mount);
     }
 
@@ -58,8 +60,9 @@ public partial class RcloneMountStore(DbConnectionFactory factory)
             UPDATE rclone_mount SET Name=@Name, Kind=@Kind, LocalPath=@LocalPath, RemotePath=@RemotePath,
               Host=@Host, Port=@Port, Username=@Username, Password=@Password, KeyFile=@KeyFile, HostKey=@HostKey,
               Endpoint=@Endpoint, Bucket=@Bucket, Region=@Region, AccessKeyId=@AccessKeyId,
-              SecretAccessKey=@SecretAccessKey, AutoMount=@AutoMount, Enabled=@Enabled,
-              Description=@Description, UpdateTime=@UpdateTime WHERE Id=@Id COLLATE NOCASE
+              SecretAccessKey=@SecretAccessKey, Options=@Options, AutoMount=@AutoMount,
+              AutoMountOnStartup=@AutoMountOnStartup, AutoRecover=@AutoRecover, UserPaused=@UserPaused,
+              Enabled=@Enabled, Description=@Description, UpdateTime=@UpdateTime WHERE Id=@Id COLLATE NOCASE
             """, mount);
     }
 

@@ -25,9 +25,11 @@ public class WebDavMountsController(
         return Ok(mounts.Select(m =>
         {
             var status = health.GetCachedStatus("webdav", m.Id);
+            var (startup, recover) = MountPolicy.Resolve(m.AutoMountOnStartup, m.AutoRecover, m.AutoMount);
             return new WebDavMountItemResponse(m.Id, m.Name, m.Url, m.LocalPath, m.Username,
-                m.AutoMount, m.Enabled, m.Description, !string.IsNullOrEmpty(m.Password),
-                (int)status, StatusText(status), m.CreateTime, m.UpdateTime, health.GetSnapshot(m.LocalPath));
+                MountPolicy.LegacyAutoMount(startup, recover), m.Enabled, m.Description, !string.IsNullOrEmpty(m.Password),
+                (int)status, StatusText(status), m.CreateTime, m.UpdateTime, health.GetSnapshot(m.LocalPath),
+                startup, recover, m.UserPaused, m.Options);
         }).ToList());
     }
 
@@ -36,14 +38,19 @@ public class WebDavMountsController(
     {
         var validation = Validate(request);
         if (validation.Error is not null) return BadRequest(new MessageResponse(validation.Error));
+        var optionsCheck = new WebDavMountOptionAdapter().Validate(request.Options?.Trim());
+        if (!optionsCheck.Success) return BadRequest(new MessageResponse(optionsCheck.Error ?? "挂载选项不合法"));
+        var (autoStartup, autoRecover) = MountPolicy.Resolve(request.AutoMountOnStartup, request.AutoRecover, request.AutoMount);
         if (IsProtected(validation.Path)) return BadRequest(new MessageResponse("程序数据目录及其父目录不能作为挂载点"));
         if (await store.ExistsNameAsync(request.Name.Trim(), null)) return BadRequest(new MessageResponse("挂载名称已存在"));
         if (await PathInUseAsync(validation.Path, null)) return BadRequest(new MessageResponse("本地挂载点已被其他配置使用"));
         var mount = new WebDavMount
         {
             Name = request.Name.Trim(), Url = validation.Url, LocalPath = validation.Path,
-            Username = request.Username?.Trim(), Password = request.Password,
-            AutoMount = request.AutoMount, Enabled = request.Enabled, Description = request.Description?.Trim(),
+            Username = request.Username?.Trim(), Password = request.Password, Options = request.Options?.Trim(),
+            AutoMount = MountPolicy.LegacyAutoMount(autoStartup, autoRecover),
+            AutoMountOnStartup = autoStartup, AutoRecover = autoRecover, UserPaused = false,
+            Enabled = request.Enabled, Description = request.Description?.Trim(),
         };
         await store.InsertAsync(mount);
         if (mount.Enabled) SystemStatusProvider.ManagedMountPoints[mount.LocalPath] = 0;
@@ -62,6 +69,9 @@ public class WebDavMountsController(
         if (mount is null) return NotFound(new MessageResponse("挂载配置不存在"));
         var validation = Validate(request);
         if (validation.Error is not null) return BadRequest(new MessageResponse(validation.Error));
+        var optionsCheck = new WebDavMountOptionAdapter().Validate(request.Options?.Trim());
+        if (!optionsCheck.Success) return BadRequest(new MessageResponse(optionsCheck.Error ?? "挂载选项不合法"));
+        var (autoStartup, autoRecover) = MountPolicy.Resolve(request.AutoMountOnStartup, request.AutoRecover, request.AutoMount);
         if (IsProtected(validation.Path)) return BadRequest(new MessageResponse("程序数据目录及其父目录不能作为挂载点"));
         if (await store.ExistsNameAsync(request.Name.Trim(), id)) return BadRequest(new MessageResponse("挂载名称已存在"));
         if (await PathInUseAsync(validation.Path, id)) return BadRequest(new MessageResponse("本地挂载点已被其他配置使用"));
@@ -76,7 +86,10 @@ public class WebDavMountsController(
         mount.LocalPath = validation.Path;
         mount.Username = request.Username?.Trim();
         if (!string.IsNullOrEmpty(request.Password)) mount.Password = request.Password;
-        mount.AutoMount = request.AutoMount;
+        mount.Options = request.Options?.Trim();
+        mount.AutoMount = MountPolicy.LegacyAutoMount(autoStartup, autoRecover);
+        mount.AutoMountOnStartup = autoStartup;
+        mount.AutoRecover = autoRecover;
         mount.Enabled = request.Enabled;
         mount.Description = request.Description?.Trim();
         await store.UpdateAsync(mount);

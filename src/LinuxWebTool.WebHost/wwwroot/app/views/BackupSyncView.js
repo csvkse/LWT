@@ -19,6 +19,8 @@ export default defineComponent({
     const tasks = ref([]);
     const snapshots = ref([]);
     const selectedTaskId = ref(''); // 快照筛选
+    const showMobileStats = ref(false); // 移动端顶部统计摘要折叠
+    const showMobileFilter = ref(false); // 移动端快照/记录筛选折叠
 
     // 表格多选勾选快照 ID 列表
     const selectedSnapshotIds = ref([]);
@@ -65,7 +67,7 @@ export default defineComponent({
       keepDays: 7,
       keepWeeks: 4,
       keepMonths: 12,
-      excludePatternsText: '',
+      excludePatternsText: '', includeTreeGitignores: false,
     });
 
     // ---- 快照内容浏览弹窗 ----
@@ -388,7 +390,7 @@ export default defineComponent({
       taskForm.keepDays = 7;
       taskForm.keepWeeks = 4;
       taskForm.keepMonths = 12;
-      taskForm.excludePatternsText = '';
+      taskForm.excludePatternsText = ''; taskForm.includeTreeGitignores = false;
       cronPreviewList.value = [];
       cronPreviewError.value = '';
       showTaskModal.value = true;
@@ -411,7 +413,7 @@ export default defineComponent({
       taskForm.keepDays = task.keepDays;
       taskForm.keepWeeks = task.keepWeeks;
       taskForm.keepMonths = task.keepMonths;
-      taskForm.excludePatternsText = (task.excludePatterns || []).join('; ');
+      taskForm.excludePatternsText = task.excludeRules || (task.excludePatterns || []).join('\n'); taskForm.includeTreeGitignores = !!task.includeTreeGitignores;
       cronPreviewList.value = [];
       cronPreviewError.value = '';
       showTaskModal.value = true;
@@ -465,9 +467,7 @@ export default defineComponent({
       }
       taskSaving.value = true;
       try {
-        const excludeList = taskForm.excludePatternsText
-          ? taskForm.excludePatternsText.split(/[;,]/).map(s => s.trim()).filter(Boolean)
-          : [];
+        const excludeRules = taskForm.excludePatternsText || '';
 
         const payload = {
           name: taskForm.name.trim(),
@@ -483,7 +483,8 @@ export default defineComponent({
           keepDays: taskForm.keepDays,
           keepWeeks: taskForm.keepWeeks,
           keepMonths: taskForm.keepMonths,
-          excludePatterns: excludeList,
+          excludeRules,
+          includeTreeGitignores: !!taskForm.includeTreeGitignores,
         };
 
         const isEdit = !!editingTaskId.value;
@@ -534,12 +535,10 @@ export default defineComponent({
 
     function onExcludeRulePicked(pattern) {
       if (!pattern) return;
-      const list = taskForm.excludePatternsText
-        ? taskForm.excludePatternsText.split(/[;,]/).map((s) => s.trim()).filter(Boolean)
-        : [];
+      const list = taskForm.excludePatternsText ? taskForm.excludePatternsText.split('\n').map((s) => s.trim()).filter(Boolean) : [];
       if (!list.includes(pattern)) {
         list.push(pattern);
-        taskForm.excludePatternsText = list.join('; ');
+        taskForm.excludePatternsText = list.join('\n');
       }
     }
 
@@ -828,6 +827,8 @@ export default defineComponent({
       snapshots,
       filteredSnapshots,
       selectedTaskId,
+      showMobileStats,
+      showMobileFilter,
       selectedSnapshotIds,
       isAllSelected,
       picker,
@@ -883,8 +884,8 @@ export default defineComponent({
   },
   template: `
     <div class="flex flex-col gap-4">
-      <!-- 页面标题与顶部操作栏 -->
-      <div class="flex flex-wrap items-center gap-2">
+      <!-- 页面标题与顶部操作栏（桌面端） -->
+      <div class="hidden md:flex md:flex-wrap md:items-center gap-2">
         <h2 class="text-sm text-fg-secondary">
           文件夹备份与同步 <span class="text-fg-muted">（增量硬链接 & GFS 治理 · 目录直接镜像同步）</span>
         </h2>
@@ -907,8 +908,60 @@ export default defineComponent({
         </div>
       </div>
 
-      <!-- 核心指标卡片 -->
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <!-- 移动端紧凑单行头栏：统计摘要折叠 + 刷新 + 新建 -->
+      <div class="md:hidden panel mobile-toolbar" data-testid="backup-mobile-toolbar">
+        <button
+          type="button"
+          class="flex-1 min-w-0 flex items-center gap-1.5 text-left"
+          :aria-expanded="showMobileStats ? 'true' : 'false'"
+          aria-controls="backup-mobile-stats"
+          @click="showMobileStats = !showMobileStats"
+        >
+          <AppIcon name="activity" :size="14" class="shrink-0 text-action-soft" />
+          <span class="text-xs text-fg-secondary truncate">任务 {{ tasks.length }} · 快照 {{ snapshots.length }}</span>
+          <AppIcon :name="showMobileStats ? 'chevron-up' : 'chevron-down'" :size="14" class="shrink-0 text-fg-muted" />
+        </button>
+        <button
+          type="button"
+          class="btn btn-xs hit-target shrink-0"
+          :disabled="loading"
+          aria-label="刷新"
+          title="刷新"
+          @click="refreshAll()"
+        >
+          <AppIcon name="refresh" :size="14" />
+        </button>
+        <button
+          type="button"
+          class="btn btn-xs btn-primary hit-target shrink-0 whitespace-nowrap"
+          @click="openCreateTaskModal()"
+        >
+          <AppIcon name="plus" :size="14" /> 新建
+        </button>
+      </div>
+
+      <!-- 移动端统计摘要折叠面板 -->
+      <div v-if="showMobileStats" id="backup-mobile-stats" class="md:hidden grid grid-cols-2 gap-2">
+        <div class="panel p-3">
+          <div class="text-xs text-fg-secondary">全部任务</div>
+          <div class="mt-0.5 text-lg font-semibold text-fg-primary font-mono">{{ tasks.length }}</div>
+        </div>
+        <div class="panel p-3">
+          <div class="text-xs text-action-soft">增量备份任务</div>
+          <div class="mt-0.5 text-lg font-semibold text-fg-primary font-mono">{{ backupTasks.length }}</div>
+        </div>
+        <div class="panel p-3">
+          <div class="text-xs text-success">镜像同步任务</div>
+          <div class="mt-0.5 text-lg font-semibold text-fg-primary font-mono">{{ syncTasks.length }}</div>
+        </div>
+        <div class="panel p-3">
+          <div class="text-xs text-action-soft">历史快照总计</div>
+          <div class="mt-0.5 text-lg font-semibold text-fg-primary font-mono">{{ snapshots.length }}</div>
+        </div>
+      </div>
+
+      <!-- 核心指标卡片（桌面端） -->
+      <div class="hidden md:grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div class="panel p-4">
           <div class="text-xs text-fg-secondary">全部任务</div>
           <div class="mt-1 text-2xl font-semibold text-fg-primary font-mono">{{ tasks.length }}</div>
@@ -927,11 +980,11 @@ export default defineComponent({
         </div>
       </div>
 
-      <!-- 标签页导航 (Tabs) -->
-      <div class="flex border-b border-line-subtle gap-2">
+      <!-- 标签页导航 (Tabs)：单行不折行，窄屏横向滑动 -->
+      <div class="flex border-b border-line-subtle gap-1.5 overflow-x-auto no-scrollbar">
         <button
           type="button"
-          class="nav-link !rounded-b-none border-b-2"
+          class="nav-link !rounded-b-none border-b-2 shrink-0 whitespace-nowrap"
           :class="activeTab === 'backup' ? '!border-action-hover text-action-soft bg-surface-1 font-medium' : '!border-transparent text-fg-secondary hover:text-fg-primary'"
           @click="activeTab = 'backup'"
         >
@@ -939,7 +992,7 @@ export default defineComponent({
         </button>
         <button
           type="button"
-          class="nav-link !rounded-b-none border-b-2"
+          class="nav-link !rounded-b-none border-b-2 shrink-0 whitespace-nowrap"
           :class="activeTab === 'sync' ? '!border-action-hover text-action-soft bg-surface-1 font-medium' : '!border-transparent text-fg-secondary hover:text-fg-primary'"
           @click="activeTab = 'sync'"
         >
@@ -947,7 +1000,7 @@ export default defineComponent({
         </button>
         <button
           type="button"
-          class="nav-link !rounded-b-none border-b-2"
+          class="nav-link !rounded-b-none border-b-2 shrink-0 whitespace-nowrap"
           :class="activeTab === 'snapshots' ? '!border-action-hover text-action-soft bg-surface-1 font-medium' : '!border-transparent text-fg-secondary hover:text-fg-primary'"
           @click="activeTab = 'snapshots'"
         >
@@ -955,7 +1008,7 @@ export default defineComponent({
         </button>
         <button
           type="button"
-          class="nav-link !rounded-b-none border-b-2"
+          class="nav-link !rounded-b-none border-b-2 shrink-0 whitespace-nowrap"
           :class="activeTab === 'records' ? '!border-action-hover text-action-soft bg-surface-1 font-medium' : '!border-transparent text-fg-secondary hover:text-fg-primary'"
           @click="openRecordsTab()"
         >
@@ -1028,7 +1081,7 @@ export default defineComponent({
                     </td>
                     <td class="text-xs">
                       <div v-if="t.lastRunStatus === 'AutoPaused'" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-warning/50 bg-warning/10 text-warning font-medium" :title="t.autoPausedReason || t.lastRunMessage">
-                        <span>⚠ 自动暂停</span>
+                        <span class="inline-flex items-center gap-1"><AppIcon name="alert" :size="12" /> 自动暂停</span>
                       </div>
                       <div v-else-if="t.lastRunStatus === 'Running' || taskProgressMap[t.id]?.isRunning" class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-action/50 bg-action/10 text-action-soft font-medium animate-pulse">
                         <span class="inline-block w-1.5 h-1.5 rounded-full bg-action"></span>
@@ -1151,7 +1204,7 @@ export default defineComponent({
                     </td>
                     <td class="text-xs">
                       <div v-if="t.lastRunStatus === 'AutoPaused'" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-warning/50 bg-warning/10 text-warning font-medium" :title="t.autoPausedReason || t.lastRunMessage">
-                        <span>⚠ 自动暂停</span>
+                        <span class="inline-flex items-center gap-1"><AppIcon name="alert" :size="12" /> 自动暂停</span>
                       </div>
                       <div v-else-if="t.lastRunStatus === 'Running' || taskProgressMap[t.id]?.isRunning" class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-action/50 bg-action/10 text-action-soft font-medium animate-pulse">
                         <span class="inline-block w-1.5 h-1.5 rounded-full bg-action"></span>
@@ -1210,12 +1263,27 @@ export default defineComponent({
       <!-- Tab 3: 快照库与恢复 (Snapshots & Restore) -->
       <div v-if="activeTab === 'snapshots'" class="flex flex-col gap-3">
         <!-- 筛选与批量操作工具栏 -->
-        <div class="panel p-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="md:hidden panel p-2 flex items-center gap-1.5 min-w-0">
+          <select v-model="selectedTaskId" class="input font-mono flex-1 min-w-0" aria-label="按归属任务筛选快照">
+            <option value="">全部备份任务 ({{ snapshots.length }})</option>
+            <option v-for="t in backupTasks" :key="t.id" :value="t.id">{{ t.name }}</option>
+          </select>
+          <button type="button" class="btn btn-xs hit-target shrink-0 whitespace-nowrap" :aria-expanded="showMobileFilter ? 'true' : 'false'" aria-controls="backup-snapshot-mobile-actions" @click="showMobileFilter = !showMobileFilter">
+            <span>批量操作</span>
+            <AppIcon :name="showMobileFilter ? 'chevron-up' : 'chevron-down'" :size="14" />
+          </button>
+        </div>
+        <div v-if="showMobileFilter" id="backup-snapshot-mobile-actions" class="md:hidden panel p-2 flex flex-wrap items-center gap-1.5">
+          <button type="button" class="btn btn-xs btn-danger hit-target" :disabled="selectedSnapshotIds.length === 0" @click="previewManualBatchDelete()">批量删除 ({{ selectedSnapshotIds.length }})</button>
+          <button type="button" class="btn btn-xs hit-target" @click="openRulePruneModal()">条件规则清理</button>
+          <button type="button" class="btn btn-xs btn-primary hit-target" @click="previewGfsPrune()">GFS 一键修剪</button>
+        </div>
+        <div class="hidden md:flex panel p-3 flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-3">
             <span class="text-xs font-medium text-fg-secondary">归属任务:</span>
             <select
               v-model="selectedTaskId"
-              class="input font-mono text-xs w-auto py-1"
+              class="input font-mono w-auto"
             >
               <option value="">全部备份任务 ({{ snapshots.length }})</option>
               <option v-for="t in backupTasks" :key="t.id" :value="t.id">
@@ -1255,7 +1323,7 @@ export default defineComponent({
           暂无快照数据。当增量备份任务执行后，生成的独立时间线快照将呈现在此。
         </div>
 
-        <div v-else class="panel overflow-x-auto list-viewport">
+        <div v-else class="hidden md:block panel overflow-x-auto list-viewport">
           <table class="data-table min-w-[56rem]">
             <thead>
               <tr>
@@ -1332,17 +1400,50 @@ export default defineComponent({
             </tbody>
           </table>
         </div>
+        <!-- 移动端快照卡片：无横向滚动 -->
+        <div v-if="filteredSnapshots.length > 0" class="md:hidden flex flex-col gap-2 list-viewport" data-testid="backup-snapshots-mobile-list">
+          <div v-for="s in filteredSnapshots" :key="s.snapshotId" class="panel p-3 flex flex-col gap-1.5 min-w-0">
+            <div class="flex items-start justify-between gap-2 min-w-0">
+              <label class="flex items-start gap-2 min-w-0 flex-1"><input type="checkbox" :checked="selectedSnapshotIds.includes(s.snapshotId)" class="accent-action mt-0.5 shrink-0" @change="toggleSelectSnapshot(s.snapshotId)" /><span class="min-w-0"><span class="block font-mono text-xs text-action-soft break-all">{{ s.snapshotId }}</span><span class="block text-xs text-fg-muted">{{ formatTime(s.createdAt) }} · {{ getTaskName(s.taskId) }}</span></span></label>
+              <span class="badge shrink-0">{{ s.tag || '普通' }}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary"><span>{{ s.totalFiles }} 个文件 · {{ formatBytes(s.totalSizeBytes) }}</span><button type="button" class="badge hit-target" :class="s.isPinned ? '!border-warning/50 text-warning bg-warning/10' : 'text-fg-secondary'" @click="togglePin(s)">{{ s.isPinned ? '已锁定' : '未锁定' }}</button></div>
+            <div class="card-actions"><button type="button" class="btn btn-xs hit-target" @click="openFileTree(s)">浏览文件</button><button type="button" class="btn btn-xs hit-target btn-primary" @click="openRestoreModal(s)">还原</button><button type="button" class="btn btn-xs hit-target btn-danger" :disabled="s.isPinned" @click="deleteSingleSnapshot(s)">删除</button></div>
+          </div>
+        </div>
       </div>
 
       <!-- Tab 4: 执行记录与历史审计 (Execution Logs) -->
       <div v-if="activeTab === 'records'" class="flex flex-col gap-3">
         <!-- 记录筛选工具栏 -->
-        <div class="panel p-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="md:hidden panel p-2 flex items-center gap-1.5 min-w-0">
+          <select v-model="recordFilterTaskId" class="input font-mono flex-1 min-w-0" aria-label="按任务筛选执行记录" @change="loadRecords()">
+            <option value="">全部任务</option>
+            <option v-for="t in tasks" :key="t.id" :value="t.id">{{ t.name }}</option>
+          </select>
+          <button type="button" class="btn btn-xs hit-target shrink-0 whitespace-nowrap" :aria-expanded="showMobileFilter ? 'true' : 'false'" aria-controls="backup-records-mobile-actions" @click="showMobileFilter = !showMobileFilter">
+            <span>筛选/操作</span>
+            <AppIcon :name="showMobileFilter ? 'chevron-up' : 'chevron-down'" :size="14" />
+          </button>
+        </div>
+        <div v-if="showMobileFilter" id="backup-records-mobile-actions" class="md:hidden panel p-2 flex flex-wrap items-center gap-1.5">
+          <select v-model="recordFilterStatus" class="input flex-1 min-w-[8rem]" aria-label="按状态筛选执行记录" @change="loadRecords()">
+            <option value="">全部状态</option>
+            <option value="Success">成功</option>
+            <option value="Failed">失败</option>
+            <option value="AutoPaused">自动暂停熔断</option>
+            <option value="Running">执行中</option>
+            <option value="Interrupted">服务中断</option>
+          </select>
+          <button type="button" class="btn btn-xs hit-target" :disabled="recordsLoading" @click="loadRecords()">{{ recordsLoading ? '刷新中...' : '刷新' }}</button>
+          <button type="button" class="btn btn-xs hit-target btn-danger" @click="clearRecords(recordFilterTaskId)">清理历史</button>
+        </div>
+        <div class="hidden md:flex panel p-3 flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-3">
             <span class="text-xs font-medium text-fg-secondary">过滤任务:</span>
             <select
               v-model="recordFilterTaskId"
-              class="input font-mono text-xs w-auto py-1"
+              class="input font-mono w-auto"
               @change="loadRecords()"
             >
               <option value="">全部任务</option>
@@ -1354,7 +1455,7 @@ export default defineComponent({
             <span class="text-xs font-medium text-fg-secondary">执行状态:</span>
             <select
               v-model="recordFilterStatus"
-              class="input text-xs w-auto py-1"
+              class="input w-auto"
               @change="loadRecords()"
             >
               <option value="">全部状态</option>
@@ -1387,7 +1488,7 @@ export default defineComponent({
         </div>
 
         <!-- 记录表格 -->
-        <div class="panel overflow-x-auto list-viewport">
+        <div class="hidden md:block panel overflow-x-auto list-viewport">
           <div v-if="records.length === 0" class="p-8 text-center text-fg-muted text-xs">
             {{ recordsLoading ? '正在加载执行记录...' : '暂无相关执行记录' }}
           </div>
@@ -1447,13 +1548,26 @@ export default defineComponent({
                 <td class="text-xs max-w-xs">
                   <div class="text-fg-secondary truncate" :title="r.summary">{{ r.summary || '-' }}</div>
                   <div v-if="r.errorMessage" class="text-danger text-xs mt-0.5 truncate" :title="r.errorMessage">
-                    ⚠ {{ r.errorMessage }}
+                    <span class="inline-flex items-start gap-1 min-w-0"><AppIcon class="shrink-0 mt-0.5" name="alert" :size="12" /><span class="break-words min-w-0">{{ r.errorMessage }}</span></span>
                   </div>
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
+        <!-- 移动端执行记录卡片：无横向滚动 -->
+        <div v-if="records.length > 0" class="md:hidden flex flex-col gap-2 list-viewport" data-testid="backup-records-mobile-list">
+          <div v-for="r in records" :key="r.id" class="panel p-3 flex flex-col gap-1.5 min-w-0">
+            <div class="flex items-start justify-between gap-2 min-w-0">
+              <div class="min-w-0 flex-1"><div class="font-medium text-fg-primary truncate">{{ r.taskName }}</div><div class="text-xs text-fg-muted">{{ r.mode === 1 ? '直接同步' : '增量备份' }} · {{ r.triggerType === 1 ? '手动触发' : '定时调度' }}</div></div>
+              <span class="badge shrink-0">{{ r.status }}</span>
+            </div>
+            <div class="text-xs text-fg-muted">{{ formatTime(r.startTime) }} · 耗时 {{ r.durationMs }}ms · {{ r.processedFiles }} 个文件 · {{ formatBytes(r.processedBytes) }}</div>
+            <div v-if="r.summary" class="text-xs text-fg-secondary break-all">{{ r.summary }}</div>
+            <div v-if="r.errorMessage" class="text-xs text-danger break-all">{{ r.errorMessage }}</div>
+          </div>
+        </div>
+        <div v-else-if="recordsLoading" class="md:hidden panel p-6 text-center text-fg-muted text-xs">正在加载执行记录...</div>
 
         <!-- 分页栏 -->
         <div v-if="recordTotal > 0" class="flex items-center justify-between px-2 text-xs text-fg-secondary">
@@ -1518,7 +1632,7 @@ export default defineComponent({
                 type="text"
                 v-model="taskForm.name"
                 placeholder="例如：开发代码每日增量备份"
-                class="input text-xs"
+                class="input"
               />
             </div>
 
@@ -1531,7 +1645,7 @@ export default defineComponent({
                     type="text"
                     v-model="taskForm.sourcePath"
                     placeholder="/data/projects"
-                    class="input font-mono text-xs"
+                    class="input font-mono"
                   />
                   <button
                     type="button"
@@ -1550,7 +1664,7 @@ export default defineComponent({
                     type="text"
                     v-model="taskForm.targetPath"
                     placeholder="/backup/projects"
-                    class="input font-mono text-xs"
+                    class="input font-mono"
                   />
                   <button
                     type="button"
@@ -1569,7 +1683,7 @@ export default defineComponent({
                 <label class="text-xs text-fg-secondary">定时触发设置</label>
                 <select
                   v-model="taskForm.cronPreset"
-                  class="input text-xs w-auto py-1"
+                  class="input w-auto"
                   @change="onCronPresetChange()"
                 >
                   <option value="daily_02">每天凌晨 02:00</option>
@@ -1584,7 +1698,7 @@ export default defineComponent({
                 <input
                   type="text"
                   v-model="taskForm.cronExpression"
-                  class="input font-mono text-xs flex-1"
+                  class="input font-mono flex-1"
                   @input="fetchCronPreview()"
                 />
                 <button
@@ -1613,19 +1727,19 @@ export default defineComponent({
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div>
                   <label class="block text-xs text-fg-muted mb-1">保留最近连续次数</label>
-                  <input type="number" min="1" v-model.number="taskForm.keepLastCount" class="input font-mono text-xs" />
+                  <input type="number" min="1" v-model.number="taskForm.keepLastCount" class="input font-mono" />
                 </div>
                 <div>
                   <label class="block text-xs text-fg-muted mb-1">每日快照天数</label>
-                  <input type="number" min="0" v-model.number="taskForm.keepDays" class="input font-mono text-xs" />
+                  <input type="number" min="0" v-model.number="taskForm.keepDays" class="input font-mono" />
                 </div>
                 <div>
                   <label class="block text-xs text-fg-muted mb-1">每周快照周数</label>
-                  <input type="number" min="0" v-model.number="taskForm.keepWeeks" class="input font-mono text-xs" />
+                  <input type="number" min="0" v-model.number="taskForm.keepWeeks" class="input font-mono" />
                 </div>
                 <div>
                   <label class="block text-xs text-fg-muted mb-1">每月快照月数</label>
-                  <input type="number" min="0" v-model.number="taskForm.keepMonths" class="input font-mono text-xs" />
+                  <input type="number" min="0" v-model.number="taskForm.keepMonths" class="input font-mono" />
                 </div>
               </div>
             </div>
@@ -1636,14 +1750,14 @@ export default defineComponent({
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label class="block text-xs text-fg-muted mb-1">同步方向</label>
-                  <select v-model="taskForm.syncDirection" class="input text-xs">
+                  <select v-model="taskForm.syncDirection" class="input">
                     <option :value="1">单向镜像 (源端删除时目标跟随删除)</option>
                     <option :value="2">单向累加 (源端删除时目标端保留)</option>
                   </select>
                 </div>
                 <div v-if="taskForm.syncDirection === 1">
                   <label class="block text-xs text-fg-muted mb-1">删除行为</label>
-                  <select v-model="taskForm.deleteHandling" class="input text-xs">
+                  <select v-model="taskForm.deleteHandling" class="input">
                     <option :value="2">暂存目标回收站 (.lwt_trash)</option>
                     <option :value="1">直接永久删除目标多余文件</option>
                   </select>
@@ -1652,7 +1766,7 @@ export default defineComponent({
             </div>
 
             <!-- 排除规则 (可视化双模配置 + 智能探针 + 树形点选) -->
-            <ExcludeRuleEditor
+            <ExcludeRuleEditor v-model:include-tree-gitignores="taskForm.includeTreeGitignores"
               v-model="taskForm.excludePatternsText"
               :source-path="taskForm.sourcePath"
               :target-path="taskForm.targetPath"
@@ -1693,7 +1807,7 @@ export default defineComponent({
               <input type="radio" v-model="rulePruneForm.mode" value="olderThan" class="accent-action" />
               <div class="flex items-center gap-2 text-xs">
                 <span>清理早于</span>
-                <input type="number" min="1" v-model.number="rulePruneForm.olderThanDays" class="input font-mono text-xs w-16 text-center py-0.5 inline-block" />
+                <input type="number" min="1" v-model.number="rulePruneForm.olderThanDays" class="input font-mono w-16 text-center inline-block" />
                 <span>天的所有快照</span>
               </div>
             </label>
@@ -1702,12 +1816,12 @@ export default defineComponent({
               <input type="radio" v-model="rulePruneForm.mode" value="keepLatest" class="accent-action" />
               <div class="flex items-center gap-2 text-xs">
                 <span>仅保留最近</span>
-                <input type="number" min="1" v-model.number="rulePruneForm.keepLatestCount" class="input font-mono text-xs w-16 text-center py-0.5 inline-block" />
+                <input type="number" min="1" v-model.number="rulePruneForm.keepLatestCount" class="input font-mono w-16 text-center inline-block" />
                 <span>份快照，批量清理其余</span>
               </div>
             </label>
             <p class="text-xs text-warning">
-              * 安全底线保护：处于加锁保护 🔒 状态的快照与最新 1 份快照将被自动跳过。
+              * 安全底线保护：处于加锁保护 <AppIcon class="inline-block align-[-2px]" name="lock" :size="12" /> 状态的快照与最新 1 份快照将被自动跳过。
             </p>
           </div>
 
@@ -1726,7 +1840,7 @@ export default defineComponent({
             <button type="button" class="btn btn-xs" @click="showPrunePreviewModal = false" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
           </div>
 
-          <div class="grid grid-cols-2 gap-3 p-3 rounded-xl bg-surface-1 border border-line-subtle">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-surface-1 border border-line-subtle">
             <div>
               <div class="text-xs text-fg-secondary">待清理快照数</div>
               <div class="text-lg font-bold text-danger">{{ pruneResult.deletedCount }} 份</div>
@@ -1735,7 +1849,7 @@ export default defineComponent({
               <div class="text-xs text-fg-secondary">锁定保护跳过数</div>
               <div class="text-lg font-bold text-warning">{{ pruneResult.skippedPinnedCount }} 份</div>
             </div>
-            <div class="col-span-2 pt-2 border-t border-line-subtle">
+            <div class="sm:col-span-2 pt-2 border-t border-line-subtle">
               <div class="text-xs text-fg-secondary">预估释放物理空间</div>
               <div class="text-xl font-bold font-mono text-success">
                 {{ formatBytes(pruneResult.estimatedReclaimedBytes) }}
@@ -1793,7 +1907,7 @@ export default defineComponent({
           <div v-else class="flex-1 overflow-y-auto space-y-1 font-mono text-xs">
             <div v-for="node in fileTreeNodes" :key="node.relativePath" class="p-1 bg-surface-2 rounded flex items-center justify-between">
               <span class="flex items-center gap-1.5 text-fg-primary">
-                <span>{{ node.isDirectory ? '📁' : '📄' }}</span>
+                <span class="shrink-0"><AppIcon :name="node.isDirectory ? 'folder' : 'file'" :size="14" /></span>
                 <span>{{ node.relativePath }}</span>
               </span>
               <span v-if="!node.isDirectory" class="text-fg-muted text-xs">{{ formatBytes(node.sizeBytes) }}</span>
@@ -1841,7 +1955,7 @@ export default defineComponent({
                 type="text"
                 v-model="restoreForm.customPath"
                 placeholder="/restore/20261011_extracted"
-                class="input font-mono text-xs"
+                class="input font-mono"
               />
             </div>
 

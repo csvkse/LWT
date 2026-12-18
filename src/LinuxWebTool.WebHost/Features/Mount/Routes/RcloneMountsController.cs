@@ -44,12 +44,14 @@ public class RcloneMountsController(
         return Ok(mounts.Select(m =>
         {
             var status = health.GetCachedStatus("rclone", m.Id);
+            var (startup, recover) = MountPolicy.Resolve(m.AutoMountOnStartup, m.AutoRecover, m.AutoMount);
             return new RcloneMountItemResponse(m.Id, m.Name, m.Kind, m.LocalPath, m.RemotePath,
                 m.Host, m.Port, m.Username, m.KeyFile, m.HostKey, m.Endpoint, m.Bucket, m.Region,
                 m.AccessKeyId, !string.IsNullOrEmpty(m.Password), !string.IsNullOrEmpty(m.SecretAccessKey),
-                m.AutoMount, m.Enabled, m.Description, (int)status, StatusText(status),
+                MountPolicy.LegacyAutoMount(startup, recover), m.Enabled, m.Description, (int)status, StatusText(status),
                 m.CreateTime, m.UpdateTime, health.GetSnapshot(m.LocalPath),
-                HasPrivateKey: !string.IsNullOrEmpty(m.KeyFile));
+                HasPrivateKey: !string.IsNullOrEmpty(m.KeyFile),
+                AutoMountOnStartup: startup, AutoRecover: recover, UserPaused: m.UserPaused, Options: m.Options);
         }).ToList());
     }
 
@@ -58,6 +60,8 @@ public class RcloneMountsController(
     {
         var validation = Validate(request, null);
         if (validation.Error is not null) return BadRequest(new MessageResponse(validation.Error));
+        var optionsCheck = OptionAdapter(request.Kind).Validate(request.Options?.Trim());
+        if (!optionsCheck.Success) return BadRequest(new MessageResponse(optionsCheck.Error ?? "挂载选项不合法"));
         if (IsProtected(validation.Path)) return BadRequest(new MessageResponse("程序数据目录及其父目录不能作为挂载点"));
         if (await store.ExistsNameAsync(request.Name.Trim(), null)) return BadRequest(new MessageResponse("挂载名称已存在"));
         if (await PathInUseAsync(validation.Path, null)) return BadRequest(new MessageResponse("本地挂载点已被其他配置使用"));
@@ -86,6 +90,8 @@ public class RcloneMountsController(
             return BadRequest(new MessageResponse("不能修改挂载类型，请新建配置"));
         var validation = Validate(request, mount);
         if (validation.Error is not null) return BadRequest(new MessageResponse(validation.Error));
+        var optionsCheck = OptionAdapter(request.Kind).Validate(request.Options?.Trim());
+        if (!optionsCheck.Success) return BadRequest(new MessageResponse(optionsCheck.Error ?? "挂载选项不合法"));
         if (IsProtected(validation.Path)) return BadRequest(new MessageResponse("程序数据目录及其父目录不能作为挂载点"));
         if (await store.ExistsNameAsync(request.Name.Trim(), id)) return BadRequest(new MessageResponse("挂载名称已存在"));
         if (await PathInUseAsync(validation.Path, id)) return BadRequest(new MessageResponse("本地挂载点已被其他配置使用"));
@@ -180,10 +186,17 @@ public class RcloneMountsController(
         mount.Region = request.Region?.Trim();
         mount.AccessKeyId = request.AccessKeyId?.Trim();
         if (!string.IsNullOrEmpty(request.SecretAccessKey)) mount.SecretAccessKey = request.SecretAccessKey;
-        mount.AutoMount = request.AutoMount;
+        var (autoStartup, autoRecover) = MountPolicy.Resolve(request.AutoMountOnStartup, request.AutoRecover, request.AutoMount);
+        mount.Options = request.Options?.Trim();
+        mount.AutoMount = MountPolicy.LegacyAutoMount(autoStartup, autoRecover);
+        mount.AutoMountOnStartup = autoStartup;
+        mount.AutoRecover = autoRecover;
         mount.Enabled = request.Enabled;
         mount.Description = request.Description?.Trim();
     }
+
+    private static IMountOptionAdapter OptionAdapter(string kind) =>
+        string.Equals(kind, "s3", StringComparison.OrdinalIgnoreCase) ? new S3MountOptionAdapter() : new SftpMountOptionAdapter();
 
     private static (string? Error, string Path) Validate(SaveRcloneMountRequest request, RcloneMount? existing)
     {

@@ -8,6 +8,8 @@ using LinuxWebTool.Infrastructure.Features.Logging;
 using LinuxWebTool.Infrastructure.Features.Security.Adapters;
 using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
 using LinuxWebTool.Infrastructure.Shared.Support;
+using LinuxWebTool.WebHost.Features.Files.Routes;
+using LinuxWebTool.WebHost.Features.Files.Services;
 using LinuxWebTool.WebHost.Shared.Routes;
 using Directory = System.IO.Directory;
 
@@ -21,7 +23,8 @@ namespace LinuxWebTool.WebHost.Features.Files.Adapters;
 /// </summary>
 public sealed class DockerContainerFileSystemAdapter(
     IDockerEngineAdapter dockerAdapter,
-    IOperationLogger operationLogger) : IFileSystemTargetAdapter
+    IOperationLogger operationLogger,
+    ISecurityPolicyEngine policyEngine) : IFileSystemTargetAdapter
 {
     private const long MaxTextBytes = 2 * 1024 * 1024;
     public string TargetId => "docker";
@@ -73,6 +76,251 @@ public sealed class DockerContainerFileSystemAdapter(
         }
 
         return direct;
+    }
+
+    private async ValueTask<(bool Allowed, string? Error)> CheckFileAccessAsync(string normalizedPath, bool isWrite, HttpContext ctx, string containerId)
+    {
+        var apiKey = ctx.Items["CurrentApiKey"] as ApiKeyEntity;
+        if (apiKey is null) return (true, null);
+        if (!PathScopeGuard.IsAllowed(normalizedPath, apiKey.AllowedPaths, out var scopeErr)) return (false, scopeErr);
+
+        var evalCtx = new SecurityEvaluationContext(
+            ApiKeyId: apiKey.Id,
+            ApiKeyName: apiKey.Name,
+            Domain: SecurityTargetDomain.LocalFile,
+            ActionVerb: isWrite ? "Write" : "Read",
+            TargetResource: $"docker:{containerId}",
+            RawCommandOrPath: normalizedPath,
+            ClientIp: ctx.GetClientIp());
+        var decision = await policyEngine.EvaluateAsync(evalCtx);
+        if (!decision.IsAllowed) return (false, decision.DeniedReason ?? "安全策略拦截此容器文件操作");
+        return (true, null);
+    }
+
+    private static bool IsProtectedContainerPath(string normalized) =>
+        normalized == "/"
+        || normalized.Equals("/proc", StringComparison.Ordinal) || normalized.StartsWith("/proc/", StringComparison.Ordinal)
+        || normalized.Equals("/sys", StringComparison.Ordinal) || normalized.StartsWith("/sys/", StringComparison.Ordinal)
+        || normalized.Equals("/dev", StringComparison.Ordinal) || normalized.StartsWith("/dev/", StringComparison.Ordinal);
+
+    private static bool IsContainerReadOnly(int pid, string normalized) =>
+        ReadOnlyMountDetector.IsReadOnlyPath(normalized, $"/proc/{pid}/mountinfo");
+
+    private static (bool Running, int Pid, IResult? Failure) EnsureRunning(DockerContainerInspect inspect)
+    {
+        if (inspect.Running && inspect.Pid > 0 && OperatingSystem.IsLinux() && Directory.Exists($"/proc/{inspect.Pid}/root"))
+            return (true, inspect.Pid, null);
+        return (false, 0, FileOperationService.MessageError("容器未运行，暂不支持写操作", StatusCodes.Status409Conflict, "container_not_running"));
+    }
+
+    private (List<string> Paths, IResult? Failure) NormalizePaths(string[]? inputs)
+    {
+        if (inputs is null || inputs.Length == 0)
+            return ([], FileOperationService.ErrorResult(FileOperationException.BadRequest("缺少源路径")));
+        var paths = new List<string>(inputs.Length);
+        foreach (var input in inputs)
+        {
+            if (!TryNormalize(input, out var normalized, out var failure)) return ([], failure);
+            paths.Add(normalized);
+        }
+        return (paths, null);
+    }
+
+    private static IResult ForbiddenMessage(string? error) =>
+        Results.Json(new MessageResponse(error ?? "无权限访问该路径"), statusCode: StatusCodes.Status403Forbidden);
+
+    public async Task<IResult> CopyAsync(FileTransferRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        try
+        {
+            var containerId = ExtractContainerId(httpContext);
+            if (string.IsNullOrWhiteSpace(containerId))
+                return Results.BadRequest(new MessageResponse("未指定目标 Docker 容器 ID"));
+            var sources = NormalizePaths(request.SourcePaths);
+            if (sources.Failure is not null) return sources.Failure;
+            if (!TryNormalize(request.DestinationDirectory, out var destination, out var destFailure)) return destFailure!;
+            var inspect = await dockerAdapter.InspectContainerAsync(containerId, ct);
+            if (inspect == null) return Results.NotFound(new MessageResponse($"容器 [{containerId}] 不存在"));
+            var running = EnsureRunning(inspect);
+            if (!running.Running) return running.Failure!;
+
+            foreach (var source in sources.Paths)
+            {
+                var (allowed, error) = await CheckFileAccessAsync(source, false, httpContext, containerId);
+                if (!allowed) return ForbiddenMessage(error);
+            }
+            var (destAllowed, destError) = await CheckFileAccessAsync(destination, true, httpContext, containerId);
+            if (!destAllowed) return ForbiddenMessage(destError);
+            if (IsProtectedContainerPath(destination))
+                return FileOperationService.MessageError("容器受保护路径禁止写入", StatusCodes.Status400BadRequest, "protected_path");
+            var root = $"/proc/{running.Pid}/root";
+            foreach (var path in sources.Paths.Append(destination))
+                if (IsContainerReadOnly(running.Pid, path))
+                    return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+
+            var response = await FileOperationService.CopyAsync(
+                sources.Paths.Select(p => ResolvePhysicalPath(running.Pid, p)).ToList(),
+                ResolvePhysicalPath(running.Pid, destination), request.ConflictPolicy,
+                p => FileOperationService.PhysicalToVirtual(p, root), ct);
+            await operationLogger.LogAsync("复制容器文件", "文件管理", string.Join(", ", sources.Paths.Select(Name)), destination, clientIp: httpContext.GetClientIp());
+            return FileOperationService.OkResult(response);
+        }
+        catch (Exception ex) { return FileOperationService.MapException(ex); }
+    }
+
+    public async Task<IResult> MoveAsync(FileTransferRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        try
+        {
+            var containerId = ExtractContainerId(httpContext);
+            if (string.IsNullOrWhiteSpace(containerId))
+                return Results.BadRequest(new MessageResponse("未指定目标 Docker 容器 ID"));
+            var sources = NormalizePaths(request.SourcePaths);
+            if (sources.Failure is not null) return sources.Failure;
+            if (!TryNormalize(request.DestinationDirectory, out var destination, out var destFailure)) return destFailure!;
+            var inspect = await dockerAdapter.InspectContainerAsync(containerId, ct);
+            if (inspect == null) return Results.NotFound(new MessageResponse($"容器 [{containerId}] 不存在"));
+            var running = EnsureRunning(inspect);
+            if (!running.Running) return running.Failure!;
+
+            foreach (var source in sources.Paths)
+            {
+                var (allowed, error) = await CheckFileAccessAsync(source, true, httpContext, containerId);
+                if (!allowed) return ForbiddenMessage(error);
+                if (IsProtectedContainerPath(source))
+                    return FileOperationService.MessageError("容器受保护路径禁止移动", StatusCodes.Status400BadRequest, "protected_path");
+            }
+            var (destAllowed, destError) = await CheckFileAccessAsync(destination, true, httpContext, containerId);
+            if (!destAllowed) return ForbiddenMessage(destError);
+            if (IsProtectedContainerPath(destination))
+                return FileOperationService.MessageError("容器受保护路径禁止写入", StatusCodes.Status400BadRequest, "protected_path");
+            var root = $"/proc/{running.Pid}/root";
+            foreach (var path in sources.Paths.Append(destination))
+                if (IsContainerReadOnly(running.Pid, path))
+                    return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+
+            var response = await FileOperationService.MoveAsync(
+                sources.Paths.Select(p => ResolvePhysicalPath(running.Pid, p)).ToList(),
+                ResolvePhysicalPath(running.Pid, destination), request.ConflictPolicy,
+                p => FileOperationService.PhysicalToVirtual(p, root), ct);
+            await operationLogger.LogAsync("移动容器文件", "文件管理", string.Join(", ", sources.Paths.Select(Name)), destination, clientIp: httpContext.GetClientIp());
+            return FileOperationService.OkResult(response);
+        }
+        catch (Exception ex) { return FileOperationService.MapException(ex); }
+    }
+
+    public async Task<IResult> LinkAsync(FileLinkRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        try
+        {
+            var containerId = ExtractContainerId(httpContext);
+            if (string.IsNullOrWhiteSpace(containerId))
+                return Results.BadRequest(new MessageResponse("未指定目标 Docker 容器 ID"));
+            if (!TryNormalize(request.SourcePath, out var source, out var sourceFailure)) return sourceFailure!;
+            if (!TryNormalize(request.DestinationPath, out var destination, out var destFailure)) return destFailure!;
+            var inspect = await dockerAdapter.InspectContainerAsync(containerId, ct);
+            if (inspect == null) return Results.NotFound(new MessageResponse($"容器 [{containerId}] 不存在"));
+            var running = EnsureRunning(inspect);
+            if (!running.Running) return running.Failure!;
+
+            var (sourceAllowed, sourceError) = await CheckFileAccessAsync(source, false, httpContext, containerId);
+            if (!sourceAllowed) return ForbiddenMessage(sourceError);
+            var (destAllowed, destError) = await CheckFileAccessAsync(destination, true, httpContext, containerId);
+            if (!destAllowed) return ForbiddenMessage(destError);
+            if (IsProtectedContainerPath(source) || IsProtectedContainerPath(destination))
+                return FileOperationService.MessageError("容器受保护路径禁止创建链接", StatusCodes.Status400BadRequest, "protected_path");
+            if (IsContainerReadOnly(running.Pid, source) || IsContainerReadOnly(running.Pid, destination))
+                return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+
+            var created = FileOperationService.CreateLink(
+                ResolvePhysicalPath(running.Pid, source), ResolvePhysicalPath(running.Pid, destination), request.LinkKind, source);
+            var virtualCreated = FileOperationService.PhysicalToVirtual(created, $"/proc/{running.Pid}/root");
+            await operationLogger.LogAsync("创建容器链接", "文件管理", $"{Name(source)} -> {Name(destination)}", Parent(destination), clientIp: httpContext.GetClientIp());
+            return Results.Ok(new CreateFileResponse("已创建链接", virtualCreated));
+        }
+        catch (Exception ex) { return FileOperationService.MapException(ex); }
+    }
+
+    public async Task<IResult> ExtractArchiveAsync(ArchiveExtractRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        try
+        {
+            var containerId = ExtractContainerId(httpContext);
+            if (string.IsNullOrWhiteSpace(containerId))
+                return Results.BadRequest(new MessageResponse("未指定目标 Docker 容器 ID"));
+            if (!TryNormalize(request.ArchivePath, out var archive, out var archiveFailure)) return archiveFailure!;
+            string? destinationVirtual = null;
+            if (!string.IsNullOrWhiteSpace(request.DestinationDirectory))
+            {
+                if (!TryNormalize(request.DestinationDirectory, out var normalizedDest, out var destFailure)) return destFailure!;
+                destinationVirtual = normalizedDest;
+            }
+            var inspect = await dockerAdapter.InspectContainerAsync(containerId, ct);
+            if (inspect == null) return Results.NotFound(new MessageResponse($"容器 [{containerId}] 不存在"));
+            var running = EnsureRunning(inspect);
+            if (!running.Running) return running.Failure!;
+
+            var baseVirtual = destinationVirtual ?? Parent(archive) ?? "/";
+            var destVirtual = request.CreateSubfolder
+                ? Join(baseVirtual, ArchivePathGuard.StripArchiveExtension(Name(archive)))
+                : baseVirtual;
+            var (readAllowed, readError) = await CheckFileAccessAsync(archive, false, httpContext, containerId);
+            if (!readAllowed) return ForbiddenMessage(readError);
+            var (writeAllowed, writeError) = await CheckFileAccessAsync(destVirtual, true, httpContext, containerId);
+            if (!writeAllowed) return ForbiddenMessage(writeError);
+            if (IsProtectedContainerPath(destVirtual))
+                return FileOperationService.MessageError("容器受保护路径禁止解压写入", StatusCodes.Status400BadRequest, "protected_path");
+            if (IsContainerReadOnly(running.Pid, archive) || IsContainerReadOnly(running.Pid, destVirtual))
+                return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+
+            var root = $"/proc/{running.Pid}/root";
+            var destPhysical = destinationVirtual is null ? null : ResolvePhysicalPath(running.Pid, destinationVirtual);
+            var response = await FileOperationService.ExtractArchiveAsync(
+                ResolvePhysicalPath(running.Pid, archive), destPhysical, request.CreateSubfolder,
+                request.ConflictPolicy, request.EntryPaths, p => FileOperationService.PhysicalToVirtual(p, root), ct);
+            await operationLogger.LogAsync("解压容器压缩包", "文件管理", Name(archive), destVirtual, clientIp: httpContext.GetClientIp());
+            return FileOperationService.OkResult(response);
+        }
+        catch (Exception ex) { return FileOperationService.MapException(ex); }
+    }
+
+    public async Task<IResult> CompressAsync(ArchiveCompressRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        try
+        {
+            var containerId = ExtractContainerId(httpContext);
+            if (string.IsNullOrWhiteSpace(containerId))
+                return Results.BadRequest(new MessageResponse("未指定目标 Docker 容器 ID"));
+            var sources = NormalizePaths(request.SourcePaths);
+            if (sources.Failure is not null) return sources.Failure;
+            var destVirtual = FileOperationService.ResolveDefaultArchiveVirtualPath(sources.Paths, request.Format, request.DestinationPath);
+            if (!TryNormalize(destVirtual, out var destination, out var destFailure)) return destFailure!;
+            var inspect = await dockerAdapter.InspectContainerAsync(containerId, ct);
+            if (inspect == null) return Results.NotFound(new MessageResponse($"容器 [{containerId}] 不存在"));
+            var running = EnsureRunning(inspect);
+            if (!running.Running) return running.Failure!;
+
+            foreach (var source in sources.Paths)
+            {
+                var (allowed, error) = await CheckFileAccessAsync(source, false, httpContext, containerId);
+                if (!allowed) return ForbiddenMessage(error);
+            }
+            var (writeAllowed, writeError) = await CheckFileAccessAsync(destination, true, httpContext, containerId);
+            if (!writeAllowed) return ForbiddenMessage(writeError);
+            if (IsProtectedContainerPath(destination))
+                return FileOperationService.MessageError("容器受保护路径禁止写入压缩包", StatusCodes.Status400BadRequest, "protected_path");
+            foreach (var path in sources.Paths.Append(destination))
+                if (IsContainerReadOnly(running.Pid, path))
+                    return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+
+            await FileOperationService.CompressAsync(
+                sources.Paths.Select(p => ResolvePhysicalPath(running.Pid, p)).ToList(),
+                ResolvePhysicalPath(running.Pid, destination), request.Format,
+                request.CompressionLevel, request.IncludeSymlinks, ct);
+            await operationLogger.LogAsync("压缩容器文件", "文件管理", Name(destination), Parent(destination), clientIp: httpContext.GetClientIp());
+            return Results.Ok(new CreateFileResponse("已压缩", destination));
+        }
+        catch (Exception ex) { return FileOperationService.MapException(ex); }
     }
 
     public async Task<IResult> ListAsync(string path, HttpContext httpContext, CancellationToken ct = default)

@@ -131,13 +131,13 @@ export default defineComponent({
 
           <div>
             <label class="block text-xs text-fg-secondary mb-1">SSH 监听端口 (Port)</label>
-            <input type="number" v-model.number="config.port" min="1" max="65535" class="input text-xs w-full" />
+            <input type="number" v-model.number="config.port" min="1" max="65535" class="input w-full" />
             <span class="text-xs text-fg-muted mt-0.5 block">默认 22 端口。修改后请确认防火墙已放行新端口。</span>
           </div>
 
           <div>
             <label class="block text-xs text-fg-secondary mb-1">Root 用户登录权限 (PermitRootLogin)</label>
-            <select v-model="config.permitRootLogin" class="input text-xs w-full">
+            <select v-model="config.permitRootLogin" class="input w-full">
               <option value="prohibit-password">仅密钥登录 (prohibit-password，推荐)</option>
               <option value="yes">允许密码与密钥登录 (yes)</option>
               <option value="no">完全禁止 Root 登录 (no)</option>
@@ -174,7 +174,7 @@ export default defineComponent({
               type="text"
               v-model="newKey"
               placeholder="粘贴客户端公钥 (ssh-rsa / ssh-ed25519)..."
-              class="input text-xs flex-1 font-mono"
+              class="input flex-1 font-mono"
             />
             <button type="button" class="btn btn-xs btn-primary shrink-0" @click="addKey()">
               <AppIcon name="plus" :size="14" /> 添加

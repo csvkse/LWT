@@ -1,0 +1,313 @@
+# GitHub Release 升级包（容器内免换镜像升级）
+# 触发：
+#   - 推送 v* 格式 tag → 构建 4 个 Linux 升级包并附加到 GitHub Release
+#   - 面板手动触发 → 可选 version（填了版本号才创建 Release，留空只构建 artifact）
+# 产物：
+#   lwt-bundle-linux-{musl,glibc}-{x64,arm64}.tar.gz + SHA256SUMS
+#   包内布局（与 /app/data/runtime/releases/<slot-id>/ 契约一致）：
+#     bin/LinuxWebTool.WebHost, bin/liblinuxwebtool_pty.so, bin/lwt-launcher,
+#     wwwroot/, plugins/<id>/<native-binary>, manifest.json
+
+name: Release Bundle
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release 版本号 / Tag（如 v1.5.0）—— 留空则只构建不发布"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_VERSION: "10.0.x"
+  GO_VERSION: "1.24.x"
+  NODE_VERSION: "22"
+  MIN_BASE_IMAGE_VERSION: "2026.12.0"
+
+jobs:
+  build:
+    name: Bundle ${{ matrix.libc }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - libc: musl
+            arch: x64
+            goarch: amd64
+            rid: linux-musl-x64
+            os: ubuntu-24.04
+          - libc: musl
+            arch: arm64
+            goarch: arm64
+            rid: linux-musl-arm64
+            os: ubuntu-24.04-arm
+          - libc: glibc
+            arch: x64
+            goarch: amd64
+            rid: linux-x64
+            os: ubuntu-24.04
+          - libc: glibc
+            arch: arm64
+            goarch: arm64
+            rid: linux-arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node (前端门禁)
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Frontend Gate (前端架构门禁)
+        run: node src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs
+
+      - name: Resolve bundle metadata
+        id: meta
+        shell: bash
+        run: |
+          VERSION=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # ---------- glibc (Ubuntu 24.04 原生 AOT) ----------
+      - name: Setup .NET
+        if: matrix.libc == 'glibc'
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Setup Go
+        if: matrix.libc == 'glibc'
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install Native AOT toolchain (glibc)
+        if: matrix.libc == 'glibc'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev build-essential
+
+      - name: Build bundle (glibc)
+        if: matrix.libc == 'glibc'
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+          GOARCH: ${{ matrix.goarch }}
+          TARGETARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          rm -rf bundle
+          mkdir -p bundle/bin bundle/wwwroot
+          dotnet publish src/LinuxWebTool.WebHost/LinuxWebTool.WebHost.csproj \
+            -c Release -r "${RID}" --self-contained true \
+            -p:PublishAot=true \
+            -o bundle/bin --nologo \
+            /p:DebugSymbols=false /p:DebugType=None
+          cc -shared -fPIC -O2 -Wall -Wextra -Werror \
+            src/LinuxWebTool.Infrastructure/Features/Terminal/Platform/native/linuxwebtool_pty.c \
+            -o bundle/bin/liblinuxwebtool_pty.so -lutil
+          cp -a src/LinuxWebTool.WebHost/wwwroot/. bundle/wwwroot/
+          rm -rf bundle/wwwroot/node_modules
+          sh plugins/_runtime/build-native-plugins.sh plugins bundle/plugins
+          for pdir in plugins/*/; do
+            pid="$(basename "$pdir")"
+            if [ -d "bundle/plugins/${pid}" ] && [ -f "${pdir}plugin.json" ]; then
+              cp "${pdir}plugin.json" "bundle/plugins/${pid}/plugin.json"
+            fi
+          done
+          (
+            cd tools/lwt-launcher
+            CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -trimpath -ldflags "-s -w" -o ../../bundle/bin/lwt-launcher .
+          )
+          chmod +x bundle/bin/LinuxWebTool.WebHost bundle/bin/lwt-launcher
+
+      # ---------- musl (Alpine SDK 容器内 AOT) ----------
+      - name: Build bundle (musl)
+        if: matrix.libc == 'musl'
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+          GOARCH: ${{ matrix.goarch }}
+          TARGETARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src" \
+            -w /src \
+            -e RID="${RID}" \
+            -e GOARCH="${GOARCH}" \
+            -e TARGETARCH="${TARGETARCH}" \
+            -e GOTOOLCHAIN=auto \
+            mcr.microsoft.com/dotnet/sdk:10.0-alpine \
+            sh -euxc '
+              apk add --no-cache clang build-base zlib-dev go bash tar coreutils
+              rm -rf bundle
+              mkdir -p bundle/bin bundle/wwwroot
+              dotnet publish src/LinuxWebTool.WebHost/LinuxWebTool.WebHost.csproj \
+                -c Release -r "${RID}" --self-contained true \
+                -p:PublishAot=true \
+                -o bundle/bin --nologo \
+                /p:DebugSymbols=false /p:DebugType=None
+              cc -shared -fPIC -O2 -Wall -Wextra -Werror \
+                src/LinuxWebTool.Infrastructure/Features/Terminal/Platform/native/linuxwebtool_pty.c \
+                -o bundle/bin/liblinuxwebtool_pty.so -lutil
+              cp -a src/LinuxWebTool.WebHost/wwwroot/. bundle/wwwroot/
+              rm -rf bundle/wwwroot/node_modules
+              sh plugins/_runtime/build-native-plugins.sh plugins bundle/plugins
+              for pdir in plugins/*/; do
+                pid="$(basename "$pdir")"
+                if [ -d "bundle/plugins/${pid}" ] && [ -f "${pdir}plugin.json" ]; then
+                  cp "${pdir}plugin.json" "bundle/plugins/${pid}/plugin.json"
+                fi
+              done
+              cd tools/lwt-launcher
+              CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -trimpath -ldflags "-s -w" -o ../../bundle/bin/lwt-launcher .
+            '
+
+      - name: Generate manifest.json
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          BUILD_TIME: ${{ steps.meta.outputs.build_time }}
+          ARCH: ${{ matrix.goarch }}
+          LIBC: ${{ matrix.libc }}
+          MIN_BASE: ${{ env.MIN_BASE_IMAGE_VERSION }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          def sha_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def sha_tree(root):
+              h = hashlib.sha256()
+              count = 0
+              root = pathlib.Path(root)
+              for p in sorted(x for x in root.rglob("*") if x.is_file()):
+                  count += 1
+                  h.update(p.relative_to(root).as_posix().encode())
+                  h.update(bytes.fromhex(sha_file(p)))
+              return h.hexdigest(), count
+
+          def sha_dir(root):
+              h = hashlib.sha256()
+              root = pathlib.Path(root)
+              for p in sorted(x for x in root.rglob("*") if x.is_file()):
+                  h.update(p.relative_to(root).as_posix().encode())
+                  h.update(bytes.fromhex(sha_file(p)))
+              return h.hexdigest()
+
+          frontend_sha, frontend_count = sha_tree("bundle/wwwroot")
+          plugins = {}
+          plugins_root = pathlib.Path("bundle/plugins")
+          if plugins_root.is_dir():
+              for d in sorted(p for p in plugins_root.iterdir() if p.is_dir()):
+                  plugins[d.name] = "sha256:" + sha_dir(d)
+
+          manifest = {
+              "schemaVersion": 1,
+              "version": os.environ["VERSION"],
+              "commit": os.environ["COMMIT"],
+              "buildTimeUtc": os.environ["BUILD_TIME"],
+              "arch": os.environ["ARCH"],
+              "libc": os.environ["LIBC"],
+              "runtimeMode": "aot",
+              "minBaseImageVersion": os.environ["MIN_BASE"],
+              "entry": {"command": "./LinuxWebTool.WebHost", "args": []},
+              "layers": {
+                  "frontend": {"sha256": frontend_sha, "fileCount": frontend_count},
+                  "plugins": plugins,
+                  "backend": {
+                      "sha256": sha_file("bundle/bin/LinuxWebTool.WebHost"),
+                      "ptyLibSha256": sha_file("bundle/bin/liblinuxwebtool_pty.so"),
+                  },
+              },
+          }
+          with open("bundle/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Archive bundle
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          ASSET="lwt-bundle-linux-${{ matrix.libc }}-${{ matrix.arch }}.tar.gz"
+          tar -czf "${ASSET}" -C bundle .
+          sha256sum "${ASSET}" > "${ASSET}.sha256"
+          ls -lh "${ASSET}"
+          cat "${ASSET}.sha256"
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lwt-bundle-${{ matrix.libc }}-${{ matrix.arch }}
+          path: |
+            lwt-bundle-linux-${{ matrix.libc }}-${{ matrix.arch }}.tar.gz
+            lwt-bundle-linux-${{ matrix.libc }}-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release bundles
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
+    permissions:
+      contents: write
+    steps:
+      - name: Download all bundle artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: lwt-bundle-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          rm -f SHA256SUMS
+          find . -maxdepth 1 -type f -name 'lwt-bundle-linux-*.tar.gz' -printf '%f\n' | sort | xargs -r sha256sum > SHA256SUMS
+          cat SHA256SUMS
+          test -s SHA256SUMS
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          files: |
+            dist/lwt-bundle-linux-*.tar.gz
+            dist/SHA256SUMS
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

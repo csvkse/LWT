@@ -78,7 +78,7 @@ export default defineComponent({
         items.push({
           id: 'plugin:' + p.id,
           kind: 'plugin',
-          section: visual.isFavorite ? '⭐ 常用收藏' : '🧩 插件与工具',
+          section: visual.isFavorite ? '常用收藏' : '插件与工具',
           title: visual.displayName,
           subtitle: `${p.id} · ${stateMeta.label}${p.allocatedPort ? ' · :' + p.allocatedPort : ''}`,
           icon: visual.icon,
@@ -98,10 +98,10 @@ export default defineComponent({
           items.push({
             id: 'nav:' + grp.path,
             kind: 'route',
-            section: '🧭 页面导航',
+            section: '页面导航',
             title: grp.label,
             subtitle: grp.path,
-            icon: '🧭',
+            icon: 'compass',
             score: -10,
             searchText: `${grp.label} ${grp.path}`.toLowerCase(),
             path: grp.path,
@@ -111,10 +111,10 @@ export default defineComponent({
             items.push({
               id: 'nav:' + sub.path,
               kind: 'route',
-              section: '🧭 页面导航',
+              section: '页面导航',
               title: sub.label,
               subtitle: sub.desc || sub.path,
-              icon: '🧭',
+              icon: 'compass',
               score: -10,
               searchText: `${grp.label} ${sub.label} ${sub.desc || ''} ${sub.path}`.toLowerCase(),
               path: sub.path,
@@ -131,21 +131,21 @@ export default defineComponent({
       const p = item.plugin;
       const list = [];
       if (item.hasWebview) {
-        list.push({ id: 'act:webview', icon: '🖥️', title: '打开 Webview 扩展视图', subtitle: '在当前窗口直接加载插件界面', run: () => openPluginWebview(p) });
+        list.push({ id: 'act:webview', icon: 'layers', title: '打开 Webview 扩展视图', subtitle: '在当前窗口直接加载插件界面', run: () => openPluginWebview(p) });
       }
       if (item.hasHttp && item.isRunning) {
-        list.push({ id: 'act:gateway', icon: '🌐', title: '打开独立 HTTP 网关 ↗', subtitle: `访问 :${p.allocatedPort || p.port || ''}`, run: () => { trackPluginUsage(p.id); PluginUrlResolver.openPluginGateway(p, auth.token, toast); emit('close'); } });
+        list.push({ id: 'act:gateway', icon: 'globe', title: '打开独立 HTTP 网关', subtitle: `访问 :${p.allocatedPort || p.port || ''}`, run: () => { trackPluginUsage(p.id); PluginUrlResolver.openPluginGateway(p, auth.token, toast); emit('close'); } });
       }
       if (PluginStateMachine.canStart(p)) {
-        list.push({ id: 'act:start', icon: '▶', title: p.profile === 0 || p.profile === 2 ? '启动微服务' : '执行一次', subtitle: p.id, run: () => triggerLifecycle(p, 'start') });
+        list.push({ id: 'act:start', icon: 'play', title: p.profile === 0 || p.profile === 2 ? '启动微服务' : '执行一次', subtitle: p.id, run: () => triggerLifecycle(p, 'start') });
       }
       if (PluginStateMachine.canStop(p)) {
-        list.push({ id: 'act:stop', icon: '⏹', title: '停止服务', subtitle: p.id, run: () => triggerLifecycle(p, 'stop') });
+        list.push({ id: 'act:stop', icon: 'stop', title: '停止服务', subtitle: p.id, run: () => triggerLifecycle(p, 'stop') });
       }
       if (PluginStateMachine.canRestart(p)) {
-        list.push({ id: 'act:restart', icon: '🔄', title: '重启服务', subtitle: p.id, run: () => triggerLifecycle(p, 'restart') });
+        list.push({ id: 'act:restart', icon: 'refresh', title: '重启服务', subtitle: p.id, run: () => triggerLifecycle(p, 'restart') });
       }
-      list.push({ id: 'act:goto', icon: '🧩', title: '前往插件中心管理', subtitle: '/plugins', run: () => { router.push('/plugins'); emit('close'); } });
+      list.push({ id: 'act:goto', icon: 'puzzle', title: '前往插件中心管理', subtitle: '/plugins', run: () => { router.push('/plugins'); emit('close'); } });
       return list;
     });
 
@@ -290,9 +290,9 @@ export default defineComponent({
       <div v-if="show" class="fixed inset-0 z-toast flex items-start justify-center pt-[12vh] bg-scrim-strong backdrop-blur-sm p-4" @click.self="emit('close')" role="dialog" aria-modal="true" aria-label="全局命令面板">
         <div class="panel w-full max-w-xl overflow-hidden bg-surface-0/95 border border-action/40 shadow-2xl">
           <div class="flex items-center gap-2 px-3.5 py-2.5 border-b border-line-subtle/60">
-            <span class="text-action text-sm">⌘</span>
+            <AppIcon class="text-action" name="command" :size="16" />
             <span v-if="fsmState === 'PLUGIN_SUB_ACTIONS' && selectedPluginItem" class="text-xs px-2 py-0.5 rounded bg-action/20 text-action-soft border border-action/30 shrink-0">
-              {{ selectedPluginItem.icon }} {{ selectedPluginItem.title }} ›
+              {{ selectedPluginItem.title }} ›
             </span>
             <input
               ref="inputRef"
@@ -325,7 +325,7 @@ export default defineComponent({
                 @click="executeItem(item)"
               >
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="text-base shrink-0">{{ item.icon }}</span>
+                  <AppIcon v-if="item.kind !== 'plugin'" :name="item.icon" :size="16" class="shrink-0" /><span v-else class="text-base shrink-0">{{ item.icon }}</span>
                   <div class="min-w-0">
                     <div class="font-medium truncate">{{ item.title }}</div>
                     <div class="text-xs text-fg-secondary truncate">{{ item.subtitle }}</div>

@@ -39,7 +39,8 @@ public partial class HardlinkSnapshotEngine(ILogger<HardlinkSnapshotEngine> logg
         string sourcePath,
         string targetBasePath,
         Guid taskId,
-        IReadOnlyList<string>? excludePatterns,
+        string? excludeRules,
+        bool includeTreeGitignores = false,
         IBackupProgressReporter? progressReporter = null,
         CancellationToken ct = default)
     {
@@ -96,8 +97,7 @@ public partial class HardlinkSnapshotEngine(ILogger<HardlinkSnapshotEngine> logg
         long skippedFiles = 0;
 
         var sourceDirInfo = new DirectoryInfo(sourcePath);
-        var normalizedExcludes = ExcludePatternMatcher.NormalizePatterns(excludePatterns);
-        var sourceFiles = await Task.Run(() => ExcludePatternMatcher.EnumerateFilesWithPruning(sourceDirInfo, sourcePath, normalizedExcludes, ct), ct);
+        var sourceFiles = await Task.Run(() => ExcludeRuleEngine.EnumerateFilesWithPruning(sourceDirInfo, sourcePath, excludeRules, includeTreeGitignores, ct), ct);
 
         await Task.Run(() =>
         {

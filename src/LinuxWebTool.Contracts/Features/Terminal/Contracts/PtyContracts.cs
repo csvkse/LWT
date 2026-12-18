@@ -9,7 +9,8 @@ public sealed record PtyStartOptions(
     int Columns = 80,
     int Rows = 24,
     IReadOnlyDictionary<string, string>? EnvironmentVariables = null,
-    string Target = "container");
+    string Target = "container",
+    int? TargetPid = null);
 
 /// <summary>PTY 会话抽象。</summary>
 public interface IPtySession : IAsyncDisposable
@@ -43,6 +44,7 @@ public interface IPtySessionManager
     TerminalSessionInfo? GetSessionInfo(string sessionId);
     IPtyAttachment? Attach(string sessionId, long afterSequence = 0);
     Task WriteInputAsync(string sessionId, ReadOnlyMemory<byte> input, CancellationToken cancellationToken = default);
+    Task<bool> TryChangeDirectoryAsync(string sessionId, string workingDirectory, CancellationToken cancellationToken = default);
     bool UpdateSession(string sessionId, TerminalSessionUpdateRequest request);
     string? IssueAttachmentTicket(string sessionId);
     bool ConsumeAttachmentTicket(string sessionId, string ticket);
@@ -93,3 +95,19 @@ public sealed record TerminalSessionCreateResponse(
     [property: JsonPropertyName("sessionId")] string SessionId,
     [property: JsonPropertyName("processId")] int ProcessId,
     [property: JsonPropertyName("workingDirectory")] string? WorkingDirectory);
+
+/// <summary>受控切换终端会话工作目录请求。</summary>
+public sealed record TerminalChangeDirectoryRequest(
+    [property: JsonPropertyName("workingDirectory")] string? WorkingDirectory = null,
+    [property: JsonPropertyName("target")] string? Target = null);
+
+/// <summary>受控切换终端会话工作目录响应。</summary>
+public sealed record TerminalChangeDirectoryResponse(
+    [property: JsonPropertyName("workingDirectory")] string WorkingDirectory,
+    [property: JsonPropertyName("target")] string Target,
+    [property: JsonPropertyName("status")] string Status = "accepted");
+
+/// <summary>带机器可读 code 的终端错误响应。</summary>
+public sealed record TerminalCodedError(
+    [property: JsonPropertyName("code")] string Code,
+    [property: JsonPropertyName("message")] string? Message = null);

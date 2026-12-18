@@ -22,11 +22,11 @@ export default defineComponent({
     const scopeFilter = ref('all');
 
     const categories = [
-      { id: 'all', label: '全部服务', icon: '📋' },
-      { id: 'app', label: '应用服务', icon: '🚀' },
-      { id: 'system', label: '系统核心', icon: '⚙️' },
-      { id: 'network', label: '网络安全', icon: '🌐' },
-      { id: 'storage', label: '存储硬件', icon: '💾' },
+      { id: 'all', label: '全部服务', icon: 'clipboard' },
+      { id: 'app', label: '应用服务', icon: 'rocket' },
+      { id: 'system', label: '系统核心', icon: 'settings' },
+      { id: 'network', label: '网络安全', icon: 'globe' },
+      { id: 'storage', label: '存储硬件', icon: 'disk' },
     ];
 
     const pagination = usePagination(units, {
@@ -190,22 +190,22 @@ export default defineComponent({
     <div class="flex flex-col gap-3">
       <!-- 顶部服务分类快捷导航栏 -->
       <div class="panel p-2.5 flex flex-wrap items-center justify-between gap-2.5 bg-surface-0/40 border-line-subtle/60">
-        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 pb-0.5">
           <button
             v-for="c in categories"
             :key="c.id"
             type="button"
-            class="btn btn-xs whitespace-nowrap transition-colors flex items-center gap-1"
+            class="btn btn-xs whitespace-nowrap transition-colors flex items-center gap-1 shrink-0"
             :class="categoryFilter === c.id ? 'btn-primary shadow-sm font-medium' : 'opacity-70 hover:opacity-100'"
             @click="selectCategory(c.id)"
           >
-            <span>{{ c.icon }}</span>
+            <AppIcon :name="c.icon" :size="12" />
             <span>{{ c.label }}</span>
           </button>
         </div>
-        <div class="flex items-center gap-2">
-          <span class="text-xs text-fg-secondary">层级:</span>
-          <select v-model="scopeFilter" class="input text-xs py-0.5 px-2 h-7" @change="onSearch()">
+        <div class="flex items-center gap-2 shrink-0">
+          <span class="text-xs text-fg-secondary whitespace-nowrap">层级:</span>
+          <select v-model="scopeFilter" class="input" @change="onSearch()">
             <option value="all">全层级</option>
             <option value="system">系统服务 (System)</option>
             <option value="user">用户服务 (User)</option>
@@ -220,10 +220,10 @@ export default defineComponent({
             type="text"
             v-model="keyword"
             placeholder="搜索服务名称或描述 (如 nginx, ssh, docker)..."
-            class="input text-xs flex-1 min-w-[12rem]"
+            class="input flex-1 min-w-[12rem]"
             @keyup.enter="onSearch()"
           />
-          <select v-model="stateFilter" class="input text-xs w-28" @change="onSearch()">
+          <select v-model="stateFilter" class="input w-28" @change="onSearch()">
             <option value="all">全部状态</option>
             <option value="active">运行中 (Active)</option>
             <option value="inactive">已停止 (Inactive)</option>
@@ -249,7 +249,7 @@ export default defineComponent({
         未匹配到符合分类与过滤条件的 Systemd 单元。
       </div>
       <div v-else class="panel overflow-hidden flex flex-col">
-        <div class="overflow-x-auto">
+        <div class="hidden md:block overflow-x-auto">
           <table class="data-table min-w-[50rem]">
             <thead>
               <tr>
@@ -265,78 +265,55 @@ export default defineComponent({
               <tr v-for="u in pagedUnits" :key="u.unit">
                 <td class="font-mono text-xs font-medium text-fg-primary">
                   <div class="flex items-center gap-1.5">
-                    <span
-                      class="w-2 h-2 rounded-full shrink-0"
-                      :class="u.activeState === 'active' ? 'bg-success' : (u.activeState === 'failed' ? 'bg-danger' : 'bg-surface-3')"
-                    ></span>
+                    <span class="w-2 h-2 rounded-full shrink-0" :class="u.activeState === 'active' ? 'bg-success' : (u.activeState === 'failed' ? 'bg-danger' : 'bg-surface-3')"></span>
                     <span class="truncate max-w-[14rem]" :title="u.unit">{{ u.unit }}</span>
                   </div>
                 </td>
                 <td>
-                  <span class="badge text-xs px-1.5 py-0" :class="getCategoryBadge(u.category).cls">
-                    {{ getCategoryBadge(u.category).label }}
-                  </span>
+                  <span class="badge text-xs px-1.5 py-0" :class="getCategoryBadge(u.category).cls">{{ getCategoryBadge(u.category).label }}</span>
                 </td>
-                <td class="text-xs text-fg-secondary truncate max-w-[18rem]" :title="u.description">
-                  {{ u.description || '-' }}
-                </td>
+                <td class="text-xs text-fg-secondary truncate max-w-[18rem]" :title="u.description">{{ u.description || '-' }}</td>
                 <td>
-                  <span
-                    class="badge text-xs"
-                    :class="u.activeState === 'active' ? 'border-success/50 text-success' : (u.activeState === 'failed' ? 'border-danger/50 text-danger' : 'border-line-strong text-fg-muted')"
-                  >
-                    {{ u.activeState }}
-                  </span>
+                  <span class="badge text-xs" :class="u.activeState === 'active' ? 'border-success/50 text-success' : (u.activeState === 'failed' ? 'border-danger/50 text-danger' : 'border-line-strong text-fg-muted')">{{ u.activeState }}</span>
                 </td>
-                <td class="text-xs font-mono text-fg-secondary">
-                  {{ u.subState || '-' }}
-                </td>
+                <td class="text-xs font-mono text-fg-secondary">{{ u.subState || '-' }}</td>
                 <td class="text-right whitespace-nowrap">
                   <div class="inline-flex items-center gap-1">
-                    <button
-                      v-if="u.activeState !== 'active'"
-                      type="button"
-                      class="btn btn-xs border-success/40 text-success hover:bg-success/20"
-                      @click="executeAction(u.unit, 1, '启动')"
-                    >
-                      启动
-                    </button>
-                    <button
-                      v-else
-                      type="button"
-                      class="btn btn-xs border-danger/40 text-danger hover:bg-danger/20"
-                      @click="executeAction(u.unit, 2, '停止')"
-                    >
-                      停止
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-xs hover:border-action/40"
-                      @click="executeAction(u.unit, 3, '重启')"
-                    >
-                      重启
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-xs"
-                      @click="viewJournal(u.unit)"
-                      title="查看服务日志"
-                    >
-                      日志
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-xs"
-                      @click="viewUnitFile(u.unit)"
-                      title="查看配置文件"
-                    >
-                      配置
-                    </button>
+                    <button v-if="u.activeState !== 'active'" type="button" class="btn btn-xs border-success/40 text-success hover:bg-success/20" @click="executeAction(u.unit, 1, '启动')">启动</button>
+                    <button v-else type="button" class="btn btn-xs border-danger/40 text-danger hover:bg-danger/20" @click="executeAction(u.unit, 2, '停止')">停止</button>
+                    <button type="button" class="btn btn-xs hover:border-action/40" @click="executeAction(u.unit, 3, '重启')">重启</button>
+                    <button type="button" class="btn btn-xs" @click="viewJournal(u.unit)" title="查看服务日志">日志</button>
+                    <button type="button" class="btn btn-xs" @click="viewUnitFile(u.unit)" title="查看配置文件">配置</button>
                   </div>
                 </td>
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <!-- 移动端服务卡片：无横向滚动 -->
+        <div class="md:hidden p-2 flex flex-col gap-2 list-viewport" data-testid="systemd-mobile-list">
+          <div v-for="u in pagedUnits" :key="'m-' + u.unit" class="panel p-3 flex flex-col gap-2 min-w-0">
+            <div class="flex items-start justify-between gap-2 min-w-0">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="w-2 h-2 rounded-full shrink-0" :class="u.activeState === 'active' ? 'bg-success' : (u.activeState === 'failed' ? 'bg-danger' : 'bg-surface-3')"></span>
+                <span class="font-mono text-xs font-medium text-fg-primary break-all">{{ u.unit }}</span>
+              </div>
+              <span class="badge shrink-0 text-xs" :class="u.activeState === 'active' ? 'border-success/50 text-success' : (u.activeState === 'failed' ? 'border-danger/50 text-danger' : 'border-line-strong text-fg-muted')">{{ u.activeState }}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
+              <span class="badge text-xs px-1.5 py-0" :class="getCategoryBadge(u.category).cls">{{ getCategoryBadge(u.category).label }}</span>
+              <span class="font-mono text-fg-muted">{{ u.subState || '-' }}</span>
+            </div>
+            <div v-if="u.description" class="text-xs text-fg-secondary break-words line-clamp-2">{{ u.description }}</div>
+            <div class="flex flex-wrap gap-1.5">
+              <button v-if="u.activeState !== 'active'" type="button" class="btn btn-xs border-success/40 text-success hover:bg-success/20" @click="executeAction(u.unit, 1, '启动')">启动</button>
+              <button v-else type="button" class="btn btn-xs border-danger/40 text-danger hover:bg-danger/20" @click="executeAction(u.unit, 2, '停止')">停止</button>
+              <button type="button" class="btn btn-xs hover:border-action/40" @click="executeAction(u.unit, 3, '重启')">重启</button>
+              <button type="button" class="btn btn-xs" @click="viewJournal(u.unit)">日志</button>
+              <button type="button" class="btn btn-xs" @click="viewUnitFile(u.unit)">配置</button>
+            </div>
+          </div>
         </div>
 
         <!-- 底部自动分页栏 -->

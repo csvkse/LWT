@@ -34,6 +34,8 @@ export default defineComponent({
     const loading = ref(false);
     const runningId = ref(null);
     const isPrivilegedContainer = ref(false);
+    const showMobileStats = ref(false);
+    const enabledTaskCount = computed(() => tasks.value.filter((t) => t.enabled).length);
 
     const showEditor = ref(false);
     const editingId = ref(null);
@@ -70,14 +72,14 @@ export default defineComponent({
       const host = remoteHosts.value.find((h) => h.id === hostId);
       if (!host) return { label: '已删除主机', dot: 'bg-danger', isDeleted: true };
       return {
-        label: `🌐 ${host.name || host.host}`,
+        label: `${host.name || host.host}`,
         dot: 'bg-success',
         isDeleted: false,
       };
     }
 
     function optionLabel(command) {
-      if (command.scriptType === 1) return `📜 ${command.name}（脚本）`;
+      if (command.scriptType === 1) return `${command.name}（脚本）`;
       const text = command.commandText.replace(/\s+/g, ' ').trim();
       return `${command.name}（${text.length > 48 ? text.slice(0, 48) + '…' : text}）`;
     }
@@ -328,25 +330,40 @@ export default defineComponent({
       selectedCommand, selectedWorkflow, optionLabel, onCommandSelectChange,
       orphanedTasks, rerouteOrphanedToLocal, getHostStatus,
       CRON_PRESETS, NEW_GROUP, formatTime, isPrivilegedContainer,
+      showMobileStats, enabledTaskCount,
     };
   },
   template: `
     <div class="flex flex-col gap-4">
       <!-- 孤儿主机一键改派横幅 -->
       <div v-if="orphanedTasks.length > 0"
-           class="panel p-3.5 border-warning/50 bg-warning/10 flex items-center justify-between gap-3 text-sm">
-        <div class="flex items-center gap-2 text-warning">
-          <span>⚠️ 检测到 {{ orphanedTasks.length }} 个定时任务关联的远端主机已被删除，调度已触发自动跳过防护。</span>
+           class="panel p-3.5 border-warning/50 bg-warning/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm">
+        <div class="flex items-center gap-2 text-warning min-w-0">
+          <AppIcon class="shrink-0" name="alert" :size="14" />
+          <span>检测到 {{ orphanedTasks.length }} 个定时任务关联的远端主机已被删除，调度已触发自动跳过防护。</span>
         </div>
-        <button class="btn btn-sm btn-primary" @click="rerouteOrphanedToLocal()">一键改派本地执行</button>
+        <button class="btn btn-xs btn-primary shrink-0" @click="rerouteOrphanedToLocal()">一键改派本地执行</button>
       </div>
 
-      <div class="flex items-center gap-2">
-        <h2 class="text-sm text-fg-secondary">定时任务 <span class="text-fg-muted">（支持单机、远端主机分发与工作流编排，具备熔断与缺失自动跳过）</span></h2>
-        <button class="btn btn-primary ml-auto" @click="openCreate()"><AppIcon name="plus" :size="14" /> 新建任务</button>
+      <div class="hidden md:flex items-center gap-2">
+        <h2 class="text-sm text-fg-secondary min-w-0 truncate">定时任务 <span class="hidden md:inline text-fg-muted">（支持单机、远端主机分发与工作流编排，具备熔断与缺失自动跳过）</span></h2>
+        <button class="btn btn-primary ml-auto shrink-0" @click="openCreate()"><AppIcon name="plus" :size="14" /> 新建任务</button>
+      </div>
+      <div class="md:hidden panel mobile-toolbar" data-testid="schedules-mobile-toolbar">
+        <button type="button" class="flex-1 min-w-0 flex items-center gap-1.5 text-left" :aria-expanded="showMobileStats ? 'true' : 'false'" aria-controls="schedules-mobile-stats" @click="showMobileStats = !showMobileStats">
+          <AppIcon name="activity" :size="14" class="shrink-0 text-action-soft" />
+          <span class="text-xs text-fg-secondary truncate">任务 {{ tasks.length }} · 启用 {{ enabledTaskCount }}</span>
+          <AppIcon :name="showMobileStats ? 'chevron-up' : 'chevron-down'" :size="14" class="shrink-0 text-fg-muted" />
+        </button>
+        <button class="btn btn-xs btn-primary hit-target shrink-0 whitespace-nowrap" @click="openCreate()"><AppIcon name="plus" :size="14" /> 新建任务</button>
+      </div>
+      <div v-if="showMobileStats" id="schedules-mobile-stats" class="md:hidden grid grid-cols-3 gap-2">
+        <div class="panel p-3"><div class="text-xs text-fg-secondary">任务总数</div><div class="mt-0.5 text-lg font-semibold text-fg-primary font-mono">{{ tasks.length }}</div></div>
+        <div class="panel p-3"><div class="text-xs text-success">已启用</div><div class="mt-0.5 text-lg font-semibold text-fg-primary font-mono">{{ enabledTaskCount }}</div></div>
+        <div class="panel p-3"><div class="text-xs text-fg-muted">已停用</div><div class="mt-0.5 text-lg font-semibold text-fg-primary font-mono">{{ tasks.length - enabledTaskCount }}</div></div>
       </div>
 
-      <div class="panel overflow-x-auto list-viewport">
+      <div class="hidden md:block panel overflow-x-auto list-viewport">
         <table class="data-table min-w-[58rem]">
           <thead>
             <tr>
@@ -384,11 +401,11 @@ export default defineComponent({
                   </span>
                 </template>
                 <template v-else-if="task.targetHostMode === 2">
-                  <span class="badge border-info/50 text-info">🌐 多主机分发</span>
+                  <span class="badge border-info/50 text-info"><AppIcon name="globe" :size="12" /> 多主机分发</span>
                 </template>
                 <template v-else>
-                  <span v-if="task.executionTarget === 'host'" class="badge border-warning/50 text-warning">🖥️ 宿主主机</span>
-                  <span v-else class="badge border-line-strong/50 text-fg-secondary">📦 当前容器</span>
+                  <span v-if="task.executionTarget === 'host'" class="badge border-warning/50 text-warning"><AppIcon name="server" :size="12" /> 宿主主机</span>
+                  <span v-else class="badge border-line-strong/50 text-fg-secondary"><AppIcon name="box" :size="12" /> 当前容器</span>
                 </template>
               </td>
               <td><span class="badge border-accent/50 text-accent-soft font-mono">{{ task.cronExpression }}</span></td>
@@ -412,6 +429,35 @@ export default defineComponent({
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <!-- 移动端卡片列表：无横向滚动 -->
+      <div class="md:hidden flex flex-col gap-2 list-viewport" data-testid="schedules-mobile-list">
+        <div v-if="!tasks.length && !loading" class="panel p-6 text-center text-fg-muted text-xs">暂无定时任务</div>
+        <div v-for="task in tasks" :key="task.id" class="panel p-3 flex flex-col gap-2 min-w-0">
+          <div class="flex items-start justify-between gap-2 min-w-0">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <button class="w-5 h-5 inline-flex items-center justify-center shrink-0" :class="task.isPinned ? 'text-warning' : 'text-fg-muted'" @click="togglePin(task)" aria-label="收藏"><AppIcon name="star" :size="16" /></button>
+                <span class="font-medium text-fg-primary truncate">{{ task.name }}</span>
+              </div>
+              <div class="mt-1 font-mono text-xs text-action-soft truncate">{{ task.commandName }}</div>
+            </div>
+            <button class="badge shrink-0" :class="task.enabled ? 'border-success/50 text-success' : 'border-line-strong/60 text-fg-muted'" @click="toggleEnabled(task)">{{ task.enabled ? '启用' : '停用' }}</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+            <span class="badge border-accent/50 text-accent-soft font-mono">{{ task.cronExpression }}</span>
+            <span class="badge">{{ task.groupName || '未分组' }}</span>
+            <span class="text-fg-muted">上次 {{ formatTime(task.lastRunTime) }}</span>
+            <span class="text-fg-muted">下次 {{ formatTime(task.nextRunTime) }}</span>
+          </div>
+          <div class="card-actions">
+            <button class="btn btn-xs btn-primary hit-target" :disabled="runningId === task.id || !task.enabled" @click="runNow(task)"><AppIcon name="play" :size="14" />{{ runningId === task.id ? '触发中…' : '运行' }}</button>
+            <button class="btn btn-xs hit-target" @click="goRecords(task)">记录</button>
+            <button class="btn btn-xs hit-target" @click="openEdit(task)">编辑</button>
+            <button class="btn btn-xs btn-danger hit-target" @click="remove(task)">删除</button>
+          </div>
+        </div>
       </div>
 
       <!-- 编辑任务弹窗 -->
@@ -464,25 +510,25 @@ export default defineComponent({
                     <span class="text-fg-secondary font-medium">执行目标 (Target):</span>
                     <span class="text-xs text-action font-mono">特权容器穿透</span>
                   </div>
-                  <div class="flex items-center gap-4 mt-0.5">
+                  <div class="flex flex-wrap items-center gap-2 sm:gap-4 mt-0.5">
                     <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary">
                       <input type="radio" v-model="form.executionTarget" value="container" class="accent-action" />
-                      <span>📦 当前容器</span>
+                      <span class="inline-flex items-center gap-1.5"><AppIcon name="package" :size="14" /> 当前容器</span>
                     </label>
                     <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary">
                       <input type="radio" v-model="form.executionTarget" value="host" class="accent-action" />
-                      <span>🖥️ 宿主主机 (nsenter穿透)</span>
+                      <span class="inline-flex items-center gap-1.5"><AppIcon name="server" :size="14" /> 宿主主机 (nsenter穿透)</span>
                     </label>
                   </div>
                 </div>
                 <div v-if="Number(form.targetHostMode) === 1" class="mt-1">
-                  <select class="input text-xs" v-model="form.targetHostId">
+                  <select class="input" v-model="form.targetHostId">
                     <option value="" disabled>请选择目标远端主机</option>
                     <option v-for="h in remoteHosts" :key="h.id" :value="h.id"> {{ h.name || h.host }} ({{ h.host }}:{{ h.port }})</option>
                   </select>
                 </div>
                 <div v-if="Number(form.targetHostMode) === 2" class="mt-1">
-                  <input class="input text-xs font-mono" v-model="form.targetHostIds" placeholder="主机 ID 列表，用英文逗号分隔" />
+                  <input class="input font-mono" v-model="form.targetHostIds" placeholder="主机 ID 列表，用英文逗号分隔" />
                 </div>
               </div>
             </template>
@@ -511,7 +557,7 @@ export default defineComponent({
               </div>
             </label>
 
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label class="block">
                 <span class="text-xs text-fg-muted mb-1 block">分组</span>
                 <select class="input" v-model="form.groupId">

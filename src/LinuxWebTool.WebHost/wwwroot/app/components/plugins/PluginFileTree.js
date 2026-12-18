@@ -52,7 +52,7 @@ export default defineComponent({
         <div class="flex items-center gap-1">
           <button
             type="button"
-            class="btn-ghost text-xs px-1.5 py-0.5 text-action hover:text-action-soft font-medium"
+            class="btn btn-ghost btn-xs text-action hover:text-action-soft font-medium"
             title="上传新文件到当前插件"
             :disabled="uploading"
             @click="$emit('upload')"
@@ -61,7 +61,7 @@ export default defineComponent({
           </button>
           <button
             type="button"
-            class="btn-ghost text-xs px-1 py-0.5 text-fg-secondary hover:text-action-soft"
+            class="btn btn-ghost btn-xs text-fg-secondary hover:text-action-soft"
             title="展开全部目录"
             @click="expandAll()"
           >
@@ -69,7 +69,7 @@ export default defineComponent({
           </button>
           <button
             type="button"
-            class="btn-ghost text-xs px-1 py-0.5 text-fg-secondary hover:text-action-soft"
+            class="btn btn-ghost btn-xs text-fg-secondary hover:text-action-soft"
             title="折叠除当前文件外的所有目录"
             @click="collapseAll()"
           >

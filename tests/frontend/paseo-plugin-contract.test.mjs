@@ -263,11 +263,33 @@ test('PASEO-04: web-proxy 路径重写、Shim 注入与 Cookie/Location 重写�
 test('PASEO-05: PaseoSupervisor.buildEnv 正确注入 PASEO_HOME、IS_SANDBOX 与 cloudcli 卷继承', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lwt-paseo-env-'));
   const cloudcliVol = path.join(tmpRoot, 'cloudcli');
+  const paseoVol = path.join(tmpRoot, 'paseo');
+  const agentsRoot = path.join(tmpRoot, 'agents');
+  const skills = path.join(agentsRoot, 'skills');
   const prevCloudcli = process.env.LWT_VOLUME_CLOUDCLI;
+  const prevPaseo = process.env.PASEO_VOLUME_DIR;
+  const prevAgents = process.env.LWT_AGENTS_ROOT;
   const prevClaudeDir = process.env.CLAUDE_CONFIG_DIR;
+  const prevHome = process.env.HOME;
+  const prevRuntimeLib = process.env.LWT_RUNTIME_LIB;
   try {
+    process.env.LWT_RUNTIME_LIB = path.join(ROOT, 'plugins', '_runtime', 'lib');
+    const operatorHome = path.join(tmpRoot, 'operator');
+    fs.mkdirSync(path.join(operatorHome, '.gemini', 'antigravity-cli'), { recursive: true });
+    const opAgyToken = JSON.stringify({ id_token_email: 'admin@example.com', auth_method: 'consumer', unified: true });
+    fs.writeFileSync(path.join(operatorHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'), opAgyToken, { mode: 0o600 });
     fs.mkdirSync(path.join(cloudcliVol, 'home', '.claude'), { recursive: true });
+    fs.mkdirSync(skills, { recursive: true });
+    fs.mkdirSync(path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'builtin', 'skills'), { recursive: true });
+    fs.writeFileSync(path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'builtin', 'skills', 'keep.txt'), 'builtin');
+    fs.writeFileSync(
+      path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'),
+      JSON.stringify({ id_token_email: 'stale@example.com', auth_method: 'consumer', unified: true })
+    );
     process.env.LWT_VOLUME_CLOUDCLI = cloudcliVol;
+    process.env.PASEO_VOLUME_DIR = paseoVol;
+    process.env.LWT_AGENTS_ROOT = agentsRoot;
+    process.env.HOME = operatorHome;
     delete process.env.CLAUDE_CONFIG_DIR;
 
     const { PaseoSupervisor } = require(path.join(PLUGIN_DIR, 'lib', 'paseo.js'));
@@ -283,11 +305,36 @@ test('PASEO-05: PaseoSupervisor.buildEnv 正确注入 PASEO_HOME、IS_SANDBOX �
     assert.equal(env.PASEO_WEB_UI_ENABLED, 'true');
     assert.equal(env.IS_SANDBOX, '1');
     assert.equal(env.CLAUDE_CONFIG_DIR, path.join(cloudcliVol, 'home', '.claude'));
+    assert.equal(env.HOME, path.join(paseoVol, 'home'));
+    const geminiLink = path.join(paseoVol, 'home', '.gemini', 'skills');
+    if (fs.existsSync(geminiLink)) {
+      assert.equal(fs.lstatSync(geminiLink).isSymbolicLink(), true);
+      assert.equal(fs.realpathSync(geminiLink), fs.realpathSync(skills));
+    } else {
+      // Windows without symlink privilege: no partial link left behind.
+      assert.equal(fs.lstatSync(geminiLink, { throwIfNoEntry: false }), undefined);
+    }
+    assert.equal(fs.existsSync(path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'skills')), false);
+    assert.equal(
+      fs.readFileSync(path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'builtin', 'skills', 'keep.txt'), 'utf8'),
+      'builtin'
+    );
+    const syncedAgyToken = path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
+    assert.equal(fs.lstatSync(syncedAgyToken).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(syncedAgyToken, 'utf8'), opAgyToken);
   } finally {
     if (prevCloudcli === undefined) delete process.env.LWT_VOLUME_CLOUDCLI;
     else process.env.LWT_VOLUME_CLOUDCLI = prevCloudcli;
+    if (prevPaseo === undefined) delete process.env.PASEO_VOLUME_DIR;
+    else process.env.PASEO_VOLUME_DIR = prevPaseo;
+    if (prevAgents === undefined) delete process.env.LWT_AGENTS_ROOT;
+    else process.env.LWT_AGENTS_ROOT = prevAgents;
     if (prevClaudeDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = prevClaudeDir;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevRuntimeLib === undefined) delete process.env.LWT_RUNTIME_LIB;
+    else process.env.LWT_RUNTIME_LIB = prevRuntimeLib;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

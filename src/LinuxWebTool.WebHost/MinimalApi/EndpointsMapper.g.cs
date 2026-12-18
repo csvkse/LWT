@@ -16,9 +16,11 @@ using static LinuxWebTool.WebHost.Features.Logging.Routes.LogsController;
 using static LinuxWebTool.WebHost.Features.SystemStatus.Routes.OverviewController;
 using static LinuxWebTool.WebHost.Features.Schedule.Routes.SchedulesController;
 using static LinuxWebTool.WebHost.Features.Mount.Routes.SmbMountsController;
+using static LinuxWebTool.WebHost.Features.Mount.Routes.MountsController;
 using static LinuxWebTool.WebHost.Features.SystemStatus.Routes.SystemStatusController;
 using static LinuxWebTool.WebHost.Features.Transcode.Routes.TranscodeController;
 using LinuxWebTool.WebHost.Features.RemoteHost.Routes;
+using LinuxWebTool.WebHost.Features.Nodes;
 using LinuxWebTool.WebHost.Features.Workflows.Routes;
 using LinuxWebTool.Contracts.Features.Workflows.Contracts;
 using LinuxWebTool.WebHost.Features.Services.Routes;
@@ -27,6 +29,8 @@ using LinuxWebTool.WebHost.Features.Plugins.Routes;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
 using LinuxWebTool.WebHost.Features.Security.Routes;
 using LinuxWebTool.Contracts.Features.Security.Contracts;
+using LinuxWebTool.WebHost.Features.SelfUpdate.Routes;
+using LinuxWebTool.Contracts.Features.SelfUpdate.Contracts;
 
 namespace LinuxWebTool.WebHost.MinimalApi
 {
@@ -46,6 +50,7 @@ namespace LinuxWebTool.WebHost.MinimalApi
             services.AddScoped<WebDavMountsController>();
             services.AddScoped<RcloneMountsController>();
             services.AddScoped<MountTasksController>();
+            services.AddScoped<MountsController>();
             services.AddScoped<SystemStatusController>();
             services.AddScoped<TranscodeController>();
             services.AddScoped<TerminalController>();
@@ -56,10 +61,12 @@ namespace LinuxWebTool.WebHost.MinimalApi
             services.AddScoped<EasyTierController>();
             services.AddScoped<BackupSyncController>();
             services.AddScoped<RemoteHostsController>();
+            services.AddScoped<NodesController>();
             services.AddScoped<WorkflowsController>();
             services.AddScoped<ServicesController>();
             services.AddScoped<PluginsController>();
             services.AddScoped<PluginOperationsController>();
+            services.AddScoped<SelfUpdateController>();
         }
 
         public static void MapAutoControllers(this WebApplication app)
@@ -94,13 +101,26 @@ namespace LinuxWebTool.WebHost.MinimalApi
             var group_FilesController = app.MapGroup("/api/Files");
             group_FilesController.RequireAuthorization();
             group_FilesController.MapGet("", ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container") => { ctrl.HttpContext = ctx; return ctrl.List(path, target); });
-            group_FilesController.MapGet("Content", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container") => { ctrl.HttpContext = ctx; return await ctrl.ReadContent(path, target); });
+            group_FilesController.MapGet("Content", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container", [FromQuery] string mode = "auto", [FromQuery] long offset = 0, [FromQuery] int maxBytes = 262144, [FromQuery] string encoding = "auto") => { ctrl.HttpContext = ctx; return await ctrl.ReadContent(path, target, mode, offset, maxBytes, encoding); });
             group_FilesController.MapPost("Content", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] SaveTextRequest request) => { ctrl.HttpContext = ctx; return await ctrl.WriteContent(request); });
             group_FilesController.MapPost("Mkdir", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] PathRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Mkdir(request); });
             group_FilesController.MapPost("Rename", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] RenameRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Rename(request); });
+            group_FilesController.MapPost("Copy", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] LinuxWebTool.WebHost.Features.Files.Routes.FileTransferRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Copy(request); });
+            group_FilesController.MapPost("Move", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] LinuxWebTool.WebHost.Features.Files.Routes.FileTransferRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Move(request); });
+            group_FilesController.MapPost("Link", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] LinuxWebTool.WebHost.Features.Files.Routes.FileLinkRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Link(request); });
+            group_FilesController.MapPost("Extract", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] LinuxWebTool.WebHost.Features.Files.Routes.ArchiveExtractRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Extract(request); });
+            group_FilesController.MapPost("Compress", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] LinuxWebTool.WebHost.Features.Files.Routes.ArchiveCompressRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Compress(request); });
             group_FilesController.MapDelete("", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] bool recursive = false, [FromQuery] string target = "container") => { ctrl.HttpContext = ctx; return await ctrl.Delete(path, recursive, target); });
             group_FilesController.MapPost("Upload", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, IFormFile? file, [FromQuery] string target = "container") => { ctrl.HttpContext = ctx; return await ctrl.Upload(path, file, target); }).DisableAntiforgery();
-            group_FilesController.MapGet("Download", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container") => { ctrl.HttpContext = ctx; return await ctrl.Download(path, target); });
+            group_FilesController.MapGet("Download", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container", [FromQuery] bool inline = false) => { ctrl.HttpContext = ctx; return await ctrl.Download(path, target, inline); });
+            group_FilesController.MapGet("Thumbnail", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container", [FromQuery] int w = 1920) => { ctrl.HttpContext = ctx; return await ctrl.Thumbnail(path, target, w); });
+            group_FilesController.MapGet("EpubMeta", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container") => { ctrl.HttpContext = ctx; return await ctrl.EpubMeta(path, target); });
+            group_FilesController.MapGet("EpubChapter", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container", [FromQuery] int index = 0) => { ctrl.HttpContext = ctx; return await ctrl.EpubChapter(path, target, index); });
+            group_FilesController.MapGet("EpubAsset", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container", [FromQuery] string entry = "") => { ctrl.HttpContext = ctx; return await ctrl.EpubAsset(path, target, entry); });
+            group_FilesController.MapGet("Archive", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container") => { ctrl.HttpContext = ctx; return await ctrl.Archive(path, target); });
+            group_FilesController.MapGet("ArchiveEntry", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container", [FromQuery] string entry = "", [FromQuery] bool download = false) => { ctrl.HttpContext = ctx; return await ctrl.ArchiveEntry(path, target, entry, download); });
+            group_FilesController.MapGet("Favorites", async ([FromServices] FilesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.GetFavorites(); });
+            group_FilesController.MapPut("Favorites", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] LinuxWebTool.WebHost.Features.Files.Services.SaveFileFavoritesRequest request) => { ctrl.HttpContext = ctx; return await ctrl.SaveFavorites(request); });
 
             var group_GroupsController = app.MapGroup("/api/Groups");
             group_GroupsController.RequireAuthorization();
@@ -172,6 +192,10 @@ namespace LinuxWebTool.WebHost.MinimalApi
                 return await ctrl.Unmount(id, request);
             });
 
+            var group_MountsController = app.MapGroup("/api/Mounts");
+            group_MountsController.RequireAuthorization();
+            group_MountsController.MapGet("OptionSchemas", ([FromServices] MountsController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.GetOptionSchemas(); });
+
             var group_MountTasksController = app.MapGroup("/api/MountTasks").RequireAuthorization();
             group_MountTasksController.MapGet("{id:guid}", ([FromServices] MountTasksController ctrl, HttpContext ctx, Guid id) => { ctrl.HttpContext = ctx; return ctrl.Get(id); });
 
@@ -222,6 +246,7 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_TerminalController.MapGet("Sessions", ([FromServices] TerminalController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.ListSessions(); });
             group_TerminalController.MapGet("Sessions/{sessionId}", ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId) => { ctrl.HttpContext = ctx; return ctrl.SessionDetails(sessionId); });
             group_TerminalController.MapPatch("Sessions/{sessionId}", ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId, [FromBody] LinuxWebTool.Contracts.Features.Terminal.Contracts.TerminalSessionUpdateRequest request) => { ctrl.HttpContext = ctx; return ctrl.UpdateSession(sessionId, request); });
+            group_TerminalController.MapPost("Sessions/{sessionId}/ChangeDirectory", async ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId, [FromBody] LinuxWebTool.Contracts.Features.Terminal.Contracts.TerminalChangeDirectoryRequest request) => { ctrl.HttpContext = ctx; return await ctrl.ChangeDirectory(sessionId, request); });
             group_TerminalController.MapPost("Sessions/{sessionId}/Attachment", ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId) => { ctrl.HttpContext = ctx; return ctrl.AttachmentTicket(sessionId); });
             group_TerminalController.MapPost("Sessions", async ([FromServices] TerminalController ctrl, HttpContext ctx, [FromBody] LinuxWebTool.Contracts.Features.Terminal.Contracts.TerminalSessionCreateRequest request) => { ctrl.HttpContext = ctx; return await ctrl.CreateSession(request); });
             group_TerminalController.MapDelete("Sessions/{sessionId}", async ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId) => { ctrl.HttpContext = ctx; return await ctrl.CloseSession(sessionId); });
@@ -319,8 +344,42 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_BackupSyncController.MapPost("Tasks/{id:guid}/PruneExecute", async ([FromServices] BackupSyncController ctrl, HttpContext ctx, Guid id) => { ctrl.HttpContext = ctx; return await ctrl.PruneExecute(id); });
             group_BackupSyncController.MapPost("CronPreview", ([FromServices] BackupSyncController ctrl, HttpContext ctx, [FromBody] CronPreviewRequest request) => { ctrl.HttpContext = ctx; return ctrl.CronPreview(request); });
             group_BackupSyncController.MapPost("ProbeExcludes", ([FromServices] BackupSyncController ctrl, HttpContext ctx, [FromBody] ProbeExcludesRequest request) => { ctrl.HttpContext = ctx; return ctrl.ProbeExcludes(request); });
+            group_BackupSyncController.MapPost("Excludes/PreviewImport", ([FromServices] BackupSyncController ctrl, HttpContext ctx, [FromBody] ExcludeRuleImportPreviewRequest request) => { ctrl.HttpContext = ctx; return ctrl.PreviewExcludeImport(request); });
+            group_BackupSyncController.MapPost("Excludes/Test", ([FromServices] BackupSyncController ctrl, HttpContext ctx, [FromBody] TestExcludeRuleRequest request) => { ctrl.HttpContext = ctx; return ctrl.TestExcludeRule(request); });
+            group_BackupSyncController.MapPost("Excludes/Export", ([FromServices] BackupSyncController ctrl, HttpContext ctx, [FromBody] ExportExcludeRulesRequest request) => { ctrl.HttpContext = ctx; return ctrl.ExportExcludeRules(request); });
+            group_BackupSyncController.MapGet("Tasks/{id:guid}/Excludes/Export", async ([FromServices] BackupSyncController ctrl, HttpContext ctx, Guid id, [FromQuery] string format = "gitignore", [FromQuery] string? jobName = null) => { ctrl.HttpContext = ctx; return await ctrl.ExportTaskExcludes(id, format, jobName); });
+            group_BackupSyncController.MapPost("Tasks/{id:guid}/Excludes/Import", async ([FromServices] BackupSyncController ctrl, HttpContext ctx, Guid id, [FromBody] ApplyTaskExcludeImportRequest request) => { ctrl.HttpContext = ctx; return await ctrl.ApplyTaskExcludes(id, request); });
             group_BackupSyncController.MapGet("Records", async ([FromServices] BackupSyncController ctrl, HttpContext ctx, [FromQuery] Guid? taskId, [FromQuery] string? status, [FromQuery] int? page, [FromQuery] int? pageSize) => { ctrl.HttpContext = ctx; return await ctrl.GetRecords(taskId, status, page, pageSize); });
             group_BackupSyncController.MapPost("Records/Clear", async ([FromServices] BackupSyncController ctrl, HttpContext ctx, [FromBody] ClearBackupSyncRecordsRequest request) => { ctrl.HttpContext = ctx; return await ctrl.ClearRecords(request); });
+
+            var group_NodesController = app.MapGroup("/api/Nodes");
+            group_NodesController.RequireAuthorization();
+            group_NodesController.MapGet("", async ([FromServices] NodesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.List(); });
+            group_NodesController.MapGet("self", ([FromServices] NodesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.Self(); });
+            group_NodesController.MapGet("self/agent-config", ([FromServices] NodesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.GetSelfAgentConfig(); });
+            group_NodesController.MapPost("self/token/rotate", async ([FromServices] NodesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.RotateSelfToken(); });
+            group_NodesController.MapPost("self/token/rotate-begin", async ([FromServices] NodesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.BeginRotateSelfToken(); });
+            group_NodesController.MapPost("self/token/rotate-commit", async ([FromServices] NodesController ctrl, HttpContext ctx, [FromBody] RotateTokenCommitRequest request) => { ctrl.HttpContext = ctx; return await ctrl.CommitRotateSelfToken(request); });
+            group_NodesController.MapPost("self/mode", async ([FromServices] NodesController ctrl, HttpContext ctx, [FromBody] SetDeployModeRequest request) => { ctrl.HttpContext = ctx; return await ctrl.SetSelfMode(request); });
+            group_NodesController.MapPost("self/maintenance", async ([FromServices] NodesController ctrl, HttpContext ctx, [FromBody] SetMaintenanceRequest request) => { ctrl.HttpContext = ctx; return await ctrl.SetSelfMaintenance(request); });
+            group_NodesController.MapDelete("self/token", async ([FromServices] NodesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.RevokeSelfToken(); });
+            group_NodesController.MapGet("{id}", async ([FromServices] NodesController ctrl, HttpContext ctx, string id) => { ctrl.HttpContext = ctx; return await ctrl.Get(id); });
+            group_NodesController.MapPost("", async ([FromServices] NodesController ctrl, HttpContext ctx, [FromBody] CreateManagedNodeRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Create(request); });
+            group_NodesController.MapPut("{id}", async ([FromServices] NodesController ctrl, HttpContext ctx, string id, [FromBody] UpdateManagedNodeRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Update(id, request); });
+            group_NodesController.MapDelete("{id}", async ([FromServices] NodesController ctrl, HttpContext ctx, string id) => { ctrl.HttpContext = ctx; return await ctrl.Delete(id); });
+            group_NodesController.MapPost("{id}/probe", async ([FromServices] NodesController ctrl, HttpContext ctx, string id) => { ctrl.HttpContext = ctx; return await ctrl.Probe(id); });
+            group_NodesController.MapPost("probe-all", async ([FromServices] NodesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.ProbeAll(); });
+            group_NodesController.MapPost("scan", async ([FromServices] NodesController ctrl, HttpContext ctx, [FromBody] ManagedNodeScanRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Scan(request); });
+            group_NodesController.MapPost("{id}/ops/prepare", async ([FromServices] NodesController ctrl, HttpContext ctx, string id, [FromBody] NodeOpsPrepareRequest request) => { ctrl.HttpContext = ctx; return await ctrl.PrepareNodeOp(id, request); });
+            group_NodesController.MapGet("{id}/ops/summary", async ([FromServices] NodesController ctrl, HttpContext ctx, string id) => { ctrl.HttpContext = ctx; return await ctrl.GetNodeOpsSummary(id); });
+            group_NodesController.MapPost("{id}/ops/rotate-token", async ([FromServices] NodesController ctrl, HttpContext ctx, string id) => { ctrl.HttpContext = ctx; NodeOpsRotateTokenRequest? request = null; if (ctx.Request.HasJsonContentType() && ctx.Request.ContentLength is not (null or 0)) { request = await ctx.Request.ReadFromJsonAsync(LinuxWebTool.WebHost.Composition.AppJsonSerializerContext.Default.NodeOpsRotateTokenRequest, ctx.RequestAborted); } return await ctrl.RotateNodeToken(id, request); });
+            group_NodesController.MapPost("{id}/ops/switch-mode", async ([FromServices] NodesController ctrl, HttpContext ctx, string id, [FromBody] NodeOpsSwitchModeRequest request) => { ctrl.HttpContext = ctx; return await ctrl.SwitchNodeMode(id, request); });
+            group_NodesController.MapPost("{id}/ops/maintenance", async ([FromServices] NodesController ctrl, HttpContext ctx, string id, [FromBody] NodeOpsMaintenanceRequest request) => { ctrl.HttpContext = ctx; return await ctrl.SetNodeMaintenance(id, request); });
+            group_NodesController.MapPost("{id}/ops/restart", async ([FromServices] NodesController ctrl, HttpContext ctx, string id, [FromBody] NodeOpsRestartRequest request) => { ctrl.HttpContext = ctx; return await ctrl.RestartNode(id, request); });
+            group_NodesController.MapPost("{id}/ops/push-kernel", async ([FromServices] NodesController ctrl, HttpContext ctx, string id, [FromBody] NodeOpsKernelRequest request) => { ctrl.HttpContext = ctx; return await ctrl.PushKernelToNode(id, request); });
+            group_NodesController.MapPost("{id}/ops/pull-kernel", async ([FromServices] NodesController ctrl, HttpContext ctx, string id, [FromBody] NodeOpsKernelRequest request) => { ctrl.HttpContext = ctx; return await ctrl.PullKernelFromNode(id, request); });
+            group_NodesController.MapPost("{id}/ops/upgrade-release", async ([FromServices] NodesController ctrl, HttpContext ctx, string id, [FromBody] NodeOpsUpgradeReleaseRequest request) => { ctrl.HttpContext = ctx; return await ctrl.UpgradeNodeRelease(id, request); });
+            group_NodesController.MapPost("{id}/ops/rollback", async ([FromServices] NodesController ctrl, HttpContext ctx, string id, [FromBody] NodeOpsRollbackRequest request) => { ctrl.HttpContext = ctx; return await ctrl.RollbackNode(id, request); });
 
             var group_RemoteHostsController = app.MapGroup("/api/RemoteHosts");
             group_RemoteHostsController.RequireAuthorization();
@@ -377,6 +436,30 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_ServicesController.MapPost("Docker/Prune", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] DockerPruneRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.PruneDocker(request, ct); });
             group_ServicesController.MapPost("Docker/Containers/{containerId}/Exec", async ([FromServices] ServicesController ctrl, HttpContext ctx, string containerId, [FromBody] DockerContainerExecRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.ExecuteContainerCommand(containerId, request, ct); });
             group_ServicesController.MapGet("Docker/Containers/{containerId}/Inspect", async ([FromServices] ServicesController ctrl, HttpContext ctx, string containerId, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.InspectContainer(containerId, ct); });
+            group_ServicesController.MapPost("Docker/Containers/{containerId}/Resources", async ([FromServices] ServicesController ctrl, HttpContext ctx, string containerId, [FromBody] DockerUpdateResourcesRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateContainerResources(containerId, request, ct); });
+            group_ServicesController.MapPost("Docker/Containers/{containerId}/Recreate", async ([FromServices] ServicesController ctrl, HttpContext ctx, string containerId, [FromBody] DockerRecreateContainerRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.RecreateContainer(containerId, request, ct); });
+            group_ServicesController.MapPost("Docker/Containers/{containerId}/Upgrade", async ([FromServices] ServicesController ctrl, HttpContext ctx, string containerId, [FromBody] DockerUpgradeContainerRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpgradeContainerImage(containerId, request, ct); });
+            group_ServicesController.MapPost("ops/prepare", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] HighRiskPrepareRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.PrepareHighRiskOperation(request); });
+            group_ServicesController.MapGet("docker/image-updates", ([FromServices] ServicesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.GetDockerImageUpdates(); });
+            group_ServicesController.MapPost("docker/image-updates/scan", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] DockerImageUpdateScanRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.ScanDockerImageUpdates(request, ct); });
+            group_ServicesController.MapPut("docker/image-updates/schedule", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] DockerImageScanSchedule request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateDockerImageUpdateSchedule(request, ct); });
+            group_ServicesController.MapGet("host/info", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetHostInfo(ct); });
+            group_ServicesController.MapPut("host/hostname", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] HostnameUpdateRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateHostname(request, ct); });
+            group_ServicesController.MapPut("host/timezone", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] TimezoneUpdateRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateTimezone(request, ct); });
+            group_ServicesController.MapGet("host/sysctl", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetSysctl(ct); });
+            group_ServicesController.MapPut("host/sysctl", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] SysctlUpdateRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateSysctl(request, ct); });
+            group_ServicesController.MapGet("processes/{pid:int}/detail", async ([FromServices] ServicesController ctrl, HttpContext ctx, int pid, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetProcessDetail(pid, ct); });
+            group_ServicesController.MapPost("processes/{pid:int}/signal", async ([FromServices] ServicesController ctrl, HttpContext ctx, int pid, [FromBody] ProcessSignalRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.SignalProcess(pid, request, ct); });
+            group_ServicesController.MapPost("processes/{pid:int}/renice", async ([FromServices] ServicesController ctrl, HttpContext ctx, int pid, [FromBody] ProcessReniceRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.ReniceProcess(pid, request, ct); });
+            group_ServicesController.MapGet("memory/state", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetMemoryState(ct); });
+            group_ServicesController.MapPut("memory/swappiness", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] SwappinessUpdateRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateSwappiness(request, ct); });
+            group_ServicesController.MapPost("memory/drop-caches", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] DropCachesRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.DropCaches(request, ct); });
+            group_ServicesController.MapPost("memory/swapfile", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] SwapfileRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.ManageSwapfile(request, ct); });
+            group_ServicesController.MapGet("cpu/governor", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetCpuGovernor(ct); });
+            group_ServicesController.MapPut("cpu/governor", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] CpuGovernorUpdateRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateCpuGovernor(request, ct); });
+            group_ServicesController.MapGet("proxy/config", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetProxyConfig(ct); });
+            group_ServicesController.MapPut("proxy/config", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] ProxyConfigUpdateRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateProxyConfig(request, ct); });
+            group_ServicesController.MapPost("proxy/test", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] ProxyTestRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.TestProxy(request, ct); });
             group_ServicesController.MapGet("Config/Ssh", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetSshConfig(ct); });
             group_ServicesController.MapPost("Config/Ssh", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] UpdateSshConfigRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateSshConfig(request, ct); });
             group_ServicesController.MapGet("Config/Samba", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetSambaConfig(ct); });
@@ -395,6 +478,37 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_ServicesController.MapGet("Config/Dns", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetDnsConfig(ct); });
             group_ServicesController.MapGet("Config/Firewall", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetFirewallStatus(ct); });
             group_ServicesController.MapPost("Config/Firewall/Rule", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] UpdateFirewallRuleRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UpdateFirewallRule(request, ct); });
+            group_ServicesController.MapGet("disks/topology", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetDiskTopology(ct); });
+            group_ServicesController.MapGet("disks/{dev}/smart", async ([FromServices] ServicesController ctrl, HttpContext ctx, string dev, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetDiskSmart(dev, ct); });
+            group_ServicesController.MapPost("disks/mount-toggle", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] DiskMountToggleRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.DiskMountToggle(request, ct); });
+            group_ServicesController.MapPost("disks/partition", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] DiskPartitionRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.PartitionDisk(request, ct); });
+            group_ServicesController.MapPost("disks/format", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] DiskFormatRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.FormatDisk(request, ct); });
+            group_ServicesController.MapGet("packages/status", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetPackageStatus(ct); });
+            group_ServicesController.MapGet("packages/list", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromQuery] string? query, [FromQuery] string? filter, [FromQuery] int limit = 100, [FromQuery] int offset = 0, CancellationToken ct = default) => { ctrl.HttpContext = ctx; return await ctrl.ListPackages(query, filter, limit, offset, ct); });
+            group_ServicesController.MapPost("packages/action", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] PackageActionRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.ExecutePackageAction(request, ct); });
+            group_ServicesController.MapGet("network/interfaces", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetNetworkInterfacesTopology(ct); });
+            group_ServicesController.MapPost("network/apply", async ([FromServices] ServicesController ctrl, HttpContext ctx, [FromBody] NetworkApplyRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.ApplyNetworkConfig(request, ct); });
+            group_ServicesController.MapGet("network/pending", ([FromServices] ServicesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.GetPendingNetworkTransaction(); });
+            group_ServicesController.MapPost("network/confirm-commit", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) =>
+            {
+                ctrl.HttpContext = ctx;
+                NetworkTransactionActionRequest? request = null;
+                if (ctx.Request.HasJsonContentType() && ctx.Request.ContentLength is not (null or 0))
+                {
+                    request = await ctx.Request.ReadFromJsonAsync<NetworkTransactionActionRequest>(LinuxWebTool.WebHost.Composition.AppJsonSerializerContext.Default.NetworkTransactionActionRequest);
+                }
+                return await ctrl.ConfirmNetworkCommit(request, ct);
+            });
+            group_ServicesController.MapPost("network/revert-now", async ([FromServices] ServicesController ctrl, HttpContext ctx, CancellationToken ct) =>
+            {
+                ctrl.HttpContext = ctx;
+                NetworkTransactionActionRequest? request = null;
+                if (ctx.Request.HasJsonContentType() && ctx.Request.ContentLength is not (null or 0))
+                {
+                    request = await ctx.Request.ReadFromJsonAsync<NetworkTransactionActionRequest>(LinuxWebTool.WebHost.Composition.AppJsonSerializerContext.Default.NetworkTransactionActionRequest);
+                }
+                return await ctrl.RevertNetworkNow(request, ct);
+            });
             var group_PluginsController = app.MapGroup("/api/Plugins");
             group_PluginsController.RequireAuthorization();
             group_PluginsController.MapGet("SystemMode", ([FromServices] PluginsController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.GetSystemMode(); });
@@ -413,6 +527,7 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_PluginsController.MapDelete("{id}", async ([FromServices] PluginsController ctrl, HttpContext ctx, string id, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.Delete(id, ct); });
             group_PluginsController.MapPost("", async ([FromServices] PluginsController ctrl, HttpContext ctx, [FromBody] PluginCreateOrUpdateRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.CreateOrUpdate(request, ct); });
             group_PluginsController.MapPost("{id}/SetEnabled", async ([FromServices] PluginsController ctrl, HttpContext ctx, string id, [FromQuery] bool? enabled = null, CancellationToken ct = default) => { ctrl.HttpContext = ctx; return await ctrl.SetEnabled(id, enabled, ct); });
+            group_PluginsController.MapPost("{id}/SetAutoStart", async ([FromServices] PluginsController ctrl, HttpContext ctx, string id, [FromQuery] bool? autoStart = null, CancellationToken ct = default) => { ctrl.HttpContext = ctx; return await ctrl.SetAutoStart(id, autoStart, ct); });
             group_PluginsController.MapGet("{id}/Logs", async ([FromServices] PluginsController ctrl, HttpContext ctx, string id, [FromQuery] int limit = 200, CancellationToken ct = default) => { ctrl.HttpContext = ctx; return await ctrl.GetLogs(id, limit, ct); });
             group_PluginsController.MapPost("Action", async ([FromServices] PluginsController ctrl, HttpContext ctx, [FromBody] PluginActionRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.ExecuteAction(request, ct); });
             group_PluginsController.MapGet("{id}/Assets/{**filePath}", async ([FromServices] PluginsController ctrl, HttpContext ctx, string id, string? filePath = null, CancellationToken ct = default) => { ctrl.HttpContext = ctx; return await ctrl.GetAsset(id, filePath, ct); }).AllowAnonymous();
@@ -437,11 +552,13 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_PluginsController.MapGet("{id}/Revisions", async ([FromServices] PluginsController ctrl, HttpContext ctx, string id, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.ListRevisions(id, ct); });
             group_PluginsController.MapPost("{id}/Revisions/Alias", async ([FromServices] PluginsController ctrl, HttpContext ctx, string id, [FromBody] PluginRevisionAliasRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.SwitchRevisionAlias(id, request, ct); });
             group_PluginsController.MapGet("Discovery", async ([FromServices] PluginsController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.DiscoverServices(ct); });
-            group_PluginsController.MapPost("Invoke", async ([FromServices] PluginsController ctrl, HttpContext ctx, [FromBody] PluginInvokeRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.InvokeService(request, ct); });
+            group_PluginsController.MapPost("Invoke", async ([FromServices] PluginsController ctrl, HttpContext ctx, [FromBody] PluginInvokeRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.InvokeService(request, ct); }).AllowAnonymous();
             group_PluginsController.MapPost("{id}/Build", async ([FromServices] PluginsController ctrl, HttpContext ctx, string id, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.BuildPlugin(id, ct); });
             group_PluginsController.MapGet("Preferences", async ([FromServices] PluginsController ctrl, [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.GetPreferences(prefStore); });
             group_PluginsController.MapPut("Preferences/Ui", async ([FromServices] PluginsController ctrl, [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, HttpContext ctx, [FromBody] WorkspaceUiPrefUpdateRequest request) => { ctrl.HttpContext = ctx; return await ctrl.SetUiPreference(prefStore, request); });
             group_PluginsController.MapPut("{id}/Preference", async ([FromServices] PluginsController ctrl, [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, HttpContext ctx, string id, [FromBody] PluginUserPrefUpdateRequest request) => { ctrl.HttpContext = ctx; return await ctrl.UpdatePluginPreference(prefStore, id, request); });
+            group_PluginsController.MapGet("{id}/WorkbenchPreference", async ([FromServices] PluginsController ctrl, [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, HttpContext ctx, string id) => { ctrl.HttpContext = ctx; return await ctrl.GetWorkbenchPreference(prefStore, id); });
+            group_PluginsController.MapPut("{id}/WorkbenchPreference", async ([FromServices] PluginsController ctrl, [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, HttpContext ctx, string id, [FromBody] WorkbenchPreferenceUpdateRequest request) => { ctrl.HttpContext = ctx; return await ctrl.SaveWorkbenchPreference(prefStore, id, request); });
             group_PluginsController.MapPost("{id}/TrackUsage", async ([FromServices] PluginsController ctrl, [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, HttpContext ctx, string id) => { ctrl.HttpContext = ctx; return await ctrl.TrackUsage(prefStore, id); });
             group_PluginsController.MapPost("Groups", async ([FromServices] PluginsController ctrl, [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, HttpContext ctx, [FromBody] PluginGroupUpsertRequest request) => { ctrl.HttpContext = ctx; return await ctrl.CreateGroup(prefStore, request); });
             group_PluginsController.MapPut("Groups/{groupId}", async ([FromServices] PluginsController ctrl, [FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, HttpContext ctx, string groupId, [FromBody] PluginGroupUpsertRequest request) => { ctrl.HttpContext = ctx; return await ctrl.UpdateGroup(prefStore, groupId, request); });
@@ -452,6 +569,21 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_PluginOperationsController.MapGet("{operationId}", async ([FromServices] PluginOperationsController ctrl, HttpContext ctx, string operationId, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetById(operationId, ct); });
             group_PluginOperationsController.MapPost("{operationId}/Cancel", async ([FromServices] PluginOperationsController ctrl, HttpContext ctx, string operationId, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.Cancel(operationId, ct); });
             group_PluginOperationsController.MapGet("{operationId}/Artifacts/{artifactId}", async ([FromServices] PluginOperationsController ctrl, HttpContext ctx, string operationId, string artifactId, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.DownloadArtifact(operationId, artifactId, ct); });
+
+            var group_SelfUpdateController = app.MapGroup("/api/SelfUpdate");
+            group_SelfUpdateController.RequireAuthorization();
+            group_SelfUpdateController.MapGet("status", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetStatus(ct); });
+            group_SelfUpdateController.MapGet("workloads", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetWorkloads(ct); });
+            group_SelfUpdateController.MapPost("check-release", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, [FromBody] ReleaseCheckRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.CheckRelease(request, ct); });
+            group_SelfUpdateController.MapPost("stage-release", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, [FromBody] StageReleaseRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.StageRelease(request, ct); });
+            group_SelfUpdateController.MapPost("stage-local", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, [FromBody] StageLocalRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.StageLocal(request, ct); });
+            group_SelfUpdateController.MapPost("activate", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, [FromBody] ActivateUpdateRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.Activate(request, ct); });
+            group_SelfUpdateController.MapPost("cancel-pending", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, [FromBody] CancelPendingRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.CancelPending(request, ct); });
+            group_SelfUpdateController.MapPost("rollback", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, [FromBody] RollbackUpdateRequest request, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.Rollback(request, ct); });
+            group_SelfUpdateController.MapGet("slots", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.GetSlots(ct); });
+            group_SelfUpdateController.MapGet("bundle/export", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.ExportBundle(ct); });
+            group_SelfUpdateController.MapPost("bundle/upload-stage", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.UploadStage(ct); });
+            group_SelfUpdateController.MapPost("restart", async ([FromServices] SelfUpdateController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; RestartRequest? request = null; if (ctx.Request.HasJsonContentType() && ctx.Request.ContentLength is not (null or 0)) { request = await ctx.Request.ReadFromJsonAsync(LinuxWebTool.WebHost.Composition.AppJsonSerializerContext.Default.RestartRequest, ct); } return await ctrl.Restart(request, ct); });
         }
     }
 }

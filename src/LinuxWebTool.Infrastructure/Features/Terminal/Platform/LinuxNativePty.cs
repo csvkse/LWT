@@ -104,10 +104,51 @@ internal sealed class LinuxPtySession(string id, int pid, int fd) : IPtySession
                 if (closed || HasExited) return false;
                 try
                 {
-                    if (LinuxNativePty.Foreground(fd) != pid) return false;
-                    if (!string.IsNullOrWhiteSpace(File.ReadAllText($"/proc/{pid}/task/{pid}/children"))) return false;
-                    var stat = File.ReadAllText($"/proc/{pid}/stat");
-                    return stat[(stat.LastIndexOf(')') + 2)..].StartsWith("S ", StringComparison.Ordinal);
+                    var fg = LinuxNativePty.Foreground(fd);
+                    if (fg <= 0) return false;
+                    // nsenter spawns a child shell inside the target PID namespace; when the shell is
+                    // idle, the foreground process group is either the direct pty child (container)
+                    // or a descendant of it that has no further children and is sleeping at prompt.
+                    if (fg == pid)
+                    {
+                        var childrenRaw = File.ReadAllText($"/proc/{pid}/task/{pid}/children").Trim();
+                        if (!string.IsNullOrWhiteSpace(childrenRaw))
+                        {
+                            // nsenter itself keeps fg==pid while waiting on a single direct idle shell
+                            // (e.g. BusyBox ash/sh inside a Docker container without job control).
+                            var children = childrenRaw.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                            if (children.Length == 1 && int.TryParse(children[0], out var childPid)
+                                && File.Exists($"/proc/{childPid}/stat")
+                                && string.IsNullOrWhiteSpace(File.ReadAllText($"/proc/{childPid}/task/{childPid}/children")))
+                            {
+                                var childStat = File.ReadAllText($"/proc/{childPid}/stat");
+                                var childState = childStat[(childStat.LastIndexOf(')') + 2)..];
+                                var selfStat = File.ReadAllText($"/proc/{pid}/stat");
+                                var selfComm = selfStat.Contains("(nsenter)", StringComparison.Ordinal);
+                                if (selfComm && childState.StartsWith("S ", StringComparison.Ordinal)) return true;
+                            }
+                            return false;
+                        }
+                        var stat = File.ReadAllText($"/proc/{pid}/stat");
+                        return stat[(stat.LastIndexOf(')') + 2)..].StartsWith("S ", StringComparison.Ordinal);
+                    }
+                    if (!File.Exists($"/proc/{fg}/stat")) return false;
+                    if (!string.IsNullOrWhiteSpace(File.ReadAllText($"/proc/{fg}/task/{fg}/children"))) return false;
+                    var fgStat = File.ReadAllText($"/proc/{fg}/stat");
+                    var fgState = fgStat[(fgStat.LastIndexOf(')') + 2)..];
+                    if (!fgState.StartsWith("S ", StringComparison.Ordinal)) return false;
+                    // Confirm fg actually descends from pid (preventing unrelated pgids).
+                    var cur = fg;
+                    for (var depth = 0; depth < 8 && cur > 1; depth++)
+                    {
+                        if (cur == pid) return true;
+                        var statusPath = $"/proc/{cur}/stat";
+                        if (!File.Exists(statusPath)) break;
+                        var s = File.ReadAllText(statusPath);
+                        var fields = s[(s.LastIndexOf(')') + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        if (fields.Length < 2 || !int.TryParse(fields[1], out cur)) break;
+                    }
+                    return false;
                 }
                 catch (IOException) { return null; }
                 catch (UnauthorizedAccessException) { return null; }

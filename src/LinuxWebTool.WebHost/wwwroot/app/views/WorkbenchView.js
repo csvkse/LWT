@@ -1,18 +1,59 @@
-import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, defineComponent, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { http } from '../api/client.js';
+import { http, readUiStorage, writeUiStorage } from '../api/client.js';
 import { API } from '../config.js';
 import { PluginUrlResolver } from '../utils/pluginUrlResolver.js';
 import { auth } from '../store/auth.js';
 import { toast } from '../store/toast.js';
-import { applyWorkbenchEnhancers } from '../utils/workbenchEnhancer.js';
+import { readPluginColorPreset, syncPluginWorkbenchPrefs } from '../utils/workbenchEnhancer.js';
+import { buildWorkbenchPalette, paletteToCssVars } from '../utils/workbenchColor.js';
 import { useFloatingDrag } from '../composables/useFloatingDrag.js';
 import { usePluginIframeBridge } from '../composables/usePluginIframeBridge.js';
 import AppIcon from '../components/AppIcon.js';
 import PluginConfigDrawer from '../components/plugins/PluginConfigDrawer.js';
 import WorkbenchEnhancePopover from '../components/plugins/WorkbenchEnhancePopover.js';
+import {
+  close as closeTrayEntry, getEntry, getLastNonWorkbenchPath, hasEntry, minimize as minimizeEntry,
+  minimizeAll, openOrActivate, refresh as refreshEntry, restore as restoreEntry, updateEntry,
+} from '../store/workbenchTray.js';
+import { applyActiveEnhance, getActiveIframe } from '../utils/workbenchFrameRegistry.js';
 
 const STATE_TEXT = { 1: '就绪', 2: '运行中', 3: '异常/降级', 4: '异常/降级', 5: '异常/降级' };
+const WORKBENCH_STORAGE_KEY = 'lwt_workbench_entries';
+
+function readWorkbenchEntries() {
+  const raw = readUiStorage(WORKBENCH_STORAGE_KEY, {});
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return raw;
+}
+
+function readSavedWorkbench(id) {
+  if (!id) return null;
+  const entry = readWorkbenchEntries()[id];
+  return entry && typeof entry.url === 'string' && entry.url ? entry : null;
+}
+
+function saveWorkbench(id, url, title) {
+  if (!id || !url) return;
+  const entries = readWorkbenchEntries();
+  entries[id] = { url, title: title || '' };
+  const ids = Object.keys(entries);
+  if (ids.length > 80) {
+    for (const staleId of ids.slice(0, ids.length - 80)) delete entries[staleId];
+  }
+  writeUiStorage(WORKBENCH_STORAGE_KEY, entries);
+}
+
+function resolveConsoleUrl(pluginData) {
+  if (!pluginData) return '';
+  if (PluginUrlResolver.hasWebview(pluginData)) {
+    return PluginUrlResolver.getWebviewUrl(pluginData, auth.token || '');
+  }
+  if (PluginUrlResolver.hasIndependentHttpGateway(pluginData)) {
+    return PluginUrlResolver.getGatewayUrl(pluginData);
+  }
+  return '';
+}
 
 export default defineComponent({
   name: 'WorkbenchView',
@@ -21,104 +62,181 @@ export default defineComponent({
     const route = useRoute();
     const router = useRouter();
 
-    const plugin = ref(null);
     const loading = ref(false);
     const loadError = ref('');
-    const collapsed = ref(false);
     const showConfigDrawer = ref(false);
-    const iframeRef = ref(null);
     const floatRef = ref(null);
-    const iframeKey = ref(0);
-    const iframeLoading = ref(false);
-    const iframeLoadError = ref('');
-    const overrideUrl = ref('');
-    const overrideTitle = ref('');
-    const lastWorkbenchUrl = ref('');
-    const lastWorkbenchTitle = ref('');
-    const userReturnedToConsole = ref(false);
-    const enhanceStatus = ref({ status: 'idle' });
-
-    const floatDrag = useFloatingDrag(floatRef, {
-      margin: 8,
-      threshold: 4,
-    });
-    const isDraggingFloat = floatDrag.isDragging;
-    const floatStyle = floatDrag.floatStyle;
-
-    let enhanceCleanup = null;
 
     const pluginId = computed(() => String(route.params.id || ''));
+    const entry = computed(() => getEntry(pluginId.value));
+    const plugin = computed(() => (entry.value && entry.value.plugin) || null);
+    const loadedPluginId = ref('');
+    const collapsed = computed(() => Boolean(entry.value && entry.value.collapsed));
 
-    const consoleUrl = computed(() => {
-      if (!plugin.value) return '';
-      // 同时具备 Webview 控制台与独立网关（如 dsh / web-vscode）时，优先进入控制台，
-      // 避免新卷尚未安装/启动内层服务时直连网关报 502；控制台内可一键切入业务工作台。
-      if (PluginUrlResolver.hasWebview(plugin.value)) {
-        return PluginUrlResolver.getWebviewUrl(plugin.value, auth.token);
-      }
-      if (PluginUrlResolver.hasIndependentHttpGateway(plugin.value)) {
-        return PluginUrlResolver.getGatewayUrl(plugin.value);
-      }
-      return '';
+    const activePane = computed(() => (entry.value && entry.value.activePane) || 'console');
+    const consoleUrl = computed(() => (entry.value && entry.value.consoleUrl) || '');
+    const workbenchUrl = computed(() => (entry.value && entry.value.workbenchUrl) || '');
+    const workbenchTitle = computed(() => (entry.value && entry.value.workbenchTitle) || '');
+    const hasWorkbench = computed(() => (
+      Boolean(workbenchUrl.value && consoleUrl.value && workbenchUrl.value !== consoleUrl.value)
+    ));
+    const isWorkbenchPane = computed(() => activePane.value === 'workbench' && Boolean(workbenchUrl.value));
+    const activeUrl = computed(() => (isWorkbenchPane.value ? workbenchUrl.value : consoleUrl.value));
+    const activeReady = computed(() => {
+      if (!entry.value) return false;
+      return isWorkbenchPane.value ? entry.value.workbenchReady : entry.value.consoleReady;
     });
-    const iframeUrl = computed(() => overrideUrl.value || consoleUrl.value);
-    let iframeReadyObserver;
-    let iframeReadyTimeout;
-
-    function clearIframeWait() {
-      iframeReadyObserver?.disconnect();
-      iframeReadyObserver = undefined;
-      clearTimeout(iframeReadyTimeout);
-    }
-
-    function finishIframeWait() {
-      clearIframeWait();
-      iframeLoading.value = false;
-      iframeLoadError.value = '';
-    }
-
-    watch([iframeUrl, iframeKey], ([url]) => {
-      finishIframeWait();
-      if (!url) return;
-      iframeLoading.value = true;
-      iframeReadyTimeout = setTimeout(() => {
-        clearIframeWait();
-        iframeLoading.value = false;
-        iframeLoadError.value = '工作台加载超时，请重试';
-      }, 30000);
+    const activeTitle = computed(() => (
+      isWorkbenchPane.value
+        ? (workbenchTitle.value || (plugin.value ? `${plugin.value.name} 工作台` : '应用工作台'))
+        : (plugin.value ? plugin.value.name : '应用工作台')
+    ));
+    const loadingText = computed(() => {
+      if (!plugin.value || isWorkbenchPane.value) return '正在加载应用工作台...';
+      return '正在加载插件控制台...';
     });
-
+    const iframeLoading = computed(() => Boolean(entry.value && entry.value.iframeLoading && !activeReady.value));
+    const iframeLoadError = computed(() => (entry.value && entry.value.iframeLoadError) || '');
+    const showLoading = computed(() => loading.value || iframeLoading.value);
+    const enhanceStatus = computed(() => (entry.value && entry.value.enhanceStatus) || { status: 'idle' });
+    const colorPreset = computed(() => (entry.value && entry.value.colorPreset) || 'follow');
+    const sampledColor = computed(() => (entry.value && entry.value.sampledColor) || null);
+    const workbenchPaletteStyle = computed(() => {
+      if (!entry.value) return null;
+      return paletteToCssVars(buildWorkbenchPalette(colorPreset.value, sampledColor.value));
+    });
     const stateLabel = computed(() => STATE_TEXT[plugin.value?.state] || '未运行');
     const stateDotClass = computed(() => (
       plugin.value?.state === 2 ? 'bg-success' : (plugin.value?.state >= 3 ? 'bg-danger' : 'bg-fg-muted')
     ));
 
-    async function loadPlugin() {
-      const id = pluginId.value;
-      if (!id) {
-        loadError.value = '缺少插件 ID';
-        return;
-      }
+    const floatDrag = useFloatingDrag(floatRef, { margin: 8, threshold: 4 });
+    const isDraggingFloat = floatDrag.isDragging;
+    const floatStyle = floatDrag.floatStyle;
+    watch(isDraggingFloat, (dragging) => {
+      const current = entry.value;
+      if (current) updateEntry(current.pluginId, { dragging: Boolean(dragging) });
+    });
+
+    let loadSeq = 0;
+    let inflightId = '';
+    let inflightPromise = null;
+
+    async function loadPluginMeta(id) {
+      const seq = ++loadSeq;
       loading.value = true;
       loadError.value = '';
       try {
         const res = await http(API.plugins.item(id), { method: 'GET' });
-        if (res.ok && res.data) {
-          plugin.value = res.data;
-        } else {
-          plugin.value = null;
-          loadError.value = res.message || `未找到插件: ${id}`;
+        if (seq !== loadSeq || pluginId.value !== id) return null;
+        if (!res || !res.ok || !res.data) {
+          loadError.value = (res && res.message) || `未找到插件: ${id}`;
+          return null;
         }
+        const data = res.data;
+        const consoleUrl = resolveConsoleUrl(data);
+        const staticWorkbenchUrl = PluginUrlResolver.getWorkbenchUrl(data);
+        const saved = readSavedWorkbench(id);
+        const hasStatic = Boolean(staticWorkbenchUrl && staticWorkbenchUrl !== consoleUrl);
+        const hasSaved = Boolean(saved && saved.url && saved.url !== consoleUrl);
+        let nextWorkbenchUrl = '';
+        let nextWorkbenchTitle = '';
+        if (hasStatic || hasSaved) {
+          nextWorkbenchUrl = hasSaved ? saved.url : staticWorkbenchUrl;
+          nextWorkbenchTitle = hasSaved ? (saved.title || '') : '';
+        }
+        const nextHasWorkbench = Boolean(nextWorkbenchUrl && consoleUrl && nextWorkbenchUrl !== consoleUrl);
+        const existing = getEntry(id);
+        const directWorkbench = Boolean(
+          nextHasWorkbench && data.state === 2 && !(existing && existing.userSwitchedToConsole),
+        );
+        const initialPane = directWorkbench ? 'workbench' : 'console';
+        const initialEntryUrl = initialPane === 'workbench' ? nextWorkbenchUrl : consoleUrl || nextWorkbenchUrl;
+        const nextEntry = openOrActivate({
+          pluginId: id,
+          plugin: data,
+          pluginName: data.name || id,
+          title: (data.state === 2 && nextHasWorkbench ? nextWorkbenchTitle || data.name : data.name) || id,
+          icon: data.icon || 'layers',
+          consoleUrl,
+          workbenchUrl: nextWorkbenchUrl,
+          workbenchTitle: nextWorkbenchTitle,
+          hasWorkbench: nextHasWorkbench,
+          activePane: existing ? existing.activePane : initialPane,
+          pluginState: data.state,
+          status: data.state === 2 ? 'running' : 'ready',
+          entryUrl: existing ? existing.entryUrl : initialEntryUrl,
+          consoleMounted: existing ? existing.consoleMounted : (initialPane === 'console' && Boolean(consoleUrl)),
+          workbenchMounted: existing ? existing.workbenchMounted : (initialPane === 'workbench' && Boolean(nextWorkbenchUrl)),
+          consoleReady: existing ? existing.consoleReady : false,
+          workbenchReady: existing ? existing.workbenchReady : false,
+          iframeLoading: existing ? existing.iframeLoading : Boolean(initialEntryUrl),
+          bridgeState: 'ready',
+          userSwitchedToConsole: existing ? existing.userSwitchedToConsole : false,
+        });
+        loadedPluginId.value = id;
+        void syncPluginWorkbenchPrefs(id).then(() => {
+          if (seq !== loadSeq || pluginId.value !== id) return;
+          const nextPreset = readPluginColorPreset(id);
+          const current = getEntry(id);
+          if (current && nextPreset !== current.colorPreset) updateEntry(id, { colorPreset: nextPreset });
+        });
+        return nextEntry;
       } catch (err) {
-        plugin.value = null;
-        loadError.value = '加载插件异常: ' + (err.message || '请求失败');
+        if (seq !== loadSeq) return null;
+        loadError.value = '加载插件异常: ' + ((err && err.message) || '请求失败');
+        return null;
       } finally {
+        if (seq === loadSeq) loading.value = false;
+      }
+    }
+
+    async function activateOrLoadPlugin({ force = false } = {}) {
+      const id = pluginId.value;
+      if (!id) {
+        loadError.value = '缺少插件 ID';
         loading.value = false;
+        return;
+      }
+      if (!force && hasEntry(id)) {
+        // Zero-request / zero-reload restore path: only toggle visibility state.
+        loading.value = false;
+        loadError.value = '';
+        restoreEntry(id);
+        return;
+      }
+      if (!force) minimizeAll();
+      if (!force && inflightId === id && inflightPromise) {
+        await inflightPromise;
+        return;
+      }
+      const promise = loadPluginMeta(id);
+      inflightId = id;
+      inflightPromise = promise;
+      try {
+        await promise;
+      } finally {
+        if (inflightPromise === promise) {
+          inflightPromise = null;
+          inflightId = '';
+        }
       }
     }
 
     function handleBack() {
+      const id = pluginId.value;
+      if (id) closeTrayEntry(id);
       router.push('/plugins');
+    }
+
+    function handleMinimizeToTray() {
+      const id = pluginId.value;
+      if (!id) return;
+      floatDrag.endDrag?.();
+      if (entry.value) updateEntry(id, { dragging: false });
+      minimizeEntry(id);
+      const fallback = getLastNonWorkbenchPath();
+      router.replace(fallback || '/plugins');
     }
 
     function handleConfig() {
@@ -127,152 +245,171 @@ export default defineComponent({
 
     async function handleConfigSaved() {
       showConfigDrawer.value = false;
-      await loadPlugin();
-      iframeKey.value++;
+      const id = pluginId.value;
+      if (!id) return;
+      await activateOrLoadPlugin({ force: true });
+      if (getEntry(id)) refreshEntry(id);
     }
 
     function handleReload() {
-      iframeKey.value++;
+      const id = pluginId.value;
+      if (!id) return;
+      if (getEntry(id)) refreshEntry(id);
+      else void activateOrLoadPlugin();
     }
 
     function handleOpenTab() {
-      if (iframeUrl.value) window.open(iframeUrl.value, '_blank');
+      if (activeUrl.value) window.open(activeUrl.value, '_blank');
     }
 
     function toggleCollapsed() {
+      const id = pluginId.value;
+      const current = getEntry(id);
+      if (!current) return;
       if (collapsed.value) floatDrag.endDrag?.();
-      collapsed.value = !collapsed.value;
+      const next = !collapsed.value;
+      updateEntry(id, { collapsed: next, frameTop: next ? 0 : 44 });
     }
 
     function handleWindowResize() {
       if (collapsed.value) floatDrag.reposition();
     }
 
-    function disposeEnhancers() {
-      if (typeof enhanceCleanup === 'function') {
-        try { enhanceCleanup(); } catch { /* ignore */ }
+    function switchToConsole() {
+      const id = pluginId.value;
+      const current = getEntry(id);
+      if (!current) return;
+      const patch = { userSwitchedToConsole: true, activePane: 'console' };
+      if (current.consoleUrl) {
+        patch.consoleMounted = true;
+        if (!current.consoleReady) patch.iframeLoading = true;
       }
-      enhanceCleanup = null;
+      updateEntry(id, patch);
+      if (getEntry(id) && getEntry(id).consoleReady) void applyActiveEnhance(id);
+    }
+
+    function switchToWorkbench() {
+      const id = pluginId.value;
+      const current = getEntry(id);
+      if (!current || !current.workbenchUrl) return;
+      const patch = { userSwitchedToConsole: false, activePane: 'workbench', workbenchMounted: true };
+      if (!current.workbenchReady) patch.iframeLoading = true;
+      updateEntry(id, patch);
+      if (getEntry(id) && getEntry(id).workbenchReady) void applyActiveEnhance(id);
     }
 
     async function applyEnhance() {
-      disposeEnhancers();
-      if (!iframeRef.value || !plugin.value) {
-        enhanceStatus.value = { status: 'idle' };
-        return;
-      }
-      const result = await applyWorkbenchEnhancers(iframeRef.value, plugin.value, iframeUrl.value);
-      enhanceStatus.value = result;
-      enhanceCleanup = result.cleanup;
+      const id = pluginId.value;
+      if (!id) return { status: 'idle' };
+      return applyActiveEnhance(id);
     }
 
-    function closeWorkbench() {
-      userReturnedToConsole.value = true;
-      overrideUrl.value = '';
-      overrideTitle.value = '';
-      iframeKey.value++;
-    }
+    const bridgeIframeRef = {
+      get value() {
+        return getActiveIframe(pluginId.value, activePane.value);
+      },
+    };
+    const pluginRef = computed(() => plugin.value);
+    const isActiveRef = computed(() => Boolean(entry.value && !entry.value.minimized));
 
-    function reopenWorkbench() {
-      if (!lastWorkbenchUrl.value) return;
-      userReturnedToConsole.value = false;
-      overrideUrl.value = lastWorkbenchUrl.value;
-      overrideTitle.value = lastWorkbenchTitle.value;
-      iframeKey.value++;
-    }
-
-    const isActiveRef = computed(() => Boolean(iframeUrl.value));
-
-    const { postPluginEnv } = usePluginIframeBridge({
-      iframeRef,
-      pluginRef: plugin,
+    usePluginIframeBridge({
+      iframeRef: bridgeIframeRef,
+      pluginRef,
       isActiveRef,
-      onOpenWorkbench: ({ url, title, auto }) => {
-        lastWorkbenchUrl.value = url;
-        lastWorkbenchTitle.value = title;
-        if (auto && userReturnedToConsole.value) return;
-        userReturnedToConsole.value = false;
-        overrideUrl.value = url;
-        overrideTitle.value = title;
-        iframeKey.value++;
+      onOpenWorkbench: ({ url, title, auto, pluginId: sourcePluginId }) => {
+        if (!url) return;
+        const currentId = pluginId.value;
+        const current = getEntry(currentId);
+        if (!current) return;
+        if (sourcePluginId && sourcePluginId !== currentId) return;
+        const sameUrl = current.workbenchUrl === url;
+        const nextTitle = title || current.workbenchTitle || '';
+        if (auto && current.userSwitchedToConsole) {
+          if (!current.workbenchUrl) {
+            const hasWb = Boolean(current.consoleUrl && url !== current.consoleUrl);
+            updateEntry(currentId, {
+              workbenchUrl: url,
+              workbenchTitle: nextTitle,
+              hasWorkbench: hasWb,
+              entryUrl: hasWb ? url : current.entryUrl,
+            });
+            saveWorkbench(currentId, url, nextTitle);
+          }
+          return;
+        }
+        const hasWb = Boolean(current.consoleUrl && url !== current.consoleUrl);
+        saveWorkbench(currentId, url, nextTitle);
+        const patch = {
+          workbenchUrl: url,
+          workbenchTitle: nextTitle,
+          hasWorkbench: hasWb,
+          userSwitchedToConsole: false,
+          entryUrl: hasWb ? url : current.entryUrl,
+        };
+        if (!(current.activePane === 'workbench' && sameUrl && current.workbenchMounted)) {
+          patch.activePane = 'workbench';
+          patch.workbenchMounted = true;
+          if (!sameUrl || !current.workbenchReady) {
+            patch.workbenchReady = false;
+            patch.iframeLoading = true;
+          }
+        }
+        updateEntry(currentId, patch);
       },
       onNavigate: ({ path, query }) => {
         if (path) router.push({ path, query });
       },
     });
 
-    function handleIframeLoad(event) {
-      const frame = event.currentTarget;
-      if (frame !== iframeRef.value) return;
-      postPluginEnv(auth.token || '');
-      applyEnhance();
-
-      const url = new URL(iframeUrl.value, window.location.href);
-      const isPaseo = url.origin === window.location.origin &&
-        /^\/plugins\/paseo\/web(?:\/|$)/.test(url.pathname);
-      const root = isPaseo ? frame.contentDocument?.getElementById('root') : null;
-      if (!root || root.innerText.trim()) {
-        finishIframeWait();
-      } else if (iframeLoading.value) {
-        iframeReadyObserver?.disconnect();
-        iframeReadyObserver = new MutationObserver(() => {
-          if (frame === iframeRef.value && root.innerText.trim()) finishIframeWait();
-        });
-        iframeReadyObserver.observe(root, { childList: true, characterData: true, subtree: true });
-      }
-    }
-
-    watch(pluginId, async (nextId, prevId) => {
-      if (!nextId || nextId === prevId) return;
-      overrideUrl.value = '';
-      overrideTitle.value = '';
-      lastWorkbenchUrl.value = '';
-      lastWorkbenchTitle.value = '';
-      userReturnedToConsole.value = false;
-      floatDrag.reset();
-      disposeEnhancers();
-      enhanceStatus.value = { status: 'idle' };
-      await loadPlugin();
+    watch(pluginId, async (next, prev) => {
+      if (!next || next === prev) return;
+      await activateOrLoadPlugin();
       if (loadError.value) toast.error(loadError.value);
     });
 
     onMounted(async () => {
       window.addEventListener('resize', handleWindowResize);
-      await loadPlugin();
+      await activateOrLoadPlugin();
+      if (loadError.value) toast.error(loadError.value);
+    });
+
+    onActivated(async () => {
+      await activateOrLoadPlugin();
       if (loadError.value) toast.error(loadError.value);
     });
 
     onBeforeUnmount(() => {
       window.removeEventListener('resize', handleWindowResize);
-      clearIframeWait();
-      disposeEnhancers();
+      floatDrag.reset?.();
+      if (entry.value) updateEntry(entry.value.pluginId, { dragging: false });
     });
 
     return {
-      plugin, loading, loadError, iframeLoading, iframeLoadError, collapsed, showConfigDrawer,
-      iframeRef, floatRef, iframeKey, iframeUrl, overrideUrl, overrideTitle, lastWorkbenchUrl, enhanceStatus,
-      isDraggingFloat, floatStyle,
+      plugin, loading, loadError, iframeLoading, iframeLoadError, showLoading, collapsed, showConfigDrawer,
+      floatRef, activeEntry: entry, activePane, consoleUrl, workbenchUrl, workbenchTitle,
+      activeUrl, activeTitle, loadingText, hasWorkbench, isWorkbenchPane,
+      enhanceStatus, colorPreset, sampledColor, workbenchPaletteStyle, isDraggingFloat, floatStyle,
       onFloatPointerDown: floatDrag.onPointerDown,
       onFloatPointerMove: floatDrag.onPointerMove,
       onFloatPointerUp: floatDrag.onPointerUp,
       onFloatClickCapture: floatDrag.onClickCapture,
-      stateLabel, stateDotClass, loadPlugin, handleBack, handleConfig, handleConfigSaved,
-      handleReload, handleOpenTab, toggleCollapsed, handleIframeLoad, applyEnhance, closeWorkbench, reopenWorkbench,
+      stateLabel, stateDotClass, loadedPluginId,
+      handleBack, handleMinimizeToTray, handleConfig, handleConfigSaved,
+      handleReload, handleOpenTab, toggleCollapsed, applyEnhance,
+      switchToConsole, switchToWorkbench,
     };
   },
   template: `
-    <div :class="'fixed inset-0 z-modal bg-surface-0 flex flex-col'" role="region" aria-label="应用工作台">
-      <header v-if="!collapsed" class="h-11 shrink-0 px-2 sm:px-2.5 flex items-center justify-between gap-1.5 sm:gap-2 bg-surface-1 border-b border-line-subtle/70">
+    <div :class="'fixed inset-0 z-modal bg-transparent pointer-events-none flex flex-col transition-colors duration-200'"
+      :style="workbenchPaletteStyle" :data-workbench-color="colorPreset" role="region" aria-label="应用工作台">
+      <header v-if="!collapsed" class="h-11 shrink-0 px-2 sm:px-2.5 flex items-center justify-between gap-1.5 sm:gap-2 bg-surface-1 border-b border-line-subtle/70 pointer-events-auto transition-colors duration-200">
         <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-          <button v-if="overrideUrl" type="button" class="btn-ghost text-xs p-1 sm:px-2 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0" title="返回插件控制台" aria-label="返回插件控制台" @click="closeWorkbench()">
-            <AppIcon name="back" :size="14" /><span class="hidden sm:inline whitespace-nowrap">返回控制台</span>
-          </button>
-          <button v-else type="button" class="btn-ghost text-xs p-1 sm:px-2 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0" title="返回插件中心" aria-label="返回插件中心" @click="handleBack()">
-            <AppIcon name="back" :size="14" /><span class="hidden sm:inline whitespace-nowrap">返回应用</span>
+          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0" title="返回插件中心" aria-label="返回插件中心" @click="handleBack()">
+            <AppIcon name="back" :size="14" /><span class="hidden sm:inline whitespace-nowrap">插件中心</span>
           </button>
           <span class="hidden sm:block w-px h-3.5 bg-line-subtle/80 shrink-0" aria-hidden="true"></span>
           <h1 class="text-xs sm:text-sm font-semibold text-fg-primary truncate min-w-0 flex-1">
-            {{ overrideTitle || (plugin ? plugin.name : '应用工作台') }}
+            {{ activeTitle }}
           </h1>
           <span class="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line-subtle/60 bg-surface-2/60 text-xs text-fg-secondary shrink-0">
             <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="stateDotClass" aria-hidden="true"></span>
@@ -281,20 +418,44 @@ export default defineComponent({
           <span class="sm:hidden w-1.5 h-1.5 rounded-full shrink-0" :class="stateDotClass" :title="stateLabel" :aria-label="stateLabel" role="img"></span>
         </div>
         <div class="flex items-center gap-0.5 sm:gap-1 shrink-0">
-          <button v-if="!overrideUrl && lastWorkbenchUrl" type="button" class="btn-ghost text-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-action-soft hover:text-action shrink-0" title="进入服务工作台" aria-label="进入服务工作台" @click="reopenWorkbench()">
-            <AppIcon name="external" :size="14" /><span class="hidden sm:inline whitespace-nowrap">进入服务页</span>
-          </button>
+          <div v-if="hasWorkbench" class="inline-flex items-center rounded-md border border-line-subtle/70 bg-surface-2/50 p-0.5 mr-0.5 shrink-0" role="tablist" aria-label="切换控制台与工作台">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="!isWorkbenchPane"
+              class="text-xs px-2 py-0.5 rounded flex items-center gap-1 transition-colors whitespace-nowrap"
+              :class="!isWorkbenchPane ? 'bg-action/15 text-action-soft font-medium' : 'text-fg-secondary hover:text-fg-primary'"
+              title="切换到插件控制台（不刷新工作台）"
+              @click="switchToConsole()"
+            >
+              <AppIcon name="terminal" :size="13" /><span class="hidden sm:inline">控制台</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="isWorkbenchPane"
+              class="text-xs px-2 py-0.5 rounded flex items-center gap-1 transition-colors whitespace-nowrap"
+              :class="isWorkbenchPane ? 'bg-action/15 text-action-soft font-medium' : 'text-fg-secondary hover:text-fg-primary'"
+              title="切换到业务工作台（保持保活不刷新）"
+              @click="switchToWorkbench()"
+            >
+              <AppIcon name="layers" :size="13" /><span class="hidden sm:inline">工作台</span>
+            </button>
+          </div>
           <WorkbenchEnhancePopover :plugin="plugin" :status-info="enhanceStatus" @apply="applyEnhance()" />
-          <button type="button" class="btn-ghost text-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="打开插件配置" aria-label="打开插件配置" @click="handleConfig()">
+          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="打开插件配置" aria-label="打开插件配置" @click="handleConfig()">
             <AppIcon name="settings" :size="14" /><span class="hidden sm:inline whitespace-nowrap">配置</span>
           </button>
-          <button type="button" class="btn-ghost text-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-fg-primary shrink-0" title="重新加载工作台" aria-label="重新加载工作台" @click="handleReload()">
+          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-fg-primary shrink-0" title="重新加载当前视图" aria-label="重新加载当前视图" @click="handleReload()">
             <AppIcon name="refresh" :size="14" /><span class="hidden sm:inline whitespace-nowrap">刷新</span>
           </button>
-          <button type="button" class="btn-ghost text-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
+          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
             <AppIcon name="external" :size="14" /><span class="hidden sm:inline whitespace-nowrap">新标签页</span>
           </button>
-          <button type="button" class="btn-ghost text-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-fg-primary shrink-0" title="收起工具条 (全屏沉浸)" aria-label="收起工具条" @click="toggleCollapsed()">
+          <button type="button" data-testid="workbench-minimize-tray" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="最小化到托盘（保留运行状态）" aria-label="最小化到托盘" @click="handleMinimizeToTray()">
+            <AppIcon name="tray" :size="14" /><span class="hidden sm:inline whitespace-nowrap">最小化到托盘</span>
+          </button>
+          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-fg-primary shrink-0" title="收起工具条 (全屏沉浸)" aria-label="收起工具条" @click="toggleCollapsed()">
             <AppIcon name="minimize" :size="14" /><span class="hidden sm:inline whitespace-nowrap">收起</span>
           </button>
         </div>
@@ -304,7 +465,7 @@ export default defineComponent({
         v-if="collapsed"
         ref="floatRef"
         data-testid="workbench-collapsed-float"
-        class="fixed z-toast flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border border-line-strong/80 shadow-xl select-none touch-none"
+        class="fixed z-toast flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border border-line-strong/80 shadow-xl select-none touch-none pointer-events-auto"
         :class="isDraggingFloat ? 'bg-surface-1 opacity-100 cursor-grabbing transition-none' : 'bg-surface-1/85 hover:bg-surface-1 backdrop-blur-md opacity-75 hover:opacity-100 cursor-grab transition-opacity duration-150'"
         :style="floatStyle"
         title="拖拽可调整悬浮按钮位置"
@@ -317,43 +478,44 @@ export default defineComponent({
         <span class="px-0.5 text-fg-muted flex items-center shrink-0" aria-hidden="true">
           <AppIcon name="more" :size="12" />
         </span>
-        <button type="button" data-testid="workbench-expand-toolbar" class="btn-ghost text-xs px-2 py-1 text-fg-primary hover:text-action-soft flex items-center gap-1 rounded-full shrink-0 whitespace-nowrap" title="展开工作台工具条" aria-label="展开工作台工具条" @click="toggleCollapsed()">
+        <button type="button" data-testid="workbench-expand-toolbar" class="btn btn-ghost btn-xs text-fg-primary hover:text-action-soft flex items-center gap-1 rounded-full shrink-0 whitespace-nowrap" title="展开工作台工具条" aria-label="展开工作台工具条" @click="toggleCollapsed()">
           <AppIcon name="maximize" :size="14" /><span class="whitespace-nowrap">展开</span>
         </button>
         <span class="w-px h-3.5 bg-line-subtle/80 shrink-0" aria-hidden="true"></span>
-        <button v-if="overrideUrl" type="button" class="btn-ghost text-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="返回插件控制台" aria-label="返回插件控制台" @click="closeWorkbench()">
+        <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="返回插件中心" aria-label="返回插件中心" @click="handleBack()">
           <AppIcon name="back" :size="14" />
         </button>
-        <button type="button" class="btn-ghost text-xs p-1 text-fg-secondary hover:text-fg-primary rounded-full shrink-0" title="重新加载工作台" aria-label="重新加载工作台" @click="handleReload()">
+        <button v-if="hasWorkbench && isWorkbenchPane" type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="切换到控制台" aria-label="切换到控制台" @click="switchToConsole()">
+          <AppIcon name="terminal" :size="14" />
+        </button>
+        <button v-else-if="hasWorkbench && !isWorkbenchPane" type="button" class="btn btn-ghost btn-xs p-1 text-action-soft hover:text-action rounded-full shrink-0" title="切换到工作台" aria-label="切换到工作台" @click="switchToWorkbench()">
+          <AppIcon name="layers" :size="14" />
+        </button>
+        <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-fg-primary rounded-full shrink-0" title="重新加载当前视图" aria-label="重新加载当前视图" @click="handleReload()">
           <AppIcon name="refresh" :size="14" />
         </button>
-        <button type="button" class="btn-ghost text-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
+        <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
           <AppIcon name="external" :size="14" />
+        </button>
+        <button type="button" data-testid="workbench-collapsed-minimize-tray" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="最小化到托盘" aria-label="最小化到托盘" @click="handleMinimizeToTray()">
+          <AppIcon name="tray" :size="14" />
         </button>
       </div>
 
-      <div class="flex-1 min-h-0 w-full relative bg-surface-0">
-        <iframe
-          v-if="iframeUrl"
-          ref="iframeRef"
-          :key="iframeKey"
-          :src="iframeUrl"
-          class="w-full h-full border-0"
-          :class="{ 'pointer-events-none': isDraggingFloat }"
-          sandbox="allow-scripts allow-forms allow-same-origin allow-downloads allow-modals allow-popups"
-          @load="handleIframeLoad"
-        ></iframe>
-
-        <div v-if="loading || iframeLoading" role="status" class="absolute inset-0 bg-surface-0 flex flex-col items-center justify-center gap-2 text-fg-secondary text-xs">
+      <div class="flex-1 min-h-0 w-full relative pointer-events-none">
+        <div v-if="showLoading" role="status" class="absolute inset-0 bg-surface-0 pointer-events-auto flex flex-col items-center justify-center gap-2 text-fg-secondary text-xs">
           <div class="w-10 h-10 rounded-full border-2 border-action/20 border-t-action animate-spin"></div>
-          <div>正在加载应用工作台...</div>
+          <div>{{ loadingText }}</div>
         </div>
 
-        <div v-else-if="iframeLoadError || !iframeUrl" class="absolute inset-0 bg-surface-0 flex flex-col items-center justify-center gap-3 text-xs text-fg-secondary">
+        <div v-else-if="iframeLoadError || loadError || !activeUrl" class="absolute inset-0 bg-surface-0 pointer-events-auto flex flex-col items-center justify-center gap-3 text-xs text-fg-secondary">
           <AppIcon name="alert" :size="24" />
           <div class="font-medium text-fg-primary">{{ iframeLoadError || loadError || '该插件没有可用的工作台页面' }}</div>
-          <button v-if="iframeLoadError" type="button" class="btn-secondary text-xs px-3 py-1.5" @click="handleReload()">重试</button>
-          <button v-else type="button" class="btn-secondary text-xs px-3 py-1.5" @click="handleBack()">返回插件中心</button>
+          <div class="flex items-center gap-2">
+            <button v-if="iframeLoadError || loadError" type="button" class="btn btn-secondary btn-xs" @click="handleReload()">重试</button>
+            <button v-if="isWorkbenchPane && consoleUrl" type="button" class="btn btn-secondary btn-xs" @click="switchToConsole()">切换到控制台</button>
+            <button v-else type="button" class="btn btn-secondary btn-xs" @click="handleBack()">返回插件中心</button>
+          </div>
         </div>
       </div>
 

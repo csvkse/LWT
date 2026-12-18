@@ -1,7 +1,9 @@
 import { computed, defineComponent } from 'vue';
+import AppIcon from '../AppIcon.js';
 
 export default defineComponent({
   name: 'PluginDebugConsole',
+  components: { AppIcon },
   props: {
     result: {
       type: Object,
@@ -40,12 +42,12 @@ export default defineComponent({
     <div class="h-44 border-t border-line-subtle/60 bg-surface-0 flex flex-col shrink-0">
       <div class="px-3 py-1 bg-surface-1 border-b border-line-subtle/40 text-xs flex items-center justify-between text-fg-secondary">
         <span class="font-semibold flex items-center gap-1.5">
-          <span>📟 调试与构建控制台</span>
+          <span class="inline-flex items-center gap-1.5"><AppIcon name="terminalCommand" :size="14" /> 调试与构建控制台</span>
           <span v-if="result" class="text-xs font-mono text-fg-secondary">
             退出码: {{ result.exitCode ?? 0 }} | 耗时: {{ Math.round(result.durationMs || result.elapsedMs || 0) }}ms
           </span>
         </span>
-        <button type="button" class="btn-ghost text-xs p-0.5 text-fg-secondary hover:text-fg-primary" @click="$emit('clear')">
+        <button type="button" class="btn btn-ghost btn-xs p-0.5 text-fg-secondary hover:text-fg-primary" @click="$emit('clear')">
           清除
         </button>
       </div>

@@ -53,9 +53,16 @@ public sealed class DiskStatusCacheService(
             return [];
         }
 
-        var metadata = ReadMountInfo();
+        var metadataWithCounts = DeduplicateByMountPointWithCounts(ReadMountInfo());
+        var stackCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var entry in metadataWithCounts)
+        {
+            stackCounts[MountOperationCoordinator.NormalizePath(entry.Mount.MountPoint)] = entry.StackCount;
+        }
+        mountHealth.UpdateMountStackCounts(stackCounts);
+
         var disks = new List<DiskStatus>();
-        foreach (var mount in metadata)
+        foreach (var (mount, stackCount) in metadataWithCounts)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var isManaged = SystemStatusProvider.ManagedMountPoints.ContainsKey(
@@ -68,7 +75,7 @@ public sealed class DiskStatusCacheService(
             var health = mountHealth.GetSnapshot(mount.MountPoint);
             if (isManaged && health is { State: not MountHealthState.Healthy })
             {
-                disks.Add(CreateUnavailableDisk(mount, health));
+                disks.Add(CreateUnavailableDisk(mount, health, stackCount));
                 continue;
             }
 
@@ -81,14 +88,15 @@ public sealed class DiskStatusCacheService(
                     FileSystem = mount.FileSystem,
                     Health = health?.State.ToString() ?? MountHealthState.Unknown.ToString(),
                     LastCheckedAt = health?.LastCheckedAt,
+                    MountStackCount = stackCount,
                 });
                 continue;
             }
 
             var capacity = await ProbeCapacityWithRetryBackoffAsync(mount, cancellationToken);
             disks.Add(capacity.Success
-                ? capacity.Disk!
-                : CreateCapacityFailedDisk(mount, health, capacity.Error ?? "磁盘容量探测失败"));
+                ? capacity.Disk! with { MountStackCount = stackCount }
+                : CreateCapacityFailedDisk(mount, health, capacity.Error ?? "磁盘容量探测失败", stackCount));
         }
 
         foreach (var health in mountHealth.GetSnapshots())
@@ -140,6 +148,95 @@ public sealed class DiskStatusCacheService(
         return content is null ? [] : LinuxMountInfoParser.Parse(content);
     }
 
+    /// <summary>
+    /// 按规范化挂载点去重：同一路径出现多层叠挂时，Linux VFS 实际生效的是最后一条（顶层）记录，
+    /// 采集仅保留该记录，避免状态页重复展示同一挂载点。
+    /// </summary>
+    internal static IReadOnlyList<MountMetadata> DeduplicateByMountPoint(IEnumerable<MountMetadata> mounts) =>
+        DeduplicateByMountPointWithCounts(mounts).Select(x => x.Mount).ToList();
+
+    /// <summary>
+    /// 按规范化挂载点去重并统计真实叠挂层数（StackCount &gt; 1 表示存在内核叠挂异常）。
+    /// 对于宿主机 rshared self-bind 传播产生的同一次挂载双生副本（相同 MajorMinor / Source / SharedGroup 且非父子叠挂），
+    /// 折叠计为同一层，避免误报叠挂。
+    /// </summary>
+    internal static IReadOnlyList<(MountMetadata Mount, int StackCount)> DeduplicateByMountPointWithCounts(
+        IEnumerable<MountMetadata> mounts)
+    {
+        var grouped = new List<List<MountMetadata>>();
+        var indexByPath = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var mount in mounts)
+        {
+            var key = MountOperationCoordinator.NormalizePath(mount.MountPoint);
+            if (key.Length == 0)
+            {
+                continue;
+            }
+            if (indexByPath.TryGetValue(key, out var index))
+            {
+                grouped[index].Add(mount);
+            }
+            else
+            {
+                indexByPath[key] = grouped.Count;
+                grouped.Add([mount]);
+            }
+        }
+
+        var result = new List<(MountMetadata Mount, int StackCount)>(grouped.Count);
+        foreach (var entries in grouped)
+        {
+            var distinctLayers = new List<MountMetadata>();
+            foreach (var entry in entries)
+            {
+                var matchedReplica = false;
+                for (var i = 0; i < distinctLayers.Count; i++)
+                {
+                    if (IsSharedPeerReplica(distinctLayers[i], entry))
+                    {
+                        distinctLayers[i] = entry;
+                        matchedReplica = true;
+                        break;
+                    }
+                }
+                if (!matchedReplica)
+                {
+                    distinctLayers.Add(entry);
+                }
+            }
+            result.Add((entries[^1], distinctLayers.Count));
+        }
+
+        return result;
+    }
+
+    private static bool IsSharedPeerReplica(MountMetadata a, MountMetadata b)
+    {
+        if (!string.IsNullOrEmpty(a.MountId) && !string.IsNullOrEmpty(b.MountId)
+            && (a.ParentId == b.MountId || b.ParentId == a.MountId))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(a.ParentId) || string.IsNullOrEmpty(b.ParentId) || a.ParentId == b.ParentId)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(a.MajorMinor) || a.MajorMinor != b.MajorMinor)
+        {
+            return false;
+        }
+
+        if (!string.Equals(a.FileSystem, b.FileSystem, StringComparison.Ordinal)
+            || !string.Equals(a.Source, b.Source, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return !string.IsNullOrEmpty(a.SharedGroup) && a.SharedGroup == b.SharedGroup;
+    }
+
     private static string? TryReadFile(string path)
     {
         try
@@ -152,13 +249,14 @@ public sealed class DiskStatusCacheService(
         }
     }
 
-    private static DiskStatus CreateUnavailableDisk(MountMetadata mount, MountHealthSnapshot health) => new()
+    private static DiskStatus CreateUnavailableDisk(MountMetadata mount, MountHealthSnapshot health, int stackCount = 1) => new()
     {
         Mount = mount.MountPoint,
         FileSystem = mount.FileSystem,
         Health = health.State.ToString(),
         Error = health.LastError,
         LastCheckedAt = health.LastCheckedAt,
+        MountStackCount = stackCount,
     };
 
     /// <summary>容量探测带失败冷却：df 卡死时先停探两分钟，冷却期内直接复用上次错误，避免刷新周期被拖满。</summary>
@@ -186,7 +284,7 @@ public sealed class DiskStatusCacheService(
     }
 
     /// <summary>容量探测失败时：挂载本身健康（健康检查走 ls 且已通过）就保留"正常"，只标注容量不可用，不误报"检测中"。</summary>
-    private static DiskStatus CreateCapacityFailedDisk(MountMetadata mount, MountHealthSnapshot? health, string error) => new()
+    private static DiskStatus CreateCapacityFailedDisk(MountMetadata mount, MountHealthSnapshot? health, string error, int stackCount = 1) => new()
     {
         Mount = mount.MountPoint,
         FileSystem = mount.FileSystem,
@@ -195,6 +293,7 @@ public sealed class DiskStatusCacheService(
             : MountHealthState.Unknown.ToString(),
         Error = error,
         LastCheckedAt = DateTime.Now,
+        MountStackCount = stackCount,
     };
 
     private static async Task<(bool Success, DiskStatus? Disk, string? Error)> ProbeCapacityAsync(

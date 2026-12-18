@@ -5,6 +5,7 @@ import {
   SCROLLBAR_OPTIONS, ENHANCER_ATOMS, loadWorkbenchPrefs,
   upsertCustomProfile, deleteCustomProfile, setPluginWorkbenchPref,
 } from '../../utils/workbenchEnhancer.js';
+import { WORKBENCH_COLOR_PRESETS } from '../../utils/workbenchColor.js';
 
 const emptyDraft = () => ({
   id: '', name: '', scope: 'global', matchPlugins: '*', scrollbar: 'auto', enhancers: [],
@@ -33,6 +34,7 @@ export default defineComponent({
     const pluginId = computed(() => String(props.plugin?.id || ''));
     const patch = computed(() => prefs.value.perPluginWorkbench[pluginId.value] || {});
     const activeProfileId = computed(() => patch.value.profileId || prefs.value.activeGlobalWorkbenchProfileId || 'auto');
+    const activeColorPreset = computed(() => patch.value.colorPreset || 'follow');
     const trusted = computed(() => patch.value.trustPluginCustomScripts === true);
     const canSaveDraft = computed(() => draft.value.name.trim().length > 0);
     const statusText = computed(() => {
@@ -75,7 +77,8 @@ export default defineComponent({
       prefs.value = loadWorkbenchPrefs();
       const saved = prefs.value.perPluginWorkbench[pluginId.value] || {};
       const wrote = saved.scrollbar !== undefined || saved.profileId !== undefined
-        || Array.isArray(saved.enhancers) || saved.trustPluginCustomScripts !== undefined;
+        || Array.isArray(saved.enhancers) || saved.trustPluginCustomScripts !== undefined
+        || saved.colorPreset !== undefined;
       if (!wrote && pluginId.value) toast.error('增强偏好保存失败，浏览器可能禁用了本地存储');
       emit('apply', { prefs: prefs.value });
     };
@@ -147,6 +150,10 @@ export default defineComponent({
       setPluginWorkbenchPref(pluginId.value, next);
       persist();
     }
+    function selectColorPreset(value) {
+      setPluginWorkbenchPref(pluginId.value, { colorPreset: value });
+      persist();
+    }
     function isAtomOn(id) {
       return Array.isArray(patch.value.enhancers) && patch.value.enhancers.includes(id);
     }
@@ -170,7 +177,7 @@ export default defineComponent({
     function resetOff() {
       // 一键还原：清空所有层（含插件自定义资产与信任位），并让 L3 回落可见为「跟随自动策略」。
       setPluginWorkbenchPref(pluginId.value, {
-        scrollbar: 'off', enhancers: [], profileId: 'auto',
+        scrollbar: 'off', enhancers: [], profileId: 'auto', colorPreset: 'follow',
         trustPluginCustomScripts: false, customCss: '', customHtml: '', customJs: '',
       });
       persist();
@@ -208,9 +215,9 @@ export default defineComponent({
 
     return {
       open, editing, isDesktop, triggerRef, panelRef, prefs, draft, pluginId, patch, trusted, statusText,
-      activeProfileId, canSaveDraft, desktopStyle,
-      scrollbarOptions: SCROLLBAR_OPTIONS, atoms: ENHANCER_ATOMS,
-      toggleOpen, close, selectScrollbar, toggleAtom, isAtomOn, chooseProfile, toggleTrust,
+      activeProfileId, activeColorPreset, canSaveDraft, desktopStyle,
+      scrollbarOptions: SCROLLBAR_OPTIONS, atoms: ENHANCER_ATOMS, colorPresets: WORKBENCH_COLOR_PRESETS,
+      toggleOpen, close, selectScrollbar, selectColorPreset, toggleAtom, isAtomOn, chooseProfile, toggleTrust,
       resetOff, startDraft, editDraft, saveDraft, cancelDraft, removeProfile,
     };
   },
@@ -237,13 +244,24 @@ export default defineComponent({
                 <AppIcon name="sliders" :size="14" class="text-fg-secondary" />
                 <h3 class="text-xs font-semibold text-fg-primary truncate">工作台增强</h3>
               </div>
-              <button type="button" class="btn btn-ghost btn-xs px-1.5 shrink-0" title="关闭增强设置" aria-label="关闭增强设置" @click="close()">
+              <button type="button" class="btn btn-ghost btn-xs shrink-0" title="关闭增强设置" aria-label="关闭增强设置" @click="close()">
                 <AppIcon name="close" :size="14" />
               </button>
             </div>
 
             <div class="p-3 flex flex-col gap-3">
               <p class="text-xs text-fg-muted">{{ statusText }}</p>
+
+              <section class="flex flex-col gap-2">
+                <h4 class="text-xs font-semibold text-fg-secondary">L0 · 动态色彩跟随</h4>
+                <p class="text-xs text-fg-muted">默认跟随同源工作台主色调；跨域视图自动退回极简中性。</p>
+                <div class="flex flex-wrap gap-1.5">
+                  <button v-for="preset in colorPresets" :key="preset.value" type="button" class="btn btn-xs"
+                    :class="activeColorPreset === preset.value ? 'btn-primary' : 'btn-secondary'"
+                    :aria-pressed="activeColorPreset === preset.value ? 'true' : 'false'"
+                    :title="preset.desc" @click="selectColorPreset(preset.value)">{{ preset.label }}</button>
+                </div>
+              </section>
 
               <section class="flex flex-col gap-2">
                 <h4 class="text-xs font-semibold text-fg-secondary">L1 · 滚动条模板</h4>
@@ -286,10 +304,10 @@ export default defineComponent({
                       :title="profile.name" @click="chooseProfile(profile.id)">
                       <span class="truncate">{{ profile.name }}</span>
                     </button>
-                    <button type="button" class="btn btn-ghost btn-xs px-1.5 shrink-0" title="编辑方案" aria-label="编辑方案" @click="editDraft(profile)">
+                    <button type="button" class="btn btn-ghost btn-xs shrink-0" title="编辑方案" aria-label="编辑方案" @click="editDraft(profile)">
                       <AppIcon name="edit" :size="14" />
                     </button>
-                    <button type="button" class="btn btn-ghost btn-xs px-1.5 shrink-0" title="删除方案" aria-label="删除方案" @click="removeProfile(profile.id)">
+                    <button type="button" class="btn btn-ghost btn-xs shrink-0" title="删除方案" aria-label="删除方案" @click="removeProfile(profile.id)">
                       <AppIcon name="trash" :size="14" />
                     </button>
                   </div>
@@ -299,17 +317,17 @@ export default defineComponent({
 
               <section v-if="editing" class="flex flex-col gap-2 rounded-lg border border-line-subtle bg-surface-3/10 p-2.5">
                 <h4 class="text-xs font-semibold text-fg-secondary">{{ draft.id ? '编辑方案' : '新建方案' }}</h4>
-                <input v-model="draft.name" class="input text-xs bg-surface-0" type="text" placeholder="方案名称" />
+                <input v-model="draft.name" class="input bg-surface-0" type="text" placeholder="方案名称" />
                 <div class="flex flex-col sm:flex-row gap-2">
-                  <select v-model="draft.scope" class="input text-xs bg-surface-0 sm:flex-1">
+                  <select v-model="draft.scope" class="input bg-surface-0 sm:flex-1">
                     <option value="global">全局</option>
                     <option value="plugin">当前插件</option>
                   </select>
-                  <input v-model="draft.matchPlugins" class="input text-xs bg-surface-0 sm:flex-1" type="text" placeholder="匹配插件：* 或 a,b" />
+                  <input v-model="draft.matchPlugins" class="input bg-surface-0 sm:flex-1" type="text" placeholder="匹配插件：* 或 a,b" />
                 </div>
-                <textarea v-model="draft.customCss" class="input text-xs bg-surface-0 font-mono" rows="2" placeholder="自定义 CSS（@import 会被清洗）"></textarea>
-                <textarea v-model="draft.customHtml" class="input text-xs bg-surface-0 font-mono" rows="2" placeholder="自定义 HTML 片段"></textarea>
-                <textarea v-model="draft.customJs" class="input text-xs bg-surface-0 font-mono" rows="2" placeholder="自定义 JS（仅信任时执行）"></textarea>
+                <textarea v-model="draft.customCss" class="input bg-surface-0 font-mono" rows="2" placeholder="自定义 CSS（@import 会被清洗）"></textarea>
+                <textarea v-model="draft.customHtml" class="input bg-surface-0 font-mono" rows="2" placeholder="自定义 HTML 片段"></textarea>
+                <textarea v-model="draft.customJs" class="input bg-surface-0 font-mono" rows="2" placeholder="自定义 JS（仅信任时执行）"></textarea>
                 <div class="flex items-center justify-end gap-2">
                   <button type="button" class="btn btn-secondary btn-xs" @click="cancelDraft()">取消</button>
                   <button type="button" class="btn btn-primary btn-xs" :disabled="!canSaveDraft" @click="saveDraft()">

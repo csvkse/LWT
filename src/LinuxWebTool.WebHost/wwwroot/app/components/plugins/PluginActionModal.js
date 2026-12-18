@@ -169,7 +169,7 @@ export default defineComponent({
         <!-- 弹窗头部 -->
         <div class="flex items-center justify-between pb-3 border-b border-line-subtle/50">
           <div class="flex items-center gap-2">
-            <span class="text-xl">{{ actionDef?.icon || '⚡' }}</span>
+            <AppIcon class="text-action" name="zap" :size="20" />
             <div>
               <h3 class="font-display font-semibold text-fg-primary text-sm">
                 {{ actionDef?.label || actionDef?.name || actionDef?.action }}
@@ -179,7 +179,7 @@ export default defineComponent({
               </div>
             </div>
           </div>
-          <button type="button" class="btn-ghost p-1 text-fg-secondary hover:text-fg-primary" @click="handleClose()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
+          <button type="button" class="btn btn-ghost p-1 text-fg-secondary hover:text-fg-primary" @click="handleClose()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
         <!-- 动作描述与参数表单 -->
@@ -197,7 +197,7 @@ export default defineComponent({
             <input
               v-model="formValues.param"
               type="text"
-              class="input-base text-xs w-full font-mono text-action-soft"
+              class="input-base w-full font-mono text-action-soft"
               :placeholder="actionDef?.paramPlaceholder || '请输入执行参数...'"
             />
           </div>
@@ -225,7 +225,7 @@ export default defineComponent({
               <select
                 v-else-if="field.type === 'select'"
                 v-model="formValues[field.name]"
-                class="input-base text-xs w-full"
+                class="input-base w-full"
               >
                 <option v-for="opt in field.options" :key="opt.value" :value="opt.value">
                   {{ opt.label || opt.value }}
@@ -237,7 +237,7 @@ export default defineComponent({
                 v-else
                 v-model="formValues[field.name]"
                 :type="field.type === 'number' ? 'number' : 'text'"
-                class="input-base text-xs w-full"
+                class="input-base w-full"
                 :placeholder="field.placeholder || ''"
               />
               <div v-if="field.description && field.type !== 'boolean'" class="text-xs text-fg-muted">
@@ -297,12 +297,12 @@ export default defineComponent({
 
         <!-- 底部控制按钮 -->
         <div class="pt-3 border-t border-line-subtle/50 flex items-center justify-end gap-2">
-          <button type="button" class="btn-ghost text-xs" :disabled="executing" @click="handleClose()">
+          <button type="button" class="btn btn-ghost btn-xs" :disabled="executing" @click="handleClose()">
             关闭
           </button>
           <button
             type="button"
-            class="btn-primary text-xs flex items-center gap-1.5"
+            class="btn btn-primary btn-xs flex items-center gap-1.5"
             :disabled="executing"
             @click="handleExecute()"
           >

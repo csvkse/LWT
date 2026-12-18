@@ -18,7 +18,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const runtime = require('./runtime');
 const configStore = require('./config');
 const { resolveLib } = require('./runtime-lib');
-const { attachCmdcAuth } = resolveLib('cmdc-auth');
+const { attachCmdcAuth, attachSharedAgentEnv, ensureGeminiSkillsLink, syncAgyAuth } = resolveLib('cmdc-auth');
 
 const MAX_LOG_LINES = 400;
 const HEALTH_TIMEOUT_MS = 1500;
@@ -108,26 +108,40 @@ class PaseoSupervisor {
       env.PATH = [...prepend, ...pathEntries].join(path.delimiter);
     }
 
-    // Reuse cloudcli's persisted Claude/Codex config directories when present
-    // and not explicitly overridden by extraEnv.
+    // Reuse cloudcli's persisted Claude/Codex/OpenCode config directories when
+    // present and not explicitly overridden by extraEnv.
     const cloudcliVolume = detectCloudcliVolume();
-    if (cloudcliVolume) {
+    const preClaudeDir = env.CLAUDE_CONFIG_DIR;
+    let sharedEnv = attachSharedAgentEnv(env, {
+      operatorHome: process.env.HOME || '/root',
+      cloudcliVolume
+    });
+    // PASEO-05 contract: an existing cloudcli .claude directory still wins even
+    // when it carries no settings.json yet. Respect any value inherited from
+    // process.env / explicit extraEnv before attachSharedAgentEnv ran.
+    if (cloudcliVolume && !preClaudeDir && !sharedEnv.CLAUDE_CONFIG_DIR) {
       const claudeDir = path.join(cloudcliVolume, 'home', '.claude');
-      const codexDir = path.join(cloudcliVolume, 'home', '.codex');
-      if (!env.CLAUDE_CONFIG_DIR && fs.existsSync(claudeDir)) env.CLAUDE_CONFIG_DIR = claudeDir;
-      if (!env.CODEX_HOME && fs.existsSync(codexDir)) env.CODEX_HOME = codexDir;
+      if (fs.existsSync(claudeDir)) sharedEnv.CLAUDE_CONFIG_DIR = claudeDir;
     }
 
     for (const [key, value] of Object.entries(config.extraEnv || {})) {
-      if (typeof value === 'string') env[key] = value;
+      if (typeof value === 'string') sharedEnv[key] = value;
+    }
+
+    // Link the shared agent skills and sync operator agy OAuth token after
+    // extraEnv merged so a rewritten HOME still stays aligned with operatorHome.
+    const operatorHome = process.env.HOME || '/root';
+    ensureGeminiSkillsLink(sharedEnv.HOME || home, { operatorHome });
+    if (typeof syncAgyAuth === 'function') {
+      syncAgyAuth(sharedEnv.HOME || home, { operatorHome });
     }
 
     const secrets = configStore.loadSecrets();
-    if (secrets.paseoPassword) env.PASEO_PASSWORD = secrets.paseoPassword;
-    if (secrets.anthropicApiKey) env.ANTHROPIC_API_KEY = secrets.anthropicApiKey;
-    if (secrets.openaiApiKey) env.OPENAI_API_KEY = secrets.openaiApiKey;
+    if (secrets.paseoPassword) sharedEnv.PASEO_PASSWORD = secrets.paseoPassword;
+    if (secrets.anthropicApiKey) sharedEnv.ANTHROPIC_API_KEY = secrets.anthropicApiKey;
+    if (secrets.openaiApiKey) sharedEnv.OPENAI_API_KEY = secrets.openaiApiKey;
 
-    return attachCmdcAuth(env, pHome, { usageHome: home });
+    return attachCmdcAuth(sharedEnv, pHome, { usageHome: home });
   }
 
   health() {

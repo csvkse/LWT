@@ -142,7 +142,7 @@ export default defineComponent({
               <input
                 v-model="command"
                 type="text"
-                class="input text-xs font-mono w-full"
+                class="input font-mono w-full"
                 placeholder="输入待执行命令，例如：uname -a 或 cat /etc/hosts"
                 :disabled="executing"
                 @keyup.enter="execute()"
@@ -151,14 +151,14 @@ export default defineComponent({
             <input
               v-model="workingDir"
               type="text"
-              class="input text-xs font-mono w-36"
+              class="input font-mono w-36"
               placeholder="工作目录 (默认 /)"
               :disabled="executing"
               @keyup.enter="execute()"
             />
             <button
               type="button"
-              class="btn btn-xs btn-primary shrink-0 px-3 py-1 flex items-center gap-1"
+              class="btn btn-xs btn-primary shrink-0 flex items-center gap-1"
               :disabled="executing || !command.trim()"
               @click="execute()"
             >
@@ -186,7 +186,7 @@ export default defineComponent({
               <div class="flex items-center gap-1.5">
                 <button
                   type="button"
-                  class="btn btn-xs text-xs"
+                  class="btn btn-xs"
                   :disabled="!lastResult"
                   @click="copyOutput()"
                 >
@@ -194,7 +194,7 @@ export default defineComponent({
                 </button>
                 <button
                   type="button"
-                  class="btn btn-xs text-xs"
+                  class="btn btn-xs"
                   :disabled="!lastResult"
                   @click="lastResult = null"
                 >

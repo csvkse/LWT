@@ -25,6 +25,19 @@ public class SmbMount
 
     public bool AutoMount { get; set; }
 
+    /// <summary>启动时自动挂载（NULL 回退旧 AutoMount）。</summary>
+    public bool? AutoMountOnStartup { get; set; }
+
+    /// <summary>运行期故障自动恢复（NULL 回退旧 AutoMount）。</summary>
+    public bool? AutoRecover { get; set; }
+
+    /// <summary>用户手动卸载后的持久化暂停意图。</summary>
+    public bool UserPaused { get; set; }
+
+    public bool EffectiveAutoMountOnStartup => AutoMountOnStartup ?? AutoMount;
+
+    public bool EffectiveAutoRecover => AutoRecover ?? AutoMount;
+
     public bool Enabled { get; set; } = true;
 
     public string? Description { get; set; }

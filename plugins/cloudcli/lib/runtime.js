@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { VOLUME_DIR } = require('./config');
 const { resolveLib } = require('./runtime-lib');
-const { createRuntime } = resolveLib('runtime');
+const { createRuntime, detectLibc, isMusl } = resolveLib('runtime');
 
 const rt = createRuntime({ volumeDir: VOLUME_DIR });
 
@@ -90,9 +90,11 @@ function currentVersionRoot() {
  */
 function bundledClaudeCandidates() {
   const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const musl = path.join(currentVersionRoot(), 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${arch}-musl`, 'claude');
+  const glibc = path.join(currentVersionRoot(), 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${arch}`, 'claude');
+  const ordered = isMusl() ? [musl, glibc] : [glibc, musl];
   return [
-    path.join(currentVersionRoot(), 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${arch}-musl`, 'claude'),
-    path.join(currentVersionRoot(), 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${arch}`, 'claude'),
+    ...ordered,
     path.join(currentVersionRoot(), 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'cli.js')
   ];
 }
@@ -112,7 +114,7 @@ function readState() {
 }
 
 function writeState(patch) {
-  return rt.writeState(patch);
+  return rt.writeState({ ...patch, libc: detectLibc() });
 }
 
 function currentVersionFromLink() {
@@ -164,6 +166,8 @@ module.exports = {
   NPM_CLI,
   VERSIONS_DIR,
   CURRENT_LINK,
+  detectLibc,
+  isMusl,
   cloudcliHome,
   versionsRoot,
   currentRoot,

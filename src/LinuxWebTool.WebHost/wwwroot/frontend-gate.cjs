@@ -38,6 +38,7 @@
  *  FE-FLEX-WRAP-NO-SHRINK0 同一元素禁止 flex-wrap 与 shrink-0 并存（未配 w-full/max-w-full）
  *  FE-MOBILE-FIXED-BOTTOM-STACK .terminal-keybar bottom 必须计入 --tabbar-height，且 foundations.css 声明 data-scroll-lock 滚动锁
  *  FE-NAV-MOBILE-UI-GUARDS 上述四条桌面/移动端导航与布局门禁的行为验证（tests/frontend/navigation-and-mobile-ui-gates.test.mjs）
+ *  FE-OVERFLOW-CLIP-GUARD 插件宽网格 minmax 防窄屏溢出、卡片/键值断字、主应用表格横向滚动与抽屉头部内边距门禁（tests/frontend/overflow-and-clip-guard.test.mjs）
  *  FE-SCROLLBAR-STABILITY CSS 核心样式必须声明 scrollbar-gutter: stable 与 overflow-y: scroll 锁定视口槽位，根治长列表加载横向跳动
  *  FE-CROSS-MODULE-NAVIGATION 跨模块导航适配器与路径/聚焦解耦门禁（文件/目录解构、聚焦提取、事务 Nonce 与多环境分发）
  *  FE-TOKEN-ONLY   视图中禁止裸 Hex 色值与 9/10/11px 极小字号，必须使用设计令牌
@@ -51,6 +52,9 @@
  *  FE-STYLE-LAYERING 业务模块不得重定义全局组件类（.btn/.input/.panel 等）
  *  FE-MODAL-BACKDROP-DISMISS components/ 下 role="dialog" 的 fixed inset-0 遮罩必须绑定 @click.self
  *                    （经 closeOnBackdrop prop 或脏态保护 handler）或显式 data-backdrop-dismiss="locked"
+ *  FE-MOBILE-TOOLBAR-COLLAPSE 视图顶部工具操作栏移动端必须支持单行折叠/收起（aria-expanded + aria-controls），极简单行页精准豁免
+ *  FE-MOBILE-NO-HSCROLL-TABLE 宽表格（min-w >= 24rem）必须隐藏于移动端并提供 md/lg:hidden 卡片/列表替代
+ *  FE-MOBILE-VIEWPORT-FILL    移动端列表与终端画布必须按 100dvh + --nav-height/--tabbar-height 动态填满，禁止 list-viewport 硬编码过大 pb-24..48
  *  PLUGIN-INGRESS-PURPOSE-GATE 带静态 ui.entry 的插件根 "/" 反代路由必须显式声明 purpose("web"|"api")
  *
  * 基线：frontend-gate-baseline.json 冻结存量债务，只允许删除条目，不允许新增。
@@ -1004,6 +1008,109 @@ if (fs.existsSync(pluginsRoot)) {
   }
 }
 
+// FE-MOBILE-TOOLBAR-COLLAPSE：移动端顶部工具操作栏不得多层堆叠，
+// 必须提供单行折叠/收起入口（含 aria-expanded / aria-controls），极简单行页精准豁免。
+const MOBILE_TOOLBAR_EXEMPT = {
+  'views/DashboardView.js': '2×2 紧凑 KPI 卡片，无多层操作工具栏',
+  'views/SystemStatusView.js': '2×2 紧凑 KPI 卡片，无多层操作工具栏',
+  'views/ServicesView.js': '顶部仅 lg:hidden 单行 Tab 条，无多层操作工具栏',
+  'views/LoginView.js': '单卡片极简登录页，无多层操作工具栏',
+  'views/WorkbenchView.js': '嵌入式插件工作台工具条已具备 collapsed 折叠/沉浸展开状态机',
+};
+for (const file of files) {
+  if (!file.endsWith('.js')) continue;
+  const rel = path.relative(appDir, file).replace(/\\/g, '/');
+  if (!rel.startsWith('views/')) continue;
+  const content = fs.readFileSync(file, 'utf8');
+  const rawTpl = (content.match(/template:\s*`([\s\S]*?)`/) || [])[1] || '';
+  const tpl = rawTpl.replace(/<!--[\s\S]*?-->/g, '');
+  if (!tpl || MOBILE_TOOLBAR_EXEMPT[rel]) continue;
+  const firstTable = tpl.indexOf('<table');
+  const firstVFor = tpl.indexOf('v-for=');
+  const cuts = [firstTable, firstVFor].filter((i) => i >= 0);
+  const top = cuts.length ? tpl.slice(0, Math.min(...cuts)) : tpl;
+  const hasAside = /<aside\b/.test(top);
+  const statGrid = /class="[^"]*\bgrid\b[^"]*grid-cols-[^"]*"/.test(top)
+    && (top.match(/class="[^"]*\bpanel\b[^"]*p-/g) || []).length >= 3;
+  const controlCount = (top.match(/<(?:button|select|input|textarea)\b/g) || []).length;
+  const panelControls = /<div[^>]*class="[^"]*\bpanel\b[^"]*"[\s\S]*?<(?:select|input)\b/.test(top)
+    || (top.match(/<button\b/g) || []).length >= 3;
+  const risk = hasAside || statGrid || controlCount >= 4 || panelControls;
+  if (!risk) continue;
+  const hasCollapse = /(?:sm|md|lg):hidden/.test(tpl)
+    && /:?aria-expanded=/.test(tpl)
+    && /aria-controls=/.test(tpl);
+  if (!hasCollapse) {
+    add('FE-MOBILE-TOOLBAR-COLLAPSE', file,
+      '顶部工具操作栏在移动端存在多层堆叠风险，但缺少单行折叠/收起入口（(sm|md|lg):hidden + aria-expanded + aria-controls）');
+  }
+}
+
+// FE-MOBILE-NO-HSCROLL-TABLE：宽表格（min-w >= 24rem）桌面端必须 hidden md/lg:block，
+// 同时提供 md/lg:hidden 卡片/列表替代，阻断裸露横向滚动大表。
+for (const file of files) {
+  if (!file.endsWith('.js')) continue;
+  const rel = path.relative(appDir, file).replace(/\\/g, '/');
+  if (!rel.startsWith('views/') && !rel.startsWith('components/')) continue;
+  const content = fs.readFileSync(file, 'utf8');
+  const rawTpl = (content.match(/template:\s*`([\s\S]*?)`/) || [])[1] || '';
+  const tpl = rawTpl.replace(/<!--[\s\S]*?-->/g, '');
+  if (!tpl) continue;
+  const tableRe = /<table\b[^>]*>/gi;
+  let match;
+  let flagged = false;
+  while ((match = tableRe.exec(tpl))) {
+    const tag = match[0];
+    const minW = tag.match(/min-w-\[(\d+(?:\.\d+)?)rem\]/);
+    if (!minW || parseFloat(minW[1]) < 24) continue;
+    const before = tpl.slice(Math.max(0, match.index - 500), match.index);
+    const hiddenTable = /hidden\s+(?:sm|md|lg):table/.test(tag)
+      || /hidden\s+(?:md|lg):(?:block|flex|grid)/.test(before);
+    if (!hiddenTable) {
+      add('FE-MOBILE-NO-HSCROLL-TABLE', file,
+        '宽表格 min-w >= 24rem 未在移动端隐藏（需外层 hidden md:block 或 table hidden md:table）');
+      flagged = true;
+      break;
+    }
+  }
+  if (flagged) continue;
+  const hasWide = [...tpl.matchAll(/<table\b[^>]*>/gi)].some((m) => {
+    const w = m[0].match(/min-w-\[(\d+(?:\.\d+)?)rem\]/);
+    return w && parseFloat(w[1]) >= 24;
+  });
+  if (!hasWide) continue;
+  const hasMobileFallback = /data-testid="[^"]*mobile-list"/.test(tpl)
+    || /(?:sm|md|lg):hidden[^>]*>[\s\S]{0,500}?v-for=/.test(tpl)
+    || /<div[^>]*v-for=[^>]*class="[^"]*(?:sm|md|lg):hidden/.test(tpl);
+  if (!hasMobileFallback) {
+    add('FE-MOBILE-NO-HSCROLL-TABLE', file,
+      '宽表格缺少移动端无横向滚动卡片/列表替代（需 md/lg:hidden + v-for 列表）');
+  }
+}
+
+// FE-MOBILE-VIEWPORT-FILL：防止移动端列表/终端容器被静态 70vh 或手写 pb-36 截短留下底部大片黑边
+{
+  const compCss = fs.readFileSync(path.join(appDir, 'design-system/components.css'), 'utf8');
+  const shellCss = fs.readFileSync(path.join(appDir, 'design-system/shell.css'), 'utf8');
+  if (!/@media\s*\(max-width:\s*767px\)[\s\S]*?\.list-viewport\s*\{[\s\S]*?max-height:\s*calc\([\s\S]*?100dvh[\s\S]*?--nav-height[\s\S]*?--tabbar-height/.test(compCss)) {
+    add('FE-MOBILE-VIEWPORT-FILL', 'design-system/components.css',
+      '移动端 .list-viewport 必须按 100dvh 与 --nav-height/--tabbar-height 动态计算 max-height，避免底部大片空白');
+  }
+  if (!/\.terminal-stage-mobile\s*\{[\s\S]*?100dvh[\s\S]*?--kb-bar-height/.test(shellCss)) {
+    add('FE-MOBILE-VIEWPORT-FILL', 'design-system/shell.css',
+      '.terminal-stage-mobile 必须按 100dvh 与 --kb-bar-height 动态计算高度');
+  }
+  for (const full of files) {
+    const file = path.relative(appDir, full).replace(/\\/g, '/');
+    if (!/^(?:views|components)\/.*\.js$/.test(file)) continue;
+    const src = fs.readFileSync(full, 'utf8');
+    if (/class="[^"]*\blist-viewport\b[^"]*\bpb-(?:2[48]|3[26]|4[048])\b|class="[^"]*\bpb-(?:2[48]|3[26]|4[048])\b[^"]*\blist-viewport\b/.test(src)) {
+      add('FE-MOBILE-VIEWPORT-FILL', file,
+        '.list-viewport 禁止手写过大底部内边距（pb-24..48），应统一由 design-system/components.css 控制');
+    }
+  }
+}
+
 // 基线比对
 const baseline = readBaseline();
 const baselineSet = new Set();
@@ -1160,5 +1267,27 @@ if (navMobileUiResult.error || navMobileUiResult.status !== 0) {
   process.exit(1);
 }
 console.log('✅ FE-NAV-MOBILE-UI-GUARDS：sticky 祖先溢出、语义底色、flex-wrap 收缩与移动端底部堆叠门禁通过');
+
+const overflowClipTests = path.resolve(__dirname, '../../../tests/frontend/overflow-and-clip-guard.test.mjs');
+const overflowClipResult = spawnSync(process.execPath, ['--test', overflowClipTests], {
+  encoding: 'utf8', timeout: 30000, windowsHide: true,
+});
+if (overflowClipResult.error || overflowClipResult.status !== 0) {
+  console.error('[FE-OVERFLOW-CLIP-GUARD] 前端防溢出与防剪切门禁失败');
+  console.error(overflowClipResult.stdout || overflowClipResult.stderr || overflowClipResult.error?.message);
+  process.exit(1);
+}
+console.log('✅ FE-OVERFLOW-CLIP-GUARD：插件宽网格、卡片断字、表格横向滚动与抽屉头部内边距门禁通过');
+
+const flickerGuardTests = path.resolve(__dirname, '../../../tests/frontend/flicker-guard.test.mjs');
+const flickerGuardResult = spawnSync(process.execPath, ['--test', flickerGuardTests], {
+  encoding: 'utf8', timeout: 30000, windowsHide: true,
+});
+if (flickerGuardResult.error || flickerGuardResult.status !== 0) {
+  console.error('[FE-FLICKER-GUARD] 前端防闪烁与加载抖动门禁失败');
+  console.error(flickerGuardResult.stdout || flickerGuardResult.stderr || flickerGuardResult.error?.message);
+  process.exit(1);
+}
+console.log('✅ FE-FLICKER-GUARD：图片切图双缓冲、延迟加载提示与列表刷新防抖动门禁通过');
 
 console.log('✅ 前端架构门禁通过');

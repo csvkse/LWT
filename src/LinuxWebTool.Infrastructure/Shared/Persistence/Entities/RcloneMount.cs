@@ -19,7 +19,13 @@ public sealed class RcloneMount
     public string? Region { get; set; }
     public string? AccessKeyId { get; set; }
     public string? SecretAccessKey { get; set; }
+    public string? Options { get; set; }
     public bool AutoMount { get; set; }
+    public bool? AutoMountOnStartup { get; set; }
+    public bool? AutoRecover { get; set; }
+    public bool UserPaused { get; set; }
+    public bool EffectiveAutoMountOnStartup => AutoMountOnStartup ?? AutoMount;
+    public bool EffectiveAutoRecover => AutoRecover ?? AutoMount;
     public bool Enabled { get; set; } = true;
     public string? Description { get; set; }
     public DateTime CreateTime { get; set; } = DateTime.Now;
