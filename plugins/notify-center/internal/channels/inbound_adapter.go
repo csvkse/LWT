@@ -348,8 +348,10 @@ func (a *InboundAdapter) runWS(ctx context.Context, r *inboundRunner, ch model.C
 			}
 		}()
 
+		var msgOp byte
+		var assembled []byte
 		for ctx.Err() == nil {
-			op, payload, readErr := readWSServerFrame(br)
+			op, fin, payload, readErr := readWSServerFrame(br)
 			if readErr != nil {
 				break
 			}
@@ -359,16 +361,44 @@ func (a *InboundAdapter) runWS(ctx context.Context, r *inboundRunner, ch model.C
 				r.wsMu.Unlock()
 				continue
 			}
+			if op == 0xA {
+				continue
+			}
 			if op == 0x8 {
 				break
 			}
-			if op == 0x1 && len(payload) > 0 && a.onMsg != nil {
+			// 支持 RFC 6455 分片消息重组
+			var fullPayload []byte
+			if op == 0x0 {
+				if msgOp == 0 {
+					break
+				}
+				if len(assembled)+len(payload) > 512*1024 {
+					break
+				}
+				assembled = append(assembled, payload...)
+				if !fin {
+					continue
+				}
+				op = msgOp
+				fullPayload = assembled
+				msgOp = 0
+				assembled = nil
+			} else if !fin {
+				msgOp = op
+				assembled = append(assembled[:0], payload...)
+				continue
+			} else {
+				fullPayload = payload
+			}
+
+			if op == 0x1 && len(fullPayload) > 0 && a.onMsg != nil {
 				// 识别 notify-center / InfiniWeb WS 封装，忽略 ready/pong/state_changed/ack_result/notify_result
 				var env struct {
 					Type         string          `json:"type"`
 					Notification json.RawMessage `json:"notification"`
 				}
-				if json.Unmarshal(payload, &env) == nil && env.Type != "" {
+				if json.Unmarshal(fullPayload, &env) == nil && env.Type != "" {
 					switch strings.ToLower(env.Type) {
 					case "ready", "pong", "state_changed", "ack_result", "notify_result", "registered":
 						continue
@@ -379,7 +409,7 @@ func (a *InboundAdapter) runWS(ctx context.Context, r *inboundRunner, ch model.C
 						continue
 					}
 				}
-				a.onMsg(r.channelID, model.ChannelWS, payload)
+				a.onMsg(r.channelID, model.ChannelWS, fullPayload)
 			}
 		}
 
@@ -656,11 +686,12 @@ func writeWSClientFrame(conn net.Conn, opcode byte, payload []byte) error {
 	return nil
 }
 
-func readWSServerFrame(br *bufio.Reader) (byte, []byte, error) {
+func readWSServerFrame(br *bufio.Reader) (byte, bool, []byte, error) {
 	var hdr [2]byte
 	if _, err := io.ReadFull(br, hdr[:]); err != nil {
-		return 0, nil, err
+		return 0, false, nil, err
 	}
+	fin := (hdr[0] & 0x80) != 0
 	op := hdr[0] & 0x0F
 	masked := (hdr[1] & 0x80) != 0
 	length := uint64(hdr[1] & 0x7F)
@@ -668,29 +699,29 @@ func readWSServerFrame(br *bufio.Reader) (byte, []byte, error) {
 	case 126:
 		var ext [2]byte
 		if _, err := io.ReadFull(br, ext[:]); err != nil {
-			return 0, nil, err
+			return 0, false, nil, err
 		}
 		length = uint64(binary.BigEndian.Uint16(ext[:]))
 	case 127:
 		var ext [8]byte
 		if _, err := io.ReadFull(br, ext[:]); err != nil {
-			return 0, nil, err
+			return 0, false, nil, err
 		}
 		length = binary.BigEndian.Uint64(ext[:])
 	}
 	if length > 256*1024 {
-		return 0, nil, errors.New("ws frame too large")
+		return 0, false, nil, errors.New("ws frame too large")
 	}
 	var mask [4]byte
 	if masked {
 		if _, err := io.ReadFull(br, mask[:]); err != nil {
-			return 0, nil, err
+			return 0, false, nil, err
 		}
 	}
 	buf := make([]byte, length)
 	if length > 0 {
 		if _, err := io.ReadFull(br, buf); err != nil {
-			return 0, nil, err
+			return 0, false, nil, err
 		}
 		if masked {
 			for i := range buf {
@@ -698,5 +729,5 @@ func readWSServerFrame(br *bufio.Reader) (byte, []byte, error) {
 			}
 		}
 	}
-	return op, buf, nil
+	return op, fin, buf, nil
 }

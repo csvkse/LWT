@@ -11,6 +11,7 @@
     <PackageVersion Include="Quartz.Extensions.Hosting" Version="3.18.2" />
     <!-- 认证 -->
     <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.4.0" />
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.10" />
     <!-- API 文档（AOT 兼容）-->
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" />

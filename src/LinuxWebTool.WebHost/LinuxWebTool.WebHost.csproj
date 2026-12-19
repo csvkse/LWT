@@ -23,6 +23,7 @@
     <!-- 仅在生产 AOT 模式下将前端静态文件打包嵌入程序集；开发模式物理 wwwroot 已随目录同步直读 -->
     <EmbeddedResource Include="wwwroot\**" Exclude="wwwroot\node_modules\**" Condition="'$(PublishAot)' != 'false'" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="Microsoft.Extensions.FileProviders.Embedded" />
     <PackageReference Include="Scalar.AspNetCore" />

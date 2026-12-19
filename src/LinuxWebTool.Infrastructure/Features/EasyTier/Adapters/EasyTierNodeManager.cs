@@ -1000,7 +1000,7 @@ public partial class EasyTierNodeManager(
 
         if (mode == EasyTierEngineMode.NativeFfi)
         {
-            var reservation = new NodeRuntimeState { InstanceName = node.InstanceName, Mode = mode,
+            var reservation = new NodeRuntimeState { InstanceName = node.InstanceName ?? string.Empty, Mode = mode,
                 VirtualIpv4 = node.VirtualIpv4, Network = EasyTierNetworkGuard.GetVirtualNetwork(toml), RpcPort = rpcPort };
             _runtimeStates[node.Id] = reservation;
             var knownFailure = false;
@@ -1045,7 +1045,7 @@ public partial class EasyTierNodeManager(
 
             var runtimeState = new NodeRuntimeState
             {
-                InstanceName = node.InstanceName,
+                InstanceName = node.InstanceName ?? string.Empty,
                 StartedAt = DateTime.UtcNow,
                 VirtualIpv4 = node.VirtualIpv4,
                 RpcPort = rpcPort,
@@ -1118,7 +1118,7 @@ public partial class EasyTierNodeManager(
         {
             _runtimeStates[node.Id] = new NodeRuntimeState
             {
-                InstanceName = node.InstanceName,
+                InstanceName = node.InstanceName ?? string.Empty,
                 StartedAt = DateTime.UtcNow,
                 VirtualIpv4 = node.VirtualIpv4,
                 RpcPort = rpcPort,

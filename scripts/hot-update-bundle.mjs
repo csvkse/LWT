@@ -49,8 +49,8 @@ export function parseEnvFile(content) {
   const pemBegin = ['-----', 'BEGIN [A-Z ]+PRIVATE KEY', '-----'].join('');
   const pemEnd = ['-----', 'END [A-Z ]+PRIVATE KEY', '-----'].join('');
   const keyMatch = String(content || '').match(new RegExp(`(${pemBegin}[\\s\\S]+?${pemEnd})`));
-  if (keyMatch) map._PRIVATE_KEY = keyMatch[1].trim() + '\n';
-  else if (map.SSH_PRIVATE_KEY) map._PRIVATE_KEY = map.SSH_PRIVATE_KEY.replace(/\\n/g, '\n').trim() + '\n';
+  if (keyMatch) map._PRIVATE_KEY = keyMatch[1].replace(/\r\n?/g, '\n').trim() + '\n';
+  else if (map.SSH_PRIVATE_KEY) map._PRIVATE_KEY = map.SSH_PRIVATE_KEY.replace(/\\n/g, '\n').replace(/\r\n?/g, '\n').trim() + '\n';
   return map;
 }
 
@@ -163,6 +163,7 @@ function parseArgs(argv) {
   const opts = {
     target: '',
     envFile: '',
+    container: '',
     policy: 'Immediate',
     idleGraceSeconds: 30,
     detachPlugins: true,
@@ -175,6 +176,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--target') opts.target = argv[++i];
     else if (a === '--env') opts.envFile = argv[++i];
+    else if (a === '--container') opts.container = argv[++i];
     else if (a === '--policy') opts.policy = argv[++i];
     else if (a === '--idle-grace') opts.idleGraceSeconds = Number(argv[++i]) || 30;
     else if (a === '--no-detach') opts.detachPlugins = false;
@@ -209,7 +211,12 @@ async function main() {
 
   const env = parseEnvFile(fs.readFileSync(envAbs, 'utf8'));
   const baseUrl = resolveTargetBaseUrl(env);
-  const containerName = env.DOCKER_CONTAINER_NAME || (opts.target.startsWith('pfd') ? 'linuxwebtool-prodfordev' : 'linuxwebtool');
+  let containerName = opts.container || env.DOCKER_CONTAINER_NAME || (opts.target.startsWith('pfd') ? 'linuxwebtool-prodfordev' : (opts.target === 'dev' ? 'linuxwebtool-dev' : 'linuxwebtool'));
+  if (!opts.container && opts.target === 'dev' && containerName === 'linuxwebtool') {
+    // 兼容历史 env/.envdev 误写为 linuxwebtool 的情况，避免推送到错误的生产容器名
+    console.warn('[HotBundle] ⚠️ 检测到 --target dev 但 env 中 DOCKER_CONTAINER_NAME=linuxwebtool，自动修正为 linuxwebtool-dev（可用 --container 覆盖）。');
+    containerName = 'linuxwebtool-dev';
+  }
   const isSelf = isLocalSelfTarget(env);
   const dotnet = resolveDotnet10Executable();
 
@@ -307,33 +314,60 @@ async function main() {
     }
 
     console.log(`[HotBundle] 4/4 调用 /api/SelfUpdate/stage-local & activate (detachPlugins=${opts.detachPlugins}, policy=${opts.policy})...`);
-    const stageRes = await fetchJson(`${baseUrl}/api/SelfUpdate/stage-local`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({
-        sourcePath: remoteStageDir,
-        versionLabel: candidateId,
-        policy: opts.policy,
-        idleGraceSeconds: opts.idleGraceSeconds,
-        autoApplyHotLayers: true,
-        detachPlugins: opts.detachPlugins,
-      }),
-    });
+    let stageRes;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        stageRes = await fetchJson(`${baseUrl}/api/SelfUpdate/stage-local`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            sourcePath: remoteStageDir,
+            versionLabel: candidateId,
+            policy: opts.policy,
+            idleGraceSeconds: opts.idleGraceSeconds,
+            autoApplyHotLayers: true,
+            detachPlugins: opts.detachPlugins,
+          }),
+        });
+        break;
+      } catch (err) {
+        if (attempt >= 2) throw err;
+        console.warn(`[HotBundle] stage-local 瞬时失败 (${err.message})，1s 后重试...`);
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
     if (!stageRes.success) throw new Error(`stage-local 失败: ${stageRes.message}`);
     console.log(`[HotBundle] 已暂存: layer=${stageRes.layer}, slot=${stageRes.slotId}, requiresRestart=${stageRes.requiresRestart}`);
 
     if (stageRes.requiresRestart && opts.policy === 'Immediate') {
-      const actRes = await fetchJson(`${baseUrl}/api/SelfUpdate/activate`, {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({
-          slotId: stageRes.slotId,
-          force: opts.force,
-          policy: 'Immediate',
-          idleGraceSeconds: opts.idleGraceSeconds,
-          detachPlugins: opts.detachPlugins,
-        }),
-      });
+      let actRes;
+      try {
+        actRes = await fetchJson(`${baseUrl}/api/SelfUpdate/activate`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            slotId: stageRes.slotId,
+            force: opts.force,
+            policy: 'Immediate',
+            idleGraceSeconds: opts.idleGraceSeconds,
+            detachPlugins: opts.detachPlugins,
+          }),
+        });
+      } catch (err) {
+        // activate 触发 lwt-launcher 切链时，响应连接可能被瞬间关闭；先等待健康检查并核对 slotId
+        console.warn(`[HotBundle] activate 响应中断 (${err.message})，正在核对是否已完成切链...`);
+        await new Promise((r) => setTimeout(r, 1500));
+        await waitForHealth(baseUrl, 45);
+        const checkToken = await login(baseUrl, env);
+        const checkStatus = await fetchJson(`${baseUrl}/api/SelfUpdate/status`, {
+          headers: { Authorization: `Bearer ${checkToken}` },
+        });
+        if (checkStatus.runningSlotId === stageRes.slotId) {
+          actRes = { success: true, stopping: true };
+        } else {
+          throw err;
+        }
+      }
       if (!actRes.success) throw new Error(`activate 失败: ${actRes.message}`);
       if (actRes.stopping) {
         console.log('[HotBundle] WebHost 正在切链（常驻插件保活中），等待健康检查...');
