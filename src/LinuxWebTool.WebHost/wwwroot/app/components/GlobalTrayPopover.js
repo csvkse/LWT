@@ -9,11 +9,18 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import AppIcon from './AppIcon.js';
+import GlobalTrayPinnedFlyout, { loadQuickTools, quickPlugins, quickPluginsLoaded } from './GlobalTrayPinnedFlyout.js';
+import { auth } from '../store/auth.js';
+import { toast } from '../store/toast.js';
+import { pluginPrefsStore, trackPluginUsage } from '../store/pluginPrefs.js';
+import { PluginUrlResolver } from '../utils/pluginUrlResolver.js';
+import { PluginVisualAdapter } from '../utils/pluginVisualAdapter.js';
 import {
   closeGlobalTray,
   listGlobalTrayGroups,
   openGlobalOverlay,
 } from '../store/globalTray.js';
+import { getShortcutHint } from '../store/shortcuts.js';
 import {
   close as closeWb,
   closeAll as closeAllWb,
@@ -27,14 +34,50 @@ const CONFIRM_TIMEOUT_MS = 3000;
 
 export default defineComponent({
   name: 'GlobalTrayPopover',
-  components: { AppIcon },
+  components: { AppIcon, GlobalTrayPinnedFlyout },
   emits: ['open-palette'],
   setup(_props, { emit }) {
     const route = useRoute();
     const router = useRouter();
     const panelRef = ref(null);
     const confirmingAll = ref(false);
+    const pinnedOpen = ref(false);
     let confirmTimer = null;
+
+    function togglePinnedOpen() {
+      if (!pinnedTools.value.length) return;
+      pinnedOpen.value = !pinnedOpen.value;
+    }
+
+    const pinnedTools = computed(() => {
+      const pinned = [];
+      const favs = [];
+      for (const p of quickPlugins.value) {
+        const pref = pluginPrefsStore.prefsMap[p.id];
+        if (!pref) continue;
+        const visual = PluginVisualAdapter.adapt(p, pref, pluginPrefsStore.groups);
+        if (pref.pinToDock) pinned.push({ plugin: p, visual });
+        else if (pref.isFavorite) favs.push({ plugin: p, visual });
+      }
+      return pinned.length > 0 ? pinned : favs.slice(0, 6);
+    });
+
+    function launchPinnedTool(item) {
+      const p = item?.plugin;
+      if (!p) return;
+      closePanel();
+      trackPluginUsage(p.id);
+      if (PluginUrlResolver.hasWebview(p)) {
+        const target = '/workbench/' + encodeURIComponent(p.id);
+        if (route?.name === 'workbench' || String(route?.path || '').startsWith('/workbench')) router.replace(target); else router.push(target);
+        return;
+      }
+      if (PluginUrlResolver.hasIndependentHttpGateway(p) && p.state === 2) {
+        PluginUrlResolver.openPluginGateway(p, auth.token, toast);
+        return;
+      }
+      router.push('/plugins');
+    }
 
     const ctx = computed(() => ({ route, router, closeTray: closeGlobalTray }));
     const groups = computed(() => listGlobalTrayGroups(ctx.value));
@@ -70,6 +113,7 @@ export default defineComponent({
     watch(() => wbEntries.value.length, (len) => { if (!len) resetConfirm(); });
 
     function closePanel() {
+      pinnedOpen.value = false;
       resetConfirm();
       closeGlobalTray();
     }
@@ -97,7 +141,8 @@ export default defineComponent({
       resetConfirm();
       restoreWb(entry.pluginId);
       closePanel();
-      router.push('/workbench/' + encodeURIComponent(entry.pluginId));
+      const target = '/workbench/' + encodeURIComponent(entry.pluginId);
+      if (route?.name === 'workbench' || String(route?.path || '').startsWith('/workbench')) router.replace(target); else router.push(target);
     }
 
     function closeWorkbench(entry) {
@@ -128,7 +173,7 @@ export default defineComponent({
       const target = event && event.target;
       if (panelRef.value && target && typeof panelRef.value.contains === 'function' && panelRef.value.contains(target)) return;
       if (target && typeof target.closest === 'function'
-        && target.closest('[data-floating-action="global-tray"], [data-floating-dock="true"], [data-global-tray="true"]')) return;
+        && target.closest('[data-floating-action="global-tray"], [data-floating-dock="true"], [data-global-tray="true"], [data-tray-pinned-flyout="true"]')) return;
       closePanel();
     }
 
@@ -136,6 +181,7 @@ export default defineComponent({
       if (!event || event.key !== 'Escape') return;
       event.preventDefault?.();
       event.stopPropagation?.();
+      if (pinnedOpen.value) { pinnedOpen.value = false; return; }
       closePanel();
     }
 
@@ -148,6 +194,7 @@ export default defineComponent({
     }
 
     onMounted(() => {
+      loadQuickTools();
       if (typeof window !== 'undefined') {
         window.addEventListener('pointerdown', handlePointerDown, true);
         window.addEventListener('keydown', handleKeydown, true);
@@ -161,6 +208,16 @@ export default defineComponent({
         window.removeEventListener('keydown', handleKeydown, true);
       }
       restoreFocus();
+    });
+
+    const paletteHint = computed(() => getShortcutHint('palette'));
+    const quickHintSummary = computed(() => {
+      const parts = [
+        getShortcutHint('assistant'),
+        getShortcutHint('terminal'),
+        getShortcutHint('files'),
+      ].filter(Boolean);
+      return parts.length ? `${parts.join(' / ')} 直达` : '可在系统设置配置快捷键';
     });
 
     return {
@@ -180,6 +237,13 @@ export default defineComponent({
       restoreWorkbench,
       closeWorkbench,
       handleCloseAllWb,
+      pinnedTools,
+      quickPluginsLoaded,
+      pinnedOpen,
+      togglePinnedOpen,
+      launchPinnedTool,
+      paletteHint,
+      quickHintSummary,
     };
   },
   template: `
@@ -206,7 +270,7 @@ export default defineComponent({
             </button>
           </div>
 
-          <div class="flex-1 min-h-0 max-h-[65dvh] overflow-y-auto overscroll-contain p-2.5 flex flex-col gap-3">
+          <div class="global-tray-body flex-1 min-h-0 overflow-y-auto overscroll-contain p-2.5 flex flex-col gap-3">
             <section v-for="group in groups" :key="group.key" class="flex flex-col gap-1.5" :data-tray-section="group.key">
               <div class="px-1 text-xs font-medium text-fg-muted tracking-wide">{{ group.label }}</div>
               <div class="grid grid-cols-1 gap-1.5">
@@ -255,6 +319,36 @@ export default defineComponent({
               </div>
             </section>
 
+            <section v-if="pinnedTools.length > 0 || !quickPluginsLoaded" class="flex flex-col gap-1.5 pt-2 border-t border-line-subtle/60" data-tray-section="pinned-tools">
+              <button
+                type="button"
+                class="global-tray-pinned-toggle w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border text-xs font-medium tracking-wide cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-default"
+                :class="pinnedOpen ? 'border-action/40 bg-surface-2/80 text-fg-primary' : 'border-transparent text-fg-muted hover:text-fg-primary hover:bg-surface-2/60'"
+                :disabled="!pinnedTools.length"
+                :aria-expanded="pinnedOpen.toString()"
+                aria-haspopup="menu"
+                data-tray-pinned-toggle="true"
+                @click="togglePinnedOpen()"
+              >
+                <span class="truncate">{{ pinnedTools.length > 0 ? '固定工具 (' + pinnedTools.length + ')' : '固定工具' }}</span>
+                <AppIcon :name="pinnedOpen ? 'chevron-right' : 'chevron-left'" :size="14" class="hidden md:inline shrink-0" />
+                <AppIcon :name="pinnedOpen ? 'chevron-down' : 'chevron-right'" :size="14" class="md:hidden shrink-0" />
+              </button>
+              <div v-if="pinnedOpen" class="md:hidden flex flex-wrap gap-1.5 max-h-36 overflow-y-auto" data-tray-pinned-list="true">
+                <button
+                  v-for="item in pinnedTools"
+                  :key="item.plugin.id"
+                  type="button"
+                  class="btn btn-xs hit-target inline-flex items-center gap-1 max-w-full"
+                  :title="item.visual.displayName"
+                  @click="launchPinnedTool(item)"
+                >
+                  <span class="text-sm leading-none shrink-0">{{ item.visual.icon }}</span>
+                  <span class="truncate max-w-[8rem]">{{ item.visual.displayName }}</span>
+                </button>
+              </div>
+            </section>
+
             <section v-if="hasWorkbenches" class="flex flex-col gap-1.5 pt-2 border-t border-line-subtle/60" data-tray-section="workbenches">
               <div class="flex items-center justify-between gap-2 px-1">
                 <span class="text-xs font-medium text-fg-muted">后台工作区 ({{ sortedWorkbenches.length }})</span>
@@ -289,11 +383,17 @@ export default defineComponent({
             <button type="button" class="btn btn-ghost btn-xs hit-target inline-flex items-center gap-1.5 text-fg-secondary" @click="openPalette()">
               <AppIcon name="search" :size="13" />
               <span>全局快搜</span>
-              <span class="hidden sm:inline text-fg-muted font-mono">Ctrl+K</span>
+              <span v-if="paletteHint" class="hidden sm:inline text-fg-muted font-mono">{{ paletteHint }}</span>
             </button>
-            <span class="text-xs text-fg-muted truncate">Alt+A/T/F 直达</span>
+            <span class="text-xs text-fg-muted truncate">{{ quickHintSummary }}</span>
           </div>
         </div>
+        <GlobalTrayPinnedFlyout
+          v-if="pinnedOpen && pinnedTools.length > 0"
+          :items="pinnedTools"
+          @launch="launchPinnedTool"
+          @close="pinnedOpen = false"
+        />
       </div>
     </Teleport>
   `,

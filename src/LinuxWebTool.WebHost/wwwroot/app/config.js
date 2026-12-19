@@ -32,10 +32,12 @@ export const resolveRequestPath = (url, node) => {
   if (isLocalOnlyApiPath(original)) return original + query;
   return `/api/Nodes/${encodeURIComponent(node.id)}/proxy${original}${query}`;
 };
-export const buildActiveNodeWsUrl = (fullPath) => {
+export const buildActiveNodeWsUrl = (fullPath, token = '') => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const resolved = resolveRequestPath(fullPath, activeNodeRoute);
-  return protocol + '//' + window.location.host + (resolved === null ? fullPath : resolved);
+  let target = resolved === null ? fullPath : resolved;
+  if (resolved !== null && activeNodeRoute && token && !/[?&]token=/.test(target)) target += (target.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+  return protocol + '//' + window.location.host + target;
 };
 
 export const API = {
@@ -125,6 +127,7 @@ export const API = {
     archive: '/Files/Archive',
     archiveEntry: '/Files/ArchiveEntry',
     copy: '/Files/Copy', move: '/Files/Move', link: '/Files/Link', extract: '/Files/Extract', compress: '/Files/Compress',
+    properties: '/Files/Properties', calcSize: '/Files/Properties/CalcSize', checksum: '/Files/Properties/Checksum', permissions: '/Files/Properties/Permissions',
     epubMeta: '/Files/EpubMeta',
     epubChapter: '/Files/EpubChapter',
     epubAsset: '/Files/EpubAsset',
@@ -140,10 +143,7 @@ export const API = {
     session: (id) => '/Terminal/Sessions/' + encodeURIComponent(id),
     attachment: (id) => '/Terminal/Sessions/' + encodeURIComponent(id) + '/Attachment',
     changeDirectory: (id) => '/Terminal/Sessions/' + encodeURIComponent(id) + '/ChangeDirectory',
-    ws: (id, ticket, after = 0) => {
-      const query = '?v=2&ticket=' + encodeURIComponent(ticket) + '&after=' + encodeURIComponent(after);
-      return buildActiveNodeWsUrl('/api/terminal/ws/' + encodeURIComponent(id) + query);
-    },
+    ws: (id, ticket, after = 0, token = '') => buildActiveNodeWsUrl(`/api/terminal/ws/${encodeURIComponent(id)}?v=2&ticket=${encodeURIComponent(ticket)}&after=${encodeURIComponent(after)}`, token),
   },
   transcode: {
     jobs: '/Transcode/Jobs',

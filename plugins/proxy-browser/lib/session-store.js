@@ -256,8 +256,9 @@ function sanitizeDiagnostic(entry, nowFn) {
 /* Cookie helpers                                                             */
 /* -------------------------------------------------------------------------- */
 
-function parseSetCookie(header, requestUrl) {
+function parseSetCookie(header, requestUrl, nowMs) {
   if (typeof header !== 'string' || !header.trim()) return null;
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const segments = header.split(';');
   const first = segments.shift();
   const eq = first.indexOf('=');
@@ -304,7 +305,7 @@ function parseSetCookie(header, requestUrl) {
       cookie.path = attrValue.startsWith('/') ? attrValue : '/';
     } else if (attrName === 'max-age') {
       const seconds = Number.parseInt(attrValue, 10);
-      if (Number.isFinite(seconds)) cookie.expiresAtMs = Date.now() + seconds * 1000;
+      if (Number.isFinite(seconds)) cookie.expiresAtMs = now + seconds * 1000;
     } else if (attrName === 'expires') {
       const parsed = Date.parse(attrValue);
       if (Number.isFinite(parsed) && cookie.expiresAtMs === null) cookie.expiresAtMs = parsed;
@@ -323,9 +324,8 @@ function parseSetCookie(header, requestUrl) {
     cookie.path = '/';
   }
   if (cookie.secure && !requestSecure && requestHost) {
-    // Allow secure cookies behind the local proxy only when target is https;
-    // reject otherwise.
-    if (!requestSecure) return null;
+    // Reject Secure cookies received over plain HTTP from upstream.
+    return null;
   }
   return cookie;
 }
@@ -407,6 +407,9 @@ class SessionManager {
     this.maxSessions = Number.isFinite(options.maxSessions) && options.maxSessions > 0
       ? options.maxSessions
       : 3;
+    this.maxRetainedSessions = Number.isFinite(options.maxRetainedSessions) && options.maxRetainedSessions > 0
+      ? options.maxRetainedSessions
+      : 200;
     this.diagnosticsLimit = Number.isFinite(options.diagnosticsLimit) && options.diagnosticsLimit > 0
       ? options.diagnosticsLimit
       : 200;
@@ -454,6 +457,43 @@ class SessionManager {
   setMaxSessions(value) {
     const n = Number(value);
     if (Number.isFinite(n) && n > 0) this.maxSessions = Math.floor(n);
+  }
+
+  setDiagnosticsLimit(value) {
+    const n = Number(value);
+    if (Number.isFinite(n) && n > 0) {
+      this.diagnosticsLimit = Math.floor(n);
+      while (this.diagnostics.length > this.diagnosticsLimit) this.diagnostics.shift();
+    }
+  }
+
+  getObservedExternalHosts(params) {
+    const input = params || {};
+    const map = new Map();
+    for (const item of this.diagnostics) {
+      if (input.siteId && item.siteId !== input.siteId) continue;
+      if (!item.host) continue;
+      const isBlocked = item.reason === 'site_not_allowed' || item.reason === 'target_switch_required';
+      const isDebugAllowed = item.event === 'egress.debug_public_allowed';
+      if (!isBlocked && !isDebugAllowed) continue;
+      const key = `${item.siteId || ''}|${item.host}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        existing.lastSeenAt = item.at;
+        existing.kind = isBlocked ? 'blocked' : existing.kind;
+      } else {
+        map.set(key, {
+          siteId: item.siteId || '',
+          host: item.host,
+          kind: isBlocked ? 'blocked' : 'debug-allowed',
+          reason: item.reason || (isDebugAllowed ? 'debug_public_allowed' : ''),
+          count: 1,
+          lastSeenAt: item.at
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.count - a.count || b.lastSeenAt.localeCompare(a.lastSeenAt));
   }
 
   /* ----------------------------- diagnostics ----------------------------- */
@@ -618,8 +658,44 @@ class SessionManager {
       expiresAt: session.expiresAt,
       engine: session.engine || null,
       error: session.error || null,
+      persistentStateError: session.persistentStateError || null,
       switchTarget: session.switchTarget || null
     };
+  }
+
+  pruneInactiveSessions() {
+    if (this.sessions.size <= this.maxRetainedSessions) return 0;
+    let removed = 0;
+    for (const [id, session] of this.sessions) {
+      if (this.sessions.size <= this.maxRetainedSessions) break;
+      if (ACTIVE_STATES.has(session.state)) continue;
+      this.sessions.delete(id);
+      this.sessionStates.delete(id);
+      removed += 1;
+    }
+    return removed;
+  }
+
+  closeSessionsForSite(siteId, reason) {
+    const id = sanitizeSegment(siteId, 'siteId');
+    const closed = [];
+    for (const session of [...this.sessions.values()]) {
+      if (session.siteId === id && ACTIVE_STATES.has(session.state)) {
+        try {
+          this.closeSession(session.sessionId);
+          closed.push(session.sessionId);
+          this.recordDiagnostic({
+            event: 'session.closed_by_policy',
+            action: 'close',
+            result: 'closed',
+            siteId: id,
+            sessionId: session.sessionId,
+            reason: reason || 'site_policy_changed'
+          });
+        } catch { /* keep closing remaining sessions */ }
+      }
+    }
+    return closed;
   }
 
   createSession(params) {
@@ -754,8 +830,22 @@ class SessionManager {
     if (session.persistence === 'persistent' && !this.sessionStates.has(sessionId)) {
       try {
         this.sessionStates.set(sessionId, this.loadPersistentState(session.siteId));
-      } catch {
+        session.persistentLoadFailed = false;
+        session.persistentStateError = null;
+      } catch (err) {
+        // Never silently overwrite an existing encrypted state file on close if
+        // loading/decrypting it failed.
+        session.persistentLoadFailed = true;
+        session.persistentStateError = err && err.code ? err.code : 'state_load_failed';
         this.sessionStates.set(sessionId, this.emptyState());
+        this.recordDiagnostic({
+          event: 'persistent_state.load_failed',
+          action: 'load',
+          result: 'error',
+          code: session.persistentStateError,
+          siteId: session.siteId,
+          sessionId
+        });
       }
     } else if (!this.sessionStates.has(sessionId)) {
       this.sessionStates.set(sessionId, this.emptyState());
@@ -764,14 +854,20 @@ class SessionManager {
   }
 
   markFailed(sessionId, error) {
-    return this.transition(sessionId, 'failed', {
+    this.sessionStates.delete(sessionId);
+    const session = this.transition(sessionId, 'failed', {
       error: error && error.message ? error.message : String(error || 'session failed'),
       reason: 'start_failed'
     });
+    this.pruneInactiveSessions();
+    return session;
   }
 
   rejectSession(sessionId, reason) {
-    return this.transition(sessionId, 'rejected', { reason: reason || 'rejected' });
+    this.sessionStates.delete(sessionId);
+    const session = this.transition(sessionId, 'rejected', { reason: reason || 'rejected' });
+    this.pruneInactiveSessions();
+    return session;
   }
 
   beginSwitch(sessionId, target) {
@@ -810,13 +906,14 @@ class SessionManager {
         this.sessionStates.delete(sessionId);
       } else {
         const state = this.sessionStates.get(sessionId);
-        if (state) {
+        if (state && !session.persistentLoadFailed) {
           try { this.savePersistentState(session.siteId, state); } catch { /* close must proceed */ }
         }
         this.sessionStates.delete(sessionId);
       }
     } finally {
       session = this.transition(sessionId, 'closed');
+      this.pruneInactiveSessions();
     }
     return session;
   }
@@ -919,7 +1016,9 @@ class SessionManager {
     const state = this.getSessionState(sessionId);
     state.updatedAt = toIso(this.now());
     if (session.persistence === 'persistent') {
-      this.savePersistentState(session.siteId, state);
+      if (!session.persistentLoadFailed) {
+        this.savePersistentState(session.siteId, state);
+      }
     } else {
       const dir = this.ephemeralDir(sessionId);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -956,7 +1055,7 @@ class SessionManager {
     const now = this.now();
     let applied = 0;
     for (const header of headers) {
-      const cookie = parseSetCookie(header, requestUrl);
+      const cookie = parseSetCookie(header, requestUrl, now);
       if (!cookie) continue;
       upsertCookie(state.cookies, cookie, now);
       applied += 1;

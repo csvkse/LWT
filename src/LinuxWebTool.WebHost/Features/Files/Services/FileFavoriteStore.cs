@@ -8,6 +8,7 @@ public sealed record FileFavoriteItem
 {
     public string Path { get; init; } = string.Empty;
     public string Alias { get; init; } = string.Empty;
+    public string Group { get; init; } = string.Empty;
 }
 
 public sealed record FileFavoritesDocument
@@ -35,6 +36,7 @@ public sealed class FileFavoriteStore
 {
     public const int MaxFavorites = 50;
     public const int MaxAliasLength = 120;
+    public const int MaxGroupLength = 40;
     public const int MaxPathLength = 4096;
     public const string FileName = "file-favorites.json";
 
@@ -90,7 +92,12 @@ public sealed class FileFavoriteStore
             if (item is null) continue;
             var path = NormalizePath(item.Path);
             if (path.Length == 0 || !seen.Add(path)) continue;
-            list.Add(new FileFavoriteItem { Path = path, Alias = CleanAlias(item.Alias, path) });
+            list.Add(new FileFavoriteItem
+            {
+                Path = path,
+                Alias = CleanAlias(item.Alias, path),
+                Group = CleanGroup(item.Group),
+            });
             if (list.Count >= MaxFavorites) break;
         }
         return list;
@@ -151,6 +158,13 @@ public sealed class FileFavoriteStore
             text = text[..MaxAliasLength].Trim();
         }
         return text.Length > 0 ? text : DefaultAliasForPath(path);
+    }
+
+    private static string CleanGroup(string? group)
+    {
+        if (string.IsNullOrWhiteSpace(group)) return string.Empty;
+        var collapsed = string.Join(' ', group.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return collapsed.Length > MaxGroupLength ? collapsed[..MaxGroupLength].Trim() : collapsed;
     }
 
     private List<FileFavoriteItem> LoadUnsafe()

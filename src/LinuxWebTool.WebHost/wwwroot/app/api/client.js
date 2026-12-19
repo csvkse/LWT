@@ -5,7 +5,7 @@ import { toast } from '../store/toast.js';
 import { auth } from '../store/auth.js';
 import { describeApiError, describeRemoteProxyFailure, isNodeMissingResponse, localizeErrorPayload } from './requestErrors.js';
 import { buildUrl, isProxiedRequest } from './requestUrl.js';
-import { normalizeTerminalTarget } from '../utils/terminalLocation.js';
+import { normalizeTerminalTarget, sanitizeRestoredTerminalDirectory } from '../utils/terminalLocation.js';
 export { describeApiError } from './requestErrors.js';
 
 export function readUiStorage(key, fallback = null) {
@@ -48,7 +48,7 @@ export function readTerminalTabs() {
         id: t.id,
         title: t.title,
         sessionId: t.sessionId,
-        workingDirectory: t.workingDirectory,
+        workingDirectory: sanitizeRestoredTerminalDirectory(t.workingDirectory, t.target) || undefined,
         directoryRequest: t.directoryRequest,
         target: normalizeTerminalTarget(t.target),
       }))

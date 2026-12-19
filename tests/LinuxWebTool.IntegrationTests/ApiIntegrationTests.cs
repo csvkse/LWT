@@ -486,6 +486,9 @@ public sealed class ApiIntegrationTests
         using var created = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var id = created.RootElement.GetProperty("sessionId").GetString();
         var pid = created.RootElement.GetProperty("processId").GetInt32();
+        var createdDir = created.RootElement.GetProperty("workingDirectory").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(createdDir));
+        Assert.False(LinuxWebTool.Infrastructure.Features.Terminal.Platform.TerminalWorkingDirectoryResolver.IsRuntimeSlotPath(createdDir));
         try
         {
             var list = await client.GetAsync("/api/Terminal/Sessions");

@@ -176,4 +176,31 @@ public sealed class FileFavoritePersistenceTests
         Assert.Equal("/srv/app", loaded!.Favorites[0].Path);
         Assert.Equal("应用", loaded.Favorites[0].Alias);
     }
+
+    [Fact]
+    public async Task SaveAsync_PreservesAndSanitizesOptionalGroup_BackwardCompatible()
+    {
+        using var env = new TempStore();
+        // 旧版 JSON（无 group 字段）仍可正常反序列化为空分组
+        await File.WriteAllTextAsync(env.Store.FilePath, "{\"version\":1,\"favorites\":[{\"path\":\"/legacy\",\"alias\":\"legacy\"}]}");
+        var legacy = await env.Store.GetAllAsync();
+        Assert.Single(legacy);
+        Assert.Equal(string.Empty, legacy[0].Group);
+
+        var longGroup = new string('G', FileFavoriteStore.MaxGroupLength + 20);
+        var saved = await env.Store.SaveAsync([
+            new FileFavoriteItem { Path = "/works/a", Alias = "A", Group = "  项目   代码  " },
+            new FileFavoriteItem { Path = "/works/b", Alias = "B", Group = longGroup },
+            new FileFavoriteItem { Path = "/works/c", Alias = "C", Group = "   " },
+        ]);
+
+        Assert.Equal("项目 代码", saved[0].Group);
+        Assert.Equal(FileFavoriteStore.MaxGroupLength, saved[1].Group.Length);
+        Assert.Equal(string.Empty, saved[2].Group);
+
+        var reloaded = await env.Store.GetAllAsync();
+        Assert.Equal("项目 代码", reloaded[0].Group);
+        Assert.Equal(FileFavoriteStore.MaxGroupLength, reloaded[1].Group.Length);
+        Assert.Equal(string.Empty, reloaded[2].Group);
+    }
 }

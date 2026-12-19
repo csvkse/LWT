@@ -26,7 +26,7 @@ export function isNodeMissingResponse(status, data) {
 
 export function describeRemoteProxyFailure(node, status, data, fallbackMessage) {
   const name = (node && (node.name || node.id)) || '远程节点';
-  if ([502, 503, 504].includes(status)) return `远程节点「${name}」不可达或转发超时（HTTP ${status}），请在顶栏点击「切回本机」恢复本机操作`;
-  if (isNodeMissingResponse(status, data)) return `远程节点「${name}」不存在或已被删除，请在顶栏点击「切回本机」恢复本机操作`;
+  if ([502, 503, 504].includes(status)) return `远程节点「${name}」暂不可达（可能正在热更新、重启或转发超时，HTTP ${status}），请稍后重试，或点击顶部提醒条「切回本机」`;
+  if (isNodeMissingResponse(status, data)) return `远程节点「${name}」不存在或已被删除，请点击顶部提醒条「切回本机」恢复本机操作`;
   return fallbackMessage;
 }

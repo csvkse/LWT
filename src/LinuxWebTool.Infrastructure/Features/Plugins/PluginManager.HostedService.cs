@@ -9,12 +9,13 @@ namespace LinuxWebTool.Infrastructure.Features.Plugins;
 
 public sealed partial class PluginManager : IHostedService
 {
-    private sealed record DetachedPluginEntry(
+    internal sealed record DetachedPluginEntry(
         string PluginId,
         int Pid,
         int? AllocatedPort,
         string? InternalSecret,
-        DateTime StartedAtUtc);
+        DateTime StartedAtUtc,
+        IReadOnlyDictionary<string, int>? AllocatedExtraPorts = null);
 
     private HashSet<string> _adoptedPluginIds = new(StringComparer.OrdinalIgnoreCase);
 
@@ -134,12 +135,15 @@ public sealed partial class PluginManager : IHostedService
                 ?? sm?.StartedAt
                 ?? DateTime.UtcNow;
             var allocatedPort = _portManager.GetAllocation(pluginId)?.Port ?? _portManager.GetPort(pluginId);
+            var extraPorts = _portManager.GetExtraAllocations(pluginId)
+                .ToDictionary(kv => kv.Key, kv => kv.Value.Port, StringComparer.OrdinalIgnoreCase);
             entries.Add(new DetachedPluginEntry(
                 pluginId,
                 pid.Value,
                 allocatedPort,
                 _residentStrategy.GetInternalSecret(pluginId),
-                startedAt));
+                startedAt,
+                extraPorts.Count > 0 ? extraPorts : null));
             preserved.Add(pluginId);
         }
 
@@ -152,12 +156,15 @@ public sealed partial class PluginManager : IHostedService
             if (_residentStrategy.GetProcessId(id) is { } pid && preserved.Add(id))
             {
                 _stateMachines.TryGetValue(id, out var sm);
+                var extraPorts = _portManager.GetExtraAllocations(id)
+                    .ToDictionary(kv => kv.Key, kv => kv.Value.Port, StringComparer.OrdinalIgnoreCase);
                 entries.Add(new DetachedPluginEntry(
                     id,
                     pid,
                     _portManager.GetAllocation(id)?.Port ?? _portManager.GetPort(id),
                     _residentStrategy.GetInternalSecret(id),
-                    _residentStrategy.GetStartedAtUtc(id) ?? sm?.StartedAt ?? DateTime.UtcNow));
+                    _residentStrategy.GetStartedAtUtc(id) ?? sm?.StartedAt ?? DateTime.UtcNow,
+                    extraPorts.Count > 0 ? extraPorts : null));
             }
         }
 
@@ -224,7 +231,7 @@ public sealed partial class PluginManager : IHostedService
         }
     }
 
-    private static byte[] SerializeDetachedEntries(IReadOnlyList<DetachedPluginEntry> entries)
+    internal static byte[] SerializeDetachedEntries(IReadOnlyList<DetachedPluginEntry> entries)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
@@ -252,6 +259,15 @@ public sealed partial class PluginManager : IHostedService
                     writer.WriteNull("internalSecret");
                 }
                 writer.WriteString("startedAtUtc", entry.StartedAtUtc.ToString("O"));
+                if (entry.AllocatedExtraPorts is { Count: > 0 })
+                {
+                    writer.WriteStartObject("allocatedExtraPorts");
+                    foreach (var (name, port) in entry.AllocatedExtraPorts)
+                    {
+                        writer.WriteNumber(name, port);
+                    }
+                    writer.WriteEndObject();
+                }
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
@@ -355,6 +371,9 @@ public sealed partial class PluginManager : IHostedService
                 continue;
             }
 
+            var extraPortsToAdopt = entry.AllocatedExtraPorts is { Count: > 0 }
+                ? entry.AllocatedExtraPorts
+                : await ResolveFallbackExtraPortsAsync(manifest, ct);
             var sm = GetOrCreateStateMachine(manifest);
             var ringBuffer = GetOrCreateLogBuffer(entry.PluginId);
             if (_residentStrategy.TryAdopt(
@@ -367,10 +386,14 @@ public sealed partial class PluginManager : IHostedService
                     sm,
                     _portManager,
                     ringBuffer,
-                    out var error))
+                    out var error,
+                    extraPortsToAdopt))
             {
                 adopted.Add(entry.PluginId);
-                _logger?.LogInformation("升级接管：已接管常驻插件 '{Id}' (PID: {Pid}, 端口: {Port})", entry.PluginId, entry.Pid, entry.AllocatedPort?.ToString() ?? "无");
+                var extraDesc = extraPortsToAdopt is { Count: > 0 }
+                    ? string.Join(", ", extraPortsToAdopt.Select(kv => $"{kv.Key}:{kv.Value}"))
+                    : "无";
+                _logger?.LogInformation("升级接管：已接管常驻插件 '{Id}' (PID: {Pid}, 端口: {Port}, 具名端口: {Extra})", entry.PluginId, entry.Pid, entry.AllocatedPort?.ToString() ?? "无", extraDesc);
             }
             else
             {
@@ -394,7 +417,7 @@ public sealed partial class PluginManager : IHostedService
         catch { }
     }
 
-    private static List<DetachedPluginEntry> ParseDetachedEntries(string raw)
+    internal static List<DetachedPluginEntry> ParseDetachedEntries(string raw)
     {
         var result = new List<DetachedPluginEntry>();
         using var doc = JsonDocument.Parse(raw);
@@ -438,9 +461,46 @@ public sealed partial class PluginManager : IHostedService
             {
                 startedAt = parsed.ToUniversalTime();
             }
-            result.Add(new DetachedPluginEntry(pluginId, pid, allocatedPort, internalSecret, startedAt));
+            Dictionary<string, int>? extraPorts = null;
+            if (item.TryGetProperty("allocatedExtraPorts", out var extraEl) && extraEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in extraEl.EnumerateObject())
+                {
+                    if (!string.IsNullOrWhiteSpace(prop.Name)
+                        && prop.Value.ValueKind == JsonValueKind.Number
+                        && prop.Value.TryGetInt32(out var ep)
+                        && ep is >= 1024 and <= 65535)
+                    {
+                        extraPorts ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                        extraPorts[prop.Name] = ep;
+                    }
+                }
+            }
+            result.Add(new DetachedPluginEntry(pluginId, pid, allocatedPort, internalSecret, startedAt, extraPorts));
         }
         return result;
+    }
+
+    private static async Task<IReadOnlyDictionary<string, int>?> ResolveFallbackExtraPortsAsync(PluginManifest manifest, CancellationToken ct)
+    {
+        if (manifest.Network?.ExtraPorts is not { Count: > 0 } declared)
+        {
+            return null;
+        }
+        Dictionary<string, int>? resolved = null;
+        foreach (var extra in declared)
+        {
+            if (string.IsNullOrWhiteSpace(extra.Name) || extra.Port is not (>= 1024 and <= 65535))
+            {
+                continue;
+            }
+            if (await IsPortReachableAsync(extra.Port.Value, ct))
+            {
+                resolved ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                resolved[extra.Name] = extra.Port.Value;
+            }
+        }
+        return resolved;
     }
 
     private static bool IsDetachedProcessAlive(int pid, string pluginDir, string pluginId)

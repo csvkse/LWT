@@ -391,6 +391,10 @@ html:has([data-fullscreen-overlay="true"]) .terminal-keybar {
   .fab {
     bottom: calc(env(safe-area-inset-bottom, 0px) + var(--space-3));
   }
+  .remote-node-banner > div {
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
 }
 
 /* 移动端横向滚动条右缘渐隐提示，消除“硬切断”视觉 */

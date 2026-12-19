@@ -36,6 +36,21 @@ export function normalizeTerminalPath(path) {
   return value || '/';
 }
 
+export function isRuntimeSlotPath(path) {
+  const normalized = normalizeTerminalPath(path).toLowerCase();
+  if (!normalized) return false;
+  return normalized.includes('/runtime/releases/') || normalized.endsWith('/runtime/releases');
+}
+
+export function sanitizeRestoredTerminalDirectory(path, target = 'container') {
+  const normalized = normalizeTerminalPath(path);
+  if (!normalized) return '';
+  if (normalizeTerminalTarget(target) === 'container' && isRuntimeSlotPath(normalized)) {
+    return '';
+  }
+  return normalized;
+}
+
 export function tabTerminalDirectory(tab) {
   return normalizeTerminalPath(tab?.currentWorkingDirectory || tab?.workingDirectory || '');
 }

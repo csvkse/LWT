@@ -58,12 +58,12 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
 
     // ---------- 目录列表 ----------
 
-    /// <summary>列出目录内容。支持通过 target=container|host 切换执行环境目标。</summary>
+    /// <summary>列出目录内容。支持通过 target=container|host 切换执行环境目标，dirsOnly=true 仅返回子目录并探测 hasSubdirs。</summary>
     [HttpGet]
-    public async Task<IResult> List([FromQuery] string path, [FromQuery] string target = "container")
+    public async Task<IResult> List([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] bool dirsOnly = false)
     {
         var adapter = ResolveAdapter(target);
-        return await adapter.ListAsync(path, HttpContext, HttpContext.RequestAborted);
+        return await adapter.ListAsync(path, HttpContext, dirsOnly, HttpContext.RequestAborted);
     }
 
     // ---------- 文本读取 / 写入 ----------
@@ -379,6 +379,41 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         var saved = await favoriteStore.SaveAsync(request.Favorites, HttpContext.RequestAborted);
         var response = new FileFavoritesResponse { Favorites = saved };
         return Results.Json(response, AppJsonSerializerContext.Default.FileFavoritesResponse);
+    }
+
+    // ---------- 文件/目录属性 ----------
+
+    /// <summary>获取文件或目录详细属性。</summary>
+    [HttpGet("Properties")]
+    public async Task<IResult> GetProperties([FromQuery] string path, [FromQuery] string target = "container")
+    {
+        var adapter = ResolveAdapter(target);
+        return await adapter.GetPropertiesAsync(path, HttpContext, HttpContext.RequestAborted);
+    }
+
+    /// <summary>按需递归计算目录体积与子项统计。</summary>
+    [HttpPost("Properties/CalcSize")]
+    public async Task<IResult> CalcDirectorySize([FromBody] FileCalcSizeRequest request)
+    {
+        var adapter = ResolveAdapter(request.Target);
+        return await adapter.CalcDirectorySizeAsync(request, HttpContext, HttpContext.RequestAborted);
+    }
+
+    /// <summary>按需流式计算文件校验和。</summary>
+    [HttpPost("Properties/Checksum")]
+    public async Task<IResult> CalcChecksum([FromBody] FileChecksumRequest request)
+    {
+        var adapter = ResolveAdapter(request.Target);
+        return await adapter.CalcChecksumAsync(request, HttpContext, HttpContext.RequestAborted);
+    }
+
+    /// <summary>修改文件/目录 POSIX 权限与属主。</summary>
+    [HttpPost("Properties/Permissions")]
+    public async Task<IResult> SetPermissions([FromBody] FilePermissionsRequest request)
+    {
+        var readOnly = GuardReadOnly(request.Target, request.Path); if (readOnly is not null) return readOnly;
+        var adapter = ResolveAdapter(request.Target);
+        return await adapter.SetPermissionsAsync(request, HttpContext, HttpContext.RequestAborted);
     }
 
     // ---------- 请求模型 ----------

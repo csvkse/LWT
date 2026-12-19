@@ -63,6 +63,7 @@ async function loadView() {
     '../store/toast.js': { toast: { info() {}, success() {}, error() {} } },
     '../utils/filePaths.js': {
       buildFileBreadcrumbs: (path) => [{ name: '/', path: '/' }, { name: path, path }],
+      shouldShowBreadcrumbSeparator: (crumbs, i) => i > 0 && !String(crumbs[i - 1]?.name ?? '').endsWith('/'),
     },
     '../utils/fileListWindow.js': {
       FILE_LIST_WINDOW_DEFAULTS: {

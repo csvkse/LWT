@@ -5,6 +5,15 @@ import { normalizeSlashes } from '../utils/filePaths.js';
 export const FILE_FAVORITES_STORAGE_KEY = 'lwt_file_favorites_v1';
 export const FILE_FAVORITES_MIGRATED_KEY = 'lwt_file_favorites_migrated_v1';
 export const MAX_FILE_FAVORITES = 50;
+export const MAX_FAVORITE_GROUP_LENGTH = 40;
+
+export function cleanFavoriteGroup(group) {
+  if (typeof group !== 'string') return '';
+  const collapsed = group.trim().replace(/\s+/g, ' ');
+  return collapsed.length > MAX_FAVORITE_GROUP_LENGTH
+    ? collapsed.slice(0, MAX_FAVORITE_GROUP_LENGTH).trim()
+    : collapsed;
+}
 
 /**
  * 规范化收藏路径：统一斜杠、去除多余尾斜杠（保留根目录与盘符根）。
@@ -43,9 +52,11 @@ export function sanitizeFavorites(raw) {
     const path = normalizeFavoritePath(rawPath);
     if (!path || seen.has(path)) continue;
     seen.add(path);
+    const group = typeof item === 'string' ? '' : cleanFavoriteGroup(item?.group);
     list.push({
       path,
       alias: cleanAlias(typeof item === 'string' ? '' : item?.alias, path),
+      ...(group ? { group } : {}),
     });
     if (list.length >= MAX_FILE_FAVORITES) break;
   }
@@ -67,20 +78,22 @@ export function isFavoritePath(list, path) {
   return findFavoriteIndex(list, path) !== -1;
 }
 
-export function addFavorite(list, path, alias = '') {
+export function addFavorite(list, path, alias = '', group = '') {
   const base = sanitizeFavorites(list);
   const normalized = normalizeFavoritePath(path);
   if (!normalized) return base;
+  const cleanedGroup = cleanFavoriteGroup(group);
   const index = base.findIndex((item) => item.path === normalized);
   if (index !== -1) {
     const nextAlias = typeof alias === 'string' && alias.trim() ? alias.trim() : base[index].alias;
-    if (nextAlias === base[index].alias) return base;
+    const nextGroup = cleanedGroup || base[index].group || '';
+    if (nextAlias === base[index].alias && nextGroup === (base[index].group || '')) return base;
     const next = base.slice();
-    next[index] = { ...next[index], alias: nextAlias };
+    next[index] = { path: normalized, alias: nextAlias, ...(nextGroup ? { group: nextGroup } : {}) };
     return next;
   }
   if (base.length >= MAX_FILE_FAVORITES) return base;
-  return [...base, { path: normalized, alias: cleanAlias(alias, normalized) }];
+  return [...base, { path: normalized, alias: cleanAlias(alias, normalized), ...(cleanedGroup ? { group: cleanedGroup } : {}) }];
 }
 
 export function removeFavorite(list, path) {
@@ -90,10 +103,10 @@ export function removeFavorite(list, path) {
   return base.filter((item) => item.path !== normalized);
 }
 
-export function toggleFavorite(list, path, alias = '') {
+export function toggleFavorite(list, path, alias = '', group = '') {
   const base = sanitizeFavorites(list);
   if (isFavoritePath(base, path)) return removeFavorite(base, path);
-  return addFavorite(base, path, alias);
+  return addFavorite(base, path, alias, group);
 }
 
 export function renameFavorite(list, path, alias) {
@@ -137,6 +150,71 @@ export function reorderFavorite(list, fromIndex, toIndex) {
   const [item] = next.splice(fromIndex, 1);
   next.splice(clamped, 0, item);
   return next;
+}
+
+/** 按首次出现顺序返回所有非空分组名。 */
+export function listFavoriteGroups(list) {
+  const groups = [];
+  const seen = new Set();
+  for (const item of sanitizeFavorites(list)) {
+    const g = item.group || '';
+    if (g && !seen.has(g)) { seen.add(g); groups.push(g); }
+  }
+  return groups;
+}
+
+/** 设置或清除单个收藏项的所属分组。 */
+export function setFavoriteGroup(list, path, group) {
+  const base = sanitizeFavorites(list);
+  const normalized = normalizeFavoritePath(path);
+  const index = base.findIndex((item) => item.path === normalized);
+  if (index === -1) return base;
+  const cleaned = cleanFavoriteGroup(group);
+  if ((base[index].group || '') === cleaned) return base;
+  const next = base.slice();
+  const updated = { path: base[index].path, alias: base[index].alias };
+  if (cleaned) updated.group = cleaned;
+  next[index] = updated;
+  return next;
+}
+
+/** 重命名分组（目标名已存在时自动合并）。 */
+export function renameFavoriteGroup(list, oldName, newName) {
+  const from = cleanFavoriteGroup(oldName);
+  const to = cleanFavoriteGroup(newName);
+  if (!from || !to || from === to) return sanitizeFavorites(list);
+  return sanitizeFavorites(list).map((item) =>
+    item.group === from ? { path: item.path, alias: item.alias, group: to } : item,
+  );
+}
+
+/** 解散分组：仅清空成员的 group 属性，绝不删除收藏项。 */
+export function dissolveFavoriteGroup(list, groupName) {
+  const target = cleanFavoriteGroup(groupName);
+  if (!target) return sanitizeFavorites(list);
+  return sanitizeFavorites(list).map((item) =>
+    item.group === target ? { path: item.path, alias: item.alias } : item,
+  );
+}
+
+/** 将收藏列表聚合成栏位条目：未分组项保持为独立胶囊，分组按首次出现顺序折叠为组胶囊。 */
+export function partitionFavoritesForBar(list) {
+  const base = sanitizeFavorites(list);
+  const entries = [];
+  const groupMap = new Map();
+  for (const fav of base) {
+    if (!fav.group) {
+      entries.push({ kind: 'item', key: `item:${fav.path}`, fav });
+      continue;
+    }
+    if (!groupMap.has(fav.group)) {
+      const entry = { kind: 'group', key: `group:${fav.group}`, name: fav.group, items: [] };
+      groupMap.set(fav.group, entry);
+      entries.push(entry);
+    }
+    groupMap.get(fav.group).items.push(fav);
+  }
+  return { entries, groups: Array.from(groupMap.keys()) };
 }
 
 export function loadFavorites() {

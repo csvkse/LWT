@@ -19,7 +19,7 @@ export default defineComponent({
       try { const result = await http(API.auth.changeCredential, { method: 'POST', body: { currentPassword: form.currentPassword, newUserName: form.newUserName || null, newPassword: form.newPassword || null } }); if (result.ok) { toast.success('凭据已更新，请重新登录'); logout(); router.push('/login'); } }
       finally { saving.value = false; }
     }
-    return { auth, form, saving, save };
+    return { auth, form, saving, save, router };
   },
   template: `
     <section class="panel p-4 flex flex-col gap-3 min-w-0"><div><h2 class="text-base font-semibold">账号与安全</h2><p class="text-xs text-fg-muted mt-1">修改管理员用户名或密码；保存后需要重新登录。</p></div>

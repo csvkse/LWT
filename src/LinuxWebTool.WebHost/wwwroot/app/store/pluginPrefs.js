@@ -3,6 +3,7 @@ import { http, readUiStorage, writeUiStorage, removeUiStorage } from '../api/cli
 import { API } from '../config.js';
 import { auth } from './auth.js';
 import { publishSyncEvent, subscribeSyncEvent } from '../utils/syncBridge.js';
+import { applyShortcutsFromUiPrefs } from './shortcuts.js';
 
 export const PLUGIN_ARCHIVED_STORAGE_KEY = 'lwt_plugin_archive_ids';
 export const PLUGIN_PREFS_CACHE_KEY = 'lwt_plugin_prefs_cache_v2';
@@ -252,6 +253,7 @@ export async function loadPluginPreferences(force = false) {
       pluginPrefsStore.archivedIds = normalizeArchivedIds(archived);
       const ui = res.data.uiPrefs || {};
       applyUiPreferences(ui);
+      applyShortcutsFromUiPrefs(ui);
       await migrateLegacyArchive(ui);
       persistPrefsCache();
       pluginPrefsStore.loaded = true;

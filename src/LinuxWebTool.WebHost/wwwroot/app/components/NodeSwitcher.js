@@ -91,31 +91,21 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="relative flex items-center gap-1 shrink-0" data-testid="node-switcher">
+    <div class="relative flex items-center shrink-0" data-testid="node-switcher">
       <button
         type="button"
-        class="btn btn-xs hit-target inline-flex items-center gap-1 max-w-[9.5rem]"
+        class="btn btn-xs hit-target inline-flex items-center gap-1.5 max-w-[10.5rem] sm:max-w-[11.5rem]"
         :class="isRemote ? 'border-warning/50 text-warning bg-warning/10' : 'text-fg-secondary'"
         :aria-expanded="open ? 'true' : 'false'"
         aria-haspopup="menu"
-        :title="isRemote ? '当前操作节点：远程 ' + activeNode.name : '当前操作节点：本机节点'"
+        :title="isRemote ? '当前操作节点：远程 ' + activeNode.name + (activeNode.endpoint ? ' (' + activeNode.endpoint + ')' : '') : '当前操作节点：本机节点'"
         @click.stop="toggle()"
       >
-        <AppIcon name="server" :size="14" class="shrink-0" />
-        <span class="hidden sm:inline truncate">{{ isRemote ? '远程: ' + activeNode.name : '本机节点' }}</span>
+        <span v-if="isRemote" class="w-1.5 h-1.5 rounded-full shrink-0" :class="statusClass(activeNode)" aria-hidden="true"></span>
+        <AppIcon v-else name="server" :size="14" class="shrink-0" />
+        <span class="hidden sm:inline truncate">{{ isRemote ? activeNode.name : '本机节点' }}</span>
         <span class="sm:hidden whitespace-nowrap">{{ isRemote ? '远程' : '本机' }}</span>
         <AppIcon :name="open ? 'chevron-up' : 'chevron-down'" :size="14" class="shrink-0" />
-      </button>
-      <button
-        v-if="isRemote"
-        type="button"
-        class="btn btn-xs hit-target inline-flex items-center gap-1 text-warning"
-        title="切回本机节点"
-        aria-label="切回本机节点"
-        @click.stop="resetLocal()"
-      >
-        <AppIcon name="back" :size="14" />
-        <span class="hidden lg:inline whitespace-nowrap">切回本机</span>
       </button>
 
       <div
@@ -125,9 +115,17 @@ export default defineComponent({
         aria-label="选择操作节点"
         @click.stop
       >
-        <div class="px-2 py-1.5 flex items-center justify-between text-xs text-fg-muted border-b border-line-subtle/60">
+        <div class="px-2 py-1.5 flex items-center justify-between gap-2 text-xs text-fg-muted border-b border-line-subtle/60">
           <span class="font-medium text-fg-secondary">操作节点</span>
-          <span v-if="isRemote" class="badge badge-warning">远程: {{ activeNode.name }}</span>
+          <button
+            v-if="isRemote"
+            type="button"
+            class="btn btn-ghost btn-xs text-warning hover:bg-warning/10 inline-flex items-center gap-1 whitespace-nowrap"
+            @click.stop="resetLocal()"
+          >
+            <AppIcon name="back" :size="12" />
+            <span>切回本机</span>
+          </button>
         </div>
         <div class="mt-1 flex flex-col gap-0.5 max-h-72 overflow-y-auto">
           <button

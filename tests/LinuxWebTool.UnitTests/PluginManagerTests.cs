@@ -405,4 +405,95 @@ public class PluginManagerTests : IDisposable
             await _manager.DeleteFileAsync(pluginId, "plugin.json");
         });
     }
+
+    [Fact]
+    public void PluginPortManager_AdoptExtraPorts_ShouldRestoreNamedPortsAndClearOnRelease()
+    {
+        var portManager = new LinuxWebTool.Infrastructure.Features.Plugins.Supervisor.PluginPortManager();
+        var extra = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["web"] = 18082,
+            ["invalid"] = 80,
+        };
+
+        portManager.AdoptPort("dsh", 18081);
+        portManager.AdoptExtraPorts("dsh", extra);
+
+        Assert.Equal(18081, portManager.GetPort("dsh"));
+        var adopted = portManager.GetExtraAllocations("dsh");
+        Assert.Single(adopted);
+        Assert.Equal(18082, adopted["web"].Port);
+        Assert.Equal(18082, portManager.GetExtraAllocation("dsh", "WEB")?.Port);
+
+        portManager.ReleaseAllPorts("dsh");
+        Assert.Null(portManager.GetPort("dsh"));
+        Assert.Empty(portManager.GetExtraAllocations("dsh"));
+    }
+
+    [Fact]
+    public void DetachedPlugins_ExtraPorts_ShouldRoundTrip_AndResolveNamedPortGateway()
+    {
+        var started = new DateTime(2026, 12, 19, 1, 0, 0, DateTimeKind.Utc);
+        var original = new[]
+        {
+            new PluginManager.DetachedPluginEntry(
+                "dsh",
+                12345,
+                18081,
+                "secret-placeholder",
+                started,
+                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["web"] = 18082 }),
+        };
+
+        var json = System.Text.Encoding.UTF8.GetString(PluginManager.SerializeDetachedEntries(original));
+        Assert.Contains("allocatedExtraPorts", json);
+        Assert.Contains("18082", json);
+
+        var parsed = PluginManager.ParseDetachedEntries(json);
+        Assert.Single(parsed);
+        Assert.Equal("dsh", parsed[0].PluginId);
+        Assert.Equal(18081, parsed[0].AllocatedPort);
+        Assert.NotNull(parsed[0].AllocatedExtraPorts);
+        Assert.Equal(18082, parsed[0].AllocatedExtraPorts!["web"]);
+
+        // 兼容旧格式 detached-plugins.json（缺少 allocatedExtraPorts）
+        var legacyParsed = PluginManager.ParseDetachedEntries(
+            """[{"pluginId":"dsh","pid":12345,"allocatedPort":18081,"internalSecret":null,"startedAtUtc":"2026-12-19T01:00:00Z"}]""");
+        Assert.Single(legacyParsed);
+        Assert.Null(legacyParsed[0].AllocatedExtraPorts);
+
+        // 闭环校验：接管后 Ingress 子路径反代能正确展开 {port:web}，不再返回 unknown_port
+        var portManager = new LinuxWebTool.Infrastructure.Features.Plugins.Supervisor.PluginPortManager();
+        portManager.AdoptPort("dsh", parsed[0].AllocatedPort!.Value);
+        portManager.AdoptExtraPorts("dsh", parsed[0].AllocatedExtraPorts);
+        var extraDict = portManager.GetExtraAllocations("dsh")
+            .ToDictionary(kv => kv.Key, kv => kv.Value.Port, StringComparer.OrdinalIgnoreCase);
+
+        var route = new LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginIngressRoute
+        {
+            Name = "dsh-web",
+            Match = new LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressMatchConfig { Path = "/", PathType = "Prefix" },
+            Target = new LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressTargetConfig { Type = "namedPort", Destination = "127.0.0.1:{port:web}", StripPrefix = true },
+            Transport = new LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressTransportConfig { Mode = "subpath_proxy" },
+        };
+        var dto = new LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginInstanceDto
+        {
+            Manifest = new LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginManifest
+            {
+                Id = "dsh",
+                Name = "dsh",
+                Profile = LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginProfile.Resident,
+                Ingress = new LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginIngressConfig { Enabled = true, Routes = [route] },
+            },
+            AllocatedPort = 18081,
+            AllocatedExtraPorts = extraDict,
+        };
+
+        var ok = LinuxWebTool.WebHost.Features.Plugins.Gateway.PluginGatewayRouteResolver.TryResolve(
+            dto, "/plugins/dsh/", 18081, out var policy, out var rejectReason);
+        Assert.True(ok, $"预期解析成功，实际失败原因: {rejectReason}");
+        Assert.Null(rejectReason);
+        Assert.NotNull(policy);
+        Assert.Contains("18082", policy!.Destination);
+    }
 }

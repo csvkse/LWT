@@ -5,12 +5,13 @@ import { FitAddon } from '@xterm/addon-fit';
 import { http, readTerminalTabs, saveTerminalTabs } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
+import { auth } from '../store/auth.js';
 import { openConfirm } from '../store/modal.js';
 import TerminalKeyBar from '../components/TerminalKeyBar.js';
 import { useTerminalKeyInput } from '../composables/useTerminalKeyInput.js';
 import { TERMINAL_THEME } from '../utils/terminalTheme.js';
 import { createSessionListCache, createTerminalSessionsPoller } from '../utils/terminalSessionsPoller.js';
-import { normalizeTerminalTarget, normalizeTerminalPath, planTerminalOpen } from '../utils/terminalLocation.js';
+import { normalizeTerminalTarget, normalizeTerminalPath, sanitizeRestoredTerminalDirectory, planTerminalOpen } from '../utils/terminalLocation.js';
 import { setTerminalLocation } from '../store/terminalLocation.js';
 import AppIcon from '../components/AppIcon.js';
 
@@ -212,7 +213,11 @@ export default defineComponent({
       if (!path) { toast.info('当前目录尚未确认，请等待本地 shell 返回提示符'); return; }
       const target = normalizeTerminalTarget(activeTab.value?.target || details.data?.target || 'container');
       const result = await http(API.files.list, { method: 'GET', params: { path, target } });
-      if (result.ok) router.push({ path: '/files', query: { path: result.data.path, target } });
+      if (result.ok) {
+        const query = { path: result.data.path, target };
+        if (route.query?.embed === '1') query.embed = '1';
+        router.push({ path: '/files', query });
+      }
       else toast.error(result.message || '目录无法访问');
     }
 
@@ -408,15 +413,26 @@ export default defineComponent({
             runtime.sessionId = '';
             tab.sessionId = '';
             runtime.term.writeln('\x1b[90m[历史会话已结束或服务已重启，正在为您自动创建新终端...]\x1b[0m');
+            const fallbackDir = sanitizeRestoredTerminalDirectory(tab.workingDirectory, tab.target) || undefined;
+            tab.workingDirectory = fallbackDir;
             res = await http(API.terminal.sessions, {
               method: 'POST',
-              body: { columns: cols, rows, workingDirectory: tab.workingDirectory, target: tab.target || "container" },
+              body: { columns: cols, rows, workingDirectory: fallbackDir, target: tab.target || "container" },
             });
+            if (!res.ok && res.status === 400 && fallbackDir) {
+              tab.workingDirectory = undefined;
+              res = await http(API.terminal.sessions, {
+                method: 'POST',
+                body: { columns: cols, rows, target: tab.target || "container" },
+              });
+            }
           }
         } else {
+          const requestedDir = sanitizeRestoredTerminalDirectory(tab.workingDirectory, tab.target) || undefined;
+          tab.workingDirectory = requestedDir;
           res = await http(API.terminal.sessions, {
             method: 'POST',
-            body: { columns: cols, rows, workingDirectory: tab.workingDirectory, target: tab.target || "container" },
+            body: { columns: cols, rows, workingDirectory: requestedDir, target: tab.target || "container" },
           });
         }
 
@@ -449,7 +465,7 @@ export default defineComponent({
         if (!ticketResponse.ok || !ticketResponse.data?.ticket) throw new Error(ticketResponse.message || '无法取得连接凭据');
         if (disposed || !tabRuntimes.has(tabId)) return;
         await new Promise(resolve => runtime.term.write('', resolve));
-        const wsUrl = API.terminal.ws(runtime.sessionId, ticketResponse.data.ticket, runtime.lastSequence);
+        const wsUrl = API.terminal.ws(runtime.sessionId, ticketResponse.data.ticket, runtime.lastSequence, auth.token);
 
         const ws = new WebSocket(wsUrl);
         runtime.ws = ws;
@@ -855,7 +871,7 @@ export default defineComponent({
       const saved = readTerminalTabs().map(t => ({
         ...t,
         target: normalizeTerminalTarget(t.target),
-        workingDirectory: normalizeTerminalPath(t.workingDirectory),
+        workingDirectory: sanitizeRestoredTerminalDirectory(t.workingDirectory, t.target) || undefined,
         isConnected: false,
         awaitingInput: null,
       }));

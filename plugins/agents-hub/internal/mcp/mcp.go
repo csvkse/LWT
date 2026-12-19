@@ -455,6 +455,15 @@ func (s *Store) SaveServer(in Server) (Server, error) {
 		return Server{}, err
 	}
 	existingSecrets := secrets[normalized.ID]
+	var oldFull Server
+	hasOld := false
+	for _, existing := range cat.Servers {
+		if existing.ID == normalized.ID {
+			oldFull = existing
+			hasOld = true
+			break
+		}
+	}
 	pub, ss := splitSecrets(normalized, existingSecrets)
 	if len(ss.Env) > 0 || len(ss.Headers) > 0 {
 		secrets[normalized.ID] = ss
@@ -462,6 +471,19 @@ func (s *Store) SaveServer(in Server) (Server, error) {
 		delete(secrets, normalized.ID)
 	}
 	pub.HasSecret = len(ss.Env) > 0 || len(ss.Headers) > 0
+
+	// Build the effective post-save server (with preserved secrets) to detect
+	// whether connection settings changed and the cached probe should be cleared.
+	// Clone maps before applying secrets so pub remains strictly redacted.
+	newFull := pub
+	if pub.Env != nil {
+		newFull.Env = cloneStringMap(pub.Env)
+	}
+	if pub.Headers != nil {
+		newFull.Headers = cloneStringMap(pub.Headers)
+	}
+	applySecrets(&newFull, ss)
+	configChanged := hasOld && ServerConfigHash(oldFull) != ServerConfigHash(newFull)
 
 	replaced := false
 	for i := range cat.Servers {
@@ -483,6 +505,9 @@ func (s *Store) SaveServer(in Server) (Server, error) {
 	}
 	if err := s.writeCatalog(cat); err != nil {
 		return Server{}, err
+	}
+	if configChanged {
+		_ = s.DeleteServerProbe(pub.ID)
 	}
 	return RedactServer(pub), nil
 }
@@ -538,6 +563,7 @@ func (s *Store) DeleteServer(id string) (bool, error) {
 		if err := s.writeCatalog(cat); err != nil {
 			return false, err
 		}
+		_ = s.DeleteServerProbe(id)
 	}
 	return found, nil
 }

@@ -242,7 +242,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show && plugin" class="fixed inset-0 z-dropdown flex items-center justify-center p-3 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件代码编辑" @click.self="handleBackdropClick()">
+    <div v-if="show && plugin" class="fixed inset-0 z-sheet flex items-center justify-center p-3 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件代码编辑" @click.self="handleBackdropClick()">
       <div class="panel w-full max-w-6xl h-[90vh] p-0 flex flex-col border border-action/40 overflow-hidden shadow-2xl">
         <input ref="replaceInputRef" type="file" class="hidden" @change="e => handleFileSelected(e, true)" />
         <input ref="newFileInputRef" type="file" class="hidden" @change="e => handleFileSelected(e, false)" />

@@ -67,7 +67,10 @@ public sealed class HostPiercingFileSystemAdapter(
         return true;
     }
 
-    public async Task<IResult> ListAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+    public Task<IResult> ListAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+        => ListAsync(path, httpContext, dirsOnly: false, ct);
+
+    public async Task<IResult> ListAsync(string path, HttpContext httpContext, bool dirsOnly, CancellationToken ct = default)
     {
         if (!EnsurePrivileged(out var privFail)) return privFail!;
         if (!TryNormalize(path, out var normalized, out var failure)) return failure!;
@@ -87,7 +90,7 @@ public sealed class HostPiercingFileSystemAdapter(
         List<FileEntryResponse> entries;
         try
         {
-            entries = BuildEntries(normalized, physicalPath);
+            entries = BuildEntries(normalized, physicalPath, dirsOnly);
         }
         catch (UnauthorizedAccessException)
         {
@@ -601,7 +604,7 @@ public sealed class HostPiercingFileSystemAdapter(
         }
     }
 
-    private static List<FileEntryResponse> BuildEntries(string virtualDir, string physicalDir)
+    private static List<FileEntryResponse> BuildEntries(string virtualDir, string physicalDir, bool dirsOnly = false)
     {
         var entries = new List<FileEntryResponse>();
         foreach (var dir in Directory.EnumerateDirectories(physicalDir).OrderBy(d => d, StringComparer.Ordinal))
@@ -615,8 +618,9 @@ public sealed class HostPiercingFileSystemAdapter(
                 isSymlink = fsi.LinkTarget is not null || (fsi.Attributes & FileAttributes.ReparsePoint) != 0;
             }
             catch { }
-            entries.Add(new FileEntryResponse(name, Join(virtualDir, name), true, 0, System.IO.File.GetLastWriteTime(dir), "", false, isSymlink));
+            entries.Add(new FileEntryResponse(name, Join(virtualDir, name), true, 0, System.IO.File.GetLastWriteTime(dir), "", false, isSymlink, dirsOnly ? ContainerFileSystemAdapter.ProbeHasSubdirs(dir) : null));
         }
+        if (dirsOnly) return entries;
         foreach (var file in Directory.EnumerateFiles(physicalDir).OrderBy(f => f, StringComparer.Ordinal))
         {
             var name = Path.GetFileName(file);
@@ -695,6 +699,46 @@ public sealed class HostPiercingFileSystemAdapter(
             if (!System.IO.File.Exists(targetPhys) && !Directory.Exists(targetPhys)) return targetVirtual;
         }
         throw new IOException("重名文件过多，无法生成唯一文件名");
+    }
+
+    public async Task<IResult> GetPropertiesAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        if (!TryNormalize(path, out var normalized, out var failure)) return failure!;
+        var (allowed, reason) = await CheckFileAccessAsync(normalized, isWrite: false, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(reason ?? "无权限访问该宿主路径"), statusCode: StatusCodes.Status403Forbidden);
+        var phys = HostPathResolver.ResolvePhysicalPath(normalized);
+        return FilePropertiesService.GetProperties(normalized, phys, TargetId, "/proc/1/root", IsHostReadOnly(normalized));
+    }
+
+    public async Task<IResult> CalcDirectorySizeAsync(FileCalcSizeRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        if (!TryNormalize(request.Path, out var normalized, out var failure)) return failure!;
+        var (allowed, reason) = await CheckFileAccessAsync(normalized, isWrite: false, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(reason ?? "无权限访问该宿主路径"), statusCode: StatusCodes.Status403Forbidden);
+        var phys = HostPathResolver.ResolvePhysicalPath(normalized);
+        return FilePropertiesService.CalculateDirectorySize(normalized, phys, request.FollowSymlinks, request.SameFileSystem, ct);
+    }
+
+    public async Task<IResult> CalcChecksumAsync(FileChecksumRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        if (!TryNormalize(request.Path, out var normalized, out var failure)) return failure!;
+        var (allowed, reason) = await CheckFileAccessAsync(normalized, isWrite: false, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(reason ?? "无权限访问该宿主路径"), statusCode: StatusCodes.Status403Forbidden);
+        var phys = HostPathResolver.ResolvePhysicalPath(normalized);
+        return await FilePropertiesService.CalculateChecksumAsync(normalized, phys, request.Algorithm, ct);
+    }
+
+    public async Task<IResult> SetPermissionsAsync(FilePermissionsRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!EnsurePrivileged(out var privFail)) return privFail!;
+        if (!TryNormalize(request.Path, out var normalized, out var failure)) return failure!;
+        var (allowed, reason) = await CheckFileAccessAsync(normalized, isWrite: true, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(reason ?? "无权限修改该宿主路径"), statusCode: StatusCodes.Status403Forbidden);
+        var phys = HostPathResolver.ResolvePhysicalPath(normalized);
+        return FilePropertiesService.SetPermissions(normalized, phys, "/proc/1/root", request);
     }
 
     private static bool TryNormalize(string input, out string path, out IResult? failure)

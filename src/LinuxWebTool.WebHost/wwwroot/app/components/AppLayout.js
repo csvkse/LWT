@@ -9,15 +9,19 @@ import AppIcon from './AppIcon.js';
 import MobileTabBar from './MobileTabBar.js';
 import CredentialDialog from './CredentialDialog.js';
 import NodeSwitcher from './NodeSwitcher.js';
+import RemoteNodeBanner from './RemoteNodeBanner.js';
 import ActionSheetHost from './ActionSheetHost.js';
 import FilesTerminalSwitcher from './FilesTerminalSwitcher.js'; import AssistantPanel from '../assistant/AssistantPanel.js'; import SelfUpdateBanner from './SelfUpdateBanner.js';
 import FloatingActionDock from './FloatingActionDock.js'; import WorkbenchTrayHost from './WorkbenchTrayHost.js'; import GlobalTrayHost from './GlobalTrayHost.js'; import { bindFloatingActionRouter } from '../store/floatingActions.js';
 import { useLowHeightNavDock } from '../composables/useLowHeightNavDock.js';
 import { activeNode } from '../store/activeNode.js';
+import MobileDrawerNodeBar from './MobileDrawerNodeBar.js';
 import { NAV_GROUPS, PRIMARY_TABS, findParentGroup, isTabActive } from '../utils/navGroups.js'; import { getTheme, toggleTheme } from '../store/theme.js'; import { scheduleRoutePreload } from '../utils/routePreload.js';
+import { activeEntry, updateEntry } from '../store/workbenchTray.js';
+import { getShortcutHint, shouldTriggerShortcut } from '../store/shortcuts.js';
 export default defineComponent({
   name: 'AppLayout',
-  components: { KeepAlive, ToastHost, ModalHost, CommandPalette, PluginQuickDock, AppIcon, MobileTabBar, CredentialDialog, ActionSheetHost, FilesTerminalSwitcher, AssistantPanel, FloatingActionDock, SelfUpdateBanner, WorkbenchTrayHost, GlobalTrayHost, NodeSwitcher },
+  components: { KeepAlive, ToastHost, ModalHost, CommandPalette, PluginQuickDock, AppIcon, MobileTabBar, CredentialDialog, ActionSheetHost, FilesTerminalSwitcher, AssistantPanel, FloatingActionDock, SelfUpdateBanner, WorkbenchTrayHost, GlobalTrayHost, NodeSwitcher, RemoteNodeBanner, MobileDrawerNodeBar },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -25,6 +29,8 @@ export default defineComponent({
     const isPublic = computed(() => Boolean(route.meta.public));
     const isEmbed = computed(() => route.query?.embed === '1');
     const showChrome = computed(() => !isPublic.value && !isEmbed.value);
+    const isWorkbenchRoute = computed(() => route.name === 'workbench' || String(route.path || '').startsWith('/workbench'));
+    const onDockDragging = (dragging) => { if (activeEntry.value) updateEntry(activeEntry.value.pluginId, { dragging: Boolean(dragging) }); };
     // 下拉菜单与移动端展开状态
     const activeMenu = ref(null);
     const mobileMenuOpen = ref(false);
@@ -104,26 +110,16 @@ export default defineComponent({
     }
 
     function openCredential() { showCredential.value = true; }
-
-    function handleLogout() {
-      logout();
-      router.push('/login');
-    }
-
-    function isActive(path) {
-      return route.path === path;
-    }
+    function handleLogout() { logout(); router.push('/login'); }
+    function isActive(path) { return route.path === path; }
 
     // 主题：模板只读 getTheme()，切换后由 setup 内 ref 驱动重渲染
     const theme = ref(getTheme());
     function onToggleTheme() { theme.value = toggleTheme(); }
-
+    const paletteHint = computed(() => getShortcutHint('palette'));
+    const paletteKeyBadge = computed(() => paletteHint.value ? paletteHint.value.split('+').pop() : '');
     function handleGlobalShortcut(e) {
-      if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'k') {
-        if (isPublic.value) return;
-        e.preventDefault();
-        showPalette.value = !showPalette.value;
-      }
+      if (!isPublic.value && shouldTriggerShortcut(e, 'palette')) { e.preventDefault(); showPalette.value = !showPalette.value; }
     }
 
     onMounted(() => {
@@ -167,23 +163,27 @@ export default defineComponent({
       openCredential,
       theme,
       onToggleTheme,
+      paletteHint,
+      paletteKeyBadge,
+      isWorkbenchRoute,
+      onDockDragging,
     };
   },
   template: `
     <div class="min-h-dvh flex flex-col max-w-full overflow-x-clip">
       <header v-if="showChrome" class="app-header sticky top-0 z-nav border-b border-line-subtle bg-surface-0/90 backdrop-blur">
-        <div class="relative max-w-7xl mx-auto px-2 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-1.5 sm:gap-6">
+        <div class="relative max-w-7xl mx-auto px-2 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-1.5 sm:gap-3 xl:gap-5">
           <!-- Logo 与标题 -->
           <router-link to="/" class="flex items-center gap-2 shrink-0 hover:opacity-90 transition-opacity">
             <div class="w-8 h-8 rounded-lg border border-action/40 flex items-center justify-center text-action-soft shadow-sm"><AppIcon name="brand" :size="18" /></div>
-            <span class="hidden sm:inline font-display text-sm tracking-widest text-fg-primary font-semibold">LinuxWebTool</span>
+            <span class="hidden xl:inline font-display text-sm tracking-widest text-fg-primary font-semibold whitespace-nowrap">LinuxWebTool</span>
           </router-link>
 
           <!-- 移动端当前页面标题：正常 flex 占位防与右侧按钮重叠；pl-1.5 叠加 gap-1.5 形成 12px 间距 -->
           <span class="md:hidden flex-1 min-w-0 pl-1.5 sm:pl-0 text-sm font-semibold text-fg-primary truncate">{{ currentPageTitle }}</span>
 
           <!-- 桌面端逻辑分组导航 -->
-          <nav class="hidden md:flex items-center gap-1.5 flex-1 min-w-0">
+          <nav class="hidden md:flex items-center gap-1 xl:gap-1.5 flex-1 min-w-0">
             <template v-for="group in NAV_GROUPS" :key="group.key">
               <!-- 单项常驻链接 (概览) -->
               <router-link
@@ -242,11 +242,10 @@ export default defineComponent({
           <!-- 右侧用户信息与操作栏 -->
           <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0 text-sm text-fg-secondary">
             <NodeSwitcher />
-            <router-link to="/settings" class="hidden sm:inline-flex btn btn-xs hit-target mobile-icon-btn items-center justify-center" title="系统设置" aria-label="系统设置"><AppIcon name="settings" :size="16" /></router-link>
-            <button type="button" class="btn btn-xs hit-target mobile-icon-btn flex items-center justify-center gap-1 text-fg-secondary" title="全局快速检索与启动 (Ctrl+K / Cmd+K)" aria-label="全局搜索" @click="showPalette = true">
+            <button type="button" class="btn btn-xs hit-target mobile-icon-btn flex items-center justify-center gap-1 text-fg-secondary" :title="paletteHint ? '全局快速检索与启动 (' + paletteHint + ')' : '全局快速检索与启动'" aria-label="全局搜索" @click="showPalette = true">
               <AppIcon name="search" :size="16" />
-              <span class="hidden lg:inline text-xs text-fg-secondary">快搜</span>
-              <kbd class="hidden md:inline text-xs px-1 py-0.5 rounded bg-surface-2 border border-line-strong text-fg-secondary font-mono">K</kbd>
+              <span class="hidden xl:inline text-xs text-fg-secondary">快搜</span>
+              <kbd v-if="paletteKeyBadge" class="hidden md:inline text-xs px-1 py-0.5 rounded bg-surface-2 border border-line-strong text-fg-secondary font-mono">{{ paletteKeyBadge }}</kbd>
             </button>
             <!-- 快捷工具坞在移动端收起，避免顶栏横向挤压（低频入口收敛进抽屉与底部导航） -->
             <span class="hidden md:inline-flex shrink-0"><PluginQuickDock /></span>
@@ -255,20 +254,21 @@ export default defineComponent({
               <AppIcon :name="mobileMenuOpen ? 'close' : 'more'" :size="16" />
             </button>
 
-            <span class="hidden lg:inline text-xs">
+            <span class="hidden xl:inline text-xs whitespace-nowrap">
               <span class="text-success mr-1">●</span>{{ auth.userName || 'admin' }}
             </span>
             <button type="button" class="hidden md:inline-flex btn btn-xs hit-target" title="修改用户名 / 密码" aria-label="修改凭据" @click="openCredential()">
-              <AppIcon name="settings" :size="16" />
+              <AppIcon name="key" :size="16" />
             </button>
             <button type="button" class="hidden md:inline-flex btn btn-xs hit-target" :title="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'" :aria-label="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'" @click="onToggleTheme()">
               <AppIcon :name="theme === 'dark' ? 'bulb' : 'eye'" :size="16" />
             </button>
-            <button type="button" class="hidden md:inline-flex btn btn-xs" @click="handleLogout()">退出</button>
+            <button type="button" class="hidden md:inline-flex btn btn-xs whitespace-nowrap" @click="handleLogout()">退出</button>
           </div>
         </div>
 
       </header>
+      <RemoteNodeBanner v-if="showChrome" />
       <SelfUpdateBanner v-if="!isPublic" />
       <!-- 移动端抽屉手风琴菜单：Teleport 到 body，完全覆盖视口并锁定宿主滚动 -->
       <Teleport to="body">
@@ -282,20 +282,25 @@ export default defineComponent({
           @pointerdown.self="onMobileMenuBackdropPointerDown($event)"
           @click.self="onMobileMenuBackdropClick($event)"
         >
-          <div class="bg-surface-0/95 border-b border-line-subtle shadow-2xl max-h-[85dvh] overflow-y-auto overscroll-contain flex flex-col">
-            <!-- 紧凑标题栏：明确关闭入口 -->
-            <div class="flex items-center justify-between px-3 py-2 border-b border-line-subtle/70">
-              <span class="text-xs font-semibold text-fg-primary">菜单导航</span>
-              <button type="button" class="btn btn-xs hit-target" aria-label="关闭菜单" @click="closeMobileMenu()">
+          <div class="bg-surface-0/95 border-b border-line-subtle shadow-2xl max-h-[85dvh] overflow-hidden flex flex-col">
+            <!-- 紧凑标题栏：同时展示当前页标题（弥补低高度隐藏顶栏时的位置感）与关闭入口 -->
+            <div class="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-line-subtle/70">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-xs font-semibold text-fg-primary shrink-0">菜单导航</span>
+                <span class="text-xs text-fg-muted shrink-0">·</span>
+                <span class="text-xs text-action-soft truncate">{{ currentPageTitle }}</span>
+              </div>
+              <button type="button" class="btn btn-xs hit-target shrink-0" aria-label="关闭菜单" @click="closeMobileMenu()">
                 <AppIcon name="close" :size="16" />
               </button>
             </div>
-            <div class="p-3 flex flex-col gap-2">
+            <MobileDrawerNodeBar @selected="closeMobileMenu()" />
+            <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 pb-4 flex flex-col gap-2">
               <template v-for="group in NAV_GROUPS" :key="'m-' + group.key">
                 <router-link
                   v-if="group.isDirect"
                   :to="group.path"
-                  class="flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors"
+                  class="shrink-0 flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors select-none"
                   :class="isActive(group.path) ? 'text-action-soft bg-action/15 border-action/40' : 'text-fg-primary bg-surface-1/60 border-line-subtle/40 hover:border-action/30'"
                   @click="closeMobileMenu()"
                 >
@@ -303,10 +308,10 @@ export default defineComponent({
                   <span v-if="isActive(group.path)" class="w-1.5 h-1.5 rounded-full bg-action"></span>
                 </router-link>
 
-                <div v-else class="rounded-lg border border-line-subtle/40 bg-surface-1/50 overflow-hidden">
+                <div v-else class="shrink-0 rounded-lg border border-line-subtle/40 bg-surface-1/50 overflow-hidden">
                   <button
                     type="button"
-                    class="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold transition-colors"
+                    class="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold transition-colors select-none"
                     :class="isGroupActive(group) ? 'text-action-soft bg-action/15' : 'text-fg-secondary hover:bg-surface-2/50'"
                     @click="toggleMobileGroup(group.key)"
                   >
@@ -321,7 +326,7 @@ export default defineComponent({
                       v-for="sub in group.children"
                       :key="'m-' + sub.path"
                       :to="sub.path"
-                      class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs transition-colors"
+                      class="shrink-0 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs transition-colors select-none"
                       :class="isActive(sub.path) ? 'text-action-soft bg-action/15 border border-action/30 font-medium' : 'text-fg-secondary hover:bg-surface-2/60'"
                       @click="closeMobileMenu()"
                     >
@@ -333,16 +338,16 @@ export default defineComponent({
               </template>
 
               <!-- 账号与低频操作：原先挤在 57px 顶栏里的入口收纳于此 -->
-              <div class="mt-1 pt-2 border-t border-line-subtle/50 flex flex-col gap-1">
-                <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-fg-secondary bg-surface-1/60 border border-line-subtle/40" @click="openCredential(); closeMobileMenu()">
+              <div class="shrink-0 mt-1 pt-2 border-t border-line-subtle/50 flex flex-col gap-1">
+                <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-fg-secondary bg-surface-1/60 border border-line-subtle/40 select-none" @click="openCredential(); closeMobileMenu()">
                   <AppIcon name="settings" :size="16" />
                   <span>修改用户名 / 密码</span>
                 </button>
-                <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-fg-secondary bg-surface-1/60 border border-line-subtle/40" :aria-label="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'" @click="onToggleTheme()">
+                <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-fg-secondary bg-surface-1/60 border border-line-subtle/40 select-none" :aria-label="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'" @click="onToggleTheme()">
                   <AppIcon :name="theme === 'dark' ? 'bulb' : 'eye'" :size="16" />
                   <span>{{ theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题' }}</span>
                 </button>
-                <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-danger bg-surface-1/60 border border-danger/30" @click="handleLogout()">
+                <button type="button" class="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-danger bg-surface-1/60 border border-danger/30 select-none" @click="handleLogout()">
                   <AppIcon name="close" :size="16" />
                   <span>退出登录（{{ auth.userName || 'admin' }}）</span>
                 </button>
@@ -375,7 +380,7 @@ export default defineComponent({
       </footer>
 
       <FilesTerminalSwitcher :tray-hosted="true" />
-      <FloatingActionDock v-if="showChrome" /><WorkbenchTrayHost v-if="showChrome" :tray-hosted="true" /><GlobalTrayHost v-if="showChrome" @open-palette="showPalette = true" />
+      <FloatingActionDock v-if="showChrome" :over-workbench="isWorkbenchRoute" @dragging-change="onDockDragging" /><WorkbenchTrayHost v-if="showChrome" :tray-hosted="true" /><GlobalTrayHost v-if="showChrome" @open-palette="showPalette = true" />
       <ToastHost />
       <ModalHost />
       <ActionSheetHost />

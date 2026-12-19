@@ -44,8 +44,18 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Setup Go (lwt-launcher 测试)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
       - name: Security Gate (凭据安全与防泄密门禁)
         run: node .githooks/security-gate.cjs --full
+
+      - name: Launcher Tests (lwt-launcher 槽位与回滚门禁)
+        working-directory: tools/lwt-launcher
+        run: go test -v -race ./... -count=1
 
       - name: Restore & Build
         run: dotnet build LinuxWebTool.slnx -c Release --nologo

@@ -10,7 +10,12 @@ namespace LinuxWebTool.WebHost.Features.Terminal.Routes;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class TerminalController(IPtySessionManager pty, TerminalDependencyService dependencies, IDockerEngineAdapter? dockerAdapter = null) : MinimalApi.ControllerBase
+public class TerminalController(
+    IPtySessionManager pty,
+    TerminalDependencyService dependencies,
+    IDockerEngineAdapter? dockerAdapter = null,
+    IConfiguration? configuration = null,
+    ILogger<TerminalController>? logger = null) : MinimalApi.ControllerBase
 {
     [HttpGet("Support")]
     public IResult Support() => Results.Json(dependencies.Detect(), AppJsonSerializerContext.Default.TerminalCapabilities);
@@ -216,7 +221,7 @@ public class TerminalController(IPtySessionManager pty, TerminalDependencyServic
         }
         else
         {
-            cwd = Directory.GetCurrentDirectory();
+            cwd = TerminalWorkingDirectoryResolver.ResolveContainerDefault(configuration, logger);
         }
 
         var apiKey = HttpContext.Items["CurrentApiKey"] as ApiKeyEntity;

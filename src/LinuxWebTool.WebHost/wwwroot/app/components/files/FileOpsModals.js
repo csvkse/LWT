@@ -1,14 +1,18 @@
 import { computed, defineComponent, ref, watch } from 'vue';
-import { baseNameOf, joinRemotePath, normalizeRemotePath } from '../../composables/useFileOps.js';
+import { baseNameOf, joinRemotePath, normalizeRemotePath, parentOf } from '../../composables/useFileOps.js';
+import { createDisabledPathMatcher } from '../../composables/useDirectoryTree.js';
+import DirectoryTreePicker from './DirectoryTreePicker.js';
 
 export default defineComponent({
   name: 'FileOpsModals',
+  components: { DirectoryTreePicker },
   props: {
     show: { type: Boolean, default: false },
     kind: { type: String, default: '' },
     target: { type: String, default: 'container' },
     currentPath: { type: String, default: '/' },
     items: { type: Array, default: () => [] },
+    favorites: { type: Array, default: () => [] },
     conflict: { type: Object, default: null },
     busy: { type: Boolean, default: false },
   },
@@ -19,16 +23,32 @@ export default defineComponent({
     const linkName = ref('');
     const linkKind = ref('symbolic');
     const linkDestination = ref('/');
+    const showLinkPicker = ref(false);
     const extractMode = ref('current');
     const extractDestination = ref('/');
     const extractPolicy = ref('error');
+    const showExtractPicker = ref(false);
     const compressFormat = ref('zip');
     const compressName = ref('archive.zip');
     const compressDestination = ref('/');
+    const showCompressPicker = ref(false);
     const includeSymlinks = ref(false);
 
     const items = computed(() => (Array.isArray(props.items) ? props.items : []));
     const source = computed(() => items.value[0] || null);
+    const sourcePaths = computed(() => items.value.map((item) => item.path).filter(Boolean));
+    const moveDisabledPaths = computed(() => items.value.filter((item) => item.isDirectory && item.path).map((item) => item.path));
+    const moveInvalidReason = computed(() => {
+      const destRaw = String(moveDestination.value || '').trim();
+      if (!destRaw) return '请输入目标目录';
+      const dest = normalizeRemotePath(destRaw);
+      const matcher = createDisabledPathMatcher(moveDisabledPaths.value);
+      if (matcher(dest)) return '不能移动到自身或其子目录';
+      if (sourcePaths.value.length && sourcePaths.value.every((p) => parentOf(p) === dest)) {
+        return '目标目录与源目录相同';
+      }
+      return '';
+    });
     const isArchive = computed(() => Boolean(source.value && !source.value.isDirectory));
     const conflictList = computed(() => (Array.isArray(props.conflict?.conflicts) ? props.conflict.conflicts : []));
 
@@ -38,11 +58,14 @@ export default defineComponent({
       movePolicy.value = 'error';
       linkDestination.value = dir;
       linkKind.value = 'symbolic';
+      showLinkPicker.value = false;
       extractDestination.value = dir;
       extractMode.value = 'current';
       extractPolicy.value = 'error';
+      showExtractPicker.value = false;
       compressDestination.value = dir;
       compressFormat.value = 'zip';
+      showCompressPicker.value = false;
       includeSymlinks.value = false;
       const list = items.value;
       const first = list[0];
@@ -70,9 +93,9 @@ export default defineComponent({
 
     const close = () => emit('close');
     const submitMove = () => {
-      if (!moveDestination.value.trim()) return;
+      if (!moveDestination.value.trim() || moveInvalidReason.value) return;
       emit('move', {
-        sourcePaths: items.value.map((item) => item.path).filter(Boolean),
+        sourcePaths: sourcePaths.value,
         destinationDirectory: normalizeRemotePath(moveDestination.value),
         conflictPolicy: movePolicy.value,
       });
@@ -107,7 +130,7 @@ export default defineComponent({
       const name = String(compressName.value || '').trim();
       if (!name) return;
       emit('compress', {
-        sourcePaths: items.value.map((item) => item.path).filter(Boolean),
+        sourcePaths: sourcePaths.value,
         destinationPath: joinRemotePath(compressDestination.value, name),
         format: compressFormat.value,
         includeSymlinks: includeSymlinks.value,
@@ -116,9 +139,10 @@ export default defineComponent({
     const resolve = (policy) => emit('resolve-conflict', policy);
 
     return {
-      moveDestination, movePolicy, linkName, linkKind, linkDestination,
-      extractMode, extractDestination, extractPolicy,
-      compressFormat, compressName, compressDestination, includeSymlinks,
+      moveDestination, movePolicy, moveDisabledPaths, moveInvalidReason,
+      linkName, linkKind, linkDestination, showLinkPicker,
+      extractMode, extractDestination, extractPolicy, showExtractPicker,
+      compressFormat, compressName, compressDestination, showCompressPicker, includeSymlinks,
       items, source, isArchive, conflictList, joinRemotePath,
       close, submitMove, submitLink, submitExtract, submitCompress, resolve,
     };
@@ -139,13 +163,23 @@ export default defineComponent({
       </div>
     </div>
     <div v-else-if="show" class="fixed inset-0 z-sheet flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" :aria-label="kind === 'move' ? '移动到' : (kind === 'link' ? '创建链接' : (kind === 'extract' ? '解压' : '压缩'))" @click.self="close()">
-      <div class="panel w-full max-w-md p-5 max-h-[90vh] overflow-y-auto">
+      <div class="panel w-full p-5 max-h-[90vh] overflow-y-auto" :class="kind === 'move' || showLinkPicker || showExtractPicker || showCompressPicker ? 'max-w-lg' : 'max-w-md'">
         <!-- 移动到 -->
         <template v-if="kind === 'move'">
-          <h3 class="font-display text-base text-action-soft mb-3">移动到</h3>
-          <p class="text-xs text-fg-muted mb-2">共 {{ items.length }} 项</p>
-          <label class="block text-xs text-fg-secondary mb-1" for="files-move-dest">目标目录</label>
-          <input id="files-move-dest" v-model="moveDestination" type="text" class="input font-mono w-full" placeholder="/目标目录" />
+          <h3 class="font-display text-base text-action-soft mb-2">移动到</h3>
+          <p class="text-xs text-fg-muted mb-3">共 {{ items.length }} 项</p>
+          <DirectoryTreePicker
+            v-model="moveDestination"
+            :target="target"
+            :favorites="favorites"
+            :disabled-paths="moveDisabledPaths"
+            input-id="files-move-dest"
+            label="目标目录"
+            placeholder="/目标目录"
+            height-class="max-h-56"
+            test-id="files-move-tree-picker"
+          />
+          <p v-if="moveInvalidReason && !moveDisabledPaths.length" class="text-xs text-fg-muted mt-1">{{ moveInvalidReason }}</p>
           <label class="block text-xs text-fg-secondary mb-1 mt-3" for="files-move-policy">冲突处理</label>
           <select id="files-move-policy" v-model="movePolicy" class="input w-full">
             <option value="error">遇到同名时提示</option>
@@ -154,7 +188,7 @@ export default defineComponent({
           </select>
           <div class="flex justify-end gap-2 mt-5">
             <button type="button" class="btn" @click="close()">取消</button>
-            <button type="button" class="btn btn-primary" :disabled="busy" @click="submitMove()">{{ busy ? '处理中…' : '移动' }}</button>
+            <button type="button" class="btn btn-primary" :disabled="busy || !!moveInvalidReason" @click="submitMove()">{{ busy ? '处理中…' : '移动' }}</button>
           </div>
         </template>
         <!-- 创建链接 -->
@@ -168,8 +202,20 @@ export default defineComponent({
             <option value="symbolic">软链接 (symbolic)</option>
             <option value="hard">硬链接 (hard)</option>
           </select>
-          <label class="block text-xs text-fg-secondary mb-1 mt-3" for="files-link-dest">所在目录</label>
-          <input id="files-link-dest" v-model="linkDestination" type="text" class="input font-mono w-full" />
+          <div class="flex items-center justify-between gap-2 mt-3 mb-1">
+            <label class="text-xs text-fg-secondary" for="files-link-dest">所在目录</label>
+            <button type="button" class="btn btn-xs" @click="showLinkPicker = !showLinkPicker">{{ showLinkPicker ? '收起目录树' : '浏览目录' }}</button>
+          </div>
+          <DirectoryTreePicker
+            v-if="showLinkPicker"
+            v-model="linkDestination"
+            :target="target"
+            :favorites="favorites"
+            input-id="files-link-dest"
+            height-class="max-h-48"
+            test-id="files-link-tree-picker"
+          />
+          <input v-else id="files-link-dest" v-model="linkDestination" type="text" class="input font-mono w-full" />
           <p class="text-xs text-fg-muted mt-2">硬链接仅支持同挂载分区且不能作用于目录。目标：{{ joinRemotePath(linkDestination, linkName) }}</p>
           <div class="flex justify-end gap-2 mt-5">
             <button type="button" class="btn" @click="close()">取消</button>
@@ -189,7 +235,21 @@ export default defineComponent({
           <label class="flex items-center gap-2 text-xs text-fg-secondary mb-1">
             <input type="radio" name="files-extract-mode" value="custom" v-model="extractMode" /> 解压到指定目录
           </label>
-          <input v-if="extractMode === 'custom'" v-model="extractDestination" type="text" class="input font-mono w-full mt-1" placeholder="/目标目录" />
+          <div v-if="extractMode === 'custom'" class="mt-2 flex flex-col gap-2">
+            <div class="flex items-center gap-1.5">
+              <input v-if="!showExtractPicker" v-model="extractDestination" type="text" class="input font-mono flex-1 min-w-0" placeholder="/目标目录" />
+              <button type="button" class="btn btn-xs shrink-0" :class="showExtractPicker ? 'ml-auto' : ''" @click="showExtractPicker = !showExtractPicker">{{ showExtractPicker ? '收起目录树' : '浏览目录' }}</button>
+            </div>
+            <DirectoryTreePicker
+              v-if="showExtractPicker"
+              v-model="extractDestination"
+              :target="target"
+              :favorites="favorites"
+              placeholder="/目标目录"
+              height-class="max-h-48"
+              test-id="files-extract-tree-picker"
+            />
+          </div>
           <label class="block text-xs text-fg-secondary mb-1 mt-3" for="files-extract-policy">冲突处理</label>
           <select id="files-extract-policy" v-model="extractPolicy" class="input w-full">
             <option value="error">遇到同名时提示</option>
@@ -213,8 +273,20 @@ export default defineComponent({
           </select>
           <label class="block text-xs text-fg-secondary mb-1 mt-3" for="files-compress-name">输出文件名</label>
           <input id="files-compress-name" v-model="compressName" type="text" class="input font-mono w-full" placeholder="archive.zip" />
-          <label class="block text-xs text-fg-secondary mb-1 mt-3" for="files-compress-dest">输出目录</label>
-          <input id="files-compress-dest" v-model="compressDestination" type="text" class="input font-mono w-full" />
+          <div class="flex items-center justify-between gap-2 mt-3 mb-1">
+            <label class="text-xs text-fg-secondary" for="files-compress-dest">输出目录</label>
+            <button type="button" class="btn btn-xs" @click="showCompressPicker = !showCompressPicker">{{ showCompressPicker ? '收起目录树' : '浏览目录' }}</button>
+          </div>
+          <DirectoryTreePicker
+            v-if="showCompressPicker"
+            v-model="compressDestination"
+            :target="target"
+            :favorites="favorites"
+            input-id="files-compress-dest"
+            height-class="max-h-48"
+            test-id="files-compress-tree-picker"
+          />
+          <input v-else id="files-compress-dest" v-model="compressDestination" type="text" class="input font-mono w-full" />
           <label class="flex items-center gap-2 text-xs text-fg-secondary mt-3">
             <input type="checkbox" v-model="includeSymlinks" class="accent-action" /> 包含符号链接
           </label>

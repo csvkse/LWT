@@ -285,6 +285,10 @@ public partial class PluginsController(IPluginManager pluginManager) : MinimalAp
         };
 
         var bytes = await System.IO.File.ReadAllBytesAsync(assetPath, ct);
+        // 避免插件热更新后浏览器仍渲染旧版 HTML/JS/CSS 控制台
+        Response.Headers.CacheControl = ext is ".html" or ".htm" or ".js" or ".mjs" or ".css" or ".json"
+            ? "no-store"
+            : "no-cache";
         return Results.File(bytes, contentType, enableRangeProcessing: true);
     }
 
@@ -598,12 +602,19 @@ public partial class PluginsController(IPluginManager pluginManager) : MinimalAp
     [HttpPut("Preferences/Ui")]
     public async Task<IResult> SetUiPreference([FromServices] LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore prefStore, [FromBody] WorkspaceUiPrefUpdateRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Key) || !request.Key.StartsWith("plugins.", StringComparison.OrdinalIgnoreCase))
+        var key = request.Key?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(key)
+            || (!key.StartsWith("plugins.", StringComparison.OrdinalIgnoreCase)
+                && !key.StartsWith("ui.", StringComparison.OrdinalIgnoreCase)))
         {
             return BadRequest(new MessageResponse("非法的 UI 偏好键"));
         }
+        if (key.Length > 128 || (request.Value?.Length ?? 0) > 16384)
+        {
+            return BadRequest(new MessageResponse("UI 偏好参数过长"));
+        }
 
-        await prefStore.SetUiPrefAsync(request.Key.Trim(), request.Value ?? "");
+        await prefStore.SetUiPrefAsync(key, request.Value ?? "");
         return Ok(new MessageResponse("已保存界面偏好"));
     }
 

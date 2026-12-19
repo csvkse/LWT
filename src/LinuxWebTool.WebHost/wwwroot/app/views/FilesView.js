@@ -4,31 +4,24 @@ import { http, httpUpload, httpDownload, readUiStorage, writeUiStorage } from '.
 import { API } from '../config.js';
 import { openConfirm } from '../store/modal.js';
 import { toast } from '../store/toast.js';
-import { buildFileBreadcrumbs } from '../utils/filePaths.js';
+import { buildFileBreadcrumbs, shouldShowBreadcrumbSeparator } from '../utils/filePaths.js';
 import { createFileListWindow, createSearchDebouncer, FILE_LIST_WINDOW_DEFAULTS } from '../utils/fileListWindow.js';
 import FilePreviewModal from '../components/FilePreviewModal.js';
 import FileFavoritesBar from '../components/FileFavoritesBar.js';
 import MobileBreadcrumbSheet from '../components/files/MobileBreadcrumbSheet.js';
 import FileOpsModals from '../components/files/FileOpsModals.js';
+import FilePropertiesModal from '../components/files/FilePropertiesModal.js';
 import FileClipboardBar from '../components/files/FileClipboardBar.js';
 import FileRowMenu from '../components/files/FileRowMenu.js';
-import { useFileOps, isArchiveName } from '../composables/useFileOps.js';
+import { useFileOps, isArchiveName, joinRemotePath } from '../composables/useFileOps.js';
+import { useFilesDragDrop } from '../composables/useFilesDragDrop.js';
 import { filesClipboard, setFilesClipboard, clearFilesClipboard, canPasteToTarget, clipboardModeLabel } from '../store/filesClipboard.js';
 import AppIcon from '../components/AppIcon.js';
 import {
-  addFavorite,
-  createFavoritesPersister,
-  defaultAliasForPath,
-  isFavoritePath,
-  normalizeFavoritePath,
-  loadFavorites,
-  moveFavorite,
-  pinFavorite,
-  removeFavorite,
-  renameFavorite,
-  saveFavorites,
-  syncFavoritesFromServer,
-  toggleFavorite,
+  addFavorite, createFavoritesPersister, defaultAliasForPath, isFavoritePath, normalizeFavoritePath,
+  loadFavorites, moveFavorite, pinFavorite, removeFavorite, renameFavorite,
+  renameFavoriteGroup, reorderFavorite, setFavoriteGroup, dissolveFavoriteGroup,
+  saveFavorites, syncFavoritesFromServer, toggleFavorite,
 } from '../store/fileFavorites.js';
 import Fab from '../components/Fab.js';
 import PageHeader from '../components/PageHeader.js';
@@ -65,7 +58,7 @@ function labelForPath(path) {
 
 export default defineComponent({
   name: 'FilesView',
-  components: { FilePreviewModal, FileFavoritesBar, MobileBreadcrumbSheet, FileOpsModals, FileClipboardBar, FileRowMenu, AppIcon, Fab, PageHeader },
+  components: { FilePreviewModal, FileFavoritesBar, MobileBreadcrumbSheet, FileOpsModals, FilePropertiesModal, FileClipboardBar, FileRowMenu, AppIcon, Fab, PageHeader },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -129,8 +122,7 @@ export default defineComponent({
     const showMobileMoreTools = ref(false);
     const expandedEntryPath = ref('');
 
-    // 拖拽上传状态
-    const dragOver = ref(false);
+    // 上传状态
     const uploadingCount = ref(0);
 
     // 统一文件预览弹窗
@@ -616,27 +608,14 @@ export default defineComponent({
       else toast.success(`已收藏目录「${entry.name}」`);
     }
 
-    function renameFavoritePath({ path, alias }) {
-      if (!path) return;
-      applyFavorites(renameFavorite(favorites.value, path, alias));
-      toast.success('已更新收藏别名');
-    }
-
-    function removeFavoritePath(path) {
-      if (!path) return;
-      applyFavorites(removeFavorite(favorites.value, path));
-      toast.info('已删除收藏');
-    }
-
-    function moveFavoritePath({ path, offset }) {
-      if (!path) return;
-      applyFavorites(moveFavorite(favorites.value, path, offset));
-    }
-
-    function pinFavoritePath(path) {
-      if (!path) return;
-      applyFavorites(pinFavorite(favorites.value, path));
-    }
+    const renameFavoritePath = ({ path, alias }) => { if (path) { applyFavorites(renameFavorite(favorites.value, path, alias)); toast.success('已更新收藏别名'); } };
+    const removeFavoritePath = (path) => { if (path) { applyFavorites(removeFavorite(favorites.value, path)); toast.info('已删除收藏'); } };
+    const moveFavoritePath = ({ path, offset }) => { if (path) applyFavorites(moveFavorite(favorites.value, path, offset)); };
+    const pinFavoritePath = (path) => { if (path) applyFavorites(pinFavorite(favorites.value, path)); };
+    const reorderFavoritePath = ({ fromIndex, toIndex }) => applyFavorites(reorderFavorite(favorites.value, fromIndex, toIndex));
+    const setFavoriteGroupPath = ({ path, group }) => { if (path) applyFavorites(setFavoriteGroup(favorites.value, path, group)); };
+    const renameFavoriteGroupName = ({ oldName, newName }) => { applyFavorites(renameFavoriteGroup(favorites.value, oldName, newName)); toast.success('已重命名分组'); };
+    const dissolveFavoriteGroupName = (groupName) => { applyFavorites(dissolveFavoriteGroup(favorites.value, groupName)); toast.info(`已解散分组「${groupName}」，收藏项已移回未分组`); };
 
     async function navigateFavorite(path) {
       if (!path || loading.value) return;
@@ -654,7 +633,9 @@ export default defineComponent({
 
     async function goPath(path) {
       if (await load(path)) {
-        router.replace({ path: '/files', query: { path: currentPath.value, target: activeTarget.value } });
+        const query = { path: currentPath.value, target: activeTarget.value };
+        if (route.query?.embed === '1') query.embed = '1';
+        router.replace({ path: '/files', query });
       }
     }
 
@@ -680,6 +661,7 @@ export default defineComponent({
         query.target = activeTarget.value;
         if (route.query.name) query.name = route.query.name;
       }
+      if (route.query?.embed === '1') query.embed = '1';
       router.push({ path: '/terminal', query });
     }
 
@@ -808,6 +790,22 @@ export default defineComponent({
     const rowMenuPath = ref('');
     const rowMenuAnchor = ref(null);
     const opsModal = ref({ show: false, kind: '', items: [] });
+    const propertiesModal = ref({ show: false, entry: null });
+    const openProperties = (entry) => { if (entry?.path) propertiesModal.value = { show: true, entry }; };
+    const closeProperties = () => { propertiesModal.value = { show: false, entry: null }; };
+    const openDiskExplorer = async (entry) => {
+      closeProperties();
+      try {
+        const res = await http(API.plugins.list(), { method: 'GET' });
+        const list = Array.isArray(res?.data) ? res.data : (res?.data?.items || res?.data?.plugins || []);
+        const p = list.find((item) => (item?.id || item?.manifest?.id) === 'disk-explorer');
+        if (!p || p.state !== 2) {
+          toast.warning('「磁盘空间透视镜」未运行或已归档，请先在插件中心取消归档并启动');
+          return;
+        }
+      } catch { /* fall through */ }
+      router.push({ path: '/workbench/disk-explorer', query: entry?.path ? { path: entry.path } : {} });
+    };
     const {
       busy: fileOpsBusy, conflict: fileConflict,
       copy: copyPaths, move: movePaths, paste: pasteClipboard,
@@ -1083,23 +1081,45 @@ export default defineComponent({
       e.target.value = '';
     }
 
-    function onDragOver(e) {
-      if (isReadOnly.value || virtualRoot.value) return;
-      e.preventDefault();
-      dragOver.value = true;
+    async function uploadDroppedItems(items, baseDestDir = currentPath.value) {
+      const list = Array.isArray(items) ? items.filter((it) => it && it.file) : [];
+      if (!list.length || isReadOnly.value || virtualRoot.value) return;
+      uploadingCount.value = list.length;
+      const ensuredDirs = new Set();
+      let okCount = 0;
+      try {
+        for (const { file, relativeDir } of list) {
+          const destDir = relativeDir ? joinRemotePath(baseDestDir, relativeDir) : baseDestDir;
+          if (relativeDir && !ensuredDirs.has(destDir)) {
+            await http(API.files.mkdir, { method: 'POST', body: { path: destDir, target: activeTarget.value } }).catch(() => null);
+            ensuredDirs.add(destDir);
+          }
+          try {
+            const result = await httpUpload(API.files.upload(), { params: { path: destDir, target: activeTarget.value }, file });
+            if (result.ok) okCount++;
+          } catch { /* continue remaining files */ }
+        }
+        if (okCount === list.length) toast.success(list.length > 1 ? `已上传 ${okCount} 个文件` : '上传成功');
+        else if (okCount > 0) toast.info(`已上传 ${okCount}/${list.length} 个文件`);
+        else toast.error('上传失败');
+        await load();
+      } finally {
+        uploadingCount.value = 0;
+      }
     }
 
-    function onDragLeave() {
-      dragOver.value = false;
-    }
-
-    async function onDrop(e) {
-      dragOver.value = false;
-      if (isReadOnly.value || virtualRoot.value) return;
-      e.preventDefault();
-      const files = e.dataTransfer?.files;
-      if (files && files.length) await uploadFiles(files);
-    }
+    const dnd = useFilesDragDrop({
+      getTarget: () => activeTarget.value,
+      getCurrentPath: () => currentPath.value,
+      getSelectedPaths: () => selectedPaths.value,
+      isReadOnly: () => isReadOnly.value,
+      isVirtualRoot: () => virtualRoot.value,
+      getViewportEl: () => listViewportRef.value,
+      onMove: async (paths, dest) => { if (await movePaths(paths, dest)) clearSelection(); },
+      onCopy: async (paths, dest) => { if (await copyPaths(paths, dest)) clearSelection(); },
+      onUploadDropped: uploadDroppedItems,
+    });
+    const favDropClass = (path) => dnd.zoneClass('favorite', `favorite:${path}`);
 
     function goHome() {
       goPath('/');
@@ -1184,7 +1204,7 @@ export default defineComponent({
     );
 
     return {
-      currentPath, entries, filteredEntries, breadcrumbs, isRoot, loading, loadError, dirName,
+      currentPath, entries, filteredEntries, breadcrumbs, isRoot, loading, loadError, dirName, shouldShowBreadcrumbSeparator,
       containerDisplayName, directoryReady, virtualRoot, isReadOnly, openTerminal,
       isPrivilegedContainer, activeTarget, switchTarget, focusedItem,
       tabs, activeTabId, persistTabs, selectTab, openInNewTab, closeTab, togglePersistTabs,
@@ -1193,7 +1213,10 @@ export default defineComponent({
       listViewportRef, onListScroll, visibleEntries, isVirtualized, topPad, bottomPad, rowHeight,
       totalEntryCount, renderedEntryCount, loadedEntryCount, remainingEntryCount, hasMoreEntries,
       loadMoreEntries, showAllEntries, scrollListToTop, onFilterCompositionStart, onFilterCompositionEnd,
-      dragOver, uploadingCount, onDragOver, onDragLeave, onDrop,
+      uploadingCount, dnd, favDropClass,
+      dragOver: dnd.isViewportDragOver, dragBannerText: dnd.dragBannerText, activeZone: dnd.activeZone,
+      onDragEnter: dnd.onViewportDragEnter, onDragOver: dnd.onViewportDragOver,
+      onDragLeave: dnd.onViewportDragLeave, onDrop: dnd.onViewportDrop,
       showPreview, previewEntry, closePreview, onSelectPreviewEntry, onPreviewTranscode,
       showMkdir, mkdirName, showNewFile, newFileName, showRename, renameName, renamePath, uploadInput,
       downloadingPath, isDownloadingCurrent,
@@ -1201,12 +1224,13 @@ export default defineComponent({
       openMkdir, createMkdir, openNewFile, createNewFile, renameEntry, saveRename, removeEntry,
       openActionSheet, triggerUpload, onUpload, downloadEntry, confirmAndDownload, downloadCurrent,
       favorites, favoritesSyncing, isCurrentFavorite, isEntryFavorite, toggleCurrentFavorite, toggleEntryFavorite,
-      renameFavoritePath, removeFavoritePath, moveFavoritePath, pinFavoritePath, navigateFavorite,
+      renameFavoritePath, removeFavoritePath, moveFavoritePath, pinFavoritePath, reorderFavoritePath,
+      setFavoriteGroupPath, renameFavoriteGroupName, dissolveFavoriteGroupName, navigateFavorite,
       isMobileViewport, showMobileTools, toggleMobileTools, showMobileMoreTools, toggleMobileMoreTools, expandedEntryPath, toggleEntryActions, setSortKey, onSortSelectChange,
       selectedPaths, selectedEntries, allFilteredSelected, isSelected, isArchiveEntry, toggleSelect, toggleSelectAll, clearSelection,
       filesClipboard, hasClipboard, clipboardCount, clipboardModeText, canPasteHere, clearFilesClipboard,
       rowMenuPath, rowMenuAnchor, rowMenuEntry, toggleRowMenu, closeRowMenu,
-      opsModal, fileOpsBusy, fileConflict, openOpsModal, closeOpsModal,
+      opsModal, propertiesModal, openProperties, closeProperties, openDiskExplorer, fileOpsBusy, fileConflict, openOpsModal, closeOpsModal,
       copySelected, moveSelected, compressSelected, pasteTo,
       onMoveSubmitted, onLinkSubmitted, onExtractSubmitted, onCompressSubmitted, resolveConflictChoice,
     };
@@ -1299,7 +1323,7 @@ export default defineComponent({
       <!-- 桌面端工具区：保持原有完整体验 -->
       <div class="hidden md:flex md:flex-col gap-3">
       <div class="flex items-center gap-2 flex-wrap">
-        <PageHeader title="文件管理器" class="hidden md:flex flex-1 min-w-0" />
+        <PageHeader title="文件管理器" class="hidden md:flex shrink-0 mr-auto whitespace-nowrap" />
 
         <div v-if="isPrivilegedContainer" class="flex items-center h-[var(--control-sm)] bg-surface-1/80 border border-line-strong/60 rounded-lg p-0.5 shrink-0 text-xs">
           <button
@@ -1354,9 +1378,12 @@ export default defineComponent({
             v-for="tab in tabs"
             :key="tab.id"
             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs border transition-colors shrink-0 cursor-pointer max-w-[14rem]"
-            :class="tab.id === activeTabId ? 'bg-action/15 text-action-soft border-action/40 font-medium' : 'bg-surface-0/40 text-fg-secondary border-transparent hover:bg-surface-2/60 hover:text-fg-primary'"
+            :class="[tab.id === activeTabId ? 'bg-action/15 text-action-soft border-action/40 font-medium' : 'bg-surface-0/40 text-fg-secondary border-transparent hover:bg-surface-2/60 hover:text-fg-primary', dnd.zoneClass('tab', 'tab:' + tab.id)]"
             :title="(tab.target === 'host' ? '[宿主] ' : '[容器] ') + tab.path"
             @click="selectTab(tab.id)"
+            @dragover="dnd.onZoneDragOver({ kind: 'tab', key: 'tab:' + tab.id, path: tab.path, target: tab.target }, $event)"
+            @dragleave="dnd.onZoneDragLeave('tab:' + tab.id, $event)"
+            @drop="dnd.onZoneDrop({ kind: 'tab', key: 'tab:' + tab.id, path: tab.path, target: tab.target }, $event)"
           >
             <AppIcon :name="tab.target === 'host' ? 'server' : 'folder'" :size="12" class="shrink-0" />
             <span class="font-mono truncate">{{ tab.label }}</span>
@@ -1429,12 +1456,14 @@ export default defineComponent({
             @blur="cancelEditPath()"
           />
         </div>
-        <div v-else class="text-xs text-action-soft font-mono flex items-center gap-1.5 flex-1 min-w-[10rem] overflow-x-auto no-scrollbar py-0.5 cursor-text" title="双击或点右侧图标手动输入路径" @dblclick="startEditPath()">
-          <template v-for="(crumb, i) in breadcrumbs" :key="crumb.path">
-            <span v-if="i > 0 && breadcrumbs[i - 1]?.name !== '/'" class="text-fg-muted shrink-0">/</span>
-            <button type="button" class="hover:text-action-soft whitespace-nowrap shrink-0" @click="goPath(crumb.path)">{{ crumb.name }}</button>
-          </template>
-          <button type="button" class="btn btn-ghost p-0.5 text-fg-muted hover:text-action-soft shrink-0 ml-1" title="手动输入路径跳转" aria-label="手动输入路径" @click="startEditPath()">
+        <div v-else class="flex items-center gap-1 flex-1 min-w-[10rem] cursor-text" title="双击或点右侧图标手动输入路径" @dblclick="startEditPath()">
+          <div class="text-xs text-action-soft font-mono flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto no-scrollbar py-0.5">
+            <template v-for="(crumb, i) in breadcrumbs" :key="crumb.path">
+              <span v-if="shouldShowBreadcrumbSeparator(breadcrumbs, i)" class="text-fg-muted shrink-0">/</span>
+              <button type="button" class="px-1 rounded border border-transparent hover:text-action-soft whitespace-nowrap shrink-0 transition-colors" :class="dnd.zoneClass('crumb', 'crumb:' + crumb.path)" @click="goPath(crumb.path)" @dragover="dnd.onZoneDragOver({ kind: 'crumb', key: 'crumb:' + crumb.path, path: crumb.path, target: activeTarget }, $event)" @dragleave="dnd.onZoneDragLeave('crumb:' + crumb.path, $event)" @drop="dnd.onZoneDrop({ kind: 'crumb', key: 'crumb:' + crumb.path, path: crumb.path, target: activeTarget }, $event)">{{ crumb.name }}</button>
+            </template>
+          </div>
+          <button type="button" class="btn btn-ghost p-0.5 text-fg-muted hover:text-action-soft shrink-0" title="手动输入路径跳转" aria-label="手动输入路径" @click="startEditPath()">
             <AppIcon name="edit" :size="12" />
           </button>
         </div>
@@ -1480,11 +1509,19 @@ export default defineComponent({
         :syncing="favoritesSyncing"
         :current-path="currentPath"
         :disabled="virtualRoot || loading"
+        :drop-zone-class="favDropClass"
         @navigate="navigateFavorite($event)"
         @rename="renameFavoritePath($event)"
         @remove="removeFavoritePath($event)"
         @move="moveFavoritePath($event)"
         @pin="pinFavoritePath($event)"
+        @reorder="reorderFavoritePath($event)"
+        @set-group="setFavoriteGroupPath($event)"
+        @rename-group="renameFavoriteGroupName($event)"
+        @dissolve-group="dissolveFavoriteGroupName($event)"
+        @fav-dragover="(fav, ev) => dnd.onZoneDragOver({ kind: 'favorite', key: 'favorite:' + fav.path, path: fav.path, target: activeTarget }, ev)"
+        @fav-dragleave="(fav, ev) => dnd.onZoneDragLeave('favorite:' + fav.path, ev)"
+        @fav-drop="(fav, ev) => dnd.onZoneDrop({ kind: 'favorite', key: 'favorite:' + fav.path, path: fav.path, target: activeTarget }, ev)"
       />
       </div>
 
@@ -1500,6 +1537,10 @@ export default defineComponent({
           @remove="removeFavoritePath($event)"
           @move="moveFavoritePath($event)"
           @pin="pinFavoritePath($event)"
+          @reorder="reorderFavoritePath($event)"
+          @set-group="setFavoriteGroupPath($event)"
+          @rename-group="renameFavoriteGroupName($event)"
+          @dissolve-group="dissolveFavoriteGroupName($event)"
         />
 
         <div class="rounded-lg border border-line-subtle bg-surface-1/75 overflow-hidden" data-testid="files-mobile-more-card">
@@ -1686,8 +1727,10 @@ export default defineComponent({
         @clear-clipboard="clearFilesClipboard()"
       />
 
-      <div ref="listViewportRef" class="panel list-viewport md:overflow-x-auto md:pb-0 transition-colors" :class="dragOver ? '!border-action ring-2 ring-action/30 bg-action/5' : ''" @scroll="onListScroll($event)" @dragover="onDragOver($event)" @dragleave="onDragLeave()" @drop="onDrop($event)">
-        <div v-if="dragOver" class="px-4 py-2 text-xs text-action-soft border-b border-action/30 bg-action/10 text-center font-medium">松开鼠标上传到 {{ currentPath }}</div>
+      <Teleport to="body">
+        <div v-if="activeZone && dragBannerText" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-toast pointer-events-none panel px-4 py-2 text-xs text-center font-medium shadow-2xl whitespace-nowrap max-w-[90vw] truncate" :class="activeZone.allowed ? 'text-action-soft !border-action/50 bg-surface-1' : 'text-danger !border-danger/50 bg-surface-1'" data-testid="files-drag-banner">{{ dragBannerText }}</div>
+      </Teleport>
+      <div ref="listViewportRef" class="panel list-viewport md:overflow-x-auto md:pb-0 transition-colors" :class="dragOver ? '!border-action ring-2 ring-action/30 bg-action/5' : ''" @scroll="onListScroll($event)" @dragenter="onDragEnter($event)" @dragover="onDragOver($event)" @dragleave="onDragLeave($event)" @drop="onDrop($event)">
         <table class="hidden md:table data-table min-w-[48rem]">
           <thead><tr>
             <th class="w-8 pr-0"><input v-if="!virtualRoot" type="checkbox" class="accent-action" :checked="allFilteredSelected" aria-label="全选" @change="toggleSelectAll()" /></th>
@@ -1702,10 +1745,16 @@ export default defineComponent({
             <tr v-for="entry in visibleEntries" :key="entry.path"
                 :data-entry-name="entry.name"
                 :style="{ height: rowHeight + 'px' }"
+                :draggable="!virtualRoot"
                 class="transition cursor-pointer"
-                :class="focusedItem === entry.name ? 'bg-action/15 ring-1 ring-action-focus shadow-sm' : (isSelected(entry.path) ? 'bg-action/10' : 'hover:bg-action/5')"
+                :class="[focusedItem === entry.name ? 'bg-action/15 ring-1 ring-action-focus shadow-sm' : (isSelected(entry.path) ? 'bg-action/10' : 'hover:bg-action/5'), entry.isDirectory ? dnd.zoneClass('folder', 'folder:' + entry.path) : '']"
                 @click="openEntry(entry)"
-                @contextmenu.prevent="!virtualRoot && toggleRowMenu(entry, $event)">
+                @contextmenu.prevent="!virtualRoot && toggleRowMenu(entry, $event)"
+                @dragstart="dnd.onRowDragStart(entry, $event)"
+                @dragend="dnd.onRowDragEnd()"
+                @dragover="entry.isDirectory && dnd.onZoneDragOver({ kind: 'folder', key: 'folder:' + entry.path, path: entry.path, target: activeTarget }, $event)"
+                @dragleave="entry.isDirectory && dnd.onZoneDragLeave('folder:' + entry.path, $event)"
+                @drop="entry.isDirectory && dnd.onZoneDrop({ kind: 'folder', key: 'folder:' + entry.path, path: entry.path, target: activeTarget }, $event)">
               <td class="w-8 pr-0" @click.stop>
                 <input v-if="!virtualRoot" type="checkbox" class="accent-action cursor-pointer" :checked="isSelected(entry.path)" :aria-label="'选择 ' + entry.name" @change="toggleSelect(entry, $event.target.checked)" />
               </td>
@@ -1787,6 +1836,7 @@ export default defineComponent({
               <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" :disabled="isReadOnly" @click="openOpsModal('link', [entry])">链接</button>
               <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" :disabled="isReadOnly" @click="compressSelected(entry)">压缩</button>
               <button v-if="!virtualRoot && isArchiveEntry(entry)" type="button" class="btn btn-xs btn-primary hit-target" :disabled="isReadOnly" @click="openOpsModal('extract', [entry])">解压</button>
+              <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" @click="openProperties(entry)">属性</button>
               <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" :disabled="isReadOnly" @click="renameEntry(entry)">重命名</button>
               <button v-if="!virtualRoot" type="button" class="btn btn-xs btn-danger hit-target" :disabled="isReadOnly" @click="removeEntry(entry)">删除</button>
             </div>
@@ -1881,6 +1931,7 @@ export default defineComponent({
         @link="openOpsModal('link', [$event])"
         @compress="compressSelected($event)"
         @extract="openOpsModal('extract', [$event])"
+        @properties="openProperties($event)"
         @rename="renameEntry($event)"
         @remove="removeEntry($event)"
       />
@@ -1891,6 +1942,7 @@ export default defineComponent({
         :target="activeTarget"
         :current-path="currentPath"
         :items="opsModal.items"
+        :favorites="favorites"
         :conflict="fileConflict"
         :busy="fileOpsBusy"
         @close="closeOpsModal()"
@@ -1899,6 +1951,16 @@ export default defineComponent({
         @extract="onExtractSubmitted($event)"
         @compress="onCompressSubmitted($event)"
         @resolve-conflict="resolveConflictChoice($event)"
+      />
+
+      <FilePropertiesModal
+        :show="propertiesModal.show"
+        :entry="propertiesModal.entry"
+        :target="activeTarget"
+        :is-read-only="isReadOnly"
+        @close="closeProperties()"
+        @updated="load()"
+        @open-disk-explorer="openDiskExplorer($event)"
       />
 
       <input type="file" multiple ref="uploadInput" class="hidden" @change="onUpload($event)" />

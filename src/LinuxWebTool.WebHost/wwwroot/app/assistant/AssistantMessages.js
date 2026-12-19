@@ -17,6 +17,7 @@ export default defineComponent({
     editingId: { type: [Number, String], default: null },
     editText: { type: String, default: '' },
     clientId: { type: String, default: '' },
+    mode: { type: String, default: 'read_only' },
   },
   emits: ['edit-start', 'edit-input', 'edit-save', 'edit-cancel', 'retry', 'preset', 'preview-image'],
   setup(props, { emit }) {
@@ -83,10 +84,15 @@ export default defineComponent({
     }
 
     const hasMessages = computed(() => props.messages.length > 0);
+    const emptyHint = computed(() => {
+      if (props.mode === 'auto_approve') return '暂无消息。当前无限制模式，权限内操作将自动放行（R4 仍禁止）。';
+      if (props.mode === 'read_write') return '暂无消息。当前读写模式，可让助手查看或操作页面（写操作前需确认）。';
+      return '暂无消息。当前只读模式，可让助手查看当前路由、快照并引导操作。';
+    });
     onUnmounted(() => { if (copiedTimer !== null) clearTimeout(copiedTimer); });
 
     return {
-      copiedId, scrollEl, hasMessages, markCopied, copyMessage, onListClick, onScroll, isEditing,
+      copiedId, scrollEl, hasMessages, emptyHint, markCopied, copyMessage, onListClick, onScroll, isEditing,
       renderMarkdown, formatBytes, presets: ASSISTANT_PRESETS,
       thumbOf: (att) => resolveLightboxSrc(att, props.clientId),
       previewMsgImage: (msg, att) => {
@@ -102,7 +108,7 @@ export default defineComponent({
   template: `
     <div ref="scrollEl" class="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden list-viewport px-3 py-2" style="max-height: none" role="log" aria-live="polite" @scroll="onScroll" @click="onListClick($event)">
       <div v-if="!hasMessages" class="flex flex-col items-center gap-3 py-6">
-        <p class="text-xs text-fg-muted text-center">暂无消息。默认只读模式，可让助手查看当前路由、快照并引导操作。</p>
+        <p class="text-xs text-fg-muted text-center">{{ emptyHint }}</p>
         <div class="grid grid-cols-1 gap-1.5 w-full max-w-xs" aria-label="快捷预设">
           <button v-for="preset in presets" :key="preset.id" type="button" class="btn btn-xs justify-start text-left min-w-0" :title="preset.prompt" :aria-label="preset.label" @click="applyPreset(preset.prompt)">{{ preset.label }}</button>
         </div>

@@ -85,9 +85,9 @@ export default defineComponent({
   template: `
     <Teleport to="body">
       <section v-if="open" :class="[layoutClass, 'flex flex-col panel-raised bg-surface-1 border border-line-strong shadow-2xl overflow-hidden']" :style="panelStyle" :data-fullscreen-overlay="fullscreen ? 'true' : undefined" :data-layout="layout" data-assistant-panel="true" role="dialog" aria-modal="false" aria-label="UI 通用助手">
-        <div v-if="!fullscreen" class="hidden md:block absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-action/20" role="separator" aria-orientation="vertical" aria-label="调整助手面板宽度" tabindex="0" @pointerdown.prevent="startResize" @keydown="onResizeKeydown"></div>
-        <div v-if="layout === 'float'" class="hidden md:block absolute left-0 right-0 top-0 h-1.5 cursor-ns-resize hover:bg-action/20" role="separator" aria-orientation="horizontal" aria-label="调整助手面板高度" tabindex="0" @pointerdown.prevent="startHeightResize" @keydown="onHeightResizeKeydown"></div>
-        <header class="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-2 border-b border-line-subtle bg-surface-2 min-w-0 overflow-hidden" data-assistant-panel="true" data-assistant-header="true">
+        <div v-if="!fullscreen" class="hidden md:block absolute left-0 top-0 bottom-0 w-2 z-10 touch-none cursor-ew-resize hover:bg-action/20" role="separator" aria-orientation="vertical" aria-label="调整助手面板宽度" tabindex="0" @pointerdown.prevent="startResize" @keydown="onResizeKeydown"></div>
+        <div v-if="layout === 'float'" class="hidden md:block absolute left-0 right-0 top-0 h-2 z-10 touch-none cursor-ns-resize hover:bg-action/20" role="separator" aria-orientation="horizontal" aria-label="调整助手面板高度" tabindex="0" @pointerdown.prevent="startHeightResize" @keydown="onHeightResizeKeydown"></div>
+        <header class="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-2 border-b border-line-subtle bg-surface-2 min-w-0 overflow-hidden select-none" :class="layout === 'float' ? (dragging ? 'cursor-grabbing touch-none' : 'cursor-grab touch-none') : ''" :title="layout === 'float' ? '拖拽可自由移动 · 双击还原位置' : ''" data-assistant-panel="true" data-assistant-header="true" @pointerdown="startMove($event)" @dblclick="resetPosition($event)">
           <div class="flex items-center gap-1.5 min-w-0 flex-1">
             <AppIcon name="bot" :size="16" class="shrink-0" />
             <span class="text-sm font-semibold text-fg-primary truncate min-w-0">UI 通用助手</span>
@@ -97,9 +97,9 @@ export default defineComponent({
           </div>
           <div class="flex items-center gap-1 shrink-0">
             <div class="hidden sm:flex items-center rounded border border-line-subtle overflow-hidden" role="group" aria-label="面板布局" data-assistant-layout-switch="true">
-              <button type="button" class="px-1.5 py-0.5 text-xs" :class="layout === 'float' ? 'bg-action/20 text-action' : 'text-fg-secondary'" :aria-pressed="layout === 'float'" aria-label="浮窗模式" title="浮窗" @click="setLayout('float')">浮</button>
-              <button type="button" class="px-1.5 py-0.5 text-xs" :class="layout === 'dock' ? 'bg-action/20 text-action' : 'text-fg-secondary'" :aria-pressed="layout === 'dock'" aria-label="右侧停靠抽屉" title="右侧停靠" @click="setLayout('dock')">停</button>
-              <button type="button" class="px-1.5 py-0.5 text-xs" :class="layout === 'fullscreen' ? 'bg-action/20 text-action' : 'text-fg-secondary'" :aria-pressed="layout === 'fullscreen'" aria-label="全屏面板" title="全屏" @click="setLayout('fullscreen')">全</button>
+              <button type="button" class="shrink-0 whitespace-nowrap leading-none px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-action-focus" :class="layout === 'float' ? 'bg-action/20 text-action font-medium' : 'text-fg-secondary hover:text-fg-primary'" :aria-pressed="layout === 'float'" aria-label="浮窗模式" title="浮窗" @click="setLayout('float')">浮</button>
+              <button type="button" class="shrink-0 whitespace-nowrap leading-none px-2 py-1 text-xs border-l border-line-subtle focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-action-focus" :class="layout === 'dock' ? 'bg-action/20 text-action font-medium' : 'text-fg-secondary hover:text-fg-primary'" :aria-pressed="layout === 'dock'" aria-label="右侧停靠抽屉" title="右侧停靠" @click="setLayout('dock')">停</button>
+              <button type="button" class="shrink-0 whitespace-nowrap leading-none px-2 py-1 text-xs border-l border-line-subtle focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-action-focus" :class="layout === 'fullscreen' ? 'bg-action/20 text-action font-medium' : 'text-fg-secondary hover:text-fg-primary'" :aria-pressed="layout === 'fullscreen'" aria-label="全屏面板" title="全屏" @click="setLayout('fullscreen')">全</button>
             </div>
             <button type="button" class="btn btn-xs" aria-label="历史会话" title="历史会话" @click="toggleHistory()"><AppIcon name="clock" :size="14" /></button>
             <button type="button" class="btn btn-xs" aria-label="新建对话" title="新建/清空会话" :disabled="connecting" @click="newConversation()"><AppIcon name="plus" :size="14" /></button>
@@ -131,7 +131,7 @@ export default defineComponent({
           <button type="button" class="btn btn-xs shrink-0" aria-label="关闭提示" @click="noticeText = ''">✕</button>
         </div>
         <AssistantContextBar :usage="contextUsage" :busy="busy" :compacting="compacting" :can-compact="canCompact" @compact="compactContext" />
-        <AssistantMessages :messages="messages" :busy="busy" :editing-id="editingId" :edit-text="editText" :client-id="clientId" @edit-start="startEdit" @edit-input="editText = $event" @edit-save="saveEdit" @edit-cancel="cancelEdit" @retry="retryMessage" @preset="applyPreset" @preview-image="openPreview" />
+        <AssistantMessages :messages="messages" :busy="busy" :editing-id="editingId" :edit-text="editText" :client-id="clientId" :mode="mode" @edit-start="startEdit" @edit-input="editText = $event" @edit-save="saveEdit" @edit-cancel="cancelEdit" @retry="retryMessage" @preset="applyPreset" @preview-image="openPreview" />
         <AssistantComposer v-model="input" :disabled="connecting" :busy="busy" :mode="mode" :queue="queuedMessages" :attachments="pendingAttachments" :uploading="attachmentUploading" :client-id="clientId" @send="send" @remove-queued="removeQueued" @clear-queue="clearQueue" @add-files="addAttachmentFiles" @remove-attachment="removeAttachment" @capture-screen="captureScreenshot" @add-site-file="addSiteFile" @preview-image="openPreview" />
         <AssistantHistory :open="historyOpen" :items="historyItems" :loading="historyLoading" :current-session-id="sessionId" @close="historyOpen = false" @refresh="refreshHistory" @select="selectHistory" />
       </section>

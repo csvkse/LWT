@@ -305,11 +305,11 @@ func (e *Engine) persistTranscriptMessage(sess *session.Session, msg provider.Me
 	})
 }
 
-func (e *Engine) persistTurnUsage(sess *session.Session, u provider.Usage) {
+func (e *Engine) persistTurnUsage(sess *session.Session, u provider.Usage, lastPrompt, lastCompletion int) {
 	if e.transcript == nil || sess == nil {
 		return
 	}
-	if u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 {
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 && lastPrompt == 0 && lastCompletion == 0 {
 		return
 	}
 	total := u.TotalTokens
@@ -323,7 +323,28 @@ func (e *Engine) persistTurnUsage(sess *session.Session, u provider.Usage) {
 	acc.PromptTokens += u.PromptTokens
 	acc.CompletionTokens += u.CompletionTokens
 	acc.TotalTokens += total
+	if lastPrompt > 0 {
+		acc.LastPromptTokens = lastPrompt
+		acc.LastCompletionTokens = lastCompletion
+	}
 	_ = e.transcript.RecordUsage(sess.ID, acc)
+}
+
+func (e *Engine) clearPersistedLastUsage(sessionID string) {
+	if e.transcript == nil || sessionID == "" {
+		return
+	}
+	existing, ok := e.transcript.Get(sessionID)
+	if !ok || existing.Usage == nil {
+		return
+	}
+	if existing.Usage.LastPromptTokens == 0 && existing.Usage.LastCompletionTokens == 0 {
+		return
+	}
+	acc := *existing.Usage
+	acc.LastPromptTokens = 0
+	acc.LastCompletionTokens = 0
+	_ = e.transcript.RecordUsage(sessionID, acc)
 }
 
 func (e *Engine) budgetFor(cfg store.Config) compact.Budget {
@@ -464,6 +485,7 @@ func (e *Engine) runCompact(ctx context.Context, sess *session.Session, run *run
 	run.mu.Unlock()
 	if e.transcript != nil {
 		_ = e.transcript.Snapshot(sess.ID, res.History, res.Summary, res.SummaryID, now)
+		e.clearPersistedLastUsage(sess.ID)
 	}
 	e.recordMessage(sess, history.Record{
 		Kind: "summary", Content: res.Summary, SummaryID: res.SummaryID, Strategy: res.Strategy,
@@ -693,6 +715,7 @@ func (e *Engine) Rewind(sess *session.Session, clientID string, keepUserTurns in
 	run.mu.Unlock()
 	if e.transcript != nil {
 		_ = e.transcript.Snapshot(sess.ID, next, summary, summaryID, compactedAt)
+		e.clearPersistedLastUsage(sess.ID)
 	}
 	cfg := e.opts.Store.Config()
 	e.auditWith(sess, clientID, "context_rewind", policy.Risk(""), "", "", "ok", 0, "", "", fmt.Sprintf(`{"keptTurns":%d,"removedTurns":%d}`, keepUserTurns, total-keepUserTurns), string(sess.GetMode()))
@@ -759,9 +782,9 @@ func (e *Engine) hydrateRun(sess *session.Session, msgs []provider.Message, summ
 	run.summary = summary
 	run.summaryID = summaryID
 	run.lastCompactedAt = compactedAt
-	if usage != nil {
-		run.lastPromptTokens = usage.PromptTokens
-		run.lastCompletionTokens = usage.CompletionTokens
+	if usage != nil && usage.LastPromptTokens > 0 {
+		run.lastPromptTokens = usage.LastPromptTokens
+		run.lastCompletionTokens = usage.LastCompletionTokens
 	} else {
 		run.lastPromptTokens = 0
 		run.lastCompletionTokens = 0

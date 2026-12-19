@@ -16,9 +16,10 @@
 
 const net = require('node:net');
 const dns = require('node:dns');
+const os = require('node:os');
 
 const DEFAULT_ADMIN_PORTS = [5270, 5271, 5272];
-const DEFAULT_PLUGIN_PORTS = [18098, 18099];
+const DEFAULT_PLUGIN_PORTS = [18091, 18098, 18099];
 
 class EgressError extends Error {
   constructor(code, status, message, details) {
@@ -169,7 +170,52 @@ function isBlockedPublicIPv6(groups) {
   if ((groups[0] & 0xff00) === 0xff00) return true;
   // 2001:db8::/32 documentation
   if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true;
+  // 2002::/16 6to4 (can embed private IPv4)
+  if (groups[0] === 0x2002) return true;
+  // 2001:0000::/32 Teredo (can embed private IPv4)
+  if (groups[0] === 0x2001 && groups[1] === 0x0000) return true;
+  // 64:ff9b::/96 NAT64 well-known prefix (can embed private IPv4)
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) return true;
+  // 64:ff9b:1::/48 NAT64 local-use prefix
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) return true;
+  // 100::/64 discard-only
+  if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true;
+  // 2001:2::/48 benchmarking
+  if (groups[0] === 0x2001 && groups[1] === 0x0002 && groups[2] === 0) return true;
   return false;
+}
+
+function isMetadataIp(address) {
+  const raw = normalizeHost(address);
+  if (net.isIPv4(raw)) return raw === '169.254.169.254';
+  if (net.isIPv6(raw)) {
+    const groups = parseIPv6(raw);
+    if (!groups) return false;
+    const mapped = ipv6ToIPv4(groups);
+    if (mapped) {
+      return mapped[0] === 169 && mapped[1] === 254 && mapped[2] === 169 && mapped[3] === 254;
+    }
+    // AWS EC2 IPv6 IMDS fd00:ec2::254
+    return groups[0] === 0xfd00 && groups[1] === 0x0ec2
+      && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0 && groups[6] === 0
+      && groups[7] === 0x0254;
+  }
+  return false;
+}
+
+function collectLocalAddresses() {
+  const set = new Set();
+  try {
+    const interfaces = os.networkInterfaces();
+    for (const name of Object.keys(interfaces || {})) {
+      for (const info of interfaces[name] || []) {
+        if (!info || !info.address) continue;
+        const addr = normalizeHost(info.address);
+        if (addr) set.add(addr);
+      }
+    }
+  } catch { /* best effort */ }
+  return set;
 }
 
 /**
@@ -268,12 +314,113 @@ class EgressGuard {
   constructor(opts) {
     const options = opts || {};
     this.resolve = typeof options.resolve === 'function' ? options.resolve : defaultResolve;
+    this.dnsCacheTtlMs = Number.isFinite(options.dnsCacheTtlMs)
+      ? Math.max(0, options.dnsCacheTtlMs)
+      : (typeof options.resolve === 'function' ? 0 : 30000);
+    this.dnsCacheMax = Number.isFinite(options.dnsCacheMax) && options.dnsCacheMax > 0
+      ? Math.floor(options.dnsCacheMax)
+      : 512;
+    this.dnsCache = new Map();
     this.sites = options.sites || [];
     const adminPorts = Array.isArray(options.adminPorts) ? options.adminPorts : DEFAULT_ADMIN_PORTS;
     const pluginPorts = Array.isArray(options.pluginPorts) ? options.pluginPorts : DEFAULT_PLUGIN_PORTS;
     this.blockedLoopbackPorts = new Set(
       [...adminPorts, ...pluginPorts].map((port) => Number(port)).filter((port) => Number.isInteger(port) && port > 0)
     );
+    this.localAddresses = options.localAddresses || null;
+    this._customAllowAllPublic = typeof options.allowAllPublicHosts === 'function';
+    this.allowAllPublicHosts = this._customAllowAllPublic
+      ? options.allowAllPublicHosts
+      : () => false;
+  }
+
+  getLocalAddresses() {
+    if (typeof this.localAddresses === 'function') {
+      const value = this.localAddresses();
+      return value instanceof Set ? value : new Set(Array.isArray(value) ? value.map(normalizeHost) : []);
+    }
+    if (Array.isArray(this.localAddresses)) {
+      return new Set(this.localAddresses.map(normalizeHost));
+    }
+    return collectLocalAddresses();
+  }
+
+  isSelfAddress(address, host) {
+    const normalizedAddr = normalizeHost(address);
+    const normalizedHost = normalizeHost(host);
+    if (normalizedHost === 'localhost' || normalizedHost.endsWith('.localhost')
+      || normalizedHost === '0.0.0.0' || normalizedHost === '::') {
+      return true;
+    }
+    const info = classifyIp(normalizedAddr);
+    if (info.loopback) return true;
+    if (normalizedAddr === '0.0.0.0' || normalizedAddr === '::') return true;
+    const locals = this.getLocalAddresses();
+    if (locals.has(normalizedAddr)) return true;
+    // Handle IPv4-mapped IPv6 matching a local IPv4 address.
+    if (net.isIPv6(normalizedAddr)) {
+      const groups = parseIPv6(normalizedAddr);
+      const mapped = groups ? ipv6ToIPv4(groups) : null;
+      if (mapped && locals.has(mapped.join('.'))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Synchronous validation for operator-configured upstreamProxyUrl.
+   * Rejects metadata hosts/IPs and self-loop/host-NIC admin or plugin ports
+   * without requiring external DNS resolution.
+   */
+  checkUpstreamProxySync(proxyUrl) {
+    if (!proxyUrl || typeof proxyUrl !== 'string' || !proxyUrl.trim()) return { ok: true };
+    let parsed;
+    try {
+      parsed = new URL(proxyUrl.trim());
+    } catch {
+      throw new EgressError('invalid_proxy', 400, 'upstreamProxyUrl must be a valid URL');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new EgressError('invalid_proxy', 400, 'upstreamProxyUrl must use http or https');
+    }
+    if (parsed.username || parsed.password) {
+      throw new EgressError('invalid_proxy', 400, 'upstreamProxyUrl must not contain credentials');
+    }
+    const host = normalizeHost(parsed.hostname);
+    const port = parsed.port ? Number(parsed.port) : (parsed.protocol === 'https:' ? 443 : 80);
+    if (isMetadataHost(host) || isMetadataIp(host)) {
+      throw new EgressError('upstream_proxy_blocked', 400, 'upstreamProxyUrl must not target cloud metadata endpoints', { host, port });
+    }
+    const isLoopbackName = host === 'localhost' || host.endsWith('.localhost') || host === '0.0.0.0' || host === '::';
+    if ((isLoopbackName || (net.isIP(host) && this.isSelfAddress(host, host))) && this.blockedLoopbackPorts.has(port)) {
+      throw new EgressError('upstream_proxy_blocked', 400, 'upstreamProxyUrl must not target LWT management or plugin ports', { host, port });
+    }
+    return { ok: true, host, port, url: parsed };
+  }
+
+  /**
+   * Post-DNS validation for upstreamProxyUrl before opening a tunnel/request.
+   */
+  async checkUpstreamProxy(proxyUrl) {
+    const sync = this.checkUpstreamProxySync(proxyUrl);
+    if (!sync.url) return sync;
+    const entries = await this.resolveHost(sync.host);
+    for (const entry of entries) {
+      if (isMetadataIp(entry.address)) {
+        throw new EgressError('upstream_proxy_blocked', 403, 'upstreamProxyUrl resolves to a cloud metadata endpoint', {
+          host: sync.host,
+          address: entry.address,
+          port: sync.port
+        });
+      }
+      if (this.isSelfAddress(entry.address, sync.host) && this.blockedLoopbackPorts.has(sync.port)) {
+        throw new EgressError('upstream_proxy_blocked', 403, 'upstreamProxyUrl resolves to a blocked LWT management or plugin port', {
+          host: sync.host,
+          address: entry.address,
+          port: sync.port
+        });
+      }
+    }
+    return { ...sync, entries, address: entries[0].address, family: entries[0].family };
   }
 
   getSites() {
@@ -312,6 +459,13 @@ class EgressGuard {
     if (literalFamily) {
       return [{ address: host, family: literalFamily }];
     }
+    if (this.dnsCacheTtlMs > 0) {
+      const cached = this.dnsCache.get(host);
+      if (cached && cached.expiresAtMs > Date.now()) {
+        return cached.entries;
+      }
+      if (cached) this.dnsCache.delete(host);
+    }
     let result;
     try {
       result = await Promise.resolve(this.resolve(host));
@@ -324,6 +478,13 @@ class EgressGuard {
     const entries = normalizeResolvedEntries(result);
     if (entries.length === 0) {
       throw new EgressError('dns_failed', 502, `DNS resolution returned no addresses for ${host}`, { host });
+    }
+    if (this.dnsCacheTtlMs > 0) {
+      if (this.dnsCache.size >= this.dnsCacheMax) {
+        const oldest = this.dnsCache.keys().next().value;
+        if (oldest !== undefined) this.dnsCache.delete(oldest);
+      }
+      this.dnsCache.set(host, { entries, expiresAtMs: Date.now() + this.dnsCacheTtlMs });
     }
     return entries;
   }
@@ -348,37 +509,68 @@ class EgressGuard {
       throw new EgressError('site_not_allowed', 403, 'target host is not in the site whitelist', { host });
     }
 
+    let debugPublicOverride = false;
     if (!this.isAllowedForSite(site, host)) {
-      const sites = Array.isArray(ctx.sites) ? ctx.sites : this.getSites();
-      const candidate = sites.find((item) => item
-        && item.enabled !== false
-        && item.siteId !== site.siteId
-        && hostMatchesSite(item, host));
-      if (candidate) {
-        throw new EgressError('target_switch_required', 409, 'target belongs to another whitelisted site', {
-          host,
-          targetSiteId: candidate.siteId,
-          targetSiteName: candidate.name || candidate.siteId
-        });
+      if (this.allowAllPublicHosts()) {
+        // Unrestricted debug mode ONLY relaxes domain matching for strictly
+        // public IPs; private/loopback/metadata/self-loop checks below STILL apply.
+        debugPublicOverride = true;
+      } else {
+        const sites = Array.isArray(ctx.sites) ? ctx.sites : this.getSites();
+        const candidate = sites.find((item) => item
+          && item.enabled !== false
+          && item.siteId !== site.siteId
+          && hostMatchesSite(item, host));
+        if (candidate) {
+          throw new EgressError('target_switch_required', 409, 'target belongs to another whitelisted site', {
+            host,
+            targetSiteId: candidate.siteId,
+            targetSiteName: candidate.name || candidate.siteId
+          });
+        }
+        throw new EgressError('site_not_allowed', 403, 'target host is not in the site whitelist', { host });
       }
-      throw new EgressError('site_not_allowed', 403, 'target host is not in the site whitelist', { host });
     }
 
     const egressMode = ctx.egressMode || site.egressMode || 'public-only';
-    if (egressMode === 'public-only' && isMetadataHost(host)) {
+    if (isMetadataHost(host)) {
       throw new EgressError('blocked_ip', 403, 'cloud metadata host is blocked', { host });
     }
 
-    const entries = await this.resolveHost(host);
     const port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80);
-    const isLoopbackName = host === 'localhost' || host.endsWith('.localhost') || host === '0.0.0.0' || host === '::';
+
+    // When a validated upstream HTTP(S) proxy is active, let the proxy resolve
+    // domain names remotely so local DNS pollution (e.g. 2001::1) does not block
+    // legitimate public sites. Literal IPs and metadata hosts are STILL checked here.
+    if (ctx.useUpstreamProxy === true && !net.isIP(host)) {
+      return {
+        ok: true,
+        url,
+        hostname: host,
+        host,
+        port,
+        protocol: url.protocol,
+        egressMode,
+        debugPublicOverride,
+        remoteDns: true,
+        addresses: [],
+        entries: [],
+        address: '',
+        family: 0
+      };
+    }
+
+    const entries = await this.resolveHost(host);
 
     for (const entry of entries) {
       const info = classifyIp(entry.address);
       if (info.version === null) {
         throw new EgressError('blocked_ip', 403, 'resolved address is not a valid IP', { host, address: entry.address });
       }
-      if (egressMode === 'public-only') {
+      if (isMetadataIp(entry.address)) {
+        throw new EgressError('blocked_ip', 403, 'cloud metadata address is blocked', { host, address: entry.address });
+      }
+      if (egressMode === 'public-only' || debugPublicOverride) {
         if (info.blockedPublic) {
           throw new EgressError('blocked_ip', 403, 'resolved address is not a public IP', {
             host,
@@ -387,8 +579,9 @@ class EgressGuard {
         }
       } else {
         // internal-allow: private/loopback is permitted, but LWT's own admin
-        // and plugin ports must never be reachable through the proxy.
-        if ((info.loopback || isLoopbackName) && this.blockedLoopbackPorts.has(port)) {
+        // and plugin ports must never be reachable through the proxy (neither
+        // on loopback nor on the host's own network interface addresses).
+        if (this.isSelfAddress(entry.address, host) && this.blockedLoopbackPorts.has(port)) {
           throw new EgressError('self_loop_blocked', 403, 'LWT self-loop management port is blocked', {
             host,
             address: entry.address,
@@ -406,6 +599,7 @@ class EgressGuard {
       port,
       protocol: url.protocol,
       egressMode,
+      debugPublicOverride,
       addresses: entries.map((entry) => entry.address),
       entries,
       address: entries[0].address,
@@ -427,6 +621,8 @@ module.exports = {
   classifyIp,
   isPrivateIp,
   isMetadataHost,
+  isMetadataIp,
+  collectLocalAddresses,
   parseIPv4,
   parseIPv6,
   DEFAULT_ADMIN_PORTS,

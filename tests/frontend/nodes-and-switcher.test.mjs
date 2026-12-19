@@ -39,12 +39,13 @@ async function loadClient(fetchImpl, notices = []) {
     }, context);
     if (specifier.endsWith('requestErrors.js')) return syntheticModule('requestErrors', {
       describeApiError: (data, status) => data?.message || `请求失败（${status}）`,
-      describeRemoteProxyFailure: (node, status, data, fallback) => [502, 503, 504].includes(status) ? `远程节点「${node?.name || node?.id}」不可达或转发超时（HTTP ${status}），请在顶栏点击「切回本机」恢复本机操作` : (status === 404 && /远程节点不存在/.test(data?.message || '') ? `远程节点「${node?.name || node?.id}」不存在或已被删除，请在顶栏点击「切回本机」恢复本机操作` : fallback),
+      describeRemoteProxyFailure: (node, status, data, fallback) => [502, 503, 504].includes(status) ? `远程节点「${node?.name || node?.id}」暂不可达（可能正在热更新、重启或转发超时，HTTP ${status}），请稍后重试，或点击顶部提醒条「切回本机」` : (status === 404 && /远程节点不存在/.test(data?.message || '') ? `远程节点「${node?.name || node?.id}」不存在或已被删除，请点击顶部提醒条「切回本机」恢复本机操作` : fallback),
       isNodeMissingResponse: (status, data) => status === 404 && /远程节点不存在/.test(data?.message || ''),
       localizeErrorPayload: data => data,
     }, context);
     if (specifier.endsWith('terminalLocation.js')) return syntheticModule('terminalLocation', {
       normalizeTerminalTarget: (target) => String(target || 'container').trim() || 'container',
+      sanitizeRestoredTerminalDirectory: (p) => String(p || ''),
     }, context);
     if (specifier.endsWith('auth.js')) return syntheticModule('auth', { auth: { token: '' } }, context);
     return syntheticModule('toast', { toast: { error: (message) => notices.push(message) } }, context);
@@ -81,23 +82,26 @@ test('NODES-PATH-01: 远程节点路径重写、Local-Only 白名单与防二次
   }
 });
 
-test('NODES-WS-01: 终端与远程主机 WebSocket URL 随当前节点透明经代理转发', () => {
+test('NODES-WS-01: 终端与远程主机 WebSocket URL 随当前节点透明经代理转发并仅在远程模式补齐主控 token', () => {
   const prevWindow = globalThis.window;
   try {
     globalThis.window = { location: { protocol: 'http:', host: 'lwt.example.com' } };
     config.setActiveNodeRoute(null);
     assert.equal(
-      config.buildActiveNodeWsUrl('/api/terminal/ws/s1?v=2&ticket=t'),
+      config.buildActiveNodeWsUrl('/api/terminal/ws/s1?v=2&ticket=t', 'jwt-hub-123'),
       'ws://lwt.example.com/api/terminal/ws/s1?v=2&ticket=t',
+      '本机直连不得把 JWT 写入 WebSocket URL',
     );
     config.setActiveNodeRoute({ id: 'node-1', name: 'Edge', endpoint: 'http://edge:5271' });
     assert.equal(
-      config.buildActiveNodeWsUrl('/api/terminal/ws/s1?v=2&ticket=t'),
-      'ws://lwt.example.com/api/Nodes/node-1/proxy/api/terminal/ws/s1?v=2&ticket=t',
+      config.buildActiveNodeWsUrl('/api/terminal/ws/s1?v=2&ticket=t', 'jwt-hub-123'),
+      'ws://lwt.example.com/api/Nodes/node-1/proxy/api/terminal/ws/s1?v=2&ticket=t&token=jwt-hub-123',
+      '远程代理 WS 握手缺 token 时必须自动补齐主控 JWT，避免 401 断开',
     );
     assert.equal(
-      config.buildActiveNodeWsUrl('/api/remote-hosts/h1/terminal/ws/s2?token=abc'),
+      config.buildActiveNodeWsUrl('/api/remote-hosts/h1/terminal/ws/s2?token=abc', 'jwt-hub-123'),
       'ws://lwt.example.com/api/Nodes/node-1/proxy/api/remote-hosts/h1/terminal/ws/s2?token=abc',
+      '已带 token 的 WS URL 不得重复拼接',
     );
   } finally {
     globalThis.window = prevWindow;
@@ -141,7 +145,7 @@ test('NODES-CLIENT-02: 远程节点 502/503/504 与节点不存在给出中文�
     config.setActiveNodeRoute({ id: 'node-1', name: 'Edge Node', endpoint: 'http://edge:5271' });
     const unavailable = await client.http('/Overview', { method: 'GET' });
     assert.equal(unavailable.ok, false);
-    assert.match(unavailable.message, /远程节点「Edge Node」不可达或转发超时（HTTP 502）/);
+    assert.match(unavailable.message, /远程节点「Edge Node」暂不可达（可能正在热更新、重启或转发超时，HTTP 502）/);
     assert.match(unavailable.message, /切回本机/);
     assert.equal(notices[0], unavailable.message);
 
@@ -222,4 +226,70 @@ test('NODES-WIRING-01: 路由、导航与顶栏切换器已接入', async () => 
   assert.match(nav, /path:\s*'\/nodes'/);
   assert.match(nav, /label:\s*'远程节点'/);
   assert.match(layout, /<NodeSwitcher\s*\/>/);
+  assert.match(layout, /<RemoteNodeBanner\b/);
+});
+
+test('NODES-BANNER-01: 远程上下文下移至 RemoteNodeBanner，NodeSwitcher 顶栏恒宽不撑爆导航', async () => {
+  const switcher = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/NodeSwitcher.js', import.meta.url), 'utf8');
+  const banner = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/RemoteNodeBanner.js', import.meta.url), 'utf8');
+  const layout = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/AppLayout.js', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(switcher, /'远程: '\s*\+/, '顶栏切换按钮不得拼接冗余远程前缀导致节点名截断');
+  assert.doesNotMatch(switcher, /class="hidden lg:inline whitespace-nowrap">切回本机/, '顶栏不得并排挂出切回本机文字按钮撑爆导航');
+  assert.match(banner, /data-testid="remote-node-banner"/);
+  assert.match(banner, /data-testid="remote-node-banner-reset"/);
+  assert.match(banner, /resetToLocal\(\)/);
+  assert.match(banner, /切回本机/);
+  assert.match(layout, /<RemoteNodeBanner v-if="showChrome" \/>/);
+  assert.doesNotMatch(layout, /<nav class="[^"]*overflow-(hidden|x-auto)/, '主导航不得裁切纵向绝对定位下拉菜单');
+});
+
+test('NODES-LOWHEIGHT-01: 低高度模式零额外高度补齐节点切换、页面标题与固定工具入口', async () => {
+  const layout = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/AppLayout.js', import.meta.url), 'utf8');
+  const drawerBar = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/MobileDrawerNodeBar.js', import.meta.url), 'utf8');
+  const palette = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/CommandPalette.js', import.meta.url), 'utf8');
+  const tray = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/GlobalTrayPopover.js', import.meta.url), 'utf8');
+  const shellCss = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/design-system/shell.css', import.meta.url), 'utf8');
+
+  assert.match(layout, /<MobileDrawerNodeBar\b/);
+  assert.match(layout, /shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b/, '抽屉标题栏必须 shrink-0 固定防滚走/压扁');
+  assert.match(layout, /flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 pb-4/, '纵向滚动须限定在抽屉菜单内容区');
+  assert.match(drawerBar, /class="shrink-0 [^"]*" data-testid="drawer-node-switcher"/, '节点切换条根节点必须 shrink-0 防止上下边框被 Flex 裁切');
+  assert.match(drawerBar, /data-testid="drawer-node-switcher"/);
+  assert.match(drawerBar, /selectLocal\(\)/);
+  assert.match(drawerBar, /selectNode\(n\)/);
+  assert.match(layout, /菜单导航<\/span>[\s\S]*?currentPageTitle/);
+  assert.match(palette, /scope = 'node'/);
+  assert.match(palette, /kind: 'node'/);
+  assert.match(palette, /refreshNodes\(/);
+  assert.match(tray, /data-tray-section="pinned-tools"/);
+  assert.match(tray, /launchPinnedTool\(/);
+  assert.match(shellCss, /\.remote-node-banner\s*>\s*div/);
+});
+
+test('NODES-TOAST-01: 远程 502 文案指向提醒条并说明热更新/重启，并发同文案 Toast 自动去重', async () => {
+  const errorsMod = await import('../../src/LinuxWebTool.WebHost/wwwroot/app/api/requestErrors.js');
+  const msg502 = errorsMod.describeRemoteProxyFailure({ name: 'prodfordev71' }, 502, null, 'fallback');
+  assert.match(msg502, /热更新|重启/);
+  assert.match(msg502, /顶部提醒条/);
+  assert.doesNotMatch(msg502, /顶栏点击/);
+
+  const toastSrc = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/store/toast.js', import.meta.url), 'utf8');
+  assert.match(toastSrc, /DEDUP_WINDOW_MS/);
+  const ctx = vm.createContext({ Date, Map, setTimeout, clearTimeout, window: { setTimeout, clearTimeout } });
+  const mod = new vm.SourceTextModule(toastSrc, { context: ctx });
+  await mod.link((spec) => {
+    if (spec === 'vue') return syntheticModule('vue', { reactive: (o) => o }, ctx);
+    throw new Error(`Unexpected import: ${spec}`);
+  });
+  await mod.evaluate();
+  const { toast, toastState } = mod.namespace;
+  toast.error(msg502);
+  toast.error(msg502);
+  toast.error(msg502);
+  assert.equal(toastState.items.length, 1, '短时间内并发相同的 502 错误只能弹 1 条 Toast');
+
+  assert.match(toastSrc, /MAX_VISIBLE_TOASTS/);
+  for (let i = 1; i <= 5; i++) toast.info(`不同提示 #${i}`);
+  assert.equal(toastState.items.length, 4, '同时展示的 Toast 数量不得超过上限 4 条');
 });

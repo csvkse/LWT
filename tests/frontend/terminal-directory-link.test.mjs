@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import {
   normalizeTerminalTarget,
   normalizeTerminalPath,
+  isRuntimeSlotPath,
+  sanitizeRestoredTerminalDirectory,
   planTerminalOpen,
 } from '../../src/LinuxWebTool.WebHost/wwwroot/app/utils/terminalLocation.js';
 
@@ -148,5 +150,58 @@ test('TLINK-06: 文件管理与终端工具栏互跳按钮统一锚定右侧、�
   // TerminalView openCurrentDirectory 必须透传 target
   assert.match(terminalView, /async function openCurrentDirectory\(\)[\s\S]*?const target = normalizeTerminalTarget\(/);
   assert.match(terminalView, /async function openCurrentDirectory\(\)[\s\S]*?params: \{ path, target \}/);
-  assert.match(terminalView, /async function openCurrentDirectory\(\)[\s\S]*?query: \{ path: result\.data\.path, target \}/);
+  assert.match(terminalView, /async function openCurrentDirectory\(\)[\s\S]*?query\s*[:=]\s*\{\s*path: result\.data\.path,\s*target\b/);
+});
+
+test('TLINK-07: 发布槽位路径识别、sessionStorage 恢复清洗与 404 重建 400 降级', async () => {
+  const slotDir = '/app/data/runtime/releases/slot-cli-20261219080908-l3-abc/bin';
+  assert.equal(isRuntimeSlotPath(slotDir), true);
+  assert.equal(isRuntimeSlotPath('/app/data/runtime/releases/slot-1/'), true);
+  assert.equal(isRuntimeSlotPath('/root'), false);
+  assert.equal(sanitizeRestoredTerminalDirectory(slotDir, 'container'), '');
+  assert.equal(sanitizeRestoredTerminalDirectory(slotDir, 'host'), slotDir);
+  assert.equal(sanitizeRestoredTerminalDirectory('/root', 'container'), '/root');
+
+  const store = new Map();
+  const context = vm.createContext({
+    sessionStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    console,
+  });
+  const locationMod = new vm.SourceTextModule(await readFile(path.join(appRoot, 'utils/terminalLocation.js'), 'utf8'), { context });
+  await locationMod.link(() => { throw new Error('terminalLocation has no dependencies'); });
+  await locationMod.evaluate();
+  const mod = new vm.SourceTextModule(await readFile(path.join(appRoot, 'api/client.js'), 'utf8'), { context });
+  const mocks = {
+    '../config.js': { LS_KEYS: { token: 't' }, getActiveNodeRoute: () => null },
+    '../store/toast.js': { toast: { error() {} } },
+    '../store/auth.js': { auth: {} },
+    '../utils/terminalLocation.js': locationMod,
+    './requestErrors.js': { describeApiError() {}, describeRemoteProxyFailure() {}, isNodeMissingResponse() { return false; }, localizeErrorPayload() {} },
+    './requestUrl.js': { buildUrl: (u) => u, isProxiedRequest: () => false },
+  };
+  await mod.link((specifier) => {
+    const values = mocks[specifier];
+    if (!values) throw new Error(`Unexpected dependency: ${specifier}`);
+    if (values === locationMod) return locationMod;
+    return new vm.SyntheticModule(Object.keys(values), function () {
+      for (const [k, v] of Object.entries(values)) this.setExport(k, v);
+    }, { context });
+  });
+  await mod.evaluate();
+
+  store.set('linuxwebtool.terminalTabs', JSON.stringify([
+    { id: 't-slot', sessionId: 's1', title: 'slot', target: 'container', workingDirectory: slotDir },
+    { id: 't-ok', sessionId: 's2', title: 'ok', target: 'container', workingDirectory: '/app' },
+  ]));
+  const restored = mod.namespace.readTerminalTabs();
+  assert.equal(restored[0].workingDirectory, undefined, '恢复时必须清洗 container 的旧槽位路径');
+  assert.equal(restored[1].workingDirectory, '/app');
+
+  const terminalView = fs.readFileSync(path.join(appRoot, 'views/TerminalView.js'), 'utf8');
+  assert.match(terminalView, /sanitizeRestoredTerminalDirectory\(tab\.workingDirectory,\s*tab\.target\)/);
+  assert.match(terminalView, /res\.status === 400 && fallbackDir/);
 });

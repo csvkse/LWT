@@ -11,7 +11,7 @@ export default defineComponent({
     virtualRoot: { type: Boolean, default: false },
     canPasteHere: { type: Boolean, default: false },
   },
-  emits: ['close', 'copy', 'cut', 'move', 'paste-into', 'link', 'compress', 'extract', 'rename', 'remove'],
+  emits: ['close', 'copy', 'cut', 'move', 'paste-into', 'link', 'compress', 'extract', 'properties', 'rename', 'remove'],
   setup(props, { emit }) {
     const menuRef = ref(null);
 
@@ -55,6 +55,8 @@ export default defineComponent({
           <div class="my-0.5 border-t border-line-subtle/60"></div>
           <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('compress')">压缩…</button>
           <button v-if="isArchive" type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-action-soft disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('extract')">解压…</button>
+          <div class="my-0.5 border-t border-line-subtle/60"></div>
+          <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary" @click="fire('properties')">属性…</button>
           <div class="my-0.5 border-t border-line-subtle/60"></div>
           <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('rename')">重命名</button>
           <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-danger/15 text-danger disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('remove')">删除</button>

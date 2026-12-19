@@ -3,8 +3,10 @@ import { useRouter } from 'vue-router';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { auth } from '../store/auth.js';
+import { activeNode, nodes, refreshNodes, resetToLocal, setActiveNode } from '../store/activeNode.js';
 import { toast } from '../store/toast.js';
 import { loadPluginPreferences, pluginPrefsStore, trackPluginUsage } from '../store/pluginPrefs.js';
+import { getShortcutHint } from '../store/shortcuts.js';
 import { PluginStateMachine } from '../utils/pluginStateMachine.js';
 import { PluginUrlResolver } from '../utils/pluginUrlResolver.js';
 import { PluginVisualAdapter } from '../utils/pluginVisualAdapter.js';
@@ -41,6 +43,7 @@ export default defineComponent({
       try {
         await Promise.all([
           loadPluginPreferences(),
+          refreshNodes({ silent: true }),
           http(API.plugins.list('all', ''), { method: 'GET' }).then((res) => {
             if (res.ok && Array.isArray(res.data)) {
               plugins.value = res.data;
@@ -122,6 +125,37 @@ export default defineComponent({
           }
         }
       }
+      items.push({
+        id: 'node:local',
+        kind: 'node',
+        section: '操作节点',
+        title: '本机节点',
+        subtitle: '当前主控实例',
+        icon: 'server',
+        badgeText: !activeNode.value ? '当前' : '',
+        badgeClass: !activeNode.value ? 'bg-success/20 text-success' : '',
+        score: -5,
+        searchText: '本机节点 local 主控 切回本机 节点'.toLowerCase(),
+        isLocal: true,
+      });
+      for (const n of nodes.value) {
+        const isCurrent = activeNode.value?.id === n.id;
+        const st = String(n.lastStatus || '').toLowerCase();
+        const stLabel = st === 'online' ? '在线' : (st === 'auth_failed' ? '鉴权失败' : (st === 'offline' ? '离线' : '未探测'));
+        items.push({
+          id: 'node:' + n.id,
+          kind: 'node',
+          section: '操作节点',
+          title: n.name || n.id,
+          subtitle: `${n.endpoint || ''} · ${stLabel}`,
+          icon: 'server',
+          badgeText: isCurrent ? '当前' : stLabel,
+          badgeClass: isCurrent ? 'bg-warning/20 text-warning' : (st === 'online' ? 'bg-success/20 text-success' : 'bg-surface-2 text-fg-muted'),
+          score: -5,
+          searchText: `节点 remote 远程 ${n.name || ''} ${n.id || ''} ${n.endpoint || ''} ${n.tags || ''}`.toLowerCase(),
+          node: n,
+        });
+      }
       return items;
     });
 
@@ -168,9 +202,10 @@ export default defineComponent({
         if (effectiveScope === 'all') {
           const allPlugins = scoped.filter((it) => it.kind === 'plugin').sort((a, b) => b.score - a.score);
           const allRoutes = scoped.filter((it) => it.kind === 'route');
-          return [...allPlugins, ...allRoutes];
+          const allNodes = scoped.filter((it) => it.kind === 'node');
+          return [...allNodes, ...allPlugins, ...allRoutes];
         }
-        if (effectiveScope === 'route') {
+        if (effectiveScope === 'route' || effectiveScope === 'node') {
           return scoped;
         }
         return scoped.sort((a, b) => b.score - a.score);
@@ -211,6 +246,17 @@ export default defineComponent({
       if (!item) return;
       if (fsmState.value === 'PLUGIN_SUB_ACTIONS') {
         item.run?.();
+        return;
+      }
+      if (item.kind === 'node') {
+        if (item.isLocal) {
+          resetToLocal();
+          toast.success('已切回本机节点');
+        } else if (item.node) {
+          setActiveNode(item.node);
+          toast.success(`已切换至远程节点「${item.node.name || item.node.id}」`);
+        }
+        emit('close');
         return;
       }
       if (item.kind === 'route') {
@@ -274,16 +320,10 @@ export default defineComponent({
       }
     }
 
-    onMounted(() => {
-      window.addEventListener('keydown', onKeyDown);
-      if (auth.token) loadSources();
-    });
+    onMounted(() => { window.addEventListener('keydown', onKeyDown); if (auth.token) loadSources(); });
     onUnmounted(() => window.removeEventListener('keydown', onKeyDown));
-
-    return {
-      inputRef, query, scope, selectedIndex, loading, fsmState, selectedPluginItem,
-      visibleItems, webviewPlugin, showWebview, executeItem, enterSubActions, emit,
-    };
+    const paletteHint = computed(() => getShortcutHint('palette') || '未绑定');
+    return { inputRef, query, scope, selectedIndex, loading, fsmState, selectedPluginItem, visibleItems, webviewPlugin, showWebview, executeItem, enterSubActions, emit, paletteHint };
   },
   template: `
     <div>
@@ -309,6 +349,7 @@ export default defineComponent({
             <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'all' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'all'; selectedIndex = 0">全部</button>
             <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'plugin' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'plugin'; selectedIndex = 0"><AppIcon name="puzzle" :size="14" /> 扩展工具</button>
             <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'route' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'route'; selectedIndex = 0"><AppIcon name="compass" :size="14" /> 系统页面</button>
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'node' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'node'; selectedIndex = 0"><AppIcon name="server" :size="14" /> 节点</button>
             <span class="ml-auto text-xs text-fg-muted hidden sm:inline">提示: 输入 / 可直搜页面</span>
           </div>
 
@@ -342,7 +383,7 @@ export default defineComponent({
 
           <div class="flex items-center justify-between px-3.5 py-2 border-t border-line-subtle/50 bg-surface-1/60 text-xs text-fg-muted">
             <span>↑↓ 选择 · Enter 直达 · Tab 展开二级动作</span>
-            <span>Ctrl+K / Cmd+K</span>
+            <span>{{ paletteHint }}</span>
           </div>
         </div>
       </div>

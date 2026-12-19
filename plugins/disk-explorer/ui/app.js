@@ -4,7 +4,11 @@
 
 import { LwtNavigationBridge } from './navigationBridge.js';
 
-const token = new URLSearchParams(location.search).get('token') || '';
+const urlParams = new URLSearchParams(location.search);
+const token = urlParams.get('token') || '';
+const initialPathParam = (urlParams.get('path') || '').trim();
+const initialTargetParam = (urlParams.get('target') || '').trim();
+const initialAutoScan = urlParams.get('auto') === '1';
 const headers = token ? { Authorization: `Bearer ${token}` } : {};
 
 // DOM 元素引用
@@ -59,6 +63,8 @@ const btnUnrankedMore = document.getElementById('btn-unranked-more');
 
 // 全局内存状态
 let capabilities = null;
+let backendReady = false;
+let initialDeepLinkApplied = false;
 let currentTarget = 'container';
 let currentTaskId = null;
 let activeEventSource = null;
@@ -104,8 +110,11 @@ async function apiFetch(endpoint, options = {}) {
     let errMsg = `HTTP ${res.status}`;
     try {
       const errJson = await res.json();
-      if (errJson && errJson.error) errMsg = errJson.error;
+      if (errJson && (errJson.error || errJson.message)) errMsg = errJson.error || errJson.message;
     } catch (_) {}
+    if (res.status === 503) {
+      errMsg = `${errMsg}（请在「插件中心」启动「磁盘空间透视镜」后点击「重新检测」）`;
+    }
     throw new Error(errMsg);
   }
 
@@ -119,6 +128,7 @@ async function initCapabilities() {
   try {
     envBadge.textContent = '检测中...';
     envBadge.className = 'badge badge-warning';
+    btnStartScan.disabled = true;
 
     const resp = await apiFetch('api/capabilities');
     if (!resp.success || !resp.data) {
@@ -126,6 +136,9 @@ async function initCapabilities() {
     }
 
     capabilities = resp.data;
+    backendReady = true;
+    btnStartScan.disabled = false;
+    hideError();
 
     // 1. 设置顶部环境能力徽标
     if (capabilities.isContainer) {
@@ -143,10 +156,27 @@ async function initCapabilities() {
 
     // 2. 动态渲染目标选择器
     renderTargetSwitcher();
+
+    // 3. 消费首次深链参数（?path=...&target=...&auto=1）
+    if (!initialDeepLinkApplied) {
+      initialDeepLinkApplied = true;
+      if (initialTargetParam && capabilities.availableTargets?.some(t => t.id === initialTargetParam)) {
+        switchTarget(initialTargetParam);
+      }
+      if (initialPathParam) {
+        inputPath.value = initialPathParam;
+        if (initialAutoScan) void startScan();
+      }
+    }
   } catch (err) {
+    backendReady = false;
+    btnStartScan.disabled = true;
     showError(`环境能力探测失败: ${err.message}`);
     envBadge.textContent = '探测受限';
     envBadge.className = 'badge badge-danger';
+    if (quickPathsList && !quickPathsList.children.length) {
+      quickPathsList.innerHTML = '<span class="text-muted" style="font-size:12px;">后端未就绪，启动插件并点击「重新检测」后加载</span>';
+    }
   }
 }
 
@@ -228,6 +258,10 @@ function updateTargetUI() {
  */
 async function startScan({ refresh = false } = {}) {
   if (scanActive || startingScan) return;
+  if (!backendReady) {
+    showError('插件后端尚未就绪，请在「插件中心」启动「磁盘空间透视镜」后点击「重新检测」');
+    return;
+  }
   hideError();
   const path = inputPath.value.trim();
   if (!path) {
@@ -1146,7 +1180,7 @@ inputUnrankedSearch.addEventListener('input', () => {
 
 // 事件监听注册
 btnRefreshEnv.addEventListener('click', initCapabilities);
-btnStartScan.addEventListener('click', startScan);
+btnStartScan.addEventListener('click', () => void startScan());
 btnRefreshScan.addEventListener('click', () => void startScan({ refresh: true }));
 btnAbortScan.addEventListener('click', abortScan);
 btnCloseAlert.addEventListener('click', hideError);

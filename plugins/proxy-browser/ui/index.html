@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#070b14" />
   <title>白名单反代浏览器 · LinuxWebTool</title>
   <style>
     :root {
@@ -77,6 +78,13 @@
     main { flex: 1 1 auto; padding: 16px 20px 40px; display: flex; flex-direction: column; gap: 14px; max-width: 1400px; width: 100%; margin: 0 auto; }
     .banner { border-radius: 12px; padding: 12px 16px; border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.08); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .banner.switch { border-color: rgba(56,189,248,0.45); background: rgba(56,189,248,0.08); }
+    .banner.ok { border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.06); }
+    .banner.ok strong { color: #6ee7b7; }
+    .banner.err { border-color: rgba(244,63,94,0.45); background: rgba(244,63,94,0.08); }
+    .banner.err strong { color: #fecdd3; }
+    .session-list { display: flex; flex-direction: column; gap: 8px; }
+    .session-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border: 1px solid rgba(148,163,184,0.2); border-radius: 10px; padding: 8px 12px; background: rgba(15,23,42,0.55); font-size: 12px; }
+    .session-row .meta { color: var(--muted); font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     .banner strong { color: #fde68a; }
     .banner.switch strong { color: #bae6fd; }
     .banner p { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
@@ -149,9 +157,10 @@
     <div class="toolbar">
       <span class="pill"><span class="dot" id="dot-enabled"></span><span id="txt-enabled">未启用</span></span>
       <button id="btn-toggle-enabled" class="tiny">启用</button>
-      <span class="pill"><span class="dot" id="dot-rammerhead"></span><span>Rammerhead</span></span>
-      <span class="pill"><span class="dot" id="dot-remote"></span><span>真浏览器</span></span>
+      <span class="pill" id="pill-rammerhead" title=""><span class="dot" id="dot-rammerhead"></span><span id="txt-rammerhead">Rammerhead</span></span>
+      <span class="pill" id="pill-remote" title="真浏览器使用共享单例 Sidecar，切换站点会更新当前标签页环境"><span class="dot" id="dot-remote"></span><span>真浏览器</span></span>
       <button id="btn-debug" class="tiny">调试：关</button>
+      <button id="btn-unrestricted-debug" class="tiny" title="常驻调试 + 放行所有公网域名 + 扩大并发与日志（仍严格拦截内网/元数据/自环端口与凭据）">无限制调试：关</button>
       <span class="pill" id="debug-ttl-pill" style="display:none">TTL <span id="debug-countdown">--:--</span></span>
       <button id="btn-presets" class="tiny">指纹预设</button>
       <button id="btn-diagnostics" class="tiny">诊断</button>
@@ -170,21 +179,38 @@
       </div>
     </div>
 
+    <div id="unrestricted-banner" class="banner err" style="display:none">
+      <div>
+        <strong>⚠️ 无限制调试模式已开启</strong>
+        <p>已临时放行所有公网域名（解决 CDN 缺漏）、取消调试自动过期与空闲关闭、诊断缓冲扩至 2000 条、并发上限至少 32。<strong>安全红线仍严格生效</strong>：严禁内网/回环/宿主管理端口/云元数据/file://，持续剥离 lwt_token / Authorization / X-LWT-* 与脱敏日志。调试完毕请及时关闭。</p>
+      </div>
+      <div>
+        <button id="btn-disable-unrestricted" class="danger">关闭无限制调试</button>
+      </div>
+    </div>
+
+    <div id="site-issues-banner" class="banner err" style="display:none">
+      <div>
+        <strong>检测到损坏的站点配置</strong>
+        <p id="site-issues-text"></p>
+      </div>
+    </div>
+
     <div id="dataplane-banner" class="banner">
       <div style="width:100%">
-        <strong>proxy 数据面外部入口</strong>
+        <strong>proxy 数据面入口设置</strong>
         <p id="dataplane-status">加载中…</p>
         <div class="row2">
           <div class="field">
-            <label for="f-dataPlaneOrigin">dataPlaneOrigin（外部独立 http(s) Origin，仅协议+主机+可选端口，禁止路径/查询/片段/凭据）</label>
+            <label for="f-dataPlaneOrigin">外部独立 Origin（例如 https://pb-data.example.com，仅协议+主机+可选端口）</label>
             <input id="f-dataPlaneOrigin" placeholder="https://pb-data.example.com" autocomplete="off" />
           </div>
           <div class="field" style="display:flex;align-items:flex-end;gap:14px;padding-bottom:8px;">
-            <label class="check"><input type="checkbox" id="f-allowLoopbackDataPlane" /> 仅本地测试：显式允许 127.0.0.1 回环数据面地址</label>
+            <label class="check"><input type="checkbox" id="f-allowLoopbackDataPlane" /> 仅本地测试：允许 127.0.0.1 回环地址</label>
           </div>
         </div>
         <button id="btn-save-dataplane" class="tiny primary">保存数据面入口</button>
-        <p class="hint">未配置外部 Origin 且未显式开启本地测试时，proxy 会话会在创建前拒绝，不会向客户端发放回环地址。同主机不同端口不保证 Cookie 域隔离，建议使用独立域名 + HTTPS 入口反向代理到回环数据面。</p>
+        <p class="hint">配置后「打开」按钮将指向该独立入口并反向代理到容器回环数据面端口；未配置时仍可直接使用「交互预览」或「转真浏览器打开」。</p>
       </div>
     </div>
 
@@ -195,6 +221,7 @@
         <strong>交互预览（白名单站内安全渲染）</strong>
         <span id="preview-label">等待打开…</span>
         <button id="preview-back" type="button" class="tiny" disabled>← 返回</button>
+        <button id="preview-height" type="button" class="tiny">增高</button>
         <button id="preview-close" type="button" class="tiny">关闭预览</button>
       </div>
       <div class="preview-status">
@@ -228,8 +255,14 @@
     <div id="site-cards" class="cards"></div>
     <div id="site-empty" class="empty" style="display:none">暂无白名单站点。点击「新增站点」登记目标站点、通道与持久化策略。</div>
 
+    <div class="section-head" id="sessions-head" style="margin-top:8px">
+      <h2 id="sessions-title">活动会话</h2>
+    </div>
+    <div id="session-list" class="session-list"></div>
+    <div id="session-empty" class="hint">当前无活动会话。</div>
+
     <p class="hint">
-      <code>proxy</code> 通道仅固定出口与 HTTP 请求头（UA / Sec-CH-UA / Accept-Language），若目标站存在严格设备指纹或风控，请切换为 <code>browser</code> 通道。
+      <code>proxy</code> 通道支持按站点切换 <code>builtin</code>（内置转发）或 <code>rammerhead</code>（受控 HTML/JS/WS 改写，仍受 <code>EgressGuard</code>、DNS pinning 与票据鉴权约束）；强风控或验证码站点请使用「转真浏览器打开」（<code>browser</code> 通道，共享单例 Sidecar）。
       数据面转发前会剥离 <code>lwt_token</code>、<code>Authorization</code> 与全部 <code>X-LWT-*</code> 头。
     </p>
   </main>
@@ -270,14 +303,21 @@
           </select>
         </div>
         <div class="field">
+          <label for="f-proxyEngine">proxy 引擎（仅 proxy 通道生效）</label>
+          <select id="f-proxyEngine">
+            <option value="builtin">builtin（内置裸转发，轻且安全）</option>
+            <option value="rammerhead">rammerhead（受控 HTML/JS/WS 改写）</option>
+          </select>
+        </div>
+      </div>
+      <div class="row2">
+        <div class="field">
           <label for="f-persistence">登录态持久化</label>
           <select id="f-persistence">
             <option value="ephemeral">ephemeral（临时，关闭即销毁）</option>
             <option value="persistent">persistent（持久，跨端复用）</option>
           </select>
         </div>
-      </div>
-      <div class="row2">
         <div class="field">
           <label for="f-egressMode">出口策略</label>
           <select id="f-egressMode">
@@ -285,13 +325,13 @@
             <option value="internal-allow">internal-allow（允许内网，仍阻断自环端口）</option>
           </select>
         </div>
-        <div class="field">
-          <label for="f-fingerprintPresetId">指纹预设</label>
-          <select id="f-fingerprintPresetId"></select>
-        </div>
       </div>
       <div class="field">
-        <label for="f-allowedResourceHosts">资源域名白名单（逗号或换行分隔，支持 *.cdn.example.com）</label>
+        <label for="f-fingerprintPresetId">指纹预设</label>
+        <select id="f-fingerprintPresetId"></select>
+      </div>
+      <div class="field">
+        <label for="f-allowedResourceHosts">资源域名白名单（逗号或换行分隔，支持 *.cdn.example.com；交互预览图片也需列入此处）</label>
         <textarea id="f-allowedResourceHosts" rows="2" placeholder="*.cdn.example.com, static.example.com"></textarea>
       </div>
       <div class="field">
@@ -340,29 +380,33 @@
       </div>
       <div class="row2">
         <div class="field">
-          <label for="p-acceptLanguage">Accept-Language</label>
-          <input id="p-acceptLanguage" />
+          <label for="p-acceptLanguage">Accept-Language（proxy 生效）</label>
+          <input id="p-acceptLanguage" placeholder="zh-CN,zh;q=0.9,en;q=0.8" />
         </div>
         <div class="field">
-          <label for="p-timezone">时区</label>
-          <input id="p-timezone" />
+          <label for="p-locale">Locale（browser 生效，如 zh-CN）</label>
+          <input id="p-locale" placeholder="zh-CN" />
         </div>
       </div>
       <div class="row2">
         <div class="field">
-          <label for="p-viewport">视口 (WxH)</label>
+          <label for="p-timezone">时区（browser 生效）</label>
+          <input id="p-timezone" />
+        </div>
+        <div class="field">
+          <label for="p-viewport">视口 WxH（browser 生效）</label>
           <input id="p-viewport" placeholder="1440x900" />
         </div>
-        <div class="field" style="display:flex;align-items:flex-end;gap:14px;padding-bottom:8px;">
-          <label class="check"><input type="checkbox" id="p-antiAutomationFlags" /> 防自动化特征</label>
-          <label class="check"><input type="checkbox" id="p-blockWebRtcLeak" /> 阻断 WebRTC 泄漏</label>
-        </div>
+      </div>
+      <div class="field" style="display:flex;align-items:center;gap:18px;padding:4px 0;">
+        <label class="check"><input type="checkbox" id="p-antiAutomationFlags" /> 防自动化特征（browser）</label>
+        <label class="check"><input type="checkbox" id="p-blockWebRtcLeak" /> 阻断 WebRTC 泄漏（browser）</label>
       </div>
       <div class="drawer-foot" style="padding:0;border:none;">
         <button id="btn-reset-preset">清空表单</button>
         <button id="btn-save-preset" class="primary">保存预设</button>
       </div>
-      <p class="hint">预设保存后，站点卡片的时间区/视口/UA 等参数将同时传递给 <code>proxy</code> 固定头与 <code>browser</code> 通道 Profile。</p>
+      <p class="hint">说明：<code>proxy</code> 通道仅使用 UA / Sec-CH-UA / Accept-Language；<code>browser</code> 通道（remote-browser）当前消费时区 / Locale / 视口 / 防自动化 / WebRTC 阻断 / 上游代理，忽略 UA 与 Sec-CH-UA。</p>
     </div>
   </div>
 </div>
@@ -386,6 +430,11 @@
         </div>
       </div>
       <div id="diag-list" class="diag-list"></div>
+      <div class="section-head" style="margin-top:8px">
+        <h2>观测到的外部域名（一键加入白名单）</h2>
+        <button id="btn-load-observed-hosts" class="tiny">刷新域名</button>
+      </div>
+      <div id="observed-hosts-list" class="diag-list"></div>
     </div>
   </div>
 </div>
@@ -445,13 +494,20 @@ const state = {
   config: null,
   status: null,
   sites: [],
+  siteIssues: [],
   presets: [],
   risk: null,
   debug: null,
   sessions: [],
   debugRemaining: 0,
   editingSiteId: null,
-  switchSession: null
+  switchSession: null,
+  dataPlaneDirty: false,
+  previewTall: false,
+  _sitesSig: '',
+  _presetsSig: '',
+  _sessionsSig: '',
+  _diagSig: ''
 };
 
 function toast(message, kind) {
@@ -503,7 +559,21 @@ function formatCountdown(seconds) {
 
 function updateDebugCountdown() {
   const pill = $('debug-ttl-pill');
-  if (state.debug && state.debug.enabled && state.debugRemaining > 0) {
+  const unrestricted = Boolean(state.debug && state.debug.unrestricted);
+  const unrestrictedBtn = $('btn-unrestricted-debug');
+  const unrestrictedBanner = $('unrestricted-banner');
+  if (unrestrictedBtn) {
+    unrestrictedBtn.textContent = unrestricted ? '无限制调试：开' : '无限制调试：关';
+    unrestrictedBtn.className = unrestricted ? 'tiny danger' : 'tiny';
+  }
+  if (unrestrictedBanner) {
+    unrestrictedBanner.style.display = unrestricted ? '' : 'none';
+  }
+  if (state.debug && state.debug.enabled && state.debug.permanent) {
+    pill.style.display = '';
+    $('debug-countdown').textContent = '永久';
+    $('btn-debug').textContent = '调试：开';
+  } else if (state.debug && state.debug.enabled && state.debugRemaining > 0) {
     pill.style.display = '';
     $('debug-countdown').textContent = formatCountdown(state.debugRemaining);
     $('btn-debug').textContent = '调试：开';
@@ -517,18 +587,37 @@ function renderDataPlaneSettings() {
   const cfg = state.config || {};
   const originInput = $('f-dataPlaneOrigin');
   const loopbackInput = $('f-allowLoopbackDataPlane');
-  if (originInput && document.activeElement !== originInput) originInput.value = cfg.dataPlaneOrigin || '';
-  if (loopbackInput) loopbackInput.checked = cfg.allowLoopbackDataPlane === true;
+  if (!state.dataPlaneDirty) {
+    if (originInput && document.activeElement !== originInput) originInput.value = cfg.dataPlaneOrigin || '';
+    if (loopbackInput && document.activeElement !== loopbackInput) loopbackInput.checked = cfg.allowLoopbackDataPlane === true;
+  }
+  const banner = $('dataplane-banner');
   const statusEl = $('dataplane-status');
   if (!statusEl) return;
   const nav = (state.status && state.status.dataPlane && state.status.dataPlane.navigation) || {};
   if (nav.ready) {
+    if (banner) banner.className = 'banner ok';
     statusEl.textContent = nav.mode === 'local-loopback'
       ? `当前仅本地回环测试模式：${nav.origin}（远程客户端不可用）`
-      : `当前外部数据面 Origin：${nav.origin}`;
+      : `当前外部数据面入口已就绪：${nav.origin}`;
   } else {
+    if (banner) banner.className = 'banner';
     statusEl.textContent = nav.message || '未配置外部数据面 Origin，proxy 会话将拒绝创建。';
   }
+}
+
+function renderSiteIssues() {
+  const banner = $('site-issues-banner');
+  const text = $('site-issues-text');
+  if (!banner || !text) return;
+  const issues = Array.isArray(state.siteIssues) ? state.siteIssues : [];
+  if (!issues.length) {
+    banner.style.display = 'none';
+    return;
+  }
+  banner.style.display = '';
+  text.textContent = `sites.json 中有 ${issues.length} 条记录格式异常（保存其他站点前会自动生成 .invalid.*.bak 备份）：`
+    + issues.map((i) => `${i.siteId || '#' + i.index}: ${i.error}`).join('；');
 }
 
 function renderHeader() {
@@ -541,7 +630,26 @@ function renderHeader() {
   const engines = (state.status && state.status.engines) || {};
   const rh = engines.rammerhead || {};
   const rb = engines.remoteBrowser || {};
-  $('dot-rammerhead').className = `dot ${rh.rammerheadInstalled ? 'ok' : 'warn'}`;
+  const rhDot = $('dot-rammerhead');
+  const rhTxt = $('txt-rammerhead');
+  const rhPill = $('pill-rammerhead');
+  if (rh.rammerheadIntegrated && rh.rammerheadRunning) {
+    rhDot.className = 'dot ok';
+    rhTxt.textContent = 'Rammerhead 运行中';
+    rhPill.title = rh.note || 'Rammerhead 受控改写引擎运行中';
+  } else if (rh.rammerheadIntegrated) {
+    rhDot.className = 'dot ok';
+    rhTxt.textContent = 'Rammerhead 就绪';
+    rhPill.title = rh.note || 'Rammerhead 受控改写引擎已集成（按站点 proxyEngine=rammerhead 按需启动）';
+  } else if (rh.rammerheadInstalled) {
+    rhDot.className = 'dot warn';
+    rhTxt.textContent = '内置转发（未接入RH）';
+    rhPill.title = rh.note || '检测到 Rammerhead 安装包，但当前数据面尚未接入，实际仍走内置转发器';
+  } else {
+    rhDot.className = 'dot warn';
+    rhTxt.textContent = '内置转发（未装RH）';
+    rhPill.title = rh.note || '未安装 Rammerhead，当前使用内置转发器（不改写页面 HTML/JS/子域链接）';
+  }
   $('dot-remote').className = `dot ${rb.available ? 'ok' : 'warn'}`;
   $('subtitle').textContent = `控制面 ${API_BASE} · 数据面 ${(state.status && state.status.dataPlane && state.status.dataPlane.port) || '—'}`;
 
@@ -585,6 +693,10 @@ function renderSwitchBanners() {
 function renderSites() {
   const container = $('site-cards');
   const empty = $('site-empty');
+  const nav = (state.status && state.status.dataPlane && state.status.dataPlane.navigation) || {};
+  const sig = JSON.stringify({ sites: state.sites, presets: state.presets.map((p) => [p.presetId, p.name]), ready: Boolean(nav.ready) });
+  if (sig === state._sitesSig) return;
+  state._sitesSig = sig;
   if (!state.sites.length) {
     container.innerHTML = '';
     empty.style.display = '';
@@ -599,6 +711,7 @@ function renderSites() {
       ? site.allowedResourceHosts.join(', ')
       : '—';
     const disabledClass = site.enabled === false ? ' disabled' : '';
+    const openDisabled = channel === 'proxy' && nav.ready === false ? ' disabled title="请先配置外部数据面入口或勾选本地测试"' : '';
     return `<div class="card${disabledClass}">
       <div class="card-head">
         <div style="min-width:0">
@@ -608,6 +721,7 @@ function renderSites() {
       </div>
       <div class="badges">
         <span class="badge ${channel}">${channel}</span>
+        ${channel === 'proxy' ? `<span class="badge">${escapeHtml(site.proxyEngine === 'rammerhead' ? 'engine: rammerhead' : 'engine: builtin')}</span>` : ''}
         <span class="badge ${persistence}">${persistenceLabel}</span>
         <span class="badge">${escapeHtml(site.egressMode || 'public-only')}</span>
         <span class="badge">指纹：${escapeHtml(presetName(site.fingerprintPresetId))}</span>
@@ -616,8 +730,8 @@ function renderSites() {
       <p class="hint">资源域：${escapeHtml(hosts)}${site.upstreamProxyUrl ? ` · 上游代理：${escapeHtml(site.upstreamProxyUrl)}` : ''}</p>
       <div class="card-actions">
         <button class="primary tiny" data-preview-site="${escapeHtml(site.siteId)}">交互预览</button>
-        <button class="tiny" data-open-site="${escapeHtml(site.siteId)}">打开</button>
-        <button class="tiny" data-open-browser="${escapeHtml(site.siteId)}">转真浏览器打开</button>
+        <button class="tiny" data-open-site="${escapeHtml(site.siteId)}"${openDisabled}>打开</button>
+        <button class="tiny" data-open-browser="${escapeHtml(site.siteId)}" title="在共享真浏览器 Sidecar 中打开">转真浏览器打开</button>
         <button class="tiny" data-clear-state="${escapeHtml(site.siteId)}">清除登录态</button>
         <button class="tiny" data-edit-site="${escapeHtml(site.siteId)}">编辑</button>
         <button class="tiny danger" data-delete-site="${escapeHtml(site.siteId)}">删除</button>
@@ -626,11 +740,44 @@ function renderSites() {
   }).join('');
 }
 
+function renderSessions() {
+  const listEl = $('session-list');
+  const emptyEl = $('session-empty');
+  const titleEl = $('sessions-title');
+  if (!listEl || !emptyEl || !titleEl) return;
+  const maxSessions = (state.debug && state.debug.maxSessions) || (state.config && state.config.maxProxySessions) || 3;
+  titleEl.textContent = `活动会话 (${state.sessions.length} / ${maxSessions})`;
+  const sig = JSON.stringify(state.sessions);
+  if (sig === state._sessionsSig) return;
+  state._sessionsSig = sig;
+  if (!state.sessions.length) {
+    listEl.innerHTML = '';
+    emptyEl.style.display = '';
+    return;
+  }
+  emptyEl.style.display = 'none';
+  listEl.innerHTML = state.sessions.map((session) => {
+    const warn = session.persistentStateError ? ` · 持久化读取异常: ${escapeHtml(session.persistentStateError)}` : '';
+    return `<div class="session-row">
+      <div>
+        <strong>${escapeHtml(session.siteId)}</strong>
+        <span class="badge ${session.channel === 'browser' ? 'browser' : 'proxy'}">${escapeHtml(session.channel)}</span>
+        <span class="badge">${escapeHtml(session.state)}</span>
+        <span class="badge">${escapeHtml(session.engine || '—')}</span>
+        <div class="meta">${escapeHtml(session.sessionId)} · 过期 ${escapeHtml(session.expiresAt || '—')}${warn}</div>
+      </div>
+      <div><button class="tiny danger" data-close-session="${escapeHtml(session.sessionId)}">关闭会话</button></div>
+    </div>`;
+  }).join('');
+}
+
 function renderAll() {
   renderHeader();
+  renderSiteIssues();
   renderDataPlaneSettings();
   renderSwitchBanners();
   renderSites();
+  renderSessions();
   refreshPresetSelectOptions();
   renderPresetList();
   renderDiagSessionOptions();
@@ -638,14 +785,21 @@ function renderAll() {
 
 function refreshPresetSelectOptions() {
   const select = $('f-fingerprintPresetId');
+  if (document.activeElement === select) return;
   const current = select.value;
-  select.innerHTML = '<option value="">（使用默认预设）</option>'
+  const nextHtml = '<option value="">（使用默认预设）</option>'
     + state.presets.map((preset) => `<option value="${escapeHtml(preset.presetId)}">${escapeHtml(preset.name || preset.presetId)}</option>`).join('');
-  if (current) select.value = current;
+  if (select.innerHTML !== nextHtml) {
+    select.innerHTML = nextHtml;
+    if (current) select.value = current;
+  }
 }
 
 function renderPresetList() {
   const container = $('preset-list');
+  const sig = JSON.stringify(state.presets);
+  if (sig === state._presetsSig) return;
+  state._presetsSig = sig;
   if (!state.presets.length) {
     container.innerHTML = '<div class="empty">暂无指纹预设</div>';
     return;
@@ -658,20 +812,21 @@ function renderPresetList() {
         <button class="tiny danger" data-delete-preset="${escapeHtml(preset.presetId)}">删除</button>
       </div>
     </div>
-    <div class="meta">id: ${escapeHtml(preset.presetId)} · TZ: ${escapeHtml(preset.timezone)} · 视口: ${escapeHtml(preset.viewport)} · 防自动化: ${preset.antiAutomationFlags ? '开' : '关'} · WebRTC 阻断: ${preset.blockWebRtcLeak ? '开' : '关'}</div>
+    <div class="meta">id: ${escapeHtml(preset.presetId)} · Locale: ${escapeHtml(preset.locale || '—')} · TZ: ${escapeHtml(preset.timezone)} · 视口: ${escapeHtml(preset.viewport)} · 防自动化: ${preset.antiAutomationFlags ? '开' : '关'} · WebRTC 阻断: ${preset.blockWebRtcLeak ? '开' : '关'}</div>
     <div class="meta">UA: ${escapeHtml(preset.userAgent)}</div>
   </div>`).join('');
 }
 
 function renderDiagSessionOptions() {
   const select = $('diag-session');
+  if (document.activeElement === select) return;
+  const sig = JSON.stringify(state.sessions.map((s) => [s.sessionId, s.siteId, s.channel, s.state]));
+  if (sig === state._diagSig) return;
+  state._diagSig = sig;
   const current = select.value;
-  if (!state.sessions.length) {
-    select.innerHTML = '<option value="">（无活动会话）</option>';
-    return;
-  }
-  select.innerHTML = state.sessions.map((session) => `<option value="${escapeHtml(session.sessionId)}">${escapeHtml(session.siteId)} · ${escapeHtml(session.channel)} · ${escapeHtml(session.state)} (${escapeHtml(session.sessionId.slice(0, 14))}…)</option>`).join('');
-  if (current) select.value = current;
+  const allOption = '<option value="__all__">全部（含已关闭 / 被拒绝）</option>';
+  select.innerHTML = allOption + state.sessions.map((session) => `<option value="${escapeHtml(session.sessionId)}">${escapeHtml(session.siteId)} · ${escapeHtml(session.channel)} · ${escapeHtml(session.state)} (${escapeHtml(session.sessionId.slice(0, 14))}…)</option>`).join('');
+  if (current && [...select.options].some((o) => o.value === current)) select.value = current;
 }
 
 async function loadAll() {
@@ -686,6 +841,7 @@ async function loadAll() {
     state.status = status;
     state.config = (configRes && configRes.config) || status.config || {};
     state.sites = sitesRes.sites || [];
+    state.siteIssues = sitesRes.siteIssues || status.siteIssues || [];
     state.presets = presetsRes.presets || [];
     state.sessions = sessionsRes.sessions || [];
     state.risk = status.riskNotice || configRes.riskNotice || null;
@@ -701,6 +857,10 @@ async function saveConfig(patch) {
   try {
     const res = await api('/config', { method: 'PUT', body: patch });
     state.config = res.config || state.config;
+    if (Object.prototype.hasOwnProperty.call(patch, 'dataPlaneOrigin')
+      || Object.prototype.hasOwnProperty.call(patch, 'allowLoopbackDataPlane')) {
+      state.dataPlaneDirty = false;
+    }
     if (res.debug) state.debug = res.debug;
     if (res.riskNotice) state.risk = res.riskNotice;
     toast('配置已保存', 'ok');
@@ -892,6 +1052,21 @@ function openReadySession(res, popup, embedded) {
 }
 
 async function openSite(siteId, overrideChannel) {
+  const site = state.sites.find((item) => item.siteId === siteId);
+  const effectiveChannel = overrideChannel || (site && site.channel) || 'proxy';
+  if (state.config && state.config.enabled === false) {
+    toast('请先在顶部点击「启用」插件', 'err');
+    return;
+  }
+  if (state.risk && state.risk.acknowledged === false) {
+    toast('请先确认 L1.5 风险告知', 'err');
+    return;
+  }
+  const nav = (state.status && state.status.dataPlane && state.status.dataPlane.navigation) || {};
+  if (effectiveChannel === 'proxy' && nav.ready === false) {
+    toast(nav.message || '请先配置 proxy 数据面外部 Origin 或勾选本地测试', 'err');
+    return;
+  }
   const embedded = isEmbeddedInHost();
   const popup = embedded ? null : reservePopup();
   if (!embedded && !popup) {
@@ -944,6 +1119,7 @@ function openSiteDrawer(site) {
   $('f-entryUrl').value = site ? site.entryUrl || '' : '';
   $('f-authority').value = site ? site.authority || '' : '';
   $('f-channel').value = site ? site.channel || 'proxy' : 'proxy';
+  $('f-proxyEngine').value = site ? site.proxyEngine || 'builtin' : 'builtin';
   $('f-persistence').value = site ? site.persistence || 'ephemeral' : 'ephemeral';
   $('f-egressMode').value = site ? site.egressMode || 'public-only' : 'public-only';
   $('f-fingerprintPresetId').value = site ? site.fingerprintPresetId || '' : '';
@@ -968,6 +1144,7 @@ async function saveSiteForm() {
     entryUrl: $('f-entryUrl').value.trim(),
     authority: $('f-authority').value.trim(),
     channel: $('f-channel').value,
+    proxyEngine: $('f-proxyEngine').value,
     persistence: $('f-persistence').value,
     egressMode: $('f-egressMode').value,
     fingerprintPresetId: $('f-fingerprintPresetId').value,
@@ -999,6 +1176,7 @@ function fillPresetForm(preset) {
   $('p-userAgent').value = preset ? preset.userAgent || '' : '';
   $('p-secChUa').value = preset ? preset.secChUa || '' : '';
   $('p-acceptLanguage').value = preset ? preset.acceptLanguage || '' : '';
+  $('p-locale').value = preset ? preset.locale || '' : 'zh-CN';
   $('p-timezone').value = preset ? preset.timezone || '' : 'Asia/Shanghai';
   $('p-viewport').value = preset ? preset.viewport || '' : '1440x900';
   $('p-antiAutomationFlags').checked = preset ? preset.antiAutomationFlags !== false : true;
@@ -1017,6 +1195,7 @@ async function savePresetForm() {
     userAgent: $('p-userAgent').value.trim(),
     secChUa: $('p-secChUa').value.trim(),
     acceptLanguage: $('p-acceptLanguage').value.trim(),
+    locale: $('p-locale').value.trim(),
     timezone: $('p-timezone').value.trim(),
     viewport: $('p-viewport').value.trim(),
     antiAutomationFlags: $('p-antiAutomationFlags').checked,
@@ -1057,19 +1236,43 @@ function openDiagnostics() {
 
 async function loadDiagnostics() {
   const sessionId = $('diag-session').value;
-  if (!sessionId) {
-    toast('没有可查看的活动会话', 'err');
-    return;
-  }
   try {
-    const res = await api(`/sessions/${encodeURIComponent(sessionId)}/diagnostics`);
+    const endpoint = (!sessionId || sessionId === '__all__')
+      ? '/diagnostics'
+      : `/sessions/${encodeURIComponent(sessionId)}/diagnostics`;
+    const res = await api(endpoint);
     const list = res.diagnostics || [];
     $('diag-list').innerHTML = list.length
       ? list.map((entry) => `<div class="diag-item">${escapeHtml(JSON.stringify(entry))}</div>`).join('')
       : '<div class="empty">暂无诊断记录</div>';
+    await loadObservedHosts();
   } catch (err) {
     $('diag-list').innerHTML = '';
     toast(`诊断加载失败：${err.message}`, 'err');
+  }
+}
+
+async function loadObservedHosts() {
+  const container = $('observed-hosts-list');
+  if (!container) return;
+  try {
+    const res = await api('/diagnostics/observed-hosts');
+    const hosts = res.hosts || [];
+    if (!hosts.length) {
+      container.innerHTML = '<div class="hint">暂无被拦截或调试放行的外部域名记录。</div>';
+      return;
+    }
+    container.innerHTML = hosts.map((item) => `<div class="session-row">
+      <div>
+        <strong>${escapeHtml(item.host)}</strong>
+        <span class="badge">${escapeHtml(item.siteId || '—')}</span>
+        <span class="badge ${item.kind === 'blocked' ? 'ephemeral' : 'proxy'}">${item.kind === 'blocked' ? '已拦截' : '调试放行'}</span>
+        <div class="meta">次数 ${item.count} · 最近 ${escapeHtml(item.lastSeenAt || '—')}</div>
+      </div>
+      <div>${item.siteId ? `<button class="tiny primary" data-allow-host="${escapeHtml(item.host)}" data-allow-site="${escapeHtml(item.siteId)}">+ 加入白名单</button>` : ''}</div>
+    </div>`).join('');
+  } catch (err) {
+    container.innerHTML = `<div class="hint">暂不可用：${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -1483,7 +1686,6 @@ function pvChildRuntime() {
     return n;
   }
   function renderModel(model) {
-    state.messagesFromParent += 1;
     if (!isPlainObject(model) || typeof model.pageId !== 'string' || !SAFE_PAGE.test(model.pageId) || typeof model.title !== 'string' || !Array.isArray(model.nodes)) {
       state.modelRejections += 1;
       return;
@@ -1868,7 +2070,7 @@ function pvStartFrame(page) {
   iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
   iframe.setAttribute('referrerpolicy', 'no-referrer');
   iframe.style.width = '100%';
-  iframe.style.height = '680px';
+  iframe.style.height = state.previewTall ? '960px' : '680px';
   iframe.style.border = '0';
   iframe.style.display = 'block';
   iframe.style.background = '#ffffff';
@@ -1901,6 +2103,7 @@ async function pvGoBack() {
   const p = state.preview;
   if (!p || p.busy || !(p.current && p.current.canGoBack)) return;
   pvSetBusy(true);
+  if (pvEl('preview-label')) pvEl('preview-label').textContent = '正在返回上一页…';
   try {
     const res = await pvCallAction({ action: 'back' });
     if (!pvIsPlain(res.page) || !PV_SAFE_PAGE.test(res.page.pageId || '')) throw new Error('model_rejected');
@@ -2026,8 +2229,31 @@ $('btn-debug').addEventListener('click', () => {
   saveConfig({ debugMode: !enabled });
 });
 
+$('btn-unrestricted-debug').addEventListener('click', () => {
+  const active = Boolean(state.debug && state.debug.unrestricted);
+  if (!active && !window.confirm('确认开启「无限制调试模式」？\n\n将会：\n• 临时放行所有公网域名（仍严禁内网/回环/元数据/自环端口与 file://）\n• 取消调试自动过期与空闲超时，并发至少 32，诊断扩至 2000 条\n• 持续剥离 lwt_token / Authorization / X-LWT-*\n\n调试完毕请及时关闭。')) return;
+  saveConfig({ unrestrictedDebugMode: !active, ...(active ? {} : { debugMode: true, debugTtlMinutes: 0 }) });
+});
+
+$('btn-disable-unrestricted').addEventListener('click', () => {
+  saveConfig({ unrestrictedDebugMode: false });
+});
+
+$('btn-load-observed-hosts').addEventListener('click', loadObservedHosts);
+$('observed-hosts-list').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-allow-host][data-allow-site]');
+  if (!button) return;
+  const host = button.dataset.allowHost;
+  const siteId = button.dataset.allowSite;
+  api(`/sites/${encodeURIComponent(siteId)}/allowed-hosts`, { method: 'POST', body: { host } })
+    .then(() => { toast(`已将 ${host} 加入 ${siteId} 白名单`, 'ok'); return loadAll().then(loadObservedHosts); })
+    .catch((err) => toast(`加入失败：${err.message}`, 'err'));
+});
+
 $('btn-refresh').addEventListener('click', loadAll);
 $('btn-refresh-sites').addEventListener('click', loadAll);
+$('f-dataPlaneOrigin').addEventListener('input', () => { state.dataPlaneDirty = true; });
+$('f-allowLoopbackDataPlane').addEventListener('change', () => { state.dataPlaneDirty = true; });
 $('btn-save-dataplane').addEventListener('click', () => {
   const dataPlaneOrigin = $('f-dataPlaneOrigin').value.trim();
   const allowLoopbackDataPlane = $('f-allowLoopbackDataPlane').checked;
@@ -2055,7 +2281,42 @@ $('btn-save-preset').addEventListener('click', savePresetForm);
 $('btn-diagnostics').addEventListener('click', openDiagnostics);
 $('btn-close-diag').addEventListener('click', () => $('diag-backdrop').classList.add('hidden'));
 $('preview-back').addEventListener('click', () => { pvGoBack(); });
+$('preview-height').addEventListener('click', () => {
+  state.previewTall = !state.previewTall;
+  $('preview-height').textContent = state.previewTall ? '标准' : '增高';
+  const frame = $('preview-frame');
+  if (frame) frame.style.height = state.previewTall ? '960px' : '680px';
+});
 $('preview-close').addEventListener('click', () => { closePreview(); });
+$('session-list').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-close-session]');
+  if (!button) return;
+  const sessionId = button.dataset.closeSession;
+  api(`/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' })
+    .then(() => {
+      if (state.preview && state.preview.previewId === sessionId) {
+        pvDestroyFrame();
+        state.preview = null;
+        if (pvEl('preview-card')) pvEl('preview-card').style.display = 'none';
+      }
+      toast('会话已关闭', 'ok');
+      return loadAll();
+    })
+    .catch((err) => toast(`关闭失败：${err.message}`, 'err'));
+});
+window.addEventListener('pagehide', () => {
+  if (!state.preview || !state.preview.previewId) return;
+  const previewId = state.preview.previewId;
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  try {
+    fetch(`${API_BASE}/previews/${encodeURIComponent(previewId)}`, {
+      method: 'DELETE',
+      headers,
+      credentials: 'same-origin',
+      keepalive: true
+    }).catch(() => {});
+  } catch { /* best effort */ }
+});
 $('btn-load-diag').addEventListener('click', loadDiagnostics);
 
 $('btn-close-switch').addEventListener('click', closeSwitchModal);

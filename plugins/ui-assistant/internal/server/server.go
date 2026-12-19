@@ -1750,15 +1750,19 @@ func (s *Server) handleSessionContext(w http.ResponseWriter, r *http.Request) {
 	budget := compact.NewBudget(cfg.ContextWindow, cfg.MaxOutputTokens, cfg.AutoCompactThresholdPct, cfg.CompactKeepRecentTurns, cfg.CompactStrategy)
 	promptTokens, completionTokens := 0, 0
 	summaryID, compactedAt := "", ""
+	est := 0
 	if hasTS {
 		if ts.Usage != nil {
-			promptTokens = ts.Usage.PromptTokens
-			completionTokens = ts.Usage.CompletionTokens
+			promptTokens = ts.Usage.LastPromptTokens
+			completionTokens = ts.Usage.LastCompletionTokens
 		}
 		summaryID = ts.SummaryID
 		compactedAt = ts.CompactedAt
+		est = compact.EstimateMessages(ts.Messages)
+		if est < promptTokens {
+			est = promptTokens
+		}
 	}
-	est := promptTokens
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sessionId":               id,
 		"state":                   "PERSISTED",

@@ -72,20 +72,29 @@ function normalizeViewportToGeometry(viewport) {
   return undefined;
 }
 
+function inferLocaleFromAcceptLanguage(acceptLanguage) {
+  if (typeof acceptLanguage !== 'string' || !acceptLanguage.trim()) return '';
+  const first = acceptLanguage.split(',')[0].split(';')[0].trim();
+  return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(first) ? first : '';
+}
+
 /** Build the remote-browser `/open` fingerprint block from a FINGERPRINT_PRESET. */
 function buildFingerprintPayload(preset, site) {
   const fp = preset && typeof preset === 'object' ? preset : {};
   const fingerprint = {};
   if (fp.timezone) fingerprint.timezone = fp.timezone;
-  if (fp.locale) fingerprint.locale = fp.locale;
+  const locale = (typeof fp.locale === 'string' && fp.locale.trim())
+    || inferLocaleFromAcceptLanguage(fp.acceptLanguage);
+  if (locale) fingerprint.locale = locale;
   const screenGeometry = fp.screenGeometry || normalizeViewportToGeometry(fp.viewport);
   if (screenGeometry) fingerprint.screenGeometry = screenGeometry;
   if (fp.antiAutomationFlags !== undefined) fingerprint.antiAutomationFlags = fp.antiAutomationFlags;
   if (fp.blockWebRtcLeak !== undefined) fingerprint.blockWebRtcLeak = fp.blockWebRtcLeak;
   const upstreamProxyUrl = (site && site.upstreamProxyUrl) || fp.upstreamProxyUrl || '';
   if (upstreamProxyUrl) fingerprint.upstreamProxyUrl = upstreamProxyUrl;
-  // Preserve the full preset so the browser channel keeps the same declared
-  // profile metadata (remote-browser ignores keys it does not consume).
+  // Preserve the declared profile metadata; note that remote-browser currently
+  // consumes timezone, locale, screenGeometry, antiAutomationFlags,
+  // blockWebRtcLeak and upstreamProxyUrl only.
   if (fp.userAgent) fingerprint.userAgent = fp.userAgent;
   if (fp.secChUa) fingerprint.secChUa = fp.secChUa;
   if (fp.acceptLanguage) fingerprint.acceptLanguage = fp.acceptLanguage;

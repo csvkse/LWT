@@ -247,6 +247,65 @@
     .mcp-badge.http { color: var(--emerald); border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.1); }
     .mcp-badge.sse { color: var(--violet); border-color: rgba(167, 139, 250, 0.5); background: rgba(167, 139, 250, 0.1); }
     .mcp-badge.secret { color: var(--amber); border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.1); }
+    .mcp-tool-pill {
+      display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px;
+      font-size: 10.5px; line-height: 1.45; white-space: nowrap; cursor: pointer;
+      border: 1px solid var(--border-soft); background: rgba(15, 23, 42, 0.65); color: var(--muted);
+      transition: all 120ms;
+    }
+    .mcp-tool-pill:hover:not(:disabled) { border-color: rgba(56, 189, 248, 0.55); color: var(--cyan); background: rgba(56, 189, 248, 0.1); }
+    .mcp-tool-pill.ok { color: var(--emerald); border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.1); }
+    .mcp-tool-pill.ok:hover:not(:disabled) { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    .mcp-tool-pill.err { color: var(--rose); border-color: rgba(244, 63, 94, 0.45); background: rgba(244, 63, 94, 0.1); }
+    .mcp-tool-pill.err:hover:not(:disabled) { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
+    .mcp-tool-pill.loading { color: var(--cyan); border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.1); cursor: progress; }
+    .mcp-tool-pill .btn-spinner { width: 8px; height: 8px; margin-right: 1px; border-width: 1.5px; }
+    .mcp-modal.mcp-tools-modal {
+      width: min(840px, 100%); max-height: 88vh; padding: 0; gap: 0;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .mcp-tools-head {
+      flex: 0 0 auto; padding: 14px 18px 12px; border-bottom: 1px solid var(--border-soft);
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .mcp-tools-head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .mcp-tools-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+    .mcp-tools-meta {
+      display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted);
+    }
+    .mcp-tools-meta strong { color: var(--text); font-weight: 600; }
+    .mcp-tools-body {
+      flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: 14px 18px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .mcp-tools-error {
+      border: 1px solid rgba(244, 63, 94, 0.45); background: rgba(244, 63, 94, 0.08); color: #fecdd3;
+      border-radius: 9px; padding: 10px 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+    }
+    .mcp-tool-card {
+      background: var(--panel-2); border: 1px solid var(--border-soft); border-radius: 9px;
+      padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .mcp-tool-card:hover { border-color: rgba(56, 189, 248, 0.35); }
+    .mcp-tool-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .mcp-tool-card-name { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+    .mcp-tool-card-name .tname { font-weight: 600; color: var(--cyan); font-size: 12.5px; word-break: break-all; }
+    .mcp-tool-card-name .ttitle { font-size: 11.5px; color: var(--text); }
+    .mcp-tool-desc { font-size: 12px; color: #cbd5e1; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+    .mcp-tool-schema { margin-top: 2px; border-top: 1px dashed var(--border-soft); padding-top: 6px; }
+    .mcp-tool-schema > summary { cursor: pointer; font-size: 11.5px; color: var(--muted); user-select: none; }
+    .mcp-tool-schema > summary:hover { color: var(--cyan); }
+    .mcp-tool-params { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11.5px; }
+    .mcp-tool-params th, .mcp-tool-params td { padding: 5px 8px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+    .mcp-tool-params th { color: var(--muted); font-weight: 500; font-size: 11px; }
+    .mcp-tool-schema pre {
+      margin: 8px 0 0; padding: 9px 10px; border-radius: 7px; background: #060a12; border: 1px solid var(--border-soft);
+      color: #cbd5e1; font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto;
+    }
+    .mcp-tools-foot {
+      flex: 0 0 auto; padding: 10px 18px; border-top: 1px solid var(--border-soft);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
     .mcp-idline { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 270px; margin-top: 4px; }
     .mcp-main-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
     .mcp-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -799,6 +858,7 @@
             <button id="mcp-btn-preset" class="sm">⚡ 添加内置浏览器 MCP</button>
             <button id="mcp-btn-import" class="sm">📋 JSON 导入</button>
             <button id="mcp-btn-create" class="sm primary">+ 新建 MCP</button>
+            <button id="mcp-btn-probe-all" class="sm" title="连接全部已配置的 MCP 服务器并拉取工具列表">🛠 探测全部工具</button>
             <span class="spacer"></span>
             <button id="mcp-btn-sync-all" class="primary">一键同步到全部 Agent</button>
           </div>
@@ -1013,6 +1073,34 @@
   </div>
 </div>
 
+<!-- MCP 工具查看与刷新弹窗 -->
+<div class="mcp-modal-backdrop" id="mcp-tools-modal" style="display:none;">
+  <div class="mcp-modal mcp-tools-modal" role="dialog" aria-modal="true" aria-labelledby="mcp-tools-title">
+    <div class="mcp-tools-head">
+      <div class="mcp-tools-head-row">
+        <div class="mcp-tools-title-wrap">
+          <h3 id="mcp-tools-title" style="margin:0;">MCP 工具</h3>
+          <span class="mcp-badge" id="mcp-tools-transport">—</span>
+          <span class="tag" id="mcp-tools-status">未探测</span>
+        </div>
+        <div class="actions">
+          <button class="sm primary" id="mcp-tools-refresh" title="重新连接该 MCP 并拉取最新工具列表">↻ 刷新工具</button>
+          <button class="sm" id="mcp-tools-close" title="关闭">✕</button>
+        </div>
+      </div>
+      <div class="mcp-tools-meta" id="mcp-tools-meta"></div>
+      <input id="mcp-tools-search" type="search" placeholder="搜索工具名称 / 标题 / 描述..." />
+    </div>
+    <div class="mcp-tools-body" id="mcp-tools-body"></div>
+    <div class="mcp-tools-foot">
+      <span class="help" id="mcp-tools-foot-msg"></span>
+      <div class="actions">
+        <button id="mcp-tools-cancel">关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="mcp-modal-backdrop" id="git-confirm-modal" style="display:none;">
   <div class="mcp-modal git-modal" role="dialog" aria-modal="true" aria-labelledby="git-modal-title">
     <div class="git-modal-head">
@@ -1150,6 +1238,11 @@ const state = {
     previewData: null,
     editingId: null,
     receipt: null,
+    toolCache: {},
+    probingIds: new Set(),
+    probingAll: false,
+    toolsModalId: null,
+    toolsQuery: '',
   },
 };
 
@@ -3295,6 +3388,20 @@ function renderMcpMatrix() {
     const cmdline = transport === 'stdio'
       ? `${s.command || ''}${(s.args || []).length ? ' ' + (s.args || []).join(' ') : ''}`.trim()
       : (s.url || '');
+    const probe = m.toolCache ? m.toolCache[s.id] : null;
+    const isProbing = m.probingIds && m.probingIds.has(s.id);
+    let toolPillHtml = '';
+    if (isProbing) {
+      toolPillHtml = `<button type="button" class="mcp-tool-pill loading" data-row-tools="${esc(s.id)}" title="正在连接并拉取工具列表..."><span class="btn-spinner"></span>探测中</button>`;
+    } else if (probe && probe.status === 'ok') {
+      const tip = `已发现 ${probe.toolCount ?? (probe.tools || []).length} 个工具 · 耗时 ${probe.durationMs ?? 0}ms${probe.probedAt ? ' · ' + formatProbeTime(probe.probedAt) : ''}（点击查看/刷新）`;
+      toolPillHtml = `<button type="button" class="mcp-tool-pill ok" data-row-tools="${esc(s.id)}" title="${esc(tip)}">🛠 ${probe.toolCount ?? (probe.tools || []).length} 工具</button>`;
+    } else if (probe && probe.status === 'error') {
+      const tip = `探测失败：${probe.error || '未知错误'}（点击查看详情并重试）`;
+      toolPillHtml = `<button type="button" class="mcp-tool-pill err" data-row-tools="${esc(s.id)}" title="${esc(tip)}">⚠ 探测失败</button>`;
+    } else {
+      toolPillHtml = `<button type="button" class="mcp-tool-pill" data-row-tools="${esc(s.id)}" title="点击查看或探测该 MCP 的具体工具">未探测</button>`;
+    }
     const cells = agents.map((a) => {
       const on = mcpHasBinding(m.draftBindings, s.id, a.id);
       const dirty = mcpCellDirty(s.id, a.id);
@@ -3310,6 +3417,7 @@ function renderMcpMatrix() {
           <div class="name" title="${esc(s.name || s.id)}">${esc(s.name || s.id)}</div>
           <span class="mcp-badge ${esc(transport)}">${esc(MCP_TRANSPORT_LABEL[transport] || transport)}</span>
           ${isSecret ? '<span class="mcp-badge secret">🔑 密钥隔离</span>' : ''}
+          ${toolPillHtml}
         </div>
         ${s.description ? `<div class="help" style="margin-top:3px;">${esc(s.description)}</div>` : ''}
         <div class="mcp-idline mono" title="${esc(s.id)} · ${esc(cmdline || '—')}">${esc(s.id)} · ${esc(cmdline || '—')}</div>
@@ -3317,6 +3425,7 @@ function renderMcpMatrix() {
       ${cells}
       <td class="mcp-actions-col">
         <div class="actions">
+          <button class="sm" data-row-tools="${esc(s.id)}" title="查看或刷新该 MCP 的具体工具">工具</button>
           <button class="sm success" data-row-all="${esc(s.id)}" title="绑定到全部 Agent">全装</button>
           <button class="sm" data-row-edit="${esc(s.id)}">编辑</button>
           <button class="sm danger" data-row-del="${esc(s.id)}">删除</button>
@@ -3394,6 +3503,9 @@ function renderMcpMatrix() {
   wrap.querySelectorAll('button[data-row-del]').forEach((btn) => {
     btn.addEventListener('click', () => deleteMcpServer(btn.dataset.rowDel));
   });
+  wrap.querySelectorAll('button[data-row-tools]').forEach((btn) => {
+    btn.addEventListener('click', () => openMcpToolsModal(btn.dataset.rowTools));
+  });
 }
 
 function renderMcpPreview() {
@@ -3467,7 +3579,7 @@ function renderMcp() {
   renderMcpReceipt();
 }
 
-async function loadMcp(forceRefresh = false) {
+async function loadMcp(forceRefresh = false, opts = {}) {
   try {
     const data = await api(forceRefresh ? '/mcp?refresh=1' : '/mcp');
     const m = state.mcp;
@@ -3476,13 +3588,298 @@ async function loadMcp(forceRefresh = false) {
     m.draftBindings = mcpCloneBindings(m.savedBindings);
     m.agents = data.agents || [];
     m.presets = data.presets || [];
+    if (data.toolCache && typeof data.toolCache === 'object') {
+      m.toolCache = data.toolCache;
+    } else if (!m.toolCache) {
+      m.toolCache = {};
+    }
     if (m.previewAgent && !m.agents.some((a) => a.id === m.previewAgent)) m.previewAgent = '';
     renderMcp();
+    if (m.toolsModalId) renderMcpToolsModal();
     if (m.subtab === 'preview' && m.previewAgent) loadMcpPreview(m.previewAgent);
     state.tabLoadedAt.mcp = Date.now();
+    return {
+      ok: true,
+      serverCount: m.servers.length,
+      installedCount: m.agents.filter((a) => a.installed).length,
+      agentCount: m.agents.length,
+    };
   } catch (err) {
     $('mcp-matrix-wrap').innerHTML = `<div class="empty">加载 MCP 失败：${esc(err.message)}</div>`;
-    toast(`加载 MCP 失败：${err.message}`, 'err');
+    if (!opts.silentError) toast(`加载 MCP 失败：${err.message}`, 'err');
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function formatProbeTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function mcpSchemaTypeLabel(prop) {
+  if (!prop || typeof prop !== 'object') return 'any';
+  if (Array.isArray(prop.type)) return prop.type.join(' | ');
+  if (prop.type) {
+    if (prop.type === 'array' && prop.items && prop.items.type) return `array<${prop.items.type}>`;
+    return String(prop.type);
+  }
+  if (Array.isArray(prop.enum)) return 'enum';
+  if (Array.isArray(prop.anyOf)) return 'anyOf';
+  if (Array.isArray(prop.oneOf)) return 'oneOf';
+  return 'any';
+}
+
+function renderMcpToolCard(tool) {
+  const name = tool.name || '';
+  const title = tool.title || '';
+  const desc = tool.description || '';
+  const schema = tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema : null;
+  const props = schema && schema.properties && typeof schema.properties === 'object' ? schema.properties : null;
+  const requiredSet = new Set(Array.isArray(schema?.required) ? schema.required : []);
+  const propKeys = props ? Object.keys(props) : [];
+  let paramSummary = '无参数';
+  if (propKeys.length > 0) {
+    const reqCount = propKeys.filter((k) => requiredSet.has(k)).length;
+    paramSummary = reqCount > 0 ? `参数 ${propKeys.length}（必填 ${reqCount}）` : `参数 ${propKeys.length}`;
+  } else if (schema && Object.keys(schema).length > 0) {
+    paramSummary = '查看 Schema';
+  }
+  const paramRows = propKeys.map((k) => {
+    const p = props[k] || {};
+    const req = requiredSet.has(k);
+    const pDesc = p.description || (Array.isArray(p.enum) ? `可选值: ${p.enum.map((v) => String(v)).join(', ')}` : '');
+    return `<tr>
+      <td class="mono">${esc(k)}</td>
+      <td class="mono">${esc(mcpSchemaTypeLabel(p))}</td>
+      <td>${req ? '<span class="tag warn">必填</span>' : '<span class="help">可选</span>'}</td>
+      <td>${esc(pDesc || '—')}</td>
+    </tr>`;
+  }).join('');
+  const schemaJson = schema ? JSON.stringify(schema, null, 2) : '';
+  return `<div class="mcp-tool-card">
+    <div class="mcp-tool-card-head">
+      <div class="mcp-tool-card-name">
+        <span class="tname mono">${esc(name)}</span>
+        ${title && title !== name ? `<span class="ttitle">${esc(title)}</span>` : ''}
+      </div>
+      <div class="actions">
+        <span class="tag">${esc(paramSummary)}</span>
+        <button type="button" class="sm" data-tool-copy="${esc(name)}" title="复制工具名">复制名称</button>
+      </div>
+    </div>
+    ${desc ? `<div class="mcp-tool-desc">${esc(desc)}</div>` : '<div class="help">暂无工具描述</div>'}
+    ${schema && (propKeys.length > 0 || schemaJson) ? `<details class="mcp-tool-schema">
+      <summary>展开参数与 Input Schema</summary>
+      ${propKeys.length > 0 ? `<table class="mcp-tool-params">
+        <thead><tr><th>参数名</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
+        <tbody>${paramRows}</tbody>
+      </table>` : ''}
+      ${schemaJson ? `<pre class="mono">${esc(schemaJson)}</pre>` : ''}
+    </details>` : ''}
+  </div>`;
+}
+
+function renderMcpToolsModal() {
+  const m = state.mcp;
+  const id = m.toolsModalId;
+  const modal = $('mcp-tools-modal');
+  if (!id) {
+    modal.style.display = 'none';
+    return;
+  }
+  const srv = (m.servers || []).find((s) => s.id === id);
+  if (!srv) {
+    closeMcpToolsModal();
+    return;
+  }
+  const transport = (srv.Transport || srv.transport || 'stdio').toLowerCase();
+  const isProbing = m.probingIds && m.probingIds.has(id);
+  const res = m.toolCache ? m.toolCache[id] : null;
+  $('mcp-tools-title').textContent = `${srv.name || srv.id} · 工具列表`;
+  const transportEl = $('mcp-tools-transport');
+  transportEl.className = `mcp-badge ${transport}`;
+  transportEl.textContent = MCP_TRANSPORT_LABEL[transport] || transport;
+
+  const statusEl = $('mcp-tools-status');
+  const refreshBtn = $('mcp-tools-refresh');
+  const searchEl = $('mcp-tools-search');
+  const metaEl = $('mcp-tools-meta');
+  const bodyEl = $('mcp-tools-body');
+  const footEl = $('mcp-tools-foot-msg');
+
+  setButtonBusy(refreshBtn, isProbing, '探测中…');
+
+  if (isProbing) {
+    statusEl.className = 'tag info';
+    statusEl.textContent = '探测中…';
+  } else if (res && res.status === 'ok') {
+    statusEl.className = 'tag ok';
+    statusEl.textContent = `已连接 · ${res.toolCount ?? (res.tools || []).length} 工具`;
+  } else if (res && res.status === 'error') {
+    statusEl.className = 'tag err';
+    statusEl.textContent = '探测失败';
+  } else {
+    statusEl.className = 'tag';
+    statusEl.textContent = '未探测';
+  }
+
+  const metaParts = [`<span>ID: <strong class="mono">${esc(srv.id)}</strong></span>`];
+  if (res) {
+    if (res.serverName) {
+      const sv = res.serverVersion ? `${res.serverName} ${res.serverVersion}` : res.serverName;
+      metaParts.push(`<span>服务: <strong>${esc(sv)}</strong></span>`);
+    }
+    if (res.protocolVersion) metaParts.push(`<span>协议: <strong class="mono">${esc(res.protocolVersion)}</strong></span>`);
+    if (res.durationMs !== undefined) metaParts.push(`<span>耗时: <strong>${esc(res.durationMs)}ms</strong></span>`);
+    if (res.probedAt) metaParts.push(`<span>上次探测: <strong>${esc(formatProbeTime(res.probedAt))}</strong></span>`);
+  }
+  metaEl.innerHTML = metaParts.join('');
+
+  if (isProbing && !res) {
+    searchEl.style.display = 'none';
+    bodyEl.innerHTML = `<div class="empty"><span class="btn-spinner"></span>正在连接 ${esc(srv.name || srv.id)} 并拉取 tools/list...</div>`;
+    footEl.textContent = '提示：stdio 服务（如 npx）首次启动可能需要数秒。';
+    modal.style.display = 'flex';
+    return;
+  }
+
+  if (!res) {
+    searchEl.style.display = 'none';
+    bodyEl.innerHTML = `<div class="empty" style="display:flex;flex-direction:column;align-items:center;gap:10px;">
+      <div>尚未探测过该 MCP 服务器的工具列表</div>
+      <button type="button" class="primary" id="mcp-tools-empty-probe">↻ 立即探测工具</button>
+    </div>`;
+    const emptyBtn = $('mcp-tools-empty-probe');
+    if (emptyBtn) emptyBtn.addEventListener('click', () => probeMcpServer(id));
+    footEl.textContent = '点击「立即探测工具」后将建立 MCP 握手并缓存结果。';
+    modal.style.display = 'flex';
+    return;
+  }
+
+  if (res.status === 'error') {
+    searchEl.style.display = 'none';
+    bodyEl.innerHTML = `<div class="mcp-tools-error"><strong>探测失败：</strong>${esc(res.error || '未知错误')}</div>
+      <div class="empty" style="padding:12px;">
+        <button type="button" class="primary sm" id="mcp-tools-retry-probe">↻ 重新探测</button>
+      </div>`;
+    const retryBtn = $('mcp-tools-retry-probe');
+    if (retryBtn) retryBtn.addEventListener('click', () => probeMcpServer(id));
+    footEl.textContent = '错误信息已自动脱敏；请检查 URL/命令、鉴权请求头或环境变量。';
+    modal.style.display = 'flex';
+    return;
+  }
+
+  const tools = Array.isArray(res.tools) ? res.tools : [];
+  searchEl.style.display = tools.length > 0 ? '' : 'none';
+  const q = (m.toolsQuery || '').trim().toLowerCase();
+  const filtered = q
+    ? tools.filter((t) => `${t.name || ''} ${t.title || ''} ${t.description || ''}`.toLowerCase().includes(q))
+    : tools;
+
+  if (tools.length === 0) {
+    bodyEl.innerHTML = '<div class="empty">连接成功，但该 MCP 服务器未返回任何工具（tools 为空）。</div>';
+  } else if (filtered.length === 0) {
+    bodyEl.innerHTML = '<div class="empty">没有匹配搜索条件的工具</div>';
+  } else {
+    bodyEl.innerHTML = filtered.map((t) => renderMcpToolCard(t)).join('');
+    bodyEl.querySelectorAll('button[data-tool-copy]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const name = btn.dataset.toolCopy || '';
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(name);
+          }
+          toast(`已复制工具名：${name}`, 'ok');
+        } catch {
+          toast(`工具名：${name}`, 'ok');
+        }
+      });
+    });
+  }
+  footEl.textContent = q ? `筛选显示 ${filtered.length} / ${tools.length} 个工具` : `共 ${tools.length} 个工具（结果已本地缓存）`;
+  modal.style.display = 'flex';
+}
+
+function openMcpToolsModal(id) {
+  state.mcp.toolsModalId = id;
+  state.mcp.toolsQuery = '';
+  const searchEl = $('mcp-tools-search');
+  if (searchEl) searchEl.value = '';
+  renderMcpToolsModal();
+}
+
+function closeMcpToolsModal() {
+  state.mcp.toolsModalId = null;
+  state.mcp.toolsQuery = '';
+  const modal = $('mcp-tools-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+async function probeMcpServer(id) {
+  const m = state.mcp;
+  if (!id || m.probingIds.has(id)) return;
+  const srv = (m.servers || []).find((s) => s.id === id);
+  const label = srv?.name || id;
+  m.probingIds.add(id);
+  renderMcpMatrix();
+  if (m.toolsModalId === id) renderMcpToolsModal();
+  try {
+    const data = await api(`/mcp/servers/${encodeURIComponent(id)}/probe`, { method: 'POST', body: {} });
+    const res = data?.result;
+    if (res) {
+      if (!m.toolCache) m.toolCache = {};
+      m.toolCache[id] = res;
+      if (res.status === 'ok') {
+        toast(`${label}：已发现 ${res.toolCount ?? (res.tools || []).length} 个工具 (${res.durationMs ?? 0}ms)`, 'ok');
+      } else {
+        toast(`${label} 探测失败：${res.error || '未知错误'}`, 'err');
+      }
+    }
+  } catch (err) {
+    toast(`${label} 探测请求失败：${err.message}`, 'err');
+  } finally {
+    m.probingIds.delete(id);
+    renderMcpMatrix();
+    if (m.toolsModalId === id) renderMcpToolsModal();
+  }
+}
+
+async function probeAllMcpTools() {
+  const m = state.mcp;
+  const btn = $('mcp-btn-probe-all');
+  if (m.probingAll) return;
+  const servers = m.servers || [];
+  if (!servers.length) {
+    toast('当前没有可探测的 MCP 服务器', 'err');
+    return;
+  }
+  m.probingAll = true;
+  servers.forEach((s) => m.probingIds.add(s.id));
+  setButtonBusy(btn, true, '探测中…');
+  setTabIndicator('mcp', '正在探测 MCP 工具…');
+  renderMcpMatrix();
+  if (m.toolsModalId) renderMcpToolsModal();
+  try {
+    const data = await api('/mcp/probe', { method: 'POST', body: {} });
+    const results = data?.results || {};
+    if (!m.toolCache) m.toolCache = {};
+    Object.keys(results).forEach((id) => { m.toolCache[id] = results[id]; });
+    const okCount = data?.succeeded ?? Object.values(results).filter((r) => r?.status === 'ok').length;
+    const total = data?.probed ?? Object.keys(results).length;
+    const totalTools = data?.totalTools ?? Object.values(results).reduce((acc, r) => acc + (r?.status === 'ok' ? (r.toolCount || 0) : 0), 0);
+    toast(`工具探测完成：成功 ${okCount} / ${total}，共 ${totalTools} 个工具`, okCount === total ? 'ok' : 'err');
+  } catch (err) {
+    toast(`批量探测工具失败：${err.message}`, 'err');
+  } finally {
+    m.probingAll = false;
+    servers.forEach((s) => m.probingIds.delete(s.id));
+    setButtonBusy(btn, false);
+    setTabIndicator('mcp', '');
+    renderMcpMatrix();
+    if (m.toolsModalId) renderMcpToolsModal();
   }
 }
 
@@ -3652,6 +4049,8 @@ async function deleteMcpServer(id) {
   try {
     await api(`/mcp/servers/${encodeURIComponent(id)}?confirm=true`, { method: 'DELETE' });
     state.mcp.selected.delete(id);
+    if (state.mcp.toolCache) delete state.mcp.toolCache[id];
+    if (state.mcp.toolsModalId === id) closeMcpToolsModal();
     toast(`已删除 MCP ${id}`, 'ok');
     await loadMcp();
   } catch (err) {
@@ -3702,6 +4101,8 @@ $('mcp-search').addEventListener('input', (e) => {
 $('mcp-btn-preset').addEventListener('click', addBuiltinBrowserPreset);
 $('mcp-btn-create').addEventListener('click', () => openMcpEditModal(null));
 $('mcp-btn-import').addEventListener('click', openMcpImportModal);
+const mcpBtnProbeAll = $('mcp-btn-probe-all');
+if (mcpBtnProbeAll) mcpBtnProbeAll.addEventListener('click', probeAllMcpTools);
 $('mcp-btn-sync-all').addEventListener('click', syncAllMcp);
 
 $('mcp-batch-enable-all').addEventListener('click', () => {
@@ -3745,6 +4146,20 @@ $('mcp-import-cancel').addEventListener('click', closeMcpImportModal);
 $('mcp-import-close').addEventListener('click', closeMcpImportModal);
 $('mcp-edit-modal').addEventListener('click', (e) => { if (e.target === $('mcp-edit-modal')) closeMcpEditModal(); });
 $('mcp-import-modal').addEventListener('click', (e) => { if (e.target === $('mcp-import-modal')) closeMcpImportModal(); });
+const mcpToolsModal = $('mcp-tools-modal');
+if (mcpToolsModal) {
+  mcpToolsModal.addEventListener('click', (e) => { if (e.target === mcpToolsModal) closeMcpToolsModal(); });
+  $('mcp-tools-close').addEventListener('click', closeMcpToolsModal);
+  $('mcp-tools-cancel').addEventListener('click', closeMcpToolsModal);
+  $('mcp-tools-refresh').addEventListener('click', () => { if (state.mcp.toolsModalId) probeMcpServer(state.mcp.toolsModalId); });
+  $('mcp-tools-search').addEventListener('input', (e) => {
+    state.mcp.toolsQuery = (e.target.value || '').trim();
+    renderMcpToolsModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.mcp.toolsModalId) closeMcpToolsModal();
+  });
+}
 
 // ---------- Data loaders ----------
 // 每个 Tab 的数据新鲜度窗口；过期后仅后台静默刷新，不阻塞当前渲染。
@@ -3899,7 +4314,12 @@ async function ensureTabLoaded(tab, { force = false } = {}) {
   return trackInFlight(tab, p);
 }
 
+let refreshAllBusy = false;
 async function refreshAll() {
+  if (refreshAllBusy) return;
+  const btn = $('btn-refresh');
+  refreshAllBusy = true;
+  setButtonBusy(btn, true, '刷新中…');
   try {
     await loadStatusAndConfig();
     // 刷新整个页面：重新载入所有 Tab 缓存（各自独立，不互相阻塞）。
@@ -3908,19 +4328,65 @@ async function refreshAll() {
       loadAgents(true),
       loadInventoryAssets(),
       loadJobsAndAudit(),
-      state.view === 'mcp' ? loadMcp(true) : Promise.resolve(),
+      state.view === 'mcp' ? loadMcp(true, { silentError: true }) : Promise.resolve(),
     ]);
+    toast('已刷新全部数据', 'ok');
   } catch (err) {
     $('dot-health').className = 'dot err';
     $('txt-health').textContent = '异常';
     toast(`加载失败：${err.message}`, 'err');
+  } finally {
+    refreshAllBusy = false;
+    setButtonBusy(btn, false);
+  }
+}
+
+let refreshAgentsBusy = false;
+async function refreshAgentsWithFeedback() {
+  if (refreshAgentsBusy) return;
+  const btn = $('btn-refresh-agents');
+  refreshAgentsBusy = true;
+  setButtonBusy(btn, true, '探测中…');
+  setTabIndicator('agents', '探测中…');
+  try {
+    await loadAgents(true);
+    const list = state.agentsCatalog || [];
+    const installed = list.filter((a) => a.installed).length;
+    toast(`探测完成：已安装 ${installed} / ${list.length} 个 Agent`, 'ok');
+  } catch (err) {
+    toast(`刷新探测失败：${err.message}`, 'err');
+  } finally {
+    refreshAgentsBusy = false;
+    setButtonBusy(btn, false);
+    setTabIndicator('agents', '');
+  }
+}
+
+let refreshMcpBusy = false;
+async function refreshMcpWithFeedback() {
+  if (refreshMcpBusy) return;
+  const btn = $('btn-refresh-mcp');
+  refreshMcpBusy = true;
+  setButtonBusy(btn, true, '探测中…');
+  setTabIndicator('mcp', '探测中…');
+  try {
+    const res = await loadMcp(true, { silentError: true });
+    if (res && res.ok) {
+      toast(`探测完成：${res.serverCount} 个 MCP，Agent 已安装 ${res.installedCount} / ${res.agentCount}`, 'ok');
+    } else {
+      toast(`刷新探测失败：${res?.error || '未知错误'}`, 'err');
+    }
+  } finally {
+    refreshMcpBusy = false;
+    setButtonBusy(btn, false);
+    setTabIndicator('mcp', '');
   }
 }
 
 $('btn-refresh').addEventListener('click', refreshAll);
-$('btn-refresh-agents').addEventListener('click', () => loadAgents(true));
+$('btn-refresh-agents').addEventListener('click', refreshAgentsWithFeedback);
 const btnRefreshMcp = $('btn-refresh-mcp');
-if (btnRefreshMcp) btnRefreshMcp.addEventListener('click', () => loadMcp(true));
+if (btnRefreshMcp) btnRefreshMcp.addEventListener('click', refreshMcpWithFeedback);
 
 // ---------- 高级设置 · 手动编辑 / 调用配置文件 ----------
 function advSetMsg(text, kind = '') {

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"linuxwebtool.local/agents-hub/internal/interop"
 	"linuxwebtool.local/agents-hub/internal/mcp"
@@ -197,12 +198,178 @@ func (s *Server) handleGetMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "CATALOG_READ_FAILED", err.Error())
 		return
 	}
+	toolCache, err := st.LoadToolCache()
+	if err != nil || toolCache == nil {
+		toolCache = map[string]mcp.ProbeResult{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"servers":  cat.Servers,
-		"bindings": cat.Bindings,
-		"agents":   s.mcpAgentViews(forceRefresh),
-		"presets":  mcp.Presets(),
+		"ok":        true,
+		"servers":   cat.Servers,
+		"bindings":  cat.Bindings,
+		"agents":    s.mcpAgentViews(forceRefresh),
+		"presets":   mcp.Presets(),
+		"toolCache": toolCache,
+	})
+}
+
+// handleGetMCPServerTools returns the last cached tool probe snapshot for one server.
+func (s *Server) handleGetMCPServerTools(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	st, err := s.mcpStore()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "STORE_OPEN_FAILED", err.Error())
+		return
+	}
+	cat, err := st.Load()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "CATALOG_READ_FAILED", err.Error())
+		return
+	}
+	found := false
+	for _, srv := range cat.Servers {
+		if srv.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, "SERVER_NOT_FOUND", "no MCP server named "+id)
+		return
+	}
+	cache, err := st.LoadToolCache()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "CACHE_READ_FAILED", err.Error())
+		return
+	}
+	res, ok := cache[id]
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "serverId": id, "result": nil})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "serverId": id, "result": res})
+}
+
+// handleProbeMCPServer connects to one configured MCP server (with secrets
+// merged in memory), lists its tools via MCP tools/list, and caches the result.
+// Probe failures are returned as HTTP 200 with result.status="error" so the UI
+// can render full diagnostic context inline.
+func (s *Server) handleProbeMCPServer(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	st, err := s.mcpStore()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "STORE_OPEN_FAILED", err.Error())
+		return
+	}
+	full, err := st.LoadWithSecrets()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "CATALOG_READ_FAILED", err.Error())
+		return
+	}
+	var target mcp.Server
+	found := false
+	for _, srv := range full.Servers {
+		if srv.ID == id {
+			target = srv
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, "SERVER_NOT_FOUND", "no MCP server named "+id)
+		return
+	}
+	result := mcp.ProbeServer(r.Context(), target, 0)
+	s.mcpCacheMu.Lock()
+	saveErr := st.SaveServerProbe(result)
+	s.mcpCacheMu.Unlock()
+	if saveErr != nil {
+		s.audit("mcp-probe", id, "cache save failed: "+saveErr.Error(), false)
+	} else {
+		detail := fmt.Sprintf("status=%s tools=%d duration=%dms", result.Status, result.ToolCount, result.DurationMs)
+		s.audit("mcp-probe", id, detail, result.Status == "ok")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": result})
+}
+
+// handleProbeAllMCP probes every configured MCP server concurrently (bounded
+// to 4 workers) and persists all results to the tool cache.
+func (s *Server) handleProbeAllMCP(w http.ResponseWriter, r *http.Request) {
+	st, err := s.mcpStore()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "STORE_OPEN_FAILED", err.Error())
+		return
+	}
+	full, err := st.LoadWithSecrets()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "CATALOG_READ_FAILED", err.Error())
+		return
+	}
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	_ = decodeBody(r, &req)
+	wanted := map[string]bool{}
+	for _, id := range req.IDs {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			wanted[id] = true
+		}
+	}
+	servers := make([]mcp.Server, 0, len(full.Servers))
+	for _, srv := range full.Servers {
+		if len(wanted) == 0 || wanted[srv.ID] {
+			servers = append(servers, srv)
+		}
+	}
+
+	results := make(map[string]mcp.ProbeResult, len(servers))
+	var (
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		sem = make(chan struct{}, 4)
+	)
+	for _, srv := range servers {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(srv mcp.Server) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			res := mcp.ProbeServer(r.Context(), srv, 0)
+			mu.Lock()
+			results[srv.ID] = res
+			mu.Unlock()
+		}(srv)
+	}
+	wg.Wait()
+
+	if len(results) > 0 {
+		s.mcpCacheMu.Lock()
+		cache, lerr := st.LoadToolCache()
+		if lerr != nil || cache == nil {
+			cache = map[string]mcp.ProbeResult{}
+		}
+		for id, res := range results {
+			cache[id] = res
+		}
+		_ = st.SaveToolCache(cache)
+		s.mcpCacheMu.Unlock()
+	}
+
+	okCount := 0
+	totalTools := 0
+	for _, res := range results {
+		if res.Status == "ok" {
+			okCount++
+			totalTools += res.ToolCount
+		}
+	}
+	s.audit("mcp-probe-all", "catalog", fmt.Sprintf("probed=%d ok=%d tools=%d", len(results), okCount, totalTools), okCount == len(results))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"results":    results,
+		"probed":     len(results),
+		"succeeded":  okCount,
+		"totalTools": totalTools,
 	})
 }
 
