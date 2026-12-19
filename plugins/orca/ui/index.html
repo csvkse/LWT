@@ -40,14 +40,15 @@
     header h1 { margin: 0; font-size: 15px; font-weight: 600; }
     header .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
     .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    .toolbar button { white-space: nowrap; flex: 0 0 auto; }
     main {
       flex: 1 1 auto; min-height: 0; overflow: hidden;
-      display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.05fr); gap: 14px; padding: 14px 20px;
+      display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.05fr); gap: 12px; padding: 12px 18px;
     }
     @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
-    .col { min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding-right: 4px; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
-    .card h2 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
+    .col { min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; padding-right: 4px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+    .card h2 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
     button {
       font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--border);
       background: var(--panel-2); color: var(--text); padding: 7px 12px; transition: all 0.15s ease;
@@ -92,7 +93,8 @@
       max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-all;
     }
     .pair-row { display: flex; gap: 8px; align-items: center; }
-    .pair-row input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+    .pair-row input { min-width: 0; flex: 1 1 auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+    .pair-row button { flex: 0 0 auto; white-space: nowrap; }
     .toast {
       position: fixed; bottom: 16px; right: 16px; padding: 8px 14px; border-radius: 8px;
       background: #0f172a; border: 1px solid var(--cyan); color: #e0f2fe; font-size: 12px;
@@ -105,7 +107,14 @@
 <div class="shell">
   <header>
     <div class="brand">
-      <div class="logo">🐋</div>
+      <div class="logo" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 14c2-4 5.5-6 9.5-6 3.2 0 5.8 1.5 8 4.2-.8 2.8-3.6 5.8-8.5 5.8-3.5 0-6.5-1.2-9-4Z"/>
+          <path d="M12.5 8 11 4c2.2.3 3.8 1.6 4.5 4"/>
+          <circle cx="16.5" cy="11.5" r="0.9" fill="#38bdf8"/>
+          <path d="M3 14c-.6 1.5-.6 3 .2 4"/>
+        </svg>
+      </div>
       <div>
         <h1>Orca 多 Agent 工作台</h1>
         <div class="sub" id="subtitle">自托管 orcad 无头服务端（无侧车容器）</div>

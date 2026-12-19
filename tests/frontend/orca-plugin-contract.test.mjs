@@ -272,3 +272,52 @@ test('ORCA-08: supervisor supports safe stale-lock reclaim and reports not-insta
   assert.ok(orcaSrc.includes('--reclaim-stale-lock'));
   assert.ok(orcaSrc.includes("'not-installed'"));
 });
+
+test('ORCA-09: auto-pairing redirect on / and /web/ plus non-wrapping UI copy button and SVG logo', { timeout: 10000 }, async (t) => {
+  const prevPrefix = process.env.LWT_INGRESS_PREFIX;
+  delete process.env.LWT_INGRESS_PREFIX;
+  const wpPath = path.join(PLUGIN_DIR, 'lib', 'web-proxy.js');
+  delete require.cache[wpPath];
+  t.after(() => {
+    if (prevPrefix === undefined) delete process.env.LWT_INGRESS_PREFIX;
+    else process.env.LWT_INGRESS_PREFIX = prevPrefix;
+  });
+
+  const { createWebProxy } = require(wpPath);
+  let pairUrl = '/plugins/orca/web/web-index.html#pairing=orca%3A%2F%2Fpair%3Fcode%3DTEST';
+  const proxy = createWebProxy({
+    getPort: () => 18106,
+    authorized: () => true,
+    getPairingUrl: () => pairUrl
+  });
+  const server = http.createServer((req, res) => {
+    req.url = req.url.slice('/plugins/orca'.length);
+    proxy.handle(req, res);
+  });
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const r1 = await fetch(`${base}/plugins/orca/web/`, { redirect: 'manual' });
+  assert.equal(r1.status, 302);
+  assert.equal(r1.headers.get('location'), pairUrl);
+  assert.equal(r1.headers.get('cache-control'), 'no-store');
+
+  const rQuery = await fetch(`${base}/plugins/orca/web/?custom=1`, { redirect: 'manual' });
+  assert.equal(rQuery.status, 302);
+  assert.equal(rQuery.headers.get('location'), '/plugins/orca/web/web-index.html?custom=1');
+
+  pairUrl = '';
+  const rEmpty = await fetch(`${base}/plugins/orca/web/`, { redirect: 'manual' });
+  assert.equal(rEmpty.status, 302);
+  assert.equal(rEmpty.headers.get('location'), '/plugins/orca/web/web-index.html');
+
+  const bridgeSrc = fs.readFileSync(path.join(PLUGIN_DIR, 'lib', 'bridge.js'), 'utf8');
+  assert.ok(bridgeSrc.includes('getPairingUrl:'));
+  assert.ok(bridgeSrc.includes('Location: pairingLoc ||'));
+
+  const uiSrc = fs.readFileSync(path.join(PLUGIN_DIR, 'ui', 'index.html'), 'utf8');
+  assert.match(uiSrc, /\.pair-row button\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(uiSrc, /<div class="logo"[^>]*>\s*<svg/);
+});

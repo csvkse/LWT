@@ -41,7 +41,12 @@ const authorized = serverLib.createAuthorizer({
 
 const webProxy = createWebProxy({
   getPort: () => (supervisor.state === 'running' ? supervisor.port : 0),
-  authorized
+  authorized,
+  getPairingUrl: () => (
+    supervisor.state === 'running'
+      ? webProxy.formatBrowserPairingUrl(supervisor.pairing.webClientUrl)
+      : ''
+  )
 });
 
 const RESTART_KEYS = [
@@ -216,7 +221,10 @@ function resolveRoute(method, urlPath) {
   }
   if ((method === 'GET' || method === 'HEAD') && (urlPath === '/' || urlPath === '')) {
     return (_req, res) => {
-      res.writeHead(302, { Location: `${MOUNT}/web-index.html`, 'Cache-Control': 'no-store' });
+      const pairingLoc = supervisor.state === 'running'
+        ? webProxy.formatBrowserPairingUrl(supervisor.pairing.webClientUrl)
+        : '';
+      res.writeHead(302, { Location: pairingLoc || `${MOUNT}/web-index.html`, 'Cache-Control': 'no-store' });
       res.end();
     };
   }
