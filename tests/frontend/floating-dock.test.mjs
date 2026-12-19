@@ -23,30 +23,47 @@ async function loadStoreModule() {
   return module.namespace;
 }
 
-async function loadDockModule(storeNamespace, mobile = true) {
+async function loadDockModule(storeNamespace, mobile = true, initialStorage = null) {
   const source = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/FloatingActionDock.js', import.meta.url), 'utf8');
-  const win = makeWindow(mobile);
+  const stateSource = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/composables/useFloatingDockState.js', import.meta.url), 'utf8');
+  const win = makeWindow(mobile, initialStorage);
   const context = vm.createContext({ window: win, setTimeout, clearTimeout });
   const module = new vm.SourceTextModule(source, { context });
+  const stateModule = new vm.SourceTextModule(stateSource, { context });
   const mounted = [];
   const unmounted = [];
   const activated = [];
   const captured = { dragElRef: null };
+  const vueMod = syntheticModule('vue', {
+    computed, reactive, ref, watch,
+    defineComponent: (options) => options,
+    onMounted: (fn) => mounted.push(fn),
+    onUnmounted: (fn) => unmounted.push(fn),
+    onActivated: (fn) => activated.push(fn),
+  }, context);
+  const clientMod = syntheticModule('../api/client.js', {
+    readUiStorage: (key, fallback = null) => {
+      const raw = win.localStorage.getItem(key);
+      if (raw === null) return fallback;
+      try { return JSON.parse(raw); } catch { return fallback; }
+    },
+    writeUiStorage: (key, value) => { win.localStorage.setItem(key, JSON.stringify(value)); return true; },
+  }, context);
+  await stateModule.link((specifier) => {
+    if (specifier === 'vue') return vueMod;
+    if (specifier === '../api/client.js') return clientMod;
+    throw new Error(`unexpected import ${specifier}`);
+  });
   const deps = {
-    vue: syntheticModule('vue', {
-      computed, ref, watch,
-      defineComponent: (options) => options,
-      onMounted: (fn) => mounted.push(fn),
-      onUnmounted: (fn) => unmounted.push(fn),
-      onActivated: (fn) => activated.push(fn),
-    }, context),
+    vue: vueMod,
     './AppIcon.js': syntheticModule('AppIcon', { default: { name: 'AppIcon' } }, context),
     '../composables/useFloatingDrag.js': syntheticModule('useFloatingDrag', {
       useFloatingDrag: (elRef) => {
         captured.dragElRef = elRef;
-        return { floatStyle: computed(() => ({})), onPointerDown() {}, onClickCapture() {} };
+        return { floatStyle: computed(() => ({})), isDragging: ref(false), position: ref(null), onPointerDown() {}, onClickCapture() {} };
       },
     }, context),
+    '../composables/useFloatingDockState.js': stateModule,
     '../utils/floatingCollision.js': syntheticModule('floatingCollision', { getFloatingCoordinator: () => ({}) }, context),
     '../store/floatingActions.js': syntheticModule('floatingActions', {
       useFloatingActions: () => computed(() => storeNamespace.listFloatingActions()),
@@ -61,13 +78,19 @@ async function loadDockModule(storeNamespace, mobile = true) {
   return { dock: module.namespace.default, mounted, unmounted, activated, win, captured };
 }
 
-function makeWindow(mobile) {
+function makeWindow(mobile, initialStorage = null) {
   const listeners = {};
   const listenerOptions = {};
+  const storageMap = new Map(Object.entries(initialStorage || {}));
   return {
     listeners,
     listenerOptions,
     innerWidth: mobile ? 390 : 1280,
+    localStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => { storageMap.set(k, String(v)); },
+      removeItem: (k) => { storageMap.delete(k); },
+    },
     matchMedia: () => ({
       matches: mobile,
       addEventListener() {},
@@ -574,5 +597,44 @@ test('DOCK-15: 右键屏蔽覆盖触发器，根容器 capture 阶段拦截且 w
 
   unmounted.forEach((fn) => fn());
   assert.equal(win.listeners.contextmenu, undefined, '卸载后需移除 window 级 contextmenu 监听');
+  store.resetFloatingActions();
+});
+
+test('DOCK-16: 工作台默认贴边收起避免遮盖，普通桌面页支持一键收起并持久化状态', async () => {
+  const store = await loadStoreModule();
+  store.resetFloatingActions();
+  store.registerFloatingAction({ id: 'global-tray', label: '快捷托盘', badgeCount: 2, priority: 20 });
+  store.registerFloatingAction({ id: 'workbench-tray', label: '工作区托盘', priority: 10 });
+
+  // 工作台默认收起为贴边把手，不注册拖拽协调器，Escape 可收起展开态。
+  const wb = await loadDockModule(store, false);
+  const wbView = wb.dock.setup({ draggable: true, overWorkbench: true });
+  wb.mounted.forEach((fn) => fn());
+  assert.equal(wbView.isCollapsed.value, true, '工作台页面应默认贴边收起');
+  assert.equal(wbView.dockEdge.value, 'right');
+  assert.equal(wbView.totalBadgeCount.value, 2);
+  assert.equal(wbView.dockStyle.value, null, '收起态不得叠加拖拽 transform');
+  assert.equal(wb.captured.dragElRef.value, null);
+
+  wbView.expandDock();
+  assert.equal(wbView.isCollapsed.value, false);
+  assert.equal(JSON.parse(wb.win.localStorage.getItem('lwt.floatingDock.state.v1')).workbenchCollapsed, false);
+
+  wb.win.listeners.keydown({ key: 'Escape' });
+  assert.equal(wbView.isCollapsed.value, true, '工作台展开态按 Escape 应贴边收起');
+  wb.unmounted.forEach((fn) => fn());
+
+  // 普通桌面页默认展开，点击收起按钮后状态持久化并可在新实例恢复。
+  const normal = await loadDockModule(store, false);
+  const normalView = normal.dock.setup({ draggable: true, overWorkbench: false });
+  assert.equal(normalView.isCollapsed.value, false, '普通桌面页默认保持展开');
+  assert.equal(normalView.showTuckBtn.value, true);
+  normalView.collapseDock();
+  assert.equal(normalView.isCollapsed.value, true);
+
+  const persistedRaw = normal.win.localStorage.getItem('lwt.floatingDock.state.v1');
+  const restored = await loadDockModule(store, false, { 'lwt.floatingDock.state.v1': persistedRaw });
+  const restoredView = restored.dock.setup({ draggable: true, overWorkbench: false });
+  assert.equal(restoredView.isCollapsed.value, true, '刷新后应恢复贴边收起状态');
   store.resetFloatingActions();
 });

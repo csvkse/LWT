@@ -22,6 +22,7 @@ import {
 import { applyWorkbenchEnhancers, readPluginColorPreset } from '../utils/workbenchEnhancer.js';
 import { buildWorkbenchPalette, paletteToCssVars, watchWorkbenchColor } from '../utils/workbenchColor.js';
 import { postPluginEnvToFrame } from '../composables/usePluginIframeBridge.js';
+import { useVisualViewport } from '../composables/useVisualViewport.js';
 
 const LOGIN_TIMEOUT_MS = 30000;
 
@@ -51,6 +52,7 @@ export default defineComponent({
     const router = useRouter();
     const entries = trayEntries;
     const popoverOpen = trayOpen;
+    const vp = useVisualViewport();
 
     let knownIds = new Set();
     const controllers = new Map();
@@ -61,9 +63,17 @@ export default defineComponent({
     let unregisterTrayAction = null;
 
     function slotStyle(entry) {
-      const top = Number(entry.frameTop);
+      const top = Number.isFinite(Number(entry.frameTop)) ? Number(entry.frameTop) : 40;
       const palette = paletteToCssVars(buildWorkbenchPalette(entry.colorPreset, entry.sampledColor));
-      return { top: `${Number.isFinite(top) ? top : 44}px`, ...(palette || {}) };
+      if (vp.keyboardOpen && vp.height > 0) {
+        return {
+          top: `${vp.offsetTop + top}px`,
+          height: `${Math.max(120, vp.height - top)}px`,
+          bottom: 'auto',
+          ...(palette || {}),
+        };
+      }
+      return { top: `${top}px`, ...(palette || {}) };
     }
 
     function isEntryVisible(entry) {

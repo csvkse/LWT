@@ -197,7 +197,7 @@ export default defineComponent({
             </button>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2 mb-3 shrink-0">
+          <div class="w-full max-w-full flex flex-wrap items-center gap-2 mb-3 shrink-0">
             <input v-model="query" type="text" class="input flex-1 min-w-[10rem]" placeholder="搜索别名、路径或分组…" aria-label="筛选收藏夹" />
             <div class="flex items-center gap-1.5 shrink-0">
               <input v-model="newGroupName" type="text" class="input w-36" placeholder="新建分组名…" aria-label="新建分组名" @keyup.enter="createGroup()" />
@@ -232,7 +232,7 @@ export default defineComponent({
               </div>
 
               <div v-if="!sec.items.length" class="text-xs text-fg-muted px-2 py-2">将收藏项拖拽到此分组，或在条目右侧选择分组</div>
-              <div v-else class="flex flex-col gap-1.5">
+              <div v-else class="flex flex-col gap-1.5 max-h-[55dvh]">
                 <div
                   v-for="fav in sec.items"
                   :key="fav.path"

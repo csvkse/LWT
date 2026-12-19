@@ -42,22 +42,20 @@ export function useFloatingDrag(elRef, options = {}) {
     };
     if (!position.value) {
       if (collisionAnchor) {
-        const x = Number.isFinite(collisionAnchor.left) ? `${collisionAnchor.left}px`
-          : Number.isFinite(collisionAnchor.right) ? `calc(100vw - 100% - ${collisionAnchor.right}px)` : `${margin}px`;
-        const y = Number.isFinite(collisionAnchor.top) ? `${collisionAnchor.top}px`
-          : Number.isFinite(collisionAnchor.bottom) ? `calc(100vh - 100% - ${collisionAnchor.bottom}px)` : `${defaultTop}px`;
-        return { ...base, transform: `translate3d(${x}, ${y}, 0)` };
+        const hasL = Number.isFinite(collisionAnchor.left), hasR = Number.isFinite(collisionAnchor.right);
+        const hasT = Number.isFinite(collisionAnchor.top), hasB = Number.isFinite(collisionAnchor.bottom);
+        return {
+          willChange: 'transform', touchAction: 'none', transform: 'none',
+          left: hasL ? `${collisionAnchor.left}px` : 'auto',
+          right: !hasL && hasR ? `${collisionAnchor.right}px` : 'auto',
+          top: hasT ? `${collisionAnchor.top}px` : 'auto',
+          bottom: !hasT && hasB ? `${collisionAnchor.bottom}px` : 'auto',
+        };
       }
-      // 默认居中：transform 百分比相对元素自身尺寸，无需读取布局。
-      return {
-        ...base,
-        transform: `translate3d(calc(50vw - 50%), ${defaultTop}px, 0)`,
-      };
+      // 默认居中：用 left:50% + translateX(-50%) 避免 100vw 含滚动条宽度引起 SE3 横向溢出。
+      return { left: '50%', right: 'auto', top: `${defaultTop}px`, bottom: 'auto', willChange: 'transform', touchAction: 'none', transform: 'translate3d(-50%, 0, 0)' };
     }
-    return {
-      ...base,
-      transform: `translate3d(${position.value.x}px, ${position.value.y}px, 0)`,
-    };
+    return { ...base, right: 'auto', bottom: 'auto', transform: `translate3d(${position.value.x}px, ${position.value.y}px, 0)` };
   });
 
   function clampToViewport(x, y, width, height) {

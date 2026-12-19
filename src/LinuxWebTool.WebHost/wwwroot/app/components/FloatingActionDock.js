@@ -3,12 +3,14 @@
  *
  * - 移动端（< 768px）：1 项直接渲染 44px 圆形按钮；>= 2 项收拢为单个 Speed-Dial 触发按钮，
  *   展开带中文标签与图标的垂直动作列表，带轻遮罩并支持点击外部 / Esc 收起。
- * - 桌面端（>= 768px）：垂直有序堆叠全部可见项，统一 gap 与容器级拖拽避让。
+ * - 桌面端（>= 768px）：垂直有序堆叠全部可见项，统一 gap 与容器级拖拽避让；支持一键贴边收起为极细把手。
+ * - 工作台（overWorkbench）默认贴边收起为低透明侧边把手，避免遮盖 iframe 右下角操作控件，点击即可展开。
  * - 根容器带 data-floating-dock 与 data-assistant-fab，供 UI 助手截图 / DOM 快照排除。
  */
 import { computed, defineComponent, onActivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import AppIcon from './AppIcon.js';
 import { useFloatingDrag } from '../composables/useFloatingDrag.js';
+import { useFloatingDockState } from '../composables/useFloatingDockState.js';
 import { getFloatingCoordinator } from '../utils/floatingCollision.js';
 import { useFloatingActions } from '../store/floatingActions.js';
 
@@ -32,6 +34,10 @@ export default defineComponent({
     const rawActions = useFloatingActions();
     const rootRef = ref(null);
     const isMobile = ref(detectMobile());
+    const overWorkbenchRef = computed(() => Boolean(props.overWorkbench));
+    const dockState = useFloatingDockState(overWorkbenchRef);
+    const isCollapsed = dockState.isCollapsed;
+    const dockEdge = dockState.edge;
     const scopedRawActions = computed(() => rawActions.value.filter((item) => {
       if (props.overWorkbench && item.id !== 'global-tray' && item.id !== 'workbench-tray') return false;
       if (isMobile.value && item.desktopOnly) return false;
@@ -41,10 +47,7 @@ export default defineComponent({
     const actions = ref(scopedRawActions.value);
     const menuOpen = ref(false);
     let settleTimer = null;
-    function clearSettleTimer() {
-      if (settleTimer && typeof clearTimeout === 'function') clearTimeout(settleTimer);
-      settleTimer = null;
-    }
+    const clearSettleTimer = () => { if (settleTimer && typeof clearTimeout === 'function') clearTimeout(settleTimer); settleTimer = null; };
     const stopActionsWatch = watch(scopedRawActions, (next, prev) => {
       const prevLen = prev ? prev.length : 0;
       if (isMobile.value && next.length < prevLen && prevLen >= 2) {
@@ -57,17 +60,17 @@ export default defineComponent({
       actions.value = next;
     }, { flush: 'sync' });
 
-    // 移动端单手体验策略：仅存在 1 个触发球（如 global-tray）时直接弹出，无二次菜单；
-    // 当页面存在 <Fab> 且全局有 global-tray 时，可通过触发球长按直达快捷托盘（无需两级点击）。
     const hasGlobalTray = computed(() => actions.value.some((item) => item && item.id === 'global-tray' && !item.disabled));
     const singleAction = computed(() => (actions.value.length === 1 ? actions.value[0] : null));
     const hasMultipleActions = computed(() => actions.value.length >= 2);
-    const showSpeedDial = computed(() => isMobile.value && hasMultipleActions.value);
+    const showSpeedDial = computed(() => isMobile.value && hasMultipleActions.value && !isCollapsed.value);
     const anyBadgeDot = computed(() => actions.value.some((item) => Boolean(item.badgeDotClass)));
+    const totalBadgeCount = computed(() => actions.value.reduce((sum, item) => sum + (Number(item && item.badgeCount) || 0), 0));
+    const showTuckBtn = computed(() => !isCollapsed.value && (!isMobile.value || overWorkbenchRef.value));
 
-    // 仅桌面端启用拖拽与碰撞协调：移动端由 CSS fixed right/bottom 定位，
-    // 若仍注册到协调器，onApply 写入的 translate3d 会叠加在 fixed 定位之上把按钮推出视口。
-    const dragEnabled = computed(() => !isMobile.value && props.draggable);
+    // 仅桌面端展开态启用拖拽与碰撞协调：移动端与贴边收起态均由 CSS fixed 定位，
+    // 防止 translate3d 叠加在 fixed 定位上把按钮或把手推出视口。
+    const dragEnabled = computed(() => !isMobile.value && props.draggable && !isCollapsed.value);
     const dragTargetRef = computed(() => (dragEnabled.value ? rootRef.value : null));
 
     const drag = useFloatingDrag(dragTargetRef, {
@@ -80,12 +83,14 @@ export default defineComponent({
     });
 
     const dockStyle = computed(() => {
-      if (isMobile.value || !props.draggable) return null;
-      return { ...drag.floatStyle.value, right: 'auto', bottom: 'auto' };
+      if (isCollapsed.value || isMobile.value || !props.draggable) return null;
+      return drag.floatStyle.value;
     });
 
-    function closeMenu() { menuOpen.value = false; }
-    function toggleMenu() { menuOpen.value = !menuOpen.value; }
+    const closeMenu = () => { menuOpen.value = false; };
+    const toggleMenu = () => { menuOpen.value = !menuOpen.value; };
+    const collapseDock = () => { closeMenu(); dockState.setCollapsed(true); };
+    const expandDock = () => { dockState.setCollapsed(false); };
 
     const DOUBLE_TAP_MS = 220;
     const LONG_PRESS_MS = 450;
@@ -158,14 +163,14 @@ export default defineComponent({
 
     function handlePointerDown(event) {
       if (isNonPrimaryMouse(event)) return;
-      if (isMobile.value || !props.draggable) return;
+      if (isMobile.value || !props.draggable || isCollapsed.value) return;
       drag.onPointerDown(event);
     }
 
     function handleKeydown(event) {
-      if (event && event.key === 'Escape' && menuOpen.value) {
-        closeMenu();
-      }
+      if (!event || event.key !== 'Escape') return;
+      if (menuOpen.value) { closeMenu(); return; }
+      if (overWorkbenchRef.value && !isCollapsed.value) collapseDock();
     }
 
     function handleWindowPointerDown(event) {
@@ -243,29 +248,22 @@ export default defineComponent({
       if (actions.value.length < 2) menuOpen.value = false;
     });
     watch(isMobile, (mobile) => { if (!mobile) menuOpen.value = false; });
-    // 离开桌面拖拽态（切到移动端 / 关闭 draggable）时清除协调器写入的行内位移，
-    // 否则残留 transform 会叠加在 CSS fixed 定位上。
+    watch(isCollapsed, (collapsed) => { if (collapsed) menuOpen.value = false; });
+    if (drag.position) {
+      watch(drag.position, (pos) => {
+        if (!pos || isCollapsed.value || isMobile.value || typeof window === 'undefined') return;
+        dockState.savePosition(pos, window.innerWidth);
+      });
+    }
+    // 离开桌面拖拽态（切到移动端 / 贴边收起 / 关闭 draggable）时清除协调器写入的行内位移。
     watch(dragEnabled, (active) => { const el = rootRef.value; if (el?.style && !active) el.style.transform = ''; });
     watch(drag.isDragging, (dragging) => ctx?.emit?.('dragging-change', Boolean(dragging)));
 
     return {
-      actions,
-      rootRef,
-      isMobile,
-      menuOpen,
-      singleAction,
-      showSpeedDial,
-      anyBadgeDot,
-      dockStyle,
-      runAction,
-      closeMenu,
-      toggleMenu,
-      shortcutHint,
-      handleTriggerClick,
-      handleTriggerPointerDown,
-      clearLongPress,
-      handlePointerDown,
-      onClickCapture: drag.onClickCapture,
+      actions, rootRef, isMobile, menuOpen, singleAction, showSpeedDial, anyBadgeDot, totalBadgeCount,
+      isCollapsed, dockEdge, showTuckBtn, dockStyle, runAction, closeMenu, toggleMenu, collapseDock,
+      expandDock, shortcutHint, handleTriggerClick, handleTriggerPointerDown, clearLongPress,
+      handlePointerDown, onClickCapture: drag.onClickCapture,
     };
   },
   template: `
@@ -275,6 +273,8 @@ export default defineComponent({
       class="floating-dock"
       :class="{ 'is-open': showSpeedDial && menuOpen }"
       :data-over-workbench="overWorkbench ? 'true' : undefined"
+      :data-dock-collapsed="isCollapsed ? 'true' : undefined"
+      :data-dock-edge="dockEdge"
       data-floating-dock="true"
       data-assistant-fab="true"
       :style="dockStyle"
@@ -284,113 +284,75 @@ export default defineComponent({
       @selectstart.prevent
       @dragstart.prevent
     >
-      <button
-        v-if="isMobile && singleAction"
-        type="button"
-        class="floating-dock-btn floating-dock-single"
-        :class="'is-' + singleAction.variant"
-        :disabled="singleAction.disabled"
-        :aria-label="singleAction.ariaLabel"
-        :title="singleAction.label"
-        :data-floating-action="singleAction.id"
-        v-bind="singleAction.dataAttrs"
-        @contextmenu.prevent
-        @selectstart.prevent
-        @dragstart.prevent
-        @click="runAction(singleAction)"
-      >
-        <AppIcon :name="singleAction.icon" :size="20" />
-        <span v-if="singleAction.badgeDotClass" class="floating-dock-dot" :class="singleAction.badgeDotClass"></span><span v-if="singleAction.badgeCount" class="floating-dock-badge">{{ singleAction.badgeCount }}</span>
+      <button v-if="isCollapsed" type="button" class="floating-dock-handle"
+        :aria-label="totalBadgeCount ? '展开悬浮操作，' + totalBadgeCount + ' 项提示' : '展开悬浮操作'"
+        title="展开快捷操作" data-floating-dock-handle="true"
+        @contextmenu.prevent @selectstart.prevent @dragstart.prevent @click="expandDock()">
+        <AppIcon :name="dockEdge === 'left' ? 'chevron-right' : 'chevron-left'" :size="14" />
+        <span v-if="anyBadgeDot || totalBadgeCount" class="floating-dock-handle-dot" aria-hidden="true"></span>
       </button>
 
-      <template v-if="!isMobile">
-        <button
-          v-for="action in actions"
-          :key="action.id"
-          type="button"
-          class="floating-dock-btn"
-          :class="'is-' + action.variant"
-          :disabled="action.disabled"
-          :aria-label="action.ariaLabel"
-          :title="action.label"
-          :data-floating-action="action.id"
-          v-bind="action.dataAttrs"
-          @contextmenu.prevent
-          @selectstart.prevent
-          @dragstart.prevent
-          @click="runAction(action)"
-        >
-          <AppIcon :name="action.icon" :size="20" />
-          <span v-if="action.badgeDotClass" class="floating-dock-dot" :class="action.badgeDotClass"></span><span v-if="action.badgeCount" class="floating-dock-badge">{{ action.badgeCount }}</span>
+      <template v-if="!isCollapsed">
+        <button v-if="isMobile && singleAction" type="button"
+          class="floating-dock-btn floating-dock-single" :class="'is-' + singleAction.variant"
+          :disabled="singleAction.disabled" :aria-label="singleAction.ariaLabel" :title="singleAction.label"
+          :data-floating-action="singleAction.id" v-bind="singleAction.dataAttrs"
+          @contextmenu.prevent @selectstart.prevent @dragstart.prevent @click="runAction(singleAction)">
+          <AppIcon :name="singleAction.icon" :size="20" />
+          <span v-if="singleAction.badgeDotClass" class="floating-dock-dot" :class="singleAction.badgeDotClass"></span><span v-if="singleAction.badgeCount" class="floating-dock-badge">{{ singleAction.badgeCount }}</span>
         </button>
       </template>
 
+      <template v-if="!isMobile">
+        <template v-if="!isCollapsed">
+          <button v-for="action in actions" :key="action.id" type="button"
+            class="floating-dock-btn" :class="'is-' + action.variant" :disabled="action.disabled"
+            :aria-label="action.ariaLabel" :title="action.label" :data-floating-action="action.id"
+            v-bind="action.dataAttrs" @contextmenu.prevent @selectstart.prevent @dragstart.prevent
+            @click="runAction(action)">
+            <AppIcon :name="action.icon" :size="20" />
+            <span v-if="action.badgeDotClass" class="floating-dock-dot" :class="action.badgeDotClass"></span><span v-if="action.badgeCount" class="floating-dock-badge">{{ action.badgeCount }}</span>
+          </button>
+        </template>
+      </template>
+
       <template v-if="showSpeedDial">
-        <div
-          v-if="menuOpen"
-          id="floating-dock-menu"
-          class="floating-dock-menu"
-          role="menu"
-          aria-label="悬浮操作"
-          data-floating-dock-menu="true"
-        >
-          <button
-            v-for="action in actions"
-            :key="action.id"
-            type="button"
-            class="floating-dock-menu-item"
-            :class="'is-' + action.variant"
-            role="menuitem"
-            :disabled="action.disabled"
-            :aria-label="action.ariaLabel"
-            :title="action.label"
-            :data-floating-action="action.id"
-            v-bind="action.dataAttrs"
-            @contextmenu.prevent
-            @selectstart.prevent
-            @dragstart.prevent
-            @click="runAction(action)"
-          >
+        <div v-if="menuOpen" id="floating-dock-menu" class="floating-dock-menu" role="menu"
+          aria-label="悬浮操作" data-floating-dock-menu="true">
+          <button v-for="action in actions" :key="action.id" type="button"
+            class="floating-dock-menu-item" :class="'is-' + action.variant" role="menuitem"
+            :disabled="action.disabled" :aria-label="action.ariaLabel" :title="action.label"
+            :data-floating-action="action.id" v-bind="action.dataAttrs"
+            @contextmenu.prevent @selectstart.prevent @dragstart.prevent @click="runAction(action)">
             <span class="floating-dock-menu-icon"><AppIcon :name="action.icon" :size="18" /></span>
             <span class="floating-dock-menu-label">{{ action.label }}</span>
             <span v-if="shortcutHint(action.shortcut)" class="floating-dock-shortcut">{{ shortcutHint(action.shortcut) }}</span>
             <span v-if="action.badgeDotClass" class="floating-dock-dot" :class="action.badgeDotClass"></span><span v-if="action.badgeCount" class="floating-dock-badge">{{ action.badgeCount }}</span>
           </button>
         </div>
-        <button
-          type="button"
-          class="floating-dock-btn floating-dock-trigger is-primary"
-          aria-haspopup="menu"
-          aria-controls="floating-dock-menu"
-          :aria-expanded="menuOpen ? 'true' : 'false'"
-          :aria-label="menuOpen ? '收起悬浮操作' : '展开悬浮操作'"
+        <button type="button" class="floating-dock-btn floating-dock-trigger is-primary"
+          aria-haspopup="menu" aria-controls="floating-dock-menu"
+          :aria-expanded="menuOpen ? 'true' : 'false'" :aria-label="menuOpen ? '收起悬浮操作' : '展开悬浮操作'"
           title="单击展开 · 双击快搜 · 长按菜单"
-          @contextmenu.prevent
-          @selectstart.prevent
-          @dragstart.prevent
-          @pointerdown="handleTriggerPointerDown($event)"
-          @pointerup="clearLongPress()"
-          @pointercancel="clearLongPress()"
-          @pointerleave="clearLongPress()"
-          @click="handleTriggerClick()"
-        >
+          @contextmenu.prevent @selectstart.prevent @dragstart.prevent
+          @pointerdown="handleTriggerPointerDown($event)" @pointerup="clearLongPress()"
+          @pointercancel="clearLongPress()" @pointerleave="clearLongPress()" @click="handleTriggerClick()">
           <AppIcon :name="menuOpen ? 'close' : 'more'" :size="20" />
           <span class="floating-dock-count">{{ actions.length }}</span>
           <span v-if="anyBadgeDot" class="floating-dock-indicator" aria-hidden="true"></span>
         </button>
       </template>
+
+      <button v-if="showTuckBtn" type="button" class="floating-dock-tuck-btn"
+        aria-label="贴边收起悬浮操作" title="贴边收起，避免遮挡页面内容" data-floating-dock-tuck="true"
+        @contextmenu.prevent @selectstart.prevent @dragstart.prevent @click="collapseDock()">
+        <AppIcon :name="dockEdge === 'left' ? 'chevron-left' : 'chevron-right'" :size="14" />
+      </button>
     </div>
 
     <Teleport to="body">
-      <div
-        v-if="showSpeedDial && menuOpen"
-        class="floating-dock-scrim"
-        data-floating-dock-scrim="true"
-        @contextmenu.prevent
-        @selectstart.prevent
-        @dragstart.prevent
-        @click="closeMenu()"
-      ></div>
+      <div v-if="showSpeedDial && menuOpen" class="floating-dock-scrim" data-floating-dock-scrim="true"
+        @contextmenu.prevent @selectstart.prevent @dragstart.prevent @click="closeMenu()"></div>
     </Teleport>
   `,
 });

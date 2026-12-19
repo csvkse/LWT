@@ -327,10 +327,10 @@ export default defineComponent({
   },
   template: `
     <div>
-      <div v-if="show" class="fixed inset-0 z-toast flex items-start justify-center pt-[12vh] bg-scrim-strong backdrop-blur-sm p-4" @click.self="emit('close')" role="dialog" aria-modal="true" aria-label="全局命令面板">
-        <div class="panel w-full max-w-xl overflow-hidden bg-surface-0/95 border border-action/40 shadow-2xl">
-          <div class="flex items-center gap-2 px-3.5 py-2.5 border-b border-line-subtle/60">
-            <AppIcon class="text-action" name="command" :size="16" />
+      <div v-if="show" data-scroll-lock="true" class="fixed inset-0 z-toast flex items-start justify-center pt-[2dvh] sm:pt-[12dvh] bg-scrim-strong backdrop-blur-sm p-2.5 sm:p-4 overflow-hidden" @click.self="emit('close')" role="dialog" aria-modal="true" aria-label="全局命令面板">
+        <div class="panel w-full max-w-xl max-h-[86dvh] flex flex-col overflow-hidden bg-surface-0/95 border border-action/40 shadow-2xl">
+          <div class="flex items-center gap-2 px-3 py-2 border-b border-line-subtle/60 shrink-0">
+            <AppIcon class="text-action shrink-0" name="command" :size="16" />
             <span v-if="fsmState === 'PLUGIN_SUB_ACTIONS' && selectedPluginItem" class="text-xs px-2 py-0.5 rounded bg-action/20 text-action-soft border border-action/30 shrink-0">
               {{ selectedPluginItem.title }} ›
             </span>
@@ -338,22 +338,22 @@ export default defineComponent({
               ref="inputRef"
               v-model="query"
               type="text"
-              class="w-full bg-transparent text-sm text-fg-primary placeholder:text-fg-muted outline-none"
+              class="w-full min-w-0 bg-transparent text-base sm:text-sm text-fg-primary placeholder:text-fg-muted outline-none"
               :placeholder="fsmState === 'PLUGIN_SUB_ACTIONS' ? '选择操作（Backspace 返回）...' : '搜索插件、别名、分组或页面路由...'"
             />
             <span v-if="loading" class="text-xs text-fg-muted shrink-0">加载中…</span>
             <button type="button" class="text-xs px-1.5 py-0.5 rounded border border-line-subtle text-fg-secondary hover:text-fg-primary" @click="emit('close')">ESC</button>
           </div>
 
-          <div v-if="fsmState === 'ROOT_SEARCH'" class="flex items-center gap-1.5 px-3.5 py-1.5 border-b border-line-subtle/40 bg-surface-1/50 text-xs">
-            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'all' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'all'; selectedIndex = 0">全部</button>
-            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'plugin' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'plugin'; selectedIndex = 0"><AppIcon name="puzzle" :size="14" /> 扩展工具</button>
-            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'route' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'route'; selectedIndex = 0"><AppIcon name="compass" :size="14" /> 系统页面</button>
-            <button type="button" class="px-2 py-0.5 rounded border transition-colors" :class="scope === 'node' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'node'; selectedIndex = 0"><AppIcon name="server" :size="14" /> 节点</button>
+          <div v-if="fsmState === 'ROOT_SEARCH'" class="flex items-center gap-1.5 px-3 py-1.5 border-b border-line-subtle/40 bg-surface-1/50 text-xs overflow-x-auto no-scrollbar whitespace-nowrap shrink-0">
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors shrink-0" :class="scope === 'all' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'all'; selectedIndex = 0">全部</button>
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors shrink-0 inline-flex items-center gap-1" :class="scope === 'plugin' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'plugin'; selectedIndex = 0"><AppIcon name="puzzle" :size="14" />扩展工具</button>
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors shrink-0 inline-flex items-center gap-1" :class="scope === 'route' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'route'; selectedIndex = 0"><AppIcon name="compass" :size="14" />系统页面</button>
+            <button type="button" class="px-2 py-0.5 rounded border transition-colors shrink-0 inline-flex items-center gap-1" :class="scope === 'node' ? 'bg-action/20 border-action/40 text-action-soft' : 'border-transparent text-fg-secondary hover:text-fg-primary'" @click="scope = 'node'; selectedIndex = 0"><AppIcon name="server" :size="14" />节点</button>
             <span class="ml-auto text-xs text-fg-muted hidden sm:inline">提示: 输入 / 可直搜页面</span>
           </div>
 
-          <div class="max-h-[52vh] overflow-y-auto p-2 space-y-1">
+          <div class="flex-1 min-h-0 max-h-[60dvh] sm:max-h-[52dvh] overflow-y-auto overscroll-contain no-scrollbar p-2 space-y-1">
             <div v-if="visibleItems.length === 0" class="py-10 text-center text-xs text-fg-muted">未找到匹配的工具或页面</div>
             <template v-for="(item, idx) in visibleItems" :key="item.id">
               <div v-if="item.section && (idx === 0 || item.section !== visibleItems[idx - 1].section)" class="px-2 pt-1.5 pb-0.5 text-xs font-semibold text-fg-muted tracking-wide">
@@ -381,7 +381,7 @@ export default defineComponent({
             </template>
           </div>
 
-          <div class="flex items-center justify-between px-3.5 py-2 border-t border-line-subtle/50 bg-surface-1/60 text-xs text-fg-muted">
+          <div class="hidden sm:flex items-center justify-between px-3.5 py-2 border-t border-line-subtle/50 bg-surface-1/60 text-xs text-fg-muted shrink-0">
             <span>↑↓ 选择 · Enter 直达 · Tab 展开二级动作</span>
             <span>{{ paletteHint }}</span>
           </div>

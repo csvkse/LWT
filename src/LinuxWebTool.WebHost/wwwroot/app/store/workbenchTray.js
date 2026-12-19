@@ -48,7 +48,7 @@ function normalizeInput(input) {
     workbenchReady: Boolean(src.workbenchReady), status, bridgeState: text(src.bridgeState) || 'ready',
     colorPreset: text(src.colorPreset) || 'follow', sampledColor: src.sampledColor || null,
     enhanceStatus: src.enhanceStatus || { status: 'idle' }, collapsed: Boolean(src.collapsed),
-    frameTop: Number.isFinite(Number(src.frameTop)) ? Number(src.frameTop) : (src.collapsed ? 0 : 44),
+    frameTop: Number.isFinite(Number(src.frameTop)) ? Number(src.frameTop) : (src.collapsed ? 0 : 40),
     dragging: false, loading: Boolean(src.loading), iframeLoading: Boolean(src.iframeLoading),
     iframeLoadError: text(src.iframeLoadError), loadError: text(src.loadError),
   };

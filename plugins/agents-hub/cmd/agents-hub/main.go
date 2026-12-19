@@ -59,6 +59,10 @@ func main() {
 		log.Fatalf("[agents-hub] init failed: %v", err)
 	}
 	defer srv.Close()
+	// Reconcile missing or stale active account mirror files (e.g. Paseo home
+	// after a container restart) before accepting /health, so sibling plugins
+	// that wait on agents-hub readiness observe aligned credentials.
+	srv.ReconcileActiveAccountMirrors()
 	// Warm the agent probe cache in the background so the first UI visit hits
 	// a warm cache instead of blocking on subprocess probes.
 	go srv.WarmCaches()

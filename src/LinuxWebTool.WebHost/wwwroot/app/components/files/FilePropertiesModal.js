@@ -304,7 +304,7 @@ export default defineComponent({
                 </div>
               </div>
 
-              <div v-if="!isSymlink" class="rounded-lg border border-line-subtle bg-surface-0/40 p-3 overflow-x-auto">
+              <div v-if="!isSymlink" class="rounded-lg border border-line-subtle bg-surface-0/40 p-3 max-h-[50dvh] overflow-x-auto">
                 <table class="w-full text-left font-mono">
                   <thead><tr class="text-fg-muted"><th class="pb-1.5">角色</th><th class="pb-1.5">读 (r)</th><th class="pb-1.5">写 (w)</th><th class="pb-1.5">执行 (x)</th></tr></thead>
                   <tbody class="divide-y divide-line-subtle/40">
@@ -338,15 +338,17 @@ export default defineComponent({
 
             <template v-else-if="info && activeTab === 'hash' && !isDir">
               <p class="text-fg-muted">按需流式计算文件哈希（上限 2 GiB），点击即可复制。</p>
-              <div v-for="algo in ['md5','sha1','sha256']" :key="algo" class="rounded-lg border border-line-subtle bg-surface-0/40 p-2.5 flex flex-col gap-1.5">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono font-semibold text-fg-primary uppercase">{{ algo }}</span>
-                  <div class="flex items-center gap-1.5">
-                    <button v-if="checksums[algo]" type="button" class="btn btn-xs" @click="copyText(checksums[algo], algo.toUpperCase())">复制</button>
-                    <button type="button" class="btn btn-xs btn-primary" :disabled="Boolean(checksumBusy)" @click="calcChecksum(algo)">{{ checksumBusy === algo ? '计算中…' : (checksums[algo] ? '重算' : '计算') }}</button>
+              <div class="flex flex-col gap-2 max-h-[60dvh]">
+                <div v-for="algo in ['md5','sha1','sha256']" :key="algo" class="rounded-lg border border-line-subtle bg-surface-0/40 p-2.5 flex flex-col gap-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono font-semibold text-fg-primary uppercase">{{ algo }}</span>
+                    <div class="flex items-center gap-1.5">
+                      <button v-if="checksums[algo]" type="button" class="btn btn-xs" @click="copyText(checksums[algo], algo.toUpperCase())">复制</button>
+                      <button type="button" class="btn btn-xs btn-primary" :disabled="Boolean(checksumBusy)" @click="calcChecksum(algo)">{{ checksumBusy === algo ? '计算中…' : (checksums[algo] ? '重算' : '计算') }}</button>
+                    </div>
                   </div>
+                  <span class="font-mono text-action-soft break-all">{{ checksums[algo] || '尚未计算' }}</span>
                 </div>
-                <span class="font-mono text-action-soft break-all">{{ checksums[algo] || '尚未计算' }}</span>
               </div>
               <p v-if="checksumError" class="text-danger">{{ checksumError }}</p>
             </template>

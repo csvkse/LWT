@@ -8,10 +8,11 @@ import { toast } from '../store/toast.js';
 import { readPluginColorPreset, syncPluginWorkbenchPrefs } from '../utils/workbenchEnhancer.js';
 import { buildWorkbenchPalette, paletteToCssVars } from '../utils/workbenchColor.js';
 import { useFloatingDrag } from '../composables/useFloatingDrag.js';
+import { useWorkbenchToolbarState } from '../composables/useWorkbenchToolbarState.js';
 import { usePluginIframeBridge } from '../composables/usePluginIframeBridge.js';
 import AppIcon from '../components/AppIcon.js';
 import PluginConfigDrawer from '../components/plugins/PluginConfigDrawer.js';
-import WorkbenchEnhancePopover from '../components/plugins/WorkbenchEnhancePopover.js';
+import WorkbenchToolbar from '../components/WorkbenchToolbar.js';
 import {
   close as closeTrayEntry, getEntry, getLastNonWorkbenchPath, hasEntry, minimize as minimizeEntry,
   minimizeAll, openOrActivate, refresh as refreshEntry, restore as restoreEntry, trayEntries, updateEntry,
@@ -58,7 +59,7 @@ function resolveConsoleUrl(pluginData) {
 
 export default defineComponent({
   name: 'WorkbenchView',
-  components: { AppIcon, PluginConfigDrawer, WorkbenchEnhancePopover },
+  components: { AppIcon, PluginConfigDrawer, WorkbenchToolbar },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -67,12 +68,17 @@ export default defineComponent({
     const loadError = ref('');
     const showConfigDrawer = ref(false);
     const floatRef = ref(null);
+    const toolbarPrefs = useWorkbenchToolbarState();
+    const setFloatRef = (el) => { floatRef.value = el || null; };
 
     const pluginId = computed(() => String(route.params.id || ''));
     const entry = computed(() => getEntry(pluginId.value));
     const plugin = computed(() => (entry.value && entry.value.plugin) || null);
     const loadedPluginId = ref('');
     const collapsed = computed(() => Boolean(entry.value && entry.value.collapsed));
+    const barHeight = toolbarPrefs.barHeight;
+    const isCompactBar = computed(() => Boolean(toolbarPrefs.state.compact));
+    const hasCustomFloatPos = computed(() => Boolean(toolbarPrefs.state.floatPos));
 
     const activePane = computed(() => (entry.value && entry.value.activePane) || 'console');
     const consoleUrl = computed(() => (entry.value && entry.value.consoleUrl) || '');
@@ -111,12 +117,25 @@ export default defineComponent({
       plugin.value?.state === 2 ? 'bg-success' : (plugin.value?.state >= 3 ? 'bg-danger' : 'bg-fg-muted')
     ));
 
-    const floatDrag = useFloatingDrag(floatRef, { margin: 8, threshold: 4 });
+    const floatDrag = useFloatingDrag(floatRef, { anchor: { right: 16, top: 8 }, margin: 8, threshold: 4 });
     const isDraggingFloat = floatDrag.isDragging;
     const floatStyle = floatDrag.floatStyle;
+    function applySavedFloatPos() {
+      const saved = toolbarPrefs.state.floatPos;
+      if (!saved || !floatDrag.position || typeof window === 'undefined') return;
+      const vw = Number(window.innerWidth) || 1280;
+      const vh = Number(window.innerHeight) || 720;
+      floatDrag.position.value = {
+        x: Math.min(Math.max(8, saved.x), Math.max(8, vw - 180)),
+        y: Math.min(Math.max(8, saved.y), Math.max(8, vh - 44)),
+      };
+    }
     watch(isDraggingFloat, (dragging) => {
       const current = entry.value;
       if (current) updateEntry(current.pluginId, { dragging: Boolean(dragging) });
+      if (!dragging && floatDrag.position?.value) {
+        toolbarPrefs.saveFloatPos(floatDrag.position.value);
+      }
     });
 
     let loadSeq = 0;
@@ -173,6 +192,8 @@ export default defineComponent({
           workbenchReady: existing ? existing.workbenchReady : false,
           iframeLoading: existing ? existing.iframeLoading : Boolean(initialEntryUrl),
           bridgeState: 'ready',
+          collapsed: existing ? existing.collapsed : Boolean(toolbarPrefs.state.collapsed),
+          frameTop: toolbarPrefs.frameTopFor(existing ? existing.collapsed : Boolean(toolbarPrefs.state.collapsed)),
           userSwitchedToConsole: existing ? existing.userSwitchedToConsole : false,
         });
         loadedPluginId.value = id;
@@ -285,11 +306,38 @@ export default defineComponent({
       if (!current) return;
       if (collapsed.value) floatDrag.endDrag?.();
       const next = !collapsed.value;
-      updateEntry(id, { collapsed: next, frameTop: next ? 0 : 44 });
+      toolbarPrefs.setCollapsed(next);
+      updateEntry(id, { collapsed: next, frameTop: toolbarPrefs.frameTopFor(next) });
+      if (next) applySavedFloatPos();
+    }
+
+    function toggleCompactBar() {
+      toolbarPrefs.toggleCompact();
+      const current = getEntry(pluginId.value);
+      if (current && !current.collapsed) {
+        updateEntry(current.pluginId, { frameTop: toolbarPrefs.frameTopFor(false) });
+      }
+    }
+
+    function resetFloatPos() {
+      toolbarPrefs.resetFloatPos();
+      floatDrag.reset?.();
     }
 
     function handleWindowResize() {
       if (collapsed.value) floatDrag.reposition();
+    }
+
+    function handleWorkbenchKeydown(event) {
+      if (!event || !event.altKey || !event.shiftKey) return;
+      const key = String(event.key || '').toLowerCase();
+      if (key === 'f') {
+        event.preventDefault();
+        toggleCollapsed();
+      } else if (key === 'r') {
+        event.preventDefault();
+        handleReload();
+      }
     }
 
     function switchToConsole() {
@@ -386,144 +434,77 @@ export default defineComponent({
 
     onMounted(async () => {
       window.addEventListener('resize', handleWindowResize);
+      window.addEventListener('keydown', handleWorkbenchKeydown);
+      applySavedFloatPos();
       await activateOrLoadPlugin();
       if (loadError.value) toast.error(loadError.value);
     });
 
     onActivated(async () => {
+      applySavedFloatPos();
       await activateOrLoadPlugin();
       if (loadError.value) toast.error(loadError.value);
     });
 
     onBeforeUnmount(() => {
       window.removeEventListener('resize', handleWindowResize);
+      window.removeEventListener('keydown', handleWorkbenchKeydown);
       floatDrag.reset?.();
       if (entry.value) updateEntry(entry.value.pluginId, { dragging: false });
     });
 
     return {
       plugin, loading, loadError, iframeLoading, iframeLoadError, showLoading, collapsed, showConfigDrawer,
+      barHeight, isCompactBar, hasCustomFloatPos, setFloatRef,
       floatRef, activeEntry: entry, activePane, consoleUrl, workbenchUrl, workbenchTitle,
       activeUrl, activeTitle, loadingText, hasWorkbench, isWorkbenchPane,
       enhanceStatus, colorPreset, sampledColor, workbenchPaletteStyle, isDraggingFloat, floatStyle,
       onFloatPointerDown: floatDrag.onPointerDown,
-      onFloatPointerMove: floatDrag.onPointerMove,
-      onFloatPointerUp: floatDrag.onPointerUp,
       onFloatClickCapture: floatDrag.onClickCapture,
       stateLabel, stateDotClass, loadedPluginId,
       handleBack, handleClose, handleMinimizeToTray, handleConfig, handleConfigSaved,
-      handleReload, handleOpenTab, toggleCollapsed, applyEnhance,
+      handleReload, handleOpenTab, toggleCollapsed, toggleCompactBar, resetFloatPos, applyEnhance,
       switchToConsole, switchToWorkbench, trayCount, openTraySwitch,
     };
   },
   template: `
-    <div :class="'fixed inset-0 z-modal bg-transparent pointer-events-none flex flex-col transition-colors duration-200'"
+    <div :class="'fixed inset-0 z-modal bg-transparent pointer-events-none flex flex-col overflow-hidden transition-colors duration-200'"
+      data-fullscreen-overlay="true"
       :style="workbenchPaletteStyle" :data-workbench-color="colorPreset" role="region" aria-label="应用工作台">
-      <header v-if="!collapsed" class="h-11 shrink-0 px-2 sm:px-2.5 flex items-center justify-between gap-1.5 sm:gap-2 bg-surface-1 border-b border-line-subtle/70 pointer-events-auto transition-colors duration-200">
-        <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-          <button type="button" data-testid="workbench-back-plugins" class="btn btn-ghost btn-xs p-1 sm:px-2 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0" title="最小化到托盘并返回插件中心" aria-label="最小化到托盘并返回插件中心" @click="handleBack()">
-            <AppIcon name="back" :size="14" /><span class="hidden sm:inline whitespace-nowrap">插件中心</span>
-          </button>
-          <span class="hidden sm:block w-px h-3.5 bg-line-subtle/80 shrink-0" aria-hidden="true"></span>
-          <h1 class="text-xs sm:text-sm font-semibold text-fg-primary truncate min-w-0 flex-1">
-            {{ activeTitle }}
-          </h1>
-          <span class="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line-subtle/60 bg-surface-2/60 text-xs text-fg-secondary shrink-0">
-            <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="stateDotClass" aria-hidden="true"></span>
-            <span class="whitespace-nowrap">{{ stateLabel }}</span>
-          </span>
-          <span class="sm:hidden w-1.5 h-1.5 rounded-full shrink-0" :class="stateDotClass" :title="stateLabel" :aria-label="stateLabel" role="img"></span>
-        </div>
-        <div class="flex items-center gap-0.5 sm:gap-1 shrink-0">
-          <div v-if="hasWorkbench" class="inline-flex items-center rounded-md border border-line-subtle/70 bg-surface-2/50 p-0.5 mr-0.5 shrink-0" role="tablist" aria-label="切换控制台与工作台">
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="!isWorkbenchPane"
-              class="text-xs px-2 py-0.5 rounded flex items-center gap-1 transition-colors whitespace-nowrap"
-              :class="!isWorkbenchPane ? 'bg-action/15 text-action-soft font-medium' : 'text-fg-secondary hover:text-fg-primary'"
-              title="切换到插件控制台（不刷新工作台）"
-              @click="switchToConsole()"
-            >
-              <AppIcon name="terminal" :size="13" /><span class="hidden sm:inline">控制台</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="isWorkbenchPane"
-              class="text-xs px-2 py-0.5 rounded flex items-center gap-1 transition-colors whitespace-nowrap"
-              :class="isWorkbenchPane ? 'bg-action/15 text-action-soft font-medium' : 'text-fg-secondary hover:text-fg-primary'"
-              title="切换到业务工作台（保持保活不刷新）"
-              @click="switchToWorkbench()"
-            >
-              <AppIcon name="layers" :size="13" /><span class="hidden sm:inline">工作台</span>
-            </button>
-          </div>
-          <WorkbenchEnhancePopover :plugin="plugin" :status-info="enhanceStatus" @apply="applyEnhance()" />
-          <button type="button" data-testid="workbench-open-tray" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="打开快捷托盘 / 切换工作台" aria-label="打开快捷托盘或切换工作台" @click="openTraySwitch()">
-            <AppIcon name="tray" :size="14" /><span class="hidden sm:inline whitespace-nowrap">托盘</span><span v-if="trayCount > 1" class="badge !px-1 !py-0 !text-xs border-action/40 text-action-soft font-mono">{{ trayCount }}</span>
-          </button>
-          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="打开插件配置" aria-label="打开插件配置" @click="handleConfig()">
-            <AppIcon name="settings" :size="14" /><span class="hidden sm:inline whitespace-nowrap">配置</span>
-          </button>
-          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-fg-primary shrink-0" title="重新加载当前视图" aria-label="重新加载当前视图" @click="handleReload()">
-            <AppIcon name="refresh" :size="14" /><span class="hidden sm:inline whitespace-nowrap">刷新</span>
-          </button>
-          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
-            <AppIcon name="external" :size="14" /><span class="hidden sm:inline whitespace-nowrap">新标签页</span>
-          </button>
-          <button type="button" data-testid="workbench-close" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-danger shrink-0" title="关闭工作台（不保留后台运行状态）" aria-label="关闭工作台" @click="handleClose()">
-            <AppIcon name="close" :size="14" /><span class="hidden sm:inline whitespace-nowrap">关闭</span>
-          </button>
-          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-fg-primary shrink-0" title="收起工具条 (全屏沉浸)" aria-label="收起工具条" @click="toggleCollapsed()">
-            <AppIcon name="minimize" :size="14" /><span class="hidden sm:inline whitespace-nowrap">收起</span>
-          </button>
-        </div>
-      </header>
-
-      <div
-        v-if="collapsed"
-        ref="floatRef"
-        data-testid="workbench-collapsed-float"
-        class="fixed z-toast flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border border-line-strong/80 shadow-xl select-none touch-none pointer-events-auto"
-        :class="isDraggingFloat ? 'bg-surface-1 opacity-100 cursor-grabbing transition-none' : 'bg-surface-1/85 hover:bg-surface-1 backdrop-blur-md opacity-75 hover:opacity-100 cursor-grab transition-opacity duration-150'"
-        :style="floatStyle"
-        title="拖拽可调整悬浮按钮位置"
-        @pointerdown="onFloatPointerDown($event)"
-        @pointermove="onFloatPointerMove($event)"
-        @pointerup="onFloatPointerUp($event)"
-        @pointercancel="onFloatPointerUp($event)"
-        @click.capture="onFloatClickCapture($event)"
-      >
-        <span class="px-0.5 text-fg-muted flex items-center shrink-0" aria-hidden="true">
-          <AppIcon name="more" :size="12" />
-        </span>
-        <button type="button" data-testid="workbench-expand-toolbar" class="btn btn-ghost btn-xs text-fg-primary hover:text-action-soft flex items-center gap-1 rounded-full shrink-0 whitespace-nowrap" title="展开工作台工具条" aria-label="展开工作台工具条" @click="toggleCollapsed()">
-          <AppIcon name="maximize" :size="14" /><span class="whitespace-nowrap">展开</span>
-        </button>
-        <span class="w-px h-3.5 bg-line-subtle/80 shrink-0" aria-hidden="true"></span>
-        <button type="button" data-testid="workbench-collapsed-back-plugins" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="最小化到托盘并返回插件中心" aria-label="最小化到托盘并返回插件中心" @click="handleBack()">
-          <AppIcon name="back" :size="14" />
-        </button>
-        <button type="button" data-testid="workbench-collapsed-open-tray" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="打开快捷托盘 / 切换工作台" aria-label="打开快捷托盘或切换工作台" @click="openTraySwitch()">
-          <AppIcon name="tray" :size="14" />
-        </button>
-        <button v-if="hasWorkbench && isWorkbenchPane" type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="切换到控制台" aria-label="切换到控制台" @click="switchToConsole()">
-          <AppIcon name="terminal" :size="14" />
-        </button>
-        <button v-else-if="hasWorkbench && !isWorkbenchPane" type="button" class="btn btn-ghost btn-xs p-1 text-action-soft hover:text-action rounded-full shrink-0" title="切换到工作台" aria-label="切换到工作台" @click="switchToWorkbench()">
-          <AppIcon name="layers" :size="14" />
-        </button>
-        <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-fg-primary rounded-full shrink-0" title="重新加载当前视图" aria-label="重新加载当前视图" @click="handleReload()">
-          <AppIcon name="refresh" :size="14" />
-        </button>
-        <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
-          <AppIcon name="external" :size="14" />
-        </button>
-        <button type="button" data-testid="workbench-collapsed-close" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-danger rounded-full shrink-0" title="关闭工作台" aria-label="关闭工作台" @click="handleClose()">
-          <AppIcon name="close" :size="14" />
-        </button>
-      </div>
+      <h1 class="sr-only">{{ activeTitle }}</h1>
+      <WorkbenchToolbar
+        :plugin="plugin"
+        :active-title="activeTitle"
+        :state-label="stateLabel"
+        :state-dot-class="stateDotClass"
+        :has-workbench="hasWorkbench"
+        :is-workbench-pane="isWorkbenchPane"
+        :enhance-status="enhanceStatus"
+        :tray-count="trayCount"
+        :show-loading="showLoading"
+        :collapsed="collapsed"
+        :compact="isCompactBar"
+        :bar-height="barHeight"
+        :has-custom-float-pos="hasCustomFloatPos"
+        :is-dragging-float="isDraggingFloat"
+        :float-style="floatStyle"
+        :set-float-ref="setFloatRef"
+        @back="handleBack()"
+        @minimize="handleMinimizeToTray()"
+        @close="handleClose()"
+        @open-tray="openTraySwitch()"
+        @config="handleConfig()"
+        @reload="handleReload()"
+        @open-tab="handleOpenTab()"
+        @toggle-collapsed="toggleCollapsed()"
+        @toggle-compact="toggleCompactBar()"
+        @reset-float-pos="resetFloatPos()"
+        @apply-enhance="applyEnhance()"
+        @switch-console="switchToConsole()"
+        @switch-workbench="switchToWorkbench()"
+        @float-pointerdown="onFloatPointerDown($event)"
+        @float-click-capture="onFloatClickCapture($event)"
+      />
 
       <div class="flex-1 min-h-0 w-full relative pointer-events-none">
         <div v-if="showLoading" role="status" class="absolute inset-0 bg-surface-0 pointer-events-auto flex flex-col items-center justify-center gap-2 text-fg-secondary text-xs">
