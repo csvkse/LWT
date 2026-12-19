@@ -79,7 +79,10 @@
 
     <section id="viewChannels" style="display:none">
       <div class="card">
-        <div style="font-weight:600;margin-bottom:8px">新建 / 更新渠道（敏感 Token 推荐使用 SharedEnvProfiles 注入）</div>
+        <div class="row" style="margin-bottom:8px">
+          <div id="chFormTitle" style="font-weight:600">新建渠道（敏感 Token 推荐使用 SharedEnvProfiles 注入）</div>
+          <button id="chCancelBtn" style="display:none" onclick="resetChannelForm()">取消编辑</button>
+        </div>
         <div class="grid">
           <div><label>渠道 ID</label><input id="chId" class="mono" placeholder="pushplus-main" /></div>
           <div><label>显示名称</label><input id="chName" placeholder="我的 PushPlus" /></div>
@@ -110,16 +113,29 @@
           <div id="urlWrap"><label>URL / Broker 地址</label><input id="chUrl" class="mono" placeholder="https://www.pushplus.plus/send" /></div>
           <div id="topicWrap"><label>Topic（ntfy/PushPlus 群组/MQTT 发布）</label><input id="chTopic" class="mono" placeholder="" /></div>
           <div id="subTopicWrap" style="display:none"><label>MQTT 订阅 Topic</label><input id="chSubTopic" class="mono" placeholder="lwt/notify/in/#" /></div>
+          <div id="whMethodWrap" style="display:none">
+            <label>Webhook 请求方法</label>
+            <select id="chMethod">
+              <option value="POST">POST</option>
+              <option value="PUT">PUT</option>
+              <option value="PATCH">PATCH</option>
+            </select>
+          </div>
+          <div id="whAuthWrap" style="display:none"><label>认证 Header 名（留空为 Authorization: Bearer）</label><input id="chAuthHeader" class="mono" placeholder="X-Api-Key" /></div>
           <div id="envKeyWrap"><label>凭据环境变量名（推荐，如 PUSHPLUS_TOKEN）</label><input id="chEnvKey" class="mono" placeholder="PUSHPLUS_TOKEN" /></div>
           <div><label>内联凭据（可选，0600 落盘不回显）</label><input id="chSecret" type="password" placeholder="留空表示不修改" autocomplete="new-password" /></div>
           <div><label>标签（逗号分隔）</label><input id="chTags" placeholder="ops,alert" /></div>
+        </div>
+        <div id="whTplWrap" style="display:none;margin-top:8px">
+          <label>请求体模板（可选，支持 <span class="mono">{{.Title | json}}</span>、<span class="mono">{{.Body | json}}</span>、<span class="mono">{{.Severity | json}}</span>、<span class="mono">{{.Source | json}}</span>、<span class="mono">{{.ID | json}}</span>）</label>
+          <textarea id="chBodyTemplate" class="mono" style="min-height:92px" placeholder='{"title":{{.Title | json}},"body":{{.Body | json}}}'></textarea>
         </div>
         <div class="row" style="margin-top:10px">
           <div style="display:flex;gap:14px">
             <label class="chk"><input id="chEnabled" type="checkbox" checked /> 启用</label>
             <label class="chk"><input id="chAllowPrivate" type="checkbox" /> 允许内网地址（自托管）</label>
           </div>
-          <button class="primary" onclick="saveChannel()">保存渠道</button>
+          <button id="chSaveBtn" class="primary" onclick="saveChannel()">保存渠道</button>
         </div>
       </div>
       <div id="channelList"></div>
@@ -357,6 +373,11 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     function onTypeChange() {
       const t = document.getElementById('chType').value;
       document.getElementById('subTopicWrap').style.display = t === 'mqtt' ? '' : 'none';
+      const isWh = t === 'webhook';
+      document.getElementById('whMethodWrap').style.display = isWh ? '' : 'none';
+      document.getElementById('whAuthWrap').style.display = isWh ? '' : 'none';
+      document.getElementById('whTplWrap').style.display = isWh ? '' : 'none';
+      document.getElementById('topicWrap').style.display = isWh ? 'none' : '';
       const urlEl = document.getElementById('chUrl');
       const envEl = document.getElementById('chEnvKey');
       if (t === 'pushplus') { urlEl.placeholder = 'https://www.pushplus.plus/send'; envEl.placeholder = 'PUSHPLUS_TOKEN'; }
@@ -417,23 +438,31 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       loadInbox();
     }
 
+    let channelsCache = [];
+    let editingChannelId = '';
+    let editingBaseSettings = {};
+
     async function loadChannels() {
       const el = document.getElementById('channelList');
       try {
         const data = await api('api/v1/channels');
-        if (!data.items || data.items.length === 0) {
+        channelsCache = Array.isArray(data.items) ? data.items : [];
+        if (channelsCache.length === 0) {
           el.innerHTML = '<div class="card muted">尚未配置渠道（收件箱与 Pull API 仍可正常使用）</div>';
           return;
         }
-        el.innerHTML = data.items.map(c => `
+        el.innerHTML = channelsCache.map(c => `
           <div class="card">
             <div class="row">
               <div>
                 <strong class="mono">${esc(c.id)}</strong> · ${esc(c.name)}
                 <span class="badge">${esc(c.type)}</span>
                 <span class="badge ${c.enabled ? 'ok' : 'warn'}">${c.enabled ? '已启用' : '已禁用'}</span>
+                ${c.minSeverity ? `<span class="badge">≥ ${esc(c.minSeverity)}</span>` : ''}
+                ${(c.tags || []).map(t => `<span class="badge">#${esc(t)}</span>`).join(' ')}
               </div>
               <div style="display:flex;gap:6px">
+                <button onclick="editChannel('${esc(c.id)}')">编辑</button>
                 <button onclick="testChannel('${esc(c.id)}')">测试</button>
                 <button class="danger" onclick="deleteChannel('${esc(c.id)}')">删除</button>
               </div>
@@ -448,6 +477,63 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       }
     }
 
+    function editChannel(id) {
+      const ch = channelsCache.find(c => c.id === id);
+      if (!ch) return;
+      editingChannelId = ch.id;
+      editingBaseSettings = { ...(ch.settings || {}) };
+      const s = ch.settings || {};
+      const keyName = secretLogicalKey(ch.type);
+
+      document.getElementById('chFormTitle').textContent = `正在编辑渠道：${ch.id}`;
+      document.getElementById('chCancelBtn').style.display = '';
+      document.getElementById('chSaveBtn').textContent = '更新渠道';
+      document.getElementById('chId').value = ch.id;
+      document.getElementById('chId').disabled = true;
+      document.getElementById('chName').value = ch.name || '';
+      document.getElementById('chType').value = ch.type || 'webhook';
+      onTypeChange();
+      document.getElementById('chMinSev').value = ch.minSeverity || '';
+      document.getElementById('chUrl').value = (ch.type === 'mqtt' ? s.brokerUrl : s.url) || '';
+      document.getElementById('chTopic').value = (ch.type === 'mqtt' ? s.publishTopic : s.topic) || '';
+      document.getElementById('chSubTopic').value = s.subscribeTopic || '';
+      document.getElementById('chMethod').value = (s.method || 'POST').toUpperCase();
+      document.getElementById('chAuthHeader').value = s.authHeader || '';
+      document.getElementById('chBodyTemplate').value = s.bodyTemplate || '';
+      document.getElementById('chEnvKey').value = (ch.envSecretKeys && ch.envSecretKeys[keyName]) || '';
+      document.getElementById('chSecret').value = '';
+      document.getElementById('chSecret').placeholder = (ch.hasInlineSecrets && ch.hasInlineSecrets[keyName]) ? '已配置内联凭据（留空保留）' : '留空表示不修改';
+      document.getElementById('chTags').value = (ch.tags || []).join(',');
+      document.getElementById('chEnabled').checked = ch.enabled !== false;
+      document.getElementById('chAllowPrivate').checked = Boolean(ch.allowPrivateNet);
+      document.getElementById('viewChannels').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function resetChannelForm() {
+      editingChannelId = '';
+      editingBaseSettings = {};
+      document.getElementById('chFormTitle').textContent = '新建渠道（敏感 Token 推荐使用 SharedEnvProfiles 注入）';
+      document.getElementById('chCancelBtn').style.display = 'none';
+      document.getElementById('chSaveBtn').textContent = '保存渠道';
+      document.getElementById('chId').value = '';
+      document.getElementById('chId').disabled = false;
+      document.getElementById('chName').value = '';
+      document.getElementById('chMinSev').value = '';
+      document.getElementById('chUrl').value = '';
+      document.getElementById('chTopic').value = '';
+      document.getElementById('chSubTopic').value = '';
+      document.getElementById('chMethod').value = 'POST';
+      document.getElementById('chAuthHeader').value = '';
+      document.getElementById('chBodyTemplate').value = '';
+      document.getElementById('chEnvKey').value = '';
+      document.getElementById('chSecret').value = '';
+      document.getElementById('chSecret').placeholder = '留空表示不修改';
+      document.getElementById('chTags').value = '';
+      document.getElementById('chEnabled').checked = true;
+      document.getElementById('chAllowPrivate').checked = false;
+      onTypeChange();
+    }
+
     function secretLogicalKey(type) {
       if (type === 'bark') return 'deviceKey';
       if (type === 'wecom') return 'webhookKey';
@@ -457,16 +543,29 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     }
 
     async function saveChannel() {
-      const id = document.getElementById('chId').value.trim();
+      const id = (editingChannelId || document.getElementById('chId').value).trim();
       const type = document.getElementById('chType').value;
       const secretKey = secretLogicalKey(type);
-      const settings = {};
+      const settings = editingChannelId ? { ...editingBaseSettings } : {};
       const urlVal = document.getElementById('chUrl').value.trim();
       const topicVal = document.getElementById('chTopic').value.trim();
       const subTopicVal = document.getElementById('chSubTopic').value.trim();
-      if (urlVal) settings[type === 'mqtt' ? 'brokerUrl' : 'url'] = urlVal;
-      if (topicVal) settings[type === 'mqtt' ? 'publishTopic' : 'topic'] = topicVal;
-      if (subTopicVal && type === 'mqtt') settings.subscribeTopic = subTopicVal;
+      if (type === 'mqtt') {
+        if (urlVal) settings.brokerUrl = urlVal; else delete settings.brokerUrl;
+        if (topicVal) settings.publishTopic = topicVal; else delete settings.publishTopic;
+        if (subTopicVal) settings.subscribeTopic = subTopicVal; else delete settings.subscribeTopic;
+      } else {
+        if (urlVal) settings.url = urlVal; else delete settings.url;
+        if (type === 'webhook') {
+          settings.method = document.getElementById('chMethod').value || 'POST';
+          const authHdr = document.getElementById('chAuthHeader').value.trim();
+          const tpl = document.getElementById('chBodyTemplate').value.trim();
+          if (authHdr) settings.authHeader = authHdr; else delete settings.authHeader;
+          if (tpl) settings.bodyTemplate = tpl; else delete settings.bodyTemplate;
+        } else {
+          if (topicVal) settings.topic = topicVal; else delete settings.topic;
+        }
+      }
 
       const envKey = document.getElementById('chEnvKey').value.trim();
       const envSecretKeys = envKey ? { [secretKey]: envKey } : {};
@@ -491,8 +590,9 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
             keepInlineSecret: inlineVal === '',
           }),
         });
-        document.getElementById('chSecret').value = '';
-        showToast('渠道已保存');
+        const wasEdit = Boolean(editingChannelId);
+        resetChannelForm();
+        showToast(wasEdit ? '渠道已更新' : '渠道已保存');
         loadChannels();
         loadHealth();
       } catch (e) {
