@@ -93,9 +93,14 @@ export default defineComponent({
       if (!entry.value) return false;
       return isWorkbenchPane.value ? entry.value.workbenchReady : entry.value.consoleReady;
     });
+    const formatWorkbenchTitle = (rawName) => {
+      const name = String(rawName || '').trim();
+      if (!name) return '应用工作台';
+      return /(工作台|workbench)$/i.test(name) ? name : `${name} 工作台`;
+    };
     const activeTitle = computed(() => (
       isWorkbenchPane.value
-        ? (workbenchTitle.value || (plugin.value ? `${plugin.value.name} 工作台` : '应用工作台'))
+        ? (workbenchTitle.value || (plugin.value ? formatWorkbenchTitle(plugin.value.name) : '应用工作台'))
         : (plugin.value ? plugin.value.name : '应用工作台')
     ));
     const loadingText = computed(() => {

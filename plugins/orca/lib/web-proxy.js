@@ -184,7 +184,7 @@ function injectShimIntoHtml(html) {
   return `${tag}${html}`;
 }
 
-function createWebProxy({ getPort, authorized }) {
+function createWebProxy({ getPort, authorized, getPairingUrl }) {
   function writeUnavailable(res, message) {
     const body = JSON.stringify({ ok: false, error: message });
     res.writeHead(502, {
@@ -217,7 +217,8 @@ function createWebProxy({ getPort, authorized }) {
     }
 
     if (pathname === '/') {
-      const loc = `${MOUNT}/web-index.html${query ? `?${query}` : ''}`;
+      const pairingLoc = !query && typeof getPairingUrl === 'function' ? String(getPairingUrl() || '').trim() : '';
+      const loc = pairingLoc || `${MOUNT}/web-index.html${query ? `?${query}` : ''}`;
       res.writeHead(302, { Location: loc, 'Cache-Control': 'no-store' });
       res.end();
       return;
