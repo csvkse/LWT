@@ -98,6 +98,8 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -FrontendOnly
   2. **极致秒级反馈**：耗时仅需 **5 ~ 8 秒**，相比全量镜像编译提速 80% 以上。
   3. **消除系统级抖动**：频繁重建 Docker 容器容易引发端口重新分配冲突、TUN/FUSE 驱动句柄泄露及守护进程竞态。
 
+- **插件创建与实战参考手册**：新建插件、评估「容器直跑 vs 侧车」、配置 `subpath_proxy` Web 反代或排查 Agent OAuth/MCP/CDP 故障时，优先查阅 [`docs/plugin-development-guide/README.md`](docs/plugin-development-guide/README.md) 及第 15 册 [`15-orca-plugin-research-build-and-lessons.md`](docs/plugin-development-guide/15-orca-plugin-research-build-and-lessons.md)（含调研、制作、8 个真实踩坑根治、四层验收脚本与双节点对齐 SOP）。
+
 - **标准执行命令**：
   ```powershell
   # 方式 1: 专属一键热更脚本（针对高频更新的 MCP Bridge 智能安全网关）
