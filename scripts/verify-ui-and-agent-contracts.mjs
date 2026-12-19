@@ -429,6 +429,16 @@ function verifyPaseoAgentsHubSyncContract() {
     'runtime-lib.js 丢失 /app/data/plugins_data/_runtime/lib 热更目录优先解析',
   );
 
+  const webProxyFile = path.join(ROOT, 'plugins', 'paseo', 'lib', 'web-proxy.js');
+  const webProxySrc = fs.readFileSync(webProxyFile, 'utf8');
+  check(
+    'paseo web-proxy __lwt_shim.js 注入 iOS 16px 输入防放大兜底',
+    webProxySrc.includes('lwt-paseo-ios-fix')
+      && webProxySrc.includes('font-size:16px!important')
+      && /typeof document === 'undefined'/.test(webProxySrc),
+    'web-proxy.js 缺少 iOS iframe 输入框 16px 防放大样式注入或无 DOM 安全守卫',
+  );
+
   const hubMainSrc = fs.readFileSync(hubMainFile, 'utf8');
   const hubAccSrc = fs.readFileSync(hubAccountsFile, 'utf8');
   check(
@@ -438,6 +448,18 @@ function verifyPaseoAgentsHubSyncContract() {
       && hubAccSrc.includes('func (s *Server) ReconcileActiveAccountMirrors()')
       && hubAccSrc.includes('snapshotMtime.After(info.ModTime())'),
     'agents-hub 缺少启动前镜像对账或 mtime 新鲜度保护',
+  );
+  check(
+    'agents-hub accountPaseoMirrorHome 尊重显式 LWT_VOLUMES_ROOT / LWT_VOLUME_PASEO 隔离',
+    /if !explicitRoot \{\s*volumes = append\(volumes, "\/app\/data\/plugins_data\/volumes\/paseo"\)/.test(hubAccSrc),
+    'accounts.go 无条件回退硬编码 paseo 路径，导致隔离测试误读宿主凭据',
+  );
+
+  const gitignoreSrc = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
+  check(
+    '.gitignore 排除 Linux core dump 防止误提交大文件',
+    gitignoreSrc.includes('/src/LinuxWebTool.WebHost/core') && gitignoreSrc.includes('core.[0-9]*'),
+    '.gitignore 缺少 core dump 忽略规则',
   );
 
   const { spawnSync } = require('node:child_process');
@@ -459,6 +481,132 @@ function verifyPaseoAgentsHubSyncContract() {
   );
 }
 
+// ------------------------------------------- 9. agents-hub probe feedback, MCP tools view/redaction/cache & file copy-path
+function verifyAgentsHubProbeAndCopyPathContracts() {
+  console.log('[9] agents-hub 探测反馈、MCP 工具查看/脱敏/缓存与文件管理复制路径契约');
+  const hubDir = path.join(ROOT, 'plugins', 'agents-hub');
+  const hubUI = fs.readFileSync(path.join(hubDir, 'ui', 'index.html'), 'utf8');
+  const hubServer = fs.readFileSync(path.join(hubDir, 'internal', 'hub', 'server.go'), 'utf8');
+  const hubMCP = fs.readFileSync(path.join(hubDir, 'internal', 'hub', 'mcp.go'), 'utf8');
+  const mcpStore = fs.readFileSync(path.join(hubDir, 'internal', 'mcp', 'mcp.go'), 'utf8');
+  const mcpProbe = fs.readFileSync(path.join(hubDir, 'internal', 'mcp', 'probe.go'), 'utf8');
+
+  check(
+    'agents-hub 刷新/探测按钮统一经由 busy 反馈包装器绑定（禁止裸调 loadMcp/loadAgents）',
+    !/addEventListener\(\s*'click'\s*,\s*\(\)\s*=>\s*load(?:Mcp|Agents)\(/.test(hubUI)
+      && hubUI.includes("addEventListener('click', refreshAll)")
+      && hubUI.includes("addEventListener('click', refreshAgentsWithFeedback)")
+      && hubUI.includes("addEventListener('click', refreshMcpWithFeedback)")
+      && hubUI.includes("setButtonBusy(btn, true, '探测中…')")
+      && hubUI.includes("setButtonBusy(btn, true, '刷新中…')"),
+    'agents-hub 存在未绑定 setButtonBusy/反馈提示的刷新或探测按钮',
+  );
+
+  check(
+    'agents-hub MCP 工具路由注册完整且探测接口不受只读模式阻断',
+    hubServer.includes('GET /mcp/servers/{id}/tools')
+      && hubServer.includes('POST /mcp/servers/{id}/probe')
+      && hubServer.includes('POST /mcp/probe')
+      && hubServer.includes('mcpCacheMu')
+      && hubMCP.includes('"toolCache": toolCache'),
+    'agents-hub server.go/mcp.go 缺少 MCP 工具查询/探测路由、并发缓存锁或 toolCache 字段',
+  );
+
+  const extractGoFunc = (src, name) => {
+    const start = src.indexOf(`func (s *Server) ${name}`);
+    if (start < 0) return '';
+    const next = src.indexOf('\nfunc (s *Server) ', start + 1);
+    return next > start ? src.slice(start, next) : src.slice(start);
+  };
+  const probeSingleBlock = extractGoFunc(hubMCP, 'handleProbeMCPServer');
+  const probeAllBlock = extractGoFunc(hubMCP, 'handleProbeAllMCP');
+  check(
+    'agents-hub MCP 工具探测接口允许只读模式调用',
+    probeSingleBlock.length > 0 && !probeSingleBlock.includes('requireWrites(')
+      && probeAllBlock.length > 0 && !probeAllBlock.includes('requireWrites('),
+    'handleProbeMCPServer/handleProbeAllMCP 不应被 requireWrites 阻断',
+  );
+
+  check(
+    'agents-hub MCP 探测器支持 stdio/http(+SSE 回退)/sse 并脱敏错误与保护 0600 缓存',
+    mcpProbe.includes('probeStdio(')
+      && mcpProbe.includes('probeHTTPWithFallback(')
+      && mcpProbe.includes('shouldFallbackToSSE(')
+      && mcpProbe.includes('probeSSE(')
+      && mcpProbe.includes('redactProbeError(')
+      && mcpProbe.includes('writeAtomic(s.path(toolsCacheFile), data, 0o600)'),
+    'probe.go 缺少多协议探测、SSE 回退、错误脱敏或 0600 原子缓存写入',
+  );
+
+  check(
+    'agents-hub mcp.go 保存前克隆 map 防密钥泄漏且变更/删除时清理工具缓存',
+    mcpStore.includes('newFull.Env = cloneStringMap(pub.Env)')
+      && mcpStore.includes('newFull.Headers = cloneStringMap(pub.Headers)')
+      && (mcpStore.match(/s\.DeleteServerProbe\(/g) || []).length >= 2,
+    'mcp.go 缺少克隆保护（会导致 secret 写回 mcp_servers.json）或未在变更/删除时清理工具缓存',
+  );
+
+  const renderCardStart = hubUI.indexOf('function renderMcpToolCard(');
+  const renderCardEnd = hubUI.indexOf('function renderMcpToolsModal(');
+  const renderCardBlock = renderCardStart >= 0 && renderCardEnd > renderCardStart
+    ? hubUI.slice(renderCardStart, renderCardEnd)
+    : '';
+  check(
+    'agents-hub 工具弹窗具备批量/单服务探测、搜索与 XSS 转义保护',
+    hubUI.includes('id="mcp-btn-probe-all"')
+      && hubUI.includes('id="mcp-tools-modal"')
+      && hubUI.includes('id="mcp-tools-refresh"')
+      && hubUI.includes('id="mcp-tools-search"')
+      && renderCardBlock.includes('esc(name)')
+      && renderCardBlock.includes('esc(desc)')
+      && renderCardBlock.includes('esc(schemaJson)'),
+    'agents-hub ui/index.html 缺少工具弹窗控件或未对工具元数据做 HTML 转义',
+  );
+
+  const { spawnSync } = require('node:child_process');
+  const mcpUiTest = spawnSync(process.execPath, ['--test', path.join(ROOT, 'tests', 'frontend', 'agents-hub-mcp-tools.test.mjs')], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  check(
+    'agents-hub-mcp-tools 前端回归测试通过',
+    mcpUiTest.status === 0,
+    (mcpUiTest.stdout || mcpUiTest.stderr || 'agents-hub-mcp-tools.test.mjs 失败').slice(0, 400),
+  );
+
+  const copyPathTest = spawnSync(process.execPath, ['--test', path.join(ROOT, 'tests', 'frontend', 'files-copy-path.test.mjs')], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  check(
+    'files-copy-path 文件管理复制路径回归测试通过',
+    copyPathTest.status === 0,
+    (copyPathTest.stdout || copyPathTest.stderr || 'files-copy-path.test.mjs 失败').slice(0, 400),
+  );
+
+  const goCheck = spawnSync('go', ['version'], { encoding: 'utf8', timeout: 5000 });
+  if (goCheck.status === 0) {
+    const goMcpTest = spawnSync(
+      'go',
+      ['test', './internal/mcp', '-run', 'TestProbe|TestToolCache|TestSaveLoadRedacts'],
+      { cwd: hubDir, encoding: 'utf8', timeout: 45000 },
+    );
+    check(
+      'agents-hub Go MCP 探测/缓存/脱敏单测通过',
+      goMcpTest.status === 0,
+      (goMcpTest.stdout || goMcpTest.stderr || 'go test ./internal/mcp 失败').slice(0, 500),
+    );
+    const goHubTest = spawnSync(
+      'go',
+      ['test', './internal/hub', '-run', 'TestMCPProbeEndpointsAndCache'],
+      { cwd: hubDir, encoding: 'utf8', timeout: 45000 },
+    );
+    check(
+      'agents-hub Go Hub MCP 探测接口单测通过',
+      goHubTest.status === 0,
+      (goHubTest.stdout || goHubTest.stderr || 'go test ./internal/hub 失败').slice(0, 500),
+    );
+  }
+}
+
 verifyPopoverPersistence();
 verifyEnhancerAtoms();
 verifyAgentShims();
@@ -467,6 +615,7 @@ verifyPluginModuleLoads();
 verifyDshWorkspaceHomeContract();
 verifyNativeGoPluginPackaging();
 verifyPaseoAgentsHubSyncContract();
+verifyAgentsHubProbeAndCopyPathContracts();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

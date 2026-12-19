@@ -35,86 +35,8 @@ public sealed partial class PluginIngressMiddleware
             }
         }
 
-        // 2. 鉴权模式裁决
-        var authMode = security.Auth.ToLowerInvariant();
-        switch (authMode)
-        {
-            case "none":
-                return (true, null);
-
-            case "secret_token":
-                var headerName = string.IsNullOrWhiteSpace(security.TokenHeader) ? "X-LWT-Token" : security.TokenHeader;
-                string? providedToken = null;
-
-                if (context.Request.Headers.TryGetValue(headerName, out var hVal))
-                {
-                    providedToken = hVal.ToString().Trim();
-                }
-                else if (!string.IsNullOrWhiteSpace(security.TokenQuery) &&
-                         context.Request.Query.TryGetValue(security.TokenQuery, out var qVal))
-                {
-                    providedToken = qVal.ToString().Trim();
-                }
-                else if (context.Request.Headers.TryGetValue("Sec-WebSocket-Protocol", out var subprotocols))
-                {
-                    // 支持标准 WebSocket 子协议无痕鉴权 (RFC 6455)
-                    var prefix = security.TokenSubprotocolPrefix ?? "lwt-token.";
-                    foreach (var sp in subprotocols.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    {
-                        if (!string.IsNullOrEmpty(prefix) && sp.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                        {
-                            providedToken = sp[prefix.Length..];
-                            break;
-                        }
-                        if (!string.IsNullOrEmpty(security.SecretValue) && string.Equals(sp, security.SecretValue, StringComparison.Ordinal))
-                        {
-                            providedToken = sp;
-                            break;
-                        }
-                        if (!string.IsNullOrEmpty(plugin.InternalSecret) && string.Equals(sp, plugin.InternalSecret, StringComparison.Ordinal))
-                        {
-                            providedToken = sp;
-                            break;
-                        }
-                    }
-                }
-
-                if (string.IsNullOrWhiteSpace(providedToken))
-                {
-                    return (false, "缺少必需的 Ingress 访问令牌");
-                }
-
-                bool tokenValid = false;
-                if (!string.IsNullOrEmpty(security.SecretValue) && string.Equals(providedToken, security.SecretValue, StringComparison.Ordinal))
-                {
-                    tokenValid = true;
-                }
-                else if (!string.IsNullOrEmpty(plugin.InternalSecret) && string.Equals(providedToken, plugin.InternalSecret, StringComparison.Ordinal))
-                {
-                    tokenValid = true;
-                }
-
-                if (!tokenValid)
-                {
-                    return (false, "Ingress 访问令牌不匹配");
-                }
-
-                return (true, null);
-
-            case "platform_session":
-                // 只信任 UseAuthentication() 验签产出的认证态。Cookie / Authorization 仅是
-                // 凭据载体：存在与否不能证明身份，ContainsKey 放行会被伪造令牌直接穿透。
-                if (context.User?.Identity?.IsAuthenticated != true)
-                {
-                    return (false, "需要平台管理员登录会话");
-                }
-                return (true, null);
-
-            case "inherit":
-            default:
-                if (context.User?.Identity?.IsAuthenticated == true) return (true, null);
-                return (false, "未通过平台默认认证");
-        }
+        // 2. 鉴权模式裁决（委托至可插拔策略注册表）
+        return IngressAuthStrategyRegistry.Default.Evaluate(context, plugin, security);
     }
 
     private static bool IsIpInSubnets(IPAddress remoteIp, string subnetsStr)

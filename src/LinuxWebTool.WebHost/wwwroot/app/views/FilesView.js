@@ -13,6 +13,7 @@ import FileOpsModals from '../components/files/FileOpsModals.js';
 import FilePropertiesModal from '../components/files/FilePropertiesModal.js';
 import FileClipboardBar from '../components/files/FileClipboardBar.js';
 import FileRowMenu from '../components/files/FileRowMenu.js';
+import CopyPathButton from '../components/files/CopyPathButton.js';
 import { useFileOps, isArchiveName, joinRemotePath } from '../composables/useFileOps.js';
 import { useFilesDragDrop } from '../composables/useFilesDragDrop.js';
 import { filesClipboard, setFilesClipboard, clearFilesClipboard, canPasteToTarget, clipboardModeLabel } from '../store/filesClipboard.js';
@@ -58,7 +59,7 @@ function labelForPath(path) {
 
 export default defineComponent({
   name: 'FilesView',
-  components: { FilePreviewModal, FileFavoritesBar, MobileBreadcrumbSheet, FileOpsModals, FilePropertiesModal, FileClipboardBar, FileRowMenu, AppIcon, Fab, PageHeader },
+  components: { FilePreviewModal, FileFavoritesBar, MobileBreadcrumbSheet, FileOpsModals, FilePropertiesModal, FileClipboardBar, FileRowMenu, CopyPathButton, AppIcon, Fab, PageHeader },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -1466,6 +1467,7 @@ export default defineComponent({
           <button type="button" class="btn btn-ghost p-0.5 text-fg-muted hover:text-action-soft shrink-0" title="手动输入路径跳转" aria-label="手动输入路径" @click="startEditPath()">
             <AppIcon name="edit" :size="12" />
           </button>
+          <CopyPathButton :path="currentPath" :disabled="virtualRoot || loading || !!loadError" :size="12" test-id="files-copy-path" />
         </div>
 
         <button
@@ -1567,6 +1569,7 @@ export default defineComponent({
               <AppIcon name="plus" :size="13" />
               <span class="hidden min-[380px]:inline">目录</span>
             </button>
+            <CopyPathButton :path="currentPath" :disabled="virtualRoot || loading || !!loadError" variant="toolbar" :size="13" test-id="files-copy-path-mobile" />
             <button
               type="button"
               class="btn btn-ghost btn-xs hit-target shrink-0 ml-auto inline-flex items-center gap-1 text-fg-secondary"
