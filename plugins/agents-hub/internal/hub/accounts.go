@@ -310,16 +310,21 @@ func (s *Server) accountMirrorHome() string {
 // distro path.
 func (s *Server) accountPaseoMirrorHome() string {
 	var volumes []string
+	explicitRoot := false
 	if v := strings.TrimSpace(os.Getenv("LWT_VOLUME_PASEO")); v != "" {
 		volumes = append(volumes, v)
+		explicitRoot = true
 	}
 	if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
 		volumes = append(volumes, filepath.Join(root, "paseo"))
+		explicitRoot = true
 	}
 	if s != nil && s.cfg.VolumeDir != "" {
 		volumes = append(volumes, filepath.Join(filepath.Dir(s.cfg.VolumeDir), "paseo"))
 	}
-	volumes = append(volumes, "/app/data/plugins_data/volumes/paseo")
+	if !explicitRoot {
+		volumes = append(volumes, "/app/data/plugins_data/volumes/paseo")
+	}
 	for _, volume := range volumes {
 		home := filepath.Join(volume, "home")
 		if info, err := os.Stat(home); err == nil && info.IsDir() {
@@ -795,6 +800,78 @@ func (s *Server) accountOutOfSyncPathsLocked(state store.AccountsState, agent st
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ReconcileActiveAccountMirrors repairs missing, empty, or stale mirror
+// credential files for every active account snapshot at startup. It never
+// overwrites a valid target whose modification time is strictly newer than the
+// saved snapshot manifest, so refreshed OAuth tokens rotated inside Paseo or
+// CloudCLI are preserved across container restarts.
+func (s *Server) ReconcileActiveAccountMirrors() {
+	s.providerMu.Lock()
+	defer s.providerMu.Unlock()
+
+	state, err := s.store.LoadAccounts()
+	if err != nil {
+		return
+	}
+	accountRecovery, err := s.store.LoadAccountRecovery()
+	if err != nil {
+		return
+	}
+	providerRecovery, err := s.store.LoadProviderRecovery()
+	if err != nil {
+		return
+	}
+	for _, agent := range accountAgents {
+		activeID := strings.TrimSpace(state.ActiveByAgent[agent])
+		if activeID == "" || accountRecovery[agent].Pending || providerRecovery[agent].Pending {
+			continue
+		}
+		files, names, err := s.loadAccountSnapshot(agent, activeID)
+		if err != nil || len(names) == 0 {
+			continue
+		}
+		var snapshotMtime time.Time
+		if manifestPath, err := joinAccountPath(s.accountSnapshotsRoot(), agent, activeID, accountSnapshotMetaFile); err == nil {
+			if info, statErr := os.Stat(manifestPath); statErr == nil {
+				snapshotMtime = info.ModTime()
+			}
+		}
+		targets, err := s.accountTargetPaths(agent, names)
+		if err != nil {
+			continue
+		}
+		allowed := accountAllowedNames(agent)
+		for _, target := range targets {
+			content, ok := files[target.Name]
+			if !ok {
+				continue
+			}
+			if err := checkAccountNoSymlink(target.Path); err != nil {
+				continue
+			}
+			shouldWrite := false
+			info, statErr := os.Lstat(target.Path)
+			if os.IsNotExist(statErr) {
+				shouldWrite = true
+			} else if statErr == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+				existing, readErr := os.ReadFile(target.Path)
+				if readErr != nil || len(existing) == 0 || validateCredentialBytes(existing) != nil {
+					shouldWrite = true
+				} else if sha256Hex(existing) == sha256Hex(content) {
+					if filepath.Base(target.Path) == agyCredentialFilename {
+						ensureAgySessionMarker(target.Path)
+					}
+				} else if !snapshotMtime.IsZero() && snapshotMtime.After(info.ModTime()) {
+					shouldWrite = true
+				}
+			}
+			if shouldWrite {
+				_ = writeAccountTargetAtomic(target.Path, content, allowed)
+			}
+		}
+	}
 }
 
 // agyCredentialMode reports the active agy login shape without reading or

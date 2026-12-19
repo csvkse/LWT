@@ -16,11 +16,13 @@ html {
   /* 锁定滚动条槽位，消除长列表加载时的横向跳动（FE-SCROLLBAR-STABILITY） */
   scrollbar-gutter: stable;
   overflow-y: scroll;
+  overflow-x: clip;
   -webkit-text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
+  overflow-x: clip;
   background: var(--surface-0);
   color: var(--text-primary);
   font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
@@ -117,4 +119,22 @@ html[data-fullscreen-overlay="true"] body,
 html:has([data-scroll-lock="true"]) body,
 html[data-scroll-lock="true"] body {
   overflow: hidden !important;
+}
+
+/* 移动端（含 iPhone SE3）：取消桌面常驻滚动条槽位，并保证输入控件 >= 16px 防止 iOS 自动放大引发横竖滚动条 */
+@media (max-width: 767px) {
+  html {
+    overflow-y: auto;
+    scrollbar-gutter: auto;
+    scrollbar-width: none;
+  }
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar {
+    display: none;
+  }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }

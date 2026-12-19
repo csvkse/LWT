@@ -302,6 +302,9 @@ for (const file of files) {
       if (!content.includes('overflow-y: scroll')) {
         add('FE-SCROLLBAR-STABILITY', file, 'foundations.css 必须声明 html 容器 overflow-y: scroll 作为向下兼容兜底');
       }
+      if (!content.includes('overflow-x: clip')) {
+        add('FE-HTML-X-CLIP', file, 'foundations.css 必须声明 overflow-x: clip（而非 hidden，保留 sticky），防止 SE3 等窄屏因浮层或滚动槽出现横向滚动条');
+      }
     }
   }
 
@@ -1380,5 +1383,119 @@ if (breadcrumbPathResult.error || breadcrumbPathResult.status !== 0) {
   process.exit(1);
 }
 console.log('✅ FE-BREADCRUMB-PATH-GUARD：面包屑防双斜杠、路径规范化与选择器交互契约门禁通过');
+
+// FE-SE3-SCROLL-AND-TRAY-GUARD：防止 SE3 窄屏横竖滚动条、工作台工具条拥挤、悬浮坞遮挡与托盘嵌套滚动回归
+{
+  const failGuard = (rule, msg) => {
+    console.error(`[${rule}] ${msg}`);
+    process.exit(1);
+  };
+  const wbViewSrc = fs.readFileSync(path.join(gateAppRoot, 'views/WorkbenchView.js'), 'utf8');
+  if (!/data-fullscreen-overlay="true"/.test(wbViewSrc) || !/role="region"\s+aria-label="应用工作台"/.test(wbViewSrc)) {
+    failGuard('FE-FULLSCREEN-LOCK', 'WorkbenchView.js 根容器必须声明 data-fullscreen-overlay="true"，否则底层 html overflow-y: scroll 会在工作台内露出竖向滚动条');
+  }
+  const floatDragSrc = fs.readFileSync(path.join(gateAppRoot, 'composables/useFloatingDrag.js'), 'utf8');
+  if (/calc\(\s*(?:100vw|50vw|100vh)\s*-/.test(floatDragSrc)) {
+    failGuard('FE-FLOATING-NO-100VW-OFFSET', 'useFloatingDrag.js 禁止使用 calc(100vw/50vw/100vh - ...) 计算默认锚点，经典滚动条宽度会引发 SE3 横向溢出');
+  }
+  const enhanceSrc = fs.readFileSync(path.join(gateAppRoot, 'components/plugins/WorkbenchEnhancePopover.js'), 'utf8');
+  if (!/<span class="hidden sm:inline">增强<\/span>/.test(enhanceSrc)) {
+    failGuard('FE-WB-ENHANCE-COMPACT', 'WorkbenchEnhancePopover.js 移动端必须隐藏「增强」文字标签（hidden sm:inline），防止 375px 顶栏横向溢出');
+  }
+  const wbToolbarSrc = fs.readFileSync(path.join(gateAppRoot, 'components/WorkbenchToolbar.js'), 'utf8');
+  if (!/class="workbench-toolbar[^"]*\bmax-w-full\b[^"]*\boverflow-hidden\b/.test(wbToolbarSrc)
+      || /@pointermove|@pointerup|@pointercancel/.test(wbToolbarSrc)
+      || !/<Teleport\s+to="body">[\s\S]*?role="menu"/.test(wbToolbarSrc)) {
+    failGuard('FE-WB-TOOLBAR-GUARD', 'WorkbenchToolbar.js 必须声明 max-w-full overflow-hidden、禁止冗余 pointermove/up/cancel 监听，并将更多菜单 Teleport 至 body');
+  }
+  const traySrc = fs.readFileSync(path.join(gateAppRoot, 'components/GlobalTrayPopover.js'), 'utf8');
+  if (!/data-scroll-lock="true"/.test(traySrc)) {
+    failGuard('FE-TRAY-SCROLL-LOCK', 'GlobalTrayPopover.js 遮罩必须声明 data-scroll-lock="true" 锁定底层页面滚动');
+  }
+  const wbSectionIdx = traySrc.indexOf('data-tray-section="workbenches"');
+  const groupsIdx = traySrc.indexOf('v-for="group in groups"');
+  if (wbSectionIdx < 0 || groupsIdx < 0 || wbSectionIdx > groupsIdx) {
+    failGuard('FE-TRAY-ORDER', 'GlobalTrayPopover.js 必须将后台工作区 (workbenches) 置于快捷工具 (groups) 之前，避免窄屏首屏截断');
+  }
+  if (/class="grid grid-cols-1 gap-1\.5[^"]*overflow-y-auto/.test(traySrc)
+      || /class="flex flex-col gap-1\.5[^"]*overflow-y-auto[^"]*">\s*<div v-for="entry in sortedWorkbenches"/.test(traySrc)) {
+    failGuard('FE-TRAY-NO-NESTED-SCROLL', 'GlobalTrayPopover.js 禁止在 global-tray-body 内对快捷工具或后台工作区叠加嵌套 overflow-y-auto 滚动条');
+  }
+  if (!/<span class="hidden sm:inline[^"]*">\s*\{\{\s*quickHintSummary\s*\}\}\s*<\/span>/.test(traySrc)) {
+    failGuard('FE-TRAY-MOBILE-HINTS', 'GlobalTrayPopover.js 必须在移动端隐藏桌面快捷键提示 quickHintSummary (hidden sm:inline)');
+  }
+  const compCssSrc = fs.readFileSync(path.join(gateAppRoot, 'design-system/components.css'), 'utf8');
+  if (!/@media\s*\(hover:\s*hover\)\s*\{[\s\S]*?\.global-tray-item:hover/.test(compCssSrc)
+      || !/\.workspace-tray-overlay\s*\{[\s\S]*?env\(safe-area-inset-bottom/.test(compCssSrc)
+      || !/\.global-tray-body\s*\{[\s\S]*?scrollbar-gutter:\s*auto;[\s\S]*?scrollbar-width:\s*none;/.test(compCssSrc)) {
+    failGuard('FE-TRAY-MOBILE-CSS', 'components.css 必须将 .global-tray-item:hover 放入 @media (hover: hover)、移动端托盘补 env(safe-area-inset-bottom) 并隐藏 .global-tray-body 移动端滚动槽');
+  }
+  const dockSrc = fs.readFileSync(path.join(gateAppRoot, 'components/FloatingActionDock.js'), 'utf8');
+  if (!/data-dock-collapsed/.test(dockSrc) || !/data-dock-edge/.test(dockSrc)) {
+    failGuard('FE-DOCK-COLLAPSE-GUARD', 'FloatingActionDock.js 必须保留 data-dock-collapsed / data-dock-edge 贴边收起契约');
+  }
+  const paletteSrc = fs.readFileSync(path.join(gateAppRoot, 'components/CommandPalette.js'), 'utf8');
+  if (!/data-scroll-lock="true"/.test(paletteSrc) || /(?:pt|max-h)-\[\d+vh\]/.test(paletteSrc) || !/no-scrollbar/.test(paletteSrc)) {
+    failGuard('FE-CMD-PALETTE-GUARD', 'CommandPalette.js 必须声明 data-scroll-lock="true"、使用 dvh 而非 vh、并隐藏移动端滚动条 (no-scrollbar)');
+  }
+  const indexHtmlSrc = fs.readFileSync(path.join(gateAppRoot, 'index.html'), 'utf8');
+  const foundationsSrc = fs.readFileSync(path.join(gateAppRoot, 'design-system/foundations.css'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(gateAppRoot, 'design-system/shell.css'), 'utf8');
+  if (/body[^>]*min-h-screen/.test(indexHtmlSrc)
+      || /\.boot-splash\s*\{[^}]*min-height:\s*100vh/.test(shellSrc)
+      || !/@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?html\s*\{[\s\S]*?overflow-y:\s*auto;[\s\S]*?scrollbar-gutter:\s*auto;/.test(foundationsSrc)) {
+    failGuard('FE-MOBILE-NO-100VH-SCROLL', 'index.html body 与 .boot-splash 必须使用 dvh 替代 100vh，且 foundations.css 移动端须关闭常驻 scrollbar-gutter/overflow-y:scroll');
+  }
+  if (!/@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?input:not\(\[type="checkbox"\]\)[\s\S]*?font-size:\s*16px\s*!important;/.test(foundationsSrc)
+      || !/text-base sm:text-sm/.test(paletteSrc)) {
+    failGuard('FE-IOS-INPUT-NO-ZOOM', 'foundations.css 移动端须强制 input/select/textarea 字号 >= 16px，CommandPalette 输入框须使用 text-base sm:text-sm，防止 iOS 自动放大导致页面裁剪与滚动条');
+  }
+  if (/maximum-scale\s*=\s*1|user-scalable\s*=\s*no/i.test(indexHtmlSrc)) {
+    failGuard('FE-VIEWPORT-A11Y', 'index.html 禁止使用 maximum-scale=1 / user-scalable=no 阻断无障碍缩放，须通过 >=16px 字号解决 iOS 自动放大');
+  }
+  const wbTrayPopoverSrc = fs.readFileSync(path.join(gateAppRoot, 'components/WorkbenchTrayPopover.js'), 'utf8');
+  if (!/data-scroll-lock="true"/.test(wbTrayPopoverSrc)) {
+    failGuard('FE-TRAY-SCROLL-LOCK', 'WorkbenchTrayPopover.js 遮罩必须声明 data-scroll-lock="true" 锁定底层页面滚动');
+  }
+  // 全仓扫描：禁止任何非 vendor JS 使用 calc(100vw/50vw/100vh - 100%/50%) 偏移；禁止 design-system CSS 使用 100vh / min-h-screen。
+  const walkAll = (dir, ext, out = []) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === 'vendor') continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walkAll(full, ext, out);
+      else if (ent.name.endsWith(ext)) out.push(full);
+    }
+    return out;
+  };
+  for (const jsFile of walkAll(gateAppRoot, '.js')) {
+    const jsTxt = fs.readFileSync(jsFile, 'utf8');
+    if (/calc\(\s*(?:100vw|50vw|100vh)\s*-\s*(?:100%|50%)/.test(jsTxt)) {
+      failGuard('FE-NO-100VW-OFFSET-GLOBAL', `${path.relative(gateAppRoot, jsFile)} 含 calc(100vw/50vw/100vh - 100%/50%)，请改为 right/left/bottom/top 定位或 left:50% + translateX(-50%)`);
+    }
+  }
+  for (const cssFile of walkAll(path.join(gateAppRoot, 'design-system'), '.css')) {
+    const cssTxt = fs.readFileSync(cssFile, 'utf8');
+    if (/(?:min-)?height:\s*100vh\b/.test(cssTxt)) {
+      failGuard('FE-NO-UNSCALED-100VH-GLOBAL', `${path.relative(gateAppRoot, cssFile)} 含静态 100vh 高度，请改用 dvh 避免移动端地址栏导致刷新溢出滚动条`);
+    }
+  }
+  if (/\bmin-h-screen\b/.test(indexHtmlSrc)) {
+    failGuard('FE-NO-UNSCALED-100VH-GLOBAL', 'index.html 禁止使用 min-h-screen (100vh)，请改用 min-h-dvh');
+  }
+  const dockTrayTests = [
+    path.resolve(__dirname, '../../../tests/frontend/floating-dock.test.mjs'),
+    path.resolve(__dirname, '../../../tests/frontend/workbench-tray.test.mjs'),
+    path.resolve(__dirname, '../../../tests/frontend/global-tray.test.mjs'),
+  ];
+  const dockTrayResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', ...dockTrayTests], {
+    encoding: 'utf8', timeout: 30000, windowsHide: true,
+  });
+  if (dockTrayResult.error || dockTrayResult.status !== 0) {
+    console.error('[FE-SE3-SCROLL-AND-TRAY-GUARD] 悬浮坞 / 工作台工具条 / 托盘行为回归失败');
+    console.error(dockTrayResult.stdout || dockTrayResult.stderr || dockTrayResult.error?.message);
+    process.exit(1);
+  }
+}
+console.log('✅ FE-SE3-SCROLL-AND-TRAY-GUARD：SE3 滚动锁、无 100vw 溢出、工具条防拥挤、悬浮坞贴边收起与托盘防嵌套滚动门禁通过');
 
 console.log('✅ 前端架构门禁通过');

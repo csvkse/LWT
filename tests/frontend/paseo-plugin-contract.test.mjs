@@ -282,10 +282,13 @@ test('PASEO-05: PaseoSupervisor.buildEnv 正确注入 PASEO_HOME、IS_SANDBOX �
     fs.mkdirSync(skills, { recursive: true });
     fs.mkdirSync(path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'builtin', 'skills'), { recursive: true });
     fs.writeFileSync(path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'builtin', 'skills', 'keep.txt'), 'builtin');
+    const staleAgyFile = path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
     fs.writeFileSync(
-      path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'),
+      staleAgyFile,
       JSON.stringify({ id_token_email: 'stale@example.com', auth_method: 'consumer', unified: true })
     );
+    const past = new Date(Date.now() - 60_000);
+    fs.utimesSync(staleAgyFile, past, past);
     process.env.LWT_VOLUME_CLOUDCLI = cloudcliVol;
     process.env.PASEO_VOLUME_DIR = paseoVol;
     process.env.LWT_AGENTS_ROOT = agentsRoot;
@@ -322,6 +325,18 @@ test('PASEO-05: PaseoSupervisor.buildEnv 正确注入 PASEO_HOME、IS_SANDBOX �
     const syncedAgyToken = path.join(paseoVol, 'home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
     assert.equal(fs.lstatSync(syncedAgyToken).isSymbolicLink(), false);
     assert.equal(fs.readFileSync(syncedAgyToken, 'utf8'), opAgyToken);
+
+    // A strictly newer rotated token in Paseo home must not be downgraded on rebuild.
+    const rotatedToken = JSON.stringify({ id_token_email: 'rotated@example.com', auth_method: 'consumer', unified: true });
+    fs.writeFileSync(syncedAgyToken, rotatedToken, { mode: 0o600 });
+    const future = new Date(Date.now() + 60_000);
+    fs.utimesSync(syncedAgyToken, future, future);
+    sup.buildEnv({
+      ...configMod.DEFAULT_CONFIG,
+      workspacesRoot: path.join(tmpRoot, 'works'),
+      worktreesRoot: path.join(tmpRoot, 'worktrees')
+    });
+    assert.equal(fs.readFileSync(syncedAgyToken, 'utf8'), rotatedToken);
   } finally {
     if (prevCloudcli === undefined) delete process.env.LWT_VOLUME_CLOUDCLI;
     else process.env.LWT_VOLUME_CLOUDCLI = prevCloudcli;
@@ -337,4 +352,16 @@ test('PASEO-05: PaseoSupervisor.buildEnv 正确注入 PASEO_HOME、IS_SANDBOX �
     else process.env.LWT_RUNTIME_LIB = prevRuntimeLib;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('PASEO-06: PaseoSupervisor reconcile 定时器可安全启停清理且不回退新令牌', async () => {
+  const { PaseoSupervisor } = require(path.join(PLUGIN_DIR, 'lib', 'paseo.js'));
+  const configMod = require(path.join(PLUGIN_DIR, 'lib', 'config.js'));
+  const sup = new PaseoSupervisor(() => configMod.DEFAULT_CONFIG);
+  sup.scheduleReconcile({ HOME: os.tmpdir() });
+  assert.equal(sup._reconcileTimers.length, 2);
+  assert.ok(sup._reconcileInterval);
+  await sup.stop();
+  assert.equal(sup._reconcileTimers.length, 0);
+  assert.equal(sup._reconcileInterval, null);
 });

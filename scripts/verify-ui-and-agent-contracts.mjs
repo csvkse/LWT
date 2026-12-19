@@ -389,6 +389,76 @@ function verifyNativeGoPluginPackaging() {
   }
 }
 
+// ------------------------------------------- 8. Paseo <-> agents-hub restart sync & token freshness
+function verifyPaseoAgentsHubSyncContract() {
+  console.log('[8] Paseo ↔ agents-hub 重启对账与令牌新鲜度契约');
+  const cmdcAuthFile = path.join(ROOT, 'plugins', '_runtime', 'lib', 'cmdc-auth.js');
+  const paseoFile = path.join(ROOT, 'plugins', 'paseo', 'lib', 'paseo.js');
+  const runtimeLibFile = path.join(ROOT, 'plugins', 'paseo', 'lib', 'runtime-lib.js');
+  const hubMainFile = path.join(ROOT, 'plugins', 'agents-hub', 'cmd', 'agents-hub', 'main.go');
+  const hubAccountsFile = path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'hub', 'accounts.go');
+
+  const cmdcSrc = fs.readFileSync(cmdcAuthFile, 'utf8');
+  check(
+    'cmdc-auth 共享 .commandcode mcp.json/config.json/skills 且导出 syncSharedAgentState',
+    cmdcSrc.includes("'mcp.json'") && cmdcSrc.includes("'config.json'") && cmdcSrc.includes("'skills'")
+      && cmdcSrc.includes('syncSharedAgentState') && cmdcSrc.includes('linkUsageAuth'),
+    'cmdc-auth.js 缺少共享 .commandcode 链接或 syncSharedAgentState 导出',
+  );
+  check(
+    'cmdc-auth syncAgyAuth/attachSharedAgentEnv 默认保留更新的 OAuth 令牌',
+    /options\.preferNewer\s*&&\s*dstStat\.mtimeMs\s*>\s*srcStat\.mtimeMs/.test(cmdcSrc)
+      && /preferNewer:\s*options\.preferNewer\s*!==\s*false/.test(cmdcSrc),
+    'cmdc-auth.js 缺少 preferNewer 新鲜度保护，重启同步可能覆盖新轮换的 OAuth 令牌',
+  );
+
+  const paseoSrc = fs.readFileSync(paseoFile, 'utf8');
+  check(
+    'paseo.js 启动前等待 agents-hub 并调度/清理周期 reconcile',
+    paseoSrc.includes('await this.waitForAgentsHub()')
+      && paseoSrc.includes('this.scheduleReconcile(env)')
+      && /async stop\(\)\s*\{\s*this\.clearReconcileTimers\(\);/.test(paseoSrc)
+      && /syncAgyAuth\([^)]*preferNewer:\s*true/.test(paseoSrc),
+    'paseo.js 缺少启动等待 agents-hub、周期 reconcile 调度/清理或 preferNewer: true',
+  );
+
+  const runtimeLibSrc = fs.readFileSync(runtimeLibFile, 'utf8');
+  check(
+    'paseo runtime-lib 保留 cmdc-auth 热更目录解析',
+    runtimeLibSrc.includes('/app/data/plugins_data/_runtime/lib'),
+    'runtime-lib.js 丢失 /app/data/plugins_data/_runtime/lib 热更目录优先解析',
+  );
+
+  const hubMainSrc = fs.readFileSync(hubMainFile, 'utf8');
+  const hubAccSrc = fs.readFileSync(hubAccountsFile, 'utf8');
+  check(
+    'agents-hub 启动监听前执行 ReconcileActiveAccountMirrors 并保留更新镜像令牌',
+    hubMainSrc.indexOf('srv.ReconcileActiveAccountMirrors()') > 0
+      && hubMainSrc.indexOf('srv.ReconcileActiveAccountMirrors()') < hubMainSrc.indexOf('net.Listen(')
+      && hubAccSrc.includes('func (s *Server) ReconcileActiveAccountMirrors()')
+      && hubAccSrc.includes('snapshotMtime.After(info.ModTime())'),
+    'agents-hub 缺少启动前镜像对账或 mtime 新鲜度保护',
+  );
+
+  const { spawnSync } = require('node:child_process');
+  const cmdcTest = spawnSync(process.execPath, ['--test', path.join(ROOT, 'plugins', '_runtime', 'tests', 'cmdc-auth.test.cjs')], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  check(
+    'cmdc-auth 运行时回归测试通过',
+    cmdcTest.status === 0,
+    (cmdcTest.stdout || cmdcTest.stderr || 'cmdc-auth.test.cjs 失败').slice(0, 400),
+  );
+  const paseoTest = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', path.join(ROOT, 'tests', 'frontend', 'paseo-plugin-contract.test.mjs')], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  check(
+    'paseo-plugin-contract 回归测试通过',
+    paseoTest.status === 0,
+    (paseoTest.stdout || paseoTest.stderr || 'paseo-plugin-contract.test.mjs 失败').slice(0, 400),
+  );
+}
+
 verifyPopoverPersistence();
 verifyEnhancerAtoms();
 verifyAgentShims();
@@ -396,6 +466,7 @@ verifyPluginIframeBridge();
 verifyPluginModuleLoads();
 verifyDshWorkspaceHomeContract();
 verifyNativeGoPluginPackaging();
+verifyPaseoAgentsHubSyncContract();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

@@ -803,10 +803,82 @@ func TestAccountAgyCaptureSyncMirrorsAndOutOfSyncDetection(t *testing.T) {
 	}
 }
 
+func TestAccountReconcileActiveAccountMirrors(t *testing.T) {
+	srv, home := newAccountTestServer(t)
+	t.Setenv("LWT_VOLUME_PASEO", "")
+	volumesRoot := t.TempDir()
+	t.Setenv("LWT_VOLUMES_ROOT", volumesRoot)
+
+	paseoHome := filepath.Join(volumesRoot, "paseo", "home")
+	paseoToken := filepath.Join(paseoHome, ".gemini", "antigravity-cli", agyCredentialFilename)
+	primaryToken := filepath.Join(home, ".gemini", "antigravity-cli", agyCredentialFilename)
+	if err := os.MkdirAll(paseoHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCredentialFile(t, primaryToken, agyCredential("home-admin"))
+	if code, body := do(t, srv, http.MethodPut, "/accounts/agy-admin", map[string]any{
+		"agent": "agy", "label": "Admin", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("create agy account = %d: %v", code, body)
+	}
+	if code, body := do(t, srv, http.MethodPost, "/accounts/agy-admin/capture", map[string]any{
+		"confirm": true, "source": "active",
+	}); code != http.StatusOK {
+		t.Fatalf("capture active = %d: %v", code, body)
+	}
+
+	// 1. Missing mirror is restored with session marker.
+	srv.ReconcileActiveAccountMirrors()
+	if raw, err := os.ReadFile(paseoToken); err != nil || string(raw) != agyCredential("home-admin") {
+		t.Fatalf("reconcile missing paseo token = %q err=%v, want home-admin", raw, err)
+	}
+	if info, err := os.Lstat(filepath.Join(paseoHome, ".gemini", "antigravity-cli", agySessionMarkerFilename)); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("reconcile session marker missing: %v %v", info, err)
+	}
+
+	// 2. Strictly newer valid token rotated inside Paseo must be preserved.
+	rotated := agyCredential("rotated-in-paseo")
+	writeCredentialFile(t, paseoToken, rotated)
+	future := time.Now().Add(2 * time.Minute)
+	if err := os.Chtimes(paseoToken, future, future); err != nil {
+		t.Fatal(err)
+	}
+	srv.ReconcileActiveAccountMirrors()
+	if raw, err := os.ReadFile(paseoToken); err != nil || string(raw) != rotated {
+		t.Fatalf("reconcile overwrote newer token: got %q err=%v, want %q", raw, err, rotated)
+	}
+
+	// 3. Stale older mirror gets refreshed to active snapshot.
+	past := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(paseoToken, past, past); err != nil {
+		t.Fatal(err)
+	}
+	srv.ReconcileActiveAccountMirrors()
+	if raw, err := os.ReadFile(paseoToken); err != nil || string(raw) != agyCredential("home-admin") {
+		t.Fatalf("reconcile did not refresh stale token: got %q err=%v", raw, err)
+	}
+
+	// 4. Corrupt mirror gets repaired even with newer mtime.
+	writeCredentialFile(t, paseoToken, "{corrupt")
+	if err := os.Chtimes(paseoToken, future, future); err != nil {
+		t.Fatal(err)
+	}
+	srv.ReconcileActiveAccountMirrors()
+	if raw, err := os.ReadFile(paseoToken); err != nil || string(raw) != agyCredential("home-admin") {
+		t.Fatalf("reconcile did not repair corrupt token: got %q err=%v", raw, err)
+	}
+}
+
 func TestAccountAgyMissingCredentialAndAPIKeyMode(t *testing.T) {
 	srv, home := newAccountTestServer(t)
 	t.Setenv("LWT_VOLUME_PASEO", "")
+	t.Setenv("LWT_VOLUME_CLOUDCLI", "")
 	t.Setenv("LWT_VOLUMES_ROOT", t.TempDir())
+	if code, body := do(t, srv, http.MethodPut, "/config", map[string]any{
+		"cloudcliVolume": t.TempDir(), "allowWrites": true, "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("set isolated cloudcli volume = %d: %v", code, body)
+	}
 	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
 	if code, body := do(t, srv, http.MethodPut, "/accounts/agy-key", map[string]any{
 		"agent": "agy", "label": "Key", "confirm": true,

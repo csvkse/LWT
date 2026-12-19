@@ -242,6 +242,8 @@ func TestSyncSkillsHTTPWritesConfirmAndAudit(t *testing.T) {
 	isolateSkillEnv(t)
 	srv, _ := newTestServer(t)
 	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("LWT_VOLUMES_ROOT", base)
 
 	// Writes disabled -> 403.
 	code, _ := do(t, srv, http.MethodPost, "/sync/skills", map[string]any{"confirm": true})
@@ -251,6 +253,7 @@ func TestSyncSkillsHTTPWritesConfirmAndAudit(t *testing.T) {
 
 	targets := map[string]string{
 		"claude":   filepath.Join(base, "claude", "skills"),
+		"cmdc":     filepath.Join(base, "commandcode", "skills"),
 		"codex":    filepath.Join(base, "codex", "skills"),
 		"opencode": filepath.Join(base, "opencode", "skills"),
 		"gemini":   filepath.Join(base, ".gemini", "skills"),

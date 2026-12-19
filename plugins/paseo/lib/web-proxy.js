@@ -148,6 +148,19 @@ function buildShimScript(port) {
       return nativeOpen.apply(window, args);
     };
   }
+  function ensureIosInputFont() {
+    if (typeof document === 'undefined' || document.getElementById('lwt-paseo-ios-fix')) return;
+    var root = document.head || document.documentElement;
+    if (!root || !document.createElement) return;
+    var style = document.createElement('style');
+    style.id = 'lwt-paseo-ios-fix';
+    style.textContent = '@media (max-width: 767px){input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),select,textarea{font-size:16px!important;}}';
+    root.appendChild(style);
+  }
+  if (typeof document !== 'undefined') {
+    if (document.head || document.readyState !== 'loading') ensureIosInputFont();
+    else document.addEventListener('DOMContentLoaded', ensureIosInputFont, { once: true });
+  }
 })();
 `;
 }

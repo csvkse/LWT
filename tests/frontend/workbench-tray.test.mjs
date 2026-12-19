@@ -254,8 +254,9 @@ test('WT-06: persistent iframe host is mounted outside RouterView/KeepAlive and 
 
 test('WT-07: WorkbenchView, tray popover and assistant exclusion static contracts', async () => {
   const viewSource = await readFile(new URL('views/WorkbenchView.js', appRoot), 'utf8');
+  const toolbarSource = await readFile(new URL('components/WorkbenchToolbar.js', appRoot), 'utf8');
   assert.doesNotMatch(viewSource, /<iframe\b/, 'WorkbenchView must not render iframes itself');
-  assert.match(viewSource, /最小化到托盘/);
+  assert.match(toolbarSource, /最小化到托盘/);
   assert.match(viewSource, /usePluginIframeBridge/);
   assert.doesNotMatch(viewSource, /window\.addEventListener\s*\(\s*['"]message['"]/);
   assert.match(viewSource, /handleMinimizeToTray/);
@@ -301,11 +302,35 @@ test('WT-09: 返回插件中心默认最小化到托盘，关闭按钮显式销�
   const trayPopoverSrc = await readFile(new URL('components/WorkbenchTrayPopover.js', appRoot), 'utf8');
   assert.match(trayPopoverSrc, /router\.replace\(target\)/, '多工作台切换时须使用 replace 避免返回逐个退栈');
 
-  assert.match(viewSource, /data-testid="workbench-back-plugins"[^>]*@click="handleBack\(\)"/);
-  assert.match(viewSource, /data-testid="workbench-collapsed-back-plugins"[^>]*@click="handleBack\(\)"/);
-  assert.match(viewSource, /data-testid="workbench-close"[^>]*@click="handleClose\(\)"/);
-  assert.match(viewSource, /data-testid="workbench-collapsed-close"[^>]*@click="handleClose\(\)"/);
+  const toolbarSource = await readFile(new URL('components/WorkbenchToolbar.js', appRoot), 'utf8');
+  assert.match(viewSource, /<WorkbenchToolbar[\s\S]*?@back="handleBack\(\)"/);
+  assert.match(viewSource, /<WorkbenchToolbar[\s\S]*?@close="handleClose\(\)"/);
+  assert.match(toolbarSource, /data-testid="workbench-back-plugins"[\s\S]*?@click="\$emit\('back'\)"/);
+  assert.match(toolbarSource, /data-testid="workbench-collapsed-back-plugins"[\s\S]*?@click="\$emit\('back'\)"/);
+  assert.match(toolbarSource, /workbench-collapsed-close[\s\S]*?@click="runAndClose\('close'\)"/);
   assert.match(viewSource, /@click="handleClose\(\)">返回插件中心<\/button>/, '错误兜底页返回应彻底关闭');
+});
+
+test('WT-10: WorkbenchToolbar 拆分精简、Teleport 更多菜单、右上默认锚点与状态持久化契约', async () => {
+  const toolbarSource = await readFile(new URL('components/WorkbenchToolbar.js', appRoot), 'utf8');
+  const viewSource = await readFile(new URL('views/WorkbenchView.js', appRoot), 'utf8');
+  const stateSource = await readFile(new URL('composables/useWorkbenchToolbarState.js', appRoot), 'utf8');
+
+  // 收起态不再绑定多余的 pointermove/pointerup/pointercancel（由 useFloatingDrag 统一接管 window 事件）。
+  assert.doesNotMatch(toolbarSource, /@pointermove|@pointerup|@pointercancel/);
+  // 低频与危险操作收进 Teleport role="menu" 菜单，保证高于 iframe 且防误触。
+  assert.match(toolbarSource, /<Teleport\s+to="body">[\s\S]*?role="menu"/);
+  assert.match(toolbarSource, /workbench-more-sep/);
+  assert.match(toolbarSource, /is-danger/);
+  assert.match(toolbarSource, /workbench-toolbar-progress/);
+  // 胶囊默认右上停靠避开中间标题栏，且持久化折叠态/紧凑态/坐标。
+  assert.match(viewSource, /anchor:\s*\{\s*right:\s*16,\s*top:\s*8\s*\}/);
+  assert.match(viewSource, /useWorkbenchToolbarState\(\)/);
+  assert.match(stateSource, /readUiStorage|writeUiStorage/);
+  assert.doesNotMatch(stateSource, /\blocalStorage\b|\bsessionStorage\b/);
+  // 显式「最小化到托盘」入口已接入模板。
+  assert.match(toolbarSource, /runAndClose\('minimize'\)/);
+  assert.match(viewSource, /@minimize="handleMinimizeToTray\(\)"/);
 });
 
 test('WT-08: non-view module size budgets stay within 400 lines', async () => {
@@ -313,6 +338,9 @@ test('WT-08: non-view module size budgets stay within 400 lines', async () => {
     'store/workbenchTray.js',
     'components/WorkbenchTrayHost.js',
     'components/WorkbenchTrayPopover.js',
+    'components/WorkbenchToolbar.js',
+    'composables/useWorkbenchToolbarState.js',
+    'composables/useFloatingDockState.js',
     'components/AppLayout.js',
     'components/FloatingActionDock.js',
     'utils/workbenchFrameRegistry.js',

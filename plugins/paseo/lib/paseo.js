@@ -18,13 +18,43 @@ const { spawn, spawnSync } = require('node:child_process');
 const runtime = require('./runtime');
 const configStore = require('./config');
 const { resolveLib } = require('./runtime-lib');
-const { attachCmdcAuth, attachSharedAgentEnv, ensureGeminiSkillsLink, syncAgyAuth } = resolveLib('cmdc-auth');
+const {
+  attachCmdcAuth,
+  attachSharedAgentEnv,
+  ensureGeminiSkillsLink,
+  syncAgyAuth,
+  syncSharedAgentState
+} = resolveLib('cmdc-auth');
 
 const MAX_LOG_LINES = 400;
 const HEALTH_TIMEOUT_MS = 1500;
 const READY_TIMEOUT_MS = 60 * 1000;
 const MAX_AUTO_RESTARTS = 3;
+const AGENTS_HUB_WAIT_TIMEOUT_MS = 5000;
+const AGENTS_HUB_POLL_MS = 250;
+const RECONCILE_DELAYS_MS = [8000, 30000];
+const RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
 const PATH_CANDIDATES = ['/usr/local/sbin', '/usr/local/bin'];
+
+function detectAgentsHubPort() {
+  const raw = process.env.LWT_PORT_AGENTS_HUB || process.env.AGENTS_HUB_PORT || '18084';
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 && parsed < 65536 ? parsed : 18084;
+}
+
+function probeHttpHealth(port, pathName = '/health', timeoutMs = 800) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: '127.0.0.1', port, path: pathName, timeout: timeoutMs },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode >= 200 && res.statusCode < 300);
+      }
+    );
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+  });
+}
 
 function detectCloudcliVolume() {
   if (process.env.LWT_VOLUME_CLOUDCLI && fs.existsSync(process.env.LWT_VOLUME_CLOUDCLI)) {
@@ -46,6 +76,62 @@ class PaseoSupervisor {
     this.autoRestarts = 0;
     this.logs = [];
     this.stopping = false;
+    this._reconcileTimers = [];
+    this._reconcileInterval = null;
+  }
+
+  clearReconcileTimers() {
+    for (const timer of this._reconcileTimers) clearTimeout(timer);
+    this._reconcileTimers = [];
+    if (this._reconcileInterval) {
+      clearInterval(this._reconcileInterval);
+      this._reconcileInterval = null;
+    }
+  }
+
+  async waitForAgentsHub({ timeoutMs = AGENTS_HUB_WAIT_TIMEOUT_MS, pollMs = AGENTS_HUB_POLL_MS } = {}) {
+    const port = detectAgentsHubPort();
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.stopping) return false;
+      if (await probeHttpHealth(port, '/health', Math.min(800, pollMs * 3))) {
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+    this.log(`[warn] agents-hub not ready on 127.0.0.1:${port} after ${timeoutMs}ms; continuing with local sync`);
+    return false;
+  }
+
+  reconcileSharedState(env) {
+    if (typeof syncSharedAgentState !== 'function') return null;
+    const operatorHome = process.env.HOME || '/root';
+    const targetHome = (env && env.HOME) || runtime.pluginHome();
+    const summary = syncSharedAgentState(targetHome, {
+      operatorHome,
+      claudeConfigDir: env && env.CLAUDE_CONFIG_DIR,
+      preferNewer: true
+    });
+    if (summary && summary.agyAuth && summary.agyAuth.synced && !summary.agyAuth.existing) {
+      this.log('[sync] refreshed agy OAuth token into Paseo home');
+    }
+    return summary;
+  }
+
+  scheduleReconcile(env) {
+    this.clearReconcileTimers();
+    for (const delay of RECONCILE_DELAYS_MS) {
+      const timer = setTimeout(() => {
+        if (!this.stopping) this.reconcileSharedState(env);
+      }, delay);
+      if (typeof timer.unref === 'function') timer.unref();
+      this._reconcileTimers.push(timer);
+    }
+    const interval = setInterval(() => {
+      if (!this.stopping) this.reconcileSharedState(env);
+    }, RECONCILE_INTERVAL_MS);
+    if (typeof interval.unref === 'function') interval.unref();
+    this._reconcileInterval = interval;
   }
 
   log(text) {
@@ -133,7 +219,7 @@ class PaseoSupervisor {
     const operatorHome = process.env.HOME || '/root';
     ensureGeminiSkillsLink(sharedEnv.HOME || home, { operatorHome });
     if (typeof syncAgyAuth === 'function') {
-      syncAgyAuth(sharedEnv.HOME || home, { operatorHome });
+      syncAgyAuth(sharedEnv.HOME || home, { operatorHome, preferNewer: true });
     }
 
     const secrets = configStore.loadSecrets();
@@ -193,6 +279,10 @@ class PaseoSupervisor {
       this.log(`[warn] failed to sync paseo config.json: ${err && err.message}`);
     }
 
+    // Wait briefly for sibling agents-hub to finish startup reconciliation so
+    // Paseo inherits the latest active accounts and shared config after restart.
+    await this.waitForAgentsHub();
+
     const env = this.buildEnv(config);
     const listenAddr = `${config.listenHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0'}:${this.port}`;
     this.log(`spawning Paseo daemon on ${listenAddr} (PASEO_HOME=${env.PASEO_HOME})`);
@@ -243,10 +333,12 @@ class PaseoSupervisor {
     this.startedAt = new Date().toISOString();
     this.autoRestarts = 0;
     this.log(`Paseo daemon healthy at ${this.url()}`);
+    this.scheduleReconcile(env);
     return { ok: true, url: this.url(), pid: this.pid };
   }
 
   async stop() {
+    this.clearReconcileTimers();
     const child = this.child;
     if (!child || child.exitCode != null) {
       this.state = 'stopped';

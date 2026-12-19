@@ -53,3 +53,79 @@ test('cmdc launcher rereads the official key and preserves HOME and arguments', 
   assert.doesNotMatch(invalid.stderr, /secret-must-not-leak/);
   assert.equal(invalid.stdout, '');
 });
+
+test('linkUsageAuth shares auth/mcp/config/skills without overwriting existing files', (t) => {
+  const { linkUsageAuth } = require(launcher);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lwt-cmdc-links-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+
+  const opHome = path.join(root, 'op');
+  const opCmdc = path.join(opHome, '.commandcode');
+  const paseoHome = path.join(root, 'paseo');
+  fs.mkdirSync(path.join(opCmdc, 'skills', 'demo'), { recursive: true });
+  fs.writeFileSync(path.join(opCmdc, 'auth.json'), '{"apiKey":"k"}', { mode: 0o600 });
+  fs.writeFileSync(path.join(opCmdc, 'mcp.json'), '{"mcpServers":{}}');
+  fs.writeFileSync(path.join(opCmdc, 'config.json'), '{"theme":"dark"}');
+
+  // Pre-create a custom regular config.json in paseo home; it must be preserved.
+  fs.mkdirSync(path.join(paseoHome, '.commandcode'), { recursive: true });
+  fs.writeFileSync(path.join(paseoHome, '.commandcode', 'config.json'), '{"custom":true}');
+
+  const results = linkUsageAuth(paseoHome, {
+    operatorHome: opHome,
+    authFile: path.join(opCmdc, 'auth.json')
+  });
+  assert.equal(results['auth.json'].linked, true);
+  assert.equal(results['mcp.json'].linked, true);
+  assert.equal(results['skills'].linked, true);
+  assert.equal(results['config.json'].existing, true);
+  assert.equal(fs.lstatSync(path.join(paseoHome, '.commandcode', 'mcp.json')).isSymbolicLink(), true);
+  assert.equal(fs.lstatSync(path.join(paseoHome, '.commandcode', 'skills')).isSymbolicLink(), true);
+  assert.equal(fs.lstatSync(path.join(paseoHome, '.commandcode', 'config.json')).isSymbolicLink(), false);
+  assert.equal(fs.readFileSync(path.join(paseoHome, '.commandcode', 'config.json'), 'utf8'), '{"custom":true}');
+});
+
+test('syncAgyAuth preferNewer preserves newer refreshed token and repairs stale/corrupt target', (t) => {
+  const { syncAgyAuth } = require(launcher);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lwt-agy-sync-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+
+  const opHome = path.join(root, 'op');
+  const paseoHome = path.join(root, 'paseo');
+  const opDir = path.join(opHome, '.gemini', 'antigravity-cli');
+  const dstDir = path.join(paseoHome, '.gemini', 'antigravity-cli');
+  fs.mkdirSync(opDir, { recursive: true });
+  fs.mkdirSync(dstDir, { recursive: true });
+
+  const opFile = path.join(opDir, 'antigravity-oauth-token-unified');
+  const dstFile = path.join(dstDir, 'antigravity-oauth-token-unified');
+  const opToken = JSON.stringify({ token: 'from-op' });
+  const newerToken = JSON.stringify({ token: 'rotated-in-paseo' });
+  fs.writeFileSync(opFile, opToken, { mode: 0o600 });
+  fs.writeFileSync(dstFile, newerToken, { mode: 0o600 });
+
+  const now = new Date();
+  const older = new Date(now.getTime() - 60_000);
+  fs.utimesSync(opFile, older, older);
+  fs.utimesSync(dstFile, now, now);
+
+  const preserved = syncAgyAuth(paseoHome, { operatorHome: opHome, preferNewer: true });
+  assert.equal(preserved.synced, false);
+  assert.equal(preserved.reason, 'target-newer');
+  assert.equal(fs.readFileSync(dstFile, 'utf8'), newerToken);
+
+  // Older stale target gets replaced.
+  fs.utimesSync(opFile, now, now);
+  fs.utimesSync(dstFile, older, older);
+  const refreshed = syncAgyAuth(paseoHome, { operatorHome: opHome, preferNewer: true });
+  assert.equal(refreshed.synced, true);
+  assert.equal(fs.readFileSync(dstFile, 'utf8'), opToken);
+
+  // Newer corrupt JSON target still gets repaired.
+  fs.writeFileSync(dstFile, '{broken', { mode: 0o600 });
+  const future = new Date(now.getTime() + 60_000);
+  fs.utimesSync(dstFile, future, future);
+  const repaired = syncAgyAuth(paseoHome, { operatorHome: opHome, preferNewer: true });
+  assert.equal(repaired.synced, true);
+  assert.equal(fs.readFileSync(dstFile, 'utf8'), opToken);
+});

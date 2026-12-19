@@ -223,11 +223,11 @@ export default defineComponent({
   },
   template: `
     <div class="relative">
-      <button ref="triggerRef" type="button" class="btn btn-ghost btn-xs flex items-center gap-1.5 shrink-0"
-        :aria-expanded="open ? 'true' : 'false'" aria-haspopup="dialog" @click="toggleOpen()">
-        <AppIcon name="sliders" :size="16" />
-        <span>增强</span>
-        <AppIcon name="chevron-down" :size="14" />
+      <button ref="triggerRef" type="button" class="btn btn-ghost btn-xs workbench-toolbar-btn flex items-center gap-1 shrink-0"
+        :aria-expanded="open ? 'true' : 'false'" aria-haspopup="dialog" title="工作台增强" aria-label="工作台增强" @click="toggleOpen()">
+        <AppIcon name="sliders" :size="15" />
+        <span class="hidden sm:inline">增强</span>
+        <AppIcon name="chevron-down" :size="13" class="hidden sm:inline-block" />
       </button>
 
       <Teleport to="body">

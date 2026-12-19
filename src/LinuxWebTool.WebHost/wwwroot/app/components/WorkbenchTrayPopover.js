@@ -175,6 +175,7 @@ export default defineComponent({
         aria-modal="true"
         aria-label="工作区托盘"
         data-workspace-tray="true"
+        data-scroll-lock="true"
         data-assistant-fab="true"
         @click.self="handleBackdrop()"
         @contextmenu.prevent

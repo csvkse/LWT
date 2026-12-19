@@ -73,18 +73,62 @@ function attachCmdcAuth(env, stateDir, { usageHome } = {}) {
 
 // Paseo's Command Code usage source reads the auth file directly, without
 // invoking the CLI. Share the same file in its private home, preserving any
-// independent login the operator already configured there.
-function linkUsageAuth(home) {
+// independent login the operator already configured there. Also link missing
+// shared configuration entries (mcp.json, config.json, skills) without ever
+// replacing existing regular files or symlinks.
+const CMDC_SHARED_FILES = ['mcp.json', 'config.json'];
+const CMDC_SHARED_DIRS = ['skills'];
+
+function ensureSymlinkIfMissing(src, dst, kind) {
+  try {
+    try {
+      fs.lstatSync(dst);
+      return { linked: false, existing: true };
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') return { linked: false, reason: (error && error.code) || 'error' };
+    }
+    let srcStat;
+    try {
+      srcStat = fs.statSync(src);
+    } catch {
+      return { linked: false, reason: 'source-missing' };
+    }
+    if (kind === 'dir' ? !srcStat.isDirectory() : !srcStat.isFile()) {
+      return { linked: false, reason: 'source-invalid' };
+    }
+    fs.symlinkSync(src, dst, kind === 'dir' ? 'dir' : 'file');
+    return { linked: true, target: src };
+  } catch (error) {
+    return { linked: false, reason: (error && error.code) || 'error' };
+  }
+}
+
+function linkUsageAuth(home, options = {}) {
+  const authFile = options.authFile || AUTH_FILE;
+  const operatorHome = options.operatorHome || path.dirname(path.dirname(authFile));
+  const opCmdcDir = path.join(operatorHome, '.commandcode');
   const dir = path.join(home, '.commandcode');
   fs.mkdirSync(dir, { mode: 0o700, recursive: true });
   if (fs.realpathSync(dir) !== path.join(fs.realpathSync(home), '.commandcode')) {
     throw new Error('Paseo Command Code configuration directory resolves outside its private home');
   }
+  const results = {};
   try {
-    fs.symlinkSync(AUTH_FILE, path.join(dir, 'auth.json'));
+    fs.symlinkSync(authFile, path.join(dir, 'auth.json'));
+    results['auth.json'] = { linked: true, target: authFile };
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
+    results['auth.json'] = { linked: false, existing: true };
   }
+  if (path.resolve(home) !== path.resolve(operatorHome)) {
+    for (const file of CMDC_SHARED_FILES) {
+      results[file] = ensureSymlinkIfMissing(path.join(opCmdcDir, file), path.join(dir, file), 'file');
+    }
+    for (const subDir of CMDC_SHARED_DIRS) {
+      results[subDir] = ensureSymlinkIfMissing(path.join(opCmdcDir, subDir), path.join(dir, subDir), 'dir');
+    }
+  }
+  return results;
 }
 
 // When CLAUDE_CONFIG_DIR is set, Claude Code reads onboarding state and
@@ -268,14 +312,27 @@ function syncAgyAuth(home, options = {}) {
       }
     };
 
+    let dstExists = false;
+    let dstStat = null;
     try {
+      dstStat = fs.lstatSync(dst);
+      dstExists = true;
       const dstBuf = fs.readFileSync(dst);
       if (Buffer.compare(srcBuf, dstBuf) === 0) {
         ensureSessionMarker();
         return { synced: true, existing: true, target: dst };
       }
+      if (options.preferNewer && dstStat.mtimeMs > srcStat.mtimeMs) {
+        const parsedDst = JSON.parse(dstBuf.toString('utf8'));
+        if (parsedDst && typeof parsedDst === 'object' && !Array.isArray(parsedDst)) {
+          ensureSessionMarker();
+          return { synced: false, existing: true, reason: 'target-newer', target: dst };
+        }
+      }
     } catch (error) {
-      if (error && error.code !== 'ENOENT') {
+      if (dstExists) {
+        // Target exists but is unreadable or corrupt JSON: fall through to repair.
+      } else if (error && error.code !== 'ENOENT') {
         return { synced: false, reason: error.code || 'target-error' };
       }
     }
@@ -385,7 +442,7 @@ function attachSharedAgentEnv(env, options = {}) {
     skillHomes.push(operatorHome);
   }
   for (const home of skillHomes) ensureGeminiSkillsLink(home, { operatorHome });
-  if (nextEnv.HOME) syncAgyAuth(nextEnv.HOME, { operatorHome });
+  if (nextEnv.HOME) syncAgyAuth(nextEnv.HOME, { operatorHome, preferNewer: options.preferNewer !== false });
 
   return nextEnv;
 }
@@ -440,11 +497,51 @@ if (require.main === module) {
   launch(native, authFile, args);
 }
 
+// Idempotent reconciliation helper for plugin runtimes (e.g. Paseo after a
+// container restart). Keeps shared skills, fresher agy OAuth credentials,
+// Command Code config links, and Claude onboarding state aligned without
+// ever clobbering a newer refreshed token or replacing regular config files.
+function syncSharedAgentState(home, options = {}) {
+  const operatorHome = options.operatorHome || '/root';
+  const preferNewer = options.preferNewer !== false;
+  const authFile = options.authFile || path.join(operatorHome, '.commandcode', 'auth.json');
+  const summary = {
+    skills: { linked: false },
+    agyAuth: { synced: false },
+    cmdcLinks: null,
+    claudeState: null
+  };
+  try {
+    if (home) {
+      summary.skills = ensureGeminiSkillsLink(home, {
+        operatorHome,
+        agentsSkillsRoot: options.agentsSkillsRoot
+      });
+      summary.agyAuth = syncAgyAuth(home, { operatorHome, preferNewer });
+      if (path.resolve(home) !== path.resolve(operatorHome)) {
+        try {
+          summary.cmdcLinks = linkUsageAuth(home, { operatorHome, authFile });
+        } catch (error) {
+          summary.cmdcLinks = { error: (error && error.message) || 'cmdc-link-failed' };
+        }
+      }
+    }
+    if (options.claudeConfigDir) {
+      summary.claudeState = ensureClaudeStateLink(options.claudeConfigDir, operatorHome);
+    }
+  } catch (error) {
+    summary.error = (error && error.message) || 'reconcile-failed';
+  }
+  return summary;
+}
+
 module.exports = {
   attachCmdcAuth,
   attachSharedAgentEnv,
   ensureClaudeStateLink,
   ensureGeminiSkillsLink,
+  linkUsageAuth,
   syncAgyAuth,
+  syncSharedAgentState,
   buildCmdcLaunchEnv
 };
