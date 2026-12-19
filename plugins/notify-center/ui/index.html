@@ -199,6 +199,11 @@
               <label>内联 E2EE 密钥（0600 落盘不回显）</label>
               <input id="chE2eeSecret" type="password" autocomplete="new-password" placeholder="留空表示不修改" />
             </div>
+            <div style="display:flex;align-items:flex-end">
+              <label class="chk" title="开启后，外部调用传入 e2ee.enabled=false 也无法降级为明文">
+                <input id="chE2eeForce" type="checkbox" /> 强制加密（禁止外部调用跳过）
+              </label>
+            </div>
           </div>
         </div>
         <div class="row" style="margin-top:10px">
@@ -471,6 +476,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
             <tr><td class="mono">severity</td><td><span class="mono">info</span> | <span class="mono">warn</span> | <span class="mono">error</span> | <span class="mono">critical</span></td></tr>
             <tr><td class="mono">channels / tags</td><td>指定渠道 ID；不传 <span class="mono">channels</span> 时按 <span class="mono">tags</span> 匹配；都不传则扇出到所有启用且等级达标渠道</td></tr>
             <tr><td class="mono">dedupeKey</td><td>幂等防重键（5 分钟滑动窗口，也可用 <span class="mono">Idempotency-Key</span> 请求头）</td></tr>
+            <tr><td class="mono">e2ee</td><td>单次请求三态覆盖：<span class="mono">{"enabled":true,"scheme":"jwe-ecdh-p256","scope":"both","recipients":["kid"]}</span>；传 <span class="mono">enabled:false</span> 可跳过渠道默认加密（除非渠道勾选强制加密 <span class="mono">e2eeForce</span>）</td></tr>
             <tr><td class="mono">SharedEnvProfiles v2</td><td>渠道凭据统一写入插件中心「共享环境」<span class="mono">notify-default</span>（AES-256-GCM 加密，授权 <span class="mono">notify-center</span>），渠道中用 <span class="mono">envSecretKeys</span> 引用</td></tr>
             <tr><td class="mono">{{.Body | json}}</td><td>自定义 Webhook <span class="mono">bodyTemplate</span> 建议使用 <span class="mono">| json</span> 过滤器转义双引号与换行，避免拼出非法 JSON</td></tr>
           </tbody>
@@ -920,7 +926,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
               <span class="badge">${esc(c.type)}</span>
               ${dirBadgeHtml(dir)}
               <span class="badge ${c.enabled ? 'ok' : 'warn'}">${c.enabled ? '已启用' : '已禁用'}</span>
-              ${e2eeOn ? `<span class="badge ok">🔒 E2EE · ${esc(s.e2eeScheme || 'jwe-ecdh-p256')}</span>` : ''}
+              ${e2eeOn ? `<span class="badge ok">🔒 E2EE · ${esc(s.e2eeScheme || 'jwe-ecdh-p256')}${String(s.e2eeForce || '').toLowerCase() === 'true' ? ' (强制)' : ''}</span>` : ''}
               ${rtState ? `<span class="badge ${rtState.includes('connected') ? 'ok' : 'warn'}">${esc(rtState)}</span>` : ''}
               ${c.minSeverity ? `<span class="badge">≥ ${esc(c.minSeverity)}</span>` : ''}
               ${(c.tags || []).map(t => `<span class="badge">#${esc(t)}</span>`).join(' ')}
@@ -986,6 +992,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       document.getElementById('chAllowPrivate').checked = Boolean(ch.allowPrivateNet);
 
       document.getElementById('chE2eeEnabled').checked = String(s.e2eeEnabled || '').toLowerCase() === 'true';
+      document.getElementById('chE2eeForce').checked = String(s.e2eeForce || '').toLowerCase() === 'true';
       document.getElementById('chE2eeScheme').value = s.e2eeScheme || 'jwe-ecdh-p256';
       document.getElementById('chE2eeScope').value = s.e2eeScope || 'both';
       document.getElementById('chE2eeRecipients').value = s.e2eeRecipients || '';
@@ -1021,6 +1028,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       document.getElementById('chEnabled').checked = true;
       document.getElementById('chAllowPrivate').checked = false;
       document.getElementById('chE2eeEnabled').checked = false;
+      document.getElementById('chE2eeForce').checked = false;
       document.getElementById('chE2eeScheme').value = 'jwe-ecdh-p256';
       document.getElementById('chE2eeScope').value = 'both';
       document.getElementById('chE2eeRecipients').value = '';
@@ -1077,11 +1085,13 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       const e2eeOn = direction !== 'inbound' && document.getElementById('chE2eeEnabled').checked;
       settings.e2eeEnabled = e2eeOn ? 'true' : 'false';
       if (e2eeOn) {
+        settings.e2eeForce = document.getElementById('chE2eeForce').checked ? 'true' : 'false';
         settings.e2eeScheme = document.getElementById('chE2eeScheme').value;
         settings.e2eeScope = document.getElementById('chE2eeScope').value;
         const recs = document.getElementById('chE2eeRecipients').value.trim();
         if (recs) settings.e2eeRecipients = recs; else delete settings.e2eeRecipients;
       } else {
+        settings.e2eeForce = 'false';
         delete settings.e2eeRecipients;
       }
 

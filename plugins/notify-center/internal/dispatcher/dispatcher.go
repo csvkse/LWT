@@ -13,6 +13,11 @@ import (
 	"linuxwebtool.local/notify-center/internal/store"
 )
 
+// ErrRequestE2ee 用于标识请求级 E2EE 参数或公钥缺失导致的确定性 400 错误（严禁静默降级明文）。
+type ErrRequestE2ee struct{ Msg string }
+
+func (e ErrRequestE2ee) Error() string { return e.Msg }
+
 const (
 	defaultQueueSize       = 256
 	defaultWorkers         = 4
@@ -24,6 +29,7 @@ type job struct {
 	deliveryID     string
 	notificationID string
 	channelID      string
+	e2eeOverride   *model.NotifyE2eeOptions
 }
 
 type rateWindow struct {
@@ -291,6 +297,11 @@ func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wa
 		originDeviceID = strings.TrimSpace(req.OriginDeviceID)
 	}
 
+	if req.E2ee != nil && req.E2ee.Key != "" && d.masker != nil {
+		// 临时请求密钥立即加入脱敏表，绝不落盘、绝不进错误日志。
+		d.masker.Register(req.E2ee.Key)
+	}
+
 	enc := e2ee.Inspect(body, req.Metadata)
 	safeSummary := e2ee.ResolveSafeSummary(req.Summary, body, req.Metadata)
 
@@ -310,6 +321,37 @@ func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wa
 		E2eeFormat:     enc.Format,
 		E2eeKid:        enc.Kid,
 		CreatedAtUTC:   now,
+	}
+
+	// 请求级显式启用 E2EE 且具备入口加密条件（非对称公钥或传入了临时对称密钥）时，
+	// 在入口统一加密一次，确保收件箱、SSE/WS 推送与所有渠道都只看到密文。
+	var deliveryOverride *model.NotifyE2eeOptions
+	if req.E2ee != nil && req.E2ee.Enabled != nil {
+		if *req.E2ee.Enabled && !notif.IsEncrypted {
+			scheme := strings.ToLower(strings.TrimSpace(req.E2ee.Scheme))
+			if scheme == "" {
+				scheme = "jwe-ecdh-p256"
+			}
+			canEncryptAtIngress := scheme == "jwe-ecdh-p256" || strings.TrimSpace(req.E2ee.Key) != ""
+			if canEncryptAtIngress {
+				recipients := d.filterRecipients(req.E2ee.Recipients)
+				encrypted, encErr := e2ee.EncryptNotification(notif, e2ee.EncryptOptions{
+					Scheme:     scheme,
+					Scope:      req.E2ee.Scope,
+					Secret:     req.E2ee.Key,
+					Recipients: recipients,
+				})
+				if encErr != nil {
+					return model.NotifyResponse{}, ErrRequestE2ee{Msg: d.scrubErr(encErr)}
+				}
+				notif = encrypted
+			} else {
+				// 对称方案且未传临时 key：交由各出站渠道复用自身的 envSecretKeys/inlineSecrets.e2eeKey
+				deliveryOverride = sanitizeOverride(req.E2ee)
+			}
+		} else if !*req.E2ee.Enabled {
+			deliveryOverride = sanitizeOverride(req.E2ee)
+		}
 	}
 
 	saveInbox := true
@@ -355,10 +397,10 @@ func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wa
 			continue
 		}
 		if wait && dlv.Status == model.DeliveryPending {
-			dlv = d.executeDelivery(dlv, ch, notif)
+			dlv = d.executeDeliveryWithOverride(dlv, ch, notif, deliveryOverride)
 		} else if dlv.Status == model.DeliveryPending {
 			select {
-			case d.queue <- job{deliveryID: dlv.ID, notificationID: notif.ID, channelID: ch.ID}:
+			case d.queue <- job{deliveryID: dlv.ID, notificationID: notif.ID, channelID: ch.ID, e2eeOverride: deliveryOverride}:
 				queued++
 			default:
 				// 队列满则落为 retrying，由补偿循环稍后投递，绝不丢消息。
@@ -426,39 +468,52 @@ func (d *Dispatcher) TestChannel(ctx context.Context, ch model.ChannelConfig) (i
 }
 
 func (d *Dispatcher) applyChannelE2EE(ch model.ChannelConfig, n model.Notification) (model.Notification, error) {
-	if !strings.EqualFold(strings.TrimSpace(ch.Settings["e2eeEnabled"]), "true") {
-		return n, nil
-	}
+	return d.applyChannelE2EEWithOverride(ch, n, nil)
+}
+
+func (d *Dispatcher) applyChannelE2EEWithOverride(ch model.ChannelConfig, n model.Notification, override *model.NotifyE2eeOptions) (model.Notification, error) {
 	if n.IsEncrypted || e2ee.Inspect(n.Body, n.Metadata).IsEncrypted {
 		return n, nil
 	}
+	chEnabled := strings.EqualFold(strings.TrimSpace(ch.Settings["e2eeEnabled"]), "true")
+	chForce := strings.EqualFold(strings.TrimSpace(ch.Settings["e2eeForce"]), "true")
+
+	effectiveEnabled := chEnabled || chForce
+	if override != nil && override.Enabled != nil {
+		if *override.Enabled {
+			effectiveEnabled = true
+		} else if !chForce {
+			// 仅当渠道未设置 e2eeForce="true" 时允许外部调用跳过加密。
+			effectiveEnabled = false
+		}
+	}
+	if !effectiveEnabled {
+		return n, nil
+	}
+
 	scheme := strings.TrimSpace(ch.Settings["e2eeScheme"])
 	scope := strings.TrimSpace(ch.Settings["e2eeScope"])
 	secret := channels.ResolveSecret(ch, "e2eeKey", d.masker)
+	recipientFilter := splitCSV(ch.Settings["e2eeRecipients"])
+
+	if override != nil {
+		if s := strings.TrimSpace(override.Scheme); s != "" {
+			scheme = s
+		}
+		if sc := strings.TrimSpace(override.Scope); sc != "" {
+			scope = sc
+		}
+		if len(override.Recipients) > 0 {
+			recipientFilter = override.Recipients
+		}
+		if override.Key != "" {
+			secret = override.Key
+		}
+	}
 
 	var recipients []model.E2eeDevice
 	if scheme == "" || strings.EqualFold(scheme, "jwe-ecdh-p256") {
-		allDevices := d.store.ListE2eeDevices(false)
-		filterRaw := strings.TrimSpace(ch.Settings["e2eeRecipients"])
-		if filterRaw == "" {
-			recipients = allDevices
-		} else {
-			wanted := make(map[string]struct{})
-			for _, part := range strings.Split(filterRaw, ",") {
-				if p := strings.TrimSpace(part); p != "" {
-					wanted[p] = struct{}{}
-				}
-			}
-			for _, dev := range allDevices {
-				if _, ok := wanted[dev.KeyID]; ok {
-					recipients = append(recipients, dev)
-					continue
-				}
-				if _, ok := wanted[dev.ID]; ok {
-					recipients = append(recipients, dev)
-				}
-			}
-		}
+		recipients = d.filterRecipients(recipientFilter)
 	}
 
 	return e2ee.EncryptNotification(n, e2ee.EncryptOptions{
@@ -467,6 +522,63 @@ func (d *Dispatcher) applyChannelE2EE(ch model.ChannelConfig, n model.Notificati
 		Secret:     secret,
 		Recipients: recipients,
 	})
+}
+
+func (d *Dispatcher) filterRecipients(filter []string) []model.E2eeDevice {
+	allDevices := d.store.ListE2eeDevices(false)
+	if len(filter) == 0 {
+		return allDevices
+	}
+	wanted := make(map[string]struct{}, len(filter))
+	for _, part := range filter {
+		if p := strings.TrimSpace(part); p != "" {
+			wanted[p] = struct{}{}
+		}
+	}
+	var out []model.E2eeDevice
+	for _, dev := range allDevices {
+		if _, ok := wanted[dev.KeyID]; ok {
+			out = append(out, dev)
+			continue
+		}
+		if _, ok := wanted[dev.ID]; ok {
+			out = append(out, dev)
+		}
+	}
+	return out
+}
+
+func (d *Dispatcher) scrubErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if d.masker != nil {
+		msg = d.masker.Scrub(msg)
+	}
+	return msg
+}
+
+func sanitizeOverride(opt *model.NotifyE2eeOptions) *model.NotifyE2eeOptions {
+	if opt == nil {
+		return nil
+	}
+	cp := *opt
+	cp.Key = "" // 绝不在队列对象中长期保留明文临时密钥
+	return &cp
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func (d *Dispatcher) resolveTargets(explicitIDs []string, tags []string, severity string) ([]model.ChannelConfig, map[string]string) {
@@ -533,7 +645,7 @@ func (d *Dispatcher) worker() {
 				_ = d.store.UpdateDelivery(dlv)
 				continue
 			}
-			d.executeDelivery(dlv, ch, notif)
+			d.executeDeliveryWithOverride(dlv, ch, notif, j.e2eeOverride)
 		}
 	}
 }
@@ -559,16 +671,17 @@ func (d *Dispatcher) retryLoop() {
 }
 
 func (d *Dispatcher) executeDelivery(dlv model.Delivery, ch model.ChannelConfig, notif model.Notification) model.Delivery {
+	return d.executeDeliveryWithOverride(dlv, ch, notif, nil)
+}
+
+func (d *Dispatcher) executeDeliveryWithOverride(dlv model.Delivery, ch model.ChannelConfig, notif model.Notification, override *model.NotifyE2eeOptions) model.Delivery {
 	dlv.Status = model.DeliveryDispatching
 	dlv.Attempt++
 	_ = d.store.UpdateDelivery(dlv)
 
-	outboundNotif, encErr := d.applyChannelE2EE(ch, notif)
+	outboundNotif, encErr := d.applyChannelE2EEWithOverride(ch, notif, override)
 	if encErr != nil {
-		msg := encErr.Error()
-		if d.masker != nil {
-			msg = d.masker.Scrub(msg)
-		}
+		msg := d.scrubErr(encErr)
 		dlv.Status = model.DeliveryDeadLetter
 		dlv.LastErrorMasked = "e2ee_encrypt_failed: " + msg
 		dlv.NextRetryAtUTC = time.Time{}

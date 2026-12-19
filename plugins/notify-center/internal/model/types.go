@@ -232,18 +232,31 @@ type Delivery struct {
 	UpdatedAtUTC    time.Time `json:"updatedAtUtc"`
 }
 
+// NotifyE2eeOptions 描述单次发送请求的端对端加密三态覆盖：
+// nil / Enabled==nil：继承目标渠道默认配置；
+// Enabled==true：强制开启加密（jwe-ecdh-p256 等在入口统一加密一次，防明文落库）；
+// Enabled==false：请求跳过渠道默认加密（除非渠道配置了 settings.e2eeForce="true"）。
+type NotifyE2eeOptions struct {
+	Enabled    *bool    `json:"enabled,omitempty"`
+	Scheme     string   `json:"scheme,omitempty"`     // jwe-ecdh-p256 | jwe-pbes2 | jwe-a256kw
+	Scope      string   `json:"scope,omitempty"`      // body | both
+	Recipients []string `json:"recipients,omitempty"` // 可选设备 kid/id 列表（留空包裹全部活跃公钥）
+	Key        string   `json:"key,omitempty"`        // 可选对称方案临时密钥（仅内存使用，绝不落盘）
+}
+
 type NotifyRequest struct {
-	Title          string         `json:"title"`
-	Summary        string         `json:"summary,omitempty"`
-	Body           string         `json:"body"`
-	Severity       string         `json:"severity,omitempty"`
-	Tags           []string       `json:"tags,omitempty"`
-	Channels       []string       `json:"channels,omitempty"`
-	DedupeKey      string         `json:"dedupeKey,omitempty"`
-	Source         string         `json:"source,omitempty"`
-	OriginDeviceID string         `json:"originDeviceId,omitempty"`
-	Metadata       map[string]any `json:"metadata,omitempty"`
-	SaveToInbox    *bool          `json:"saveToInbox,omitempty"`
+	Title          string             `json:"title"`
+	Summary        string             `json:"summary,omitempty"`
+	Body           string             `json:"body"`
+	Severity       string             `json:"severity,omitempty"`
+	Tags           []string           `json:"tags,omitempty"`
+	Channels       []string           `json:"channels,omitempty"`
+	DedupeKey      string             `json:"dedupeKey,omitempty"`
+	Source         string             `json:"source,omitempty"`
+	OriginDeviceID string             `json:"originDeviceId,omitempty"`
+	Metadata       map[string]any     `json:"metadata,omitempty"`
+	SaveToInbox    *bool              `json:"saveToInbox,omitempty"`
+	E2ee           *NotifyE2eeOptions `json:"e2ee,omitempty"`
 }
 
 type NotifyResponse struct {

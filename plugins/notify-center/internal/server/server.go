@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -252,7 +253,12 @@ func (s *Server) handleNotify(w http.ResponseWriter, r *http.Request) {
 	wait := strings.EqualFold(r.URL.Query().Get("wait"), "true")
 	resp, err := s.dispatcher.NotifyWithOrigin(req, caller, wait, "", originDeviceID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": s.masker.Scrub(err.Error())})
+		code := http.StatusInternalServerError
+		var reqE2eeErr dispatcher.ErrRequestE2ee
+		if errors.As(err, &reqE2eeErr) {
+			code = http.StatusBadRequest
+		}
+		writeJSON(w, code, map[string]any{"ok": false, "error": s.masker.Scrub(err.Error())})
 		return
 	}
 	status := http.StatusAccepted

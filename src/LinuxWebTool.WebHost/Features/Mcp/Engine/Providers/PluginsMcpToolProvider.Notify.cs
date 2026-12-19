@@ -71,6 +71,19 @@ public sealed partial class PluginsMcpToolProvider
                 w.WritePropertyName("metadata");
                 meta.WriteTo(w);
             }
+            if (args.TryGetProperty("encrypt", out var encProp) &&
+                (encProp.ValueKind == JsonValueKind.True || encProp.ValueKind == JsonValueKind.False))
+            {
+                // 故意不暴露明文对称 key 参数，防止 AI 调用日志留痕；对称方案自动复用目标渠道配置的 e2eeKey。
+                w.WriteStartObject("e2ee");
+                w.WriteBoolean("enabled", encProp.GetBoolean());
+                if (args.TryGetProperty("e2ee_scheme", out var es) && es.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(es.GetString()))
+                    w.WriteString("scheme", es.GetString());
+                if (args.TryGetProperty("e2ee_scope", out var esc) && esc.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(esc.GetString()))
+                    w.WriteString("scope", esc.GetString());
+                WriteStringArrayIfPresent(w, args, "e2ee_recipients", "recipients");
+                w.WriteEndObject();
+            }
             WriteStringArrayIfPresent(w, args, "tags", "tags");
             WriteStringArrayIfPresent(w, args, "channels", "channels");
             w.WriteString("source", "mcp");

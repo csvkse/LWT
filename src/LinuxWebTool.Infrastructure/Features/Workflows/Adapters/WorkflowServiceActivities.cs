@@ -297,6 +297,10 @@ public sealed class NotifyCenterActivity(
         p.TryGetValue("tags", out var tagsRaw);
         p.TryGetValue("channels", out var channelsRaw);
         p.TryGetValue("dedupeKey", out var dedupeKey);
+        p.TryGetValue("e2eeEnabled", out var e2eeEnabledRaw);
+        p.TryGetValue("e2eeScheme", out var e2eeScheme);
+        p.TryGetValue("e2eeScope", out var e2eeScope);
+        p.TryGetValue("e2eeRecipients", out var e2eeRecipientsRaw);
 
         if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body))
         {
@@ -320,6 +324,16 @@ public sealed class NotifyCenterActivity(
             if (!string.IsNullOrWhiteSpace(dedupeKey)) w.WriteString("dedupeKey", dedupeKey);
             WriteCsvArray(w, "tags", tagsRaw);
             WriteCsvArray(w, "channels", channelsRaw);
+            if (bool.TryParse(e2eeEnabledRaw?.Trim(), out var e2eeEnabled))
+            {
+                // 仅支持无明文口令覆盖（对称方案复用渠道 e2eeKey，默认推荐 jwe-ecdh-p256 公钥加密）
+                w.WriteStartObject("e2ee");
+                w.WriteBoolean("enabled", e2eeEnabled);
+                if (!string.IsNullOrWhiteSpace(e2eeScheme)) w.WriteString("scheme", e2eeScheme.Trim());
+                if (!string.IsNullOrWhiteSpace(e2eeScope)) w.WriteString("scope", e2eeScope.Trim());
+                WriteCsvArray(w, "recipients", e2eeRecipientsRaw);
+                w.WriteEndObject();
+            }
             w.WriteEndObject();
         }
 

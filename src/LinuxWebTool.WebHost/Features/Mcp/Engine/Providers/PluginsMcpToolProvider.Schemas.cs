@@ -114,6 +114,10 @@ public sealed partial class PluginsMcpToolProvider
             "dedupe_key": { "type": "string", "description": "幂等防重键（可选）" },
             "origin_device_id": { "type": "string", "description": "发送端设备 ID（用于 WS/SSE 防自发自收，可选）" },
             "metadata": { "type": "object", "description": "扩展元数据对象（可包含 e2ee 显式标识，原样透传）" },
+            "encrypt": { "type": "boolean", "description": "请求级端对端加密开关（可选：true=强制加密，false=请求跳过渠道默认加密；不传则继承渠道配置）" },
+            "e2ee_scheme": { "type": "string", "description": "端对端加密方案（默认 jwe-ecdh-p256 公钥零知识加密）", "enum": ["jwe-ecdh-p256", "jwe-pbes2", "jwe-a256kw"] },
+            "e2ee_scope": { "type": "string", "description": "加密范围：body（仅正文）| both（标题+正文，默认 both）", "enum": ["body", "both"] },
+            "e2ee_recipients": { "type": "array", "items": { "type": "string" }, "description": "目标 P-256 设备 kid 列表（留空包裹全部活跃公钥）" },
             "wait": { "type": "boolean", "description": "是否同步等待渠道投递结果" }
         },
         "required": ["body"]

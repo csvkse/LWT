@@ -277,3 +277,131 @@ func TestInbound_SSE_HTTPPoll_And_WS_Adapters(t *testing.T) {
 		t.Fatalf("expected ToUpstreamWS at upstream via bi-ws outbound")
 	}
 }
+
+func TestNotify_RequestLevel_E2ee_TriState_And_Force(t *testing.T) {
+	var mu sync.Mutex
+	captured := map[string]model.Notification{}
+	mockWH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var n model.Notification
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &n)
+		mu.Lock()
+		captured[r.URL.Path] = n
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockWH.Close()
+
+	srv, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	defer srv.Stop()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	putCh := func(id, payload string) {
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/"+id, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("put %s failed: %v", id, err)
+		}
+		r.Body.Close()
+	}
+	postNotify := func(body string) (int, model.NotifyResponse, string) {
+		r, err := http.Post(ts.URL+"/api/v1/notify?wait=true", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		var nr model.NotifyResponse
+		_ = json.Unmarshal(raw, &nr)
+		return r.StatusCode, nr, string(raw)
+	}
+
+	putCh("wh-plain", `{"type":"webhook","allowPrivateNet":true,"settings":{"url":"`+mockWH.URL+`/plain"}}`)
+	putCh("wh-opt", `{"type":"webhook","allowPrivateNet":true,"settings":{"url":"`+mockWH.URL+`/opt","e2eeEnabled":"true","e2eeForce":"false","e2eeScheme":"jwe-a256kw","e2eeScope":"both"},"inlineSecrets":{"e2eeKey":"ch-psk-1"}}`)
+	putCh("wh-force", `{"type":"webhook","allowPrivateNet":true,"settings":{"url":"`+mockWH.URL+`/force","e2eeEnabled":"true","e2eeForce":"true","e2eeScheme":"jwe-a256kw","e2eeScope":"both"},"inlineSecrets":{"e2eeKey":"ch-psk-2"}}`)
+
+	// 1. No public key registered -> request-level jwe-ecdh-p256 must return 400 (never degrade to plaintext!)
+	st, _, raw := postNotify(`{"title":"S","body":"B","channels":["wh-plain"],"e2ee":{"enabled":true,"scheme":"jwe-ecdh-p256"}}`)
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 when no public key exists, got %d %s", st, raw)
+	}
+
+	// 2. Register P-256 public key -> request-level jwe-ecdh-p256 encrypts at ingress (inbox is ciphertext!)
+	pub, _, _, _ := generateTestP256JWK(t)
+	regBody, _ := json.Marshal(map[string]string{"deviceName": "req-dev", "publicKeyJwk": pub})
+	rr, _ := http.Post(ts.URL+"/api/v1/e2ee/devices", "application/json", strings.NewReader(string(regBody)))
+	rr.Body.Close()
+
+	st, nr, raw := postNotify(`{"title":"SecretTitle","body":"SecretBody","channels":["wh-plain"],"e2ee":{"enabled":true,"scheme":"jwe-ecdh-p256","scope":"both"}}`)
+	if st != http.StatusOK || !nr.OK {
+		t.Fatalf("expected 200 ok for request-level e2ee, got %d %s", st, raw)
+	}
+	getR, _ := http.Get(ts.URL + "/api/v1/inbox/" + nr.NotificationID)
+	var got struct{ Notification model.Notification }
+	_ = json.NewDecoder(getR.Body).Decode(&got)
+	getR.Body.Close()
+	if !got.Notification.IsEncrypted || got.Notification.Title != e2ee.DefaultEncryptedTitle {
+		t.Fatalf("expected inbox to store encrypted notification, got %+v", got.Notification)
+	}
+	mu.Lock()
+	plainOut := captured["/plain"]
+	mu.Unlock()
+	if plainOut.Body != got.Notification.Body {
+		t.Fatalf("expected outbound to reuse ingress ciphertext without double-encrypting")
+	}
+
+	// 3. Channel with e2eeForce=false respects request e2ee.enabled=false
+	st, _, _ = postNotify(`{"title":"PlainOK","body":"hello plain","channels":["wh-opt"],"e2ee":{"enabled":false}}`)
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 for opt-out, got %d", st)
+	}
+	mu.Lock()
+	optOut := captured["/opt"]
+	mu.Unlock()
+	if optOut.IsEncrypted || optOut.Body != "hello plain" {
+		t.Fatalf("expected plaintext when e2eeForce=false and enabled=false, got %+v", optOut)
+	}
+
+	// 4. Channel with e2eeForce=true blocks request e2ee.enabled=false downgrade!
+	st, _, _ = postNotify(`{"title":"MustEnc","body":"top secret","channels":["wh-force"],"e2ee":{"enabled":false}}`)
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 for forced channel, got %d", st)
+	}
+	mu.Lock()
+	forceOut := captured["/force"]
+	mu.Unlock()
+	if !forceOut.IsEncrypted || forceOut.Title != e2ee.DefaultEncryptedTitle {
+		t.Fatalf("expected e2eeForce=true to block downgrade, got %+v", forceOut)
+	}
+
+	// 5. Request-level symmetric without key falls back to channel e2eeKey
+	st, _, _ = postNotify(`{"title":"SymReuse","body":"sym body","channels":["wh-plain","wh-opt"],"e2ee":{"enabled":true,"scheme":"jwe-a256kw","scope":"both"}}`)
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 for sym fallback, got %d", st)
+	}
+	mu.Lock()
+	optSym := captured["/opt"]
+	mu.Unlock()
+	if !optSym.IsEncrypted || optSym.E2eeScheme != "jwe-a256kw" {
+		t.Fatalf("expected wh-opt to encrypt using its channel e2eeKey, got %+v", optSym)
+	}
+
+	// 6. Request-level ephemeral key encrypts at ingress and never leaks secret
+	st, nr6, raw6 := postNotify(`{"title":"Eph","body":"eph body","channels":["wh-plain"],"e2ee":{"enabled":true,"scheme":"jwe-a256kw","scope":"both","key":"ephemeral-secret-999"}}`)
+	if st != http.StatusOK || strings.Contains(raw6, "ephemeral-secret-999") {
+		t.Fatalf("unexpected ephemeral key response: %d %s", st, raw6)
+	}
+	get6, _ := http.Get(ts.URL + "/api/v1/inbox/" + nr6.NotificationID)
+	rawGet6, _ := io.ReadAll(get6.Body)
+	get6.Body.Close()
+	if strings.Contains(string(rawGet6), "ephemeral-secret-999") || strings.Contains(string(rawGet6), "eph body") {
+		t.Fatalf("ephemeral secret or plaintext leaked in inbox: %s", string(rawGet6))
+	}
+}
+
