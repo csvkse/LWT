@@ -83,6 +83,8 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/v1/selftest", s.handleSelfTest)
+	s.mux.HandleFunc("POST /api/v1/selftest", s.handleSelfTest)
 	s.mux.HandleFunc("POST /api/v1/notify", s.handleNotify)
 	s.mux.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
 	s.mux.HandleFunc("GET /api/v1/inbox/{id}", s.handleGetInboxItem)

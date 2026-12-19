@@ -104,6 +104,11 @@
       "action": "health",
       "label": "渠道状态自检",
       "icon": "🩺"
+    },
+    {
+      "action": "selftest",
+      "label": "端到端自测",
+      "icon": "🧪"
     }
   ],
   "probes": {

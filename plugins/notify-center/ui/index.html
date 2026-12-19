@@ -70,6 +70,7 @@
       <button id="tabChannels" onclick="switchTab('channels')">渠道配置</button>
       <button id="tabDeliveries" onclick="switchTab('deliveries')">投递与死信</button>
       <button id="tabE2ee" onclick="switchTab('e2ee')">🔒 端对端加密</button>
+      <button id="tabSelftest" onclick="switchTab('selftest')">🧪 自测</button>
       <button id="tabSend" onclick="switchTab('send')">发送测试</button>
       <button id="tabGuide" onclick="switchTab('guide')">接入说明</button>
     </div>
@@ -302,6 +303,38 @@
         <div class="muted" style="font-size:11px;margin-bottom:8px">私钥自动存入上方本地钥匙串（不会上传）；服务端仅保存公钥与 RFC 7638 kid。</div>
         <div id="e2eeDeviceList"></div>
       </div>
+    </section>
+
+    <section id="viewSelftest" style="display:none">
+      <div class="card">
+        <div class="row">
+          <div>
+            <strong>🧪 一键本地闭环自测（零外部流量、零污染）</strong>
+            <div class="muted" style="margin-top:4px;font-size:12px">在隔离临时实例中验证 go-jose/v4 加密与私钥拦截、WS 双向与防自发自收、SSE 防回显、E2EE 三态覆盖与防降级。</div>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <label class="chk"><input id="stBrowserInterop" type="checkbox" checked /> 同步验证 Go↔浏览器 JWE 互解</label>
+            <button id="stLocalBtn" class="primary" onclick="runLocalSelfTest()">运行本地自测</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <div>
+            <strong>📡 真实渠道双向往返自测（会向选定远端发送探针）</strong>
+            <div class="muted" style="margin-top:4px;font-size:12px">验证入站长连接、真实出站投递、防自发自收、远端→SSE 入站 RTT 与可选 E2EE 加密往返（本机测试记录自动删除）。</div>
+          </div>
+        </div>
+        <div class="row" style="gap:8px">
+          <select id="stChannelSelect" style="flex:1;min-width:220px"></select>
+          <label class="chk"><input id="stIncludeE2ee" type="checkbox" checked /> 同时测 E2EE 加密往返</label>
+          <button id="stChannelBtn" class="primary" onclick="runChannelSelfTest()">运行双向自测</button>
+        </div>
+      </div>
+
+      <div id="stSummary" style="margin-bottom:8px"></div>
+      <div id="stResults"></div>
     </section>
 
     <section id="viewSend" style="display:none">
@@ -570,7 +603,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     }
 
     function switchTab(name) {
-      ['inbox','channels','deliveries','e2ee','send','guide'].forEach(t => {
+      ['inbox','channels','deliveries','e2ee','selftest','send','guide'].forEach(t => {
         const v = document.getElementById('view' + t[0].toUpperCase() + t.slice(1));
         const b = document.getElementById('tab' + t[0].toUpperCase() + t.slice(1));
         if (v) v.style.display = t === name ? '' : 'none';
@@ -580,6 +613,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       if (name === 'channels') loadChannels();
       if (name === 'deliveries') loadDeliveries();
       if (name === 'e2ee') { renderE2eeVault(); loadE2eeDevices(); }
+      if (name === 'selftest') populateSelfTestChannels();
       if (name === 'send') { loadE2eeDevices(); onSendEncryptToggle(); }
     }
 
@@ -944,6 +978,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
             <div style="display:flex;gap:6px">
               <button onclick="toggleChannelEnabled('${esc(c.id)}',${!c.enabled})">${c.enabled ? '禁用' : '启用'}</button>
               <button onclick="editChannel('${esc(c.id)}')">编辑</button>
+              ${dir === 'both' ? `<button onclick="quickChannelSelfTest('${esc(c.id)}')">双向自测</button>` : ''}
               <button onclick="testChannel('${esc(c.id)}')">${dir === 'inbound' ? '状态' : '测试'}</button>
               <button class="danger" onclick="deleteChannel('${esc(c.id)}')">删除</button>
             </div>
@@ -1161,6 +1196,125 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
         loadHealth();
       } catch (e) {
         showToast('保存失败: ' + e.message);
+      }
+    }
+
+    async function populateSelfTestChannels(selectedId = '') {
+      const sel = document.getElementById('stChannelSelect');
+      if (!sel) return;
+      if (channelsCache.length === 0) {
+        try {
+          const data = await api('api/v1/channels');
+          channelsCache = Array.isArray(data.items) ? data.items : [];
+        } catch {}
+      }
+      if (channelsCache.length === 0) {
+        sel.innerHTML = '<option value="">（无已配置渠道）</option>';
+        return;
+      }
+      const preferred = selectedId || (channelsCache.find(c => (c.direction || defaultDirectionForType(c.type)) === 'both')?.id || channelsCache[0].id);
+      sel.innerHTML = channelsCache.map(c => {
+        const dir = c.direction || defaultDirectionForType(c.type);
+        return `<option value="${esc(c.id)}" ${c.id === preferred ? 'selected' : ''}>${esc(c.id)} (${esc(c.type)} · ${esc(dir)})</option>`;
+      }).join('');
+    }
+
+    function quickChannelSelfTest(channelId) {
+      switchTab('selftest');
+      populateSelfTestChannels(channelId).then(() => runChannelSelfTest(channelId));
+    }
+
+    function renderSelfTestReport(res, titlePrefix) {
+      const sumEl = document.getElementById('stSummary');
+      const listEl = document.getElementById('stResults');
+      const checks = Array.isArray(res.checks) ? res.checks : [];
+      const passed = checks.filter(c => c.ok).length;
+      const allOk = passed === checks.length && checks.length > 0;
+      if (sumEl) {
+        sumEl.innerHTML = `<div class="card" style="border-color:${allOk ? 'rgba(34,197,94,.5)' : 'rgba(239,68,68,.5)'}">
+          <div class="row">
+            <strong>${esc(titlePrefix)}：${allOk ? '全部通过' : '存在失败项'} (${passed}/${checks.length})</strong>
+            <span class="badge ${allOk ? 'ok' : 'err'}">${esc(res.totalMs ?? 0)} ms</span>
+          </div>
+        </div>`;
+      }
+      if (listEl) {
+        listEl.innerHTML = checks.map(c => `
+          <div class="card">
+            <div class="row">
+              <div>
+                <span class="badge ${c.ok ? 'ok' : 'err'}">${c.ok ? 'PASS' : 'FAIL'}</span>
+                <strong style="margin-left:6px">${esc(c.name)}</strong>
+                <span class="muted mono" style="font-size:11px;margin-left:6px">${esc(c.id)}</span>
+              </div>
+              <span class="muted mono" style="font-size:11px">${esc(c.durationMs ?? 0)} ms</span>
+            </div>
+            <div class="muted" style="margin-top:6px;font-size:12px">${esc(c.detail || '')}</div>
+          </div>
+        `).join('');
+      }
+    }
+
+    async function runLocalSelfTest() {
+      const btn = document.getElementById('stLocalBtn');
+      const wantInterop = document.getElementById('stBrowserInterop')?.checked && Boolean(window.E2EE);
+      if (btn) btn.disabled = true;
+      document.getElementById('stSummary').innerHTML = '<div class="card muted">正在运行隔离本地闭环自测...</div>';
+      try {
+        let tmpPair = null;
+        const body = {};
+        if (wantInterop) {
+          tmpPair = await window.E2EE.generateP256KeyPair();
+          body.clientPublicKeyJwk = JSON.stringify(tmpPair.publicJwk);
+        }
+        const res = await api('api/v1/selftest', { method: 'POST', body: JSON.stringify(body) });
+        if (tmpPair && res.interopSample && res.interopToken) {
+          const t0 = performance.now();
+          const engine = window.E2EE.getActiveEngine();
+          const dec = await window.E2EE.decryptNotificationItem({
+            rawTitle: res.interopSample.title,
+            rawBody: res.interopSample.body,
+            payloadJson: res.interopSample.metadata,
+            isEncrypted: res.interopSample.isEncrypted,
+            e2eeScheme: res.interopSample.e2eeScheme,
+          }, [{ kind: 'keypair', kid: tmpPair.kid, privateJwk: tmpPair.privateJwk }]);
+          const ok = dec.status === 'decrypted' && dec.body.includes(res.interopToken);
+          const idx = (res.checks || []).findIndex(c => c.id === 'browser_interop');
+          const updatedChk = {
+            id: 'browser_interop',
+            name: `Go go-jose/v4 ↔ 浏览器(${engine}) 互解校验`,
+            ok,
+            durationMs: Math.round(performance.now() - t0),
+            detail: ok ? `kid=${tmpPair.kid} 解密成功（标题: ${dec.title}）` : `解密失败: ${dec.error || dec.status}`,
+          };
+          if (idx >= 0) res.checks[idx] = updatedChk;
+          else res.checks.push(updatedChk);
+        }
+        renderSelfTestReport(res, '本地闭环自测');
+      } catch (e) {
+        document.getElementById('stSummary').innerHTML = `<div class="card" style="color:var(--err)">自测失败：${esc(e.message)}</div>`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function runChannelSelfTest(forceId = '') {
+      const channelId = forceId || (document.getElementById('stChannelSelect')?.value || '');
+      if (!channelId) { showToast('请先选择目标渠道'); return; }
+      const includeE2ee = Boolean(document.getElementById('stIncludeE2ee')?.checked);
+      const btn = document.getElementById('stChannelBtn');
+      if (btn) btn.disabled = true;
+      document.getElementById('stSummary').innerHTML = `<div class="card muted">正在对渠道 ${esc(channelId)} 执行真实双向往返自测（最多等待 8s）...</div>`;
+      try {
+        const res = await api('api/v1/selftest', {
+          method: 'POST',
+          body: JSON.stringify({ channelId, includeE2ee }),
+        });
+        renderSelfTestReport(res, `渠道双向自测 · ${channelId}`);
+      } catch (e) {
+        document.getElementById('stSummary').innerHTML = `<div class="card" style="color:var(--err)">渠道自测失败：${esc(e.message)}</div>`;
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 
