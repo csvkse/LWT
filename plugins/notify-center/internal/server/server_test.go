@@ -355,6 +355,85 @@ func TestWebhook_BodyTemplate_JsonEscape(t *testing.T) {
 	}
 }
 
+func TestCRUD_Details_Delete_ReadAll_Unarchive(t *testing.T) {
+	srv, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	defer srv.Stop()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Create notification & verify detail
+	nResp, _ := http.Post(ts.URL+"/api/v1/notify", "application/json", strings.NewReader(`{"title":"Detail Test","body":"full body","severity":"warn","tags":["qa"]}`))
+	var created struct {
+		NotificationID string `json:"notificationId"`
+	}
+	_ = json.NewDecoder(nResp.Body).Decode(&created)
+	nResp.Body.Close()
+
+	detResp, _ := http.Get(ts.URL + "/api/v1/inbox/" + created.NotificationID)
+	if detResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for inbox detail, got %d", detResp.StatusCode)
+	}
+	detResp.Body.Close()
+
+	// Archive -> visible under archivedOnly -> unarchive -> read-all -> delete
+	r1, _ := http.Post(ts.URL+"/api/v1/inbox/ack", "application/json", strings.NewReader(`{"ids":["`+created.NotificationID+`"],"action":"archive"}`))
+	r1.Body.Close()
+	archResp, _ := http.Get(ts.URL + "/api/v1/inbox?archivedOnly=true")
+	archRaw, _ := io.ReadAll(archResp.Body)
+	archResp.Body.Close()
+	if !strings.Contains(string(archRaw), created.NotificationID) {
+		t.Fatalf("expected archived notification in archivedOnly query")
+	}
+	r2, _ := http.Post(ts.URL+"/api/v1/inbox/ack", "application/json", strings.NewReader(`{"ids":["`+created.NotificationID+`"],"action":"unarchive"}`))
+	r2.Body.Close()
+	r3, _ := http.Post(ts.URL+"/api/v1/inbox/read-all", "application/json", strings.NewReader(`{}`))
+	r3.Body.Close()
+
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/inbox/"+created.NotificationID, nil)
+	delResp, _ := http.DefaultClient.Do(delReq)
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 deleting notification, got %d", delResp.StatusCode)
+	}
+
+	// Channel GET detail
+	chReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/c1", strings.NewReader(`{"type":"webhook","name":"C1","settings":{"url":"https://example.com/hook"}}`))
+	chReq.Header.Set("Content-Type", "application/json")
+	chResp, _ := http.DefaultClient.Do(chReq)
+	chResp.Body.Close()
+	getCh, _ := http.Get(ts.URL + "/api/v1/channels/c1")
+	if getCh.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for channel detail, got %d", getCh.StatusCode)
+	}
+	getCh.Body.Close()
+
+	// Delivery detail + delete
+	n2, _ := http.Post(ts.URL+"/api/v1/notify?wait=true", "application/json", strings.NewReader(`{"title":"Dlv","body":"body","channels":["c1"]}`))
+	var n2Body struct {
+		Deliveries []struct{ ID string } `json:"deliveries"`
+	}
+	_ = json.NewDecoder(n2.Body).Decode(&n2Body)
+	n2.Body.Close()
+	if len(n2Body.Deliveries) == 1 {
+		did := n2Body.Deliveries[0].ID
+		gDlv, _ := http.Get(ts.URL + "/api/v1/deliveries/" + did)
+		if gDlv.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for delivery detail, got %d", gDlv.StatusCode)
+		}
+		gDlv.Body.Close()
+		dReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/deliveries/"+did, nil)
+		dResp, _ := http.DefaultClient.Do(dReq)
+		dResp.Body.Close()
+		if dResp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 deleting delivery, got %d", dResp.StatusCode)
+		}
+	}
+}
+
 func readRemLen(r *bufio.Reader) int {
 	mult, val := 1, 0
 	for {

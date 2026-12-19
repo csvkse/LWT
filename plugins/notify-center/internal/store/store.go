@@ -91,9 +91,14 @@ func (s *Store) AddNotification(n model.Notification) error {
 }
 
 func (s *Store) ListInbox(cursor string, limit int, unreadOnly bool, severity, tag string) model.InboxResponse {
+	return s.ListInboxFiltered(cursor, limit, unreadOnly, false, false, severity, tag, "")
+}
+
+func (s *Store) ListInboxFiltered(cursor string, limit int, unreadOnly, includeArchived, archivedOnly bool, severity, tag, keyword string) model.InboxResponse {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	kw := strings.ToLower(strings.TrimSpace(keyword))
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -118,7 +123,11 @@ func (s *Store) ListInbox(cursor string, limit int, unreadOnly bool, severity, t
 		if !n.IsArchived && !n.IsRead {
 			unread++
 		}
-		if n.IsArchived {
+		if archivedOnly {
+			if !n.IsArchived {
+				continue
+			}
+		} else if !includeArchived && n.IsArchived {
 			continue
 		}
 		if unreadOnly && n.IsRead {
@@ -128,6 +137,9 @@ func (s *Store) ListInbox(cursor string, limit int, unreadOnly bool, severity, t
 			continue
 		}
 		if tag != "" && !containsStringFold(n.Tags, tag) {
+			continue
+		}
+		if kw != "" && !strings.Contains(strings.ToLower(n.Title), kw) && !strings.Contains(strings.ToLower(n.Body), kw) && !strings.Contains(strings.ToLower(n.Source), kw) {
 			continue
 		}
 		if !afterTime.IsZero() {
@@ -158,8 +170,8 @@ func (s *Store) AckNotifications(ids []string, action string) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	if action != "read" && action != "unread" && action != "archive" {
-		return 0, errors.New("action 仅支持 read / unread / archive")
+	if action != "read" && action != "unread" && action != "archive" && action != "unarchive" {
+		return 0, errors.New("action 仅支持 read / unread / archive / unarchive")
 	}
 	set := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
@@ -185,8 +197,70 @@ func (s *Store) AckNotifications(ids []string, action string) (int, error) {
 			s.notifications[i].IsArchived = true
 			s.notifications[i].IsRead = true
 			s.notifications[i].AckedAtUTC = &now
+		case "unarchive":
+			s.notifications[i].IsArchived = false
 		}
 		updated++
+	}
+	if updated > 0 {
+		if err := s.saveStateLocked(); err != nil {
+			return updated, err
+		}
+	}
+	return updated, nil
+}
+
+func (s *Store) DeleteNotification(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i := range s.notifications {
+		if s.notifications[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false, nil
+	}
+	s.notifications = append(s.notifications[:idx], s.notifications[idx+1:]...)
+	if err := s.saveStateLocked(); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func (s *Store) DeleteDelivery(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i := range s.deliveries {
+		if s.deliveries[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false, nil
+	}
+	s.deliveries = append(s.deliveries[:idx], s.deliveries[idx+1:]...)
+	if err := s.saveStateLocked(); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func (s *Store) MarkAllRead() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	updated := 0
+	for i := range s.notifications {
+		if !s.notifications[i].IsArchived && !s.notifications[i].IsRead {
+			s.notifications[i].IsRead = true
+			s.notifications[i].AckedAtUTC = &now
+			updated++
+		}
 	}
 	if updated > 0 {
 		if err := s.saveStateLocked(); err != nil {

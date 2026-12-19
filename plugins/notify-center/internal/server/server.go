@@ -75,16 +75,22 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/v1/notify", s.handleNotify)
 	s.mux.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
+	s.mux.HandleFunc("GET /api/v1/inbox/{id}", s.handleGetInboxItem)
+	s.mux.HandleFunc("DELETE /api/v1/inbox/{id}", s.handleDeleteInboxItem)
 	s.mux.HandleFunc("POST /api/v1/inbox/ack", s.handleAckInbox)
+	s.mux.HandleFunc("POST /api/v1/inbox/read-all", s.handleMarkAllRead)
 	s.mux.HandleFunc("GET /api/v1/stream", s.handleStream)
 
 	s.mux.HandleFunc("GET /api/v1/channels", s.handleListChannels)
+	s.mux.HandleFunc("GET /api/v1/channels/{id}", s.handleGetChannel)
 	s.mux.HandleFunc("POST /api/v1/channels", s.handleCreateChannel)
 	s.mux.HandleFunc("PUT /api/v1/channels/{id}", s.handleUpsertChannel)
 	s.mux.HandleFunc("DELETE /api/v1/channels/{id}", s.handleDeleteChannel)
 	s.mux.HandleFunc("POST /api/v1/channels/{id}/test", s.handleTestChannel)
 
 	s.mux.HandleFunc("GET /api/v1/deliveries", s.handleListDeliveries)
+	s.mux.HandleFunc("GET /api/v1/deliveries/{id}", s.handleGetDelivery)
+	s.mux.HandleFunc("DELETE /api/v1/deliveries/{id}", s.handleDeleteDelivery)
 	s.mux.HandleFunc("POST /api/v1/deliveries/{id}/replay", s.handleReplayDelivery)
 
 	if uiFS, err := fs.Sub(notifycenter.UIAssets, "ui"); err == nil {
@@ -188,8 +194,44 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	unreadOnly := strings.EqualFold(q.Get("unreadOnly"), "true")
-	res := s.store.ListInbox(q.Get("cursor"), limit, unreadOnly, q.Get("severity"), q.Get("tag"))
+	includeArchived := strings.EqualFold(q.Get("includeArchived"), "true")
+	archivedOnly := strings.EqualFold(q.Get("archivedOnly"), "true")
+	res := s.store.ListInboxFiltered(q.Get("cursor"), limit, unreadOnly, includeArchived, archivedOnly, q.Get("severity"), q.Get("tag"), q.Get("q"))
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetInboxItem(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	n, ok := s.store.GetNotification(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "通知不存在"})
+		return
+	}
+	deliveries := s.store.ListDeliveries("", id, "", 100)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "notification": n, "deliveries": deliveries})
+}
+
+func (s *Server) handleDeleteInboxItem(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	removed, err := s.store.DeleteNotification(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if !removed {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "通知不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleMarkAllRead(w http.ResponseWriter, r *http.Request) {
+	updated, err := s.store.MarkAllRead()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
 
 func (s *Server) handleAckInbox(w http.ResponseWriter, r *http.Request) {
@@ -252,6 +294,16 @@ func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 		redacted = append(redacted, c.Redacted())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": redacted})
+}
+
+func (s *Server) handleGetChannel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ch, ok := s.store.GetChannel(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "渠道不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": ch.Redacted()})
 }
 
 func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
@@ -394,7 +446,52 @@ func (s *Server) handleListDeliveries(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	items := s.store.ListDeliveries(q.Get("status"), q.Get("notificationId"), q.Get("channelId"), limit)
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	type enrichedDelivery struct {
+		model.Delivery
+		NotificationTitle    string `json:"notificationTitle,omitempty"`
+		NotificationSeverity string `json:"notificationSeverity,omitempty"`
+		NotificationSource   string `json:"notificationSource,omitempty"`
+	}
+	out := make([]enrichedDelivery, 0, len(items))
+	for _, d := range items {
+		ed := enrichedDelivery{Delivery: d}
+		if n, ok := s.store.GetNotification(d.NotificationID); ok {
+			ed.NotificationTitle = n.Title
+			ed.NotificationSeverity = n.Severity
+			ed.NotificationSource = n.Source
+		}
+		out = append(out, ed)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleGetDelivery(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dlv, ok := s.store.GetDelivery(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "投递记录不存在"})
+		return
+	}
+	var notif *model.Notification
+	if n, found := s.store.GetNotification(dlv.NotificationID); found {
+		cp := n
+		notif = &cp
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "delivery": dlv, "notification": notif})
+}
+
+func (s *Server) handleDeleteDelivery(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	removed, err := s.store.DeleteDelivery(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if !removed {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "投递记录不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleReplayDelivery(w http.ResponseWriter, r *http.Request) {
