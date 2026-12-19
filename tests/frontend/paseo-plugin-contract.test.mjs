@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PLUGIN_DIR = path.join(ROOT, 'plugins', 'paseo');
+// Ensure inherited Paseo/LWT session env does not leak into contract assertions.
+delete process.env.LWT_INGRESS_PREFIX;
 
 test('Paseo bridge serves mounted deep links and forwards only authorized same-origin WebSocket upgrades', { timeout: 10000 }, async (t) => {
   const { createWebProxy } = require(path.join(PLUGIN_DIR, 'lib', 'web-proxy.js'));

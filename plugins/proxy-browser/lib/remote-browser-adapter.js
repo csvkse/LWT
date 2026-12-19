@@ -162,9 +162,14 @@ function collectRemoteBrowserVolumeDirs(explicitVolumeDir) {
   addCandidate(candidates, seen, process.env.REMOTE_BROWSER_VOLUME_DIR);
 
   const siblings = [];
+  let explicitRoot = Boolean(
+    (explicitVolumeDir && String(explicitVolumeDir).trim())
+    || (process.env.REMOTE_BROWSER_VOLUME_DIR && process.env.REMOTE_BROWSER_VOLUME_DIR.trim())
+  );
   const volumesRoot = process.env.LWT_VOLUMES_ROOT;
   if (volumesRoot && volumesRoot.trim()) {
     siblings.push(path.join(volumesRoot.trim(), 'remote-browser'));
+    explicitRoot = true;
   }
   for (const envName of ['LWT_VOLUME_DIR', 'PROXY_BROWSER_VOLUME_DIR']) {
     const dir = process.env[envName];
@@ -172,7 +177,9 @@ function collectRemoteBrowserVolumeDirs(explicitVolumeDir) {
       siblings.push(path.join(path.dirname(path.resolve(dir.trim())), 'remote-browser'));
     }
   }
-  siblings.push('/app/data/plugins_data/volumes/remote-browser');
+  if (!explicitRoot) {
+    siblings.push('/app/data/plugins_data/volumes/remote-browser');
+  }
   for (const dir of siblings) addCandidate(candidates, seen, dir);
   return candidates;
 }

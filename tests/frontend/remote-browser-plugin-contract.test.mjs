@@ -12,6 +12,8 @@ const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PLUGIN_DIR = path.join(ROOT, 'plugins', 'remote-browser');
 const PREFIX = '/plugins/remote-browser';
+// Ensure inherited Paseo/LWT session env does not leak into contract assertions.
+delete process.env.LWT_INGRESS_PREFIX;
 
 const lib = (name) => require(path.join(PLUGIN_DIR, 'lib', name));
 
