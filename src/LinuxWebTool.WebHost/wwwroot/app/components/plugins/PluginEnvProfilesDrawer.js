@@ -40,10 +40,8 @@ export default defineComponent({
 
     async function loadConsumers(name) {
       if (!name) { consumers.value = []; return; }
-      try {
-        const res = await http(API.plugins.envProfileConsumers(name));
-        consumers.value = Array.isArray(res) ? res : [];
-      } catch { consumers.value = []; }
+      const res = await http(API.plugins.envProfileConsumers(name), { suppressErrorToast: true });
+      consumers.value = res?.ok && Array.isArray(res.data) ? res.data : [];
     }
 
     function selectProfile(profile) {
@@ -81,7 +79,11 @@ export default defineComponent({
       loading.value = true;
       try {
         const res = await http(API.plugins.envProfiles);
-        profiles.value = Array.isArray(res) ? res : [];
+        if (!res?.ok) {
+          profiles.value = [];
+          return;
+        }
+        profiles.value = Array.isArray(res.data) ? res.data : [];
         const target = preferName || selectedName.value || props.initialProfile;
         if (target && profiles.value.some((p) => p.name === target)) {
           selectProfile(profiles.value.find((p) => p.name === target));
@@ -90,8 +92,6 @@ export default defineComponent({
         } else if (profiles.value.length === 0) {
           startCreate();
         }
-      } catch (err) {
-        toast.error(err?.message || '加载共享环境配置失败');
       } finally { loading.value = false; }
     }
 
@@ -123,15 +123,14 @@ export default defineComponent({
       }
       saving.value = true;
       try {
-        await http(API.plugins.envProfile(name), {
+        const res = await http(API.plugins.envProfile(name), {
           method: 'PUT',
           body: { description: (formDescription.value || '').trim(), allowedPlugins: [...formAllowed.value], entries: entriesPayload },
         });
+        if (!res?.ok) return;
         toast.success(`已保存「${name}」（敏感值已 AES-256-GCM 加密落盘）`);
         emit('changed');
         await loadProfiles(name);
-      } catch (err) {
-        toast.error(err?.message || '保存共享环境配置失败');
       } finally { saving.value = false; }
     }
 
@@ -140,14 +139,14 @@ export default defineComponent({
       if (!name || !confirm(`确定删除共享环境配置集「${name}」？`)) return;
       saving.value = true;
       try {
-        await http(API.plugins.envProfile(name), { method: 'DELETE' });
+        const res = await http(API.plugins.envProfile(name), { method: 'DELETE' });
+        if (!res?.ok) return;
         toast.success(`已删除「${name}」`);
         selectedName.value = '';
         isCreating.value = false;
         emit('changed');
         await loadProfiles();
-      } catch (err) { toast.error(err?.message || '删除失败'); }
-      finally { saving.value = false; }
+      } finally { saving.value = false; }
     }
 
     async function handleRestartConsumers() {
@@ -156,13 +155,13 @@ export default defineComponent({
       restarting.value = true;
       try {
         const res = await http(API.plugins.envProfileRestartConsumers(name), { method: 'POST' });
-        const okCount = res?.restarted?.length || 0;
-        const failCount = res?.failed?.length || 0;
+        if (!res?.ok) return;
+        const okCount = res.data?.restarted?.length || 0;
+        const failCount = res.data?.failed?.length || 0;
         toast[failCount > 0 ? 'warning' : 'success'](failCount > 0 ? `已重启 ${okCount} 个，失败 ${failCount} 个` : `已重启 ${okCount} 个受影响插件`);
         emit('changed');
         await loadConsumers(name);
-      } catch (err) { toast.error(err?.message || '重启受影响插件失败'); }
-      finally { restarting.value = false; }
+      } finally { restarting.value = false; }
     }
 
     const handleClose = () => { if (!saving.value && !restarting.value) emit('close'); };
