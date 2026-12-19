@@ -172,6 +172,14 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 	}
 
 	now := time.Now().UTC()
+	// 对齐 MobileTool：若入站消息的 originDeviceId 与本渠道自身 deviceId 相同，直接跳过防自发自收。
+	if originDeviceID != "" {
+		if ch, ok := s.store.GetChannel(channelID); ok {
+			if selfDev := strings.TrimSpace(ch.Settings["deviceId"]); selfDev != "" && strings.EqualFold(selfDev, originDeviceID) {
+				return
+			}
+		}
+	}
 	// 防止出站消息经 MQTT / WS / SSE 订阅回环重复入库。
 	if dedupeKey != "" {
 		if _, found := s.store.FindRecentByDedupe(dedupeKey, now); found {
@@ -523,9 +531,13 @@ func (s *Server) saveChannel(w http.ResponseWriter, id string, req model.Channel
 	}
 
 	if chType != model.ChannelMQTT {
-		if rawURL := strings.TrimSpace(req.Settings["url"]); rawURL != "" {
+		for _, urlKey := range []string{"url", "streamUrl", "inboundUrl"} {
+			rawURL := strings.TrimSpace(req.Settings[urlKey])
+			if rawURL == "" {
+				continue
+			}
 			checkURL := rawURL
-			if chType == model.ChannelWS {
+			if urlKey == "url" && chType == model.ChannelWS {
 				lower := strings.ToLower(rawURL)
 				if strings.HasPrefix(lower, "wss://") {
 					checkURL = "https://" + rawURL[6:]
@@ -537,7 +549,7 @@ func (s *Server) saveChannel(w http.ResponseWriter, id string, req model.Channel
 				}
 			}
 			if _, err := security.ValidateOutboundURL(checkURL, req.AllowPrivateNet); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": urlKey + ": " + err.Error()})
 				return
 			}
 		}

@@ -98,6 +98,11 @@ func (a *HTTPAdapter) buildRequest(ctx context.Context, ch model.ChannelConfig, 
 	if n.DedupeKey != "" {
 		headers.Set("Idempotency-Key", n.DedupeKey)
 	}
+	if devID := strings.TrimSpace(n.OriginDeviceID); devID != "" {
+		headers.Set("X-Client-Device-Id", devID)
+	} else if devID := strings.TrimSpace(ch.Settings["deviceId"]); devID != "" {
+		headers.Set("X-Client-Device-Id", devID)
+	}
 
 	var targetURL string
 	method := http.MethodPost
@@ -105,7 +110,7 @@ func (a *HTTPAdapter) buildRequest(ctx context.Context, ch model.ChannelConfig, 
 	var err error
 
 	switch ch.Type {
-	case model.ChannelWebhook:
+	case model.ChannelWebhook, model.ChannelSSE:
 		targetURL = ch.Settings["url"]
 		if m := strings.ToUpper(strings.TrimSpace(ch.Settings["method"])); m == http.MethodPost || m == http.MethodPut || m == http.MethodPatch {
 			method = m

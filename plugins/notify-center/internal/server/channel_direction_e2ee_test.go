@@ -25,22 +25,22 @@ func TestChannel_Direction_Validation_And_SkipInboundOnly(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// sse cannot be outbound
-	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/bad-sse", strings.NewReader(`{"type":"sse","direction":"outbound","allowPrivateNet":true,"settings":{"url":"http://127.0.0.1:9999/s"}}`))
+	// http-poll cannot be outbound
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/bad-poll", strings.NewReader(`{"type":"http-poll","direction":"outbound","allowPrivateNet":true,"settings":{"url":"http://127.0.0.1:9999/s"}}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp, _ := http.DefaultClient.Do(req)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for sse outbound, got %d", resp.StatusCode)
+		t.Fatalf("expected 400 for http-poll outbound, got %d", resp.StatusCode)
 	}
 
-	// webhook cannot be inbound
-	req2, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/bad-wh", strings.NewReader(`{"type":"webhook","direction":"inbound","allowPrivateNet":true,"settings":{"url":"http://127.0.0.1:9999/w"}}`))
+	// pushplus cannot be inbound
+	req2, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/bad-pp", strings.NewReader(`{"type":"pushplus","direction":"inbound","allowPrivateNet":true,"settings":{"url":"http://127.0.0.1:9999/w"}}`))
 	req2.Header.Set("Content-Type", "application/json")
 	resp2, _ := http.DefaultClient.Do(req2)
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for webhook inbound, got %d", resp2.StatusCode)
+		t.Fatalf("expected 400 for pushplus inbound, got %d", resp2.StatusCode)
 	}
 
 	// valid sse inbound channel (empty url so no dial error)
@@ -402,6 +402,115 @@ func TestNotify_RequestLevel_E2ee_TriState_And_Force(t *testing.T) {
 	get6.Body.Close()
 	if strings.Contains(string(rawGet6), "ephemeral-secret-999") || strings.Contains(string(rawGet6), "eph body") {
 		t.Fatalf("ephemeral secret or plaintext leaked in inbox: %s", string(rawGet6))
+	}
+}
+
+func TestWebhook_SingleChannel_Bidir_SSE_And_PollFallback_SelfSuppress(t *testing.T) {
+	var mu sync.Mutex
+	var gotOutbound model.Notification
+	var gotClientHeader string
+	outSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		_ = json.Unmarshal(b, &gotOutbound)
+		gotClientHeader = r.Header.Get("X-Client-Device-Id")
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer outSrv.Close()
+
+	// SSE emits one self-echo (must be ignored) and one remote event (must ingest)
+	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "event: notification\ndata: {\"title\":\"SelfEcho\",\"body\":\"ignore\",\"originDeviceId\":\"lwt-node-1\"}\n\n")
+		_, _ = fmt.Fprint(w, "event: notification\ndata: {\"title\":\"RemoteSSE\",\"body\":\"hello from mobile\",\"originDeviceId\":\"phone-9\"}\n\n")
+		flusher.Flush()
+		<-r.Context().Done()
+	}))
+	defer sseSrv.Close()
+
+	// Poll fallback returns historical item (must be silently seeded when seedBaseline=true)
+	pollSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"items":[{"inboxId":"hist-1","title":"OldHistory","body":"should not spam"}]}`)
+	}))
+	defer pollSrv.Close()
+
+	srv, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	defer srv.Stop()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Single webhook channel configured with direction=both, url + streamUrl + inboundUrl
+	chPayload := fmt.Sprintf(`{
+		"type":"webhook","direction":"both","allowPrivateNet":true,
+		"settings":{
+			"url":"%s","streamUrl":"%s","inboundUrl":"%s",
+			"streamEvent":"notification","deviceId":"lwt-node-1","seedBaseline":"true"
+		}
+	}`, outSrv.URL, sseSrv.URL, pollSrv.URL)
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/bidir-wh", strings.NewReader(chPayload))
+	req.Header.Set("Content-Type", "application/json")
+	r, _ := http.DefaultClient.Do(req)
+	r.Body.Close()
+
+	// 2. Outbound POST works and carries X-Client-Device-Id
+	nResp, _ := http.Post(ts.URL+"/api/v1/notify?wait=true", "application/json", strings.NewReader(`{"title":"OutMsg","body":"hello remote","channels":["bidir-wh"]}`))
+	nResp.Body.Close()
+	mu.Lock()
+	outTitle, hdrDev := gotOutbound.Title, gotClientHeader
+	mu.Unlock()
+	if outTitle != "OutMsg" || hdrDev != "lwt-node-1" {
+		t.Fatalf("unexpected outbound: title=%q hdr=%q", outTitle, hdrDev)
+	}
+
+	// 3. Inbound receives RemoteSSE, suppresses SelfEcho
+	deadline := time.Now().Add(3 * time.Second)
+	var gotRemote, gotSelf bool
+	for time.Now().Before(deadline) {
+		ir, _ := http.Get(ts.URL + "/api/v1/inbox")
+		var inbox model.InboxResponse
+		_ = json.NewDecoder(ir.Body).Decode(&inbox)
+		ir.Body.Close()
+		for _, it := range inbox.Items {
+			if it.Title == "RemoteSSE" {
+				gotRemote = true
+			}
+			if it.Title == "SelfEcho" {
+				gotSelf = true
+			}
+		}
+		if gotRemote {
+			break
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	if !gotRemote || gotSelf {
+		t.Fatalf("expected RemoteSSE ingested and SelfEcho suppressed, gotRemote=%v gotSelf=%v", gotRemote, gotSelf)
+	}
+
+	// 4. Separate poll channel with seedBaseline=true suppresses initial historical item
+	pReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/poll-seed", strings.NewReader(fmt.Sprintf(`{
+		"type":"http-poll","direction":"inbound","allowPrivateNet":true,
+		"settings":{"url":"%s","seedBaseline":"true","pollIntervalSec":"60"}
+	}`, pollSrv.URL)))
+	pReq.Header.Set("Content-Type", "application/json")
+	pr, _ := http.DefaultClient.Do(pReq)
+	pr.Body.Close()
+	time.Sleep(200 * time.Millisecond)
+	ir, _ := http.Get(ts.URL + "/api/v1/inbox")
+	var inbox model.InboxResponse
+	_ = json.NewDecoder(ir.Body).Decode(&inbox)
+	ir.Body.Close()
+	for _, it := range inbox.Items {
+		if it.Title == "OldHistory" {
+			t.Fatalf("seedBaseline=true should have silently skipped OldHistory")
+		}
 	}
 }
 

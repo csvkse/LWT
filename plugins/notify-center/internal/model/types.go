@@ -45,7 +45,7 @@ func IsValidDirection(d string) bool {
 
 func SupportsOutbound(chType string) bool {
 	switch chType {
-	case ChannelSSE, ChannelHTTPPoll:
+	case ChannelHTTPPoll:
 		return false
 	default:
 		return true
@@ -54,7 +54,7 @@ func SupportsOutbound(chType string) bool {
 
 func SupportsInbound(chType string) bool {
 	switch chType {
-	case ChannelMQTT, ChannelSSE, ChannelWS, ChannelHTTPPoll:
+	case ChannelWebhook, ChannelMQTT, ChannelSSE, ChannelWS, ChannelHTTPPoll:
 		return true
 	default:
 		return false

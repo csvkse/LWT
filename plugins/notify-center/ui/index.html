@@ -113,7 +113,7 @@
             <label>渠道类型</label>
             <select id="chType" onchange="onTypeChange()">
               <option value="pushplus">PushPlus (推送加 · 出站)</option>
-              <option value="webhook">通用 HTTP Webhook (出站)</option>
+              <option value="webhook">通用 HTTP Webhook (支持单渠道 REST+SSE 双向)</option>
               <option value="bark">Bark (出站)</option>
               <option value="ntfy">ntfy (出站)</option>
               <option value="gotify">Gotify (出站)</option>
@@ -122,7 +122,7 @@
               <option value="feishu">飞书机器人 (出站)</option>
               <option value="mqtt">MQTT (TCP/TLS · 双向/出/入)</option>
               <option value="ws">WebSocket (ws/wss · 双向/出/入)</option>
-              <option value="sse">SSE 实时流 (入站)</option>
+              <option value="sse">SSE 实时流 (支持 REST+SSE 双向)</option>
               <option value="http-poll">HTTP 轮询 (入站)</option>
             </select>
           </div>
@@ -149,6 +149,9 @@
           <div id="subTopicWrap" style="display:none"><label>MQTT 订阅 Topic</label><input id="chSubTopic" class="mono" placeholder="lwt/notify/in/#" /></div>
           <div id="pollIntervalWrap" style="display:none"><label>轮询间隔（秒，最小 10）</label><input id="chPollInterval" type="number" min="10" placeholder="60" /></div>
           <div id="inboundDeviceWrap" style="display:none"><label>客户端设备 ID（防自发自收，可选）</label><input id="chDeviceId" class="mono" placeholder="lwt-pfd70" /></div>
+          <div id="streamUrlWrap" style="display:none"><label>SSE 入站流地址 (streamUrl，可选双向)</label><input id="chStreamUrl" class="mono" placeholder="https://host/api/user-notifications/stream?deviceId=lwt-pfd70&excludeSelf=true" /></div>
+          <div id="inboundUrlWrap" style="display:none"><label>断线降级轮询地址 (inboundUrl，可选)</label><input id="chInboundUrl" class="mono" placeholder="https://host/api/user-notifications?limit=20" /></div>
+          <div id="streamEventWrap" style="display:none"><label>SSE 事件名 (streamEvent，默认 notification)</label><input id="chStreamEvent" class="mono" placeholder="notification" /></div>
           <div id="whMethodWrap" style="display:none">
             <label>Webhook 请求方法</label>
             <select id="chMethod">
@@ -587,9 +590,16 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     }
 
     function onDirectionChange() {
+      const t = document.getElementById('chType').value;
       const dir = document.getElementById('chDirection').value;
       const box = document.getElementById('chE2eeBox');
       if (box) box.style.display = dir === 'inbound' ? 'none' : '';
+      const showBidirSSE = (t === 'webhook' || t === 'sse') && (dir === 'inbound' || dir === 'both');
+      const setDisp = (id, show) => { const el = document.getElementById(id); if (el) el.style.display = show ? '' : 'none'; };
+      setDisp('streamUrlWrap', showBidirSSE);
+      setDisp('inboundUrlWrap', showBidirSSE);
+      setDisp('streamEventWrap', showBidirSSE);
+      setDisp('inboundDeviceWrap', t === 'ws' || t === 'sse' || (t === 'webhook' && (dir === 'inbound' || dir === 'both')));
     }
 
     function onChE2eeToggle() {
@@ -610,8 +620,8 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       const t = document.getElementById('chType').value;
       const dirSel = document.getElementById('chDirection');
       if (dirSel) {
-        const allowOut = t !== 'sse' && t !== 'http-poll';
-        const allowIn = t === 'mqtt' || t === 'ws' || t === 'sse' || t === 'http-poll';
+        const allowOut = t !== 'http-poll';
+        const allowIn = t === 'webhook' || t === 'mqtt' || t === 'ws' || t === 'sse' || t === 'http-poll';
         [...dirSel.options].forEach(opt => {
           if (opt.value === 'outbound') opt.disabled = !allowOut;
           if (opt.value === 'inbound') opt.disabled = !allowIn;
@@ -981,6 +991,9 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       document.getElementById('chSubTopic').value = s.subscribeTopic || '';
       document.getElementById('chPollInterval').value = s.pollIntervalSec || '';
       document.getElementById('chDeviceId').value = s.deviceId || '';
+      document.getElementById('chStreamUrl').value = s.streamUrl || '';
+      document.getElementById('chInboundUrl').value = s.inboundUrl || '';
+      document.getElementById('chStreamEvent').value = s.streamEvent || '';
       document.getElementById('chMethod').value = (s.method || 'POST').toUpperCase();
       document.getElementById('chAuthHeader').value = s.authHeader || '';
       document.getElementById('chBodyTemplate').value = s.bodyTemplate || '';
@@ -1018,6 +1031,9 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       document.getElementById('chSubTopic').value = '';
       document.getElementById('chPollInterval').value = '';
       document.getElementById('chDeviceId').value = '';
+      document.getElementById('chStreamUrl').value = '';
+      document.getElementById('chInboundUrl').value = '';
+      document.getElementById('chStreamEvent').value = '';
       document.getElementById('chMethod').value = 'POST';
       document.getElementById('chAuthHeader').value = '';
       document.getElementById('chBodyTemplate').value = '';
@@ -1063,12 +1079,23 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
         if (subTopicVal) settings.subscribeTopic = subTopicVal; else delete settings.subscribeTopic;
       } else {
         if (urlVal) settings.url = urlVal; else delete settings.url;
-        if (type === 'webhook') {
-          settings.method = document.getElementById('chMethod').value || 'POST';
-          const tpl = document.getElementById('chBodyTemplate').value.trim();
+        if (type === 'webhook' || type === 'sse') {
           if (authHdr) settings.authHeader = authHdr; else delete settings.authHeader;
-          if (tpl) settings.bodyTemplate = tpl; else delete settings.bodyTemplate;
-        } else if (type === 'sse' || type === 'ws' || type === 'http-poll') {
+          if (type === 'webhook') {
+            settings.method = document.getElementById('chMethod').value || 'POST';
+            const tpl = document.getElementById('chBodyTemplate').value.trim();
+            if (tpl) settings.bodyTemplate = tpl; else delete settings.bodyTemplate;
+          }
+          const devId = document.getElementById('chDeviceId').value.trim();
+          const stUrl = document.getElementById('chStreamUrl').value.trim();
+          const inUrl = document.getElementById('chInboundUrl').value.trim();
+          const stEv = document.getElementById('chStreamEvent').value.trim();
+          if (devId) settings.deviceId = devId; else delete settings.deviceId;
+          if (stUrl) settings.streamUrl = stUrl; else delete settings.streamUrl;
+          if (inUrl) settings.inboundUrl = inUrl; else delete settings.inboundUrl;
+          if (stEv) settings.streamEvent = stEv; else delete settings.streamEvent;
+          if ((stUrl || inUrl) && !settings.seedBaseline) settings.seedBaseline = 'true';
+        } else if (type === 'ws' || type === 'http-poll') {
           if (authHdr) settings.authHeader = authHdr; else delete settings.authHeader;
           if (type === 'http-poll') {
             const iv = document.getElementById('chPollInterval').value.trim();

@@ -33,6 +33,7 @@ type InboundAdapter struct {
 	mu      sync.Mutex
 	runners map[string]*inboundRunner
 	seenIDs map[string]time.Time
+	seeded  map[string]bool
 }
 
 type inboundRunner struct {
@@ -54,6 +55,7 @@ func NewInboundAdapter(masker *security.Masker, onMsg func(channelID, sourceType
 		onMsg:   onMsg,
 		runners: make(map[string]*inboundRunner),
 		seenIDs: make(map[string]time.Time),
+		seeded:  make(map[string]bool),
 	}
 }
 
@@ -116,13 +118,16 @@ func (a *InboundAdapter) Send(ctx context.Context, ch model.ChannelConfig, n mod
 func (a *InboundAdapter) SyncSubscriptions(channels []model.ChannelConfig) {
 	desired := make(map[string]model.ChannelConfig)
 	for _, ch := range channels {
-		if !ch.Enabled || !ch.CanInbound() {
+		if !ch.Enabled || !ch.CanInbound() || ch.Type == model.ChannelMQTT {
 			continue
 		}
-		if ch.Type != model.ChannelSSE && ch.Type != model.ChannelWS && ch.Type != model.ChannelHTTPPoll {
-			continue
+		streamURL := resolveStreamURL(ch)
+		inboundURL := resolveInboundPollURL(ch)
+		wsURL := ""
+		if ch.Type == model.ChannelWS {
+			wsURL = strings.TrimSpace(ch.Settings["url"])
 		}
-		if strings.TrimSpace(ch.Settings["url"]) == "" {
+		if streamURL == "" && inboundURL == "" && wsURL == "" {
 			continue
 		}
 		desired[ch.ID] = ch
@@ -139,9 +144,13 @@ func (a *InboundAdapter) SyncSubscriptions(channels []model.ChannelConfig) {
 	}
 
 	for id, ch := range desired {
-		sig := fmt.Sprintf("%s|%s|%s|%s|%s|%v",
+		sig := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%v",
 			ch.Type,
 			ch.Settings["url"],
+			ch.Settings["streamUrl"],
+			ch.Settings["inboundUrl"],
+			ch.Settings["streamEvent"],
+			ch.Settings["deviceId"],
 			ch.Settings["authHeader"],
 			ch.Settings["pollIntervalSec"],
 			ResolveSecret(ch, "token", a.masker),
@@ -164,14 +173,34 @@ func (a *InboundAdapter) SyncSubscriptions(channels []model.ChannelConfig) {
 		}
 		a.runners[id] = r
 		switch ch.Type {
-		case model.ChannelSSE:
-			go a.runSSE(ctx, r, ch)
 		case model.ChannelWS:
 			go a.runWS(ctx, r, ch)
 		case model.ChannelHTTPPoll:
-			go a.runHTTPPoll(ctx, r, ch)
+			go a.runHTTPPoll(ctx, r, ch, resolveInboundPollURL(ch))
+		default: // sse | webhook (streamUrl + optional inboundUrl fallback)
+			go a.runSSEWithPollFallback(ctx, r, ch, resolveStreamURL(ch), resolveInboundPollURL(ch))
 		}
 	}
+}
+
+func resolveStreamURL(ch model.ChannelConfig) string {
+	if s := strings.TrimSpace(ch.Settings["streamUrl"]); s != "" {
+		return s
+	}
+	if ch.Type == model.ChannelSSE {
+		return strings.TrimSpace(ch.Settings["url"])
+	}
+	return ""
+}
+
+func resolveInboundPollURL(ch model.ChannelConfig) string {
+	if s := strings.TrimSpace(ch.Settings["inboundUrl"]); s != "" {
+		return s
+	}
+	if ch.Type == model.ChannelHTTPPoll {
+		return strings.TrimSpace(ch.Settings["url"])
+	}
+	return ""
 }
 
 func (a *InboundAdapter) Status() map[string]string {
@@ -211,7 +240,7 @@ func (r *inboundRunner) stop() {
 	r.wsMu.Unlock()
 }
 
-func (a *InboundAdapter) runSSE(ctx context.Context, r *inboundRunner, ch model.ChannelConfig) {
+func (a *InboundAdapter) runSSEWithPollFallback(ctx context.Context, r *inboundRunner, ch model.ChannelConfig, streamURL, inboundURL string) {
 	backoff := 2 * time.Second
 	client := &http.Client{
 		Transport: &http.Transport{
@@ -219,85 +248,115 @@ func (a *InboundAdapter) runSSE(ctx context.Context, r *inboundRunner, ch model.
 			TLSHandshakeTimeout: 8 * time.Second,
 		},
 	}
+	pollClient := &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+	desiredEvent := strings.TrimSpace(ch.Settings["streamEvent"])
+	if desiredEvent == "" {
+		desiredEvent = "notification"
+	}
 
 	for ctx.Err() == nil {
-		rawURL := strings.TrimSpace(ch.Settings["url"])
-		if _, err := security.ValidateOutboundURL(rawURL, ch.AllowPrivateNet); err != nil {
-			r.connected.Store(false)
-			r.lastErrText.Store(a.scrub(err.Error()))
-			return
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-		if err != nil {
-			r.lastErrText.Store(a.scrub(err.Error()))
-			return
-		}
-		req.Header.Set("Accept", "text/event-stream")
-		applyChannelAuth(req.Header, ch, a.masker)
-		if devID := strings.TrimSpace(ch.Settings["deviceId"]); devID != "" {
-			req.Header.Set("X-Client-Device-Id", devID)
-		}
+		if streamURL != "" {
+			if _, err := security.ValidateOutboundURL(streamURL, ch.AllowPrivateNet); err != nil {
+				r.connected.Store(false)
+				r.lastErrText.Store(a.scrub(err.Error()))
+				return
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
+			if err != nil {
+				r.lastErrText.Store(a.scrub(err.Error()))
+				return
+			}
+			req.Header.Set("Accept", "text/event-stream")
+			applyChannelAuth(req.Header, ch, a.masker)
+			if devID := strings.TrimSpace(ch.Settings["deviceId"]); devID != "" {
+				req.Header.Set("X-Client-Device-Id", devID)
+			}
 
-		resp, err := client.Do(req)
-		if err != nil {
-			r.connected.Store(false)
-			r.lastErrText.Store(a.scrub(err.Error()))
-		} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			r.connected.Store(false)
-			r.lastErrText.Store(fmt.Sprintf("HTTP %d", resp.StatusCode))
-			_ = resp.Body.Close()
-		} else {
-			backoff = 2 * time.Second
-			r.connected.Store(true)
-			r.lastErrText.Store("")
+			resp, err := client.Do(req)
+			if err != nil {
+				r.connected.Store(false)
+				r.lastErrText.Store(a.scrub(err.Error()))
+			} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				r.connected.Store(false)
+				r.lastErrText.Store(fmt.Sprintf("HTTP %d", resp.StatusCode))
+				_ = resp.Body.Close()
+			} else {
+				backoff = 2 * time.Second
+				r.connected.Store(true)
+				r.lastErrText.Store("")
 
-			scanner := bufio.NewScanner(resp.Body)
-			scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-			var eventName string
-			var dataLines []string
-			flush := func() {
-				if len(dataLines) == 0 {
+				scanner := bufio.NewScanner(resp.Body)
+				scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
+				var eventName string
+				var dataLines []string
+				flush := func() {
+					if len(dataLines) == 0 {
+						eventName = ""
+						return
+					}
+					payload := strings.Join(dataLines, "\n")
+					ev := strings.ToLower(strings.TrimSpace(eventName))
+					dataLines = nil
 					eventName = ""
-					return
+					if ev == "ready" || ev == "heartbeat" || ev == "ping" || ev == "state_changed" {
+						return
+					}
+					if desiredEvent != "*" && ev != "" && !strings.EqualFold(ev, desiredEvent) {
+						return
+					}
+					if a.onMsg != nil && strings.TrimSpace(payload) != "" {
+						a.onMsg(r.channelID, model.ChannelSSE, []byte(payload))
+					}
 				}
-				payload := strings.Join(dataLines, "\n")
-				ev := strings.ToLower(strings.TrimSpace(eventName))
-				dataLines = nil
-				eventName = ""
-				if ev == "ready" || ev == "heartbeat" || ev == "ping" || ev == "state_changed" {
-					return
+				for scanner.Scan() {
+					line := scanner.Text()
+					if line == "" {
+						flush()
+						continue
+					}
+					if strings.HasPrefix(line, ":") {
+						continue
+					}
+					if strings.HasPrefix(line, "event:") {
+						eventName = strings.TrimSpace(line[6:])
+					} else if strings.HasPrefix(line, "data:") {
+						dataLines = append(dataLines, strings.TrimSpace(line[5:]))
+					}
 				}
-				if a.onMsg != nil && strings.TrimSpace(payload) != "" {
-					a.onMsg(r.channelID, model.ChannelSSE, []byte(payload))
-				}
+				flush()
+				_ = resp.Body.Close()
+				r.connected.Store(false)
 			}
-			for scanner.Scan() {
-				line := scanner.Text()
-				if line == "" {
-					flush()
-					continue
-				}
-				if strings.HasPrefix(line, ":") {
-					continue
-				}
-				if strings.HasPrefix(line, "event:") {
-					eventName = strings.TrimSpace(line[6:])
-				} else if strings.HasPrefix(line, "data:") {
-					dataLines = append(dataLines, strings.TrimSpace(line[5:]))
-				}
-			}
-			flush()
-			_ = resp.Body.Close()
-			r.connected.Store(false)
 		}
 
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
+		// 对齐 MobileTool：SSE 断线或未配置 streamUrl 时自动退避降级 HTTP 轮询兜底
+		if ctx.Err() == nil && inboundURL != "" {
+			if a.pollOnceURL(ctx, pollClient, r, ch, inboundURL) && streamURL == "" {
+				backoff = 0
+			}
+		}
+
+		delay := backoff
+		if delay <= 0 {
+			intervalSec, _ := strconv.Atoi(strings.TrimSpace(ch.Settings["pollIntervalSec"]))
+			if intervalSec < 10 {
+				intervalSec = 60
+			}
+			delay = time.Duration(intervalSec) * time.Second
+		} else {
 			if backoff < 60*time.Second {
 				backoff *= 2
 			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
 		}
 	}
 }
@@ -431,7 +490,7 @@ func (a *InboundAdapter) runWS(ctx context.Context, r *inboundRunner, ch model.C
 	}
 }
 
-func (a *InboundAdapter) runHTTPPoll(ctx context.Context, r *inboundRunner, ch model.ChannelConfig) {
+func (a *InboundAdapter) runHTTPPoll(ctx context.Context, r *inboundRunner, ch model.ChannelConfig, rawURL string) {
 	intervalSec, _ := strconv.Atoi(strings.TrimSpace(ch.Settings["pollIntervalSec"]))
 	if intervalSec < 10 {
 		intervalSec = 60
@@ -443,70 +502,7 @@ func (a *InboundAdapter) runHTTPPoll(ctx context.Context, r *inboundRunner, ch m
 		},
 	}
 
-	pollOnce := func() {
-		rawURL := strings.TrimSpace(ch.Settings["url"])
-		if _, err := security.ValidateOutboundURL(rawURL, ch.AllowPrivateNet); err != nil {
-			r.connected.Store(false)
-			r.lastErrText.Store(a.scrub(err.Error()))
-			return
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-		if err != nil {
-			r.connected.Store(false)
-			r.lastErrText.Store(a.scrub(err.Error()))
-			return
-		}
-		applyChannelAuth(req.Header, ch, a.masker)
-		resp, err := client.Do(req)
-		if err != nil {
-			r.connected.Store(false)
-			r.lastErrText.Store(a.scrub(err.Error()))
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			r.connected.Store(false)
-			r.lastErrText.Store(fmt.Sprintf("HTTP %d", resp.StatusCode))
-			return
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-		r.connected.Store(true)
-		r.lastErrText.Store("")
-
-		var items []json.RawMessage
-		var wrapper struct {
-			Items         []json.RawMessage `json:"items"`
-			Notifications []json.RawMessage `json:"notifications"`
-		}
-		if json.Unmarshal(body, &wrapper) == nil && (len(wrapper.Items) > 0 || len(wrapper.Notifications) > 0) {
-			items = wrapper.Items
-			if len(items) == 0 {
-				items = wrapper.Notifications
-			}
-		} else {
-			_ = json.Unmarshal(body, &items)
-		}
-
-		for _, raw := range items {
-			var meta struct {
-				ID        string `json:"id"`
-				DedupeKey string `json:"dedupeKey"`
-			}
-			_ = json.Unmarshal(raw, &meta)
-			key := meta.DedupeKey
-			if key == "" {
-				key = meta.ID
-			}
-			if key != "" && !a.markSeen(r.channelID+":"+key) {
-				continue
-			}
-			if a.onMsg != nil {
-				a.onMsg(r.channelID, model.ChannelHTTPPoll, raw)
-			}
-		}
-	}
-
-	pollOnce()
+	a.pollOnceURL(ctx, client, r, ch, rawURL)
 	ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
 	defer ticker.Stop()
 	for {
@@ -514,9 +510,96 @@ func (a *InboundAdapter) runHTTPPoll(ctx context.Context, r *inboundRunner, ch m
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pollOnce()
+			a.pollOnceURL(ctx, client, r, ch, rawURL)
 		}
 	}
+}
+
+func (a *InboundAdapter) pollOnceURL(ctx context.Context, client *http.Client, r *inboundRunner, ch model.ChannelConfig, rawURL string) bool {
+	if _, err := security.ValidateOutboundURL(rawURL, ch.AllowPrivateNet); err != nil {
+		r.connected.Store(false)
+		r.lastErrText.Store(a.scrub(err.Error()))
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		r.connected.Store(false)
+		r.lastErrText.Store(a.scrub(err.Error()))
+		return false
+	}
+	applyChannelAuth(req.Header, ch, a.masker)
+	if devID := strings.TrimSpace(ch.Settings["deviceId"]); devID != "" {
+		req.Header.Set("X-Client-Device-Id", devID)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		r.connected.Store(false)
+		r.lastErrText.Store(a.scrub(err.Error()))
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		r.connected.Store(false)
+		r.lastErrText.Store(fmt.Sprintf("HTTP %d", resp.StatusCode))
+		return false
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	r.connected.Store(true)
+	r.lastErrText.Store("")
+
+	var items []json.RawMessage
+	var wrapper struct {
+		Items         []json.RawMessage `json:"items"`
+		Notifications []json.RawMessage `json:"notifications"`
+	}
+	if json.Unmarshal(body, &wrapper) == nil && (len(wrapper.Items) > 0 || len(wrapper.Notifications) > 0) {
+		items = wrapper.Items
+		if len(items) == 0 {
+			items = wrapper.Notifications
+		}
+	} else {
+		_ = json.Unmarshal(body, &items)
+	}
+
+	seedBaseline := strings.EqualFold(strings.TrimSpace(ch.Settings["seedBaseline"]), "true")
+	a.mu.Lock()
+	alreadySeeded := a.seeded[r.channelID]
+	if seedBaseline && !alreadySeeded {
+		a.seeded[r.channelID] = true
+	}
+	a.mu.Unlock()
+	isInitialSeed := seedBaseline && !alreadySeeded
+
+	for _, raw := range items {
+		var meta struct {
+			ID             string `json:"id"`
+			InboxID        string `json:"inboxId"`
+			NotificationID string `json:"notificationId"`
+			DedupeKey      string `json:"dedupeKey"`
+		}
+		_ = json.Unmarshal(raw, &meta)
+		key := meta.DedupeKey
+		if key == "" {
+			key = meta.NotificationID
+		}
+		if key == "" {
+			key = meta.InboxID
+		}
+		if key == "" {
+			key = meta.ID
+		}
+		if key != "" && !a.markSeen(r.channelID+":"+key) {
+			continue
+		}
+		if isInitialSeed {
+			// 对齐 MobileTool：首次轮询静默建水位线，避免把历史通知一次性轰炸入收件箱。
+			continue
+		}
+		if a.onMsg != nil {
+			a.onMsg(r.channelID, model.ChannelHTTPPoll, raw)
+		}
+	}
+	return true
 }
 
 func (a *InboundAdapter) markSeen(key string) bool {
