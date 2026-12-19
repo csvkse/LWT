@@ -180,22 +180,37 @@ func DefaultTargets(home string) []AgentTarget {
 	}
 	// Antigravity CLI (agy) discovers global MCP servers from
 	// ~/.gemini/config/mcp_config.json (see agy-customizations docs). Mirror to
-	// Paseo's managed HOME when present so Paseo-launched agy sessions see them.
+	// Paseo and Orca managed HOMEs when present so sessions there see them.
 	agyPaths := []string{filepath.Join(home, ".gemini", "config", "mcp_config.json")}
-	paseoVol := strings.TrimSpace(os.Getenv("LWT_VOLUME_PASEO"))
-	if paseoVol == "" {
-		if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
-			candidate := filepath.Join(root, "paseo")
-			if fi, err := os.Stat(candidate); err == nil && fi.IsDir() {
-				paseoVol = candidate
+	addAgyMirror := func(envKey, slug string) {
+		vol := strings.TrimSpace(os.Getenv(envKey))
+		if vol == "" {
+			if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
+				candidate := filepath.Join(root, slug)
+				if fi, err := os.Stat(candidate); err == nil && fi.IsDir() {
+					vol = candidate
+				}
 			}
 		}
-	}
-	if paseoVol != "" {
-		volPath := filepath.Join(paseoVol, "home", ".gemini", "config", "mcp_config.json")
-		if volPath != agyPaths[0] {
-			agyPaths = append([]string{volPath}, agyPaths...)
+		if vol == "" {
+			return
 		}
+		volPath := filepath.Join(vol, "home", ".gemini", "config", "mcp_config.json")
+		for _, existing := range agyPaths {
+			if existing == volPath {
+				return
+			}
+		}
+		agyPaths = append(agyPaths, volPath)
+	}
+	addAgyMirror("LWT_VOLUME_PASEO", "paseo")
+	addAgyMirror("LWT_VOLUME_ORCA", "orca")
+	if len(agyPaths) > 1 {
+		// Keep isolated workbench volumes ahead of operator home without slice aliasing.
+		reordered := make([]string, 0, len(agyPaths))
+		reordered = append(reordered, agyPaths[1:]...)
+		reordered = append(reordered, agyPaths[0])
+		agyPaths = reordered
 	}
 	return []AgentTarget{
 		{ID: "claude", Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude.json"), Format: formatJSONServers},

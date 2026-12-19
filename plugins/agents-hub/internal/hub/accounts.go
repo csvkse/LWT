@@ -334,9 +334,37 @@ func (s *Server) accountPaseoMirrorHome() string {
 	return ""
 }
 
+// accountOrcaMirrorHome resolves the Orca workbench HOME, mirroring Paseo's
+// resolution and explicit LWT_VOLUMES_ROOT isolation rules.
+func (s *Server) accountOrcaMirrorHome() string {
+	var volumes []string
+	explicitRoot := false
+	if v := strings.TrimSpace(os.Getenv("LWT_VOLUME_ORCA")); v != "" {
+		volumes = append(volumes, v)
+		explicitRoot = true
+	}
+	if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
+		volumes = append(volumes, filepath.Join(root, "orca"))
+		explicitRoot = true
+	}
+	if s != nil && s.cfg.VolumeDir != "" {
+		volumes = append(volumes, filepath.Join(filepath.Dir(s.cfg.VolumeDir), "orca"))
+	}
+	if !explicitRoot {
+		volumes = append(volumes, "/app/data/plugins_data/volumes/orca")
+	}
+	for _, volume := range volumes {
+		home := filepath.Join(volume, "home")
+		if info, err := os.Stat(home); err == nil && info.IsDir() {
+			return home
+		}
+	}
+	return ""
+}
+
 // accountMirrorHomes returns every non-primary home that reads the agent's
 // credential file. CloudCLI is shared by all agents; agy additionally runs
-// inside Paseo with its own HOME, so its OAuth token must stay in sync there.
+// inside Paseo and Orca with their own HOMEs, so its OAuth token must stay in sync there.
 func (s *Server) accountMirrorHomes(agent string) []string {
 	var homes []string
 	add := func(home string) {
@@ -355,6 +383,7 @@ func (s *Server) accountMirrorHomes(agent string) []string {
 	add(s.accountMirrorHome())
 	if agent == provider.AgentAgy {
 		add(s.accountPaseoMirrorHome())
+		add(s.accountOrcaMirrorHome())
 	}
 	return homes
 }
@@ -1945,6 +1974,7 @@ func (s *Server) handleAccountPreview(w http.ResponseWriter, r *http.Request) {
 		"recoveryPending":  recoveryPending,
 		"cloudcliDetected": s.accountMirrorHome() != "",
 		"paseoDetected":    account.Agent == provider.AgentAgy && s.accountPaseoMirrorHome() != "",
+		"orcaDetected":     account.Agent == provider.AgentAgy && s.accountOrcaMirrorHome() != "",
 		"drift":            len(driftPaths) > 0,
 		"driftPaths":       driftPaths,
 		"targets":          targetViews,

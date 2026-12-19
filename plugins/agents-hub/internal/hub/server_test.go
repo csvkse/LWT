@@ -37,6 +37,7 @@ func newTestServer(t *testing.T) (*Server, string) {
 	// live Paseo/LWT container can never overwrite real agent OAuth tokens.
 	t.Setenv("LWT_VOLUMES_ROOT", volumesRoot)
 	t.Setenv("LWT_VOLUME_PASEO", "")
+	t.Setenv("LWT_VOLUME_ORCA", "")
 	t.Setenv("LWT_VOLUME_CLOUDCLI", "")
 	t.Setenv("LWT_VOLUME_DSH", "")
 	t.Setenv("LWT_VOLUME_DIR", volume)
