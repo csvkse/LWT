@@ -65,5 +65,8 @@ __pycache__/
 .claude/
 # 本地运行时回退存储（含 secrets.json），严禁入库
 /storage/
+# Linux 进程崩溃转储（避免误提交超过 GitHub 100MB 限制的大文件）
+/src/LinuxWebTool.WebHost/core
+core.[0-9]*
 
 
