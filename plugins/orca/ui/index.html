@@ -77,6 +77,13 @@
     .kv { display: grid; grid-template-columns: 116px 1fr; gap: 6px 10px; font-size: 12px; }
     .kv dt { color: var(--muted); }
     .kv dd { margin: 0; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+    .banner {
+      display: none; margin: 12px 20px 0; padding: 10px 14px; border-radius: 10px;
+      border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12);
+      color: #fde68a; font-size: 12.5px; line-height: 1.5; flex: 0 0 auto;
+    }
+    .banner.show { display: block; }
+    .banner.err { border-color: rgba(244, 63, 94, 0.5); background: rgba(244, 63, 94, 0.12); color: #fecdd3; }
     .progress { height: 7px; border-radius: 999px; background: rgba(148,163,184,0.18); overflow: hidden; margin: 10px 0 6px; }
     .progress > div { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--emerald)); transition: width 0.25s ease; }
     pre.logs {
@@ -112,6 +119,8 @@
       <button id="btnRefresh">刷新</button>
     </div>
   </header>
+
+  <div class="banner" id="stateBanner" role="status"></div>
 
   <main>
     <div class="col">
@@ -236,7 +245,10 @@
     const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
     const res = await fetch(CTRL + path, Object.assign({ credentials: 'same-origin', headers }, opts));
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    if (!res.ok) {
+      const msg = data.error || (data.orca && data.orca.lastError) || ('HTTP ' + res.status);
+      throw new Error(msg);
+    }
     return data;
   }
 
@@ -252,9 +264,32 @@
     const cfg = st.config || {};
     const pair = orca.pairing || {};
 
-    const state = orca.state || 'stopped';
-    $('txtState').textContent = state;
+    const state = !rt.orcaInstalled ? 'not-installed' : (orca.state || 'stopped');
+    const stateLabel = {
+      'running': 'running（运行中）',
+      'starting': 'starting（启动中）',
+      'stopped': 'stopped（已停止）',
+      'not-installed': '未安装运行时',
+      'crashed': 'crashed（异常退出）',
+      'error': 'error（启动失败）'
+    }[state] || state;
+    $('txtState').textContent = stateLabel;
     setDot('dotState', state === 'running' ? 'ok' : state === 'starting' ? 'busy' : (state === 'error' || state === 'crashed') ? 'err' : 'warn');
+
+    const banner = $('stateBanner');
+    if (rt.libc === 'musl') {
+      banner.className = 'banner err show';
+      banner.textContent = '当前容器使用 musl (Alpine)，Orca orcad 仅支持 glibc (Ubuntu/Debian) 容器，无法在此节点启动。';
+    } else if (!rt.orcaInstalled) {
+      banner.className = 'banner show';
+      banner.textContent = '尚未安装 Orca 运行时，请先点击下方「在线安装 / 覆盖升级」完成安装后再启动工作台。';
+    } else if (state === 'error' || state === 'crashed') {
+      banner.className = 'banner err show';
+      banner.textContent = 'orcad 启动异常：' + (orca.lastError || '请查看右侧实时日志排查');
+    } else {
+      banner.className = 'banner';
+      banner.textContent = '';
+    }
 
     $('txtLibc').textContent = 'libc: ' + (rt.libc || 'unknown');
     setDot('dotLibc', rt.libc === 'glibc' ? 'ok' : rt.libc === 'musl' ? 'err' : 'warn');
@@ -277,11 +312,19 @@
       ? '提示：当前仅监听 127.0.0.1，浏览器可直接走 LWT 同源反代；如需手机 App 直连，请填写配对通告地址并切换监听为 0.0.0.0。'
       : '';
 
+    const job = st.install;
+    const installing = Boolean(job && (job.state === 'running' || job.state === 'queued'));
+    const blockedMusl = rt.libc === 'musl';
     $('inpBrowserPair').value = pair.browserPairingUrl || '';
     $('inpAppPair').value = pair.pairingUrl || '';
     $('btnOpenWeb').disabled = !(state === 'running' && rt.hasWebClient);
+    $('btnStart').disabled = blockedMusl || !rt.orcaInstalled || installing || state === 'running' || state === 'starting';
+    $('btnRestart').disabled = blockedMusl || !rt.orcaInstalled || installing || state === 'starting';
+    $('btnStop').disabled = !(state === 'running' || state === 'starting');
+    $('btnInstall').disabled = blockedMusl || installing;
+    $('btnPairRuntime').disabled = blockedMusl || !rt.orcaInstalled || state !== 'running';
+    $('btnPairMobile').disabled = blockedMusl || !rt.orcaInstalled || state !== 'running';
 
-    const job = st.install;
     if (job && (job.state === 'running' || job.state === 'queued' || job.state === 'failed')) {
       $('installWrap').style.display = 'block';
       $('installBar').style.width = (job.percent || 0) + '%';
@@ -311,9 +354,12 @@
     try {
       const [st, logs] = await Promise.all([api('/status'), api('/logs').catch(() => ({ lines: [] }))]);
       render(st);
+      const box = $('logBox');
       if (logs && Array.isArray(logs.lines) && logs.lines.length) {
-        const box = $('logBox');
         box.textContent = logs.lines.join('\n');
+        box.scrollTop = box.scrollHeight;
+      } else if (st && st.install && Array.isArray(st.install.logTail) && st.install.logTail.length) {
+        box.textContent = st.install.logTail.join('\n');
         box.scrollTop = box.scrollHeight;
       }
     } catch (err) {

@@ -260,6 +260,36 @@ class OrcaSupervisor {
     return false;
   }
 
+  reclaimStaleLockIfNeeded(env) {
+    const lockPath = path.join(runtime.orcaDataDir(), 'orcad.lock');
+    if (!fs.existsSync(lockPath)) return false;
+    const nodeBin = runtime.bundledNodePath();
+    const entry = runtime.orcadEntryPath();
+    if (!nodeBin || !fs.existsSync(entry)) return false;
+    try {
+      const check = spawnSync(nodeBin, [entry, '--reclaim-stale-lock'], {
+        env,
+        encoding: 'utf8',
+        timeout: 10000
+      });
+      const detail = `${check.stdout || ''}\n${check.stderr || ''}`.trim();
+      if (check.status === 0 || /stale|earlier boot|not answering/i.test(detail)) {
+        const reclaim = spawnSync(nodeBin, [entry, '--reclaim-stale-lock', '--yes'], {
+          env,
+          encoding: 'utf8',
+          timeout: 10000
+        });
+        const rdetail = `${reclaim.stdout || ''}\n${reclaim.stderr || ''}`.trim();
+        this.log(`[reclaim] attempted stale lock reclaim (rc=${reclaim.status}): ${rdetail}`);
+        return reclaim.status === 0;
+      }
+      if (detail) this.log(`[reclaim] kept existing orcad.lock (rc=${check.status}): ${detail}`);
+    } catch (err) {
+      this.log(`[warn] stale lock check failed: ${err && err.message}`);
+    }
+    return false;
+  }
+
   start() {
     return this._withLock(() => this._startUnlocked());
   }
@@ -273,7 +303,7 @@ class OrcaSupervisor {
       return this.describe();
     }
     if (!runtime.orcaInstalled()) {
-      this.state = 'error';
+      this.state = 'not-installed';
       this.lastError = 'Orca server runtime is not installed yet.';
       return this.describe();
     }
@@ -307,6 +337,7 @@ class OrcaSupervisor {
     try { this.reconcileSharedState(env); } catch (err) {
       this.log(`[warn] initial reconcile failed: ${err && err.message}`);
     }
+    this.reclaimStaleLockIfNeeded(env);
     const args = this.buildArgs(config);
     const nodeBin = runtime.bundledNodePath();
     const cwd = (config.workspacesRoot && fs.existsSync(config.workspacesRoot))
@@ -443,8 +474,11 @@ class OrcaSupervisor {
   }
 
   describe() {
+    const effectiveState = (!this.child && this.state === 'stopped' && !runtime.orcaInstalled())
+      ? 'not-installed'
+      : this.state;
     return {
-      state: this.state,
+      state: effectiveState,
       pid: this.child ? this.child.pid : null,
       port: this.port,
       startedAt: this.startedAt,

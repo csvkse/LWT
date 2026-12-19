@@ -7,7 +7,7 @@ set -eu
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_DIR="$(cd "$SELF_DIR/.." && pwd)"
-VOLUME="${LWT_VOLUME_DIR:-$PLUGIN_DIR/storage}"
+VOLUME="${LWT_VOLUME_DIR:-${ORCA_VOLUME_DIR:-$PLUGIN_DIR/storage}}"
 CURRENT="$VOLUME/runtime/current"
 
 # Platform ExecuteAction may omit PORT; fall back to plugin.json port or 18105.

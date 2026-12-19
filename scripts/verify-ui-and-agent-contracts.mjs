@@ -676,6 +676,14 @@ function verifyOrcaPluginContract() {
   const orcaTest = spawnSync(process.execPath, ['--test', path.join(ROOT, 'tests', 'frontend', 'orca-plugin-contract.test.mjs')], {
     encoding: 'utf8', timeout: 20000,
   });
+  // Test module load smoke for orca installer/config/runtime/orca (catches missing imports immediately).
+  const orcaLibDir = path.join(ROOT, 'plugins', 'orca', 'lib');
+  for (const mod of ['config.js', 'runtime.js', 'installer.js', 'orca.js', 'web-proxy.js']) {
+    let loaded = false;
+    let errMsg = '';
+    try { require(path.join(orcaLibDir, mod)); loaded = true; } catch (e) { errMsg = e.message; }
+    check(`orca lib/${mod} require() 静态加载无缺引用`, loaded, errMsg);
+  }
   check(
     'orca-plugin-contract 回归测试通过',
     orcaTest.status === 0,
@@ -817,6 +825,40 @@ function verifyRepoWidePluginGates() {
     }
   }
   check('G8 跨插件静态端口零新增冲突（存量白名单: 2019, 18098）', newConflicts.length === 0, newConflicts.join('; '));
+
+  // G9: Every resolveLib('<mod>') destructured import or property access must exist on plugins/_runtime/lib/<mod>.js.
+  const runtimeLibDir = path.join(pluginsDir, '_runtime', 'lib');
+  const runtimeExports = new Map();
+  for (const name of fs.readdirSync(runtimeLibDir).filter((n) => n.endsWith('.js'))) {
+    const modName = name.slice(0, -3);
+    runtimeExports.set(modName, new Set(Object.keys(require(path.join(runtimeLibDir, name)))));
+  }
+  const badLibRefs = [];
+  for (const id of pluginEntries) {
+    const ldir = path.join(pluginsDir, id, 'lib');
+    if (!fs.existsSync(ldir)) continue;
+    for (const file of fs.readdirSync(ldir).filter((n) => n.endsWith('.js'))) {
+      const src = fs.readFileSync(path.join(ldir, file), 'utf8');
+      for (const m of src.matchAll(/const\s*\{([^}]+)\}\s*=\s*resolveLib\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+        const modName = m[2];
+        const avail = runtimeExports.get(modName);
+        if (!avail) { badLibRefs.push(`${id}/lib/${file}: missing module ${modName}`); continue; }
+        for (const raw of m[1].split(',')) {
+          const key = raw.trim().split(':')[0].trim();
+          if (key && !avail.has(key)) badLibRefs.push(`${id}/lib/${file}: ${modName}.${key}`);
+        }
+      }
+      for (const m of src.matchAll(/const\s+([A-Za-z_]\w*)\s*=\s*resolveLib\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+        const [, varName, modName] = m;
+        const avail = runtimeExports.get(modName);
+        if (!avail) { badLibRefs.push(`${id}/lib/${file}: missing module ${modName}`); continue; }
+        for (const pm of src.matchAll(new RegExp(`\\b${varName}\\.([A-Za-z_]\\w*)`, 'g'))) {
+          if (!avail.has(pm[1])) badLibRefs.push(`${id}/lib/${file}: ${modName}.${pm[1]}`);
+        }
+      }
+    }
+  }
+  check('G9 插件 resolveLib() 导入符号均在 _runtime/lib 真实导出', badLibRefs.length === 0, badLibRefs.join(', '));
 }
 
 verifyPopoverPersistence();
