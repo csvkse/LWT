@@ -6,8 +6,16 @@
 
 set -eu
 
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_DIR="$(cd "$SELF_DIR/.." && pwd)"
 PLUGIN_PORT="${PORT:-0}"
-VOLUME="${LWT_VOLUME_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/storage}"
+if [ -z "$PLUGIN_PORT" ] || [ "$PLUGIN_PORT" = "0" ]; then
+  if [ -f "$PLUGIN_DIR/plugin.json" ]; then
+    PLUGIN_PORT="$(sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' "$PLUGIN_DIR/plugin.json" | head -n1)"
+  fi
+  PLUGIN_PORT="${PLUGIN_PORT:-18085}"
+fi
+VOLUME="${LWT_VOLUME_DIR:-$PLUGIN_DIR/storage}"
 NODE_BIN="$VOLUME/runtime/node/bin/node"
 CURRENT="$VOLUME/runtime/current"
 

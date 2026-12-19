@@ -469,6 +469,14 @@ function verifyPaseoAgentsHubSyncContract() {
     cmdcSrc.includes('isStructuredAgyCredential') && hubAccSrc.includes('isStructuredAgyCredential'),
     'cmdc-auth.js 或 accounts.go 缺少 isStructuredAgyCredential 结构化令牌校验',
   );
+  const hubMcpGoSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'mcp', 'mcp.go'), 'utf8');
+  check(
+    'agents-hub 支持 agy MCP 目标（~/.gemini/config/mcp_config.json）并在冷缓存时等待探测完成',
+    hubMcpGoSrc.includes('ID: "agy"')
+      && hubMcpGoSrc.includes('mcp_config.json')
+      && hubAgentsMgrSrc.includes('agentsRefreshDone'),
+    'mcp.go 缺少 agy 目标或 agents_mgr.go 缺少冷缓存等待 agentsRefreshDone',
+  );
 
   const gitignoreSrc = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
   check(
@@ -675,6 +683,142 @@ function verifyOrcaPluginContract() {
   );
 }
 
+function verifyRepoWidePluginGates() {
+  console.log('[11] 全仓插件运行时、反代、测试隔离、端口与文档防回归门禁');
+  const pluginsDir = path.join(ROOT, 'plugins');
+  const pluginEntries = fs.readdirSync(pluginsDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && !d.name.startsWith('_'))
+    .map((d) => d.name)
+    .sort();
+
+  // G1: Every plugins/*/lib/web-proxy.js must gate WS Upgrade and compile valid buildShimScript().
+  const badProxies = [];
+  for (const id of pluginEntries) {
+    const wpFile = path.join(pluginsDir, id, 'lib', 'web-proxy.js');
+    if (!fs.existsSync(wpFile)) continue;
+    const src = fs.readFileSync(wpFile, 'utf8');
+    if (!src.includes('authorized(')) badProxies.push(`${id}:missing-ws-auth`);
+    if (src.includes('buildShimScript')) {
+      try {
+        delete require.cache[wpFile];
+        const mod = require(wpFile);
+        if (typeof mod.buildShimScript === 'function') {
+          new Function(mod.buildShimScript(18000));
+        }
+      } catch (err) {
+        badProxies.push(`${id}:shim-syntax(${err.message})`);
+      }
+    }
+  }
+  check('G1 全部 web-proxy.js 具备 WS 鉴权且 buildShimScript 语法可执行', badProxies.length === 0, badProxies.join(', '));
+
+  // G2: Chromium sidecar entrypoints must clear stale SingletonLock and use basic password store.
+  const badEntrypoints = [];
+  const walkEntrypoints = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === 'node_modules' || ent.name === '.git') continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walkEntrypoints(full);
+      else if (/^entrypoint.*\.sh$/.test(ent.name)) {
+        const txt = fs.readFileSync(full, 'utf8');
+        if (/chromium|chrome/i.test(txt) && (!txt.includes('SingletonLock') || !txt.includes('--password-store=basic'))) {
+          badEntrypoints.push(path.relative(ROOT, full));
+        }
+      }
+    }
+  };
+  walkEntrypoints(pluginsDir);
+  check('G2 全部 Chromium entrypoint 清理 SingletonLock 并启用 --password-store=basic', badEntrypoints.length === 0, badEntrypoints.join(', '));
+
+  // G3: Hardcoded /app/data/plugins_data/volumes/ fallbacks in plugin code must be guarded by !explicitRoot.
+  const unguardedFallbacks = [];
+  const walkCode = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === 'node_modules' || ent.name === '.git') continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walkCode(full);
+      else if (/\.(?:go|js|cjs|mjs)$/.test(ent.name) && !/(?:_test\.go|\.test\.[cm]?js)$/.test(ent.name)) {
+        const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+        lines.forEach((line, idx) => {
+          if (line.includes('/app/data/plugins_data/volumes/')) {
+            const context = lines.slice(Math.max(0, idx - 3), idx + 1).join('\n');
+            if (!context.includes('!explicitRoot')) {
+              unguardedFallbacks.push(`${path.relative(ROOT, full)}:${idx + 1}`);
+            }
+          }
+        });
+      }
+    }
+  };
+  walkCode(pluginsDir);
+  check('G3 插件源码中硬编码宿主卷路径均受 !explicitRoot 守卫', unguardedFallbacks.length === 0, unguardedFallbacks.join(', '));
+
+  // G5: Relative markdown links in docs/plugin-development-guide/*.md must resolve.
+  const guideDir = path.join(ROOT, 'docs', 'plugin-development-guide');
+  const brokenLinks = [];
+  for (const name of fs.readdirSync(guideDir).filter((n) => n.endsWith('.md'))) {
+    const mdFile = path.join(guideDir, name);
+    const txt = fs.readFileSync(mdFile, 'utf8');
+    for (const m of txt.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+      const target = m[1].trim();
+      if (/^(?:https?:|file:|mailto:)/.test(target)) continue;
+      if (!fs.existsSync(path.resolve(guideDir, target))) {
+        brokenLinks.push(`${name} -> ${target}`);
+      }
+    }
+  }
+  check('G5 docs/plugin-development-guide/*.md 相对链接零死链', brokenLinks.length === 0, brokenLinks.join(', '));
+
+  // G6: status.sh scripts using PORT:-0 must fall back to plugin.json / explicit default port.
+  const badStatusScripts = [];
+  for (const id of pluginEntries) {
+    const shFile = path.join(pluginsDir, id, 'hooks', 'status.sh');
+    if (!fs.existsSync(shFile)) continue;
+    const txt = fs.readFileSync(shFile, 'utf8');
+    if (txt.includes('PORT:-0') && !/plugin\.json|18[01]\d\d/.test(txt)) {
+      badStatusScripts.push(`plugins/${id}/hooks/status.sh`);
+    }
+  }
+  check('G6 全部插件 status.sh 在缺省 PORT 时具备回退端口探测', badStatusScripts.length === 0, badStatusScripts.join(', '));
+
+  // G7: Plugin contract tests importing web-proxy must clear inherited LWT_INGRESS_PREFIX.
+  const badContractTests = [];
+  const feTestsDir = path.join(ROOT, 'tests', 'frontend');
+  for (const name of fs.readdirSync(feTestsDir).filter((n) => n.includes('plugin') && n.includes('.test.'))) {
+    const full = path.join(feTestsDir, name);
+    const txt = fs.readFileSync(full, 'utf8');
+    if (txt.includes('web-proxy') && !txt.includes('LWT_INGRESS_PREFIX')) {
+      badContractTests.push(name);
+    }
+  }
+  check('G7 插件 web-proxy 契约测试均隔离 LWT_INGRESS_PREFIX', badContractTests.length === 0, badContractTests.join(', '));
+
+  // G8: Prevent any new static port collision across plugins/*/plugin.json (allowlist legacy 2019, 18098).
+  const LEGACY_PORT_CONFLICTS = new Set([2019, 18098]);
+  const portOwners = new Map();
+  for (const id of pluginEntries) {
+    const pjFile = path.join(pluginsDir, id, 'plugin.json');
+    if (!fs.existsSync(pjFile)) continue;
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(pjFile, 'utf8')); } catch { continue; }
+    const net = manifest.network || {};
+    const addPort = (port, role) => {
+      if (!Number.isInteger(port) || port <= 0) return;
+      if (!portOwners.has(port)) portOwners.set(port, []);
+      portOwners.get(port).push(`${id}:${role}`);
+    };
+    addPort(net.port, 'main');
+    for (const ep of (net.extraPorts || [])) addPort(ep.port, ep.name || 'extra');
+  }
+  const newConflicts = [];
+  for (const [port, owners] of portOwners.entries()) {
+    if (owners.length > 1 && !LEGACY_PORT_CONFLICTS.has(port)) {
+      newConflicts.push(`${port}=[${owners.join(',')}]`);
+    }
+  }
+  check('G8 跨插件静态端口零新增冲突（存量白名单: 2019, 18098）', newConflicts.length === 0, newConflicts.join('; '));
+}
+
 verifyPopoverPersistence();
 verifyEnhancerAtoms();
 verifyAgentShims();
@@ -685,6 +829,7 @@ verifyNativeGoPluginPackaging();
 verifyPaseoAgentsHubSyncContract();
 verifyAgentsHubProbeAndCopyPathContracts();
 verifyOrcaPluginContract();
+verifyRepoWidePluginGates();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);
