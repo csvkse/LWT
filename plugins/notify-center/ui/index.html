@@ -44,6 +44,13 @@
     .toast { position: fixed; right: 16px; bottom: 16px; background: var(--surface2); border: 1px solid var(--accent); padding: 8px 12px; border-radius: 6px; display: none; z-index: 99; }
     .chk { display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; }
     .chk input { width: auto; }
+    .code-wrap { position: relative; margin-top: 6px; }
+    pre.code { margin: 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; line-height: 1.5; color: #dbeafe; }
+    .copy-btn { position: absolute; top: 6px; right: 6px; padding: 2px 8px; font-size: 11px; }
+    table.spec { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+    table.spec th, table.spec td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
+    table.spec th { background: var(--surface2); color: var(--muted); }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
   </style>
 </head>
 <body>
@@ -57,6 +64,7 @@
       <button id="tabChannels" onclick="switchTab('channels')">渠道配置</button>
       <button id="tabDeliveries" onclick="switchTab('deliveries')">投递与死信</button>
       <button id="tabSend" onclick="switchTab('send')">发送测试</button>
+      <button id="tabGuide" onclick="switchTab('guide')">接入说明</button>
     </div>
   </header>
 
@@ -153,6 +161,133 @@
         </div>
       </div>
     </section>
+
+    <section id="viewGuide" style="display:none">
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:6px">1. 插件间互调白名单（security.allowedCallers）</div>
+        <div class="muted" style="line-height:1.6">
+          已默认在 <span class="mono">plugins/notify-center/plugin.json</span> 放行常用内置插件（如 <span class="mono">agents-hub</span>、<span class="mono">ai-gateway</span>、<span class="mono">disk-explorer</span>、<span class="mono">docker-storage-guard</span>、<span class="mono">tool-manager</span>、<span class="mono">lxc-manager</span>、<span class="mono">ui-assistant</span>、<span class="mono">paseo</span>、<span class="mono">cloudcli</span>、<span class="mono">dsh</span>、<span class="mono">web-vscode</span>、<span class="mono">mcp-bridge</span> 等）。新增自定义插件需先将其 ID 加入白名单。
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:6px">2. 方式一（推荐）：其他插件经宿主互调网关调用</div>
+        <div class="muted">LWT 启动每个常驻插件时会自动注入 <span class="mono">LWT_HOST_INTERNAL_URL</span> 与 <span class="mono">LWT_INTERNAL_SECRET</span>，宿主恒定时间验签并自动推导真实调用方。注意 <span class="mono">payload</span> 为 JSON 字符串。</div>
+        <div class="code-wrap">
+          <button class="copy-btn" onclick="copyCode('codeGo')">复制 Go</button>
+          <pre id="codeGo" class="code">inner, _ := json.Marshal(map[string]any{
+    "title":     "任务完成",
+    "body":      "备份已完成",
+    "severity":  "info",
+    "channels":  []string{"user-notifications"},
+    "dedupeKey": "backup-20261219",
+})
+outer, _ := json.Marshal(map[string]any{
+    "pluginId":     "notify-center",
+    "actionOrPath": "/api/v1/notify",
+    "contentType":  "application/json",
+    "payload":      string(inner),
+})
+req, _ := http.NewRequest("POST", os.Getenv("LWT_HOST_INTERNAL_URL")+"/api/Plugins/Invoke", bytes.NewReader(outer))
+req.Header.Set("Content-Type", "application/json")
+req.Header.Set("X-LWT-Internal-Secret", os.Getenv("LWT_INTERNAL_SECRET"))
+resp, err := http.DefaultClient.Do(req)</pre>
+        </div>
+        <div class="code-wrap">
+          <button class="copy-btn" onclick="copyCode('codeNode')">复制 Node.js</button>
+          <pre id="codeNode" class="code">const inner = JSON.stringify({
+  title: '服务异常',
+  body: '探测连续失败 3 次',
+  severity: 'error',
+  channels: ['user-notifications'],
+});
+await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-LWT-Internal-Secret': process.env.LWT_INTERNAL_SECRET,
+  },
+  body: JSON.stringify({
+    pluginId: 'notify-center',
+    actionOrPath: '/api/v1/notify',
+    contentType: 'application/json',
+    payload: inner,
+  }),
+});</pre>
+        </div>
+        <div class="code-wrap">
+          <button class="copy-btn" onclick="copyCode('codeCurl')">复制 curl</button>
+          <pre id="codeCurl" class="code">curl -X POST "${LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke" \
+  -H "Content-Type: application/json" \
+  -H "X-LWT-Internal-Secret: ${LWT_INTERNAL_SECRET}" \
+  -d '{"pluginId":"notify-center","actionOrPath":"/api/v1/notify","contentType":"application/json","payload":"{\"title\":\"测试\",\"body\":\"hello\",\"severity\":\"info\",\"channels\":[\"user-notifications\"]}"}'</pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:6px">3. 方式二：工作流（Workflow）notify 步骤</div>
+        <div class="muted">直接把步骤 <span class="mono">activityType</span> 设为 <span class="mono">notify</span>（无需配置 allowedCallers）：</div>
+        <div class="code-wrap">
+          <button class="copy-btn" onclick="copyCode('codeWf')">复制</button>
+          <pre id="codeWf" class="code">{
+  "activityType": "notify",
+  "parameters": {
+    "title": "定时任务完成",
+    "body": "所有步骤已执行完毕",
+    "severity": "info",
+    "tags": "workflow,ops",
+    "channels": "user-notifications",
+    "dedupeKey": "wf-done-001"
+  }
+}</pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:6px">4. 方式三：MCP / AI Agent（/mcp）</div>
+        <div class="muted">使用具备 <span class="mono">AllowPlugins</span> 权限的 API Key，可调用：<span class="mono">notify_send</span>、<span class="mono">notify_inbox_list</span>、<span class="mono">notify_inbox_ack</span>、<span class="mono">notify_channel_test</span>。</div>
+        <div class="code-wrap">
+          <button class="copy-btn" onclick="copyCode('codeMcp')">复制</button>
+          <pre id="codeMcp" class="code">{
+  "name": "notify_send",
+  "arguments": {
+    "title": "巡检报告",
+    "body": "一切正常",
+    "severity": "info",
+    "channels": ["user-notifications"]
+  }
+}</pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:6px">5. 方式四：外部脚本 / 移动端 Pull 收件箱</div>
+        <table class="spec">
+          <thead><tr><th>接口</th><th>方法</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">/plugins/notify-center/api/v1/notify</td><td>POST</td><td>发送通知（支持 <span class="mono">?wait=true</span> 同步返回与 <span class="mono">Idempotency-Key</span> 头去重）</td></tr>
+            <tr><td class="mono">/plugins/notify-center/api/v1/inbox</td><td>GET</td><td>Pull 游标拉取（<span class="mono">cursor</span>、<span class="mono">limit</span>、<span class="mono">unreadOnly</span>、<span class="mono">severity</span>、<span class="mono">tag</span>）</td></tr>
+            <tr><td class="mono">/plugins/notify-center/api/v1/inbox/ack</td><td>POST</td><td>批量确认 <span class="mono">{"ids":["..."],"action":"read|unread|archive"}</span></td></tr>
+            <tr><td class="mono">/plugins/notify-center/api/v1/stream</td><td>GET</td><td>SSE 实时流（<span class="mono">event: notification</span> / 25s 心跳）</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:6px">6. 字段与加密配置要点</div>
+        <table class="spec">
+          <thead><tr><th>字段</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">title / body</td><td>标题与正文（正文上限 64KB，至少填一项）</td></tr>
+            <tr><td class="mono">severity</td><td><span class="mono">info</span> | <span class="mono">warn</span> | <span class="mono">error</span> | <span class="mono">critical</span></td></tr>
+            <tr><td class="mono">channels / tags</td><td>指定渠道 ID；不传 <span class="mono">channels</span> 时按 <span class="mono">tags</span> 匹配；都不传则扇出到所有启用且等级达标渠道</td></tr>
+            <tr><td class="mono">dedupeKey</td><td>幂等防重键（5 分钟滑动窗口，也可用 <span class="mono">Idempotency-Key</span> 请求头）</td></tr>
+            <tr><td class="mono">SharedEnvProfiles v2</td><td>渠道凭据统一写入插件中心「共享环境」<span class="mono">notify-default</span>（AES-256-GCM 加密，授权 <span class="mono">notify-center</span>），渠道中用 <span class="mono">envSecretKeys</span> 引用</td></tr>
+            <tr><td class="mono">{{.Body | json}}</td><td>自定义 Webhook <span class="mono">bodyTemplate</span> 建议使用 <span class="mono">| json</span> 过滤器转义双引号与换行，避免拼出非法 JSON</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
   </main>
 
   <div id="toast" class="toast"></div>
@@ -190,8 +325,27 @@
       toastTimer = setTimeout(() => el.style.display = 'none', 2800);
     }
 
+    function copyCode(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const text = el.textContent || '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast('已复制代码片段')).catch(() => fallbackCopy(text));
+      } else {
+        fallbackCopy(text);
+      }
+    }
+    function fallbackCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); showToast('已复制代码片段'); } catch { showToast('复制失败，请手动选中复制'); }
+      ta.remove();
+    }
+
     function switchTab(name) {
-      ['inbox','channels','deliveries','send'].forEach(t => {
+      ['inbox','channels','deliveries','send','guide'].forEach(t => {
         document.getElementById('view' + t[0].toUpperCase() + t.slice(1)).style.display = t === name ? '' : 'none';
         document.getElementById('tab' + t[0].toUpperCase() + t.slice(1)).classList.toggle('active', t === name);
       });
