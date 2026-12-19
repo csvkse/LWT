@@ -117,7 +117,16 @@ func (a *HTTPAdapter) buildRequest(ctx context.Context, ch model.ChannelConfig, 
 			}
 		}
 		if tplStr := strings.TrimSpace(ch.Settings["bodyTemplate"]); tplStr != "" {
-			tpl, parseErr := template.New("body").Parse(tplStr)
+			funcMap := template.FuncMap{
+				"json": func(v any) (string, error) {
+					b, marshalErr := json.Marshal(v)
+					if marshalErr != nil {
+						return "", marshalErr
+					}
+					return string(b), nil
+				},
+			}
+			tpl, parseErr := template.New("body").Funcs(funcMap).Parse(tplStr)
 			if parseErr != nil {
 				return nil, fmt.Errorf("无效模板: %w", parseErr)
 			}

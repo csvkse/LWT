@@ -295,6 +295,66 @@ func TestMQTT_Loopback_PublishAndSubscribe(t *testing.T) {
 	}
 }
 
+func TestWebhook_BodyTemplate_JsonEscape(t *testing.T) {
+	var receivedBody []byte
+	var receivedKey string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedKey = r.Header.Get("X-Api-Key")
+		receivedBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mock.Close()
+
+	t.Setenv("TEST_USER_NOTIF_KEY", "unit-key-value-999")
+	srv, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	defer srv.Stop()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	tpl := `{"title":{{.Title | json}},"body":{{.Body | json}},"severity":{{.Severity | json}}}`
+	chBody, _ := json.Marshal(map[string]any{
+		"type":            "webhook",
+		"name":            "JSON Escaped",
+		"allowPrivateNet": true,
+		"settings": map[string]string{
+			"url":          mock.URL,
+			"method":       "POST",
+			"authHeader":   "X-Api-Key",
+			"bodyTemplate": tpl,
+		},
+		"envSecretKeys": map[string]string{"token": "TEST_USER_NOTIF_KEY"},
+	})
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/wh-json", bytes.NewReader(chBody))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := http.DefaultClient.Do(req)
+	resp.Body.Close()
+
+	nPayload, _ := json.Marshal(map[string]any{
+		"title":    `Quote "test"`,
+		"body":     "line1\nline2 \"quoted\"",
+		"severity": "warn",
+		"channels": []string{"wh-json"},
+	})
+	nResp, _ := http.Post(ts.URL+"/api/v1/notify?wait=true", "application/json", bytes.NewReader(nPayload))
+	nResp.Body.Close()
+
+	if receivedKey != "unit-key-value-999" {
+		t.Fatalf("expected X-Api-Key from env var, got %q", receivedKey)
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal(receivedBody, &parsed); err != nil {
+		t.Fatalf("rendered body is not valid JSON: %s (%v)", string(receivedBody), err)
+	}
+	if parsed["title"] != `Quote "test"` || parsed["body"] != "line1\nline2 \"quoted\"" {
+		t.Fatalf("unexpected decoded fields: %+v", parsed)
+	}
+}
+
 func readRemLen(r *bufio.Reader) int {
 	mult, val := 1, 0
 	for {
