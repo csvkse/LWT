@@ -225,6 +225,17 @@ export default defineComponent({
 
     function handleBack() {
       const id = pluginId.value;
+      if (id) {
+        floatDrag.endDrag?.();
+        if (entry.value) updateEntry(id, { dragging: false });
+        minimizeEntry(id);
+      }
+      router.push('/plugins');
+    }
+
+    function handleClose() {
+      const id = pluginId.value;
+      floatDrag.endDrag?.();
       if (id) closeTrayEntry(id);
       router.push('/plugins');
     }
@@ -394,7 +405,7 @@ export default defineComponent({
       onFloatPointerUp: floatDrag.onPointerUp,
       onFloatClickCapture: floatDrag.onClickCapture,
       stateLabel, stateDotClass, loadedPluginId,
-      handleBack, handleMinimizeToTray, handleConfig, handleConfigSaved,
+      handleBack, handleClose, handleMinimizeToTray, handleConfig, handleConfigSaved,
       handleReload, handleOpenTab, toggleCollapsed, applyEnhance,
       switchToConsole, switchToWorkbench,
     };
@@ -404,7 +415,7 @@ export default defineComponent({
       :style="workbenchPaletteStyle" :data-workbench-color="colorPreset" role="region" aria-label="应用工作台">
       <header v-if="!collapsed" class="h-11 shrink-0 px-2 sm:px-2.5 flex items-center justify-between gap-1.5 sm:gap-2 bg-surface-1 border-b border-line-subtle/70 pointer-events-auto transition-colors duration-200">
         <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-          <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0" title="返回插件中心" aria-label="返回插件中心" @click="handleBack()">
+          <button type="button" data-testid="workbench-back-plugins" class="btn btn-ghost btn-xs p-1 sm:px-2 text-fg-secondary hover:text-action-soft flex items-center gap-1 shrink-0" title="最小化到托盘并返回插件中心" aria-label="最小化到托盘并返回插件中心" @click="handleBack()">
             <AppIcon name="back" :size="14" /><span class="hidden sm:inline whitespace-nowrap">插件中心</span>
           </button>
           <span class="hidden sm:block w-px h-3.5 bg-line-subtle/80 shrink-0" aria-hidden="true"></span>
@@ -452,8 +463,8 @@ export default defineComponent({
           <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
             <AppIcon name="external" :size="14" /><span class="hidden sm:inline whitespace-nowrap">新标签页</span>
           </button>
-          <button type="button" data-testid="workbench-minimize-tray" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="最小化到托盘（保留运行状态）" aria-label="最小化到托盘" @click="handleMinimizeToTray()">
-            <AppIcon name="tray" :size="14" /><span class="hidden sm:inline whitespace-nowrap">最小化到托盘</span>
+          <button type="button" data-testid="workbench-close" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-danger shrink-0" title="关闭工作台（不保留后台运行状态）" aria-label="关闭工作台" @click="handleClose()">
+            <AppIcon name="close" :size="14" /><span class="hidden sm:inline whitespace-nowrap">关闭</span>
           </button>
           <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-fg-primary shrink-0" title="收起工具条 (全屏沉浸)" aria-label="收起工具条" @click="toggleCollapsed()">
             <AppIcon name="minimize" :size="14" /><span class="hidden sm:inline whitespace-nowrap">收起</span>
@@ -482,7 +493,7 @@ export default defineComponent({
           <AppIcon name="maximize" :size="14" /><span class="whitespace-nowrap">展开</span>
         </button>
         <span class="w-px h-3.5 bg-line-subtle/80 shrink-0" aria-hidden="true"></span>
-        <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="返回插件中心" aria-label="返回插件中心" @click="handleBack()">
+        <button type="button" data-testid="workbench-collapsed-back-plugins" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="最小化到托盘并返回插件中心" aria-label="最小化到托盘并返回插件中心" @click="handleBack()">
           <AppIcon name="back" :size="14" />
         </button>
         <button v-if="hasWorkbench && isWorkbenchPane" type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="切换到控制台" aria-label="切换到控制台" @click="switchToConsole()">
@@ -497,8 +508,8 @@ export default defineComponent({
         <button type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="在新标签页中打开" aria-label="在新标签页中打开" @click="handleOpenTab()">
           <AppIcon name="external" :size="14" />
         </button>
-        <button type="button" data-testid="workbench-collapsed-minimize-tray" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="最小化到托盘" aria-label="最小化到托盘" @click="handleMinimizeToTray()">
-          <AppIcon name="tray" :size="14" />
+        <button type="button" data-testid="workbench-collapsed-close" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-danger rounded-full shrink-0" title="关闭工作台" aria-label="关闭工作台" @click="handleClose()">
+          <AppIcon name="close" :size="14" />
         </button>
       </div>
 
@@ -514,7 +525,7 @@ export default defineComponent({
           <div class="flex items-center gap-2">
             <button v-if="iframeLoadError || loadError" type="button" class="btn btn-secondary btn-xs" @click="handleReload()">重试</button>
             <button v-if="isWorkbenchPane && consoleUrl" type="button" class="btn btn-secondary btn-xs" @click="switchToConsole()">切换到控制台</button>
-            <button v-else type="button" class="btn btn-secondary btn-xs" @click="handleBack()">返回插件中心</button>
+            <button v-else type="button" class="btn btn-secondary btn-xs" @click="handleClose()">返回插件中心</button>
           </div>
         </div>
       </div>

@@ -210,8 +210,9 @@ export default defineComponent({
       const path = details.data?.workingDirectory;
       if (!details.ok) return;
       if (!path) { toast.info('当前目录尚未确认，请等待本地 shell 返回提示符'); return; }
-      const result = await http(API.files.list, { method: 'GET', params: { path } });
-      if (result.ok) router.push({ path: '/files', query: { path: result.data.path } });
+      const target = normalizeTerminalTarget(activeTab.value?.target || details.data?.target || 'container');
+      const result = await http(API.files.list, { method: 'GET', params: { path, target } });
+      if (result.ok) router.push({ path: '/files', query: { path: result.data.path, target } });
       else toast.error(result.message || '目录无法访问');
     }
 
@@ -1025,6 +1026,17 @@ export default defineComponent({
           >{{ isFullscreen ? '还原' : '全屏' }}</button>
           <button
             type="button"
+            class="btn btn-xs hit-target shrink-0 inline-flex items-center gap-1 whitespace-nowrap"
+            data-testid="terminal-switch-files-mobile"
+            :disabled="!activeTab || !activeTab.currentWorkingDirectory"
+            :title="activeTab && activeTab.currentWorkingDirectory ? '在文件管理打开：' + activeTab.currentWorkingDirectory : '当前目录尚未确认，请等待提示符'"
+            aria-label="在文件管理打开当前目录"
+            @click="openCurrentDirectory()"
+          >
+            <AppIcon name="folder" :size="14" />
+          </button>
+          <button
+            type="button"
             data-testid="terminal-mobile-tools-toggle"
             class="btn btn-xs shrink-0 whitespace-nowrap flex items-center gap-1"
             :class="{ 'btn-primary': showMobileTools }"
@@ -1043,9 +1055,21 @@ export default defineComponent({
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="clearOutput()" title="清屏">清屏</button>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" :disabled="!activeTab" @click="reconnectCurrent()" title="接回同一个终端会话">重连</button>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="showBackground = !showBackground; refreshSessions(true)">后台终端 ({{ backgroundSessions.length }})</button>
-          <button v-if="activeTab && activeTab.currentWorkingDirectory" type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="openCurrentDirectory()" :title="activeTab.currentWorkingDirectory">打开当前目录</button>
           <button v-if="activeTab && activeTab.sessionId" type="button" class="btn btn-xs btn-danger shrink-0 whitespace-nowrap" @click="endSession(activeTab.sessionId, activeTab.id)">结束会话</button>
           <button v-if="activeTab && activeTab.isConnected" type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="closeTab(activeTab.id)">仅断开</button>
+          <span class="hidden sm:block w-px h-5 bg-line-subtle/70 shrink-0" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="btn btn-xs hit-target shrink-0 inline-flex items-center gap-1 whitespace-nowrap"
+            data-testid="terminal-switch-files"
+            :disabled="!activeTab || !activeTab.currentWorkingDirectory"
+            :title="activeTab && activeTab.currentWorkingDirectory ? '在文件管理打开：' + activeTab.currentWorkingDirectory : '当前目录尚未确认，请等待提示符'"
+            aria-label="在文件管理打开当前目录"
+            @click="openCurrentDirectory()"
+          >
+            <AppIcon name="folder" :size="13" />
+            <span>文件</span>
+          </button>
         </div>
       </div>
 
@@ -1057,7 +1081,6 @@ export default defineComponent({
           <button type="button" class="btn btn-xs" @click="clearOutput(); showMobileTools = false">清屏</button>
           <button type="button" class="btn btn-xs" :disabled="!activeTab" @click="reconnectCurrent(); showMobileTools = false">重连</button>
           <button type="button" class="btn btn-xs" @click="showBackground = !showBackground; refreshSessions(true); showMobileTools = false">后台 ({{ backgroundSessions.length }})</button>
-          <button v-if="activeTab && activeTab.currentWorkingDirectory" type="button" class="btn btn-xs" @click="openCurrentDirectory(); showMobileTools = false">当前目录</button>
           <button v-if="activeTab && activeTab.isConnected" type="button" class="btn btn-xs" @click="closeTab(activeTab.id); showMobileTools = false">仅断开</button>
           <button v-if="activeTab && activeTab.sessionId" type="button" class="btn btn-xs btn-danger" @click="endSession(activeTab.sessionId, activeTab.id); showMobileTools = false">结束会话</button>
         </div>

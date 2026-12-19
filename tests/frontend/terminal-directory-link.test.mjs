@@ -112,3 +112,41 @@ test('TLINK-05: FilesTerminalSwitcher 双向携带 cwd/target，切终端带递�
   assert.match(source, /query\.path = normalizeTerminalPath\(dir\)/);
   assert.match(source, /query\.target = normalizeTerminalTarget\(target\)/);
 });
+
+test('TLINK-06: 文件管理与终端工具栏互跳按钮统一锚定右侧、常驻且透传 target', () => {
+  const filesView = fs.readFileSync(path.join(appRoot, 'views/FilesView.js'), 'utf8');
+  const terminalView = fs.readFileSync(path.join(appRoot, 'views/TerminalView.js'), 'utf8');
+
+  // 桌面端：互跳按钮位于各自主操作组最右端（在打包/上传/仅断开之后，带竖线分隔）
+  const filesDesktopBar = filesView.match(/<div class="flex flex-wrap items-center gap-1\.5 min-w-0">([\s\S]*?)<\/div>/);
+  assert.ok(filesDesktopBar, 'FilesView 应存在桌面主操作按钮组');
+  assert.ok(
+    filesDesktopBar[1].indexOf('data-testid="files-switch-terminal"') > filesDesktopBar[1].indexOf('triggerUpload()'),
+    'FilesView 终端按钮应位于上传按钮最右侧',
+  );
+
+  const termDesktopBar = terminalView.match(/<!-- 桌面端完整操作按钮组 -->\s*<div class="hidden sm:flex[^"]*">([\s\S]*?)<\/div>/);
+  assert.ok(termDesktopBar, 'TerminalView 应存在桌面主操作按钮组');
+  assert.ok(
+    termDesktopBar[1].indexOf('data-testid="terminal-switch-files"') > termDesktopBar[1].indexOf('closeTab(activeTab.id)'),
+    'TerminalView 文件按钮应位于仅断开按钮最右侧',
+  );
+
+  // 常驻渲染 + disabled（禁止 v-if 引起工具栏跳动）
+  assert.match(termDesktopBar[1], /:disabled="!activeTab \|\| !activeTab\.currentWorkingDirectory"/);
+  assert.doesNotMatch(termDesktopBar[1], /v-if="activeTab && activeTab\.currentWorkingDirectory"/);
+
+  // 移动端：均放在「工具」按钮左侧，一键直达
+  const filesMobileIdx = filesView.indexOf('data-testid="files-switch-terminal-mobile"');
+  const filesMobileToolsIdx = filesView.indexOf('aria-controls="files-mobile-tools"');
+  assert.ok(filesMobileIdx > 0 && filesMobileIdx < filesMobileToolsIdx, 'FilesView 移动端互跳按钮应在工具按钮左侧');
+
+  const termMobileIdx = terminalView.indexOf('data-testid="terminal-switch-files-mobile"');
+  const termMobileToolsIdx = terminalView.indexOf('data-testid="terminal-mobile-tools-toggle"');
+  assert.ok(termMobileIdx > 0 && termMobileIdx < termMobileToolsIdx, 'TerminalView 移动端互跳按钮应在工具按钮左侧');
+
+  // TerminalView openCurrentDirectory 必须透传 target
+  assert.match(terminalView, /async function openCurrentDirectory\(\)[\s\S]*?const target = normalizeTerminalTarget\(/);
+  assert.match(terminalView, /async function openCurrentDirectory\(\)[\s\S]*?params: \{ path, target \}/);
+  assert.match(terminalView, /async function openCurrentDirectory\(\)[\s\S]*?query: \{ path: result\.data\.path, target \}/);
+});
