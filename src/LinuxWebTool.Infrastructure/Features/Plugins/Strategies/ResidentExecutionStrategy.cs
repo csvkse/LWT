@@ -17,6 +17,10 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
     private readonly ConcurrentDictionary<string, Process> _processes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _internalSecrets = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _startedAtUtc = new(StringComparer.OrdinalIgnoreCase);
+    private LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber? _secretScrubber;
+
+    public void SetSecretScrubber(LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber? scrubber)
+        => _secretScrubber = scrubber;
 
     public int? GetProcessId(string pluginId)
     {
@@ -383,14 +387,16 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
             {
                 if (!string.IsNullOrEmpty(e.Data))
                 {
-                    ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [STDOUT] {e.Data}");
+                    var safe = _secretScrubber is null ? e.Data : _secretScrubber.Scrub(e.Data);
+                    ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [STDOUT] {safe}");
                 }
             };
             proc.ErrorDataReceived += (_, e) =>
             {
                 if (!string.IsNullOrEmpty(e.Data))
                 {
-                    ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [STDERR] {e.Data}");
+                    var safe = _secretScrubber is null ? e.Data : _secretScrubber.Scrub(e.Data);
+                    ringBuffer.Append($"[{DateTime.Now:HH:mm:ss}] [STDERR] {safe}");
                 }
             };
 

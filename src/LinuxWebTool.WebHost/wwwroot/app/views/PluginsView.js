@@ -45,6 +45,7 @@ import PluginCreateModal from '../components/plugins/PluginCreateModal.js';
 import PluginInstallGuideModal from '../components/plugins/PluginInstallGuideModal.js';
 import PluginPortSwitchModal from '../components/plugins/PluginPortSwitchModal.js';
 import PluginInvokeDrawer from '../components/plugins/PluginInvokeDrawer.js';
+import PluginEnvProfilesDrawer from '../components/plugins/PluginEnvProfilesDrawer.js';
 import PluginInspectorSheet from '../components/plugins/PluginInspectorSheet.js';
 import AppIcon from '../components/AppIcon.js';
 import Fab from '../components/Fab.js';
@@ -67,6 +68,7 @@ export default defineComponent({
     PluginInstallGuideModal,
     PluginPortSwitchModal,
     PluginInvokeDrawer,
+    PluginEnvProfilesDrawer,
     PluginInspectorSheet, },
   setup() {
     const router = useRouter();
@@ -213,6 +215,12 @@ export default defineComponent({
     const showGuideModal = ref(false);
     const showPortSwitchModal = ref(false);
     const showInvokeDrawer = ref(false);
+    const showEnvProfilesDrawer = ref(false);
+    const envProfilesInitialName = ref('');
+    const openEnvProfilesDrawer = (name = '') => {
+      envProfilesInitialName.value = typeof name === 'string' ? name : '';
+      showEnvProfilesDrawer.value = true;
+    };
     const showInspector = ref(false);
     const inspectorId = ref('');
     const showArchiveCenter = ref(false);
@@ -837,6 +845,9 @@ export default defineComponent({
       showGuideModal,
       showPortSwitchModal,
       showInvokeDrawer,
+      showEnvProfilesDrawer,
+      envProfilesInitialName,
+      openEnvProfilesDrawer,
       showInspector,
       inspectorPlugin,
       showArchiveCenter,
@@ -1280,6 +1291,15 @@ export default defineComponent({
             >
               <span><AppIcon name="box" :size="14" /></span>
               <span>归档中心 ({{ archivedPlugins.length }})</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs flex items-center gap-1 shrink-0 whitespace-nowrap"
+              title="管理跨插件共享环境变量与加密密钥 (SharedEnvProfiles v2)"
+              @click="openEnvProfilesDrawer('')"
+            >
+              <span><AppIcon name="key" :size="14" /></span>
+              <span>共享环境</span>
             </button>
             <button
               type="button"
@@ -1759,6 +1779,15 @@ export default defineComponent({
         @close="showInvokeDrawer = false"
       />
 
+      <!-- 平台级共享环境变量与加密密钥管理抽屉 -->
+      <PluginEnvProfilesDrawer
+        :show="showEnvProfilesDrawer"
+        :plugins="plugins"
+        :initial-profile="envProfilesInitialName"
+        @close="showEnvProfilesDrawer = false"
+        @changed="loadPlugins()"
+      />
+
       <!-- 个性化样式/分组定制弹窗 -->
       <PluginCustomizeModal
         :show="showCustomizeModal"
@@ -1938,6 +1967,7 @@ export default defineComponent({
         @open-code="openCode($event)"
         @open-kv="openKv($event)"
         @open-invoke="openInvokeDrawer($event)"
+        @open-env-profiles="openEnvProfilesDrawer($event)"
         @open-customize="openCustomize($event)"
         @open-port-switch="openPortSwitch($event)"
         @open-workbench="openWorkbench($event)"

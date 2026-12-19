@@ -100,4 +100,53 @@ public sealed partial class PluginsMcpToolProvider
         "required": ["plugin_id"]
     }
     """);
+
+    private static readonly JsonElement NotifySendSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "title": { "type": "string", "description": "通知标题" },
+            "body": { "type": "string", "description": "通知正文" },
+            "severity": { "type": "string", "description": "等级：info | warn | error | critical", "enum": ["info", "warn", "error", "critical"] },
+            "tags": { "type": "array", "items": { "type": "string" }, "description": "路由标签（可选）" },
+            "channels": { "type": "array", "items": { "type": "string" }, "description": "指定渠道 ID（可选）" },
+            "dedupe_key": { "type": "string", "description": "幂等防重键（可选）" },
+            "wait": { "type": "boolean", "description": "是否同步等待渠道投递结果" }
+        },
+        "required": ["body"]
+    }
+    """);
+
+    private static readonly JsonElement NotifyInboxListSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "limit": { "type": "integer", "description": "返回条数（1~200，默认 20）" },
+            "unread_only": { "type": "boolean", "description": "仅返回未读消息" },
+            "cursor": { "type": "string", "description": "分页游标（可选）" },
+            "severity": { "type": "string", "description": "按等级过滤（可选）" }
+        }
+    }
+    """);
+
+    private static readonly JsonElement NotifyInboxAckSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "ids": { "type": "array", "items": { "type": "string" }, "description": "通知 ID 列表" },
+            "action": { "type": "string", "description": "read | unread | archive", "enum": ["read", "unread", "archive"] }
+        },
+        "required": ["ids"]
+    }
+    """);
+
+    private static readonly JsonElement NotifyChannelTestSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "channel_id": { "type": "string", "description": "要测试的渠道 ID" }
+        },
+        "required": ["channel_id"]
+    }
+    """);
 }

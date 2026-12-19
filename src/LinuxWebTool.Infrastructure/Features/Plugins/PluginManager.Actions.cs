@@ -65,6 +65,7 @@ public sealed partial class PluginManager
         }
 
         var effectiveRequest = request with { Action = effectiveAction };
+        manifest = await ApplySharedEnvToManifestAsync(manifest, recordRevision: false, ct).ConfigureAwait(false);
         var strategy = GetStrategy(manifest.Profile);
         var pipeline = Supervisor.PluginResiliencePipeline.GetOrCreate(manifest.Id);
 

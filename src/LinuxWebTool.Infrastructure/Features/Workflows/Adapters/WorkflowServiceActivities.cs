@@ -277,3 +277,92 @@ public sealed class WorkerServiceActivity(
                policy.Equals("Pause", StringComparison.OrdinalIgnoreCase);
     }
 }
+
+/// <summary>
+/// 工作流统一通知活动 (Activity: notify) —— 通过 IPluginManager.InvokeServiceAsync 调用 notify-center 插件。
+/// </summary>
+public sealed class NotifyCenterActivity(
+    IPluginManager pluginManager,
+    ILogger<NotifyCenterActivity> logger) : IWorkflowActivity
+{
+    public string ActivityType => "notify";
+
+    public async Task<ActivityResult> ExecuteAsync(ActivityExecutionContext context, CancellationToken cancellationToken = default)
+    {
+        var sw = Stopwatch.StartNew();
+        var p = context.Step.Parameters ?? new Dictionary<string, string>();
+        p.TryGetValue("title", out var title);
+        p.TryGetValue("body", out var body);
+        p.TryGetValue("severity", out var severity);
+        p.TryGetValue("tags", out var tagsRaw);
+        p.TryGetValue("channels", out var channelsRaw);
+        p.TryGetValue("dedupeKey", out var dedupeKey);
+
+        if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body))
+        {
+            return new ActivityResult(
+                Status: ExecutionStatus.Failure,
+                ExitCode: -1,
+                Output: string.Empty,
+                ErrorOutput: "notify 步骤缺少必填的 'title' 或 'body' 参数",
+                DurationMs: 0,
+                TimedOut: false);
+        }
+
+        using var ms = new MemoryStream();
+        using (var w = new System.Text.Json.Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            w.WriteString("title", string.IsNullOrWhiteSpace(title) ? context.Step.Name : title);
+            w.WriteString("body", body ?? string.Empty);
+            w.WriteString("severity", string.IsNullOrWhiteSpace(severity) ? "info" : severity);
+            w.WriteString("source", "workflow:" + context.WorkflowId.ToString("N")[..8]);
+            if (!string.IsNullOrWhiteSpace(dedupeKey)) w.WriteString("dedupeKey", dedupeKey);
+            WriteCsvArray(w, "tags", tagsRaw);
+            WriteCsvArray(w, "channels", channelsRaw);
+            w.WriteEndObject();
+        }
+
+        try
+        {
+            var resp = await pluginManager.InvokeServiceAsync(new PluginInvokeRequest
+            {
+                PluginId = "notify-center",
+                ActionOrPath = "/api/v1/notify",
+                Payload = Encoding.UTF8.GetString(ms.ToArray()),
+                ContentType = "application/json"
+            }, cancellationToken);
+            sw.Stop();
+            return new ActivityResult(
+                Status: resp.Success ? ExecutionStatus.Success : ExecutionStatus.Failure,
+                ExitCode: resp.StatusCode,
+                Output: resp.Success ? (resp.Output ?? string.Empty) : string.Empty,
+                ErrorOutput: resp.Success ? string.Empty : (resp.Output ?? $"HTTP {resp.StatusCode}"),
+                DurationMs: sw.ElapsedMilliseconds,
+                TimedOut: false);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            logger.LogError(ex, "工作流 notify 步骤执行异常");
+            return new ActivityResult(
+                Status: ExecutionStatus.Failure,
+                ExitCode: -1,
+                Output: string.Empty,
+                ErrorOutput: ex.Message,
+                DurationMs: sw.ElapsedMilliseconds,
+                TimedOut: false);
+        }
+    }
+
+    private static void WriteCsvArray(System.Text.Json.Utf8JsonWriter w, string name, string? csv)
+    {
+        if (string.IsNullOrWhiteSpace(csv)) return;
+        w.WriteStartArray(name);
+        foreach (var part in csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            w.WriteStringValue(part);
+        }
+        w.WriteEndArray();
+    }
+}

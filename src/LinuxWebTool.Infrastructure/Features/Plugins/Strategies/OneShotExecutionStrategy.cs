@@ -13,6 +13,13 @@ public sealed class OneShotExecutionStrategy : IExecutionProfileStrategy
 {
     public PluginProfile Profile => PluginProfile.OneShot;
 
+    private LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber? _secretScrubber;
+
+    public void SetSecretScrubber(LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber? scrubber)
+        => _secretScrubber = scrubber;
+
+    private string Scrub(string? text) => _secretScrubber is null ? (text ?? string.Empty) : _secretScrubber.Scrub(text);
+
     public ValueTask<(bool Success, string? ErrorMessage)> StartAsync(
         PluginManifest manifest,
         string pluginDir,
@@ -228,8 +235,8 @@ public sealed class OneShotExecutionStrategy : IExecutionProfileStrategy
             var stdoutTask = p.StandardOutput.ReadToEndAsync(ct);
             var stderrTask = p.StandardError.ReadToEndAsync(ct);
             await p.WaitForExitAsync(ct);
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
+            var stdout = Scrub(await stdoutTask);
+            var stderr = Scrub(await stderrTask);
 
             if (p.ExitCode == 0)
             {
@@ -298,8 +305,8 @@ public sealed class OneShotExecutionStrategy : IExecutionProfileStrategy
             return new PluginActionResult
             {
                 Status = "failed",
-                Message = $"运行动作异常: {ex.Message}",
-                Error = ex.ToString()
+                Message = Scrub($"运行动作异常: {ex.Message}"),
+                Error = Scrub(ex.ToString())
             };
         }
     }

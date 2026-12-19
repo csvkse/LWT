@@ -1,0 +1,160 @@
+package model
+
+import "time"
+
+const (
+	SeverityInfo     = "info"
+	SeverityWarn     = "warn"
+	SeverityError    = "error"
+	SeverityCritical = "critical"
+)
+
+const (
+	DeliveryPending     = "pending"
+	DeliveryDispatching = "dispatching"
+	DeliveryDelivered   = "delivered"
+	DeliveryRetrying    = "retrying"
+	DeliveryDeadLetter  = "dead_letter"
+	DeliverySkipped     = "skipped"
+)
+
+const (
+	ChannelWebhook  = "webhook"
+	ChannelPushPlus = "pushplus"
+	ChannelBark     = "bark"
+	ChannelNtfy     = "ntfy"
+	ChannelGotify   = "gotify"
+	ChannelWeCom    = "wecom"
+	ChannelDingTalk = "dingtalk"
+	ChannelFeishu   = "feishu"
+	ChannelMQTT     = "mqtt"
+)
+
+func SeverityRank(s string) int {
+	switch s {
+	case SeverityCritical:
+		return 4
+	case SeverityError:
+		return 3
+	case SeverityWarn:
+		return 2
+	case SeverityInfo, "":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func IsValidSeverity(s string) bool {
+	return s == SeverityInfo || s == SeverityWarn || s == SeverityError || s == SeverityCritical
+}
+
+type Notification struct {
+	ID           string         `json:"id"`
+	DedupeKey    string         `json:"dedupeKey,omitempty"`
+	Source       string         `json:"source"`
+	Title        string         `json:"title"`
+	Body         string         `json:"body"`
+	Severity     string         `json:"severity"`
+	Tags         []string       `json:"tags,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
+	IsRead       bool           `json:"isRead"`
+	IsArchived   bool           `json:"isArchived"`
+	CreatedAtUTC time.Time      `json:"createdAtUtc"`
+	AckedAtUTC   *time.Time     `json:"ackedAtUtc,omitempty"`
+}
+
+// ChannelConfig 保存非敏感配置与环境变量引用名；绝不在 API 响应中回显明文凭据。
+type ChannelConfig struct {
+	ID              string            `json:"id"`
+	Type            string            `json:"type"`
+	Name            string            `json:"name"`
+	Enabled         bool              `json:"enabled"`
+	Tags            []string          `json:"tags,omitempty"`
+	MinSeverity     string            `json:"minSeverity,omitempty"`
+	AllowPrivateNet bool              `json:"allowPrivateNet,omitempty"`
+	Settings        map[string]string `json:"settings,omitempty"`
+	// EnvSecretKeys: 逻辑键名 -> 宿主注入的环境变量名（如 {"token": "PUSHPLUS_TOKEN"}）
+	EnvSecretKeys map[string]string `json:"envSecretKeys,omitempty"`
+	// InlineSecrets 只存在于磁盘（0600）与内存，API 响应恒清空并改用 HasInlineSecrets 暴露
+	InlineSecrets    map[string]string `json:"inlineSecrets,omitempty"`
+	HasInlineSecrets map[string]bool   `json:"hasInlineSecrets,omitempty"`
+	RateLimitPerMin  int               `json:"rateLimitPerMin,omitempty"`
+	MaxAttempts      int               `json:"maxAttempts,omitempty"`
+	UpdatedAtUTC     time.Time         `json:"updatedAtUtc"`
+}
+
+func (c ChannelConfig) Redacted() ChannelConfig {
+	out := c
+	if len(c.InlineSecrets) > 0 {
+		flags := make(map[string]bool, len(c.InlineSecrets))
+		for k, v := range c.InlineSecrets {
+			flags[k] = v != ""
+		}
+		out.HasInlineSecrets = flags
+	}
+	out.InlineSecrets = nil
+	return out
+}
+
+type ChannelUpsertRequest struct {
+	ID               string            `json:"id"`
+	Type             string            `json:"type"`
+	Name             string            `json:"name"`
+	Enabled          *bool             `json:"enabled,omitempty"`
+	Tags             []string          `json:"tags,omitempty"`
+	MinSeverity      string            `json:"minSeverity,omitempty"`
+	AllowPrivateNet  bool              `json:"allowPrivateNet,omitempty"`
+	Settings         map[string]string `json:"settings,omitempty"`
+	EnvSecretKeys    map[string]string `json:"envSecretKeys,omitempty"`
+	InlineSecrets    map[string]string `json:"inlineSecrets,omitempty"`
+	KeepInlineSecret bool              `json:"keepInlineSecret,omitempty"`
+	RateLimitPerMin  int               `json:"rateLimitPerMin,omitempty"`
+	MaxAttempts      int               `json:"maxAttempts,omitempty"`
+}
+
+type Delivery struct {
+	ID              string    `json:"id"`
+	NotificationID  string    `json:"notificationId"`
+	ChannelID       string    `json:"channelId"`
+	ChannelType     string    `json:"channelType"`
+	Status          string    `json:"status"`
+	Attempt         int       `json:"attempt"`
+	MaxAttempts     int       `json:"maxAttempts"`
+	NextRetryAtUTC  time.Time `json:"nextRetryAtUtc,omitempty"`
+	LastErrorMasked string    `json:"lastErrorMasked,omitempty"`
+	LastHTTPStatus  int       `json:"lastHttpStatus,omitempty"`
+	UpdatedAtUTC    time.Time `json:"updatedAtUtc"`
+}
+
+type NotifyRequest struct {
+	Title       string         `json:"title"`
+	Body        string         `json:"body"`
+	Severity    string         `json:"severity,omitempty"`
+	Tags        []string       `json:"tags,omitempty"`
+	Channels    []string       `json:"channels,omitempty"`
+	DedupeKey   string         `json:"dedupeKey,omitempty"`
+	Source      string         `json:"source,omitempty"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+	SaveToInbox *bool          `json:"saveToInbox,omitempty"`
+}
+
+type NotifyResponse struct {
+	OK               bool              `json:"ok"`
+	NotificationID   string            `json:"notificationId"`
+	Deduplicated     bool              `json:"deduplicated"`
+	QueuedDeliveries int               `json:"queuedDeliveries"`
+	SkippedReasons   map[string]string `json:"skippedReasons,omitempty"`
+	Deliveries       []Delivery        `json:"deliveries,omitempty"`
+}
+
+type InboxResponse struct {
+	Items       []Notification `json:"items"`
+	NextCursor  string         `json:"nextCursor,omitempty"`
+	UnreadCount int            `json:"unreadCount"`
+}
+
+type InboxAckRequest struct {
+	IDs    []string `json:"ids"`
+	Action string   `json:"action"` // read | unread | archive
+}

@@ -13,8 +13,10 @@ namespace LinuxWebTool.WebHost.Features.Mcp.Engine.Providers;
 public sealed partial class PluginsMcpToolProvider(
     IPluginManager pluginManager,
     IHttpClientFactory httpClientFactory,
-    IOperationLogger operationLogger) : IMcpToolProvider
+    IOperationLogger operationLogger,
+    ISecretScrubber? secretScrubber = null) : IMcpToolProvider
 {
+    private string Scrub(string? text) => secretScrubber is null ? (text ?? string.Empty) : secretScrubber.Scrub(text);
     public string ModuleName => "plugins";
 
     public bool IsPermitted(ApiKeyEntity? callerKey) => callerKey == null || callerKey.AllowPlugins;
@@ -31,7 +33,11 @@ public sealed partial class PluginsMcpToolProvider(
             new McpToolDefinition("plugin_set_enabled", "启用或禁用指定插件（禁用时终止进程、关闭网关并暂停自愈）", PluginSetEnabledSchema),
             new McpToolDefinition("plugin_get_code", "查询插件的代码文件内容与文件目录列表", PluginGetCodeSchema),
             new McpToolDefinition("plugin_edit_code", "在线编辑插件代码/配置文件（自动备份快照）", PluginEditCodeSchema),
-            new McpToolDefinition("plugin_debug_run", "瞬态沙箱调试执行插件动作，捕获实时标准输出、标准错误与耗时", PluginDebugRunSchema)
+            new McpToolDefinition("plugin_debug_run", "瞬态沙箱调试执行插件动作，捕获实时标准输出、标准错误与耗时", PluginDebugRunSchema),
+            new McpToolDefinition("notify_send", "通过 notify-center 插件发送统一通知（写入收件箱并扇出到 PushPlus/HTTP/MQTT 等渠道）", NotifySendSchema),
+            new McpToolDefinition("notify_inbox_list", "拉取 notify-center 收件箱通知列表（支持游标分页与未读过滤）", NotifyInboxListSchema),
+            new McpToolDefinition("notify_inbox_ack", "将 notify-center 收件箱中的通知标记为已读/未读/归档", NotifyInboxAckSchema),
+            new McpToolDefinition("notify_channel_test", "测试 notify-center 中指定通知渠道的连通性", NotifyChannelTestSchema)
         ];
     }
 
@@ -70,6 +76,18 @@ public sealed partial class PluginsMcpToolProvider(
 
             case "plugin_debug_run":
                 return await HandlePluginDebugRunAsync(args);
+
+            case "notify_send":
+                return await HandleNotifySendAsync(args, context);
+
+            case "notify_inbox_list":
+                return await HandleNotifyInboxListAsync(args);
+
+            case "notify_inbox_ack":
+                return await HandleNotifyInboxAckAsync(args, context);
+
+            case "notify_channel_test":
+                return await HandleNotifyChannelTestAsync(args);
 
             default:
                 return null;
@@ -155,12 +173,12 @@ public sealed partial class PluginsMcpToolProvider(
         try
         {
             var resp = await client.SendAsync(req);
-            var content = await resp.Content.ReadAsStringAsync();
+            var content = Scrub(await resp.Content.ReadAsStringAsync());
             return McpToolExecutionResult.Success($"[HTTP {(int)resp.StatusCode} {resp.StatusCode}]\n{content}");
         }
         catch (Exception ex)
         {
-            return McpToolExecutionResult.Error($"调用插件端点失败: {ex.Message}");
+            return McpToolExecutionResult.Error($"调用插件端点失败: {Scrub(ex.Message)}");
         }
     }
 
@@ -188,8 +206,8 @@ public sealed partial class PluginsMcpToolProvider(
             success: res.Status == "succeeded", clientIp: context.ClientIp);
 
         return res.Status == "succeeded"
-            ? McpToolExecutionResult.Success(res.Message ?? "执行成功")
-            : McpToolExecutionResult.Error(res.Error ?? res.Message ?? "执行失败");
+            ? McpToolExecutionResult.Success(Scrub(res.Message ?? "执行成功"))
+            : McpToolExecutionResult.Error(Scrub(res.Error ?? res.Message ?? "执行失败"));
     }
 
     private async Task<McpToolExecutionResult> HandlePluginGetLogsAsync(JsonElement args)
@@ -205,7 +223,7 @@ public sealed partial class PluginsMcpToolProvider(
 
         var sb = new StringBuilder();
         sb.AppendLine($"=== 插件 [{pluginId}] 最近 {lines.Count} 行日志 ===");
-        foreach (var l in lines) sb.AppendLine(l);
+        foreach (var l in lines) sb.AppendLine(Scrub(l));
         return McpToolExecutionResult.Success(sb.ToString().TrimEnd());
     }
 

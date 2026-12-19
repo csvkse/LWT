@@ -21,6 +21,8 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
     private readonly ILogger<PluginManager>? _logger;
     private readonly bool _suppressAutoStart;
     private readonly PluginPreferenceStore? _preferenceStore;
+    private readonly LinuxWebTool.Infrastructure.Features.RemoteHost.Security.HostCredentialProtector? _credentialProtector;
+    private readonly LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber? _secretScrubber;
     private readonly ConcurrentDictionary<PluginRuntime, IRuntimeAdapter> _adapters = new();
     private readonly ConcurrentDictionary<string, PluginStateMachine> _stateMachines = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, PluginProcessRingBuffer> _logBuffers = new(StringComparer.OrdinalIgnoreCase);
@@ -67,7 +69,14 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
     /// <summary>
     /// 插件根目录可显式注入（<c>Plugins:Root</c>）。未显式传入时回退到 <c>{baseDir}/data/plugins</c>。
     /// </summary>
-    public PluginManager(string baseDir, string? pluginsRoot, ILogger<PluginManager>? logger = null, bool suppressAutoStart = false, PluginPreferenceStore? preferenceStore = null)
+    public PluginManager(
+        string baseDir,
+        string? pluginsRoot,
+        ILogger<PluginManager>? logger = null,
+        bool suppressAutoStart = false,
+        PluginPreferenceStore? preferenceStore = null,
+        LinuxWebTool.Infrastructure.Features.RemoteHost.Security.HostCredentialProtector? credentialProtector = null,
+        LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber? secretScrubber = null)
     {
         _pluginsRoot = string.IsNullOrWhiteSpace(pluginsRoot)
             ? Path.Combine(baseDir, "data", "plugins")
@@ -75,6 +84,11 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         _logger = logger;
         _suppressAutoStart = suppressAutoStart;
         _preferenceStore = preferenceStore;
+        _credentialProtector = credentialProtector;
+        _secretScrubber = secretScrubber;
+
+        _residentStrategy.SetSecretScrubber(secretScrubber);
+        _oneShotStrategy.SetSecretScrubber(secretScrubber);
 
         RegisterAdapter(new NodeRuntimeAdapter());
         RegisterAdapter(new PythonRuntimeAdapter());
@@ -193,9 +207,9 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         var ringBuffer = GetOrCreateLogBuffer(id);
         var strategy = GetStrategy(manifest.Profile);
 
-        // Phase 3：共享环境配置集只读注入。优先级低于 manifest.Environment（显式声明）
-        // 与平台保留键，故这里先铺共享值、再由清单声明覆盖。
-        manifest = ApplySharedEnvToManifest(manifest);
+        // Phase 3 / v2：共享环境配置集受控注入（AES-256-GCM 解密 + allowedPlugins ACL）。
+        // 优先级低于 manifest.Environment（显式声明）与平台保留键。
+        manifest = await ApplySharedEnvToManifestAsync(manifest, recordRevision: true, ct).ConfigureAwait(false);
 
         // 清理人工停止标记
         var manualStopFlag = Path.Combine(dir, ".manual_stop");

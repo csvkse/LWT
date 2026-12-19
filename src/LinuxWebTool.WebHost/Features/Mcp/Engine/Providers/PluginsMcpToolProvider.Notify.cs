@@ -1,0 +1,151 @@
+using System.Text;
+using System.Text.Json;
+using LinuxWebTool.Contracts.Features.Mcp.Contracts;
+using LinuxWebTool.Contracts.Features.Plugins.Contracts;
+
+namespace LinuxWebTool.WebHost.Features.Mcp.Engine.Providers;
+
+public sealed partial class PluginsMcpToolProvider
+{
+    private const string NotifyPluginId = "notify-center";
+
+    private async Task<McpToolExecutionResult> CallNotifyCenterAsync(
+        HttpMethod method,
+        string pathAndQuery,
+        string? jsonBody = null)
+    {
+        var plugin = await pluginManager.GetByIdAsync(NotifyPluginId);
+        if (plugin is null || plugin.State != PluginState.Running || !plugin.AllocatedPort.HasValue)
+        {
+            return McpToolExecutionResult.Error(
+                $"插件 '{NotifyPluginId}' 未运行或未分配端口（当前状态: {plugin?.State.ToString() ?? "未安装"}）");
+        }
+
+        var client = httpClientFactory.CreateClient();
+        var uri = $"http://127.0.0.1:{plugin.AllocatedPort.Value}/{pathAndQuery.TrimStart('/')}";
+        using var req = new HttpRequestMessage(method, uri);
+        req.Headers.TryAddWithoutValidation("X-LWT-Caller-Plugin", "mcp");
+        if (!string.IsNullOrEmpty(jsonBody))
+        {
+            req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+        }
+
+        try
+        {
+            using var resp = await client.SendAsync(req);
+            var text = Scrub(await resp.Content.ReadAsStringAsync());
+            return resp.IsSuccessStatusCode
+                ? McpToolExecutionResult.Success(text)
+                : McpToolExecutionResult.Error($"[HTTP {(int)resp.StatusCode}] {text}");
+        }
+        catch (Exception ex)
+        {
+            return McpToolExecutionResult.Error($"调用 notify-center 失败: {Scrub(ex.Message)}");
+        }
+    }
+
+    private async Task<McpToolExecutionResult> HandleNotifySendAsync(JsonElement args, McpRequestContext context)
+    {
+        if (!args.TryGetProperty("body", out var bodyProp) || string.IsNullOrWhiteSpace(bodyProp.GetString()))
+        {
+            return McpToolExecutionResult.Error("缺少 body 参数");
+        }
+
+        var wait = args.TryGetProperty("wait", out var wProp) && wProp.ValueKind == JsonValueKind.True;
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            w.WriteString("title", args.TryGetProperty("title", out var t) ? t.GetString() ?? "LWT 通知" : "LWT 通知");
+            w.WriteString("body", bodyProp.GetString());
+            if (args.TryGetProperty("severity", out var sev) && sev.ValueKind == JsonValueKind.String)
+                w.WriteString("severity", sev.GetString());
+            if (args.TryGetProperty("dedupe_key", out var dk) && dk.ValueKind == JsonValueKind.String)
+                w.WriteString("dedupeKey", dk.GetString());
+            WriteStringArrayIfPresent(w, args, "tags", "tags");
+            WriteStringArrayIfPresent(w, args, "channels", "channels");
+            w.WriteString("source", "mcp");
+            w.WriteEndObject();
+        }
+
+        var res = await CallNotifyCenterAsync(
+            HttpMethod.Post,
+            wait ? "api/v1/notify?wait=true" : "api/v1/notify",
+            Encoding.UTF8.GetString(ms.ToArray()));
+
+        await operationLogger.LogAsync(
+            "MCP 发送通知", "通知中心", NotifyPluginId,
+            $"成功: {!res.IsError}",
+            success: !res.IsError, clientIp: context.ClientIp);
+        return res;
+    }
+
+    private Task<McpToolExecutionResult> HandleNotifyInboxListAsync(JsonElement args)
+    {
+        var qs = new List<string>();
+        if (args.TryGetProperty("limit", out var l) && l.TryGetInt32(out var lim))
+            qs.Add($"limit={Math.Clamp(lim, 1, 200)}");
+        if (args.TryGetProperty("unread_only", out var u) && u.ValueKind == JsonValueKind.True)
+            qs.Add("unreadOnly=true");
+        if (args.TryGetProperty("cursor", out var c) && c.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(c.GetString()))
+            qs.Add($"cursor={Uri.EscapeDataString(c.GetString()!)}");
+        if (args.TryGetProperty("severity", out var s) && s.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(s.GetString()))
+            qs.Add($"severity={Uri.EscapeDataString(s.GetString()!)}");
+
+        var path = qs.Count > 0 ? $"api/v1/inbox?{string.Join('&', qs)}" : "api/v1/inbox";
+        return CallNotifyCenterAsync(HttpMethod.Get, path);
+    }
+
+    private async Task<McpToolExecutionResult> HandleNotifyInboxAckAsync(JsonElement args, McpRequestContext context)
+    {
+        if (!args.TryGetProperty("ids", out var idsProp) || idsProp.ValueKind != JsonValueKind.Array)
+        {
+            return McpToolExecutionResult.Error("缺少 ids 数组参数");
+        }
+
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            WriteStringArrayIfPresent(w, args, "ids", "ids");
+            w.WriteString("action", args.TryGetProperty("action", out var a) ? a.GetString() ?? "read" : "read");
+            w.WriteEndObject();
+        }
+
+        var res = await CallNotifyCenterAsync(HttpMethod.Post, "api/v1/inbox/ack", Encoding.UTF8.GetString(ms.ToArray()));
+        await operationLogger.LogAsync(
+            "MCP 通知确认", "通知中心", NotifyPluginId,
+            $"成功: {!res.IsError}",
+            success: !res.IsError, clientIp: context.ClientIp);
+        return res;
+    }
+
+    private Task<McpToolExecutionResult> HandleNotifyChannelTestAsync(JsonElement args)
+    {
+        if (!args.TryGetProperty("channel_id", out var cid) || string.IsNullOrWhiteSpace(cid.GetString()))
+        {
+            return Task.FromResult(McpToolExecutionResult.Error("缺少 channel_id 参数"));
+        }
+        return CallNotifyCenterAsync(
+            HttpMethod.Post,
+            $"api/v1/channels/{Uri.EscapeDataString(cid.GetString()!.Trim())}/test",
+            "{}");
+    }
+
+    private static void WriteStringArrayIfPresent(Utf8JsonWriter w, JsonElement args, string sourceProp, string targetProp)
+    {
+        if (!args.TryGetProperty(sourceProp, out var arr) || arr.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+        w.WriteStartArray(targetProp);
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                w.WriteStringValue(item.GetString());
+            }
+        }
+        w.WriteEndArray();
+    }
+}

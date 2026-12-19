@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>通知中心 · notify-center</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1115;
+      --surface: #171a21;
+      --surface2: #1f242e;
+      --border: #2c3340;
+      --text: #e6e9ef;
+      --muted: #939db0;
+      --accent: #3b82f6;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+    .tabs { display: flex; gap: 6px; }
+    button { cursor: pointer; font: inherit; color: var(--text); background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.danger { color: var(--err); border-color: rgba(239,68,68,.4); }
+    button.active { background: rgba(59,130,246,.2); border-color: var(--accent); color: #93c5fd; }
+    main { max-width: 1080px; margin: 0 auto; padding: 14px 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+    input, select, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: inherit; }
+    textarea { min-height: 64px; resize: vertical; }
+    label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); }
+    .badge.ok { color: var(--ok); border-color: rgba(34,197,94,.4); }
+    .badge.warn { color: var(--warn); border-color: rgba(245,158,11,.4); }
+    .badge.err { color: var(--err); border-color: rgba(239,68,68,.4); }
+    .mono { font-family: ui-monospace, SFMono-Regular, monospace; }
+    .muted { color: var(--muted); }
+    .toast { position: fixed; right: 16px; bottom: 16px; background: var(--surface2); border: 1px solid var(--accent); padding: 8px 12px; border-radius: 6px; display: none; z-index: 99; }
+    .chk { display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; }
+    .chk input { width: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>📣 通知中心</span>
+      <span id="healthBadge" class="badge">连接中...</span>
+    </div>
+    <div class="tabs">
+      <button id="tabInbox" class="active" onclick="switchTab('inbox')">收件箱</button>
+      <button id="tabChannels" onclick="switchTab('channels')">渠道配置</button>
+      <button id="tabDeliveries" onclick="switchTab('deliveries')">投递与死信</button>
+      <button id="tabSend" onclick="switchTab('send')">发送测试</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="viewInbox">
+      <div class="row" style="margin-bottom:10px">
+        <div class="muted">支持 Pull 游标分页与 SSE 实时推送 · 未读 <strong id="unreadCount">0</strong></div>
+        <button onclick="loadInbox()">刷新</button>
+      </div>
+      <div id="inboxList"></div>
+    </section>
+
+    <section id="viewChannels" style="display:none">
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:8px">新建 / 更新渠道（敏感 Token 推荐使用 SharedEnvProfiles 注入）</div>
+        <div class="grid">
+          <div><label>渠道 ID</label><input id="chId" class="mono" placeholder="pushplus-main" /></div>
+          <div><label>显示名称</label><input id="chName" placeholder="我的 PushPlus" /></div>
+          <div>
+            <label>渠道类型</label>
+            <select id="chType" onchange="onTypeChange()">
+              <option value="pushplus">PushPlus (推送加)</option>
+              <option value="webhook">通用 HTTP Webhook</option>
+              <option value="bark">Bark</option>
+              <option value="ntfy">ntfy</option>
+              <option value="gotify">Gotify</option>
+              <option value="wecom">企业微信机器人</option>
+              <option value="dingtalk">钉钉机器人</option>
+              <option value="feishu">飞书机器人</option>
+              <option value="mqtt">MQTT (TCP/TLS 双向)</option>
+            </select>
+          </div>
+          <div>
+            <label>最低等级</label>
+            <select id="chMinSev">
+              <option value="">全部</option>
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+              <option value="critical">critical</option>
+            </select>
+          </div>
+          <div id="urlWrap"><label>URL / Broker 地址</label><input id="chUrl" class="mono" placeholder="https://www.pushplus.plus/send" /></div>
+          <div id="topicWrap"><label>Topic（ntfy/PushPlus 群组/MQTT 发布）</label><input id="chTopic" class="mono" placeholder="" /></div>
+          <div id="subTopicWrap" style="display:none"><label>MQTT 订阅 Topic</label><input id="chSubTopic" class="mono" placeholder="lwt/notify/in/#" /></div>
+          <div id="envKeyWrap"><label>凭据环境变量名（推荐，如 PUSHPLUS_TOKEN）</label><input id="chEnvKey" class="mono" placeholder="PUSHPLUS_TOKEN" /></div>
+          <div><label>内联凭据（可选，0600 落盘不回显）</label><input id="chSecret" type="password" placeholder="留空表示不修改" autocomplete="new-password" /></div>
+          <div><label>标签（逗号分隔）</label><input id="chTags" placeholder="ops,alert" /></div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <div style="display:flex;gap:14px">
+            <label class="chk"><input id="chEnabled" type="checkbox" checked /> 启用</label>
+            <label class="chk"><input id="chAllowPrivate" type="checkbox" /> 允许内网地址（自托管）</label>
+          </div>
+          <button class="primary" onclick="saveChannel()">保存渠道</button>
+        </div>
+      </div>
+      <div id="channelList"></div>
+    </section>
+
+    <section id="viewDeliveries" style="display:none">
+      <div class="row" style="margin-bottom:10px">
+        <select id="dlvFilter" style="width:180px" onchange="loadDeliveries()">
+          <option value="">全部状态</option>
+          <option value="dead_letter">仅死信 (dead_letter)</option>
+          <option value="retrying">重试中 (retrying)</option>
+          <option value="delivered">已投递 (delivered)</option>
+        </select>
+        <button onclick="loadDeliveries()">刷新</button>
+      </div>
+      <div id="deliveryList"></div>
+    </section>
+
+    <section id="viewSend" style="display:none">
+      <div class="card">
+        <div class="grid">
+          <div><label>标题</label><input id="sendTitle" value="LWT 通知测试" /></div>
+          <div>
+            <label>严重等级</label>
+            <select id="sendSev">
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+              <option value="critical">critical</option>
+            </select>
+          </div>
+          <div><label>标签（逗号分隔）</label><input id="sendTags" placeholder="test" /></div>
+          <div><label>指定渠道 ID（留空则按标签/全部）</label><input id="sendChannels" class="mono" placeholder="" /></div>
+        </div>
+        <div style="margin-top:8px"><label>正文</label><textarea id="sendBody">这是一条来自 LWT 通知中心的测试消息。</textarea></div>
+        <div class="row" style="margin-top:10px">
+          <span class="muted">提交将写入收件箱并扇出到匹配渠道</span>
+          <button class="primary" onclick="sendNotify()">立即发送</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const api = (path, opts) => fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts }).then(async r => {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      return data;
+    });
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    let toastTimer;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.style.display = 'none', 2800);
+    }
+
+    function switchTab(name) {
+      ['inbox','channels','deliveries','send'].forEach(t => {
+        document.getElementById('view' + t[0].toUpperCase() + t.slice(1)).style.display = t === name ? '' : 'none';
+        document.getElementById('tab' + t[0].toUpperCase() + t.slice(1)).classList.toggle('active', t === name);
+      });
+      if (name === 'inbox') loadInbox();
+      if (name === 'channels') loadChannels();
+      if (name === 'deliveries') loadDeliveries();
+    }
+
+    function onTypeChange() {
+      const t = document.getElementById('chType').value;
+      document.getElementById('subTopicWrap').style.display = t === 'mqtt' ? '' : 'none';
+      const urlEl = document.getElementById('chUrl');
+      const envEl = document.getElementById('chEnvKey');
+      if (t === 'pushplus') { urlEl.placeholder = 'https://www.pushplus.plus/send'; envEl.placeholder = 'PUSHPLUS_TOKEN'; }
+      else if (t === 'bark') { urlEl.placeholder = 'https://api.day.app'; envEl.placeholder = 'BARK_DEVICE_KEY'; }
+      else if (t === 'ntfy') { urlEl.placeholder = 'https://ntfy.sh'; envEl.placeholder = 'NTFY_TOKEN'; }
+      else if (t === 'gotify') { urlEl.placeholder = 'https://gotify.example.com'; envEl.placeholder = 'GOTIFY_TOKEN'; }
+      else if (t === 'mqtt') { urlEl.placeholder = 'mqtts://broker.example.com:8883'; envEl.placeholder = 'MQTT_PASSWORD'; }
+      else { urlEl.placeholder = 'https://example.com/webhook'; envEl.placeholder = 'WEBHOOK_TOKEN'; }
+    }
+
+    async function loadHealth() {
+      try {
+        const h = await api('health');
+        const b = document.getElementById('healthBadge');
+        b.textContent = `正常 · 启用 ${h.activeChannels}/${h.totalChannels} · 死信 ${h.deadLetter}`;
+        b.className = 'badge ' + (h.deadLetter > 0 ? 'warn' : 'ok');
+      } catch {
+        const b = document.getElementById('healthBadge');
+        b.textContent = '离线';
+        b.className = 'badge err';
+      }
+    }
+
+    async function loadInbox() {
+      const data = await api('api/v1/inbox?limit=50');
+      document.getElementById('unreadCount').textContent = data.unreadCount ?? 0;
+      const el = document.getElementById('inboxList');
+      if (!data.items || data.items.length === 0) {
+        el.innerHTML = '<div class="card muted">暂无通知记录</div>';
+        return;
+      }
+      el.innerHTML = data.items.map(n => `
+        <div class="card">
+          <div class="row">
+            <div>
+              <strong>${esc(n.title)}</strong>
+              <span class="badge ${n.severity === 'critical' || n.severity === 'error' ? 'err' : (n.severity === 'warn' ? 'warn' : '')}">${esc(n.severity)}</span>
+              ${n.isRead ? '' : '<span class="badge ok">未读</span>'}
+              <span class="muted mono">${esc(n.source)}</span>
+            </div>
+            <div style="display:flex;gap:6px">
+              ${n.isRead ? '' : `<button onclick="ackItem('${esc(n.id)}','read')">标已读</button>`}
+              <button onclick="ackItem('${esc(n.id)}','archive')">归档</button>
+            </div>
+          </div>
+          <div style="margin-top:6px;white-space:pre-wrap">${esc(n.body)}</div>
+          <div class="muted" style="margin-top:6px;font-size:11px">${esc(n.createdAtUtc)}</div>
+        </div>
+      `).join('');
+    }
+
+    async function ackItem(id, action) {
+      await api('api/v1/inbox/ack', { method: 'POST', body: JSON.stringify({ ids: [id], action }) });
+      loadInbox();
+    }
+
+    async function loadChannels() {
+      const data = await api('api/v1/channels');
+      const el = document.getElementById('channelList');
+      if (!data.items || data.items.length === 0) {
+        el.innerHTML = '<div class="card muted">尚未配置渠道（收件箱与 Pull API 仍可正常使用）</div>';
+        return;
+      }
+      el.innerHTML = data.items.map(c => `
+        <div class="card">
+          <div class="row">
+            <div>
+              <strong class="mono">${esc(c.id)}</strong> · ${esc(c.name)}
+              <span class="badge">${esc(c.type)}</span>
+              <span class="badge ${c.enabled ? 'ok' : 'warn'}">${c.enabled ? '已启用' : '已禁用'}</span>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button onclick="testChannel('${esc(c.id)}')">测试</button>
+              <button class="danger" onclick="deleteChannel('${esc(c.id)}')">删除</button>
+            </div>
+          </div>
+          <div class="muted mono" style="margin-top:6px;font-size:11px">
+            envSecretKeys: ${esc(JSON.stringify(c.envSecretKeys || {}))} · hasInlineSecrets: ${esc(JSON.stringify(c.hasInlineSecrets || {}))}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function secretLogicalKey(type) {
+      if (type === 'bark') return 'deviceKey';
+      if (type === 'wecom') return 'webhookKey';
+      if (type === 'dingtalk' || type === 'feishu') return 'secret';
+      if (type === 'mqtt') return 'password';
+      return 'token';
+    }
+
+    async function saveChannel() {
+      const id = document.getElementById('chId').value.trim();
+      const type = document.getElementById('chType').value;
+      const secretKey = secretLogicalKey(type);
+      const settings = {};
+      const urlVal = document.getElementById('chUrl').value.trim();
+      const topicVal = document.getElementById('chTopic').value.trim();
+      const subTopicVal = document.getElementById('chSubTopic').value.trim();
+      if (urlVal) settings[type === 'mqtt' ? 'brokerUrl' : 'url'] = urlVal;
+      if (topicVal) settings[type === 'mqtt' ? 'publishTopic' : 'topic'] = topicVal;
+      if (subTopicVal && type === 'mqtt') settings.subscribeTopic = subTopicVal;
+
+      const envKey = document.getElementById('chEnvKey').value.trim();
+      const envSecretKeys = envKey ? { [secretKey]: envKey } : {};
+      const inlineVal = document.getElementById('chSecret').value;
+      const inlineSecrets = inlineVal ? { [secretKey]: inlineVal } : {};
+      const tags = document.getElementById('chTags').value.split(',').map(s => s.trim()).filter(Boolean);
+
+      try {
+        await api('api/v1/channels/' + encodeURIComponent(id), {
+          method: 'PUT',
+          body: JSON.stringify({
+            id,
+            type,
+            name: document.getElementById('chName').value.trim() || id,
+            enabled: document.getElementById('chEnabled').checked,
+            allowPrivateNet: document.getElementById('chAllowPrivate').checked,
+            minSeverity: document.getElementById('chMinSev').value,
+            tags,
+            settings,
+            envSecretKeys,
+            inlineSecrets,
+            keepInlineSecret: inlineVal === '',
+          }),
+        });
+        document.getElementById('chSecret').value = '';
+        showToast('渠道已保存');
+        loadChannels();
+        loadHealth();
+      } catch (e) {
+        showToast('保存失败: ' + e.message);
+      }
+    }
+
+    async function testChannel(id) {
+      try {
+        const res = await api('api/v1/channels/' + encodeURIComponent(id) + '/test', { method: 'POST', body: '{}' });
+        showToast(res.ok ? `测试成功 (${res.durationMs}ms)` : `测试失败: ${res.error}`);
+      } catch (e) {
+        showToast('测试异常: ' + e.message);
+      }
+    }
+
+    async function deleteChannel(id) {
+      if (!confirm('确认删除渠道 ' + id + ' ?')) return;
+      await api('api/v1/channels/' + encodeURIComponent(id), { method: 'DELETE' });
+      loadChannels();
+      loadHealth();
+    }
+
+    async function loadDeliveries() {
+      const st = document.getElementById('dlvFilter').value;
+      const data = await api('api/v1/deliveries?limit=100' + (st ? '&status=' + encodeURIComponent(st) : ''));
+      const el = document.getElementById('deliveryList');
+      if (!data.items || data.items.length === 0) {
+        el.innerHTML = '<div class="card muted">暂无投递记录</div>';
+        return;
+      }
+      el.innerHTML = data.items.map(d => `
+        <div class="card">
+          <div class="row">
+            <div class="mono">
+              ${esc(d.channelId)} (${esc(d.channelType)})
+              <span class="badge ${d.status === 'delivered' ? 'ok' : (d.status === 'dead_letter' ? 'err' : 'warn')}">${esc(d.status)}</span>
+              <span class="muted">尝试 ${d.attempt}/${d.maxAttempts}</span>
+            </div>
+            ${d.status === 'dead_letter' ? `<button onclick="replay('${esc(d.id)}')">重放</button>` : ''}
+          </div>
+          ${d.lastErrorMasked ? `<div class="muted mono" style="margin-top:4px;font-size:11px">${esc(d.lastErrorMasked)}</div>` : ''}
+        </div>
+      `).join('');
+    }
+
+    async function replay(id) {
+      const res = await api('api/v1/deliveries/' + encodeURIComponent(id) + '/replay', { method: 'POST', body: '{}' });
+      showToast(res.ok ? '重放成功' : '重放仍失败');
+      loadDeliveries();
+      loadHealth();
+    }
+
+    async function sendNotify() {
+      try {
+        const res = await api('api/v1/notify?wait=true', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: document.getElementById('sendTitle').value,
+            body: document.getElementById('sendBody').value,
+            severity: document.getElementById('sendSev').value,
+            tags: document.getElementById('sendTags').value.split(',').map(s => s.trim()).filter(Boolean),
+            channels: document.getElementById('sendChannels').value.split(',').map(s => s.trim()).filter(Boolean),
+          }),
+        });
+        showToast(res.deduplicated ? '已去重忽略' : `发送完成 (${res.notificationId})`);
+        loadHealth();
+      } catch (e) {
+        showToast('发送失败: ' + e.message);
+      }
+    }
+
+    function connectSSE() {
+      try {
+        const es = new EventSource('api/v1/stream');
+        es.addEventListener('notification', () => loadInbox());
+        es.onerror = () => setTimeout(() => {}, 3000);
+      } catch {}
+    }
+
+    loadHealth();
+    loadInbox();
+    connectSSE();
+    setInterval(loadHealth, 15000);
+  </script>
+</body>
+</html>
