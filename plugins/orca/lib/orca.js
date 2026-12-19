@@ -30,6 +30,15 @@ const RECONCILE_DELAYS_MS = [8000, 30000];
 const RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
 const PATH_CANDIDATES = ['/usr/local/sbin', '/usr/local/bin'];
 
+function detectCloudcliVolume() {
+  if (process.env.LWT_VOLUME_CLOUDCLI && fs.existsSync(process.env.LWT_VOLUME_CLOUDCLI)) {
+    return process.env.LWT_VOLUME_CLOUDCLI;
+  }
+  const sibling = path.join(path.dirname(configStore.VOLUME_DIR), 'cloudcli');
+  if (fs.existsSync(sibling)) return sibling;
+  return '';
+}
+
 function detectAgentsHubPort() {
   const raw = process.env.LWT_PORT_AGENTS_HUB || process.env.AGENTS_HUB_PORT || '18084';
   const parsed = Number.parseInt(raw, 10);
@@ -207,19 +216,22 @@ class OrcaSupervisor {
     }
     env.PATH = pathParts.join(path.delimiter);
 
-    if (config && config.extraEnv && typeof config.extraEnv === 'object') {
-      for (const [k, v] of Object.entries(config.extraEnv)) {
-        if (v !== undefined && v !== null && String(v).length > 0) env[k] = String(v);
-      }
-    }
-
+    const cloudcliVolume = detectCloudcliVolume();
+    const operatorHome = process.env.HOME || '/root';
+    let sharedEnv = env;
     if (typeof attachSharedAgentEnv === 'function') {
-      attachSharedAgentEnv(env, home, {
-        operatorHome: process.env.HOME || '/root',
+      sharedEnv = attachSharedAgentEnv(env, {
+        operatorHome,
+        cloudcliVolume,
         preferNewer: true
       });
     }
-    return env;
+    if (config && config.extraEnv && typeof config.extraEnv === 'object') {
+      for (const [k, v] of Object.entries(config.extraEnv)) {
+        if (v !== undefined && v !== null && String(v).length > 0) sharedEnv[k] = String(v);
+      }
+    }
+    return sharedEnv;
   }
 
   buildArgs(config) {

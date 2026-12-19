@@ -321,3 +321,10 @@ test('ORCA-09: auto-pairing redirect on / and /web/ plus non-wrapping UI copy bu
   assert.match(uiSrc, /\.pair-row button\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(uiSrc, /<div class="logo"[^>]*>\s*<svg/);
 });
+
+test('ORCA-10: orca.js invokes attachSharedAgentEnv with options object and returns sharedEnv', () => {
+  const orcaSrc = fs.readFileSync(path.join(PLUGIN_DIR, 'lib', 'orca.js'), 'utf8');
+  assert.ok(orcaSrc.includes('detectCloudcliVolume'), 'orca.js must detect sibling cloudcli volume');
+  assert.match(orcaSrc, /sharedEnv\s*=\s*attachSharedAgentEnv\(\s*env\s*,\s*\{/, 'orca.js must pass options object as 2nd arg and capture returned sharedEnv');
+  assert.ok(orcaSrc.includes('return sharedEnv;'), 'orca.js buildEnv must return sharedEnv');
+});

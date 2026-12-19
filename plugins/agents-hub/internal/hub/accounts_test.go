@@ -806,13 +806,19 @@ func TestAccountAgyCaptureSyncMirrorsAndOutOfSyncDetection(t *testing.T) {
 func TestAccountReconcileActiveAccountMirrors(t *testing.T) {
 	srv, home := newAccountTestServer(t)
 	t.Setenv("LWT_VOLUME_PASEO", "")
+	t.Setenv("LWT_VOLUME_ORCA", "")
 	volumesRoot := t.TempDir()
 	t.Setenv("LWT_VOLUMES_ROOT", volumesRoot)
 
 	paseoHome := filepath.Join(volumesRoot, "paseo", "home")
 	paseoToken := filepath.Join(paseoHome, ".gemini", "antigravity-cli", agyCredentialFilename)
+	orcaHome := filepath.Join(volumesRoot, "orca", "home")
+	orcaToken := filepath.Join(orcaHome, ".gemini", "antigravity-cli", agyCredentialFilename)
 	primaryToken := filepath.Join(home, ".gemini", "antigravity-cli", agyCredentialFilename)
 	if err := os.MkdirAll(paseoHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(orcaHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	writeCredentialFile(t, primaryToken, agyCredential("home-admin"))
@@ -827,13 +833,19 @@ func TestAccountReconcileActiveAccountMirrors(t *testing.T) {
 		t.Fatalf("capture active = %d: %v", code, body)
 	}
 
-	// 1. Missing mirror is restored with session marker.
+	// 1. Missing mirrors (Paseo + Orca) are restored with session markers.
 	srv.ReconcileActiveAccountMirrors()
 	if raw, err := os.ReadFile(paseoToken); err != nil || string(raw) != agyCredential("home-admin") {
 		t.Fatalf("reconcile missing paseo token = %q err=%v, want home-admin", raw, err)
 	}
+	if raw, err := os.ReadFile(orcaToken); err != nil || string(raw) != agyCredential("home-admin") {
+		t.Fatalf("reconcile missing orca token = %q err=%v, want home-admin", raw, err)
+	}
 	if info, err := os.Lstat(filepath.Join(paseoHome, ".gemini", "antigravity-cli", agySessionMarkerFilename)); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("reconcile session marker missing: %v %v", info, err)
+		t.Fatalf("reconcile paseo session marker missing: %v %v", info, err)
+	}
+	if info, err := os.Lstat(filepath.Join(orcaHome, ".gemini", "antigravity-cli", agySessionMarkerFilename)); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("reconcile orca session marker missing: %v %v", info, err)
 	}
 
 	// 2. Strictly newer valid token rotated inside Paseo must be preserved.

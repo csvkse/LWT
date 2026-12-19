@@ -356,6 +356,7 @@ func isolatedHomeCandidates() []string {
 	}
 	for _, env := range []string{
 		"LWT_VOLUME_PASEO",
+		"LWT_VOLUME_ORCA",
 		"LWT_VOLUME_CLOUDCLI",
 		"LWT_VOLUME_DSH",
 		"LWT_VOLUME_WEB_VSCODE",

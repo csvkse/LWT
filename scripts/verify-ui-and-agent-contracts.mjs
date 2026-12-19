@@ -659,6 +659,14 @@ function verifyOrcaPluginContract() {
   );
 
   check(
+    'orca.js 正确调用 attachSharedAgentEnv(env, opts) 并返回 sharedEnv 与 agents-hub 镜像对齐',
+    /sharedEnv\s*=\s*attachSharedAgentEnv\(\s*env\s*,\s*\{/.test(orcaJs)
+      && orcaJs.includes('return sharedEnv;')
+      && fs.readFileSync(path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'hub', 'accounts.go'), 'utf8').includes('accountOrcaMirrorHome')
+      && fs.readFileSync(path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'mcp', 'mcp.go'), 'utf8').includes('LWT_VOLUME_ORCA'),
+    'orca.js attachSharedAgentEnv 调用签名错误，或 agents-hub 缺少 orca 镜像同步目标',
+  );
+  check(
     'orca web-proxy.js 注入 iOS 16px 防放大 shim 并门禁 WS Upgrade',
     webProxyJs.includes('lwt-orca-ios-fix')
       && webProxyJs.includes('font-size:16px!important')

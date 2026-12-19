@@ -818,3 +818,38 @@ func TestSyncMirrorsExtraPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultTargetsAgyMirrorsPaseoAndOrca(t *testing.T) {
+	home := t.TempDir()
+	volumesRoot := t.TempDir()
+	t.Setenv("LWT_VOLUME_PASEO", "")
+	t.Setenv("LWT_VOLUME_ORCA", "")
+	t.Setenv("LWT_VOLUMES_ROOT", volumesRoot)
+	for _, slug := range []string{"paseo", "orca"} {
+		if err := os.MkdirAll(filepath.Join(volumesRoot, slug, "home"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	targets := DefaultTargets(home)
+	var agyTarget *AgentTarget
+	for i := range targets {
+		if targets[i].ID == "agy" {
+			agyTarget = &targets[i]
+			break
+		}
+	}
+	if agyTarget == nil {
+		t.Fatalf("missing agy target")
+	}
+	all := append([]string{agyTarget.ConfigPath}, agyTarget.ExtraPaths...)
+	joined := strings.Join(all, "\n")
+	for _, want := range []string{
+		filepath.Join(volumesRoot, "paseo", "home", ".gemini", "config", "mcp_config.json"),
+		filepath.Join(volumesRoot, "orca", "home", ".gemini", "config", "mcp_config.json"),
+		filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("agy targets missing %s; got:\n%s", want, joined)
+		}
+	}
+}
