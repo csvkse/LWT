@@ -255,7 +255,7 @@ export default defineComponent({
                       <span class="text-xs text-fg-primary truncate">{{ fav.alias }}</span>
                       <span class="text-xs text-fg-muted font-mono truncate" :title="fav.path">{{ fav.path }}</span>
                     </div>
-                    <select class="select text-xs max-w-[7.5rem] shrink-0" :value="fav.group || ''" aria-label="所属分组" @change="onSelectGroup(fav.path, $event)">
+                    <select class="select max-w-[7.5rem] shrink-0" :value="fav.group || ''" aria-label="所属分组" @change="onSelectGroup(fav.path, $event)">
                       <option value="">未分组</option>
                       <option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option>
                     </select>

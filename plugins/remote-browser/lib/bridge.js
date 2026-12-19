@@ -185,6 +185,7 @@ const webProxy = createWebProxy({
   },
   authorized,
   ensureRunning: () => sidecar.ensureRunning(configStore.loadConfig()),
+  recover: () => sidecar.recover(configStore.loadConfig()),
   getLockState: () => controlLock.describe(),
   onTouch: () => sidecar.touchActivity(configStore.loadConfig())
 });
@@ -197,6 +198,7 @@ const cdpProxy = createCdpProxy({
   listenPort: CDP_PORT,
   controlLock,
   ensureRunning: () => sidecar.ensureRunning(configStore.loadConfig()),
+  recover: () => sidecar.recover(configStore.loadConfig()),
   onTouch: () => sidecar.touchActivity(configStore.loadConfig())
 });
 
@@ -429,8 +431,13 @@ async function start() {
       // Adopt an already-running Sidecar after bridge restart so its idle-sleep timer is armed.
       sidecar.status(config).then((st) => {
         if (st && st.running) {
+          sidecarState = 'running';
           sidecar.touchActivity(config);
-          console.log(`[remote-browser-bridge] adopted running sidecar '${st.containerName}', idle timer armed (${config.idleTimeoutMinutes}m)`);
+          if (st.cdpReady === false) {
+            console.log(`[remote-browser-bridge] adopted running sidecar '${st.containerName}' with CDP NOT ready; next request will auto-recover`);
+          } else {
+            console.log(`[remote-browser-bridge] adopted running sidecar '${st.containerName}', CDP ready, idle timer armed (${config.idleTimeoutMinutes}m)`);
+          }
         }
       }).catch(() => { /* best effort */ });
     }

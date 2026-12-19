@@ -296,6 +296,62 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return await adapter!.DownloadAsync(normalized, HttpContext, inline: true, HttpContext.RequestAborted);
     }
 
+    private string? ExtractRequestAuthToken()
+    {
+        var q = HttpContext.Request.Query["token"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(q)) return q;
+        var auth = HttpContext.Request.Headers.Authorization.FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(auth) && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            return auth["Bearer ".Length..].Trim();
+        }
+        return null;
+    }
+
+    /// <summary>启动或复用按需 HLS 流畅播放会话（支持输入端快跳 start 秒与自动无损 remux）。</summary>
+    [HttpGet("Hls/Session")]
+    public async Task<IResult> StartHlsSession(
+        [FromQuery] string path,
+        [FromQuery] string target = "container",
+        [FromQuery] double start = 0,
+        [FromQuery] string profile = "smooth",
+        [FromQuery] string? replace = null,
+        [FromQuery] bool allowRemux = true,
+        [FromQuery] bool allowTranscode = true)
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
+        var (response, error, statusCode) = await hls.StartOrReuseSessionAsync(
+            normalized, start, profile, replace, ExtractRequestAuthToken(), HttpContext.RequestAborted, allowRemux, allowTranscode);
+        if (response is null)
+        {
+            return Results.Json(new MessageResponse(error ?? "HLS 会话创建失败"), statusCode: statusCode);
+        }
+        return Results.Json(response, AppJsonSerializerContext.Default.HlsSessionResponse);
+    }
+
+    /// <summary>读取按需 HLS 播放清单（index.m3u8）或 TS 切片。</summary>
+    [HttpGet("Hls/Stream")]
+    public IResult StreamHls([FromQuery] string session, [FromQuery] string file = "index.m3u8")
+    {
+        HttpContext.Response.Headers.CacheControl = string.Equals(file, "index.m3u8", StringComparison.Ordinal)
+            ? "no-store"
+            : "private, max-age=3600";
+        var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
+        return hls.ServeSegment(session, file, ExtractRequestAuthToken());
+    }
+
+    /// <summary>主动释放 HLS 切片会话并终止 ffmpeg 子进程。</summary>
+    [HttpDelete("Hls/Session")]
+    public IResult StopHlsSession([FromQuery] string session)
+    {
+        var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
+        hls.StopSession(session, deleteDir: true);
+        return Results.Json(new MessageResponse("已停止流畅播放会话"));
+    }
+
     /// <summary>读取 EPUB 元数据与章节清单。</summary>
     [HttpGet("EpubMeta")]
     public async Task<IResult> EpubMeta([FromQuery] string path, [FromQuery] string target = "container")

@@ -385,16 +385,21 @@ function renderStatus(data) {
   const endpoints = data.endpoints || {};
 
   const state = sidecar.state || 'unknown';
-  $('subtitle').textContent = `桥接 PID ${bridge.pid ?? '—'} · 端口 ${bridge.port ?? '—'} · Sidecar ${stateLabel(state)}`;
+  const cdpReady = sidecar.cdpReady;
+  const cdpSuffix = (state === 'running' || state === 'external') && typeof cdpReady === 'boolean'
+    ? (cdpReady ? ' · CDP 就绪' : ' · CDP 未就绪（下次请求自动恢复）')
+    : '';
+  const sidecarText = `${stateLabel(state)}${cdpSuffix}`;
+  $('subtitle').textContent = `桥接 PID ${bridge.pid ?? '—'} · 端口 ${bridge.port ?? '—'} · Sidecar ${sidecarText}`;
 
   setDot('dot-bridge', 'ok');
   $('txt-bridge').textContent = '桥接在线';
-  setDot('dot-sidecar', sidecarDotClass(state));
-  $('txt-sidecar').textContent = `Sidecar ${stateLabel(state)}`;
+  setDot('dot-sidecar', (state === 'running' || state === 'external') && cdpReady === false ? 'warn' : sidecarDotClass(state));
+  $('txt-sidecar').textContent = `Sidecar ${state === 'running' && cdpReady === false ? 'CDP 未就绪' : stateLabel(state)}`;
 
   $('v-bridge-pid').textContent = bridge.pid ?? '—';
   $('v-bridge-port').textContent = bridge.port ?? '—';
-  $('v-sidecar-state').textContent = stateLabel(state);
+  $('v-sidecar-state').textContent = sidecarText;
   $('v-network-mode').textContent = sidecar.networkMode || (sidecar.managed === false ? 'external' : '—');
 
   const webUrl = endpoints.webUrl || FALLBACK_WEB_URL;

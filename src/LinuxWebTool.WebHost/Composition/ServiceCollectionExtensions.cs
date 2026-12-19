@@ -69,6 +69,9 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<ManagedNodeProxyForwarder>();
         builder.Services.AddSingleton<NodeOpsConfirmService>();
         builder.Services.AddSingleton<NodeOpsService>();
+        builder.Services.AddSingleton<NodeConfigSyncArchive>();
+        builder.Services.AddSingleton<NodeConfigSyncEngine>();
+        builder.Services.AddSingleton<NodeConfigSyncService>();
         builder.Services.AddSingleton<RemoteHostClientFactory>();
         builder.Services.AddSingleton<RemoteTerminalSessionManager>();
         builder.Services.AddSingleton<RemoteFileSystemSessionPool>();
@@ -119,6 +122,7 @@ public static class ServiceCollectionExtensions
         var transcodeOptions = configuration.GetSection(TranscodeOptions.SectionName).Get<TranscodeOptions>() ?? new TranscodeOptions();
         builder.Services.AddSingleton(transcodeOptions);
         builder.Services.AddSingleton<FfmpegLocator>();
+        builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Services.VideoHlsStreamService>();
         builder.Services.AddSingleton<TranscodeQueueService>(); // WatchFolderService 依赖具体类型，须注册（同时作为 HostedService 启动）
         builder.Services.AddHostedService(sp => sp.GetRequiredService<TranscodeQueueService>());
         builder.Services.AddHostedService<WatchFolderService>();

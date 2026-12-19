@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import { computed, nextTick, ref } from '../../src/LinuxWebTool.WebHost/wwwroot/app/vendor/vue.esm-browser.prod.js';
+
+const PANE_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/preview/VideoPlayerPane.js', import.meta.url);
+const HLS_CLIENT_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoHlsClient.js', import.meta.url);
+const VENDOR_HLS_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/vendor/hls.min.js', import.meta.url);
+const CONFIG_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/config.js', import.meta.url);
+const MAPPER_URL = new URL('../../src/LinuxWebTool.WebHost/MinimalApi/EndpointsMapper.g.cs', import.meta.url);
+const SERVICE_URL = new URL('../../src/LinuxWebTool.WebHost/Features/Files/Services/VideoHlsStreamService.cs', import.meta.url);
+
+function syntheticModule(name, values, context) {
+  return new vm.SyntheticModule(Object.keys(values), function () {
+    for (const [key, value] of Object.entries(values)) this.setExport(key, value);
+  }, { identifier: name, context });
+}
+
+async function loadHlsClient() {
+  const context = vm.createContext({ console, URL, document: undefined, window: undefined, location: undefined });
+  const vue = syntheticModule('vue', { computed, nextTick, ref }, context);
+  const client = syntheticModule('client', { http: async () => ({ ok: true, data: {} }) }, context);
+  const config = syntheticModule('config', { API: { files: { hlsSession: '/Files/Hls/Session', hlsStream: '/Files/Hls/Stream' } } }, context);
+  const toast = syntheticModule('toast', { toast: { success() {}, error() {} } }, context);
+  const prefs = syntheticModule('prefs', {
+    readMediaTranscodePrefs: () => ({ enabled: true, profile: 'smooth', autoFallbackOnStall: true }),
+  }, context);
+  const mod = new vm.SourceTextModule(await readFile(HLS_CLIENT_URL, 'utf8'), { context, identifier: 'hlsClient' });
+  await mod.link((s) => {
+    if (s === 'vue') return vue;
+    if (s === '../../api/client.js') return client;
+    if (s === '../../config.js') return config;
+    if (s === '../../store/toast.js') return toast;
+    if (s === '../settings/mediaTranscodePrefs.js') return prefs;
+    throw new Error(`unexpected import ${s}`);
+  });
+  await mod.evaluate();
+  return mod.namespace;
+}
+
+test('HLS-01: 原生 HLS 探测、地址解析与本地缓冲命中判定', async () => {
+  const { canPlayNativeHls, isLocalSeekReady, resolveHlsPlaylistUrl } = await loadHlsClient();
+  assert.equal(canPlayNativeHls({ canPlayType: (m) => (m.includes('mpegurl') ? 'probably' : '') }), true);
+  assert.equal(canPlayNativeHls({ canPlayType: () => '' }), false);
+  assert.equal(canPlayNativeHls(null), false);
+
+  assert.equal(isLocalSeekReady({ duration: 12, buffered: { length: 0 } }, 5), true);
+  assert.equal(isLocalSeekReady({ duration: 12, buffered: { length: 0 } }, 15), false);
+  assert.equal(isLocalSeekReady({
+    duration: 0,
+    buffered: { length: 1, start: () => 2, end: () => 10 },
+  }, 5), true);
+  assert.equal(isLocalSeekReady({
+    duration: 0,
+    buffered: { length: 1, start: () => 2, end: () => 10 },
+  }, 1), false);
+  assert.equal(resolveHlsPlaylistUrl('/api/Files/Hls/Stream?session=abc'), '/api/Files/Hls/Stream?session=abc');
+});
+
+test('HLS-02: 前后端路由、API 归属、AOT 序列化与文件行数契约', async () => {
+  const [pane, client, config, mapper, service, vendor] = await Promise.all([
+    readFile(PANE_URL, 'utf8'),
+    readFile(HLS_CLIENT_URL, 'utf8'),
+    readFile(CONFIG_URL, 'utf8'),
+    readFile(MAPPER_URL, 'utf8'),
+    readFile(SERVICE_URL, 'utf8'),
+    readFile(VENDOR_HLS_URL, 'utf8'),
+  ]);
+
+  assert.ok(vendor.length > 100000, '自托管 hls.min.js 应完整存在');
+  assert.match(config, /hlsSession:\s*'\/Files\/Hls\/Session'/);
+  assert.match(config, /hlsStream:\s*'\/Files\/Hls\/Stream'/);
+  assert.match(mapper, /group_FilesController\.MapGet\("Hls\/Session"/);
+  assert.match(mapper, /group_FilesController\.MapGet\("Hls\/Stream"/);
+  assert.match(mapper, /group_FilesController\.MapDelete\("Hls\/Session"/);
+  assert.match(service, /ResolveMode/);
+  assert.match(service, /"remux-audio"/);
+  assert.doesNotMatch(service, /if \(string\.Equals\(profile, "hd", StringComparison\.OrdinalIgnoreCase\)\) return false;/, 'hd 档不得跳过 1080p H.264+AAC 无损切片');
+  assert.match(service, /\(mode == "remux" \|\| mode == "remux-audio"\) && !allowRemux/);
+  assert.match(client, /remux-audio/);
+  assert.match(pane, /remux-audio/);
+  assert.match(service, /ShouldRemux/);
+  assert.match(service, /independent_segments\+temp_file/);
+  assert.match(service, /MaxConcurrentSessions = 2/);
+  assert.match(service, /SessionIdRegex/);
+  assert.match(service, /SegmentFileRegex/);
+
+  assert.match(pane, /data-testid="video-hls-unsupported"/);
+  assert.match(pane, /data-testid="video-hls-failed"/);
+  assert.match(pane, /data-testid="video-stall-hls"/);
+  assert.match(pane, /data-testid="video-quality-toggle"/);
+  assert.match(pane, /data-testid="video-more-hls"/);
+  assert.doesNotMatch(pane, /backdrop-blur|backdrop-filter/);
+  assert.doesNotMatch(client, /\bfetch\(/, '禁止绕过 api/client.js 调用 fetch');
+  assert.ok(pane.split('\n').length <= 400);
+  assert.ok(client.split('\n').length <= 400);
+});

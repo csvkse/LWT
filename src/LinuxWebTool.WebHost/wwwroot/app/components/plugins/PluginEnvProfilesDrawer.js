@@ -195,7 +195,7 @@ export default defineComponent({
             <div class="w-full sm:w-56 shrink-0 border-b sm:border-b-0 sm:border-r border-line-subtle/50 bg-surface-1/50 flex flex-col max-h-40 sm:max-h-full">
               <div class="p-2 flex items-center justify-between border-b border-line-subtle/40 shrink-0">
                 <span class="text-xs font-medium text-fg-secondary">配置集 ({{ profiles.length }})</span>
-                <button type="button" class="btn btn-primary btn-xs px-2" @click="startCreate()">+ 新建</button>
+                <button type="button" class="btn btn-primary btn-xs" @click="startCreate()">+ 新建</button>
               </div>
               <div class="flex-1 overflow-y-auto p-1.5 space-y-1">
                 <div v-if="loading" class="text-xs text-fg-muted italic p-2 text-center">加载中...</div>
@@ -219,11 +219,11 @@ export default defineComponent({
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div class="space-y-1">
                   <label class="text-xs text-fg-secondary">配置集名称（envRefs 引用名）</label>
-                  <input v-model="formName" :disabled="!isCreating" type="text" class="input w-full text-xs font-mono" placeholder="例如: notify-default" />
+                  <input v-model="formName" :disabled="!isCreating" type="text" class="input w-full font-mono" placeholder="例如: notify-default" />
                 </div>
                 <div class="space-y-1">
                   <label class="text-xs text-fg-secondary">用途说明（可选）</label>
-                  <input v-model="formDescription" type="text" class="input w-full text-xs" placeholder="例如: 通知插件共享 PushPlus / MQTT 凭据" />
+                  <input v-model="formDescription" type="text" class="input w-full" placeholder="例如: 通知插件共享 PushPlus / MQTT 凭据" />
                 </div>
               </div>
 
@@ -255,13 +255,13 @@ export default defineComponent({
                 <div class="space-y-1.5 max-h-72 overflow-y-auto">
                   <div v-for="(entry, idx) in formEntries" :key="'ent-' + idx" class="p-2 rounded bg-surface-1/70 border border-line-subtle/40 space-y-1 text-xs">
                     <div class="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
-                      <input v-model="entry.key" type="text" class="input sm:col-span-4 text-xs font-mono" placeholder="KEY_NAME" />
-                      <select v-model="entry.kind" class="input sm:col-span-2 text-xs">
+                      <input v-model="entry.key" type="text" class="input sm:col-span-4 font-mono" placeholder="KEY_NAME" />
+                      <select v-model="entry.kind" class="input sm:col-span-2">
                         <option value="secret">密钥</option>
                         <option value="variable">变量</option>
                         <option value="connection">连接</option>
                       </select>
-                      <input v-model="entry.value" :type="isProtected(entry.kind) ? 'password' : 'text'" class="input sm:col-span-5 text-xs font-mono"
+                      <input v-model="entry.value" :type="isProtected(entry.kind) ? 'password' : 'text'" class="input sm:col-span-5 font-mono"
                         :placeholder="isProtected(entry.kind) && entry.isExisting && entry.isSet ? '已加密保存（留空保留）' : '请输入值'"
                         autocomplete="new-password" @input="onEntryValueInput(entry)" />
                       <button type="button" class="btn btn-ghost btn-xs sm:col-span-1 text-danger" title="移除" @click="removeEntry(idx)"><AppIcon name="trash" :size="14" /></button>

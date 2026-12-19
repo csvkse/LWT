@@ -45,7 +45,7 @@ if (-not $SkipFrontend) {
 }
 
 Write-Host "== [6/7] Smoke Tests ==" -ForegroundColor Cyan
-node --test (Join-Path $root "tests/smoke/http-contract.test.mjs") (Join-Path $root "tests/smoke/performance.test.mjs")
+node --test (Join-Path $root "tests/smoke/http-contract.test.mjs") (Join-Path $root "tests/smoke/performance.test.mjs") (Join-Path $root "tests/frontend/self-container-guard.test.mjs") (Join-Path $root "tests/frontend/hot-update-and-sync-gates.test.mjs")
 if ($LASTEXITCODE -ne 0) { throw "Smoke tests failed" }
 
 Write-Host "`nAll Fast Gate Verifications PASSED." -ForegroundColor Green

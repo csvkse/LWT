@@ -12,6 +12,13 @@ set -euo pipefail
 : "${CHROME_PROFILE_SUBDIR:=}"
 : "${CHROME_ANTI_AUTOMATION:=1}"
 : "${CHROME_BLOCK_WEBRTC_LEAK:=1}"
+# Fall back to C.UTF-8 when the requested locale is not generated in the image
+# to avoid repeated C-library warnings from Chromium/X11.
+if command -v locale >/dev/null 2>&1; then
+  if ! locale -a 2>/dev/null | tr -d '-' | tr '[:upper:]' '[:lower:]' | grep -qx "$(printf '%s' "$LANG" | tr -d '-' | tr '[:upper:]' '[:lower:]')"; then
+    LANG="C.UTF-8"
+  fi
+fi
 export TZ LANG
 
 PROFILE_BASE_DIR="${CHROME_USER_DATA_DIR:-/data/agent-profile}"

@@ -680,7 +680,10 @@ public sealed class NodesController(
         return action switch
         {
             "rotate-token" or "restart" or "maintenance-pause" or "maintenance-resume"
-                or "push-kernel" or "pull-kernel" or "upgrade-release" => "L2",
+                or "push-kernel" or "pull-kernel" or "upgrade-release"
+                or "config-sync-merge" or "config-sync-replace-scope"
+                or "config-sync-rollback" or "config-sync-runtime" => "L2",
+            "config-sync-replace-full" => "L3",
             "switch-mode" => mode == "agent" ? "L3" : "L2",
             "rollback" => restoreDatabase ? "L3" : "L2",
             "delete" => "L3",
@@ -710,6 +713,15 @@ public sealed class NodesController(
                 break;
             case "push-kernel" or "pull-kernel":
                 warnings.Add("内核包推拉可能触发槽位切换或重启，请避开业务高峰期。");
+                break;
+            case "config-sync-replace-scope":
+                warnings.Add("部分替换模式将清空并重写所选领域，写入前会自动生成可回滚快照。");
+                break;
+            case "config-sync-replace-full":
+                warnings.Add("全量替换属于 L3 高危操作，将删除目标端在同步域中的多余配置（仍永久保留 jwt-secret.key / master.key / ManagedNodes / 日志）；写入前会自动生成快照。");
+                break;
+            case "config-sync-runtime":
+                warnings.Add("将流式传输大体积工作台运行时（cloudcli/paseo/dsh/home）与 /root Agent 目录，可能占用较高内网带宽。");
                 break;
         }
         return warnings;

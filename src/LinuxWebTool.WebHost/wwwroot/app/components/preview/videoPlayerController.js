@@ -2,18 +2,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { readUiStorage, writeUiStorage } from '../../api/client.js';
 import { toast } from '../../store/toast.js';
 import { useFloatingDrag } from '../../composables/useFloatingDrag.js';
-import {
-  PLAYBACK_RATES, normalizePlaybackRate, probeVideoSupport, videoProgressKey, parseStoredProgress,
-  clampResumeTime, formatPlaybackTime, clampSeekTime, createSeekScheduler, collectBufferedRanges,
-  collectPlaybackDiagnostics, buildStableMediaKey, formatPlaybackDiagnostics,
-} from './videoPlayerCore.js';
-import {
-  PLAY_MODE_META, normalizePlayMode, cyclePlayMode as nextPlayMode, resolveNextIndexOnEnded,
-  cycleRotation as nextRotation, computeRotatedVideoStyle, normalizeVideoFit,
-  cycleVideoFit as nextVideoFit, VIDEO_FIT_META, captureVideoScreenshot, stepVideoFrame,
-} from './videoPlayerPlayback.js';
+import { PLAYBACK_RATES, normalizePlaybackRate, probeVideoSupport, videoProgressKey, parseStoredProgress, clampResumeTime, formatPlaybackTime, clampSeekTime, createSeekScheduler, collectBufferedRanges, collectPlaybackDiagnostics, buildStableMediaKey, formatPlaybackDiagnostics } from './videoPlayerCore.js';
+import { PLAY_MODE_META, normalizePlayMode, cyclePlayMode as nextPlayMode, resolveNextIndexOnEnded, cycleRotation as nextRotation, computeRotatedVideoStyle, normalizeVideoFit, cycleVideoFit as nextVideoFit, VIDEO_FIT_META, captureVideoScreenshot, stepVideoFrame } from './videoPlayerPlayback.js';
 import { createVideoGestures } from './videoPlayerGestures.js';
 import { createVideoWindow } from './videoPlayerWindow.js';
+import { VIDEO_VOLUME_KEY, VIDEO_MUTED_KEY, normalizeVolume, isLikelyHardwareVolumeLocked, probeVolumeWritable, buildVolumeLockedHud } from './videoPlayerVolume.js';
 import { useVideoPlayerAutoHide } from './videoPlayerAutoHide.js';
 import { copyToClipboard } from '../../utils/markdown.js';
 import { buildExternalPlayerLinks, launchSystemPlayer } from './externalPlayerLinks.js';
@@ -33,7 +26,7 @@ export function useVideoPlayer(props, emit) {
   const probe = ref({ supported: true, probed: false, known: false, ext: '', label: '', message: '', mime: '', confidence: '' });
   const forceAttempt = ref(false), mediaFailed = ref(false), errorMessage = ref('');
   const buffering = ref(false), playing = ref(false), duration = ref(0), currentTime = ref(0);
-  const muted = ref(false), volume = ref(1), brightness = ref(1), locked = ref(false), mini = ref(false);
+  const muted = ref(Boolean(readUiStorage(VIDEO_MUTED_KEY, false))), volume = ref(normalizeVolume(readUiStorage(VIDEO_VOLUME_KEY, 1))), volumeWritable = ref(!isLikelyHardwareVolumeLocked()), brightness = ref(1), locked = ref(false), mini = ref(false);
   const playbackRate = ref(normalizePlaybackRate(readUiStorage(VIDEO_RATE_KEY, 1)));
   const cssFullscreen = ref(false), nativeFullscreen = ref(false), orientationMode = ref('portrait');
   const rotationDeg = ref(0), stageBox = ref({ width: 0, height: 0 });
@@ -69,8 +62,8 @@ export function useVideoPlayer(props, emit) {
     return total <= 0 ? 0 : Math.round(Math.min(100, Math.max(0, (Number(displayTime.value) / total) * 100)) * 100) / 100;
   });  const progressVars = computed(() => ({ '--vp-played': `${progressPct.value}%` }));
   const volumePercent = computed(() => Math.round((muted.value ? 0 : volume.value) * 100));
-  let activeProgressKey = progressKey.value, lastSavedSecond = -10, waitingCount = 0, stalledCount = 0, pendingSeekUntil = 0;
-  let restoreTimer = 0, hudTimer = 0, diagTimer = 0, stageObserver = null, longPressRate = null, unbindPip = () => {}, unbindMediaStats = () => {};
+  let activeProgressKey = progressKey.value, lastSavedSecond = -10, waitingCount = 0, stalledCount = 0, pendingSeekUntil = 0, volumeProbed = !volumeWritable.value, skipRestoreOnce = false;
+  let restoreTimer = 0, hudTimer = 0, diagTimer = 0, playLockTimer = 0, reloadResumeTime = 0, stageObserver = null, longPressRate = null, unbindPip = () => {}, unbindMediaStats = () => {};
   const seekScheduler = createSeekScheduler({ delayMs: 150, onCommit: (value) => seekTo(value) });
   const videoOf = (event) => (event && event.target) || videoRef.value;
   const bufferedStyle = (item) => ({ left: `${item.startPct}%`, width: `${Math.max(0, item.endPct - item.startPct)}%` });
@@ -89,15 +82,29 @@ export function useVideoPlayer(props, emit) {
   }
   refreshProbe();
   function refreshStageBox() { const stage = stageRef.value, width = Number(stage && stage.clientWidth) || 0, height = Number(stage && stage.clientHeight) || 0; if (stage && width > 0 && height > 0) stageBox.value = { width, height }; }
+  function applyVolumeState(video) {
+    if (!video) return;
+    if (!volumeProbed && video.paused) { volumeProbed = true; if (!probeVolumeWritable(video)) volumeWritable.value = false; }
+    try { if (volumeWritable.value) video.volume = normalizeVolume(volume.value); video.muted = Boolean(muted.value); } catch { /* ignore */ }
+  }
+  function commitVolume(next) {
+    const safe = normalizeVolume(next), video = videoRef.value;
+    if (!volumeWritable.value) { setHud(buildVolumeLockedHud(), true); return; }
+    if (video) { try { video.volume = safe; video.muted = safe <= 0; } catch { /* ignore */ } }
+    volume.value = safe; muted.value = safe <= 0; writeUiStorage(VIDEO_VOLUME_KEY, safe); writeUiStorage(VIDEO_MUTED_KEY, muted.value);
+  }
   function applyPlaybackRate() { const video = videoRef.value; if (video) { try { video.playbackRate = normalizePlaybackRate(playbackRate.value); } catch { /* ignore */ } } }
+  function clearPlayLock(video) { if (playLockTimer) { clearTimeout(playLockTimer); playLockTimer = 0; } if (!video || playInFlight === video) playInFlight = null; }
   function playVideo(video) {
     if (!video || playInFlight === video) return;
     wantPlay = true; playing.value = true; autoHide.revealControls(); playInFlight = video;
-    const fail = (err) => { if (playInFlight === video) playInFlight = null; if (err && err.name === 'AbortError') { abortedPlay = true; playing.value = false; return; } abortedPlay = false; wantPlay = false; playing.value = false; };
+    if (playLockTimer) clearTimeout(playLockTimer);
+    playLockTimer = setTimeout(() => { playLockTimer = 0; if (playInFlight === video) playInFlight = null; }, 3500);
+    const fail = (err) => { clearPlayLock(video); if (err && err.name === 'AbortError') { abortedPlay = true; playing.value = false; return; } abortedPlay = false; wantPlay = false; playing.value = false; };
     try {
       const result = video.play();
-      if (result && typeof result.then === 'function') { result.then(() => { if (playInFlight === video) playInFlight = null; abortedPlay = false; playing.value = Boolean(!video.paused); }).catch(fail); return; }
-      if (playInFlight === video) playInFlight = null; playing.value = true;
+      if (result && typeof result.then === 'function') { result.then(() => { clearPlayLock(video); abortedPlay = false; playing.value = Boolean(!video.paused); }).catch(fail); return; }
+      clearPlayLock(video); playing.value = true;
     } catch (err) { fail(err); }
   }
   function maybeResumePlayback(video) { if (!video || !wantPlay || !video.paused || video.ended || mediaFailed.value || playInFlight === video) return; playVideo(video); }
@@ -109,7 +116,10 @@ export function useVideoPlayer(props, emit) {
     lastSavedSecond = time; const total = Number(video.duration);
     writeUiStorage(activeProgressKey, { time: Math.round(Math.max(0, time) * 10) / 10, duration: Number.isFinite(total) ? total : 0, updatedAt: Date.now() });
   }
+  function skipNextRestore() { skipRestoreOnce = true; }
   function restoreProgress(video) {
+    if (skipRestoreOnce) { skipRestoreOnce = false; return; }
+    if (reloadResumeTime > 0) { const resume = reloadResumeTime; reloadResumeTime = 0; try { video.currentTime = resume; currentTime.value = resume; syncProgressEl(resume); } catch { /* ignore */ } return; }
     if (!activeProgressKey) return;
     const saved = parseStoredProgress(readUiStorage(activeProgressKey, null));
     const total = Number(video.duration), resume = clampResumeTime(saved, Number.isFinite(total) ? total : 0);
@@ -137,8 +147,15 @@ export function useVideoPlayer(props, emit) {
   }
   function toggleDiagnostics() { showDiagnostics.value = !showDiagnostics.value; if (showDiagnostics.value) scheduleDiagnostics(); else stopDiagnostics(); }
   function toggleShortcuts() { showShortcuts.value = !showShortcuts.value; }
+  function reloadAtCurrentTime() {
+    const video = videoRef.value; if (!video || !props.mediaUrl) return;
+    reloadResumeTime = Math.max(0, Number(video.currentTime) || Number(currentTime.value) || 0);
+    clearPlayLock(); wantPlay = true; pendingAutoPlay = true; abortedPlay = false; mediaFailed.value = false; errorMessage.value = ''; buffering.value = true;
+    try { video.pause(); video.src = props.mediaUrl; video.load(); } catch { /* ignore */ }
+    autoHide.revealControls();
+  }
   function resetMedia() {
-    persistProgress(true); seekScheduler.cancel(); if (!pendingAutoPlay) wantPlay = false; playInFlight = null; abortedPlay = false;
+    persistProgress(true); seekScheduler.cancel(); clearPlayLock(); reloadResumeTime = 0; if (!pendingAutoPlay) wantPlay = false; abortedPlay = false;
     scrubTime.value = null; dragging.value = false; hoverPct.value = null; bufferedRanges.value = [];
     releaseVideo(); activeProgressKey = progressKey.value; lastSavedSecond = -10;
     mediaFailed.value = false; errorMessage.value = ''; buffering.value = false; playing.value = false; waitingCount = 0; stalledCount = 0;
@@ -149,15 +166,13 @@ export function useVideoPlayer(props, emit) {
   function onLoadedMetadata(event) {
     const video = videoOf(event); if (!video) return;
     mediaFailed.value = false; errorMessage.value = ''; buffering.value = false;
-    const total = Number(video.duration);
-    duration.value = Number.isFinite(total) ? total : 0; bufferedRanges.value = collectBufferedRanges(video);
-    applyPlaybackRate(); restoreProgress(video); resumePendingAutoPlay(video);
-  }  function onDurationChange(event) { const total = Number(videoOf(event) && videoOf(event).duration); if (Number.isFinite(total)) duration.value = total; }
+    const total = Number(video.duration); duration.value = Number.isFinite(total) ? total : 0; bufferedRanges.value = collectBufferedRanges(video);
+    applyPlaybackRate(); applyVolumeState(video); restoreProgress(video); resumePendingAutoPlay(video);
+  }
+  function onDurationChange(event) { const total = Number(videoOf(event) && videoOf(event).duration); if (Number.isFinite(total)) { duration.value = total; syncProgressEl(currentTime.value); } }
   function syncProgressEl(time) {
-    const total = Number(duration.value) || 0;
-    const pct = total <= 0 ? 0 : Math.round(Math.min(100, Math.max(0, (Number(time) / total) * 100)) * 100) / 100;
-    const el = progressElRef.value;
-    if (el && el.style && typeof el.style.setProperty === 'function') el.style.setProperty('--vp-played', `${pct}%`);
+    const total = Number(duration.value) || 0, pct = total <= 0 ? 0 : Math.round(Math.min(100, Math.max(0, (Number(time) / total) * 100)) * 100) / 100;
+    const el = progressElRef.value; if (el && el.style && typeof el.style.setProperty === 'function') el.style.setProperty('--vp-played', `${pct}%`);
   }
   function onTimeUpdate(event) {
     const video = videoOf(event); if (!video) return;
@@ -196,11 +211,7 @@ export function useVideoPlayer(props, emit) {
     maybeResumePlayback(video);
   }
   function onMediaError(event) { wantPlay = false; playInFlight = null; abortedPlay = false; mediaFailed.value = true; buffering.value = false; playing.value = false; errorMessage.value = videoErrorMessage(videoOf(event)); }
-  function onVolumeChange(event) {
-    const video = videoOf(event); if (!video) return;
-    muted.value = Boolean(video.muted);
-    if (Number.isFinite(Number(video.volume))) volume.value = Number(video.volume);
-  }
+  function onVolumeChange(event) { const video = videoOf(event); if (!video) return; muted.value = Boolean(video.muted); if (volumeWritable.value && Number.isFinite(Number(video.volume))) volume.value = normalizeVolume(video.volume); }
   function setPlaybackRate(next) { playbackRate.value = normalizePlaybackRate(next); writeUiStorage(VIDEO_RATE_KEY, playbackRate.value); applyPlaybackRate(); }
   function onRateChange() { setPlaybackRate(playbackRate.value); }
   function cyclePlaybackRate() {
@@ -228,21 +239,9 @@ export function useVideoPlayer(props, emit) {
   }
   function onSeekInput(event) { seekTo(Number(event && event.target ? event.target.value : 0)); }
   function seekVideo(delta) { seekTo(currentTime.value + delta); }
-  function adjustVolume(delta) {
-    const video = videoRef.value; if (!video || locked.value) return;
-    const current = Number.isFinite(Number(video.volume)) ? Number(video.volume) : volume.value;
-    const next = Math.round(Math.max(0, Math.min(1, current + delta)) * 100) / 100;
-    try { video.volume = next; video.muted = next <= 0; } catch { /* ignore */ }
-    volume.value = next; muted.value = next <= 0;
-  }
-  function onVolumeInput(event) {
-    const video = videoRef.value; if (!video || locked.value) return;
-    const raw = Number(event && event.target ? event.target.value : 0);
-    const next = Math.max(0, Math.min(1, Number.isFinite(raw) ? raw / 100 : 0));
-    try { video.volume = next; video.muted = next <= 0; } catch { /* ignore */ }
-    volume.value = next; muted.value = next <= 0;
-  }
-  function toggleMute() { const video = videoRef.value; if (!video || locked.value) return; video.muted = !video.muted; muted.value = Boolean(video.muted); }
+  function adjustVolume(delta) { if (!locked.value) commitVolume(volume.value + delta); }
+  function onVolumeInput(event) { if (!locked.value) { const raw = Number(event && event.target ? event.target.value : 0); commitVolume(Number.isFinite(raw) ? raw / 100 : 0); } }
+  function toggleMute() { const video = videoRef.value; if (!video || locked.value) return; video.muted = !video.muted; muted.value = Boolean(video.muted); writeUiStorage(VIDEO_MUTED_KEY, muted.value); }
   function toggleLock() {
     locked.value = !locked.value; autoHide.hideUnlock();
     if (locked.value) { gestures.cancel(); setHud(''); } else autoHide.revealControls();
@@ -290,13 +289,9 @@ export function useVideoPlayer(props, emit) {
     try { event?.currentTarget?.releasePointerCapture?.(event.pointerId); } catch { /* ignore */ }
   }
   function onProgressLeave() { if (!dragging.value) hoverPct.value = null; }
-  async function togglePictureInPicture() {
+  function togglePictureInPicture() {
     const video = videoRef.value; if (!video) return;
-    try {
-      if (typeof document !== 'undefined' && document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (typeof video.requestPictureInPicture === 'function') await video.requestPictureInPicture();
-      else toast.error('当前浏览器不支持画中画');
-    } catch (e) { toast.error(e?.message || '画中画启动失败'); }
+    (async () => { try { if (typeof document !== 'undefined' && document.pictureInPictureElement) await document.exitPictureInPicture(); else if (typeof video.requestPictureInPicture === 'function') await video.requestPictureInPicture(); else toast.error('当前浏览器不支持画中画'); } catch (e) { toast.error(e?.message || '画中画启动失败'); } })();
   }
 
   const windowApi = createVideoWindow({
@@ -313,7 +308,7 @@ export function useVideoPlayer(props, emit) {
     setHud({ type: 'speed', text: '2x 倍速播放中', subText: '', percent: null });
   }
   function endLongPress() { const video = videoRef.value; if (longPressRate !== null && video) try { video.playbackRate = longPressRate; } catch { /* ignore */ } longPressRate = null; setHud(''); }
-  const gestures = createVideoGestures({ stageRef, videoRef, locked, unsupported, mediaFailed, currentTime, brightness, volume, muted, setBrightness: (v) => { brightness.value = v; }, seekTo, togglePlay, setHud },
+  const gestures = createVideoGestures({ stageRef, videoRef, locked, unsupported, mediaFailed, currentTime, brightness, volume, muted, volumeWritable, onVolumeCommit: commitVolume, setBrightness: (v) => { brightness.value = v; }, seekTo, togglePlay, setHud },
     { onSingleTap, onDoubleTapSeek: flashSeek, onDoubleTapToggle: flashToggle, onLongPressStart: startLongPress, onLongPressEnd: endLongPress });
   function onStagePointerDown(event) { closeMore(); gestures.onStagePointerDown(event); }
   function onStagePointerMove(event) { gestures.onStagePointerMove(event); }
@@ -376,7 +371,7 @@ export function useVideoPlayer(props, emit) {
     if (typeof document !== 'undefined') { document.removeEventListener('fullscreenchange', windowApi.syncFullscreen); document.removeEventListener('webkitfullscreenchange', windowApi.syncFullscreen); }
     if (stageObserver) { stageObserver.disconnect(); stageObserver = null; }
     if (restoreTimer) { clearTimeout(restoreTimer); restoreTimer = 0; } if (hudTimer) { clearTimeout(hudTimer); hudTimer = 0; }
-    stopDiagnostics();
+    clearPlayLock(); stopDiagnostics();
     try { if (typeof unbindMediaStats === 'function') unbindMediaStats(); } catch { /* ignore */ }
     try { if (typeof unbindPip === 'function') unbindPip(); } catch { /* ignore */ }
     windowApi.cleanupOnUnmount?.(); autoHide.cleanup(); seekScheduler.cancel(); gestures.cancel();
@@ -384,7 +379,7 @@ export function useVideoPlayer(props, emit) {
 
   return {
     rootRef, stageRef, videoRef, progressElRef, probe, forceAttempt, mediaFailed, errorMessage, buffering, playing, duration, currentTime,
-    muted, brightness, playbackRate, playbackRates: PLAYBACK_RATES, locked, mini, cssFullscreen, nativeFullscreen, pipActive: windowApi.pip,
+    muted, volume, volumeWritable, brightness, playbackRate, playbackRates: PLAYBACK_RATES, locked, mini, cssFullscreen, nativeFullscreen, pipActive: windowApi.pip,
     orientationMode, rotationDeg, playMode, playModeMeta, videoFit, videoFitMeta, videoFitClass, hud, restoredNotice, miniStyle,
     unsupported, fullscreenActive, rootClass, stageClass, rotatedVideoStyle, formatPlaybackTime, mediaKey, moreOpen, showDiagnostics,
     showShortcuts, diagnosticsText, scrubTime, dragging, hoverPct, hoverTime, bufferedRanges, bufferedStyle, displayTime, progressPct,
@@ -393,6 +388,6 @@ export function useVideoPlayer(props, emit) {
     togglePlay, onSeekInput, onVolumeInput, toggleMute, toggleLock, unlockPlayer, revealUnlock, triggerFlash: autoHide.triggerFlash, toggleMore,
     closeMore, onStageClick, onControlsEnter, onControlsLeave, onControlsClickCapture, onRootLeave, onProgressDown, onProgressMove, onProgressUp, onProgressLeave, externalOpen, externalLinks, toggleExternalMenu, copyMediaUrl, openExternalPlayer, openSystemPlayer, enterNativeVideoFullscreen: () => windowApi.enterNativeVideoFullscreen(videoRef.value),
     togglePictureInPicture, toggleDiagnostics, copyDiagnostics, toggleShortcuts, cyclePlaybackRate, rotateVideo, cyclePlayMode, cycleVideoFit,
-    takeScreenshot, resetMedia, onActivity, toggleFullscreen: () => windowApi.toggleFullscreen(), toggleMini: windowApi.toggleMini,
+    takeScreenshot, reloadAtCurrentTime, skipNextRestore, resetMedia, onActivity, toggleFullscreen: () => windowApi.toggleFullscreen(), toggleMini: windowApi.toggleMini,
     onMiniPointerDown: windowApi.onMiniPointerDown, toggleOrientation: rotateVideo, onStagePointerDown, onStagePointerMove,
     onStagePointerUp, onStageLostPointerCapture, stepSibling, emitDownload: () => emit('download'), }; }

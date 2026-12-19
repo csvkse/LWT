@@ -344,6 +344,22 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
 - **开箱即用（Zero-Config）**：极速开发镜像 `Dockerfile.dev` 直接从官方 build 层无缝提取完整的 **.NET 10 SDK (10.0.403)**（预置于 `/usr/share/dotnet` 并配置 PATH），容器内开发插件完全无需手动执行 `apt` 或 `apk` 安装。
 - **发行版自适应引导**：若在无 SDK 环境运行，后端 `PluginManager.DetectCurrentDistroKey()` 会自动解析当前操作系统（Alpine / Debian / RHEL / Windows），精准输出该发行版的 .NET 10 安装指引，彻底消除在 Alpine 容器中误报 `apt: command not found` 的问题。
 
+### 3. 自宿主容器防自杀门禁与跨平台 HotBundle 规范（Self-Container Guard & HotBundle）
+- **红线**：当 AI Agent / Paseo 运行在某 LWT 容器内部（如 `pfd70` `linuxwebtool-prodfordev`，`10.126.1.70:5272`）时，**严禁在容器内同步执行 `docker stop` / `docker rm` / `docker kill` / `docker restart` / 整容器切换该自身容器**。否则停机瞬间会切断发起进程与 SSH 会话，导致容器停摆且后续启动命令永不执行。
+- **跨平台 HotBundle 首选通道（无 `pwsh` 环境通用）**：
+  - Linux 容器内 `PATH` 上的 `dotnet` 可能被 `mise` 等工具遮蔽为 11.x，而镜像预置的 .NET 10 SDK 位于 `/usr/share/dotnet/dotnet`。统一使用 [`scripts/hot-update-bundle.mjs`](file:///e:/WorkProject/CSharp/PrivateProject/Web/WebToolForLinux/scripts/hot-update-bundle.mjs)：自动探测 `launcherActive`、显式选用 .NET 10 SDK、**全量拷贝 `wwwroot`**、默认 `detachPlugins: true` 保活 Paseo 等常驻插件（**0 容器重建**）：
+    ```bash
+    node scripts/hot-update-bundle.mjs --target pfd70
+    node scripts/hot-update-bundle.mjs --target pfd71 --policy WhenIdle
+    ```
+- **前端全量同步防漂移红线**：凡确需 `docker build` 整镜像重建时，**严禁只 tar 局部改动文件到远程工作区**（会把旧 CSS/JS 烤进镜像造成回退）；上线前用 [`scripts/check-wwwroot-sync.mjs`](file:///e:/WorkProject/CSharp/PrivateProject/Web/WebToolForLinux/scripts/check-wwwroot-sync.mjs) 校验 SHA256 一致性（`--url http://10.126.1.70:5272`）。
+- **硬门禁工具**：[`scripts/check-self-container-guard.cjs`](file:///e:/WorkProject/CSharp/PrivateProject/Web/WebToolForLinux/scripts/check-self-container-guard.cjs) 已接入 [`scripts/deploy-remote.ps1`](file:///e:/WorkProject/CSharp/PrivateProject/Web/WebToolForLinux/scripts/deploy-remote.ps1) 与 [`scripts/verify-fast.ps1`](file:///e:/WorkProject/CSharp/PrivateProject/Web/WebToolForLinux/scripts/verify-fast.ps1)（回归用例：`tests/frontend/self-container-guard.test.mjs`、`tests/frontend/hot-update-and-sync-gates.test.mjs`）。
+- **合法替代路径**：
+  1. **首选免停机通道**：`node scripts/hot-update-bundle.mjs --target pfd70`（或 PowerShell `-FrontendOnly` / `-HotUpdatePlugin <id>` / `-HotBundle -DetachPlugins`）；
+  2. **跨节点不受限**：在 `pfd70` 内操作 `pfd71`（`10.126.1.71:5272`）或其它节点不受拦截；
+  3. **确需替换自身容器**：先全量同步 `wwwroot` 并完成镜像构建，再把切换脚本放到**远程宿主机**以脱离会话方式执行（`setsid nohup ... </dev/null >/tmp/lwt-swap.log 2>&1 &`），或由外部终端执行；
+  4. **显式覆盖开关**：仅人工明确确认中断风险时传入 `-AllowSelfContainerRestart` / `--allow-self-restart`。
+
 ---
 
 ## 7. 凭据安全红线与脱敏规范 (Security & Credential Governance)

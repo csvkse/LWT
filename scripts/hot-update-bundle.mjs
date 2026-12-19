@@ -1,0 +1,367 @@
+#!/usr/bin/env node
+/**
+ * 跨平台容器内 HotBundle 热更新工具（零外部依赖，兼容 Linux / macOS / Windows，无需 pwsh）。
+ *
+ * 根治场景：
+ *  1. Linux 容器内无 pwsh 时无法运行 scripts/deploy-remote.ps1 -HotBundle；
+ *  2. mise 等版本管理器可能将 PATH 上的 dotnet 遮蔽为非 10.x SDK（优先显式选用 /usr/share/dotnet/dotnet）；
+ *  3. 自动校验目标 /api/SelfUpdate/status 的 launcherActive，默认开启 detachPlugins=true 保活 Paseo 等常驻插件；
+ *  4. 始终全量拷贝 src/LinuxWebTool.WebHost/wwwroot（禁止局部文件同步导致样式/功能回退）。
+ *
+ * 用法：
+ *   node scripts/hot-update-bundle.mjs --target pfd70
+ *   node scripts/hot-update-bundle.mjs --target pfd71 --policy WhenIdle
+ *   node scripts/hot-update-bundle.mjs --env env/.envprodfordev --dry-run
+ *   可选：--force --no-detach --policy Immediate|WhenIdle --idle-grace 30 --build-only
+ */
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { detectSelfIdentity } = require('./check-self-container-guard.cjs');
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WWWROOT_SRC = path.join(REPO_ROOT, 'src', 'LinuxWebTool.WebHost', 'wwwroot');
+const WEBHOST_CSPROJ = path.join(REPO_ROOT, 'src', 'LinuxWebTool.WebHost', 'LinuxWebTool.WebHost.csproj');
+
+const TARGET_ENV_MAP = {
+  pfd70: 'env/.envprodfordev',
+  pfd71: 'env/.envprodfordev.71',
+  dev: 'env/.envdev',
+  prod: 'env/.envprod',
+};
+
+export function parseEnvFile(content) {
+  const map = {};
+  for (const rawLine of String(content || '').split(/\r?\n/)) {
+    const s = rawLine.trim();
+    if (!s || s.startsWith('#')) continue;
+    const eq = s.indexOf('=');
+    if (eq <= 0) continue;
+    const key = s.slice(0, eq).trim();
+    const val = s.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+    map[key] = val;
+  }
+  const pemBegin = ['-----', 'BEGIN [A-Z ]+PRIVATE KEY', '-----'].join('');
+  const pemEnd = ['-----', 'END [A-Z ]+PRIVATE KEY', '-----'].join('');
+  const keyMatch = String(content || '').match(new RegExp(`(${pemBegin}[\\s\\S]+?${pemEnd})`));
+  if (keyMatch) map._PRIVATE_KEY = keyMatch[1].trim() + '\n';
+  else if (map.SSH_PRIVATE_KEY) map._PRIVATE_KEY = map.SSH_PRIVATE_KEY.replace(/\\n/g, '\n').trim() + '\n';
+  return map;
+}
+
+export function resolveDotnet10Executable({ exists = fs.existsSync, execSync = execFileSync } = {}) {
+  const candidates = [];
+  if (process.env.LWT_DOTNET_PATH) candidates.push(process.env.LWT_DOTNET_PATH);
+  if (process.platform === 'linux') {
+    candidates.push('/usr/share/dotnet/dotnet', '/usr/local/share/dotnet/dotnet');
+  }
+  candidates.push('dotnet');
+
+  for (const bin of candidates) {
+    if (bin !== 'dotnet' && !exists(bin)) continue;
+    try {
+      const sdks = String(execSync(bin, ['--list-sdks'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+      if (/^10\./m.test(sdks)) {
+        return { bin, sdks: sdks.trim().split(/\r?\n/).filter((l) => /^10\./.test(l)) };
+      }
+    } catch { /* try next */ }
+  }
+  return { bin: '', sdks: [] };
+}
+
+export function buildHotBundleManifest({ version, commit, arch = 'amd64', libc = 'glibc', frontendFileCount = 0 }) {
+  return {
+    schemaVersion: 1,
+    version,
+    commit,
+    buildTimeUtc: new Date().toISOString(),
+    arch,
+    libc,
+    runtimeMode: 'jit',
+    entry: {
+      command: '/usr/share/dotnet/dotnet',
+      args: ['LinuxWebTool.WebHost.dll'],
+    },
+    layers: {
+      frontend: { fileCount: frontendFileCount },
+      backend: { sha256: commit || 'local' },
+    },
+  };
+}
+
+export function resolveTargetBaseUrl(env) {
+  const host = env.DEPLOY_HOST || '127.0.0.1';
+  const port = env.WEB_PORT || '5272';
+  const raw = env.WEB_BASE_URL || `http://${host}:${port}`;
+  return raw.replace(/\/+$/, '');
+}
+
+export function isLocalSelfTarget(env, selfIdentity = detectSelfIdentity()) {
+  if (!selfIdentity.inContainer || !selfIdentity.isLwtContainer) return false;
+  const host = String(env.DEPLOY_HOST || '').trim().toLowerCase();
+  const port = String(env.WEB_PORT || '5272').trim();
+  return selfIdentity.trustedHostPorts.includes(`${host}:${port}`);
+}
+
+function countFiles(dir) {
+  let total = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) total += countFiles(full);
+    else if (entry.isFile()) total += 1;
+  }
+  return total;
+}
+
+function copyDirExcludingNodeModules(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (entry.name === 'node_modules') continue;
+    const s = path.join(src, entry.name);
+    const d = path.join(dst, entry.name);
+    if (entry.isDirectory()) copyDirExcludingNodeModules(s, d);
+    else if (entry.isFile()) fs.copyFileSync(s, d);
+  }
+}
+
+async function fetchJson(url, options = {}) {
+  const res = await fetch(url, options);
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch { /* ignore */ }
+  if (!res.ok) {
+    const msg = (json && (json.message || json.Message)) || text || `HTTP ${res.status}`;
+    throw new Error(`${url} failed (${res.status}): ${msg}`);
+  }
+  return json;
+}
+
+async function login(baseUrl, env) {
+  const user = env.WEB_ADMIN_USER || 'admin';
+  const password = env.WEB_ADMIN_PASSWORD || '';
+  if (!password) throw new Error('环境文件缺少 WEB_ADMIN_PASSWORD');
+  const data = await fetchJson(`${baseUrl}/api/Auth/Login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: user, password }),
+  });
+  return data.token;
+}
+
+function runCommand(cmd, args, opts = {}) {
+  const res = spawnSync(cmd, args, { stdio: 'inherit', ...opts });
+  if (res.status !== 0) throw new Error(`命令失败 (${res.status}): ${cmd} ${args.join(' ')}`);
+}
+
+function parseArgs(argv) {
+  const opts = {
+    target: '',
+    envFile: '',
+    policy: 'Immediate',
+    idleGraceSeconds: 30,
+    detachPlugins: true,
+    force: false,
+    dryRun: false,
+    buildOnly: false,
+    noRestore: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--target') opts.target = argv[++i];
+    else if (a === '--env') opts.envFile = argv[++i];
+    else if (a === '--policy') opts.policy = argv[++i];
+    else if (a === '--idle-grace') opts.idleGraceSeconds = Number(argv[++i]) || 30;
+    else if (a === '--no-detach') opts.detachPlugins = false;
+    else if (a === '--force') opts.force = true;
+    else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--build-only') opts.buildOnly = true;
+    else if (a === '--no-restore') opts.noRestore = true;
+  }
+  return opts;
+}
+
+async function waitForHealth(baseUrl, timeoutSec = 40) {
+  const deadline = Date.now() + timeoutSec * 1000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2500) });
+      if (res.ok) return true;
+    } catch { /* retrying during 1-2s launcher switch */ }
+    await new Promise((r) => setTimeout(r, 800));
+  }
+  throw new Error(`健康检查超时 (${timeoutSec}s): ${baseUrl}/health`);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const envRel = opts.envFile || TARGET_ENV_MAP[opts.target];
+  if (!envRel) {
+    throw new Error('请指定 --target pfd70|pfd71|dev|prod 或 --env <path>');
+  }
+  const envAbs = path.resolve(REPO_ROOT, envRel);
+  if (!fs.existsSync(envAbs)) throw new Error(`环境文件不存在: ${envAbs}`);
+
+  const env = parseEnvFile(fs.readFileSync(envAbs, 'utf8'));
+  const baseUrl = resolveTargetBaseUrl(env);
+  const containerName = env.DOCKER_CONTAINER_NAME || (opts.target.startsWith('pfd') ? 'linuxwebtool-prodfordev' : 'linuxwebtool');
+  const isSelf = isLocalSelfTarget(env);
+  const dotnet = resolveDotnet10Executable();
+
+  console.log(`[HotBundle] 目标: ${baseUrl} (container=${containerName}, self=${isSelf})`);
+  console.log(`[HotBundle] dotnet SDK: ${dotnet.bin ? `${dotnet.bin} (${dotnet.sdks.join(', ')})` : '未找到 .NET 10 SDK'}`);
+  if (!dotnet.bin) {
+    throw new Error('未检测到 .NET 10 SDK（检查 /usr/share/dotnet/dotnet 或设置 LWT_DOTNET_PATH）');
+  }
+
+  const token = await login(baseUrl, env);
+  const authHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const status = await fetchJson(`${baseUrl}/api/SelfUpdate/status`, { headers: authHeaders });
+  console.log(`[HotBundle] 目标状态: launcherActive=${status.launcherActive}, runtimeMode=${status.runtimeMode}, arch=${status.arch}, libc=${status.libc}, slot=${status.runningSlotId || 'image-base'}`);
+
+  if (!status.launcherActive) {
+    throw new Error('目标容器未运行在 lwt-launcher 底座上，无法使用 HotBundle（请先完成一次底座镜像升级）。');
+  }
+  if (status.runtimeMode !== 'jit') {
+    throw new Error(`目标运行模式为 '${status.runtimeMode}'（非 JIT），请改用 -Source ReleaseBundle。`);
+  }
+
+  if (opts.dryRun) {
+    console.log(`[HotBundle] DryRun 通过：detachPlugins=${opts.detachPlugins}, policy=${opts.policy}, wwwrootFiles=${countFiles(WWWROOT_SRC)}`);
+    return;
+  }
+
+  const candidateId = `cli-${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}`;
+  const stageRoot = path.join(os.tmpdir(), `lwt-hotbundle-${candidateId}`);
+  const binOut = path.join(stageRoot, 'bin');
+  const wwwOut = path.join(stageRoot, 'wwwroot');
+  fs.rmSync(stageRoot, { recursive: true, force: true });
+  fs.mkdirSync(binOut, { recursive: true });
+
+  const t0 = Date.now();
+  try {
+    console.log('[HotBundle] 1/4 使用 .NET 10 SDK 增量发布 WebHost (JIT Release)...');
+    const publishArgs = [
+      'publish', WEBHOST_CSPROJ,
+      '-c', 'Release',
+      '-o', binOut,
+      '/p:PublishAot=false',
+      '/p:CompressionEnabled=false',
+      '--nologo',
+      '-v', 'minimal',
+    ];
+    if (opts.noRestore) publishArgs.push('--no-restore');
+    runCommand(dotnet.bin, publishArgs, { cwd: REPO_ROOT });
+
+    console.log('[HotBundle] 2/4 全量拷贝 wwwroot（严禁局部同步）...');
+    copyDirExcludingNodeModules(WWWROOT_SRC, wwwOut);
+    const frontendFileCount = countFiles(wwwOut);
+
+    if (isSelf && fs.existsSync('/app/liblinuxwebtool_pty.so') && !fs.existsSync(path.join(binOut, 'liblinuxwebtool_pty.so'))) {
+      fs.copyFileSync('/app/liblinuxwebtool_pty.so', path.join(binOut, 'liblinuxwebtool_pty.so'));
+    }
+
+    let commit = 'local';
+    try { commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim(); } catch { /* ignore */ }
+    const manifest = buildHotBundleManifest({
+      version: `local-${commit}-${candidateId}`,
+      commit,
+      arch: status.arch || 'amd64',
+      libc: status.libc || 'glibc',
+      frontendFileCount,
+    });
+    fs.writeFileSync(path.join(stageRoot, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    console.log(`[HotBundle] 已打包 manifest (frontendFiles=${frontendFileCount}, version=${manifest.version})`);
+
+    if (opts.buildOnly) {
+      console.log(`[HotBundle] --build-only 完成，保留产物目录: ${stageRoot}`);
+      return;
+    }
+
+    let remoteStageDir = stageRoot;
+    if (!isSelf) {
+      console.log(`[HotBundle] 3/4 通过 SSH 推送到 ${containerName}...`);
+      const tarPath = `${stageRoot}.tar.gz`;
+      const keyPath = path.join(os.tmpdir(), `lwt-hb-key-${Date.now()}`);
+      fs.writeFileSync(keyPath, env._PRIVATE_KEY || '', { mode: 0o600 });
+      remoteStageDir = `/tmp/lwt-hotbundle/${candidateId}`;
+      try {
+        runCommand('tar', ['-czf', tarPath, '-C', stageRoot, '.']);
+        const sshArgs = ['-i', keyPath, '-p', env.DEPLOY_PORT || '22', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', `${env.DEPLOY_USER || 'root'}@${env.DEPLOY_HOST}`];
+        runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'rm -rf ${remoteStageDir} && mkdir -p ${remoteStageDir}'`]);
+        const tarData = fs.readFileSync(tarPath);
+        const push = spawnSync('ssh', [...sshArgs, `docker exec -i ${containerName} tar -xzf - -C ${remoteStageDir}`], { input: tarData, stdio: ['pipe', 'inherit', 'inherit'] });
+        if (push.status !== 0) throw new Error('推送 HotBundle 失败');
+        runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'if [ -d ${remoteStageDir}/bin ] && [ ! -f ${remoteStageDir}/bin/liblinuxwebtool_pty.so ] && [ -f /app/liblinuxwebtool_pty.so ]; then cp -f /app/liblinuxwebtool_pty.so ${remoteStageDir}/bin/liblinuxwebtool_pty.so; fi'`]);
+      } finally {
+        fs.rmSync(tarPath, { force: true });
+        fs.rmSync(keyPath, { force: true });
+      }
+    } else {
+      console.log(`[HotBundle] 3/4 本机自容器直连 staging: ${remoteStageDir}`);
+    }
+
+    console.log(`[HotBundle] 4/4 调用 /api/SelfUpdate/stage-local & activate (detachPlugins=${opts.detachPlugins}, policy=${opts.policy})...`);
+    const stageRes = await fetchJson(`${baseUrl}/api/SelfUpdate/stage-local`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        sourcePath: remoteStageDir,
+        versionLabel: candidateId,
+        policy: opts.policy,
+        idleGraceSeconds: opts.idleGraceSeconds,
+        autoApplyHotLayers: true,
+        detachPlugins: opts.detachPlugins,
+      }),
+    });
+    if (!stageRes.success) throw new Error(`stage-local 失败: ${stageRes.message}`);
+    console.log(`[HotBundle] 已暂存: layer=${stageRes.layer}, slot=${stageRes.slotId}, requiresRestart=${stageRes.requiresRestart}`);
+
+    if (stageRes.requiresRestart && opts.policy === 'Immediate') {
+      const actRes = await fetchJson(`${baseUrl}/api/SelfUpdate/activate`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          slotId: stageRes.slotId,
+          force: opts.force,
+          policy: 'Immediate',
+          idleGraceSeconds: opts.idleGraceSeconds,
+          detachPlugins: opts.detachPlugins,
+        }),
+      });
+      if (!actRes.success) throw new Error(`activate 失败: ${actRes.message}`);
+      if (actRes.stopping) {
+        console.log('[HotBundle] WebHost 正在切链（常驻插件保活中），等待健康检查...');
+        await new Promise((r) => setTimeout(r, 1500));
+        await waitForHealth(baseUrl, 45);
+        const afterToken = await login(baseUrl, env);
+        const after = await fetchJson(`${baseUrl}/api/SelfUpdate/status`, {
+          headers: { Authorization: `Bearer ${afterToken}` },
+        });
+        const syncScript = path.join(REPO_ROOT, 'scripts', 'check-wwwroot-sync.mjs');
+        if (fs.existsSync(syncScript)) {
+          runCommand(process.execPath, [syncScript, '--url', baseUrl]);
+        }
+        console.log(`[HotBundle] ✅ 热更新完成 (${((Date.now() - t0) / 1000).toFixed(1)}s)！slot=${after.runningSlotId}, version=${after.currentVersion}, 零容器重建。`);
+      } else {
+        console.log(`[HotBundle] 激活已挂起: ${actRes.message}`);
+      }
+    }
+  } finally {
+    if (!opts.buildOnly) {
+      fs.rmSync(stageRoot, { recursive: true, force: true });
+    }
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`[HotBundle] ❌ ${err.message}`);
+    process.exit(1);
+  });
+}
