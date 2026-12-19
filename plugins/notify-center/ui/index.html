@@ -51,6 +51,10 @@
     table.spec th, table.spec td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
     table.spec th { background: var(--surface2); color: var(--muted); }
     .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.65); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 120; }
+    .modal-box { width: 100%; max-width: 720px; max-height: 86vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+    .kv { display: grid; grid-template-columns: 120px 1fr; gap: 6px 10px; font-size: 12px; margin-top: 8px; }
+    .kv .k { color: var(--muted); }
   </style>
 </head>
 <body>
@@ -71,10 +75,26 @@
   <main>
     <section id="viewInbox">
       <div class="row" style="margin-bottom:10px">
-        <div class="muted">支持 Pull 游标分页与 SSE 实时推送 · 未读 <strong id="unreadCount">0</strong></div>
-        <button onclick="loadInbox()">刷新</button>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="muted">未读 <strong id="unreadCount">0</strong></span>
+          <select id="inboxFilter" style="width:120px" onchange="loadInbox(false)">
+            <option value="active">未归档</option>
+            <option value="unread">仅未读</option>
+            <option value="archived">已归档</option>
+            <option value="all">全部</option>
+          </select>
+          <input id="inboxSearch" style="width:180px" placeholder="搜索标题/正文/来源" onkeydown="if(event.key==='Enter')loadInbox(false)" />
+          <button onclick="loadInbox(false)">筛选</button>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button onclick="markAllRead()">全部标已读</button>
+          <button onclick="loadInbox(false)">刷新</button>
+        </div>
       </div>
       <div id="inboxList"></div>
+      <div id="inboxMoreWrap" style="text-align:center;margin-top:8px;display:none">
+        <button onclick="loadInbox(true)">加载更多</button>
+      </div>
     </section>
 
     <section id="viewChannels" style="display:none">
@@ -143,12 +163,16 @@
 
     <section id="viewDeliveries" style="display:none">
       <div class="row" style="margin-bottom:10px">
-        <select id="dlvFilter" style="width:180px" onchange="loadDeliveries()">
-          <option value="">全部状态</option>
-          <option value="dead_letter">仅死信 (dead_letter)</option>
-          <option value="retrying">重试中 (retrying)</option>
-          <option value="delivered">已投递 (delivered)</option>
-        </select>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <select id="dlvFilter" style="width:170px" onchange="loadDeliveries()">
+            <option value="">全部状态</option>
+            <option value="delivered">已投递 (delivered)</option>
+            <option value="retrying">重试中 (retrying)</option>
+            <option value="dead_letter">死信 (dead_letter)</option>
+            <option value="skipped">已跳过 (skipped)</option>
+          </select>
+          <input id="dlvChannelFilter" class="mono" style="width:180px" placeholder="按渠道 ID 筛选" onkeydown="if(event.key==='Enter')loadDeliveries()" />
+        </div>
         <button onclick="loadDeliveries()">刷新</button>
       </div>
       <div id="deliveryList"></div>
@@ -306,6 +330,16 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     </section>
   </main>
 
+  <div id="detailModal" class="modal-mask" role="dialog" aria-modal="true" onclick="if(event.target===this)closeDetail()">
+    <div class="modal-box">
+      <div class="row" style="margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:8px">
+        <strong id="detailTitle">详情</strong>
+        <button onclick="closeDetail()">关闭</button>
+      </div>
+      <div id="detailBody"></div>
+      <div id="detailActions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"></div>
+    </div>
+  </div>
   <div id="toast" class="toast"></div>
 
   <script>
@@ -401,36 +435,107 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       }
     }
 
-    async function loadInbox() {
+    let inboxCursor = '';
+    let inboxItemsCache = [];
+    const fmtTime = (t) => t ? String(t).replace('T', ' ').replace(/\.\d+Z$/, 'Z') : '-';
+
+    function openDetail(title, bodyHtml, actionsHtml = '') {
+      document.getElementById('detailTitle').textContent = title;
+      document.getElementById('detailBody').innerHTML = bodyHtml;
+      document.getElementById('detailActions').innerHTML = actionsHtml;
+      document.getElementById('detailModal').style.display = 'flex';
+    }
+    function closeDetail() {
+      document.getElementById('detailModal').style.display = 'none';
+    }
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDetail(); });
+
+    async function loadInbox(append = false) {
       const el = document.getElementById('inboxList');
+      const mode = document.getElementById('inboxFilter').value;
+      const q = document.getElementById('inboxSearch').value.trim();
+      const qs = new URLSearchParams({ limit: '30' });
+      if (mode === 'unread') qs.set('unreadOnly', 'true');
+      if (mode === 'archived') qs.set('archivedOnly', 'true');
+      if (mode === 'all') qs.set('includeArchived', 'true');
+      if (q) qs.set('q', q);
+      if (append && inboxCursor) qs.set('cursor', inboxCursor);
       try {
-        const data = await api('api/v1/inbox?limit=50');
+        const data = await api('api/v1/inbox?' + qs.toString());
         document.getElementById('unreadCount').textContent = data.unreadCount ?? 0;
-        if (!data.items || data.items.length === 0) {
+        const page = Array.isArray(data.items) ? data.items : [];
+        inboxItemsCache = append ? inboxItemsCache.concat(page) : page;
+        inboxCursor = data.nextCursor || '';
+        document.getElementById('inboxMoreWrap').style.display = inboxCursor ? '' : 'none';
+        if (inboxItemsCache.length === 0) {
           el.innerHTML = '<div class="card muted">暂无通知记录</div>';
           return;
         }
-        el.innerHTML = data.items.map(n => `
+        el.innerHTML = inboxItemsCache.map(n => `
           <div class="card">
             <div class="row">
               <div>
                 <strong>${esc(n.title)}</strong>
                 <span class="badge ${n.severity === 'critical' || n.severity === 'error' ? 'err' : (n.severity === 'warn' ? 'warn' : '')}">${esc(n.severity)}</span>
-                ${n.isRead ? '' : '<span class="badge ok">未读</span>'}
+                ${n.isArchived ? '<span class="badge warn">已归档</span>' : (n.isRead ? '' : '<span class="badge ok">未读</span>')}
                 <span class="muted mono">${esc(n.source)}</span>
               </div>
-              <div style="display:flex;gap:6px">
-                ${n.isRead ? '' : `<button onclick="ackItem('${esc(n.id)}','read')">标已读</button>`}
-                <button onclick="ackItem('${esc(n.id)}','archive')">归档</button>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button onclick="viewNotificationDetail('${esc(n.id)}')">详情</button>
+                ${n.isRead ? `<button onclick="ackItem('${esc(n.id)}','unread')">标未读</button>` : `<button onclick="ackItem('${esc(n.id)}','read')">标已读</button>`}
+                ${n.isArchived ? `<button onclick="ackItem('${esc(n.id)}','unarchive')">取消归档</button>` : `<button onclick="ackItem('${esc(n.id)}','archive')">归档</button>`}
+                <button class="danger" onclick="deleteNotification('${esc(n.id)}')">删除</button>
               </div>
             </div>
             <div style="margin-top:6px;white-space:pre-wrap">${esc(n.body)}</div>
-            <div class="muted" style="margin-top:6px;font-size:11px">${esc(n.createdAtUtc)}</div>
+            <div class="muted" style="margin-top:6px;font-size:11px">${esc(fmtTime(n.createdAtUtc))}</div>
           </div>
         `).join('');
       } catch (e) {
         el.innerHTML = `<div class="card" style="border-color:rgba(239,68,68,.5);color:var(--err)">加载收件箱失败：${esc(e.message)}</div>`;
       }
+    }
+
+    async function viewNotificationDetail(id) {
+      try {
+        const res = await api('api/v1/inbox/' + encodeURIComponent(id));
+        const n = res.notification;
+        const dlvs = Array.isArray(res.deliveries) ? res.deliveries : [];
+        const bodyHtml = `
+          <div class="kv">
+            <div class="k">通知 ID</div><div class="mono">${esc(n.id)}</div>
+            <div class="k">来源</div><div class="mono">${esc(n.source)}</div>
+            <div class="k">等级</div><div>${esc(n.severity)}</div>
+            <div class="k">去重键</div><div class="mono">${esc(n.dedupeKey || '-')}</div>
+            <div class="k">标签</div><div>${esc((n.tags || []).join(', ') || '-')}</div>
+            <div class="k">创建时间</div><div class="mono">${esc(fmtTime(n.createdAtUtc))}</div>
+            <div class="k">状态</div><div>${n.isArchived ? '已归档' : (n.isRead ? '已读' : '未读')}</div>
+          </div>
+          <div style="margin-top:10px"><label>正文</label><pre class="code" style="white-space:pre-wrap">${esc(n.body)}</pre></div>
+          ${n.metadata ? `<div style="margin-top:10px"><label>Metadata</label><pre class="code">${esc(JSON.stringify(n.metadata, null, 2))}</pre></div>` : ''}
+          <div style="margin-top:10px"><label>关联投递记录 (${dlvs.length})</label>
+            ${dlvs.length === 0 ? '<div class="muted" style="font-size:12px">无外发投递记录</div>' : dlvs.map(d => `
+              <div class="row" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;margin-top:6px">
+                <span class="mono">${esc(d.channelId)} (${esc(d.channelType)}) · ${esc(d.status)} · HTTP ${esc(d.lastHttpStatus || '-')}</span>
+                <button onclick="viewDeliveryDetail('${esc(d.id)}')">查看投递</button>
+              </div>`).join('')}
+          </div>`;
+        openDetail(`通知详情 · ${n.title}`, bodyHtml, `<button class="danger" onclick="deleteNotification('${esc(n.id)}',true)">永久删除</button>`);
+      } catch (e) { showToast('加载详情失败: ' + e.message); }
+    }
+
+    async function markAllRead() {
+      const res = await api('api/v1/inbox/read-all', { method: 'POST', body: '{}' });
+      showToast(`已标记 ${res.updated || 0} 条为已读`);
+      loadInbox(false);
+    }
+
+    async function deleteNotification(id, fromModal = false) {
+      if (!confirm('确认永久删除该条通知？')) return;
+      await api('api/v1/inbox/' + encodeURIComponent(id), { method: 'DELETE' });
+      if (fromModal) closeDetail();
+      showToast('通知已删除');
+      loadInbox(false);
     }
 
     async function ackItem(id, action) {
@@ -462,6 +567,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
                 ${(c.tags || []).map(t => `<span class="badge">#${esc(t)}</span>`).join(' ')}
               </div>
               <div style="display:flex;gap:6px">
+                <button onclick="toggleChannelEnabled('${esc(c.id)}',${!c.enabled})">${c.enabled ? '禁用' : '启用'}</button>
                 <button onclick="editChannel('${esc(c.id)}')">编辑</button>
                 <button onclick="testChannel('${esc(c.id)}')">测试</button>
                 <button class="danger" onclick="deleteChannel('${esc(c.id)}')">删除</button>
@@ -616,32 +722,113 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       loadHealth();
     }
 
-    async function loadDeliveries() {
-      const st = document.getElementById('dlvFilter').value;
-      const data = await api('api/v1/deliveries?limit=100' + (st ? '&status=' + encodeURIComponent(st) : ''));
-      const el = document.getElementById('deliveryList');
-      if (!data.items || data.items.length === 0) {
-        el.innerHTML = '<div class="card muted">暂无投递记录</div>';
-        return;
-      }
-      el.innerHTML = data.items.map(d => `
-        <div class="card">
-          <div class="row">
-            <div class="mono">
-              ${esc(d.channelId)} (${esc(d.channelType)})
-              <span class="badge ${d.status === 'delivered' ? 'ok' : (d.status === 'dead_letter' ? 'err' : 'warn')}">${esc(d.status)}</span>
-              <span class="muted">尝试 ${d.attempt}/${d.maxAttempts}</span>
-            </div>
-            ${d.status === 'dead_letter' ? `<button onclick="replay('${esc(d.id)}')">重放</button>` : ''}
-          </div>
-          ${d.lastErrorMasked ? `<div class="muted mono" style="margin-top:4px;font-size:11px">${esc(d.lastErrorMasked)}</div>` : ''}
-        </div>
-      `).join('');
+    async function toggleChannelEnabled(id, enabled) {
+      const ch = channelsCache.find(c => c.id === id);
+      if (!ch) return;
+      await api('api/v1/channels/' + encodeURIComponent(id), {
+        method: 'PUT',
+        body: JSON.stringify({
+          id: ch.id, type: ch.type, name: ch.name, enabled,
+          tags: ch.tags || [], minSeverity: ch.minSeverity || '',
+          allowPrivateNet: Boolean(ch.allowPrivateNet),
+          settings: ch.settings || {}, envSecretKeys: ch.envSecretKeys || {},
+          keepInlineSecret: true,
+        }),
+      });
+      showToast(enabled ? '渠道已启用' : '渠道已禁用');
+      loadChannels();
+      loadHealth();
     }
 
-    async function replay(id) {
+    async function loadDeliveries() {
+      const st = document.getElementById('dlvFilter').value;
+      const chId = document.getElementById('dlvChannelFilter').value.trim();
+      const qs = new URLSearchParams({ limit: '100' });
+      if (st) qs.set('status', st);
+      if (chId) qs.set('channelId', chId);
+      const el = document.getElementById('deliveryList');
+      try {
+        const data = await api('api/v1/deliveries?' + qs.toString());
+        if (!data.items || data.items.length === 0) {
+          el.innerHTML = '<div class="card muted">暂无投递记录</div>';
+          return;
+        }
+        el.innerHTML = data.items.map(d => `
+          <div class="card">
+            <div class="row">
+              <div>
+                <strong class="mono">${esc(d.channelId)}</strong>
+                <span class="badge">${esc(d.channelType)}</span>
+                <span class="badge ${d.status === 'delivered' ? 'ok' : (d.status === 'dead_letter' ? 'err' : 'warn')}">${esc(d.status)}</span>
+                ${d.lastHttpStatus ? `<span class="badge">HTTP ${esc(d.lastHttpStatus)}</span>` : ''}
+                <span class="muted">尝试 ${d.attempt}/${d.maxAttempts}</span>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button onclick="viewDeliveryDetail('${esc(d.id)}')">详情</button>
+                ${d.status === 'dead_letter' ? `<button onclick="replay('${esc(d.id)}')">重放</button>` : ''}
+                <button class="danger" onclick="deleteDelivery('${esc(d.id)}')">删除</button>
+              </div>
+            </div>
+            <div style="margin-top:6px;font-size:12px">
+              <span>${esc(d.notificationTitle || d.notificationId)}</span>
+              <span class="muted" style="margin-left:8px;font-size:11px">${esc(fmtTime(d.updatedAtUtc))}</span>
+            </div>
+            ${d.lastErrorMasked ? `<div class="muted mono" style="margin-top:4px;font-size:11px">${esc(d.lastErrorMasked)}</div>` : ''}
+          </div>
+        `).join('');
+      } catch (e) {
+        el.innerHTML = `<div class="card" style="border-color:rgba(239,68,68,.5);color:var(--err)">加载投递记录失败：${esc(e.message)}</div>`;
+      }
+    }
+
+    async function viewDeliveryDetail(id) {
+      try {
+        const res = await api('api/v1/deliveries/' + encodeURIComponent(id));
+        const d = res.delivery;
+        const n = res.notification;
+        const bodyHtml = `
+          <div class="kv">
+            <div class="k">投递 ID</div><div class="mono">${esc(d.id)}</div>
+            <div class="k">渠道</div><div class="mono">${esc(d.channelId)} (${esc(d.channelType)})</div>
+            <div class="k">状态</div><div>${esc(d.status)}</div>
+            <div class="k">尝试次数</div><div>${d.attempt}/${d.maxAttempts}</div>
+            <div class="k">HTTP 状态码</div><div class="mono">${esc(d.lastHttpStatus || '-')}</div>
+            <div class="k">更新时间</div><div class="mono">${esc(fmtTime(d.updatedAtUtc))}</div>
+            <div class="k">下次重试</div><div class="mono">${d.nextRetryAtUtc && !String(d.nextRetryAtUtc).startsWith('0001-') ? esc(fmtTime(d.nextRetryAtUtc)) : '-'}</div>
+            <div class="k">脱敏错误</div><div class="mono" style="color:${d.lastErrorMasked ? 'var(--err)' : 'var(--muted)'}">${esc(d.lastErrorMasked || '无')}</div>
+          </div>
+          <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
+            <label>关联通知</label>
+            ${n ? `
+              <div class="kv">
+                <div class="k">通知 ID</div><div class="mono">${esc(n.id)}</div>
+                <div class="k">标题</div><div><strong>${esc(n.title)}</strong></div>
+                <div class="k">等级 / 来源</div><div class="mono">${esc(n.severity)} · ${esc(n.source)}</div>
+                <div class="k">创建时间</div><div class="mono">${esc(fmtTime(n.createdAtUtc))}</div>
+              </div>
+              <pre class="code" style="margin-top:8px;white-space:pre-wrap">${esc(n.body)}</pre>
+            ` : `<div class="muted" style="font-size:12px">通知 ${esc(d.notificationId)} 已被删除或超出保留上限</div>`}
+          </div>`;
+        const actions = `
+          ${d.status === 'dead_letter' ? `<button class="primary" onclick="replay('${esc(d.id)}',true)">立即重放</button>` : ''}
+          <button class="danger" onclick="deleteDelivery('${esc(d.id)}',true)">删除记录</button>`;
+        openDetail(`投递详情 · ${d.channelId}`, bodyHtml, actions);
+      } catch (e) { showToast('加载投递详情失败: ' + e.message); }
+    }
+
+    async function deleteDelivery(id, fromModal = false) {
+      if (!confirm('确认删除该条投递记录？')) return;
+      await api('api/v1/deliveries/' + encodeURIComponent(id), { method: 'DELETE' });
+      if (fromModal) closeDetail();
+      showToast('投递记录已删除');
+      loadDeliveries();
+      loadHealth();
+    }
+
+    async function replay(id, fromModal = false) {
       const res = await api('api/v1/deliveries/' + encodeURIComponent(id) + '/replay', { method: 'POST', body: '{}' });
       showToast(res.ok ? '重放成功' : '重放仍失败');
+      if (fromModal) closeDetail();
       loadDeliveries();
       loadHealth();
     }
