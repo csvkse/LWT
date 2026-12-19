@@ -607,6 +607,59 @@ function verifyAgentsHubProbeAndCopyPathContracts() {
   }
 }
 
+function verifyOrcaPluginContract() {
+  console.log('[10] Orca 无头服务端插件契约');
+  const orcaDir = path.join(ROOT, 'plugins', 'orca');
+  const manifest = JSON.parse(fs.readFileSync(path.join(orcaDir, 'plugin.json'), 'utf8'));
+  const orcaJs = fs.readFileSync(path.join(orcaDir, 'lib', 'orca.js'), 'utf8');
+  const webProxyJs = fs.readFileSync(path.join(orcaDir, 'lib', 'web-proxy.js'), 'utf8');
+  const statusSh = fs.readFileSync(path.join(orcaDir, 'hooks', 'status.sh'), 'utf8');
+
+  check(
+    'orca plugin.json 声明 Resident 模式、独立端口 18105/18106 与 subpath_proxy 鉴权',
+    manifest.id === 'orca'
+      && manifest.profile === 'Resident'
+      && manifest.network?.port === 18105
+      && manifest.network?.extraPorts?.[0]?.port === 18106
+      && manifest.ingress?.routes?.[0]?.transport?.mode === 'subpath_proxy'
+      && manifest.ingress?.routes?.[0]?.security?.auth === 'platform_session',
+    'plugins/orca/plugin.json 缺少必要端口、subpath_proxy 或 platform_session 配置',
+  );
+
+  check(
+    'orca.js 包含 agents-hub 等待、preferNewer 令牌保护与并发锁',
+    orcaJs.includes('waitForAgentsHub')
+      && orcaJs.includes('preferNewer: true')
+      && orcaJs.includes('clearReconcileTimers')
+      && orcaJs.includes('_withLock('),
+    'plugins/orca/lib/orca.js 缺少启动等待、preferNewer 保护、周期清理或并发操作锁',
+  );
+
+  check(
+    'orca web-proxy.js 注入 iOS 16px 防放大 shim 并门禁 WS Upgrade',
+    webProxyJs.includes('lwt-orca-ios-fix')
+      && webProxyJs.includes('font-size:16px!important')
+      && webProxyJs.includes('authorized(req)'),
+    'plugins/orca/lib/web-proxy.js 缺少 iOS 防放大 shim 或 WS Upgrade 鉴权门禁',
+  );
+
+  check(
+    'orca status.sh 在缺少 PORT 时回退探测 18105 并检查 orcadHealthy',
+    statusSh.includes('18105') && statusSh.includes('orcadHealthy'),
+    'plugins/orca/hooks/status.sh 缺少默认端口回退或 orcad 健康检查',
+  );
+
+  const { spawnSync } = require('node:child_process');
+  const orcaTest = spawnSync(process.execPath, ['--test', path.join(ROOT, 'tests', 'frontend', 'orca-plugin-contract.test.mjs')], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  check(
+    'orca-plugin-contract 回归测试通过',
+    orcaTest.status === 0,
+    (orcaTest.stdout || orcaTest.stderr || 'orca-plugin-contract.test.mjs 失败').slice(0, 400),
+  );
+}
+
 verifyPopoverPersistence();
 verifyEnhancerAtoms();
 verifyAgentShims();
@@ -616,6 +669,7 @@ verifyDshWorkspaceHomeContract();
 verifyNativeGoPluginPackaging();
 verifyPaseoAgentsHubSyncContract();
 verifyAgentsHubProbeAndCopyPathContracts();
+verifyOrcaPluginContract();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

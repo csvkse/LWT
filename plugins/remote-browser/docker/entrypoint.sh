@@ -37,10 +37,36 @@ rm -f "/tmp/.X${DISPLAY#:}-lock" 2>/dev/null || true
 
 log() { echo "[remote-browser-sidecar] $*"; }
 
+# Remove Chromium Singleton* locks left behind by crashed or recreated containers
+# (whose hostname/PID no longer match this container) so Chromium never stalls on
+# the xmessage "profile appears to be in use" dialog with CDP closed.
+clean_stale_singleton_locks() {
+  local dir="$1"
+  local lock="$dir/SingletonLock"
+  local my_host
+  my_host="$(hostname 2>/dev/null || true)"
+  if [ -L "$lock" ]; then
+    local target lock_host lock_pid
+    target="$(readlink "$lock" 2>/dev/null || true)"
+    lock_host="${target%-*}"
+    lock_pid="${target##*-}"
+    if [ -z "$target" ] \
+      || { [ -n "$my_host" ] && [ "$lock_host" != "$my_host" ]; } \
+      || ! [[ "$lock_pid" =~ ^[0-9]+$ ]] \
+      || ! kill -0 "$lock_pid" 2>/dev/null; then
+      log "clearing stale Chromium SingletonLock (${target:-broken}) in ${dir}"
+      rm -f "$dir/SingletonLock" "$dir/SingletonSocket" "$dir/SingletonCookie" 2>/dev/null || true
+    fi
+  elif [ -e "$lock" ] || [ -L "$dir/SingletonSocket" ] || [ -L "$dir/SingletonCookie" ]; then
+    rm -f "$dir/SingletonLock" "$dir/SingletonSocket" "$dir/SingletonCookie" 2>/dev/null || true
+  fi
+}
+
 cleanup() {
   for pid in "${CHROMIUM_PID:-}" "${WEBSOCKIFY_PID:-}" "${X11VNC_PID:-}" "${XVFB_PID:-}"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   done
+  rm -f "$CHROME_USER_DATA_DIR/SingletonLock" "$CHROME_USER_DATA_DIR/SingletonSocket" "$CHROME_USER_DATA_DIR/SingletonCookie" 2>/dev/null || true
   if [ "$EPHEMERAL_ACTIVE" = "1" ]; then
     rm -rf "$EPHEMERAL_PROFILE_DIR" 2>/dev/null || true
   fi
@@ -97,8 +123,11 @@ if [ "$CHROME_BLOCK_WEBRTC_LEAK" = "1" ]; then
   CHROME_FLAGS+=(--force-webrtc-ip-handling-policy=disable_non_proxied_udp)
 fi
 
+clean_stale_singleton_locks "$CHROME_USER_DATA_DIR"
+
 "$BROWSER_BIN" \
   --user-data-dir="$CHROME_USER_DATA_DIR" \
+  --password-store=basic \
   --remote-debugging-address=127.0.0.1 \
   --remote-debugging-port="$CDP_PORT" \
   --window-position=0,0 \

@@ -321,13 +321,31 @@ func (s *Server) detectAgentsCached(cfg store.Settings, forceRefresh bool) []Age
 	// Single-flight: take ownership of the probe only if no refresh is running.
 	s.agentsMu.Lock()
 	if s.agentsRefreshing {
-		// Another caller is already probing; serve the last known result so we
-		// never block. It is stale-but-usable rather than a fresh subprocess run.
+		// If we already have a warm (possibly stale) cache, return it immediately
+		// so callers never block. Only wait when the cache is cold (startup race),
+		// otherwise endpoints like POST /mcp/sync would falsely see every agent as
+		// "not installed".
+		if len(s.agentsCache) > 0 {
+			out := append([]AgentStatus(nil), s.agentsCache...)
+			s.agentsMu.Unlock()
+			return out
+		}
+		done := s.agentsRefreshDone
+		s.agentsMu.Unlock()
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(15 * time.Second):
+			}
+		}
+		s.agentsMu.Lock()
 		out := append([]AgentStatus(nil), s.agentsCache...)
 		s.agentsMu.Unlock()
 		return out
 	}
 	s.agentsRefreshing = true
+	done := make(chan struct{})
+	s.agentsRefreshDone = done
 	s.agentsMu.Unlock()
 
 	result := s.detectAgents(cfg)
@@ -336,6 +354,8 @@ func (s *Server) detectAgentsCached(cfg store.Settings, forceRefresh bool) []Age
 	s.agentsCache = result
 	s.agentsCacheAt = time.Now()
 	s.agentsRefreshing = false
+	s.agentsRefreshDone = nil
+	close(done)
 	out := append([]AgentStatus(nil), s.agentsCache...)
 	s.agentsMu.Unlock()
 	return out

@@ -368,6 +368,33 @@ class SidecarManager {
     await this._waitExec(execId);
   }
 
+  async _clearStaleLocksViaExec(containerName, profileDir) {
+    const script = [
+      'for f in SingletonLock SingletonSocket SingletonCookie; do',
+      '  rm -f -- "$1/$f" 2>/dev/null || true',
+      'done'
+    ].join('\n');
+    const created = await this._docker('POST', `/containers/${encodeURIComponent(containerName)}/exec`, {
+      AttachStdout: false,
+      AttachStderr: false,
+      Tty: false,
+      Cmd: ['sh', '-c', script, '_', profileDir]
+    });
+    const execId = (responseJson(created) || {}).Id;
+    if (![200, 201].includes(created.statusCode) || !execId) return false;
+    const started = await this._docker('POST', `/exec/${encodeURIComponent(execId)}/start`, {
+      Detach: true,
+      Tty: false
+    });
+    if (![200, 204].includes(started.statusCode)) return false;
+    try {
+      await this._waitExec(execId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async _removeProfileViaOneOff(cfg, targetPath) {
     const volumeName = resolveVolumeName(cfg);
     await this.ensureVolume(volumeName, cfg);
@@ -585,6 +612,10 @@ class SidecarManager {
     const info = await this._inspectContainer(containerName);
     if (!info) {
       return this.start(cfg);
+    }
+
+    if (info.State && info.State.Running) {
+      await this._clearStaleLocksViaExec(containerName, resolveProfileDataDir(cfg));
     }
 
     const response = await this._docker(

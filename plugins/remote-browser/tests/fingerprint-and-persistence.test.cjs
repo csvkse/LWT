@@ -306,3 +306,39 @@ test('openViaCdp calls loopback /json/new and returns target id', async () => {
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('entrypoint clears stale Chromium Singleton* locks and uses basic password store', () => {
+  const fs = require('node:fs');
+  const entrypoint = fs.readFileSync(path.join(PLUGIN_DIR, 'docker', 'entrypoint.sh'), 'utf8');
+  assert.ok(entrypoint.includes('clean_stale_singleton_locks'));
+  assert.ok(entrypoint.includes('SingletonLock'));
+  assert.ok(entrypoint.includes('SingletonSocket'));
+  assert.ok(entrypoint.includes('SingletonCookie'));
+  assert.ok(entrypoint.includes('--password-store=basic'));
+});
+
+test('SidecarManager.restart clears stale Chromium locks via docker exec before restarting', async () => {
+  const calls = [];
+  const mgr = new docker.SidecarManager();
+  mgr._docker = async (method, reqPath, body) => {
+    calls.push({ method, reqPath, body });
+    if (method === 'GET' && reqPath.includes('/containers/lwt-browser-')) {
+      return { statusCode: 200, body: JSON.stringify({ State: { Running: true } }) };
+    }
+    if (method === 'POST' && reqPath.endsWith('/exec')) {
+      return { statusCode: 201, body: JSON.stringify({ Id: 'exec-lock' }) };
+    }
+    if (method === 'POST' && reqPath.includes('/exec/exec-lock/start')) {
+      return { statusCode: 200, body: '' };
+    }
+    if (method === 'GET' && reqPath.includes('/exec/exec-lock/json')) {
+      return { statusCode: 200, body: JSON.stringify({ Running: false, ExitCode: 0 }) };
+    }
+    return { statusCode: 204, body: '' };
+  };
+  await mgr.restart({ mode: 'managed' });
+  const execCall = calls.find((c) => c.method === 'POST' && c.reqPath.endsWith('/exec'));
+  assert.ok(execCall, 'expected docker exec to clear stale locks');
+  assert.ok(execCall.body.Cmd.join(' ').includes('SingletonLock'));
+  assert.ok(calls.some((c) => c.method === 'POST' && c.reqPath.includes('/restart')));
+});

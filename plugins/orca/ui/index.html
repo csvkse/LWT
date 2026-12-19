@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orca 控制台 · LinuxWebTool</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0f172a;
+      --panel-2: #111c30;
+      --border: rgba(56, 189, 248, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0; height: 100dvh; overflow: hidden;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.12), transparent 60%), var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      font-size: 13px;
+    }
+    .shell { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 14px 20px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+      background: linear-gradient(135deg, rgba(56,189,248,0.25), rgba(16,185,129,0.22));
+      border: 1px solid var(--border); font-size: 16px;
+    }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    header .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    main {
+      flex: 1 1 auto; min-height: 0; overflow: hidden;
+      display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.05fr); gap: 14px; padding: 14px 20px;
+    }
+    @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
+    .col { min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding-right: 4px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
+    button {
+      font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); color: var(--text); padding: 7px 12px; transition: all 0.15s ease;
+    }
+    button:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(16,185,129,0.18)); border-color: rgba(56,189,248,0.5); color: #e0f2fe; }
+    button.danger { border-color: rgba(244,63,94,0.45); color: #fecdd3; }
+    input, select, textarea {
+      width: 100%; font: inherit; color: var(--text); background: #0a1220;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px; padding: 7px 10px;
+    }
+    @media (max-width: 767px) { input, select, textarea { font-size: 16px; } }
+    label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; }
+    .field { margin-bottom: 10px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .check { display: flex; align-items: center; gap: 7px; color: var(--text); font-size: 12px; cursor: pointer; margin: 6px 0; }
+    .check input[type="checkbox"] { width: auto; accent-color: var(--cyan); margin: 0; }
+    .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px rgba(16,185,129,0.7); }
+    .dot.warn { background: var(--amber); }
+    .dot.err { background: var(--rose); }
+    .dot.busy { background: var(--cyan); animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .kv { display: grid; grid-template-columns: 116px 1fr; gap: 6px 10px; font-size: 12px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+    .progress { height: 7px; border-radius: 999px; background: rgba(148,163,184,0.18); overflow: hidden; margin: 10px 0 6px; }
+    .progress > div { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--emerald)); transition: width 0.25s ease; }
+    pre.logs {
+      margin: 0; padding: 10px; background: #050911; border: 1px solid rgba(148,163,184,0.18);
+      border-radius: 8px; font-size: 11px; line-height: 1.45; color: #cbd5e1;
+      max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+    }
+    .pair-row { display: flex; gap: 8px; align-items: center; }
+    .pair-row input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+    .toast {
+      position: fixed; bottom: 16px; right: 16px; padding: 8px 14px; border-radius: 8px;
+      background: #0f172a; border: 1px solid var(--cyan); color: #e0f2fe; font-size: 12px;
+      opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">🐋</div>
+      <div>
+        <h1>Orca 多 Agent 工作台</h1>
+        <div class="sub" id="subtitle">自托管 orcad 无头服务端（无侧车容器）</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <button class="primary" id="btnOpenWeb">打开 Web 工作台</button>
+      <button id="btnStart">启动</button>
+      <button id="btnRestart">重启</button>
+      <button class="danger" id="btnStop">停止</button>
+      <button id="btnRefresh">刷新</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="col">
+      <section class="card">
+        <h2>运行状态</h2>
+        <div class="pills">
+          <span class="pill"><span class="dot" id="dotState"></span><span id="txtState">-</span></span>
+          <span class="pill"><span class="dot" id="dotLibc"></span><span id="txtLibc">-</span></span>
+          <span class="pill"><span class="dot" id="dotWeb"></span><span id="txtWeb">-</span></span>
+        </div>
+        <dl class="kv">
+          <dt>版本</dt><dd id="kvVersion">-</dd>
+          <dt>Bridge / orcad</dt><dd id="kvPidPort">-</dd>
+          <dt>终端守护</dt><dd id="kvPty">-</dd>
+          <dt>CLI Shim</dt><dd id="kvCliShim">-</dd>
+          <dt>agents-hub 同步</dt><dd id="kvSync">-</dd>
+          <dt>运行时占用</dt><dd id="kvSize">-</dd>
+          <dt>监听端点</dt><dd id="kvBound">-</dd>
+          <dt>最近错误</dt><dd id="kvError">-</dd>
+        </dl>
+      </section>
+
+      <section class="card">
+        <h2>配对与浏览器直达</h2>
+        <div class="field">
+          <label>浏览器同源配对链接（LWT 反代）</label>
+          <div class="pair-row">
+            <input id="inpBrowserPair" readonly placeholder="启动 orcad 后自动捕获" />
+            <button id="btnCopyBrowser">复制</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>桌面 / 移动端 App 配对链接（orca://pair）</label>
+          <div class="pair-row">
+            <input id="inpAppPair" readonly placeholder="启动 orcad 后自动捕获" />
+            <button id="btnCopyApp">复制</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <button id="btnPairRuntime">生成新配对码</button>
+          <button id="btnPairMobile">生成移动端配对码</button>
+        </div>
+        <div id="pairHint" style="color:var(--muted);font-size:11px;margin-top:8px;"></div>
+      </section>
+
+      <section class="card">
+        <h2>运行时安装 / 升级</h2>
+        <div class="row">
+          <div class="field">
+            <label>目标版本</label>
+            <input id="inpInstallVer" value="1.4.315" />
+          </div>
+          <div class="field" style="display:flex;align-items:flex-end;">
+            <label class="check"><input type="checkbox" id="chkIncludeWeb" checked /> 同时提取浏览器 Web 客户端</label>
+          </div>
+        </div>
+        <button class="primary" id="btnInstall">在线安装 / 覆盖升级</button>
+        <div id="installWrap" style="display:none;margin-top:8px;">
+          <div class="progress"><div id="installBar" style="width:0%"></div></div>
+          <div id="installMsg" style="color:var(--muted);font-size:11.5px;"></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card">
+        <h2>基础配置</h2>
+        <div class="row">
+          <div class="field">
+            <label>orcad 监听地址</label>
+            <select id="selListenHost">
+              <option value="127.0.0.1">127.0.0.1（推荐，经 LWT 鉴权反代）</option>
+              <option value="0.0.0.0">0.0.0.0（允许局域网直连）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>配对通告地址（LAN/域名，可留空）</label>
+            <input id="inpPairingAddr" placeholder="例如 10.126.1.71" />
+          </div>
+        </div>
+        <div class="field">
+          <label>工作区根目录</label>
+          <input id="inpWorkspaces" placeholder="/data/lwt/works" />
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="chkEnableWeb" /> 启用同源 Web 工作台</label>
+          <label class="check"><input type="checkbox" id="chkAutoStart" /> 随桥接自动启动</label>
+          <label class="check"><input type="checkbox" id="chkRefusePublic" /> 强制拒绝公网来源</label>
+          <label class="check"><input type="checkbox" id="chkAllowPublic" /> 允许公网来源</label>
+          <label class="check"><input type="checkbox" id="chkDesktopCtrl" /> 允许配对端桌面控制</label>
+        </div>
+        <div style="margin-top:10px;">
+          <button class="primary" id="btnSaveCfg">保存配置（按需重启 orcad）</button>
+        </div>
+      </section>
+
+      <section class="card" style="flex:1 1 auto;display:flex;flex-direction:column;min-height:220px;">
+        <h2>实时日志</h2>
+        <pre class="logs" id="logBox" style="flex:1 1 auto;">暂无日志</pre>
+      </section>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const PLUGIN_PREFIX = '/plugins/orca';
+  const CTRL = PLUGIN_PREFIX + '/_control';
+  const WEB_URL = PLUGIN_PREFIX + '/web/web-index.html';
+  const $ = (id) => document.getElementById(id);
+
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+    const res = await fetch(CTRL + path, Object.assign({ credentials: 'same-origin', headers }, opts));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+
+  function setDot(id, cls) {
+    $(id).className = 'dot ' + cls;
+  }
+
+  let formLoaded = false;
+
+  function render(st) {
+    const rt = st.runtime || {};
+    const orca = st.orca || {};
+    const cfg = st.config || {};
+    const pair = orca.pairing || {};
+
+    const state = orca.state || 'stopped';
+    $('txtState').textContent = state;
+    setDot('dotState', state === 'running' ? 'ok' : state === 'starting' ? 'busy' : (state === 'error' || state === 'crashed') ? 'err' : 'warn');
+
+    $('txtLibc').textContent = 'libc: ' + (rt.libc || 'unknown');
+    setDot('dotLibc', rt.libc === 'glibc' ? 'ok' : rt.libc === 'musl' ? 'err' : 'warn');
+
+    $('txtWeb').textContent = rt.hasWebClient ? 'Web UI 就绪' : '仅无头服务';
+    setDot('dotWeb', rt.hasWebClient ? 'ok' : 'warn');
+
+    $('kvVersion').textContent = rt.versionLabel || rt.activeVersion || '未安装';
+    const br = st.bridge || {};
+    $('kvPidPort').textContent = 'bridge ' + (br.pid || '-') + ':' + (br.port || '-') + ' / orcad ' + (orca.pid || '-') + ':' + (orca.port || cfg.servePort || '-');
+    $('kvPty').textContent = pair.terminalDaemonStatus || '-';
+    $('kvCliShim').textContent = rt.cliShimInstalled ? (rt.cliShimPath || 'ok') : '未发布';
+    $('kvSync').textContent = orca.lastReconcileAt
+      ? (orca.lastReconcileAt.replace('T', ' ').slice(0, 19) + (orca.lastReconcileSummary && orca.lastReconcileSummary.agyAction ? ' (' + orca.lastReconcileSummary.agyAction + ')' : ''))
+      : '-';
+    $('kvSize').textContent = rt.sizeBytes ? (rt.sizeBytes / 1024 / 1024).toFixed(1) + ' MB' : '0 MB';
+    $('kvBound').textContent = pair.boundEndpoint || '-';
+    $('kvError').textContent = orca.lastError || '-';
+    $('pairHint').textContent = (cfg.listenHost === '127.0.0.1' && !cfg.pairingAddress)
+      ? '提示：当前仅监听 127.0.0.1，浏览器可直接走 LWT 同源反代；如需手机 App 直连，请填写配对通告地址并切换监听为 0.0.0.0。'
+      : '';
+
+    $('inpBrowserPair').value = pair.browserPairingUrl || '';
+    $('inpAppPair').value = pair.pairingUrl || '';
+    $('btnOpenWeb').disabled = !(state === 'running' && rt.hasWebClient);
+
+    const job = st.install;
+    if (job && (job.state === 'running' || job.state === 'queued' || job.state === 'failed')) {
+      $('installWrap').style.display = 'block';
+      $('installBar').style.width = (job.percent || 0) + '%';
+      $('installMsg').textContent = job.error ? ('失败: ' + job.error) : (job.message || job.step || '');
+    } else if (job && job.state === 'succeeded') {
+      $('installWrap').style.display = 'block';
+      $('installBar').style.width = '100%';
+      $('installMsg').textContent = job.message || '安装完成';
+    }
+
+    if (!formLoaded) {
+      formLoaded = true;
+      $('inpInstallVer').value = cfg.orcaVersion || '1.4.315';
+      $('chkIncludeWeb').checked = cfg.includeWebClient !== false;
+      $('selListenHost').value = cfg.listenHost || '127.0.0.1';
+      $('inpPairingAddr').value = cfg.pairingAddress || '';
+      $('inpWorkspaces').value = cfg.workspacesRoot || '';
+      $('chkEnableWeb').checked = cfg.enableWebClient !== false;
+      $('chkAutoStart').checked = cfg.autoStartOrca !== false;
+      $('chkRefusePublic').checked = cfg.refusePublic !== false;
+      $('chkAllowPublic').checked = Boolean(cfg.allowPublic);
+      $('chkDesktopCtrl').checked = Boolean(cfg.grantDesktopControl);
+    }
+  }
+
+  async function refresh() {
+    try {
+      const [st, logs] = await Promise.all([api('/status'), api('/logs').catch(() => ({ lines: [] }))]);
+      render(st);
+      if (logs && Array.isArray(logs.lines) && logs.lines.length) {
+        const box = $('logBox');
+        box.textContent = logs.lines.join('\n');
+        box.scrollTop = box.scrollHeight;
+      }
+    } catch (err) {
+      toast('刷新失败: ' + err.message);
+    }
+  }
+
+  async function copy(inputId) {
+    const val = $(inputId).value.trim();
+    if (!val) return toast('暂无可复制内容');
+    try {
+      await navigator.clipboard.writeText(val);
+      toast('已复制');
+    } catch {
+      $(inputId).select();
+      document.execCommand('copy');
+      toast('已复制');
+    }
+  }
+
+  $('btnRefresh').onclick = refresh;
+  $('btnOpenWeb').onclick = () => {
+    const pairUrl = $('inpBrowserPair').value.trim();
+    window.open(pairUrl || WEB_URL, '_blank', 'noopener');
+  };
+  $('btnStart').onclick = async () => { try { await api('/start', { method: 'POST' }); toast('已启动'); refresh(); } catch (e) { toast(e.message); } };
+  $('btnStop').onclick = async () => { try { await api('/stop', { method: 'POST' }); toast('已停止'); refresh(); } catch (e) { toast(e.message); } };
+  $('btnRestart').onclick = async () => { try { await api('/restart', { method: 'POST' }); toast('已重启'); refresh(); } catch (e) { toast(e.message); } };
+  $('btnCopyBrowser').onclick = () => copy('inpBrowserPair');
+  $('btnCopyApp').onclick = () => copy('inpAppPair');
+  $('btnPairRuntime').onclick = async () => { try { await api('/pair', { method: 'POST', body: JSON.stringify({ mobile: false }) }); toast('已生成新配对码'); refresh(); } catch (e) { toast(e.message); } };
+  $('btnPairMobile').onclick = async () => { try { await api('/pair', { method: 'POST', body: JSON.stringify({ mobile: true }) }); toast('已生成移动端配对码'); refresh(); } catch (e) { toast(e.message); } };
+  $('btnInstall').onclick = async () => {
+    try {
+      await api('/install', {
+        method: 'POST',
+        body: JSON.stringify({ version: $('inpInstallVer').value.trim(), includeWebClient: $('chkIncludeWeb').checked })
+      });
+      toast('已开始后台安装');
+      refresh();
+    } catch (e) { toast(e.message); }
+  };
+  $('btnSaveCfg').onclick = async () => {
+    try {
+      await api('/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          listenHost: $('selListenHost').value,
+          pairingAddress: $('inpPairingAddr').value.trim(),
+          workspacesRoot: $('inpWorkspaces').value.trim(),
+          enableWebClient: $('chkEnableWeb').checked,
+          autoStartOrca: $('chkAutoStart').checked,
+          refusePublic: $('chkRefusePublic').checked,
+          allowPublic: $('chkAllowPublic').checked,
+          grantDesktopControl: $('chkDesktopCtrl').checked
+        })
+      });
+      toast('配置已保存');
+      refresh();
+    } catch (e) { toast(e.message); }
+  };
+
+  refresh();
+  setInterval(refresh, 4000);
+})();
+</script>
+</body>
+</html>

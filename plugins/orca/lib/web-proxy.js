@@ -1,0 +1,335 @@
+'use strict';
+
+/**
+ * Same-origin subpath reverse proxy for the Orca browser client (`web-index.html`).
+ *
+ * Orca builds its web bundle with `base: './'` specifically for reverse-proxy
+ * prefixes like `/plugins/orca/web/web-index.html`, and serves static assets
+ * plus WebSocket RPC on the same `orcad` listener port.
+ *
+ * This proxy mounts at `/plugins/orca/web/*`:
+ *   - redirects `/web` and `/web/` to `/plugins/orca/web/web-index.html`
+ *   - injects a tiny `<head>` shim (`/__lwt_shim.js`) into `web-index.html` for:
+ *       1. iOS WKWebView anti-auto-zoom (`font-size: 16px !important` on <=767px)
+ *       2. Same-origin WebSocket URL rewriting when targeting localhost:<port>
+ *   - preserves gzip negotiation for non-HTML static assets (fast mobile loads)
+ *   - enforces platform authorization on WebSocket Upgrade and splices raw TCP
+ *
+ * @module orca/web-proxy
+ */
+
+const http = require('node:http');
+const net = require('node:net');
+const zlib = require('node:zlib');
+const crypto = require('node:crypto');
+
+const WEB_PREFIX = '/web';
+const MOUNT = `${(process.env.LWT_INGRESS_PREFIX || '/plugins/orca').replace(/\/+$/, '')}${WEB_PREFIX}`;
+
+const HOP_BY_HOP = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'host'
+]);
+
+function buildShimScript(servePort) {
+  return `(function () {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  var BASE = ${JSON.stringify(MOUNT)};
+  var ORCA_PORT = ${JSON.stringify(String(servePort || ''))};
+  try {
+    var styleId = 'lwt-orca-ios-fix';
+    if (!document.getElementById(styleId) && document.head) {
+      var st = document.createElement('style');
+      st.id = styleId;
+      st.textContent = '@media (max-width:767px){input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),textarea,select,[contenteditable="true"]{font-size:16px!important}}';
+      document.head.appendChild(st);
+    }
+  } catch (err) { /* ignore */ }
+  function rewritePairingHash() {
+    try {
+      var rawHash = (location.hash || '').replace(/^#/, '');
+      if (!rawHash) return;
+      var hp = new URLSearchParams(rawHash);
+      var key = null;
+      ['pairing', 'pair', 'code'].forEach(function (k) {
+        if (!key && hp.get(k)) key = k;
+      });
+      if (!key) return;
+      var val = hp.get(key) || '';
+      if (val.toLowerCase().indexOf('orca://') !== 0) return;
+      var pu = new URL(val);
+      var code = pu.searchParams.get('code');
+      if (!code) return;
+      var norm = code.replace(/-/g, '+').replace(/_/g, '/');
+      while (norm.length % 4) norm += '=';
+      var payload = JSON.parse(atob(norm));
+      if (!payload || typeof payload.endpoint !== 'string') return;
+      var ep = new URL(payload.endpoint);
+      var sameLocal = ['localhost', '127.0.0.1', '[::1]'].indexOf(ep.hostname) !== -1;
+      if (!sameLocal && ep.host !== location.host) return;
+      var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      payload.endpoint = proto + '//' + location.host + BASE;
+      var encoded = btoa(JSON.stringify(payload)).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+      pu.searchParams.set('code', encoded);
+      hp.set(key, pu.toString());
+      if (history && history.replaceState) {
+        history.replaceState(null, document.title, location.pathname + location.search + '#' + hp.toString());
+      }
+    } catch (err) { /* leave original hash untouched */ }
+  }
+  rewritePairingHash();
+  function rewriteSocket(raw) {
+    if (typeof raw !== 'string') return raw;
+    try {
+      var u = new URL(raw, location.href);
+      if (u.protocol !== 'ws:' && u.protocol !== 'wss:') return raw;
+      var sameLocal = ['localhost', '127.0.0.1', '[::1]'].indexOf(u.hostname) !== -1;
+      var alreadyMounted = u.pathname === BASE || u.pathname.indexOf(BASE + '/') === 0;
+      if ((ORCA_PORT && u.port === ORCA_PORT && sameLocal) || (u.host === location.host && !alreadyMounted)) {
+        var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        var suffix = u.pathname === '/' ? '' : u.pathname;
+        return proto + '//' + location.host + BASE + suffix + u.search;
+      }
+      return raw;
+    } catch (err) {
+      return raw;
+    }
+  }
+  if (window.WebSocket) {
+    var NativeWS = window.WebSocket;
+    function PatchedWS(url, protocols) {
+      var next = rewriteSocket(String(url));
+      return protocols !== undefined ? new NativeWS(next, protocols) : new NativeWS(next);
+    }
+    PatchedWS.prototype = NativeWS.prototype;
+    PatchedWS.CONNECTING = NativeWS.CONNECTING;
+    PatchedWS.OPEN = NativeWS.OPEN;
+    PatchedWS.CLOSING = NativeWS.CLOSING;
+    PatchedWS.CLOSED = NativeWS.CLOSED;
+    window.WebSocket = PatchedWS;
+  }
+})();
+`;
+}
+
+function isWebPath(rawUrl) {
+  const pathname = String(rawUrl || '').split('?')[0];
+  return pathname === WEB_PREFIX || pathname.startsWith(`${WEB_PREFIX}/`);
+}
+
+function stripWebPrefix(rawUrl) {
+  const [pathname, query] = String(rawUrl || '/').split('?');
+  let rest = pathname === WEB_PREFIX ? '/' : pathname.slice(WEB_PREFIX.length);
+  if (!rest.startsWith('/')) rest = `/${rest}`;
+  return query ? `${rest}?${query}` : rest;
+}
+
+function isHtmlCandidatePath(upstreamPath) {
+  const pathname = String(upstreamPath || '/').split('?')[0].toLowerCase();
+  return pathname === '/' || pathname.endsWith('.html') || pathname.endsWith('.htm');
+}
+
+function filteredHeaders(src, req, targetPort, stripAcceptEncoding) {
+  const out = {};
+  for (const [k, v] of Object.entries(src || {})) {
+    const lower = k.toLowerCase();
+    if (HOP_BY_HOP.has(lower)) continue;
+    if (stripAcceptEncoding && lower === 'accept-encoding') continue;
+    out[k] = v;
+  }
+  out.host = `127.0.0.1:${targetPort}`;
+  if (!out['x-forwarded-proto']) {
+    out['x-forwarded-proto'] = (req.socket && req.socket.encrypted) ? 'https' : 'http';
+  }
+  if (req.socket && req.socket.remoteAddress && !out['x-real-ip']) {
+    out['x-real-ip'] = req.socket.remoteAddress;
+  }
+  return out;
+}
+
+function copyResponseHeaders(src, overrides = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(src || {})) {
+    const lower = k.toLowerCase();
+    if (HOP_BY_HOP.has(lower) || lower === 'content-length' || lower === 'content-encoding') continue;
+    if (lower === 'x-frame-options' || lower === 'content-security-policy') continue;
+    out[k] = v;
+  }
+  return Object.assign(out, overrides);
+}
+
+function decodeBody(buf, encoding) {
+  const enc = String(encoding || '').toLowerCase();
+  try {
+    if (enc.includes('gzip')) return zlib.gunzipSync(buf);
+    if (enc.includes('br')) return zlib.brotliDecompressSync(buf);
+    if (enc.includes('deflate')) return zlib.inflateSync(buf);
+  } catch { /* return raw */ }
+  return buf;
+}
+
+function injectShimIntoHtml(html) {
+  const tag = `<script src="${MOUNT}/__lwt_shim.js"></script>`;
+  if (html.includes(`${MOUNT}/__lwt_shim.js`)) return html;
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, (m) => `${m}${tag}`);
+  }
+  return `${tag}${html}`;
+}
+
+function createWebProxy({ getPort, authorized }) {
+  function writeUnavailable(res, message) {
+    const body = JSON.stringify({ ok: false, error: message });
+    res.writeHead(502, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store'
+    });
+    res.end(body);
+  }
+
+  function handle(req, res) {
+    const port = getPort();
+    if (!port) {
+      return writeUnavailable(res, 'Orca server is not running. Start it from the Orca console.');
+    }
+
+    const upstreamPath = stripWebPrefix(req.url);
+    const [pathname, query] = upstreamPath.split('?');
+
+    if (pathname === '/__lwt_shim.js') {
+      const body = Buffer.from(buildShimScript(port), 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Length': body.length,
+        'Cache-Control': 'no-store'
+      });
+      if (req.method === 'HEAD') res.end();
+      else res.end(body);
+      return;
+    }
+
+    if (pathname === '/') {
+      const loc = `${MOUNT}/web-index.html${query ? `?${query}` : ''}`;
+      res.writeHead(302, { Location: loc, 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+
+    const stripEncoding = isHtmlCandidatePath(upstreamPath);
+    const upstreamReq = http.request({
+      host: '127.0.0.1',
+      port,
+      method: req.method,
+      path: upstreamPath,
+      headers: filteredHeaders(req.headers, req, port, stripEncoding)
+    }, (upstreamRes) => {
+      const contentType = String(upstreamRes.headers['content-type'] || '');
+      const isHtml = contentType.includes('text/html');
+      if (!isHtml || req.method === 'HEAD') {
+        const headers = copyResponseHeaders(upstreamRes.headers);
+        if (upstreamRes.headers['content-length'] && !upstreamRes.headers['content-encoding']) {
+          headers['content-length'] = upstreamRes.headers['content-length'];
+        }
+        if (upstreamRes.headers['content-encoding']) {
+          headers['content-encoding'] = upstreamRes.headers['content-encoding'];
+        }
+        res.writeHead(upstreamRes.statusCode || 502, headers);
+        if (req.method === 'HEAD') {
+          upstreamRes.resume();
+          res.end();
+        } else {
+          upstreamRes.pipe(res);
+        }
+        return;
+      }
+
+      const chunks = [];
+      upstreamRes.on('data', (c) => chunks.push(c));
+      upstreamRes.on('end', () => {
+        const decoded = decodeBody(Buffer.concat(chunks), upstreamRes.headers['content-encoding']);
+        const patched = Buffer.from(injectShimIntoHtml(decoded.toString('utf8')), 'utf8');
+        res.writeHead(upstreamRes.statusCode || 200, copyResponseHeaders(upstreamRes.headers, {
+          'Content-Length': patched.length,
+          'Cache-Control': 'no-store'
+        }));
+        res.end(patched);
+      });
+    });
+
+    upstreamReq.on('error', (err) => {
+      if (!res.headersSent) writeUnavailable(res, `Orca upstream error: ${err.message}`);
+    });
+    req.pipe(upstreamReq);
+  }
+
+  function handleUpgrade(req, socket, head) {
+    if (typeof authorized === 'function' && !authorized(req)) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nUnauthorized');
+      return;
+    }
+    const port = getPort();
+    if (!port) {
+      socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\nOrca not running');
+      return;
+    }
+    const upstreamPath = stripWebPrefix(req.url);
+    const upstream = net.connect(port, '127.0.0.1');
+    upstream.on('error', () => {
+      try { socket.destroy(); } catch { /* ignore */ }
+    });
+    socket.on('error', () => {
+      try { upstream.destroy(); } catch { /* ignore */ }
+    });
+    upstream.on('connect', () => {
+      const lines = [`GET ${upstreamPath} HTTP/1.1`];
+      let hasOrigin = false;
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const k = req.rawHeaders[i];
+        const v = req.rawHeaders[i + 1];
+        const lower = k.toLowerCase();
+        if (lower === 'host') {
+          lines.push(`Host: 127.0.0.1:${port}`);
+        } else if (lower === 'origin') {
+          hasOrigin = true;
+          // Present a loopback origin matching the bound orcad listener to avoid cross-origin refusal.
+          lines.push(`Origin: http://127.0.0.1:${port}`);
+        } else {
+          lines.push(`${k}: ${v}`);
+        }
+      }
+      if (!hasOrigin) lines.push(`Origin: http://127.0.0.1:${port}`);
+      lines.push('', '');
+      upstream.write(lines.join('\r\n'));
+      if (head && head.length > 0) upstream.write(head);
+      socket.pipe(upstream);
+      upstream.pipe(socket);
+    });
+  }
+
+  function formatBrowserPairingUrl(rawWebClientUrl) {
+    if (!rawWebClientUrl) return '';
+    try {
+      const u = new URL(rawWebClientUrl);
+      return `${MOUNT}/web-index.html${u.search}${u.hash}`;
+    } catch {
+      return '';
+    }
+  }
+
+  return { handle, handleUpgrade, formatBrowserPairingUrl, buildShimScript };
+}
+
+createWebProxy.wsAccept = (key) => crypto
+  .createHash('sha1')
+  .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+  .digest('base64');
+
+module.exports = { createWebProxy, isWebPath, stripWebPrefix, buildShimScript, MOUNT, WEB_PREFIX };
