@@ -178,12 +178,32 @@ func DefaultTargets(home string) []AgentTarget {
 			dshPaths = append([]string{volPath}, dshPaths...)
 		}
 	}
+	// Antigravity CLI (agy) discovers global MCP servers from
+	// ~/.gemini/config/mcp_config.json (see agy-customizations docs). Mirror to
+	// Paseo's managed HOME when present so Paseo-launched agy sessions see them.
+	agyPaths := []string{filepath.Join(home, ".gemini", "config", "mcp_config.json")}
+	paseoVol := strings.TrimSpace(os.Getenv("LWT_VOLUME_PASEO"))
+	if paseoVol == "" {
+		if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
+			candidate := filepath.Join(root, "paseo")
+			if fi, err := os.Stat(candidate); err == nil && fi.IsDir() {
+				paseoVol = candidate
+			}
+		}
+	}
+	if paseoVol != "" {
+		volPath := filepath.Join(paseoVol, "home", ".gemini", "config", "mcp_config.json")
+		if volPath != agyPaths[0] {
+			agyPaths = append([]string{volPath}, agyPaths...)
+		}
+	}
 	return []AgentTarget{
 		{ID: "claude", Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude.json"), Format: formatJSONServers},
 		{ID: "codex", Name: "OpenAI Codex", ConfigPath: filepath.Join(home, ".codex", "config.toml"), Format: formatTOMLServers},
 		{ID: "opencode", Name: "OpenCode", ConfigPath: filepath.Join(home, ".config", "opencode", "opencode.json"), Format: formatJSONMCP},
 		{ID: "cmdc", Name: "Command Code", ConfigPath: filepath.Join(home, ".commandcode", "mcp.json"), Format: formatJSONCMDC},
 		{ID: "gemini", Name: "Gemini CLI", ConfigPath: filepath.Join(home, ".gemini", "settings.json"), Format: formatJSONServers},
+		{ID: "agy", Name: "Antigravity CLI", ConfigPath: agyPaths[0], Format: formatJSONServers, ExtraPaths: agyPaths[1:]},
 		{ID: "qwen", Name: "Qwen Code", ConfigPath: filepath.Join(home, ".qwen", "settings.json"), Format: formatJSONServers},
 		{ID: "dsh", Name: "DeepSeek Harness (dsh)", ConfigPath: dshPaths[0], Format: formatDSHCordis, ExtraPaths: dshPaths[1:]},
 	}

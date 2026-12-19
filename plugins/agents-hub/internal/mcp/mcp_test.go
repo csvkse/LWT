@@ -469,6 +469,7 @@ func TestPresetsAndDefaultTargets(t *testing.T) {
 		"opencode": formatJSONMCP,
 		"cmdc":     formatJSONCMDC,
 		"gemini":   formatJSONServers,
+		"agy":      formatJSONServers,
 		"qwen":     formatJSONServers,
 		"dsh":      formatDSHCordis,
 	}

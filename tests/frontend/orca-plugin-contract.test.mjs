@@ -1,0 +1,234 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { once } from 'node:events';
+import http from 'node:http';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const PLUGIN_DIR = path.join(ROOT, 'plugins', 'orca');
+
+test('ORCA-01: manifest declares unique Resident ports and subpath_proxy ingress', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
+  assert.equal(manifest.manifestVersion, 3);
+  assert.equal(manifest.id, 'orca');
+  assert.equal(manifest.profile, 'Resident');
+  assert.equal(manifest.network.port, 18105);
+  assert.equal(manifest.network.extraPorts[0].port, 18106);
+  assert.equal(manifest.ingress.enabled, true);
+  assert.equal(manifest.ingress.routes[0].transport.mode, 'subpath_proxy');
+  assert.equal(manifest.ingress.routes[0].security.auth, 'platform_session');
+});
+
+test('ORCA-02: web proxy serves relative web-index.html, injects iOS shim, and gates WS upgrades', { timeout: 10000 }, async (t) => {
+  const prevPrefix = process.env.LWT_INGRESS_PREFIX;
+  delete process.env.LWT_INGRESS_PREFIX;
+  const wpPath = path.join(PLUGIN_DIR, 'lib', 'web-proxy.js');
+  delete require.cache[wpPath];
+  t.after(() => {
+    if (prevPrefix === undefined) delete process.env.LWT_INGRESS_PREFIX;
+    else process.env.LWT_INGRESS_PREFIX = prevPrefix;
+  });
+  const { createWebProxy, buildShimScript } = require(wpPath);
+  const shim = buildShimScript(18106);
+  assert.ok(shim.includes('lwt-orca-ios-fix'));
+  assert.ok(shim.includes('font-size:16px!important'));
+  assert.ok(shim.includes("typeof document === 'undefined'"));
+
+  const upgrades = [];
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/web-index.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<html><head><script type="module" src="./assets/index.js"></script></head><body>ok</body></html>');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  upstream.on('upgrade', (req, socket) => {
+    upgrades.push({ url: req.url, host: req.headers.host, origin: req.headers.origin });
+    const accept = createHash('sha1')
+      .update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.end(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  });
+
+  const proxy = createWebProxy({
+    getPort: () => upstream.address().port,
+    authorized: (req) => req.headers.cookie === 'mock=ok'
+  });
+  const ingress = http.createServer((req, res) => {
+    req.url = req.url.slice('/plugins/orca'.length);
+    proxy.handle(req, res);
+  });
+  ingress.on('upgrade', (req, socket, head) => {
+    req.url = req.url.slice('/plugins/orca'.length);
+    proxy.handleUpgrade(req, socket, head);
+  });
+
+  for (const server of [upstream, ingress]) {
+    t.after(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+  }
+
+  const base = `http://127.0.0.1:${ingress.address().port}`;
+  const redir = await fetch(`${base}/plugins/orca/web/`, { redirect: 'manual' });
+  assert.equal(redir.status, 302);
+  assert.equal(redir.headers.get('location'), '/plugins/orca/web/web-index.html');
+
+  const page = await fetch(`${base}/plugins/orca/web/web-index.html`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes('/plugins/orca/web/__lwt_shim.js'));
+  assert.ok(html.includes('./assets/index.js'));
+
+  const browserPair = proxy.formatBrowserPairingUrl('http://127.0.0.1:18106/web-index.html?x=1#code=abc');
+  assert.equal(browserPair, '/plugins/orca/web/web-index.html?x=1#code=abc');
+
+  function reqUpgrade(headers) {
+    return new Promise((resolve, reject) => {
+      const req = http.get(`${base}/plugins/orca/web/?token=1`, {
+        headers: {
+          Connection: 'Upgrade',
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+          'Sec-WebSocket-Version': '13',
+          ...headers
+        }
+      });
+      req.on('upgrade', (res, socket) => { socket.destroy(); resolve(res.statusCode); });
+      req.on('response', (res) => { res.resume(); resolve(res.statusCode); });
+      req.on('error', reject);
+    });
+  }
+
+  assert.equal(await reqUpgrade({}), 401);
+  assert.equal(await reqUpgrade({ Cookie: 'mock=ok', Origin: 'http://evil.example' }), 101);
+  assert.equal(upgrades.length, 1);
+  assert.equal(upgrades[0].url, '/?token=1');
+  assert.equal(upgrades[0].origin, `http://127.0.0.1:${upstream.address().port}`);
+});
+
+test('ORCA-03: supervisor parses readiness/pairing lines and keeps preferNewer agent sync', () => {
+  const { OrcaSupervisor } = require(path.join(PLUGIN_DIR, 'lib', 'orca.js'));
+  const sup = new OrcaSupervisor(() => ({}));
+  sup.parseOutputLine('Bound endpoint: ws://127.0.0.1:18106');
+  sup.parseOutputLine('Terminal daemon: live — PTY self-test passed');
+  sup.parseOutputLine('Pairing URL: orca://pair?code=TEST123');
+  sup.parseOutputLine('Web client URL: http://127.0.0.1:18106/web-index.html#pair=TEST123');
+  assert.equal(sup.pairing.boundEndpoint, 'ws://127.0.0.1:18106');
+  assert.equal(sup.pairing.pairingUrl, 'orca://pair?code=TEST123');
+  assert.equal(sup.pairing.webClientUrl, 'http://127.0.0.1:18106/web-index.html#pair=TEST123');
+
+  const src = fs.readFileSync(path.join(PLUGIN_DIR, 'lib', 'orca.js'), 'utf8');
+  assert.ok(src.includes('preferNewer: true'));
+  assert.ok(src.includes('waitForAgentsHub'));
+  assert.ok(src.includes('clearReconcileTimers'));
+
+  // ANSI escape sequences are stripped before matching pairing lines.
+  sup.parseOutputLine('\u001b[32mPairing URL: orca://pair?code=CLEAN\u001b[0m');
+  assert.equal(sup.pairing.pairingUrl, 'orca://pair?code=CLEAN');
+
+  // status.sh falls back to plugin.json / 18105 when PORT is omitted.
+  const statusSh = fs.readFileSync(path.join(PLUGIN_DIR, 'hooks', 'status.sh'), 'utf8');
+  assert.ok(statusSh.includes('18105'));
+  assert.ok(statusSh.includes('orcadHealthy'));
+});
+
+test('ORCA-04: web proxy supports HEAD and preserves gzip encoding on static assets', { timeout: 10000 }, async (t) => {
+  const prevPrefix = process.env.LWT_INGRESS_PREFIX;
+  delete process.env.LWT_INGRESS_PREFIX;
+  const wpPath = path.join(PLUGIN_DIR, 'lib', 'web-proxy.js');
+  delete require.cache[wpPath];
+  t.after(() => {
+    if (prevPrefix === undefined) delete process.env.LWT_INGRESS_PREFIX;
+    else process.env.LWT_INGRESS_PREFIX = prevPrefix;
+  });
+  const { createWebProxy } = require(wpPath);
+  const seenEncodings = [];
+  const upstream = http.createServer((req, res) => {
+    seenEncodings.push({ url: req.url, ae: req.headers['accept-encoding'] || '' });
+    if (req.url === '/assets/app.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Content-Encoding': 'gzip' });
+      res.end(gzipSync(Buffer.from('console.log("orca");')));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    if (req.method === 'HEAD') res.end();
+    else res.end('<html><head></head><body>ok</body></html>');
+  });
+  const proxy = createWebProxy({ getPort: () => upstream.address().port, authorized: () => true });
+  const ingress = http.createServer((req, res) => {
+    req.url = req.url.slice('/plugins/orca'.length);
+    proxy.handle(req, res);
+  });
+  for (const s of [upstream, ingress]) {
+    t.after(() => { s.close(); s.closeAllConnections(); });
+    s.listen(0, '127.0.0.1');
+    await once(s, 'listening');
+  }
+  const base = `http://127.0.0.1:${ingress.address().port}`;
+  const headRes = await fetch(`${base}/plugins/orca/web/web-index.html`, { method: 'HEAD' });
+  assert.equal(headRes.status, 200);
+  const jsRes = await fetch(`${base}/plugins/orca/web/assets/app.js`, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(jsRes.status, 200);
+  assert.equal(seenEncodings.find((e) => e.url === '/web-index.html')?.ae, '');
+  assert.equal(seenEncodings.find((e) => e.url === '/assets/app.js')?.ae, 'gzip');
+});
+
+test('ORCA-05: __lwt_shim.js rewrites pairing hash endpoint to wss/ws same-origin subpath', () => {
+  const prevPrefix = process.env.LWT_INGRESS_PREFIX;
+  delete process.env.LWT_INGRESS_PREFIX;
+  const wpPath = path.join(PLUGIN_DIR, 'lib', 'web-proxy.js');
+  delete require.cache[wpPath];
+  try {
+    const { buildShimScript } = require(wpPath);
+    const code = buildShimScript(18106);
+    const rawOffer = { v: 2, endpoint: 'ws://127.0.0.1:18106', deviceToken: 'tok', publicKeyB64: 'pub', scope: 'runtime' };
+    const b64 = Buffer.from(JSON.stringify(rawOffer)).toString('base64url');
+    const initUrl = `orca://pair?code=${b64}`;
+    let replaced = '';
+    const ctx = {
+      URL,
+      URLSearchParams,
+      atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+      btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+      document: {
+        title: 'Orca Web',
+        head: { appendChild() {} },
+        getElementById: () => null,
+        createElement: () => ({ id: '', textContent: '' })
+      },
+      window: {},
+      history: { replaceState: (_s, _t, u) => { replaced = u; } },
+      location: {
+        protocol: 'https:',
+        host: 'lwt.example.com',
+        pathname: '/plugins/orca/web/web-index.html',
+        search: '',
+        hash: `#pairing=${encodeURIComponent(initUrl)}`
+      }
+    };
+    vm.runInNewContext(code, ctx);
+    assert.ok(replaced.includes('#pairing='), `expected rewritten hash, got: ${replaced}`);
+    const outParams = new URLSearchParams(replaced.split('#')[1]);
+    const outOfferUrl = new URL(outParams.get('pairing'));
+    const decoded = JSON.parse(Buffer.from(outOfferUrl.searchParams.get('code'), 'base64url').toString('utf8'));
+    assert.equal(decoded.endpoint, 'wss://lwt.example.com/plugins/orca/web');
+    assert.equal(decoded.deviceToken, 'tok');
+    assert.equal(decoded.scope, 'runtime');
+  } finally {
+    if (prevPrefix === undefined) delete process.env.LWT_INGRESS_PREFIX;
+    else process.env.LWT_INGRESS_PREFIX = prevPrefix;
+  }
+});

@@ -1,0 +1,208 @@
+{
+  "manifestVersion": 3,
+  "id": "orca",
+  "name": "Orca 多 Agent 工作台",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "自托管 Orca 无头服务端插件：在 glibc/Ubuntu 容器内直跑 orca-server (orcad) 与同源子路径 Web UI（无侧车容器），支持多 Agent 并行编排、Git Worktree、Pairing URL 配对与桌面/移动端 App 接入",
+  "icon": "🐋",
+  "profile": "Resident",
+  "runtime": "Bash",
+  "entrypoint": "hooks/boot.sh",
+  "source": "package",
+  "target": "container",
+  "network": {
+    "mode": "port",
+    "port": 18105,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "extraPorts": [
+      { "name": "web", "port": 18106, "env": "ORCA_SERVE_PORT" }
+    ]
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "orca-web",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true,
+    "volumeRefs": [
+      "cloudcli"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Orca 控制台",
+    "icon": "🐋"
+  },
+  "dependencies": [
+    {
+      "id": "bash",
+      "name": "Bash 解释器",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "容器内用于引导 Orca 桥接进程",
+      "probe": {
+        "command": "bash",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache bash",
+        "debian": "apt update && apt install -y bash",
+        "rhel": "dnf install -y bash"
+      }
+    },
+    {
+      "id": "node-runtime",
+      "name": "Node.js 运行时",
+      "scope": "container",
+      "kind": "runner",
+      "required": false,
+      "recommended": true,
+      "description": "用于运行 LWT Orca 桥接服务（Orca orcad 自身携带独立 Node 运行时）",
+      "probe": {
+        "command": "node",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "使用插件数据卷托管的 Node.js 22 musl 运行时",
+        "debian": "ProdForDev (Ubuntu 24.04) 已内置 Node.js 22",
+        "rhel": "dnf install -y nodejs"
+      }
+    }
+  ],
+  "layout": {
+    "sourceEntry": "hooks/boot.sh",
+    "targetArtifact": "lib/bridge.js",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "Interpreted",
+    "protocol": "Http",
+    "language": "sh"
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "orca-bridge": {
+        "description": "Orca server (orcad) 在线安装、进程守护、配对管理与同源子路径 Web UI 代理",
+        "operations": [
+          "health",
+          "status",
+          "config/get",
+          "config/set",
+          "install",
+          "install/status",
+          "start",
+          "stop",
+          "restart",
+          "pair",
+          "daemon/status",
+          "logs"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "2000m",
+      "memory": "2048Mi",
+      "pids": 400
+    },
+    "requests": {
+      "cpu": "200m",
+      "memory": "256Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "customActions": [
+    {
+      "action": "status",
+      "label": "运行时诊断",
+      "icon": "🩺"
+    }
+  ],
+  "permissions": [
+    "network:listen",
+    "process:spawn"
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "orcaVersion": { "type": "string", "title": "Orca 版本", "default": "1.4.315" },
+      "listenHost": { "type": "string", "title": "orcad 监听地址", "enum": ["127.0.0.1", "0.0.0.0"], "default": "127.0.0.1", "x-restart-required": true },
+      "pairingAddress": { "type": "string", "title": "配对通告地址（LAN/域名）", "default": "", "x-restart-required": true },
+      "allowPublic": { "type": "boolean", "title": "允许公网来源直连", "default": false, "x-restart-required": true },
+      "refusePublic": { "type": "boolean", "title": "强制拒绝公网来源", "default": true, "x-restart-required": true },
+      "enableWebClient": { "type": "boolean", "title": "启用同源 Web 工作台", "default": true, "x-restart-required": true },
+      "grantDesktopControl": { "type": "boolean", "title": "允许配对端桌面控制", "default": false, "x-restart-required": true },
+      "autoStartOrca": { "type": "boolean", "title": "随桥接自动启动 Orca", "default": true }
+    }
+  }
+}

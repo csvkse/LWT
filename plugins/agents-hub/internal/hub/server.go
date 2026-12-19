@@ -63,7 +63,8 @@ type Server struct {
 	agentsMu         sync.Mutex
 	agentsCache      []AgentStatus
 	agentsCacheAt    time.Time
-	agentsRefreshing bool
+	agentsRefreshing  bool
+	agentsRefreshDone chan struct{}
 
 	// mcpCacheMu serializes read-modify-write updates to mcp_tools_cache.json.
 	mcpCacheMu sync.Mutex
