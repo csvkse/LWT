@@ -68,7 +68,25 @@
     "notify-default"
   ],
   "security": {
-    "allowedCallers": []
+    "allowedCallers": [
+      "agents-hub",
+      "ai-gateway",
+      "cloudcli",
+      "disk-explorer",
+      "docker-storage-guard",
+      "dsh",
+      "lxc-manager",
+      "mcp-bridge",
+      "pano-stitcher",
+      "panorama-360",
+      "paseo",
+      "proxy-browser",
+      "remote-browser",
+      "ssh-access-guard",
+      "tool-manager",
+      "ui-assistant",
+      "web-vscode"
+    ]
   },
   "supervision": {
     "autoRestart": true,
