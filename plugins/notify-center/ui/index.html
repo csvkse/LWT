@@ -158,9 +158,26 @@
   <div id="toast" class="toast"></div>
 
   <script>
-    const api = (path, opts) => fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts }).then(async r => {
+    const BASE = (() => {
+      const path = location.pathname || '/';
+      if (/^\/api\/Plugins\/[^/]+\/Assets(?:\/|$)/.test(path)) {
+        return '/plugins/notify-center/';
+      }
+      if (/\/plugins\/notify-center\/?$/.test(path)) {
+        return path.endsWith('/') ? path : path + '/';
+      }
+      let b = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1);
+      if (b.endsWith('/ui/')) b = b.slice(0, -3);
+      return b.endsWith('/') ? b : b + '/';
+    })();
+    const apiUrl = (path) => BASE + String(path || '').replace(/^\/+/, '');
+    const api = (path, opts) => fetch(apiUrl(path), {
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      ...opts,
+    }).then(async r => {
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      if (!r.ok) throw new Error(data.error || data.message || ('HTTP ' + r.status));
       return data;
     });
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -210,31 +227,35 @@
     }
 
     async function loadInbox() {
-      const data = await api('api/v1/inbox?limit=50');
-      document.getElementById('unreadCount').textContent = data.unreadCount ?? 0;
       const el = document.getElementById('inboxList');
-      if (!data.items || data.items.length === 0) {
-        el.innerHTML = '<div class="card muted">暂无通知记录</div>';
-        return;
-      }
-      el.innerHTML = data.items.map(n => `
-        <div class="card">
-          <div class="row">
-            <div>
-              <strong>${esc(n.title)}</strong>
-              <span class="badge ${n.severity === 'critical' || n.severity === 'error' ? 'err' : (n.severity === 'warn' ? 'warn' : '')}">${esc(n.severity)}</span>
-              ${n.isRead ? '' : '<span class="badge ok">未读</span>'}
-              <span class="muted mono">${esc(n.source)}</span>
+      try {
+        const data = await api('api/v1/inbox?limit=50');
+        document.getElementById('unreadCount').textContent = data.unreadCount ?? 0;
+        if (!data.items || data.items.length === 0) {
+          el.innerHTML = '<div class="card muted">暂无通知记录</div>';
+          return;
+        }
+        el.innerHTML = data.items.map(n => `
+          <div class="card">
+            <div class="row">
+              <div>
+                <strong>${esc(n.title)}</strong>
+                <span class="badge ${n.severity === 'critical' || n.severity === 'error' ? 'err' : (n.severity === 'warn' ? 'warn' : '')}">${esc(n.severity)}</span>
+                ${n.isRead ? '' : '<span class="badge ok">未读</span>'}
+                <span class="muted mono">${esc(n.source)}</span>
+              </div>
+              <div style="display:flex;gap:6px">
+                ${n.isRead ? '' : `<button onclick="ackItem('${esc(n.id)}','read')">标已读</button>`}
+                <button onclick="ackItem('${esc(n.id)}','archive')">归档</button>
+              </div>
             </div>
-            <div style="display:flex;gap:6px">
-              ${n.isRead ? '' : `<button onclick="ackItem('${esc(n.id)}','read')">标已读</button>`}
-              <button onclick="ackItem('${esc(n.id)}','archive')">归档</button>
-            </div>
+            <div style="margin-top:6px;white-space:pre-wrap">${esc(n.body)}</div>
+            <div class="muted" style="margin-top:6px;font-size:11px">${esc(n.createdAtUtc)}</div>
           </div>
-          <div style="margin-top:6px;white-space:pre-wrap">${esc(n.body)}</div>
-          <div class="muted" style="margin-top:6px;font-size:11px">${esc(n.createdAtUtc)}</div>
-        </div>
-      `).join('');
+        `).join('');
+      } catch (e) {
+        el.innerHTML = `<div class="card" style="border-color:rgba(239,68,68,.5);color:var(--err)">加载收件箱失败：${esc(e.message)}</div>`;
+      }
     }
 
     async function ackItem(id, action) {
@@ -243,30 +264,34 @@
     }
 
     async function loadChannels() {
-      const data = await api('api/v1/channels');
       const el = document.getElementById('channelList');
-      if (!data.items || data.items.length === 0) {
-        el.innerHTML = '<div class="card muted">尚未配置渠道（收件箱与 Pull API 仍可正常使用）</div>';
-        return;
+      try {
+        const data = await api('api/v1/channels');
+        if (!data.items || data.items.length === 0) {
+          el.innerHTML = '<div class="card muted">尚未配置渠道（收件箱与 Pull API 仍可正常使用）</div>';
+          return;
+        }
+        el.innerHTML = data.items.map(c => `
+          <div class="card">
+            <div class="row">
+              <div>
+                <strong class="mono">${esc(c.id)}</strong> · ${esc(c.name)}
+                <span class="badge">${esc(c.type)}</span>
+                <span class="badge ${c.enabled ? 'ok' : 'warn'}">${c.enabled ? '已启用' : '已禁用'}</span>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button onclick="testChannel('${esc(c.id)}')">测试</button>
+                <button class="danger" onclick="deleteChannel('${esc(c.id)}')">删除</button>
+              </div>
+            </div>
+            <div class="muted mono" style="margin-top:6px;font-size:11px">
+              envSecretKeys: ${esc(JSON.stringify(c.envSecretKeys || {}))} · hasInlineSecrets: ${esc(JSON.stringify(c.hasInlineSecrets || {}))}
+            </div>
+          </div>
+        `).join('');
+      } catch (e) {
+        el.innerHTML = `<div class="card" style="border-color:rgba(239,68,68,.5);color:var(--err)">加载渠道失败：${esc(e.message)}</div>`;
       }
-      el.innerHTML = data.items.map(c => `
-        <div class="card">
-          <div class="row">
-            <div>
-              <strong class="mono">${esc(c.id)}</strong> · ${esc(c.name)}
-              <span class="badge">${esc(c.type)}</span>
-              <span class="badge ${c.enabled ? 'ok' : 'warn'}">${c.enabled ? '已启用' : '已禁用'}</span>
-            </div>
-            <div style="display:flex;gap:6px">
-              <button onclick="testChannel('${esc(c.id)}')">测试</button>
-              <button class="danger" onclick="deleteChannel('${esc(c.id)}')">删除</button>
-            </div>
-          </div>
-          <div class="muted mono" style="margin-top:6px;font-size:11px">
-            envSecretKeys: ${esc(JSON.stringify(c.envSecretKeys || {}))} · hasInlineSecrets: ${esc(JSON.stringify(c.hasInlineSecrets || {}))}
-          </div>
-        </div>
-      `).join('');
     }
 
     function secretLogicalKey(type) {
@@ -388,9 +413,8 @@
 
     function connectSSE() {
       try {
-        const es = new EventSource('api/v1/stream');
+        const es = new EventSource(apiUrl('api/v1/stream'));
         es.addEventListener('notification', () => loadInbox());
-        es.onerror = () => setTimeout(() => {}, 3000);
       } catch {}
     }
 
