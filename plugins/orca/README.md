@@ -18,3 +18,6 @@
 
 ## 共享凭据与对账
 - 启动前等待 `agents-hub`（`/health`，最长 5s），并调用 `attachSharedAgentEnv` / `syncSharedAgentState(..., { preferNewer: true })` 同步 `.commandcode`、`claude`、`agy` 等共享凭据，同时保留已轮换的新令牌。
+
+## 深入文档
+- 完整调研、制作、踩坑复盘、真机验收脚本与双节点对齐流程见 [`docs/plugin-development-guide/15-orca-plugin-research-build-and-lessons.md`](../../docs/plugin-development-guide/15-orca-plugin-research-build-and-lessons.md)。

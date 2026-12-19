@@ -1,0 +1,190 @@
+# 15. Orca 插件调研、制作、验收与排障实战全流程
+
+> **定位**：沉淀 `plugins/orca`（自托管 `stablyai/orca` 无头服务端插件）从技术调研、架构选型、插件实现、双端验收，到关联问题（`remote-browser` 锁死、`agy` MCP 缺失、测试污染真实凭据、冷缓存竞态）的完整工程经验、脚本技巧与防回归门禁。  
+> **适用对象**：新增第三方 Web/Agent 运行时插件的开发者、平台维护者、跨会话 AI Coding Agent。  
+> **安全约定**：本文所有地址、密码与令牌均为符合 [AGENTS.md](../../AGENTS.md) 第 7 节规范的占位符（如 `192.0.2.1`、`lwt.example.com`、`<ADMIN_PASSWORD>`）。  
+> **相关分册**：[05. 极速研发与在线热更新](./05-fast-development-and-hotupdate.md) · [11. 运行时自准备与外部服务集成](./11-runtime-provisioning-and-external-service-integration.md) · [13. 桥接共享库 `lwt-plugin-runtime`](./13-bridge-shared-runtime-library.md) · [14. 插件开发经验与平台能力缺口](./14-plugin-development-lessons-and-platform-gaps.md) · [多 Agent 浏览器与 MCP 验收手册](../testing/multi-agent-browser-mcp-verification-playbook.md)
+
+---
+
+## 1. 调研方法与架构选型
+
+### 1.1 黄金原则：永远以目标仓库最新源码与发布包为准
+外部搜索结果容易滞后。接入新工具时，按以下 4 步快速取证：
+
+1. **查仓库元数据与最新提交**：
+   ```bash
+   curl -fsS https://api.github.com/repos/stablyai/orca | jq '{full_name,default_branch,pushed_at,license}'
+   ```
+2. **查最新 Release 资产（区分重型桌面包与无头服务端包）**：
+   ```bash
+   curl -fsS https://api.github.com/repos/stablyai/orca/releases/latest \
+     | jq -r '.tag_name, (.assets[] | "\(.name)\t\((.size/1048576)|floor)MB")'
+   ```
+   - `orca-linux.AppImage`（~279 MB）：完整 Electron 桌面端，强依赖 `xvfb` / `gtk` / `dbus-x11`。
+   - `orca-ide_<ver>_amd64.deb`（~202 MB）：内含 `opt/Orca/resources/app.asar.unpacked/out/renderer/web-index.html`（完整浏览器 Web 客户端）。
+   - **`orca-server-linux-x64.tar.gz`（~67 MB）**：官方无头服务端（`orcad` + 自带 Node 24 + `out/cli/` + `out/mobile-web/`），**无 Electron/GTK/X11/xvfb**。
+3. **查构建配置确认反代友好度**：
+   - `config/vite.web.config.ts` 显式配置 **`base: './'`**（注释写明专为 `/orca/web-index.html` 等反代子路径设计），并通过 `verify-web-build.mjs` 门禁禁止 `/assets/` 绝对路径。
+   - `src/main/runtime/rpc/transports/websocket/ws-transport.ts` 复用配对服务的**同一个 HTTP/WS 端口**托管静态 Web 资源与 WebSocket RPC。
+   - `src/main/orcad/serve-startup/orcad-command-arguments.ts` 提供 **`--web-client-root <dir>`** 参数。
+4. **先探测目标容器真实底座（切勿凭印象假设发行版）**：
+   ```bash
+   cat /etc/os-release | head -n 3
+   node -v
+   ldd --version | head -n 1
+   ```
+   - **关键发现**：官方 AOT 生产镜像为 Alpine（`musl`），但 **ProdForDev 容器（`Dockerfile.prodfordev`）实际是 `Ubuntu 24.04.5 LTS`（`glibc 2.39` + `Node v22.24.0`）**！
+
+### 1.2 三条集成路线对比
+
+| 路线 | 优点 | 问题 / 代价 | 适用场景 |
+| :--- | :--- | :--- | :--- |
+| **A. 容器内直跑 `orca-server`（推荐）** | 零侧车、复用全部 CLI/凭据/工作区卷、单一生命周期、仅需 ~283 MB 磁盘与 ~82 MB 内存 | 需 `glibc` 容器（Alpine `musl` 自动拦截阻断） | ProdForDev 等 Ubuntu/Debian 容器 |
+| **B. 轻量 `debian-slim` 侧车（仅跑 `orcad`）** | 无 Xvfb/Electron，规避 `musl` 限制 | 仍存在网络割裂（`bridge` vs `host`）、凭据/CLI 重复挂载、依赖 `docker.sock` 双状态机、UID/GID 与 Git 属主冲突、脱离 LWT 备份/热更体系 | 必须部署在 Alpine 主容器且无法改底座时 |
+| **C. 完整 `ubuntu:24.04` + AppImage/Xvfb 侧车** | 含桌面级内置浏览器与插件宿主 | 镜像大、内存高、侧车 6 大问题全占 | 强依赖桌面 `OffscreenBrowserBackend` / 桌面插件宿主时 |
+
+> **侧车方案的 6 大典型痛点**（评估新插件时可直接核对）：
+> 1. 工具链与凭据共享割裂（看不到主容器 `claude`/`codex`/`agy`/`agents-hub` 与 `/root`）；
+> 2. 网络模式不统一（`bridge` vs `--net=host`，跨环境迁移分化）；
+> 3. 双状态机 + `/var/run/docker.sock` 高权限耦合；
+> 4. `root` vs 非 root 共享 `/data/lwt/works` 引发文件属主与 Git `dubious ownership`；
+> 5. 脱离 LWT `-HotBundle` / 备份 / `sync-prodfordev-config.ps1`；
+> 6. 镜像体积与常驻内存倍增。
+
+---
+
+## 2. 插件架构设计与关键实现技巧
+
+### 2.1 目录结构（复用 `plugins/_runtime/lib`）
+
+```text
+plugins/orca/
+├── plugin.json             # Manifest v3：Resident, 18105 控制面 / 18106 orcad, subpath_proxy + platform_session
+├── README.md               # 简明运行说明
+├── hooks/
+│   ├── boot.sh             # 委托 plugins/_runtime/lib/boot.sh
+│   └── status.sh           # 自定义诊断（缺省 PORT 回退 18105，探测 bridgeHealthy + orcadHealthy + cliShim）
+├── lib/
+│   ├── runtime-lib.js      # 复用 /opt/lwt/lib 与 cmdc-auth 热更解析
+│   ├── config.js           # createConfigStore 管理 config.json / secrets.json(0600)
+│   ├── runtime.js          # 版本树 current 软链、libc 检测、捆绑 Node 定位、web-client 探测
+│   ├── installer.js        # 异步后台安装 orca-server + 按需从 .deb 提取 web-client 后即删 .deb
+│   ├── orca.js             # OrcaSupervisor：串行锁、ANSI 清洗、配对捕获、agents-hub 对账
+│   ├── web-proxy.js        # 同源子路径反代、iOS 16px 防放大、#pairing= 重写、gzip 透传、WS 鉴权
+│   └── bridge.js           # 控制面 REST API (/health, /status, /config, /install, /pair, /logs)
+└── ui/
+    └── index.html          # 控制台面板（状态、配对链接复制、安装器、基础配置、实时日志）
+```
+
+### 2.2 `web-proxy.js` 的 4 个核心技巧
+1. **利用上游相对路径 + `HEAD` + 非 HTML gzip 透传**：
+   - `orca` 构建时已使用 `base: './'`，**无需重写 JS bundle 内的资产路径**；
+   - 仅对可能是 HTML 的请求剥离 `Accept-Encoding`（便于解码注入 `<script src="/plugins/orca/web/__lwt_shim.js"></script>`），非 HTML 静态资源原样透传 `Accept-Encoding` 与 `Content-Encoding: gzip`，显著提升移动端首屏速度；
+   - `HEAD` 请求直接返回响应头并 `upstreamRes.resume()`，避免流挂起。
+2. **前置重写 `#pairing=` 哈希端点（解决 HTTPS 混合内容拒连）**：
+   - `web-DKg2UHqW.js` 在发起 `new WebSocket()` **之前**会检查配对码 `payload.endpoint`，HTTPS 页面下若仍看到 `ws://127.0.0.1:18106` 会直接报错拒连；且会把 `endpoint` 存入 `localStorage`。
+   - 必须在 `__lwt_shim.js` 顶部（React 启动前）解码 `#pairing=orca://pair?code=<base64url>`，当目标为本机回环或同源主机时重写为 `(https: ? 'wss:' : 'ws:') + '//' + location.host + '/plugins/orca/web'` 并 `history.replaceState` 回写；再保留 `window.WebSocket` 劫持作为纵深兜底。
+3. **WS Upgrade 严格鉴权 + Origin 规整**：
+   - `handleUpgrade` 先执行 `authorized(req)`，未鉴权直接返回 `401 Unauthorized`；
+   - 将上游 `Host` / `Origin` 规整为 `http://127.0.0.1:<servePort>`，避免回环 `orcad` 拒绝跨源升级。
+4. **移动端防放大注入**：
+   - 注入 `<style id="lwt-orca-ios-fix">`，对 `max-width: 767px` 下的 `input/textarea/select/[contenteditable="true"]` 统一强制 `font-size: 16px !important`（含 `typeof document === 'undefined'` 无 DOM 守卫）。
+
+### 2.3 `orca.js` 守护与配对最佳实践
+- **串行操作锁 `_withLock()`**：防止控制台连续点击 Start/Stop/Restart 产生并发竞态和重复进程。
+- **ANSI 转义清洗**：`parseOutputLine()` 匹配 `Bound endpoint` / `Pairing URL` / `Web client URL` / `Terminal daemon` 前统一 `.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')`。
+- **外部预置运行时回填 `state.json`**：启动时若 `activeVersion` 存在但 `state.activatedAt` 为空，自动补写 `state.json`，避免 UI 长期显示 `installedAt: null`。
+- **回环配对保护**：
+  - `runtime` 配对在 `listenHost === '127.0.0.1'` 且未填 `pairingAddress` 时默认补 `--address 127.0.0.1`（供浏览器同源反代）；
+  - `mobile` 配对在同样条件下直接返回 `400` 清晰中文指引，避免吐出晦涩的底层 JSON 错误；
+  - 解析 `orca-ide pair --json` 返回的 `{ ok, result }` 信封并检查 `result.available === false`。
+- **`agents-hub` 协同对账**：启动前 `waitForAgentsHub()`（最长 5s，不阻塞启动），并调用 `syncSharedAgentState(..., { preferNewer: true })`；进入 `running` 后按 `8s / 30s / 5m` 周期对账并全部 `.unref()`，`stop()` 时调用 `clearReconcileTimers()`。
+
+### 2.4 安装与磁盘控制技巧
+- 下载走容器现有代理（`HTTP_PROXY` / `HTTPS_PROXY`），先下 `orca-server-linux-${arch}.tar.gz`（67 MB）；
+- 若勾选 Web 客户端，下载 `orca-ide_${ver}_${debArch}.deb`（202 MB）后用 `dpkg-deb -x` 递归查找 `web-index.html`，**只复制其所在目录（~109 MB）至 `<volume>/runtime/versions/<ver>/web-client/`，立即删除 `.deb` 与临时解压目录**；
+- 通过 `<volume>/runtime/current` 软链原子切换版本；发布 `/usr/local/sbin/orca-ide` shim（带 `ORCA_USER_DATA` 与 `HOME`），方便终端直接操作。
+
+---
+
+## 3. 踩坑复盘与根治方案（8 个真实案例）
+
+| # | 现象 / 坑点 | 根因 | 根治方案 |
+| :--- | :--- | :--- | :--- |
+| 1 | 初期误判 Orca 无 Web UI | 依赖过时外部搜索结果 | 直接查 GitHub 最新 `vite.web.config.ts`、`ws-transport.ts`、`orcad-command-arguments.ts` 与 Release 资产列表 |
+| 2 | `orca-server` 包默认 `/web-index.html` 返回 `404` | tarball 仅含 `out/mobile-web/`，完整 `web-index.html` 在 `.deb` 的 `out/renderer/` | 安装器从 `.deb` 提取 `web-client/` 并以 `--web-client-root` 传给 `orcad` |
+| 3 | 自定义 Action「运行时诊断」报 `bridgeHealthy=false` | 平台 `ExecuteAction` 不向脚本注入 `PORT`（默认为 `0`） | `status.sh` 回退读取 `plugin.json` `port`（默认 `18105`），并补充 `orcadHealthy` 与 `cliShim` 检查 |
+| 4 | `POST /pair` 返回 `500 invalid_advertised_endpoint` | `orcad` 仅绑 `127.0.0.1` 时，`orca-ide pair` 要求显式 `--address` | `runtime` 模式自动回退 `127.0.0.1`；`mobile` 模式返回 `400` 中文指引；解包 `{ ok, result }` |
+| 5 | 模板字符串里的正则在浏览器报 `SyntaxError: /+/g` | JS 模板字符串吞掉单反斜杠（`/\+/g` → `/+/g`） | 改为 `/\\+/g` 与 `/\\//g`，并新增 `ORCA-05` 用 `node:vm` 直接执行生成的 shim 脚本 |
+| 6 | 本机 `remote-browser` CDP `18093` 报 `ECONNREFUSED 18095` | 持久化卷 `/data/agent-profile` 残留旧容器 `SingletonLock`，Chromium 卡在 `xmessage` 弹窗 | 双层自愈：`docker/entrypoint.sh` 启动/退出安全清理（校 hostname/PID）+ `--password-store=basic`；`lib/docker.js` 在 `restart()` 前通过 `docker exec` 清理，兼容未重建的旧镜像 |
+| 7 | **高危**：Paseo 中 `agy` 订阅反复失去权限 | ① `agents-hub` `server_test.go` 未隔离 `LWT_VOLUMES_ROOT`/`LWT_VOLUME_*`，`resolveCloudcliVolume()` 无条件回退真实路径，在容器内跑 `go test` 会写入 `52B/76B` 合成测试哨兵；② `preferNewer` 只验 JSON 对象不验嵌套 `token` 结构，反过来死保新 `mtime` 的假令牌 | ① `newTestServer()` 全量隔离 5 个环境变量 + `resolveCloudcliVolume()` 补 `!explicitRoot` 守卫；② `cmdc-auth.js` 与 `accounts.go` 新增 `isStructuredAgyCredential`（`token` 须为非空对象）强制自愈假/退化占位文件；③ 顺带补齐 `agy` 官方 MCP 目标 `~/.gemini/config/mcp_config.json` 与 `agentsRefreshDone` 冷缓存等待 |
+| 8 | 误以为 `ps` 中出现重复 `agents-hub` 孤儿进程 | 特权容器共享 PID 视图，看到的是宿主机另一套容器的进程 | 用 `readlink /proc/<pid>/ns/net` 与 `ss -tlnp` 对比网络命名空间，严禁盲目 `kill` |
+
+> **补充技巧**：`orca-ide` 子命令均为**单数形式**（如 `agent list`、`account list`、`terminal list`、`bot list`、`repo add --path <dir>`、`repo hide --repo <id>`），复数会提示建议。`plugin list` 在无头 `orcad` 上返回 `Plugin service is not available on this runtime` 属预期边界；`degradations` 中的 `browser_unavailable` 可在需要时通过 `extraEnv.ORCA_BROWSER_EXECUTABLE` 指向 Chromium 启用。
+
+---
+
+## 4. 标准验收流程与可复用脚本技巧
+
+### 4.1 四层验收清单
+
+1. **本地契约与单测**：
+   ```bash
+   node --test tests/frontend/orca-plugin-contract.test.mjs \
+     plugins/remote-browser/tests/fingerprint-and-persistence.test.cjs \
+     plugins/_runtime/tests/cmdc-auth.test.cjs
+   (cd plugins/agents-hub && go test -count=1 ./...)
+   node scripts/verify-ui-and-agent-contracts.mjs
+   ```
+   - `ORCA-01..05` 覆盖：清单端口与鉴权、HTML 注入/WS 鉴权、ANSI 清洗与 `status.sh`、`HEAD` + gzip 透传、HTTP/HTTPS `#pairing=` 哈希重写。
+   - 契约门禁第 `[8]` 节锁定 `LWT_VOLUMES_ROOT` 隔离与 `isStructuredAgyCredential`；第 `[10]` 节锁定 `plugins/orca` 核心契约。
+
+2. **HTTP / 安全 / 资源完整性在线验收（占位符示例）**：
+   - 未鉴权访问 `/plugins/orca/_control/status`、`/plugins/orca/web/web-index.html`、`WS Upgrade` 必须返回 **`401`**；
+   - 鉴权后 `GET /plugins/orca/web/` → `302 /plugins/orca/web/web-index.html`；
+   - 解析 `web-index.html` 中**全部** `./assets/*` 引用，逐个校验 **HTTP 200** 且 JS 命中 **`Content-Encoding: gzip`**；
+   - 鉴权 `WS Upgrade` 返回 **`101 Switching Protocols`**；
+   - `POST /api/Plugins/Action {"pluginId":"orca","action":"status"}` 返回 `bridgeHealthy=true orcadHealthy=true cliShim=ok`；
+   - `POST /plugins/orca/_control/pair {"mobile":false}` 返回 **`200`**，`{"mobile":true}`（回环无通告地址）返回 **`400`**；
+   - 兄弟服务零回归：`/health`、`/plugins/agents-hub/health`、`/plugins/paseo/_control/health` 均 **`200`**。
+
+3. **核心业务 CLI 闭环（执行后务必清理）**：
+   - `orca-ide status --json`（确认 `app.running=true`、`runtime.state=ready`、`graph.state=ready`）；
+   - `orca-ide diagnostics memory --json`（基线 ~82 MB）；
+   - 临时 Git 仓库闭环：`git init` → `orca-ide repo add --path /tmp/orca-qa-repo --json` → `worktree create` → `terminal create --command "echo TOKEN" --keep-open` → `terminal read`（匹配回显）→ `terminal send --text "echo TOKEN2" --enter` → `terminal read`（匹配回显）→ `terminal close` → `worktree rm` → `repo hide --repo <id>` → `rm -rf /tmp/orca-qa-repo`；
+   - 注意：`orca-ide terminal` 后续命令使用创建响应里的 `terminal.handle`（`term_...`）。
+
+4. **真机 Chromium（CDP）渲染与零报错验收**：
+   - 先用 `Network.setCookie` 写入 `lwt_token`（注意用目标环境 `env/.envprodfordev*` 读取）；
+   - 打开 `http://<HOST>:<PORT>/plugins/orca/web/web-index.html#pairing=...`；
+   - 校验：`Console error == 0`、`Runtime.exceptionThrown == 0`、`HTTP >= 400 == 0`、`WS 101` 收到实包帧、侧栏 `Loading workspaces…` 在 5s 内收敛、截图留证并关闭测试 tab。
+
+### 4.2 容器内跑 `go test` 的零污染自证命令
+```bash
+BEFORE=$(stat -c '%n:%s:%Y' \
+  /app/data/plugins_data/volumes/paseo/home/.gemini/antigravity-cli/antigravity-oauth-token-unified \
+  /app/data/plugins_data/volumes/cloudcli/home/.gemini/antigravity-cli/antigravity-oauth-token-unified \
+  /root/.gemini/antigravity-cli/antigravity-oauth-token-unified)
+(cd plugins/agents-hub && go test -count=1 ./internal/hub)
+AFTER=$(stat -c '%n:%s:%Y' \
+  /app/data/plugins_data/volumes/paseo/home/.gemini/antigravity-cli/antigravity-oauth-token-unified \
+  /app/data/plugins_data/volumes/cloudcli/home/.gemini/antigravity-cli/antigravity-oauth-token-unified \
+  /root/.gemini/antigravity-cli/antigravity-oauth-token-unified)
+test "$BEFORE" = "$AFTER" && echo "PROVEN_ZERO_LIVE_MUTATION=OK"
+```
+
+### 4.3 远程脚本防坑技巧
+- SSH 嵌套 `docker exec` 执行多行脚本时，优先用 `shlex.quote(inner)` 或直接 `docker exec -i <container> python3 -` 通过 stdin 传脚本，避免引号/换行被转义破坏。
+- `pkill -f "pattern"` 易误杀自身 `bash -lc` 命令，必须写成 `pkill -f "[p]attern"`。
+- `env/.envprodfordev*` 含多行 SSH 私钥时，解析器需支持 `BEGIN ... PRIVATE KEY` 到 `END ... PRIVATE KEY` 多行块并临时落盘 `0600` 文件、用完立即 `unlink`。
+- 在 **Paseo `agy` 会话内**运行单测时，Shell 会继承 `LWT_INGRESS_PREFIX=/plugins/paseo` 与 `LWT_VOLUMES_ROOT=/app/data/plugins_data/volumes`，因此任何测试都必须显式隔离这两个环境变量。
+
+---
+
+## 5. 双节点部署与对齐 SOP
+
+1. **代码同步**：插件文件同时覆盖 `/app/data/plugins/<id>/` 与 `/app/plugins/<id>/`（共享运行时库覆盖 `/app/data/plugins_data/_runtime/lib/`、`/opt/lwt/lib/`、`/app/plugins/_runtime/lib/`）；二进制使用 `cp -> chmod 755 -> mv -f` 原子替换防 `ETXTBSY`。
+2. **重启生效**：通过 `POST /api/Plugins/<id>/Restart` 重拉（若当前会话正运行在 `paseo` 进程内，修改 `paseo.js`/`web-proxy.js` 时先确认是否允许短暂断连）。
+3. **字节级对齐校验**：在两个节点执行 `sha256sum` 核对关键文件（`agents-hub`、`remote-browser/lib/docker.js`、`orca/lib/web-proxy.js`、`cmdc-auth.js`）哈希一致，并统一核查 `/health` 与各插件 `/health`。
+4. **运行时按需安装**：如某节点暂不需要运行 Orca，只需同步 `plugins/orca/` 插件代码（保持未安装态零报错），避免静默拉取 ~291 MB 运行时包。
