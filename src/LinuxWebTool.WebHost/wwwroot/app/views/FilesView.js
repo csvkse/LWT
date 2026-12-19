@@ -1274,6 +1274,17 @@ export default defineComponent({
         <button
           type="button"
           class="btn btn-xs hit-target shrink-0 inline-flex items-center gap-1 whitespace-nowrap"
+          data-testid="files-switch-terminal-mobile"
+          :disabled="!directoryReady || virtualRoot || loading || !!loadError"
+          :title="currentPath ? '在终端打开：' + currentPath : '切换到终端'"
+          aria-label="在终端打开当前目录"
+          @click="openTerminal()"
+        >
+          <AppIcon name="terminal" :size="14" />
+        </button>
+        <button
+          type="button"
+          class="btn btn-xs hit-target shrink-0 inline-flex items-center gap-1 whitespace-nowrap"
           :class="showMobileTools ? '!border-action/50 text-action-soft bg-action/10' : ''"
           :aria-expanded="showMobileTools ? 'true' : 'false'"
           aria-controls="files-mobile-tools"
@@ -1316,11 +1327,23 @@ export default defineComponent({
         <span v-if="isPrivilegedContainer" class="hidden md:block w-px h-5 bg-line-subtle/70 shrink-0" aria-hidden="true"></span>
 
         <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-          <button type="button" class="btn btn-xs hit-target" :disabled="!directoryReady || virtualRoot || loading || !!loadError" @click="openTerminal()">在此打开终端</button>
           <button type="button" class="btn btn-xs hit-target" :disabled="!directoryReady || virtualRoot || isRoot || loading || !!loadError || isDownloadingCurrent" @click="downloadCurrent()">{{ isDownloadingCurrent ? '打包中…' : '打包当前目录' }}</button>
           <button type="button" class="hidden md:inline-flex btn btn-xs hit-target" :disabled="virtualRoot || isReadOnly" @click="openNewFile()"><AppIcon name="file" :size="14" /> 新建文件</button>
           <button type="button" class="hidden md:inline-flex btn btn-xs hit-target" :disabled="virtualRoot || isReadOnly" @click="openMkdir()"><AppIcon name="plus" :size="14" /> 新建文件夹</button>
           <button type="button" class="hidden md:inline-flex btn btn-xs btn-primary hit-target" :disabled="virtualRoot || isReadOnly || uploadingCount > 0" @click="triggerUpload()"><AppIcon name="upload" :size="14" /> {{ uploadingCount > 0 ? '上传中…' : '上传' }}</button>
+          <span class="hidden md:block w-px h-5 bg-line-subtle/70 shrink-0" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="btn btn-xs hit-target shrink-0 inline-flex items-center gap-1 whitespace-nowrap"
+            data-testid="files-switch-terminal"
+            :disabled="!directoryReady || virtualRoot || loading || !!loadError"
+            :title="currentPath ? '在终端打开：' + currentPath : '切换到终端'"
+            aria-label="在终端打开当前目录"
+            @click="openTerminal()"
+          >
+            <AppIcon name="terminal" :size="13" />
+            <span>终端</span>
+          </button>
         </div>
       </div>
 
@@ -1553,7 +1576,6 @@ export default defineComponent({
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-line-subtle/60">
-              <button type="button" class="btn btn-xs hit-target" :disabled="!directoryReady || virtualRoot || loading || !!loadError" @click="openTerminal()">在此打开终端</button>
               <button type="button" class="btn btn-xs hit-target" :disabled="!directoryReady || virtualRoot || isRoot || loading || !!loadError || isDownloadingCurrent" @click="downloadCurrent()">{{ isDownloadingCurrent ? '打包中…' : '打包当前目录' }}</button>
               <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" :disabled="isReadOnly" @click="openNewFile()"><AppIcon name="file" :size="14" /> 新建文件</button>
             </div>

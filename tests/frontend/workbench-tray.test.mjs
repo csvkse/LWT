@@ -284,6 +284,26 @@ test('WT-07: WorkbenchView, tray popover and assistant exclusion static contract
   assert.match(icons, /\btray:\s*\[/);
 });
 
+test('WT-09: 返回插件中心默认最小化到托盘，关闭按钮显式销毁', async () => {
+  const viewSource = await readFile(new URL('views/WorkbenchView.js', appRoot), 'utf8');
+  const backFn = viewSource.match(/function handleBack\(\)\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(backFn, 'WorkbenchView 应定义 handleBack');
+  assert.match(backFn[1], /minimizeEntry\(id\)/, 'handleBack 必须最小化到托盘');
+  assert.doesNotMatch(backFn[1], /closeTrayEntry/, 'handleBack 不得直接销毁托盘条目');
+  assert.match(backFn[1], /router\.push\('\/plugins'\)/);
+
+  const closeFn = viewSource.match(/function handleClose\(\)\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(closeFn, 'WorkbenchView 应定义 handleClose');
+  assert.match(closeFn[1], /closeTrayEntry\(id\)/, 'handleClose 必须销毁托盘条目');
+  assert.match(closeFn[1], /router\.push\('\/plugins'\)/);
+
+  assert.match(viewSource, /data-testid="workbench-back-plugins"[^>]*@click="handleBack\(\)"/);
+  assert.match(viewSource, /data-testid="workbench-collapsed-back-plugins"[^>]*@click="handleBack\(\)"/);
+  assert.match(viewSource, /data-testid="workbench-close"[^>]*@click="handleClose\(\)"/);
+  assert.match(viewSource, /data-testid="workbench-collapsed-close"[^>]*@click="handleClose\(\)"/);
+  assert.match(viewSource, /@click="handleClose\(\)">返回插件中心<\/button>/, '错误兜底页返回应彻底关闭');
+});
+
 test('WT-08: non-view module size budgets stay within 400 lines', async () => {
   for (const rel of [
     'store/workbenchTray.js',
