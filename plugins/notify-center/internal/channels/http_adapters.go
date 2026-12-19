@@ -17,9 +17,12 @@ import (
 	"text/template"
 	"time"
 
+	"linuxwebtool.local/notify-center/internal/e2ee"
 	"linuxwebtool.local/notify-center/internal/model"
 	"linuxwebtool.local/notify-center/internal/security"
 )
+
+const weComMaxMarkdownBytes = 2000
 
 type HTTPAdapter struct {
 	client *http.Client
@@ -237,10 +240,19 @@ func (a *HTTPAdapter) buildRequest(ctx context.Context, ch model.ChannelConfig, 
 			}
 			targetURL = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + url.QueryEscape(key)
 		}
+		content := fmt.Sprintf("### %s\n%s", n.Title, n.Body)
+		if len([]byte(content)) > weComMaxMarkdownBytes {
+			if n.IsEncrypted || e2ee.Inspect(n.Body, n.Metadata).IsEncrypted {
+				// 加密载荷严禁截断（会破坏 GCM Tag），改发带通知 ID 的安全提醒。
+				content = fmt.Sprintf("### %s\n[加密通知] 密文超出企业微信长度限制（%d 字节），请前往通知中心本地解密查看。\n\n通知 ID: `%s`", n.Title, len([]byte(n.Body)), n.ID)
+			} else {
+				content = truncateUTF8Bytes(content, weComMaxMarkdownBytes)
+			}
+		}
 		payload, err = json.Marshal(map[string]any{
 			"msgtype": "markdown",
 			"markdown": map[string]string{
-				"content": fmt.Sprintf("### %s\n%s", n.Title, n.Body),
+				"content": content,
 			},
 		})
 
@@ -334,4 +346,21 @@ func hmacSHA256Base64(key, msg string) string {
 	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write([]byte(msg))
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	suffix := "..."
+	limit := maxBytes - len(suffix)
+	if limit <= 0 {
+		return suffix
+	}
+	b := []byte(s)
+	cut := limit
+	for cut > 0 && (b[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return string(b[:cut]) + suffix
 }

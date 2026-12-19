@@ -57,11 +57,20 @@ public sealed partial class PluginsMcpToolProvider
         {
             w.WriteStartObject();
             w.WriteString("title", args.TryGetProperty("title", out var t) ? t.GetString() ?? "LWT 通知" : "LWT 通知");
+            if (args.TryGetProperty("summary", out var sum) && sum.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(sum.GetString()))
+                w.WriteString("summary", sum.GetString());
             w.WriteString("body", bodyProp.GetString());
             if (args.TryGetProperty("severity", out var sev) && sev.ValueKind == JsonValueKind.String)
                 w.WriteString("severity", sev.GetString());
             if (args.TryGetProperty("dedupe_key", out var dk) && dk.ValueKind == JsonValueKind.String)
                 w.WriteString("dedupeKey", dk.GetString());
+            if (args.TryGetProperty("origin_device_id", out var od) && od.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(od.GetString()))
+                w.WriteString("originDeviceId", od.GetString());
+            if (args.TryGetProperty("metadata", out var meta) && meta.ValueKind == JsonValueKind.Object)
+            {
+                w.WritePropertyName("metadata");
+                meta.WriteTo(w);
+            }
             WriteStringArrayIfPresent(w, args, "tags", "tags");
             WriteStringArrayIfPresent(w, args, "channels", "channels");
             w.WriteString("source", "mcp");
@@ -130,6 +139,13 @@ public sealed partial class PluginsMcpToolProvider
             HttpMethod.Post,
             $"api/v1/channels/{Uri.EscapeDataString(cid.GetString()!.Trim())}/test",
             "{}");
+    }
+
+    private Task<McpToolExecutionResult> HandleNotifyE2eeDevicesAsync(JsonElement args)
+    {
+        var includeRevoked = args.TryGetProperty("include_revoked", out var ir) && ir.ValueKind == JsonValueKind.True;
+        var path = includeRevoked ? "api/v1/e2ee/devices?includeRevoked=true" : "api/v1/e2ee/devices";
+        return CallNotifyCenterAsync(HttpMethod.Get, path);
     }
 
     private static void WriteStringArrayIfPresent(Utf8JsonWriter w, JsonElement args, string sourceProp, string targetProp)

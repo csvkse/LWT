@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"linuxwebtool.local/notify-center/internal/e2ee"
 	"linuxwebtool.local/notify-center/internal/model"
 )
 
@@ -23,6 +24,7 @@ const (
 	DedupeWindow     = 5 * time.Minute
 	stateFileName    = "notify-center-state.json"
 	channelsFileName = "channels.json"
+	devicesFileName  = "e2ee-devices.json"
 )
 
 type persistedState struct {
@@ -36,6 +38,7 @@ type Store struct {
 	notifications []model.Notification
 	deliveries    []model.Delivery
 	channels      map[string]model.ChannelConfig
+	e2eeDevices   map[string]model.E2eeDevice
 }
 
 func New(stateDir string) (*Store, error) {
@@ -43,8 +46,9 @@ func New(stateDir string) (*Store, error) {
 		return nil, fmt.Errorf("create state dir: %w", err)
 	}
 	s := &Store{
-		stateDir: stateDir,
-		channels: make(map[string]model.ChannelConfig),
+		stateDir:    stateDir,
+		channels:    make(map[string]model.ChannelConfig),
+		e2eeDevices: make(map[string]model.E2eeDevice),
 	}
 	s.load()
 	return s, nil
@@ -83,6 +87,12 @@ func (s *Store) AddNotification(n model.Notification) error {
 	if n.CreatedAtUTC.IsZero() {
 		n.CreatedAtUTC = time.Now().UTC()
 	}
+	enc := e2ee.Inspect(n.Body, n.Metadata)
+	n.IsEncrypted = enc.IsEncrypted
+	n.E2eeScheme = enc.Scheme
+	n.E2eeFormat = enc.Format
+	n.E2eeKid = enc.Kid
+	n.Summary = e2ee.ResolveSafeSummary(n.Summary, n.Body, n.Metadata)
 	s.notifications = append([]model.Notification{n}, s.notifications...)
 	if len(s.notifications) > MaxInboxItems {
 		s.notifications = s.notifications[:MaxInboxItems]
@@ -139,8 +149,15 @@ func (s *Store) ListInboxFiltered(cursor string, limit int, unreadOnly, includeA
 		if tag != "" && !containsStringFold(n.Tags, tag) {
 			continue
 		}
-		if kw != "" && !strings.Contains(strings.ToLower(n.Title), kw) && !strings.Contains(strings.ToLower(n.Body), kw) && !strings.Contains(strings.ToLower(n.Source), kw) {
-			continue
+		if kw != "" {
+			matchTitle := strings.Contains(strings.ToLower(n.Title), kw)
+			matchSummary := strings.Contains(strings.ToLower(n.Summary), kw)
+			matchSource := strings.Contains(strings.ToLower(n.Source), kw)
+			// 加密通知跳过密文正文匹配，避免 Base64 碎片造成误命中。
+			matchBody := !n.IsEncrypted && strings.Contains(strings.ToLower(n.Body), kw)
+			if !matchTitle && !matchSummary && !matchSource && !matchBody {
+				continue
+			}
 		}
 		if !afterTime.IsZero() {
 			if n.CreatedAtUTC.After(afterTime) || (n.CreatedAtUTC.Equal(afterTime) && n.ID >= afterID) {
@@ -408,10 +425,76 @@ func (s *Store) QueueCounts() (pending, retrying, deadLetter int) {
 	return
 }
 
+func (s *Store) ListE2eeDevices(includeRevoked bool) []model.E2eeDevice {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]model.E2eeDevice, 0, len(s.e2eeDevices))
+	for _, d := range s.e2eeDevices {
+		if !includeRevoked && !d.IsActive {
+			continue
+		}
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAtUTC.After(out[j].CreatedAtUTC)
+	})
+	return out
+}
+
+func (s *Store) UpsertE2eeDevice(d model.E2eeDevice) (model.E2eeDevice, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	// 同 kid 复用既有记录并刷新设备名与激活状态，避免重复设备公钥堆积。
+	for id, existing := range s.e2eeDevices {
+		if existing.KeyID == d.KeyID {
+			existing.DeviceName = d.DeviceName
+			existing.Algorithm = d.Algorithm
+			existing.PublicKeyJwk = d.PublicKeyJwk
+			existing.IsActive = true
+			existing.LastSeenUTC = &now
+			s.e2eeDevices[id] = existing
+			return existing, s.saveDevicesLocked()
+		}
+	}
+	if d.ID == "" {
+		d.ID = NewID("dev_")
+	}
+	if d.CreatedAtUTC.IsZero() {
+		d.CreatedAtUTC = now
+	}
+	d.LastSeenUTC = &now
+	d.IsActive = true
+	s.e2eeDevices[d.ID] = d
+	return d, s.saveDevicesLocked()
+}
+
+func (s *Store) RevokeE2eeDevice(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.e2eeDevices[id]
+	if !ok {
+		return false, nil
+	}
+	d.IsActive = false
+	s.e2eeDevices[id] = d
+	return true, s.saveDevicesLocked()
+}
+
 func (s *Store) load() {
 	if data, err := os.ReadFile(filepath.Join(s.stateDir, stateFileName)); err == nil {
 		var ps persistedState
 		if json.Unmarshal(data, &ps) == nil {
+			for i := range ps.Notifications {
+				enc := e2ee.Inspect(ps.Notifications[i].Body, ps.Notifications[i].Metadata)
+				if enc.IsEncrypted && !ps.Notifications[i].IsEncrypted {
+					ps.Notifications[i].IsEncrypted = true
+					ps.Notifications[i].E2eeScheme = enc.Scheme
+					ps.Notifications[i].E2eeFormat = enc.Format
+					ps.Notifications[i].E2eeKid = enc.Kid
+				}
+				ps.Notifications[i].Summary = e2ee.ResolveSafeSummary(ps.Notifications[i].Summary, ps.Notifications[i].Body, ps.Notifications[i].Metadata)
+			}
 			s.notifications = ps.Notifications
 			s.deliveries = ps.Deliveries
 		}
@@ -424,6 +507,27 @@ func (s *Store) load() {
 			}
 		}
 	}
+	if data, err := os.ReadFile(filepath.Join(s.stateDir, devicesFileName)); err == nil {
+		var list []model.E2eeDevice
+		if json.Unmarshal(data, &list) == nil {
+			for _, d := range list {
+				s.e2eeDevices[d.ID] = d
+			}
+		}
+	}
+}
+
+func (s *Store) saveDevicesLocked() error {
+	list := make([]model.E2eeDevice, 0, len(s.e2eeDevices))
+	for _, d := range s.e2eeDevices {
+		list = append(list, d)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	payload, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(s.stateDir, devicesFileName), payload, 0o600)
 }
 
 func (s *Store) saveStateLocked() error {

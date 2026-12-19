@@ -62,14 +62,21 @@ func (m *MQTTAdapter) Send(ctx context.Context, ch model.ChannelConfig, n model.
 		return 0, &DeliveryError{Retryable: false, Message: "MQTT 渠道缺少 publishTopic"}
 	}
 	payload, err := json.Marshal(map[string]any{
-		"id":           n.ID,
-		"source":       n.Source,
-		"title":        n.Title,
-		"body":         n.Body,
-		"severity":     n.Severity,
-		"tags":         n.Tags,
-		"dedupeKey":    n.DedupeKey,
-		"createdAtUtc": n.CreatedAtUTC,
+		"id":             n.ID,
+		"source":         n.Source,
+		"originDeviceId": n.OriginDeviceID,
+		"title":          n.Title,
+		"summary":        n.Summary,
+		"body":           n.Body,
+		"severity":       n.Severity,
+		"tags":           n.Tags,
+		"metadata":       n.Metadata,
+		"isEncrypted":    n.IsEncrypted,
+		"e2eeScheme":     n.E2eeScheme,
+		"e2eeFormat":     n.E2eeFormat,
+		"e2eeKid":        n.E2eeKid,
+		"dedupeKey":      n.DedupeKey,
+		"createdAtUtc":   n.CreatedAtUTC,
 	})
 	if err != nil {
 		return 0, &DeliveryError{Retryable: false, Message: err.Error()}

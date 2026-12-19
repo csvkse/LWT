@@ -106,11 +106,14 @@ public sealed partial class PluginsMcpToolProvider
         "type": "object",
         "properties": {
             "title": { "type": "string", "description": "通知标题" },
-            "body": { "type": "string", "description": "通知正文" },
+            "summary": { "type": "string", "description": "可选摘要（密文场景服务端自动清洗为安全占位符）" },
+            "body": { "type": "string", "description": "通知正文（支持 RFC 7516 JWE 或 MTE2E 密文）" },
             "severity": { "type": "string", "description": "等级：info | warn | error | critical", "enum": ["info", "warn", "error", "critical"] },
             "tags": { "type": "array", "items": { "type": "string" }, "description": "路由标签（可选）" },
             "channels": { "type": "array", "items": { "type": "string" }, "description": "指定渠道 ID（可选）" },
             "dedupe_key": { "type": "string", "description": "幂等防重键（可选）" },
+            "origin_device_id": { "type": "string", "description": "发送端设备 ID（用于 WS/SSE 防自发自收，可选）" },
+            "metadata": { "type": "object", "description": "扩展元数据对象（可包含 e2ee 显式标识，原样透传）" },
             "wait": { "type": "boolean", "description": "是否同步等待渠道投递结果" }
         },
         "required": ["body"]
@@ -134,7 +137,7 @@ public sealed partial class PluginsMcpToolProvider
         "type": "object",
         "properties": {
             "ids": { "type": "array", "items": { "type": "string" }, "description": "通知 ID 列表" },
-            "action": { "type": "string", "description": "read | unread | archive", "enum": ["read", "unread", "archive"] }
+            "action": { "type": "string", "description": "read | unread | archive | unarchive", "enum": ["read", "unread", "archive", "unarchive"] }
         },
         "required": ["ids"]
     }
@@ -147,6 +150,15 @@ public sealed partial class PluginsMcpToolProvider
             "channel_id": { "type": "string", "description": "要测试的渠道 ID" }
         },
         "required": ["channel_id"]
+    }
+    """);
+
+    private static readonly JsonElement NotifyE2eeDevicesSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "include_revoked": { "type": "boolean", "description": "是否包含已撤销的设备公钥（默认 false）" }
+        }
     }
     """);
 }

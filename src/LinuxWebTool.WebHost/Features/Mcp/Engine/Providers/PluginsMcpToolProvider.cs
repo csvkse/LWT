@@ -37,7 +37,8 @@ public sealed partial class PluginsMcpToolProvider(
             new McpToolDefinition("notify_send", "通过 notify-center 插件发送统一通知（写入收件箱并扇出到 PushPlus/HTTP/MQTT 等渠道）", NotifySendSchema),
             new McpToolDefinition("notify_inbox_list", "拉取 notify-center 收件箱通知列表（支持游标分页与未读过滤）", NotifyInboxListSchema),
             new McpToolDefinition("notify_inbox_ack", "将 notify-center 收件箱中的通知标记为已读/未读/归档", NotifyInboxAckSchema),
-            new McpToolDefinition("notify_channel_test", "测试 notify-center 中指定通知渠道的连通性", NotifyChannelTestSchema)
+            new McpToolDefinition("notify_channel_test", "测试 notify-center 中指定通知渠道的连通性", NotifyChannelTestSchema),
+            new McpToolDefinition("notify_e2ee_devices", "查询 notify-center 已登记的端对端加密设备 P-256 公钥目录（不含私钥，供加密通知推送使用）", NotifyE2eeDevicesSchema)
         ];
     }
 
@@ -88,6 +89,9 @@ public sealed partial class PluginsMcpToolProvider(
 
             case "notify_channel_test":
                 return await HandleNotifyChannelTestAsync(args);
+
+            case "notify_e2ee_devices":
+                return await HandleNotifyE2eeDevicesAsync(args);
 
             default:
                 return null;

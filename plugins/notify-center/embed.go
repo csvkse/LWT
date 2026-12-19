@@ -2,5 +2,5 @@ package notifycenter
 
 import "embed"
 
-//go:embed ui/*
+//go:embed all:ui
 var UIAssets embed.FS

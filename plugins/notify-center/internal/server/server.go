@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	notifycenter "linuxwebtool.local/notify-center"
 	"linuxwebtool.local/notify-center/internal/channels"
 	"linuxwebtool.local/notify-center/internal/dispatcher"
+	"linuxwebtool.local/notify-center/internal/e2ee"
 	"linuxwebtool.local/notify-center/internal/model"
 	"linuxwebtool.local/notify-center/internal/security"
 	"linuxwebtool.local/notify-center/internal/store"
@@ -80,6 +82,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/inbox/ack", s.handleAckInbox)
 	s.mux.HandleFunc("POST /api/v1/inbox/read-all", s.handleMarkAllRead)
 	s.mux.HandleFunc("GET /api/v1/stream", s.handleStream)
+	s.mux.HandleFunc("GET /api/v1/ws", s.handleWS)
+
+	s.mux.HandleFunc("GET /api/v1/e2ee/schemes", s.handleListE2eeSchemes)
+	s.mux.HandleFunc("GET /api/v1/e2ee/devices", s.handleListE2eeDevices)
+	s.mux.HandleFunc("POST /api/v1/e2ee/devices", s.handleRegisterE2eeDevice)
+	s.mux.HandleFunc("DELETE /api/v1/e2ee/devices/{id}", s.handleDeleteE2eeDevice)
 
 	s.mux.HandleFunc("GET /api/v1/channels", s.handleListChannels)
 	s.mux.HandleFunc("GET /api/v1/channels/{id}", s.handleGetChannel)
@@ -94,25 +102,43 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/deliveries/{id}/replay", s.handleReplayDelivery)
 
 	if uiFS, err := fs.Sub(notifycenter.UIAssets, "ui"); err == nil {
-		s.mux.Handle("GET /", http.FileServer(http.FS(uiFS)))
+		fileServer := http.FileServer(http.FS(uiFS))
+		s.mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// 确保极简容器中 ESM 模块具备正确的 JS MIME 类型。
+			ext := strings.ToLower(filepath.Ext(r.URL.Path))
+			if ext == ".js" || ext == ".mjs" {
+				w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			}
+			fileServer.ServeHTTP(w, r)
+		}))
 	}
 }
 
 func (s *Server) handleIncomingMQTT(channelID, topic string, payload []byte) {
 	var parsed struct {
-		Title    string   `json:"title"`
-		Body     string   `json:"body"`
-		Severity string   `json:"severity"`
-		Tags     []string `json:"tags"`
+		Title          string         `json:"title"`
+		Summary        string         `json:"summary"`
+		Body           string         `json:"body"`
+		Severity       string         `json:"severity"`
+		Tags           []string       `json:"tags"`
+		DedupeKey      string         `json:"dedupeKey"`
+		OriginDeviceID string         `json:"originDeviceId"`
+		Metadata       map[string]any `json:"metadata"`
 	}
 	title := "MQTT: " + topic
+	summary := ""
 	body := string(payload)
 	severity := model.SeverityInfo
+	dedupeKey := ""
+	originDeviceID := ""
 	var tags []string
+	meta := map[string]any{"topic": topic, "channelId": channelID}
+
 	if json.Unmarshal(payload, &parsed) == nil && (parsed.Title != "" || parsed.Body != "") {
 		if parsed.Title != "" {
 			title = parsed.Title
 		}
+		summary = parsed.Summary
 		if parsed.Body != "" {
 			body = parsed.Body
 		}
@@ -120,19 +146,41 @@ func (s *Server) handleIncomingMQTT(channelID, topic string, payload []byte) {
 			severity = parsed.Severity
 		}
 		tags = parsed.Tags
+		dedupeKey = strings.TrimSpace(parsed.DedupeKey)
+		originDeviceID = strings.TrimSpace(parsed.OriginDeviceID)
+		for k, v := range parsed.Metadata {
+			meta[k] = v
+		}
 	}
+
+	now := time.Now().UTC()
+	// 防止 MQTT 发布后又被同一插件订阅回环重复入库。
+	if dedupeKey != "" {
+		if _, found := s.store.FindRecentByDedupe(dedupeKey, now); found {
+			return
+		}
+	}
+
+	enc := e2ee.Inspect(body, meta)
 	notif := model.Notification{
-		ID:           store.NewID("ntf_"),
-		Source:       "mqtt:" + channelID,
-		Title:        title,
-		Body:         s.masker.Scrub(body),
-		Severity:     severity,
-		Tags:         tags,
-		Metadata:     map[string]any{"topic": topic, "channelId": channelID},
-		CreatedAtUTC: time.Now().UTC(),
+		ID:             store.NewID("ntf_"),
+		DedupeKey:      dedupeKey,
+		Source:         "mqtt:" + channelID,
+		OriginDeviceID: originDeviceID,
+		Title:          title,
+		Summary:        e2ee.ResolveSafeSummary(summary, body, meta),
+		Body:           s.masker.Scrub(body),
+		Severity:       severity,
+		Tags:           tags,
+		Metadata:       meta,
+		IsEncrypted:    enc.IsEncrypted,
+		E2eeScheme:     enc.Scheme,
+		E2eeFormat:     enc.Format,
+		E2eeKid:        enc.Kid,
+		CreatedAtUTC:   now,
 	}
 	_ = s.store.AddNotification(notif)
-	s.sseHub.Broadcast(notif)
+	s.sseHub.BroadcastNotificationExcept(notif, "", originDeviceID)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +200,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"queueRetrying":  retrying,
 		"deadLetter":     deadLetter,
 		"mqttState":      s.mqtt.Status(),
+		"e2eeDevices":    len(s.store.ListE2eeDevices(false)),
+		"wsEnabled":      true,
 	})
 }
 
@@ -176,9 +226,13 @@ func (s *Server) handleNotify(w http.ResponseWriter, r *http.Request) {
 	if caller == "" {
 		caller = req.Source
 	}
+	originDeviceID := strings.TrimSpace(r.Header.Get("X-Client-Device-Id"))
+	if originDeviceID == "" {
+		originDeviceID = strings.TrimSpace(req.OriginDeviceID)
+	}
 
 	wait := strings.EqualFold(r.URL.Query().Get("wait"), "true")
-	resp, err := s.dispatcher.Notify(req, caller, wait)
+	resp, err := s.dispatcher.NotifyWithOrigin(req, caller, wait, "", originDeviceID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": s.masker.Scrub(err.Error())})
 		return
@@ -222,6 +276,7 @@ func (s *Server) handleDeleteInboxItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "通知不存在"})
 		return
 	}
+	s.sseHub.BroadcastStateChanged([]string{id}, "delete", "", strings.TrimSpace(r.Header.Get("X-Client-Device-Id")))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -230,6 +285,9 @@ func (s *Server) handleMarkAllRead(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+	if updated > 0 {
+		s.sseHub.BroadcastStateChanged(nil, "read_all", "", strings.TrimSpace(r.Header.Get("X-Client-Device-Id")))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
@@ -249,6 +307,9 @@ func (s *Server) handleAckInbox(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if updated > 0 {
+		s.sseHub.BroadcastStateChanged(req.IDs, action, "", strings.TrimSpace(r.Header.Get("X-Client-Device-Id")))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
 
@@ -263,10 +324,18 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	sub, unsub := s.sseHub.Subscribe()
+	q := r.URL.Query()
+	deviceID := strings.TrimSpace(q.Get("deviceId"))
+	if deviceID == "" {
+		deviceID = strings.TrimSpace(r.Header.Get("X-Client-Device-Id"))
+	}
+	excludeSelf := !strings.EqualFold(q.Get("excludeSelf"), "false")
+
+	sub, unsub := s.sseHub.SubscribeEvents("", deviceID, excludeSelf)
 	defer unsub()
 
-	_, _ = fmt.Fprintf(w, "event: ready\ndata: {\"ok\":true}\n\n")
+	readyPayload, _ := json.Marshal(map[string]any{"ok": true, "deviceId": deviceID, "excludeSelf": excludeSelf})
+	_, _ = fmt.Fprintf(w, "event: ready\ndata: %s\n\n", readyPayload)
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(25 * time.Second)
@@ -276,15 +345,83 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case n := <-sub:
-			data, _ := json.Marshal(n)
-			_, _ = fmt.Fprintf(w, "id: %s\nevent: notification\ndata: %s\n\n", n.ID, data)
-			flusher.Flush()
+		case ev, ok := <-sub.Events:
+			if !ok {
+				return
+			}
+			if ev.Type == "notification" && ev.Notification != nil {
+				data, _ := json.Marshal(ev.Notification)
+				_, _ = fmt.Fprintf(w, "id: %s\nevent: notification\ndata: %s\n\n", ev.Notification.ID, data)
+				flusher.Flush()
+			} else if ev.Type == "state_changed" {
+				data, _ := json.Marshal(ev)
+				_, _ = fmt.Fprintf(w, "event: state_changed\ndata: %s\n\n", data)
+				flusher.Flush()
+			}
 		case <-heartbeat.C:
 			_, _ = fmt.Fprintf(w, "event: heartbeat\ndata: {}\n\n")
 			flusher.Flush()
 		}
 	}
+}
+
+func (s *Server) handleListE2eeSchemes(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"items": e2ee.DefaultSchemes()})
+}
+
+func (s *Server) handleListE2eeDevices(w http.ResponseWriter, r *http.Request) {
+	includeRevoked := strings.EqualFold(r.URL.Query().Get("includeRevoked"), "true")
+	items := s.store.ListE2eeDevices(includeRevoked)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleRegisterE2eeDevice(w http.ResponseWriter, r *http.Request) {
+	var req model.RegisterE2eeDeviceRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "invalid_request", "error": err.Error()})
+		return
+	}
+	deviceName := strings.TrimSpace(req.DeviceName)
+	if deviceName == "" {
+		deviceName = "未命名设备"
+	}
+	if len([]rune(deviceName)) > 64 {
+		deviceName = string([]rune(deviceName)[:64])
+	}
+	canonicalJWK, kid, errCode, errMsg := e2ee.NormalizeP256PublicJWK(req.PublicKeyJwk)
+	if errCode != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": errCode, "error": errMsg})
+		return
+	}
+	alg := strings.TrimSpace(req.Algorithm)
+	if alg == "" {
+		alg = "ECDH-ES+A256KW"
+	}
+	saved, err := s.store.UpsertE2eeDevice(model.E2eeDevice{
+		DeviceName:   deviceName,
+		KeyID:        kid,
+		Algorithm:    alg,
+		PublicKeyJwk: canonicalJWK,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "device": saved})
+}
+
+func (s *Server) handleDeleteE2eeDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	removed, err := s.store.RevokeE2eeDevice(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if !removed {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "设备公钥不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {

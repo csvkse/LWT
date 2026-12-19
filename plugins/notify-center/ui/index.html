@@ -62,11 +62,14 @@
     <div class="brand">
       <span>📣 通知中心</span>
       <span id="healthBadge" class="badge">连接中...</span>
+      <span id="rtBadge" class="badge" title="实时通道状态">实时: 连接中</span>
+      <span id="e2eeBadge" class="badge" title="端对端加密引擎">E2EE: 初始化</span>
     </div>
     <div class="tabs">
       <button id="tabInbox" class="active" onclick="switchTab('inbox')">收件箱</button>
       <button id="tabChannels" onclick="switchTab('channels')">渠道配置</button>
       <button id="tabDeliveries" onclick="switchTab('deliveries')">投递与死信</button>
+      <button id="tabE2ee" onclick="switchTab('e2ee')">🔒 端对端加密</button>
       <button id="tabSend" onclick="switchTab('send')">发送测试</button>
       <button id="tabGuide" onclick="switchTab('guide')">接入说明</button>
     </div>
@@ -178,6 +181,61 @@
       <div id="deliveryList"></div>
     </section>
 
+    <section id="viewE2ee" style="display:none">
+      <div class="card">
+        <div class="row">
+          <div>
+            <strong>🔒 端对端加密（RFC 7516 JWE · 零知识中继）</strong>
+            <div class="muted" id="e2eeEngineDesc" style="margin-top:4px;font-size:12px">检测加密引擎中...</div>
+          </div>
+          <label class="chk" title="默认仅存入 sessionStorage（关闭标签页自动清除）">
+            <input id="e2eeRemember" type="checkbox" onchange="e2eeToggleRemember(this.checked)" />
+            记住此设备 (localStorage)
+          </label>
+        </div>
+        <div class="muted" style="margin-top:6px;font-size:11px">
+          所有口令、预共享密钥与 P-256 私钥均<strong>仅保存在浏览器本地</strong>，绝不上传服务端；与 DNSPodForNETCore / MobileTool 字节级互通。
+          当前标签页设备 ID：<span id="rtDeviceId" class="mono"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <strong>1. 本地对称钥匙串（口令 / PSK）</strong>
+          <button class="danger" onclick="e2eeClearVault()">清空全部本地密钥</button>
+        </div>
+        <div class="grid">
+          <div><label>标签备注</label><input id="e2eeKeyLabel" placeholder="例如：家庭通知口令" /></div>
+          <div>
+            <label>密钥类型</label>
+            <select id="e2eeKeyKind">
+              <option value="passphrase">自定义口令 (PBES2 / v1)</option>
+              <option value="psk">高熵预共享密钥 (A256KW / v1-key)</option>
+            </select>
+          </div>
+          <div><label>口令 / 密钥内容</label><input id="e2eeKeySecret" type="password" autocomplete="new-password" placeholder="仅存于本地，不上传" /></div>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <span class="muted" style="font-size:11px">收到密文时按 kid 匹配优先自动解密</span>
+          <button class="primary" onclick="e2eeAddSymmetricKey()">添加到本地钥匙串</button>
+        </div>
+        <div id="e2eeVaultList" style="margin-top:10px"></div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <strong>2. 多设备 P-256 非对称公钥目录（ECDH-ES+A256KW）</strong>
+          <button onclick="loadE2eeDevices()">刷新目录</button>
+        </div>
+        <div class="row" style="gap:8px;margin-bottom:10px">
+          <input id="e2eeNewDeviceName" style="flex:1;min-width:220px" placeholder="设备名称（如：本机 Chrome 桌面）" />
+          <button class="primary" onclick="e2eeGenerateAndRegister()">生成 P-256 密钥对并登记公钥</button>
+        </div>
+        <div class="muted" style="font-size:11px;margin-bottom:8px">私钥自动存入上方本地钥匙串（不会上传）；服务端仅保存公钥与 RFC 7638 kid。</div>
+        <div id="e2eeDeviceList"></div>
+      </div>
+    </section>
+
     <section id="viewSend" style="display:none">
       <div class="card">
         <div class="grid">
@@ -195,8 +253,39 @@
           <div><label>指定渠道 ID（留空则按标签/全部）</label><input id="sendChannels" class="mono" placeholder="" /></div>
         </div>
         <div style="margin-top:8px"><label>正文</label><textarea id="sendBody">这是一条来自 LWT 通知中心的测试消息。</textarea></div>
+        <div style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)">
+          <div class="row">
+            <label class="chk"><input id="sendEncrypt" type="checkbox" onchange="onSendEncryptToggle()" /> 启用端对端加密发送（本地加密后发给服务端）</label>
+            <label class="chk" title="测试 WS 双向通信与防自发自收"><input id="sendViaWs" type="checkbox" /> 优先通过 WS 双向通道发送</label>
+          </div>
+          <div id="sendE2eeOpts" class="grid" style="margin-top:8px;display:none">
+            <div>
+              <label>加密方案</label>
+              <select id="sendE2eeScheme" onchange="onSendSchemeChange()">
+                <option value="jwe-ecdh-p256">JWE ECDH-ES+A256KW（多设备公钥）</option>
+                <option value="jwe-pbes2">JWE PBES2-HS512+A256KW（口令）</option>
+                <option value="jwe-a256kw">JWE A256KW（预共享密钥）</option>
+              </select>
+            </div>
+            <div>
+              <label>加密范围</label>
+              <select id="sendE2eeScope">
+                <option value="both">同时加密标题与正文 (both)</option>
+                <option value="body">仅加密正文 (body)</option>
+              </select>
+            </div>
+            <div id="sendE2eeSecretWrap" style="display:none">
+              <label>加密口令 / PSK</label>
+              <input id="sendE2eeSecret" type="password" autocomplete="new-password" placeholder="输入加密口令或 PSK" />
+            </div>
+            <div id="sendE2eeKidWrap">
+              <label>目标设备公钥</label>
+              <select id="sendE2eeDeviceSelect"></select>
+            </div>
+          </div>
+        </div>
         <div class="row" style="margin-top:10px">
-          <span class="muted">提交将写入收件箱并扇出到匹配渠道</span>
+          <span class="muted">提交将写入收件箱并扇出到匹配渠道（本标签页默认不回显自发消息）</span>
           <button class="primary" onclick="sendNotify()">立即发送</button>
         </div>
       </div>
@@ -356,10 +445,27 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       return b.endsWith('/') ? b : b + '/';
     })();
     const apiUrl = (path) => BASE + String(path || '').replace(/^\/+/, '');
-    const api = (path, opts) => fetch(apiUrl(path), {
+    const CLIENT_DEVICE_ID = (() => {
+      try {
+        const k = 'lwt_notify_client_device_id';
+        let id = sessionStorage.getItem(k);
+        if (!id) {
+          id = 'web-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
+          sessionStorage.setItem(k, id);
+        }
+        return id;
+      } catch {
+        return 'web-' + Math.random().toString(36).slice(2, 10);
+      }
+    })();
+    const api = (path, opts = {}) => fetch(apiUrl(path), {
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
       ...opts,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Device-Id': CLIENT_DEVICE_ID,
+        ...(opts.headers || {}),
+      },
     }).then(async r => {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.error || data.message || ('HTTP ' + r.status));
@@ -395,13 +501,17 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     }
 
     function switchTab(name) {
-      ['inbox','channels','deliveries','send','guide'].forEach(t => {
-        document.getElementById('view' + t[0].toUpperCase() + t.slice(1)).style.display = t === name ? '' : 'none';
-        document.getElementById('tab' + t[0].toUpperCase() + t.slice(1)).classList.toggle('active', t === name);
+      ['inbox','channels','deliveries','e2ee','send','guide'].forEach(t => {
+        const v = document.getElementById('view' + t[0].toUpperCase() + t.slice(1));
+        const b = document.getElementById('tab' + t[0].toUpperCase() + t.slice(1));
+        if (v) v.style.display = t === name ? '' : 'none';
+        if (b) b.classList.toggle('active', t === name);
       });
       if (name === 'inbox') loadInbox();
       if (name === 'channels') loadChannels();
       if (name === 'deliveries') loadDeliveries();
+      if (name === 'e2ee') { renderE2eeVault(); loadE2eeDevices(); }
+      if (name === 'send') { loadE2eeDevices(); onSendEncryptToggle(); }
     }
 
     function onTypeChange() {
@@ -437,7 +547,46 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
 
     let inboxCursor = '';
     let inboxItemsCache = [];
+    let e2eeVault = { rememberDevice: false, keys: [] };
+    let e2eeDevicesCache = [];
+    let activeDetailItem = null;
+    let activeDetailView = 'decrypted';
+    let wsConn = null;
+    let wsFailures = 0;
+    let sseSource = null;
+    let rtMode = 'init';
+    let wsPendingReqs = new Map();
+    let wsSeq = 0;
     const fmtTime = (t) => t ? String(t).replace('T', ' ').replace(/\.\d+Z$/, 'Z') : '-';
+
+    function e2eeBadgeHtml(dec) {
+      if (!dec || !dec.isEncrypted) return '';
+      if (dec.status === 'decrypted') return `<span class="badge ok">🔓 已解密 · ${esc(dec.scheme || 'e2ee')}</span>`;
+      if (dec.status === 'locked') return `<span class="badge warn">🔒 待解锁 · ${esc(dec.scheme || 'e2ee')}</span>`;
+      if (dec.status === 'failed') return `<span class="badge err">⚠ 解密失败 · ${esc(dec.scheme || 'e2ee')}</span>`;
+      if (dec.status === 'unsupported') return `<span class="badge warn">❓ 暂不支持 · ${esc(dec.scheme || 'unknown')}</span>`;
+      return `<span class="badge warn">🔒 加密通知</span>`;
+    }
+
+    async function decryptForDisplay(n) {
+      if (!window.E2EE) {
+        return {
+          isEncrypted: Boolean(n.isEncrypted),
+          status: n.isEncrypted ? 'locked' : 'plain',
+          scheme: n.e2eeScheme || null,
+          kid: n.e2eeKid || null,
+          title: n.title,
+          body: n.isEncrypted ? (n.summary || '🔒 加密通知（E2EE 模块加载中）') : n.body,
+        };
+      }
+      return window.E2EE.decryptNotificationItem({
+        rawTitle: n.title,
+        rawBody: n.body,
+        payloadJson: n.metadata || null,
+        isEncrypted: n.isEncrypted,
+        e2eeScheme: n.e2eeScheme,
+      }, e2eeVault.keys);
+    }
 
     function openDetail(title, bodyHtml, actionsHtml = '') {
       document.getElementById('detailTitle').textContent = title;
@@ -447,8 +596,43 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     }
     function closeDetail() {
       document.getElementById('detailModal').style.display = 'none';
+      activeDetailItem = null;
     }
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDetail(); });
+
+    async function renderInboxList() {
+      const el = document.getElementById('inboxList');
+      if (inboxItemsCache.length === 0) {
+        el.innerHTML = '<div class="card muted">暂无通知记录</div>';
+        return;
+      }
+      const decorated = await Promise.all(inboxItemsCache.map(async n => {
+        const dec = n._dec || await decryptForDisplay(n);
+        n._dec = dec;
+        return { n, dec };
+      }));
+      el.innerHTML = decorated.map(({ n, dec }) => `
+        <div class="card">
+          <div class="row">
+            <div>
+              <strong>${esc(dec.title || n.title)}</strong>
+              <span class="badge ${n.severity === 'critical' || n.severity === 'error' ? 'err' : (n.severity === 'warn' ? 'warn' : '')}">${esc(n.severity)}</span>
+              ${e2eeBadgeHtml(dec)}
+              ${n.isArchived ? '<span class="badge warn">已归档</span>' : (n.isRead ? '' : '<span class="badge ok">未读</span>')}
+              <span class="muted mono">${esc(n.source)}</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button onclick="viewNotificationDetail('${esc(n.id)}')">${dec.isEncrypted && dec.status !== 'decrypted' ? '详情/解密' : '详情'}</button>
+              ${n.isRead ? `<button onclick="ackItem('${esc(n.id)}','unread')">标未读</button>` : `<button onclick="ackItem('${esc(n.id)}','read')">标已读</button>`}
+              ${n.isArchived ? `<button onclick="ackItem('${esc(n.id)}','unarchive')">取消归档</button>` : `<button onclick="ackItem('${esc(n.id)}','archive')">归档</button>`}
+              <button class="danger" onclick="deleteNotification('${esc(n.id)}')">删除</button>
+            </div>
+          </div>
+          <div style="margin-top:6px;white-space:pre-wrap;${dec.isEncrypted && dec.status !== 'decrypted' ? 'color:var(--muted)' : ''}">${esc(dec.body)}</div>
+          <div class="muted" style="margin-top:6px;font-size:11px">${esc(fmtTime(n.createdAtUtc))}${dec.kid ? ` · kid: <span class="mono">${esc(dec.kid)}</span>` : ''}${n.originDeviceId ? ` · device: <span class="mono">${esc(n.originDeviceId)}</span>` : ''}</div>
+        </div>
+      `).join('');
+    }
 
     async function loadInbox(append = false) {
       const el = document.getElementById('inboxList');
@@ -467,32 +651,96 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
         inboxItemsCache = append ? inboxItemsCache.concat(page) : page;
         inboxCursor = data.nextCursor || '';
         document.getElementById('inboxMoreWrap').style.display = inboxCursor ? '' : 'none';
-        if (inboxItemsCache.length === 0) {
-          el.innerHTML = '<div class="card muted">暂无通知记录</div>';
-          return;
-        }
-        el.innerHTML = inboxItemsCache.map(n => `
-          <div class="card">
-            <div class="row">
-              <div>
-                <strong>${esc(n.title)}</strong>
-                <span class="badge ${n.severity === 'critical' || n.severity === 'error' ? 'err' : (n.severity === 'warn' ? 'warn' : '')}">${esc(n.severity)}</span>
-                ${n.isArchived ? '<span class="badge warn">已归档</span>' : (n.isRead ? '' : '<span class="badge ok">未读</span>')}
-                <span class="muted mono">${esc(n.source)}</span>
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <button onclick="viewNotificationDetail('${esc(n.id)}')">详情</button>
-                ${n.isRead ? `<button onclick="ackItem('${esc(n.id)}','unread')">标未读</button>` : `<button onclick="ackItem('${esc(n.id)}','read')">标已读</button>`}
-                ${n.isArchived ? `<button onclick="ackItem('${esc(n.id)}','unarchive')">取消归档</button>` : `<button onclick="ackItem('${esc(n.id)}','archive')">归档</button>`}
-                <button class="danger" onclick="deleteNotification('${esc(n.id)}')">删除</button>
-              </div>
-            </div>
-            <div style="margin-top:6px;white-space:pre-wrap">${esc(n.body)}</div>
-            <div class="muted" style="margin-top:6px;font-size:11px">${esc(fmtTime(n.createdAtUtc))}</div>
-          </div>
-        `).join('');
+        await renderInboxList();
       } catch (e) {
         el.innerHTML = `<div class="card" style="border-color:rgba(239,68,68,.5);color:var(--err)">加载收件箱失败：${esc(e.message)}</div>`;
+      }
+    }
+
+    function renderNotificationModal(n, dec, dlvs) {
+      const showRaw = activeDetailView === 'raw';
+      const displayTitle = showRaw ? n.title : (dec.title || n.title);
+      const displayBody = showRaw ? n.body : dec.body;
+      const canManualDecrypt = dec.isEncrypted && dec.status !== 'decrypted' && dec.status !== 'unsupported';
+      const bodyHtml = `
+        <div class="kv">
+          <div class="k">通知 ID</div><div class="mono">${esc(n.id)}</div>
+          <div class="k">来源 / 设备</div><div class="mono">${esc(n.source)}${n.originDeviceId ? ' · ' + esc(n.originDeviceId) : ''}</div>
+          <div class="k">等级</div><div>${esc(n.severity)}</div>
+          <div class="k">去重键</div><div class="mono">${esc(n.dedupeKey || '-')}</div>
+          <div class="k">标签</div><div>${esc((n.tags || []).join(', ') || '-')}</div>
+          <div class="k">加密状态</div><div>${dec.isEncrypted ? `${e2eeBadgeHtml(dec)}${dec.kid ? ` <span class="mono muted">kid=${esc(dec.kid)}</span>` : ''}${dec.engine ? ` <span class="badge">${esc(dec.engine)}</span>` : ''}` : '<span class="muted">明文</span>'}</div>
+          <div class="k">创建时间</div><div class="mono">${esc(fmtTime(n.createdAtUtc))}</div>
+          <div class="k">状态</div><div>${n.isArchived ? '已归档' : (n.isRead ? '已读' : '未读')}</div>
+        </div>
+        ${dec.isEncrypted ? `
+          <div style="margin-top:10px;display:flex;gap:6px">
+            <button class="${!showRaw ? 'active' : ''}" onclick="switchDetailView('decrypted')">解密视图</button>
+            <button class="${showRaw ? 'active' : ''}" onclick="switchDetailView('raw')">原始密文</button>
+          </div>` : ''}
+        <div style="margin-top:10px">
+          <label>${showRaw ? '原始密文' : '正文'}${dec.isEncrypted && !showRaw ? `（标题：${esc(displayTitle)}）` : ''}</label>
+          <pre class="code" style="white-space:pre-wrap;word-break:break-all">${esc(displayBody)}</pre>
+        </div>
+        ${canManualDecrypt ? `
+          <div style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)">
+            <label>单条消息手动解密（临时密钥仅本次本地运算，不上传不落盘）</label>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <input id="manualDecryptKey" type="password" style="flex:1;min-width:220px" autocomplete="new-password" placeholder="${dec.scheme === 'jwe-ecdh-p256' ? '粘贴 P-256 私钥 JWK JSON' : '输入口令或预共享密钥'}" />
+              <button class="primary" onclick="manualDecryptActive()">单独解密</button>
+            </div>
+            <div id="manualDecryptMsg" class="muted" style="margin-top:6px;font-size:11px"></div>
+          </div>` : ''}
+        ${n.metadata ? `<div style="margin-top:10px"><label>Metadata</label><pre class="code">${esc(JSON.stringify(n.metadata, null, 2))}</pre></div>` : ''}
+        <div style="margin-top:10px"><label>关联投递记录 (${dlvs.length})</label>
+          ${dlvs.length === 0 ? '<div class="muted" style="font-size:12px">无外发投递记录</div>' : dlvs.map(d => `
+            <div class="row" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;margin-top:6px">
+              <span class="mono">${esc(d.channelId)} (${esc(d.channelType)}) · ${esc(d.status)} · HTTP ${esc(d.lastHttpStatus || '-')}</span>
+              <button onclick="viewDeliveryDetail('${esc(d.id)}')">查看投递</button>
+            </div>`).join('')}
+        </div>`;
+      openDetail(`通知详情 · ${displayTitle}`, bodyHtml, `<button class="danger" onclick="deleteNotification('${esc(n.id)}',true)">永久删除</button>`);
+    }
+
+    function switchDetailView(mode) {
+      if (!activeDetailItem) return;
+      activeDetailView = mode;
+      renderNotificationModal(activeDetailItem.n, activeDetailItem.dec, activeDetailItem.dlvs);
+    }
+
+    async function manualDecryptActive() {
+      if (!activeDetailItem || !window.E2EE) return;
+      const rawKey = (document.getElementById('manualDecryptKey')?.value || '').trim();
+      const msgEl = document.getElementById('manualDecryptMsg');
+      if (!rawKey) {
+        if (msgEl) msgEl.textContent = '请输入解密密钥';
+        return;
+      }
+      let keyVal = rawKey;
+      if (activeDetailItem.dec.scheme === 'jwe-ecdh-p256' && rawKey.startsWith('{')) {
+        try { keyVal = JSON.parse(rawKey); } catch { if (msgEl) msgEl.textContent = '私钥 JWK JSON 格式无效'; return; }
+      }
+      const { n, dlvs } = activeDetailItem;
+      const res = await window.E2EE.decryptNotificationItem({
+        rawTitle: n.title,
+        rawBody: n.body,
+        payloadJson: n.metadata || null,
+        isEncrypted: n.isEncrypted,
+        e2eeScheme: n.e2eeScheme,
+      }, [], { manualKey: keyVal });
+      if (res.status === 'decrypted') {
+        activeDetailItem.dec = res;
+        activeDetailView = 'decrypted';
+        // 同步更新列表缓存卡片的已解密状态
+        const cached = inboxItemsCache.find(x => x.id === n.id);
+        if (cached) {
+          cached._dec = res;
+          renderInboxList();
+        }
+        showToast('单条消息解密成功');
+        renderNotificationModal(n, res, dlvs);
+      } else {
+        if (msgEl) msgEl.textContent = '解密失败：' + (res.error || '密钥不匹配');
       }
     }
 
@@ -501,26 +749,10 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
         const res = await api('api/v1/inbox/' + encodeURIComponent(id));
         const n = res.notification;
         const dlvs = Array.isArray(res.deliveries) ? res.deliveries : [];
-        const bodyHtml = `
-          <div class="kv">
-            <div class="k">通知 ID</div><div class="mono">${esc(n.id)}</div>
-            <div class="k">来源</div><div class="mono">${esc(n.source)}</div>
-            <div class="k">等级</div><div>${esc(n.severity)}</div>
-            <div class="k">去重键</div><div class="mono">${esc(n.dedupeKey || '-')}</div>
-            <div class="k">标签</div><div>${esc((n.tags || []).join(', ') || '-')}</div>
-            <div class="k">创建时间</div><div class="mono">${esc(fmtTime(n.createdAtUtc))}</div>
-            <div class="k">状态</div><div>${n.isArchived ? '已归档' : (n.isRead ? '已读' : '未读')}</div>
-          </div>
-          <div style="margin-top:10px"><label>正文</label><pre class="code" style="white-space:pre-wrap">${esc(n.body)}</pre></div>
-          ${n.metadata ? `<div style="margin-top:10px"><label>Metadata</label><pre class="code">${esc(JSON.stringify(n.metadata, null, 2))}</pre></div>` : ''}
-          <div style="margin-top:10px"><label>关联投递记录 (${dlvs.length})</label>
-            ${dlvs.length === 0 ? '<div class="muted" style="font-size:12px">无外发投递记录</div>' : dlvs.map(d => `
-              <div class="row" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;margin-top:6px">
-                <span class="mono">${esc(d.channelId)} (${esc(d.channelType)}) · ${esc(d.status)} · HTTP ${esc(d.lastHttpStatus || '-')}</span>
-                <button onclick="viewDeliveryDetail('${esc(d.id)}')">查看投递</button>
-              </div>`).join('')}
-          </div>`;
-        openDetail(`通知详情 · ${n.title}`, bodyHtml, `<button class="danger" onclick="deleteNotification('${esc(n.id)}',true)">永久删除</button>`);
+        const dec = await decryptForDisplay(n);
+        activeDetailItem = { n, dec, dlvs };
+        activeDetailView = 'decrypted';
+        renderNotificationModal(n, dec, dlvs);
       } catch (e) { showToast('加载详情失败: ' + e.message); }
     }
 
@@ -539,6 +771,13 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     }
 
     async function ackItem(id, action) {
+      if (wsConn && wsConn.readyState === WebSocket.OPEN) {
+        try {
+          await wsSendRpc({ type: 'ack', ids: [id], action });
+          loadInbox();
+          return;
+        } catch {}
+      }
       await api('api/v1/inbox/ack', { method: 'POST', body: JSON.stringify({ ids: [id], action }) });
       loadInbox();
     }
@@ -833,36 +1072,328 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       loadHealth();
     }
 
-    async function sendNotify() {
+    function renderE2eeVault() {
+      const el = document.getElementById('e2eeVaultList');
+      if (!el) return;
+      const rememberEl = document.getElementById('e2eeRemember');
+      if (rememberEl) rememberEl.checked = Boolean(e2eeVault.rememberDevice);
+      const keys = e2eeVault.keys || [];
+      if (keys.length === 0) {
+        el.innerHTML = '<div class="muted" style="font-size:12px">当前本地钥匙串为空</div>';
+        return;
+      }
+      el.innerHTML = keys.map(k => `
+        <div class="row" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;margin-top:6px">
+          <div>
+            <strong>${esc(k.label || k.kind)}</strong>
+            <span class="badge">${esc(k.kind)}</span>
+            ${k.kid ? `<span class="mono muted">kid=${esc(k.kid)}</span>` : ''}
+          </div>
+          <button class="danger" onclick="e2eeRemoveKey('${esc(k.id)}')">移除</button>
+        </div>
+      `).join('');
+    }
+
+    function e2eeToggleRemember(checked) {
+      e2eeVault.rememberDevice = Boolean(checked);
+      if (window.E2EE) window.E2EE.saveLocalVault(e2eeVault.keys, e2eeVault.rememberDevice);
+      showToast(checked ? '已切换为记住此设备 (localStorage)' : '已切换为仅本会话有效 (sessionStorage)');
+    }
+
+    function e2eeAddSymmetricKey() {
+      const label = document.getElementById('e2eeKeyLabel').value.trim();
+      const kind = document.getElementById('e2eeKeyKind').value;
+      const secret = document.getElementById('e2eeKeySecret').value;
+      if (!secret) { showToast('请输入口令或密钥'); return; }
+      e2eeVault.keys.push({
+        id: 'k_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+        label: label || (kind === 'psk' ? '预共享密钥' : '共享口令'),
+        kind,
+        secret,
+      });
+      if (window.E2EE) window.E2EE.saveLocalVault(e2eeVault.keys, e2eeVault.rememberDevice);
+      document.getElementById('e2eeKeySecret').value = '';
+      document.getElementById('e2eeKeyLabel').value = '';
+      renderE2eeVault();
+      inboxItemsCache.forEach(n => delete n._dec);
+      renderInboxList();
+      showToast('已添加到本地钥匙串');
+    }
+
+    function e2eeRemoveKey(id) {
+      e2eeVault.keys = (e2eeVault.keys || []).filter(k => k.id !== id);
+      if (window.E2EE) window.E2EE.saveLocalVault(e2eeVault.keys, e2eeVault.rememberDevice);
+      renderE2eeVault();
+      inboxItemsCache.forEach(n => delete n._dec);
+      renderInboxList();
+    }
+
+    function e2eeClearVault() {
+      if (!confirm('确认清空全部本地密钥（包含本地保存的 P-256 私钥）？')) return;
+      e2eeVault.keys = [];
+      if (window.E2EE) window.E2EE.clearLocalVault();
+      renderE2eeVault();
+      inboxItemsCache.forEach(n => delete n._dec);
+      renderInboxList();
+      showToast('本地钥匙串已清空');
+    }
+
+    async function loadE2eeDevices() {
+      const el = document.getElementById('e2eeDeviceList');
+      const sel = document.getElementById('sendE2eeDeviceSelect');
       try {
-        const res = await api('api/v1/notify?wait=true', {
+        const res = await api('api/v1/e2ee/devices');
+        e2eeDevicesCache = Array.isArray(res.items) ? res.items : [];
+        if (sel) {
+          sel.innerHTML = e2eeDevicesCache.length === 0
+            ? '<option value="">（无已登记设备公钥）</option>'
+            : e2eeDevicesCache.map(d => `<option value="${esc(d.id)}">${esc(d.deviceName)} (${esc(d.keyId)})</option>`).join('');
+        }
+        if (!el) return;
+        if (e2eeDevicesCache.length === 0) {
+          el.innerHTML = '<div class="muted" style="font-size:12px">暂无已登记设备公钥</div>';
+          return;
+        }
+        el.innerHTML = e2eeDevicesCache.map(d => `
+          <div class="row" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;margin-top:6px">
+            <div>
+              <strong>${esc(d.deviceName)}</strong>
+              <span class="badge ok">${esc(d.algorithm || 'ECDH-ES+A256KW')}</span>
+              <span class="mono muted">kid=${esc(d.keyId)}</span>
+              ${(e2eeVault.keys || []).some(k => k.kid === d.keyId) ? '<span class="badge ok">本机持有私钥</span>' : ''}
+            </div>
+            <button class="danger" onclick="e2eeRevokeDevice('${esc(d.id)}')">撤销公钥</button>
+          </div>
+        `).join('');
+      } catch (e) {
+        if (el) el.innerHTML = `<div class="muted" style="color:var(--err)">加载设备公钥失败: ${esc(e.message)}</div>`;
+      }
+    }
+
+    async function e2eeGenerateAndRegister() {
+      if (!window.E2EE) { showToast('E2EE 模块未就绪'); return; }
+      const name = (document.getElementById('e2eeNewDeviceName').value || '').trim() || ('LWT Web ' + CLIENT_DEVICE_ID.slice(-4));
+      try {
+        const pair = await window.E2EE.generateP256KeyPair();
+        const res = await api('api/v1/e2ee/devices', {
           method: 'POST',
           body: JSON.stringify({
-            title: document.getElementById('sendTitle').value,
-            body: document.getElementById('sendBody').value,
-            severity: document.getElementById('sendSev').value,
-            tags: document.getElementById('sendTags').value.split(',').map(s => s.trim()).filter(Boolean),
-            channels: document.getElementById('sendChannels').value.split(',').map(s => s.trim()).filter(Boolean),
+            deviceName: name,
+            algorithm: 'ECDH-ES+A256KW',
+            publicKeyJwk: JSON.stringify(pair.publicJwk),
           }),
         });
-        showToast(res.deduplicated ? '已去重忽略' : `发送完成 (${res.notificationId})`);
+        const dev = res.device || {};
+        e2eeVault.keys.push({
+          id: 'kp_' + (dev.keyId || pair.kid),
+          label: name,
+          kind: 'keypair',
+          kid: dev.keyId || pair.kid,
+          publicJwk: pair.publicJwk,
+          privateJwk: pair.privateJwk,
+        });
+        window.E2EE.saveLocalVault(e2eeVault.keys, e2eeVault.rememberDevice);
+        document.getElementById('e2eeNewDeviceName').value = '';
+        renderE2eeVault();
+        await loadE2eeDevices();
+        showToast(`已登记设备公钥 (kid=${dev.keyId || pair.kid})，私钥仅保存在本地`);
+      } catch (e) {
+        showToast('生成/登记失败: ' + e.message);
+      }
+    }
+
+    async function e2eeRevokeDevice(id) {
+      if (!confirm('确认撤销该设备公钥？撤销后新消息不再为其包裹密钥。')) return;
+      try {
+        await api('api/v1/e2ee/devices/' + encodeURIComponent(id), { method: 'DELETE' });
+        await loadE2eeDevices();
         loadHealth();
+        showToast('设备公钥已撤销');
+      } catch (e) {
+        showToast('撤销失败: ' + e.message);
+      }
+    }
+
+    function onSendEncryptToggle() {
+      const enabled = document.getElementById('sendEncrypt').checked;
+      document.getElementById('sendE2eeOpts').style.display = enabled ? 'grid' : 'none';
+      if (enabled) onSendSchemeChange();
+    }
+
+    function onSendSchemeChange() {
+      const scheme = document.getElementById('sendE2eeScheme').value;
+      const isAsym = scheme === 'jwe-ecdh-p256';
+      document.getElementById('sendE2eeKidWrap').style.display = isAsym ? '' : 'none';
+      document.getElementById('sendE2eeSecretWrap').style.display = isAsym ? 'none' : '';
+    }
+
+    async function sendNotify() {
+      try {
+        let title = document.getElementById('sendTitle').value;
+        let body = document.getElementById('sendBody').value;
+        let summary = '';
+        let metadata = undefined;
+        if (document.getElementById('sendEncrypt').checked) {
+          if (!window.E2EE) throw new Error('E2EE 模块未加载');
+          const scheme = document.getElementById('sendE2eeScheme').value;
+          const scope = document.getElementById('sendE2eeScope').value;
+          let keyMaterial;
+          if (scheme === 'jwe-ecdh-p256') {
+            const devId = document.getElementById('sendE2eeDeviceSelect').value;
+            const dev = e2eeDevicesCache.find(d => d.id === devId);
+            if (!dev) throw new Error('请先在「🔒 端对端加密」页生成并登记目标设备公钥');
+            keyMaterial = JSON.parse(dev.publicKeyJwk);
+          } else {
+            keyMaterial = document.getElementById('sendE2eeSecret').value;
+            if (!keyMaterial) throw new Error('请输入加密口令或 PSK');
+          }
+          const enc = await window.E2EE.encryptNotificationPayload({ scheme, scope, title, body, keyMaterial });
+          title = enc.title;
+          body = enc.body;
+          summary = enc.summary;
+          metadata = enc.payload;
+        }
+        const reqPayload = {
+          title,
+          summary: summary || undefined,
+          body,
+          severity: document.getElementById('sendSev').value,
+          tags: document.getElementById('sendTags').value.split(',').map(s => s.trim()).filter(Boolean),
+          channels: document.getElementById('sendChannels').value.split(',').map(s => s.trim()).filter(Boolean),
+          originDeviceId: CLIENT_DEVICE_ID,
+          metadata,
+        };
+        const viaWs = document.getElementById('sendViaWs').checked;
+        let res;
+        if (viaWs && wsConn && wsConn.readyState === WebSocket.OPEN) {
+          const rpc = await wsSendRpc({ type: 'notify', wait: true, request: reqPayload });
+          res = rpc.result || {};
+          showToast(res.deduplicated ? 'WS 发送已去重' : `WS 双向发送完成 (${res.notificationId}) · 已抑制本端回显`);
+        } else {
+          res = await api('api/v1/notify?wait=true', { method: 'POST', body: JSON.stringify(reqPayload) });
+          showToast(res.deduplicated ? '已去重忽略' : `发送完成 (${res.notificationId}) · 已抑制本端回显`);
+        }
+        loadHealth();
+        loadInbox();
       } catch (e) {
         showToast('发送失败: ' + e.message);
       }
     }
 
+    function setRtBadge(mode, text, cls) {
+      rtMode = mode;
+      const b = document.getElementById('rtBadge');
+      if (!b) return;
+      b.textContent = text;
+      b.className = 'badge ' + (cls || '');
+    }
+
+    function wsSendRpc(payload) {
+      return new Promise((resolve, reject) => {
+        if (!wsConn || wsConn.readyState !== WebSocket.OPEN) {
+          return reject(new Error('WebSocket 未连接'));
+        }
+        const reqId = 'r' + (++wsSeq);
+        const timer = setTimeout(() => {
+          wsPendingReqs.delete(reqId);
+          reject(new Error('WS 请求超时'));
+        }, 15000);
+        wsPendingReqs.set(reqId, { resolve, reject, timer });
+        wsConn.send(JSON.stringify({ ...payload, reqId }));
+      });
+    }
+
+    function connectWS() {
+      if (sseSource) { try { sseSource.close(); } catch {} sseSource = null; }
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${location.host}${apiUrl('api/v1/ws')}?deviceId=${encodeURIComponent(CLIENT_DEVICE_ID)}&excludeSelf=true`;
+      try {
+        const ws = new WebSocket(url);
+        wsConn = ws;
+        let opened = false;
+        ws.onopen = () => {
+          opened = true;
+          wsFailures = 0;
+          setRtBadge('ws', 'WS 双向', 'ok');
+        };
+        ws.onmessage = (evt) => {
+          let msg;
+          try { msg = JSON.parse(evt.data); } catch { return; }
+          if (msg.reqId && wsPendingReqs.has(msg.reqId)) {
+            const p = wsPendingReqs.get(msg.reqId);
+            clearTimeout(p.timer);
+            wsPendingReqs.delete(msg.reqId);
+            if (msg.ok === false) p.reject(new Error(msg.error || 'WS 错误'));
+            else p.resolve(msg);
+          }
+          if (msg.type === 'notification' && msg.notification) {
+            loadInbox();
+            showToast('收到新通知：' + (msg.notification.isEncrypted ? '🔒 加密通知' : msg.notification.title));
+          } else if (msg.type === 'state_changed') {
+            loadInbox();
+          }
+        };
+        ws.onerror = () => {};
+        ws.onclose = () => {
+          if (wsConn === ws) wsConn = null;
+          wsPendingReqs.forEach((p) => { clearTimeout(p.timer); p.reject(new Error('WS 连接断开')); });
+          wsPendingReqs.clear();
+          if (!opened) wsFailures++;
+          if (wsFailures >= 2) {
+            connectSSE();
+          } else {
+            setRtBadge('retry', 'WS 重连中', 'warn');
+            setTimeout(connectWS, 3000);
+          }
+        };
+      } catch {
+        connectSSE();
+      }
+    }
+
     function connectSSE() {
       try {
-        const es = new EventSource(apiUrl('api/v1/stream'));
+        setRtBadge('sse', 'SSE 降级', 'warn');
+        const es = new EventSource(apiUrl('api/v1/stream') + '?deviceId=' + encodeURIComponent(CLIENT_DEVICE_ID) + '&excludeSelf=true');
+        sseSource = es;
         es.addEventListener('notification', () => loadInbox());
-      } catch {}
+        es.addEventListener('state_changed', () => loadInbox());
+        es.onerror = () => setRtBadge('offline', '实时离线', 'err');
+      } catch {
+        setRtBadge('offline', '实时离线', 'err');
+      }
+    }
+
+    function onE2eeReady(mod) {
+      window.E2EE = mod;
+      e2eeVault = mod.loadLocalVault();
+      const engine = mod.getActiveEngine();
+      const b = document.getElementById('e2eeBadge');
+      if (b) {
+        b.textContent = engine === 'webcrypto' ? 'E2EE: WebCrypto' : 'E2EE: Noble HTTP回退';
+        b.className = 'badge ' + (engine === 'webcrypto' ? 'ok' : 'warn');
+      }
+      const desc = document.getElementById('e2eeEngineDesc');
+      if (desc) {
+        desc.textContent = engine === 'webcrypto'
+          ? '当前运行在安全上下文（HTTPS/localhost），已启用原生 Web Crypto + jose.esm.js 硬件加速引擎。'
+          : '当前为非安全上下文（明文 HTTP），已自动切换至纯 JS @noble/{ciphers,hashes,curves} 兼容回退引擎。';
+      }
+      const devEl = document.getElementById('rtDeviceId');
+      if (devEl) devEl.textContent = CLIENT_DEVICE_ID;
+      renderE2eeVault();
+      loadE2eeDevices();
+      if (inboxItemsCache.length > 0) renderInboxList();
     }
 
     loadHealth();
     loadInbox();
-    connectSSE();
+    connectWS();
     setInterval(loadHealth, 15000);
+  </script>
+  <script type="module">
+    import * as E2EE from './notifyE2ee.js';
+    window.onE2eeReady?.(E2EE);
   </script>
 </body>
 </html>

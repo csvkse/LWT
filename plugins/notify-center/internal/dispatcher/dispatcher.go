@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"linuxwebtool.local/notify-center/internal/channels"
+	"linuxwebtool.local/notify-center/internal/e2ee"
 	"linuxwebtool.local/notify-center/internal/model"
 	"linuxwebtool.local/notify-center/internal/security"
 	"linuxwebtool.local/notify-center/internal/store"
@@ -56,37 +57,142 @@ func (r *rateWindow) allow(channelID string, limit int, now time.Time) bool {
 	return true
 }
 
-// SSEHub 维护无忙轮询的 SSE 订阅扇出。
+// Subscriber 表示一条 SSE 或 WebSocket 实时订阅连接，支持按 connID / deviceID 防自发自收。
+type Subscriber struct {
+	mu          sync.RWMutex
+	ConnID      string
+	deviceID    string
+	excludeSelf bool
+	Events      chan model.RealtimeEvent
+}
+
+func (sub *Subscriber) SetDevice(deviceID string, excludeSelf bool) {
+	sub.mu.Lock()
+	sub.deviceID = strings.TrimSpace(deviceID)
+	sub.excludeSelf = excludeSelf
+	sub.mu.Unlock()
+}
+
+func (sub *Subscriber) DeviceID() string {
+	sub.mu.RLock()
+	defer sub.mu.RUnlock()
+	return sub.deviceID
+}
+
+func (sub *Subscriber) shouldSkip(originConnID, originDeviceID string) bool {
+	sub.mu.RLock()
+	dev := sub.deviceID
+	excl := sub.excludeSelf
+	sub.mu.RUnlock()
+	if !excl {
+		return false
+	}
+	if originConnID != "" && sub.ConnID == originConnID {
+		return true
+	}
+	if originDeviceID != "" && dev != "" && strings.EqualFold(dev, originDeviceID) {
+		return true
+	}
+	return false
+}
+
+// SSEHub 维护无忙轮询的 SSE / WebSocket 统一实时事件扇出。
 type SSEHub struct {
 	mu   sync.Mutex
-	subs map[chan model.Notification]struct{}
+	subs map[*Subscriber]struct{}
 }
 
 func NewSSEHub() *SSEHub {
-	return &SSEHub{subs: make(map[chan model.Notification]struct{})}
+	return &SSEHub{subs: make(map[*Subscriber]struct{})}
 }
 
 func (h *SSEHub) Subscribe() (chan model.Notification, func()) {
-	ch := make(chan model.Notification, 32)
+	sub, unsub := h.SubscribeEvents("", "", false)
+	out := make(chan model.Notification, 32)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-done:
+				return
+			case ev, ok := <-sub.Events:
+				if !ok {
+					return
+				}
+				if ev.Type == "notification" && ev.Notification != nil {
+					select {
+					case out <- *ev.Notification:
+					default:
+					}
+				}
+			}
+		}
+	}()
+	return out, func() {
+		close(done)
+		unsub()
+	}
+}
+
+func (h *SSEHub) SubscribeEvents(connID, deviceID string, excludeSelf bool) (*Subscriber, func()) {
+	if strings.TrimSpace(connID) == "" {
+		connID = store.NewID("conn_")
+	}
+	sub := &Subscriber{
+		ConnID:      connID,
+		deviceID:    strings.TrimSpace(deviceID),
+		excludeSelf: excludeSelf,
+		Events:      make(chan model.RealtimeEvent, 32),
+	}
 	h.mu.Lock()
-	h.subs[ch] = struct{}{}
+	h.subs[sub] = struct{}{}
 	h.mu.Unlock()
-	return ch, func() {
+	return sub, func() {
 		h.mu.Lock()
-		if _, ok := h.subs[ch]; ok {
-			delete(h.subs, ch)
-			close(ch)
+		if _, ok := h.subs[sub]; ok {
+			delete(h.subs, sub)
+			close(sub.Events)
 		}
 		h.mu.Unlock()
 	}
 }
 
 func (h *SSEHub) Broadcast(n model.Notification) {
+	h.BroadcastNotificationExcept(n, "", n.OriginDeviceID)
+}
+
+func (h *SSEHub) BroadcastNotificationExcept(n model.Notification, originConnID, originDeviceID string) {
+	cp := n
+	h.broadcastEvent(model.RealtimeEvent{
+		Type:           "notification",
+		Notification:   &cp,
+		OriginConnID:   originConnID,
+		OriginDeviceID: strings.TrimSpace(originDeviceID),
+		TimestampUTC:   time.Now().UTC(),
+	})
+}
+
+func (h *SSEHub) BroadcastStateChanged(ids []string, action, originConnID, originDeviceID string) {
+	h.broadcastEvent(model.RealtimeEvent{
+		Type:           "state_changed",
+		IDs:            ids,
+		Action:         action,
+		OriginConnID:   originConnID,
+		OriginDeviceID: strings.TrimSpace(originDeviceID),
+		TimestampUTC:   time.Now().UTC(),
+	})
+}
+
+func (h *SSEHub) broadcastEvent(ev model.RealtimeEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for ch := range h.subs {
+	for sub := range h.subs {
+		if sub.shouldSkip(ev.OriginConnID, ev.OriginDeviceID) {
+			continue
+		}
 		select {
-		case ch <- n:
+		case sub.Events <- ev:
 		default:
 			// 慢客户端不阻塞分发主链路
 		}
@@ -145,6 +251,10 @@ func (d *Dispatcher) Stop() {
 }
 
 func (d *Dispatcher) Notify(req model.NotifyRequest, source string, wait bool) (model.NotifyResponse, error) {
+	return d.NotifyWithOrigin(req, source, wait, "", req.OriginDeviceID)
+}
+
+func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wait bool, originConnID, originDeviceID string) (model.NotifyResponse, error) {
 	title := strings.TrimSpace(req.Title)
 	body := req.Body
 	if title == "" {
@@ -174,17 +284,30 @@ func (d *Dispatcher) Notify(req model.NotifyRequest, source string, wait bool) (
 	if source == "" {
 		source = "api"
 	}
+	originDeviceID = strings.TrimSpace(originDeviceID)
+	if originDeviceID == "" {
+		originDeviceID = strings.TrimSpace(req.OriginDeviceID)
+	}
+
+	enc := e2ee.Inspect(body, req.Metadata)
+	safeSummary := e2ee.ResolveSafeSummary(req.Summary, body, req.Metadata)
 
 	notif := model.Notification{
-		ID:           store.NewID("ntf_"),
-		DedupeKey:    dedupeKey,
-		Source:       source,
-		Title:        title,
-		Body:         body,
-		Severity:     severity,
-		Tags:         req.Tags,
-		Metadata:     req.Metadata,
-		CreatedAtUTC: now,
+		ID:             store.NewID("ntf_"),
+		DedupeKey:      dedupeKey,
+		Source:         source,
+		OriginDeviceID: originDeviceID,
+		Title:          title,
+		Summary:        safeSummary,
+		Body:           body,
+		Severity:       severity,
+		Tags:           req.Tags,
+		Metadata:       req.Metadata,
+		IsEncrypted:    enc.IsEncrypted,
+		E2eeScheme:     enc.Scheme,
+		E2eeFormat:     enc.Format,
+		E2eeKid:        enc.Kid,
+		CreatedAtUTC:   now,
 	}
 
 	saveInbox := true
@@ -196,8 +319,10 @@ func (d *Dispatcher) Notify(req model.NotifyRequest, source string, wait bool) (
 			return model.NotifyResponse{}, err
 		}
 		if d.sseHub != nil {
-			d.sseHub.Broadcast(notif)
+			d.sseHub.BroadcastNotificationExcept(notif, originConnID, originDeviceID)
 		}
+	} else if d.sseHub != nil {
+		d.sseHub.BroadcastNotificationExcept(notif, originConnID, originDeviceID)
 	}
 
 	targets, skipped := d.resolveTargets(req.Channels, req.Tags, severity)

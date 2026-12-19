@@ -50,18 +50,62 @@ func IsValidSeverity(s string) bool {
 }
 
 type Notification struct {
-	ID           string         `json:"id"`
-	DedupeKey    string         `json:"dedupeKey,omitempty"`
-	Source       string         `json:"source"`
-	Title        string         `json:"title"`
-	Body         string         `json:"body"`
-	Severity     string         `json:"severity"`
-	Tags         []string       `json:"tags,omitempty"`
-	Metadata     map[string]any `json:"metadata,omitempty"`
-	IsRead       bool           `json:"isRead"`
-	IsArchived   bool           `json:"isArchived"`
-	CreatedAtUTC time.Time      `json:"createdAtUtc"`
-	AckedAtUTC   *time.Time     `json:"ackedAtUtc,omitempty"`
+	ID             string         `json:"id"`
+	DedupeKey      string         `json:"dedupeKey,omitempty"`
+	Source         string         `json:"source"`
+	OriginDeviceID string         `json:"originDeviceId,omitempty"`
+	Title          string         `json:"title"`
+	Summary        string         `json:"summary,omitempty"`
+	Body           string         `json:"body"`
+	Severity       string         `json:"severity"`
+	Tags           []string       `json:"tags,omitempty"`
+	Metadata       map[string]any `json:"metadata,omitempty"`
+	IsEncrypted    bool           `json:"isEncrypted,omitempty"`
+	E2eeScheme     string         `json:"e2eeScheme,omitempty"`
+	E2eeFormat     string         `json:"e2eeFormat,omitempty"`
+	E2eeKid        string         `json:"e2eeKid,omitempty"`
+	IsRead         bool           `json:"isRead"`
+	IsArchived     bool           `json:"isArchived"`
+	CreatedAtUTC   time.Time      `json:"createdAtUtc"`
+	AckedAtUTC     *time.Time     `json:"ackedAtUtc,omitempty"`
+}
+
+type E2eeScheme struct {
+	ID             string `json:"id"`
+	Standard       string `json:"standard"`
+	DisplayName    string `json:"displayName"`
+	Alg            string `json:"alg"`
+	Enc            string `json:"enc"`
+	Asymmetric     bool   `json:"asymmetric"`
+	ReadOnlyLegacy bool   `json:"readOnlyLegacy,omitempty"`
+}
+
+type E2eeDevice struct {
+	ID           string     `json:"id"`
+	DeviceName   string     `json:"deviceName"`
+	KeyID        string     `json:"keyId"`
+	Algorithm    string     `json:"algorithm"`
+	PublicKeyJwk string     `json:"publicKeyJwk"`
+	CreatedAtUTC time.Time  `json:"createdAtUtc"`
+	LastSeenUTC  *time.Time `json:"lastSeenAtUtc,omitempty"`
+	IsActive     bool       `json:"isActive"`
+}
+
+type RegisterE2eeDeviceRequest struct {
+	DeviceName   string `json:"deviceName"`
+	PublicKeyJwk string `json:"publicKeyJwk"`
+	Algorithm    string `json:"algorithm,omitempty"`
+	KeyID        string `json:"keyId,omitempty"`
+}
+
+type RealtimeEvent struct {
+	Type           string        `json:"type"` // notification | state_changed
+	Notification   *Notification `json:"notification,omitempty"`
+	IDs            []string      `json:"ids,omitempty"`
+	Action         string        `json:"action,omitempty"` // read | unread | archive | unarchive | delete | read_all
+	OriginConnID   string        `json:"-"`
+	OriginDeviceID string        `json:"originDeviceId,omitempty"`
+	TimestampUTC   time.Time     `json:"timestampUtc"`
 }
 
 // ChannelConfig 保存非敏感配置与环境变量引用名；绝不在 API 响应中回显明文凭据。
@@ -128,15 +172,17 @@ type Delivery struct {
 }
 
 type NotifyRequest struct {
-	Title       string         `json:"title"`
-	Body        string         `json:"body"`
-	Severity    string         `json:"severity,omitempty"`
-	Tags        []string       `json:"tags,omitempty"`
-	Channels    []string       `json:"channels,omitempty"`
-	DedupeKey   string         `json:"dedupeKey,omitempty"`
-	Source      string         `json:"source,omitempty"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
-	SaveToInbox *bool          `json:"saveToInbox,omitempty"`
+	Title          string         `json:"title"`
+	Summary        string         `json:"summary,omitempty"`
+	Body           string         `json:"body"`
+	Severity       string         `json:"severity,omitempty"`
+	Tags           []string       `json:"tags,omitempty"`
+	Channels       []string       `json:"channels,omitempty"`
+	DedupeKey      string         `json:"dedupeKey,omitempty"`
+	Source         string         `json:"source,omitempty"`
+	OriginDeviceID string         `json:"originDeviceId,omitempty"`
+	Metadata       map[string]any `json:"metadata,omitempty"`
+	SaveToInbox    *bool          `json:"saveToInbox,omitempty"`
 }
 
 type NotifyResponse struct {
