@@ -232,3 +232,43 @@ test('ORCA-05: __lwt_shim.js rewrites pairing hash endpoint to wss/ws same-origi
     else process.env.LWT_INGRESS_PREFIX = prevPrefix;
   }
 });
+
+test('ORCA-06: installer uses jobs.run with valid options, version check, and staged verification', () => {
+  const installerPath = path.join(PLUGIN_DIR, 'lib', 'installer.js');
+  const src = fs.readFileSync(installerPath, 'utf8');
+  const jobsExports = Object.keys(require(path.join(ROOT, 'plugins', '_runtime', 'lib', 'jobs.js')));
+  assert.ok(jobsExports.includes('run'));
+  assert.ok(!src.includes('runCommand'), 'installer.js must not import non-existent runCommand');
+  assert.ok(!src.includes('onOutput'), 'installer.js must pass onLog instead of onOutput to jobs.run');
+  assert.ok(src.includes('onLog: emit'));
+  assert.ok(src.includes('runtime.orcaInstalled(stageDir)'));
+  assert.ok(src.includes("hasCommand('dpkg-deb')"));
+
+  const { sanitizeVersion } = require(installerPath);
+  assert.equal(sanitizeVersion('v1.4.315'), '1.4.315');
+  assert.throws(() => sanitizeVersion('../etc/passwd'));
+  assert.throws(() => sanitizeVersion('1.4.315/bad'));
+});
+
+test('ORCA-07: bridge returns 409/400 with top-level error and UI disables unavailable actions', () => {
+  const bridgeSrc = fs.readFileSync(path.join(PLUGIN_DIR, 'lib', 'bridge.js'), 'utf8');
+  assert.ok(bridgeSrc.includes("state.state === 'not-installed'"));
+  assert.ok(bridgeSrc.includes('409'));
+  assert.ok(bridgeSrc.includes('supervisor.restart().catch'));
+
+  const uiSrc = fs.readFileSync(path.join(PLUGIN_DIR, 'ui', 'index.html'), 'utf8');
+  assert.ok(uiSrc.includes('data.orca && data.orca.lastError'));
+  assert.ok(uiSrc.includes('stateBanner'));
+  assert.ok(uiSrc.includes("$('btnStart').disabled = blockedMusl || !rt.orcaInstalled"));
+  assert.ok(uiSrc.includes('st.install.logTail'));
+
+  const statusSh = fs.readFileSync(path.join(PLUGIN_DIR, 'hooks', 'status.sh'), 'utf8');
+  assert.ok(statusSh.includes('ORCA_VOLUME_DIR'));
+});
+
+test('ORCA-08: supervisor supports safe stale-lock reclaim and reports not-installed state', () => {
+  const orcaSrc = fs.readFileSync(path.join(PLUGIN_DIR, 'lib', 'orca.js'), 'utf8');
+  assert.ok(orcaSrc.includes('reclaimStaleLockIfNeeded'));
+  assert.ok(orcaSrc.includes('--reclaim-stale-lock'));
+  assert.ok(orcaSrc.includes("'not-installed'"));
+});

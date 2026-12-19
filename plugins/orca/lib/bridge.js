@@ -80,7 +80,15 @@ function statusPayload() {
       }
     },
     install: install
-      ? { id: install.id, state: install.state, step: install.step, percent: install.percent, error: install.error, message: install.message }
+      ? {
+          id: install.id,
+          state: install.state,
+          step: install.step,
+          percent: install.percent,
+          error: install.error,
+          message: install.message,
+          logTail: Array.isArray(install.log) ? install.log.slice(-40) : []
+        }
       : null,
     config: { ...config }
   };
@@ -138,7 +146,9 @@ const routes = {
       includeWebClient,
       downloadBaseUrl: config.downloadBaseUrl,
       onComplete: () => {
-        if (config.autoStartOrca && supervisor.state !== 'running') {
+        if (supervisor.state === 'running') {
+          supervisor.restart().catch(() => {});
+        } else if (config.autoStartOrca) {
           supervisor.start().catch(() => {});
         }
       }
@@ -148,7 +158,19 @@ const routes = {
 
   'POST /start': async (_req, res) => {
     const state = await supervisor.start();
-    json(res, state.state === 'running' ? 200 : 500, { ok: state.state === 'running', orca: statusPayload().orca });
+    if (state.state === 'running') {
+      return json(res, 200, { ok: true, orca: statusPayload().orca });
+    }
+    const httpStatus = state.state === 'not-installed'
+      ? 409
+      : runtime.detectLibc() === 'musl'
+        ? 400
+        : 500;
+    return json(res, httpStatus, {
+      ok: false,
+      error: state.lastError || `orcad failed to start (state=${state.state})`,
+      orca: statusPayload().orca
+    });
   },
 
   'POST /stop': async (_req, res) => {
@@ -158,7 +180,19 @@ const routes = {
 
   'POST /restart': async (_req, res) => {
     const state = await supervisor.restart();
-    json(res, state.state === 'running' ? 200 : 500, { ok: state.state === 'running', orca: statusPayload().orca });
+    if (state.state === 'running') {
+      return json(res, 200, { ok: true, orca: statusPayload().orca });
+    }
+    const httpStatus = state.state === 'not-installed'
+      ? 409
+      : runtime.detectLibc() === 'musl'
+        ? 400
+        : 500;
+    return json(res, httpStatus, {
+      ok: false,
+      error: state.lastError || `orcad failed to restart (state=${state.state})`,
+      orca: statusPayload().orca
+    });
   },
 
   'POST /pair': async (req, res) => {
