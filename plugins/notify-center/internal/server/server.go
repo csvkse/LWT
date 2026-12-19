@@ -30,6 +30,7 @@ type Server struct {
 	store      *store.Store
 	dispatcher *dispatcher.Dispatcher
 	mqtt       *channels.MQTTAdapter
+	inbound    *channels.InboundAdapter
 	sseHub     *dispatcher.SSEHub
 	masker     *security.Masker
 	mux        *http.ServeMux
@@ -52,19 +53,25 @@ func New(stateDir string) (*Server, error) {
 	}
 
 	s.mqtt = channels.NewMQTTAdapter(masker, func(channelID, topic string, payload []byte) {
-		s.handleIncomingMQTT(channelID, topic, payload)
+		s.handleIncomingMessage(channelID, "mqtt", topic, payload)
 	})
-	s.dispatcher = dispatcher.New(st, httpAdapter, s.mqtt, masker, hub)
+	s.inbound = channels.NewInboundAdapter(masker, func(channelID, sourceType string, payload []byte) {
+		s.handleIncomingMessage(channelID, sourceType, "", payload)
+	})
+	s.dispatcher = dispatcher.New(st, httpAdapter, s.mqtt, s.inbound, masker, hub)
 	s.routes()
 	return s, nil
 }
 
 func (s *Server) Start() {
 	s.dispatcher.Start()
-	s.mqtt.SyncSubscriptions(s.store.ListChannels())
+	chs := s.store.ListChannels()
+	s.mqtt.SyncSubscriptions(chs)
+	s.inbound.SyncSubscriptions(chs)
 }
 
 func (s *Server) Stop() {
+	s.inbound.Close()
 	s.mqtt.Close()
 	s.dispatcher.Stop()
 }
@@ -115,6 +122,10 @@ func (s *Server) routes() {
 }
 
 func (s *Server) handleIncomingMQTT(channelID, topic string, payload []byte) {
+	s.handleIncomingMessage(channelID, "mqtt", topic, payload)
+}
+
+func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payload []byte) {
 	var parsed struct {
 		Title          string         `json:"title"`
 		Summary        string         `json:"summary"`
@@ -125,14 +136,20 @@ func (s *Server) handleIncomingMQTT(channelID, topic string, payload []byte) {
 		OriginDeviceID string         `json:"originDeviceId"`
 		Metadata       map[string]any `json:"metadata"`
 	}
-	title := "MQTT: " + topic
+	title := strings.ToUpper(sourceType) + " 入站"
+	if topic != "" {
+		title = strings.ToUpper(sourceType) + ": " + topic
+	}
 	summary := ""
 	body := string(payload)
 	severity := model.SeverityInfo
 	dedupeKey := ""
 	originDeviceID := ""
 	var tags []string
-	meta := map[string]any{"topic": topic, "channelId": channelID}
+	meta := map[string]any{"channelId": channelID, "inboundType": sourceType}
+	if topic != "" {
+		meta["topic"] = topic
+	}
 
 	if json.Unmarshal(payload, &parsed) == nil && (parsed.Title != "" || parsed.Body != "") {
 		if parsed.Title != "" {
@@ -154,7 +171,7 @@ func (s *Server) handleIncomingMQTT(channelID, topic string, payload []byte) {
 	}
 
 	now := time.Now().UTC()
-	// 防止 MQTT 发布后又被同一插件订阅回环重复入库。
+	// 防止出站消息经 MQTT / WS / SSE 订阅回环重复入库。
 	if dedupeKey != "" {
 		if _, found := s.store.FindRecentByDedupe(dedupeKey, now); found {
 			return
@@ -165,7 +182,7 @@ func (s *Server) handleIncomingMQTT(channelID, topic string, payload []byte) {
 	notif := model.Notification{
 		ID:             store.NewID("ntf_"),
 		DedupeKey:      dedupeKey,
-		Source:         "mqtt:" + channelID,
+		Source:         sourceType + ":" + channelID,
 		OriginDeviceID: originDeviceID,
 		Title:          title,
 		Summary:        e2ee.ResolveSafeSummary(summary, body, meta),
@@ -200,6 +217,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"queueRetrying":  retrying,
 		"deadLetter":     deadLetter,
 		"mqttState":      s.mqtt.Status(),
+		"inboundState":   s.inbound.Status(),
 		"e2eeDevices":    len(s.store.ListE2eeDevices(false)),
 		"wsEnabled":      true,
 	})
@@ -428,7 +446,9 @@ func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	list := s.store.ListChannels()
 	redacted := make([]model.ChannelConfig, 0, len(list))
 	for _, c := range list {
-		redacted = append(redacted, c.Redacted())
+		rc := c.Redacted()
+		rc.Direction = model.EffectiveDirection(c)
+		redacted = append(redacted, rc)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": redacted})
 }
@@ -440,7 +460,9 @@ func (s *Server) handleGetChannel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "渠道不存在"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": ch.Redacted()})
+	rc := ch.Redacted()
+	rc.Direction = model.EffectiveDirection(ch)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": rc})
 }
 
 func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
@@ -470,15 +492,45 @@ func (s *Server) saveChannel(w http.ResponseWriter, id string, req model.Channel
 	chType := strings.ToLower(strings.TrimSpace(req.Type))
 	switch chType {
 	case model.ChannelWebhook, model.ChannelPushPlus, model.ChannelBark, model.ChannelNtfy,
-		model.ChannelGotify, model.ChannelWeCom, model.ChannelDingTalk, model.ChannelFeishu, model.ChannelMQTT:
+		model.ChannelGotify, model.ChannelWeCom, model.ChannelDingTalk, model.ChannelFeishu,
+		model.ChannelMQTT, model.ChannelSSE, model.ChannelWS, model.ChannelHTTPPoll:
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的渠道类型: " + chType})
 		return
 	}
 
+	direction := strings.ToLower(strings.TrimSpace(req.Direction))
+	if direction == "" {
+		direction = model.DefaultDirection(chType)
+	}
+	if !model.IsValidDirection(direction) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "direction 仅支持 outbound / inbound / both"})
+		return
+	}
+	if (direction == model.DirectionOutbound || direction == model.DirectionBoth) && !model.SupportsOutbound(chType) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": chType + " 渠道仅支持入站 (inbound)"})
+		return
+	}
+	if (direction == model.DirectionInbound || direction == model.DirectionBoth) && !model.SupportsInbound(chType) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": chType + " 渠道仅支持出站 (outbound)"})
+		return
+	}
+
 	if chType != model.ChannelMQTT {
 		if rawURL := strings.TrimSpace(req.Settings["url"]); rawURL != "" {
-			if _, err := security.ValidateOutboundURL(rawURL, req.AllowPrivateNet); err != nil {
+			checkURL := rawURL
+			if chType == model.ChannelWS {
+				lower := strings.ToLower(rawURL)
+				if strings.HasPrefix(lower, "wss://") {
+					checkURL = "https://" + rawURL[6:]
+				} else if strings.HasPrefix(lower, "ws://") {
+					checkURL = "http://" + rawURL[5:]
+				} else {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "WS 渠道 URL 仅允许 ws:// 或 wss://"})
+					return
+				}
+			}
+			if _, err := security.ValidateOutboundURL(checkURL, req.AllowPrivateNet); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
@@ -516,6 +568,7 @@ func (s *Server) saveChannel(w http.ResponseWriter, id string, req model.Channel
 	cfg := model.ChannelConfig{
 		ID:              id,
 		Type:            chType,
+		Direction:       direction,
 		Name:            name,
 		Enabled:         enabled,
 		Tags:            req.Tags,
@@ -532,7 +585,9 @@ func (s *Server) saveChannel(w http.ResponseWriter, id string, req model.Channel
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	s.mqtt.SyncSubscriptions(s.store.ListChannels())
+	chs := s.store.ListChannels()
+	s.mqtt.SyncSubscriptions(chs)
+	s.inbound.SyncSubscriptions(chs)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": cfg.Redacted()})
 }
 
@@ -547,7 +602,9 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "渠道不存在"})
 		return
 	}
-	s.mqtt.SyncSubscriptions(s.store.ListChannels())
+	chs := s.store.ListChannels()
+	s.mqtt.SyncSubscriptions(chs)
+	s.inbound.SyncSubscriptions(chs)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -556,6 +613,20 @@ func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 	ch, ok := s.store.GetChannel(id)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "渠道不存在"})
+		return
+	}
+	if !ch.CanOutbound() {
+		stMap := s.inbound.Status()
+		st := stMap[ch.ID]
+		if ch.Type == model.ChannelMQTT {
+			st = s.mqtt.Status()[ch.ID]
+		}
+		isConn := strings.Contains(st, "connected")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     isConn,
+			"status": st,
+			"error":  func() string { if isConn { return "" }; if st == "" { return "入站渠道尚未启动或未连接" }; return st }(),
+		})
 		return
 	}
 	start := time.Now()

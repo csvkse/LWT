@@ -1,0 +1,279 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"linuxwebtool.local/notify-center/internal/e2ee"
+	"linuxwebtool.local/notify-center/internal/model"
+)
+
+func TestChannel_Direction_Validation_And_SkipInboundOnly(t *testing.T) {
+	srv, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	defer srv.Stop()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// sse cannot be outbound
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/bad-sse", strings.NewReader(`{"type":"sse","direction":"outbound","allowPrivateNet":true,"settings":{"url":"http://127.0.0.1:9999/s"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for sse outbound, got %d", resp.StatusCode)
+	}
+
+	// webhook cannot be inbound
+	req2, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/bad-wh", strings.NewReader(`{"type":"webhook","direction":"inbound","allowPrivateNet":true,"settings":{"url":"http://127.0.0.1:9999/w"}}`))
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, _ := http.DefaultClient.Do(req2)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for webhook inbound, got %d", resp2.StatusCode)
+	}
+
+	// valid sse inbound channel (empty url so no dial error)
+	req3, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/in-sse", strings.NewReader(`{"type":"sse","name":"InSSE","enabled":true}`))
+	req3.Header.Set("Content-Type", "application/json")
+	resp3, _ := http.DefaultClient.Do(req3)
+	var saved struct {
+		OK      bool                `json:"ok"`
+		Channel model.ChannelConfig `json:"channel"`
+	}
+	_ = json.NewDecoder(resp3.Body).Decode(&saved)
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusOK || saved.Channel.Direction != model.DirectionInbound {
+		t.Fatalf("expected sse default direction=inbound, got %d %+v", resp3.StatusCode, saved)
+	}
+
+	// Notify targeting inbound-only channel should report skippedReasons[in-sse]=inbound_only
+	nResp, _ := http.Post(ts.URL+"/api/v1/notify?wait=true", "application/json", strings.NewReader(`{"title":"T","body":"B","channels":["in-sse"]}`))
+	var nr model.NotifyResponse
+	_ = json.NewDecoder(nResp.Body).Decode(&nr)
+	nResp.Body.Close()
+	if nr.SkippedReasons["in-sse"] != "inbound_only" {
+		t.Fatalf("expected skippedReasons[in-sse]=inbound_only, got %+v", nr.SkippedReasons)
+	}
+}
+
+func TestChannel_Outbound_GoJose_AutoEncrypt_AllSchemes_And_NoDoubleEncrypt(t *testing.T) {
+	var mu sync.Mutex
+	captured := map[string]model.Notification{}
+	mockWH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var n model.Notification
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &n)
+		mu.Lock()
+		captured[r.URL.Path] = n
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockWH.Close()
+
+	srv, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	defer srv.Stop()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Register 2 P-256 device public keys for multi-recipient test
+	pub1, _, _, _ := generateTestP256JWK(t)
+	pub2, _, _, _ := generateTestP256JWK(t)
+	for i, pub := range []string{pub1, pub2} {
+		b, _ := json.Marshal(map[string]string{"deviceName": fmt.Sprintf("dev-%d", i+1), "publicKeyJwk": pub})
+		r, _ := http.Post(ts.URL+"/api/v1/e2ee/devices", "application/json", strings.NewReader(string(b)))
+		r.Body.Close()
+	}
+
+	putCh := func(id, payload string) {
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/"+id, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("put channel %s failed: status=%v err=%v", id, r.StatusCode, err)
+		}
+		r.Body.Close()
+	}
+
+	putCh("wh-ecdh", `{"type":"webhook","allowPrivateNet":true,"settings":{"url":"`+mockWH.URL+`/ecdh","e2eeEnabled":"true","e2eeScheme":"jwe-ecdh-p256","e2eeScope":"both"}}`)
+	putCh("wh-pbes2", `{"type":"webhook","allowPrivateNet":true,"settings":{"url":"`+mockWH.URL+`/pbes2","e2eeEnabled":"true","e2eeScheme":"jwe-pbes2","e2eeScope":"body"},"inlineSecrets":{"e2eeKey":"secret-pass-123"}}`)
+	putCh("wh-a256kw", `{"type":"webhook","allowPrivateNet":true,"settings":{"url":"`+mockWH.URL+`/a256kw","e2eeEnabled":"true","e2eeScheme":"jwe-a256kw","e2eeScope":"both"},"inlineSecrets":{"e2eeKey":"psk-high-entropy-xyz"}}`)
+
+	// Send plaintext notification -> each channel auto-encrypts independently
+	nResp, _ := http.Post(ts.URL+"/api/v1/notify?wait=true", "application/json", strings.NewReader(`{"title":"机密标题","body":"机密正文 42","channels":["wh-ecdh","wh-pbes2","wh-a256kw"]}`))
+	var nr model.NotifyResponse
+	_ = json.NewDecoder(nResp.Body).Decode(&nr)
+	nResp.Body.Close()
+	for _, d := range nr.Deliveries {
+		if d.Status != model.DeliveryDelivered {
+			t.Fatalf("expected delivered for %s, got %+v", d.ChannelID, d)
+		}
+	}
+
+	mu.Lock()
+	ecdhN := captured["/ecdh"]
+	pbes2N := captured["/pbes2"]
+	a256kwN := captured["/a256kw"]
+	mu.Unlock()
+
+	if !ecdhN.IsEncrypted || ecdhN.E2eeFormat != "jwe-json" || ecdhN.Title != e2ee.DefaultEncryptedTitle || !strings.Contains(ecdhN.Body, `"recipients"`) {
+		t.Fatalf("expected multi-recipient JWE JSON for wh-ecdh, got %+v", ecdhN)
+	}
+	if !pbes2N.IsEncrypted || pbes2N.E2eeFormat != "jwe-compact" || pbes2N.Title != "机密标题" || !strings.HasPrefix(pbes2N.Body, "eyJ") {
+		t.Fatalf("expected PBES2 JWE compact (body scope) for wh-pbes2, got %+v", pbes2N)
+	}
+	if !a256kwN.IsEncrypted || a256kwN.E2eeFormat != "jwe-compact" || a256kwN.Title != e2ee.DefaultEncryptedTitle || !strings.HasPrefix(a256kwN.Body, "eyJ") {
+		t.Fatalf("expected A256KW JWE compact (both scope) for wh-a256kw, got %+v", a256kwN)
+	}
+
+	// Already-encrypted notification must NOT be double-encrypted
+	preEnc := "MTE2E:v1:aes256gcm:salt:nonce:tag:ct"
+	n2Resp, _ := http.Post(ts.URL+"/api/v1/notify?wait=true", "application/json", strings.NewReader(`{"title":"Enc","body":"`+preEnc+`","channels":["wh-a256kw"]}`))
+	n2Resp.Body.Close()
+	mu.Lock()
+	after := captured["/a256kw"]
+	mu.Unlock()
+	if after.Body != preEnc {
+		t.Fatalf("already-encrypted payload was double-encrypted: %q", after.Body)
+	}
+}
+
+func TestInbound_SSE_HTTPPoll_And_WS_Adapters(t *testing.T) {
+	// 1. Mock SSE server
+	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "event: ready\ndata: {\"ok\":true}\n\n")
+		_, _ = fmt.Fprint(w, "event: notification\ndata: {\"title\":\"FromSSE\",\"body\":\"hello sse\",\"dedupeKey\":\"sse-1\"}\n\n")
+		flusher.Flush()
+		<-r.Context().Done()
+	}))
+	defer sseSrv.Close()
+
+	// 2. Mock HTTP-Poll server
+	pollSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"items":[{"id":"p1","title":"FromPoll","body":"hello poll"}]}`)
+	}))
+	defer pollSrv.Close()
+
+	// 3. Upstream notify-center acting as WS server
+	upstream, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream.Start()
+	defer upstream.Stop()
+	upTS := httptest.NewServer(upstream.Handler())
+	defer upTS.Close()
+
+	srv, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	defer srv.Stop()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	putCh := func(id, payload string) {
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/channels/"+id, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("put %s failed: %v", id, err)
+		}
+		r.Body.Close()
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(upTS.URL, "http") + "/api/v1/ws?deviceId=bridge-1&excludeSelf=true"
+	putCh("in-sse", `{"type":"sse","direction":"inbound","allowPrivateNet":true,"settings":{"url":"`+sseSrv.URL+`"}}`)
+	putCh("in-poll", `{"type":"http-poll","direction":"inbound","allowPrivateNet":true,"settings":{"url":"`+pollSrv.URL+`","pollIntervalSec":"60"}}`)
+	putCh("bi-ws", `{"type":"ws","direction":"both","allowPrivateNet":true,"settings":{"url":"`+wsURL+`","deviceId":"bridge-1"}}`)
+
+	// Wait for SSE and Poll messages to arrive
+	deadline := time.Now().Add(4 * time.Second)
+	var hasSSE, hasPoll, hasWS bool
+	for time.Now().Before(deadline) {
+		r, _ := http.Get(ts.URL + "/api/v1/inbox")
+		var inbox model.InboxResponse
+		_ = json.NewDecoder(r.Body).Decode(&inbox)
+		r.Body.Close()
+		for _, item := range inbox.Items {
+			if item.Title == "FromSSE" {
+				hasSSE = true
+			}
+			if item.Title == "FromPoll" {
+				hasPoll = true
+			}
+			if item.Title == "FromUpstreamWS" {
+				hasWS = true
+			}
+		}
+		if hasSSE && hasPoll {
+			break
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	if !hasSSE || !hasPoll {
+		t.Fatalf("expected SSE & Poll messages, got hasSSE=%v hasPoll=%v", hasSSE, hasPoll)
+	}
+
+	// Trigger upstream notification -> should arrive via bi-ws
+	_, _ = http.Post(upTS.URL+"/api/v1/notify", "application/json", strings.NewReader(`{"title":"FromUpstreamWS","body":"hello ws"}`))
+	// Also test outbound via bi-ws -> should arrive at upstream
+	_, _ = http.Post(ts.URL+"/api/v1/notify?wait=true", "application/json", strings.NewReader(`{"title":"ToUpstreamWS","body":"reply ws","channels":["bi-ws"]}`))
+
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) && !hasWS {
+		r, _ := http.Get(ts.URL + "/api/v1/inbox")
+		var inbox model.InboxResponse
+		_ = json.NewDecoder(r.Body).Decode(&inbox)
+		r.Body.Close()
+		for _, item := range inbox.Items {
+			if item.Title == "FromUpstreamWS" {
+				hasWS = true
+			}
+		}
+		if !hasWS {
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+	if !hasWS {
+		t.Fatalf("expected FromUpstreamWS via bi-ws inbound")
+	}
+
+	var gotReply bool
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !gotReply {
+		r, _ := http.Get(upTS.URL + "/api/v1/inbox")
+		var inbox model.InboxResponse
+		_ = json.NewDecoder(r.Body).Decode(&inbox)
+		r.Body.Close()
+		for _, item := range inbox.Items {
+			if item.Title == "ToUpstreamWS" {
+				gotReply = true
+			}
+		}
+		if !gotReply {
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+	if !gotReply {
+		t.Fatalf("expected ToUpstreamWS at upstream via bi-ws outbound")
+	}
+}

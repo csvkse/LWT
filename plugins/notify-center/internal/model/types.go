@@ -28,7 +28,66 @@ const (
 	ChannelDingTalk = "dingtalk"
 	ChannelFeishu   = "feishu"
 	ChannelMQTT     = "mqtt"
+	ChannelSSE      = "sse"
+	ChannelWS       = "ws"
+	ChannelHTTPPoll = "http-poll"
 )
+
+const (
+	DirectionOutbound = "outbound"
+	DirectionInbound  = "inbound"
+	DirectionBoth     = "both"
+)
+
+func IsValidDirection(d string) bool {
+	return d == DirectionOutbound || d == DirectionInbound || d == DirectionBoth
+}
+
+func SupportsOutbound(chType string) bool {
+	switch chType {
+	case ChannelSSE, ChannelHTTPPoll:
+		return false
+	default:
+		return true
+	}
+}
+
+func SupportsInbound(chType string) bool {
+	switch chType {
+	case ChannelMQTT, ChannelSSE, ChannelWS, ChannelHTTPPoll:
+		return true
+	default:
+		return false
+	}
+}
+
+func DefaultDirection(chType string) string {
+	switch chType {
+	case ChannelSSE, ChannelHTTPPoll:
+		return DirectionInbound
+	case ChannelMQTT, ChannelWS:
+		return DirectionBoth
+	default:
+		return DirectionOutbound
+	}
+}
+
+func EffectiveDirection(c ChannelConfig) string {
+	if IsValidDirection(c.Direction) {
+		return c.Direction
+	}
+	return DefaultDirection(c.Type)
+}
+
+func (c ChannelConfig) CanOutbound() bool {
+	d := EffectiveDirection(c)
+	return (d == DirectionOutbound || d == DirectionBoth) && SupportsOutbound(c.Type)
+}
+
+func (c ChannelConfig) CanInbound() bool {
+	d := EffectiveDirection(c)
+	return (d == DirectionInbound || d == DirectionBoth) && SupportsInbound(c.Type)
+}
 
 func SeverityRank(s string) int {
 	switch s {
@@ -112,6 +171,7 @@ type RealtimeEvent struct {
 type ChannelConfig struct {
 	ID              string            `json:"id"`
 	Type            string            `json:"type"`
+	Direction       string            `json:"direction,omitempty"` // outbound | inbound | both
 	Name            string            `json:"name"`
 	Enabled         bool              `json:"enabled"`
 	Tags            []string          `json:"tags,omitempty"`
@@ -144,6 +204,7 @@ func (c ChannelConfig) Redacted() ChannelConfig {
 type ChannelUpsertRequest struct {
 	ID               string            `json:"id"`
 	Type             string            `json:"type"`
+	Direction        string            `json:"direction,omitempty"` // outbound | inbound | both
 	Name             string            `json:"name"`
 	Enabled          *bool             `json:"enabled,omitempty"`
 	Tags             []string          `json:"tags,omitempty"`

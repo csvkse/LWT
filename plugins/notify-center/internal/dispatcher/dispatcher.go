@@ -203,6 +203,7 @@ type Dispatcher struct {
 	store   *store.Store
 	http    *channels.HTTPAdapter
 	mqtt    *channels.MQTTAdapter
+	inbound *channels.InboundAdapter
 	masker  *security.Masker
 	sseHub  *SSEHub
 	limiter *rateWindow
@@ -213,12 +214,13 @@ type Dispatcher struct {
 	wg     sync.WaitGroup
 }
 
-func New(st *store.Store, httpAdapter *channels.HTTPAdapter, mqttAdapter *channels.MQTTAdapter, masker *security.Masker, hub *SSEHub) *Dispatcher {
+func New(st *store.Store, httpAdapter *channels.HTTPAdapter, mqttAdapter *channels.MQTTAdapter, inboundAdapter *channels.InboundAdapter, masker *security.Masker, hub *SSEHub) *Dispatcher {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Dispatcher{
 		store:   st,
 		http:    httpAdapter,
 		mqtt:    mqttAdapter,
+		inbound: inboundAdapter,
 		masker:  masker,
 		sseHub:  hub,
 		limiter: newRateWindow(),
@@ -416,7 +418,55 @@ func (d *Dispatcher) TestChannel(ctx context.Context, ch model.ChannelConfig) (i
 		Severity:     model.SeverityInfo,
 		CreatedAtUTC: time.Now().UTC(),
 	}
+	n, err := d.applyChannelE2EE(ch, n)
+	if err != nil {
+		return 0, err
+	}
 	return d.pickAdapter(ch).Send(ctx, ch, n)
+}
+
+func (d *Dispatcher) applyChannelE2EE(ch model.ChannelConfig, n model.Notification) (model.Notification, error) {
+	if !strings.EqualFold(strings.TrimSpace(ch.Settings["e2eeEnabled"]), "true") {
+		return n, nil
+	}
+	if n.IsEncrypted || e2ee.Inspect(n.Body, n.Metadata).IsEncrypted {
+		return n, nil
+	}
+	scheme := strings.TrimSpace(ch.Settings["e2eeScheme"])
+	scope := strings.TrimSpace(ch.Settings["e2eeScope"])
+	secret := channels.ResolveSecret(ch, "e2eeKey", d.masker)
+
+	var recipients []model.E2eeDevice
+	if scheme == "" || strings.EqualFold(scheme, "jwe-ecdh-p256") {
+		allDevices := d.store.ListE2eeDevices(false)
+		filterRaw := strings.TrimSpace(ch.Settings["e2eeRecipients"])
+		if filterRaw == "" {
+			recipients = allDevices
+		} else {
+			wanted := make(map[string]struct{})
+			for _, part := range strings.Split(filterRaw, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					wanted[p] = struct{}{}
+				}
+			}
+			for _, dev := range allDevices {
+				if _, ok := wanted[dev.KeyID]; ok {
+					recipients = append(recipients, dev)
+					continue
+				}
+				if _, ok := wanted[dev.ID]; ok {
+					recipients = append(recipients, dev)
+				}
+			}
+		}
+	}
+
+	return e2ee.EncryptNotification(n, e2ee.EncryptOptions{
+		Scheme:     scheme,
+		Scope:      scope,
+		Secret:     secret,
+		Recipients: recipients,
+	})
 }
 
 func (d *Dispatcher) resolveTargets(explicitIDs []string, tags []string, severity string) ([]model.ChannelConfig, map[string]string) {
@@ -434,6 +484,12 @@ func (d *Dispatcher) resolveTargets(explicitIDs []string, tags []string, severit
 				continue
 			}
 		} else if len(tags) > 0 && !sharesTag(ch.Tags, tags) {
+			continue
+		}
+		if !ch.CanOutbound() {
+			if len(explicitSet) > 0 {
+				skipped[ch.ID] = "inbound_only"
+			}
 			continue
 		}
 		if !ch.Enabled {
@@ -507,8 +563,21 @@ func (d *Dispatcher) executeDelivery(dlv model.Delivery, ch model.ChannelConfig,
 	dlv.Attempt++
 	_ = d.store.UpdateDelivery(dlv)
 
+	outboundNotif, encErr := d.applyChannelE2EE(ch, notif)
+	if encErr != nil {
+		msg := encErr.Error()
+		if d.masker != nil {
+			msg = d.masker.Scrub(msg)
+		}
+		dlv.Status = model.DeliveryDeadLetter
+		dlv.LastErrorMasked = "e2ee_encrypt_failed: " + msg
+		dlv.NextRetryAtUTC = time.Time{}
+		_ = d.store.UpdateDelivery(dlv)
+		return dlv
+	}
+
 	ctx, cancel := context.WithTimeout(d.ctx, 18*time.Second)
-	status, err := d.pickAdapter(ch).Send(ctx, ch, notif)
+	status, err := d.pickAdapter(ch).Send(ctx, ch, outboundNotif)
 	cancel()
 
 	dlv.LastHTTPStatus = status
@@ -542,10 +611,14 @@ func (d *Dispatcher) executeDelivery(dlv model.Delivery, ch model.ChannelConfig,
 }
 
 func (d *Dispatcher) pickAdapter(ch model.ChannelConfig) channels.ChannelAdapter {
-	if ch.Type == model.ChannelMQTT {
+	switch ch.Type {
+	case model.ChannelMQTT:
 		return d.mqtt
+	case model.ChannelWS:
+		return d.inbound
+	default:
+		return d.http
 	}
-	return d.http
 }
 
 func backoffDuration(attempt int) time.Duration {

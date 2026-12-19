@@ -115,7 +115,7 @@ func (m *MQTTAdapter) Send(ctx context.Context, ch model.ChannelConfig, n model.
 func (m *MQTTAdapter) SyncSubscriptions(channels []model.ChannelConfig) {
 	desired := make(map[string]model.ChannelConfig)
 	for _, ch := range channels {
-		if ch.Type == model.ChannelMQTT && ch.Enabled && strings.TrimSpace(ch.Settings["subscribeTopic"]) != "" {
+		if ch.Type == model.ChannelMQTT && ch.Enabled && ch.CanInbound() && strings.TrimSpace(ch.Settings["subscribeTopic"]) != "" {
 			desired[ch.ID] = ch
 		}
 	}

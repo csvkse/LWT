@@ -112,15 +112,26 @@
           <div>
             <label>渠道类型</label>
             <select id="chType" onchange="onTypeChange()">
-              <option value="pushplus">PushPlus (推送加)</option>
-              <option value="webhook">通用 HTTP Webhook</option>
-              <option value="bark">Bark</option>
-              <option value="ntfy">ntfy</option>
-              <option value="gotify">Gotify</option>
-              <option value="wecom">企业微信机器人</option>
-              <option value="dingtalk">钉钉机器人</option>
-              <option value="feishu">飞书机器人</option>
-              <option value="mqtt">MQTT (TCP/TLS 双向)</option>
+              <option value="pushplus">PushPlus (推送加 · 出站)</option>
+              <option value="webhook">通用 HTTP Webhook (出站)</option>
+              <option value="bark">Bark (出站)</option>
+              <option value="ntfy">ntfy (出站)</option>
+              <option value="gotify">Gotify (出站)</option>
+              <option value="wecom">企业微信机器人 (出站)</option>
+              <option value="dingtalk">钉钉机器人 (出站)</option>
+              <option value="feishu">飞书机器人 (出站)</option>
+              <option value="mqtt">MQTT (TCP/TLS · 双向/出/入)</option>
+              <option value="ws">WebSocket (ws/wss · 双向/出/入)</option>
+              <option value="sse">SSE 实时流 (入站)</option>
+              <option value="http-poll">HTTP 轮询 (入站)</option>
+            </select>
+          </div>
+          <div>
+            <label>通道方向 (direction)</label>
+            <select id="chDirection" onchange="onDirectionChange()">
+              <option value="outbound">仅出站 (outbound)</option>
+              <option value="inbound">仅入站 (inbound)</option>
+              <option value="both">双向 (both)</option>
             </select>
           </div>
           <div>
@@ -136,6 +147,8 @@
           <div id="urlWrap"><label>URL / Broker 地址</label><input id="chUrl" class="mono" placeholder="https://www.pushplus.plus/send" /></div>
           <div id="topicWrap"><label>Topic（ntfy/PushPlus 群组/MQTT 发布）</label><input id="chTopic" class="mono" placeholder="" /></div>
           <div id="subTopicWrap" style="display:none"><label>MQTT 订阅 Topic</label><input id="chSubTopic" class="mono" placeholder="lwt/notify/in/#" /></div>
+          <div id="pollIntervalWrap" style="display:none"><label>轮询间隔（秒，最小 10）</label><input id="chPollInterval" type="number" min="10" placeholder="60" /></div>
+          <div id="inboundDeviceWrap" style="display:none"><label>客户端设备 ID（防自发自收，可选）</label><input id="chDeviceId" class="mono" placeholder="lwt-pfd70" /></div>
           <div id="whMethodWrap" style="display:none">
             <label>Webhook 请求方法</label>
             <select id="chMethod">
@@ -153,6 +166,41 @@
           <label>请求体模板（可选，支持 <span class="mono">{{.Title | json}}</span>、<span class="mono">{{.Body | json}}</span>、<span class="mono">{{.Severity | json}}</span>、<span class="mono">{{.Source | json}}</span>、<span class="mono">{{.ID | json}}</span>）</label>
           <textarea id="chBodyTemplate" class="mono" style="min-height:92px" placeholder='{"title":{{.Title | json}},"body":{{.Body | json}}}'></textarea>
         </div>
+        <div id="chE2eeBox" style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)">
+          <div class="row">
+            <label class="chk"><input id="chE2eeEnabled" type="checkbox" onchange="onChE2eeToggle()" /> 启用渠道级端对端加密 (RFC 7516 JWE 出站自动加密)</label>
+            <span class="muted" style="font-size:11px">已加密消息直接透传，不会二次加密</span>
+          </div>
+          <div id="chE2eeOpts" class="grid" style="margin-top:8px;display:none">
+            <div>
+              <label>加密方案</label>
+              <select id="chE2eeScheme" onchange="onChE2eeSchemeChange()">
+                <option value="jwe-ecdh-p256">JWE ECDH-ES+A256KW（仅用公钥，零知识推荐）</option>
+                <option value="jwe-pbes2">JWE PBES2-HS512+A256KW（口令，p2c=600,000）</option>
+                <option value="jwe-a256kw">JWE A256KW（高熵预共享密钥）</option>
+              </select>
+            </div>
+            <div>
+              <label>加密范围</label>
+              <select id="chE2eeScope">
+                <option value="both">同时加密标题与正文 (both)</option>
+                <option value="body">仅加密正文 (body)</option>
+              </select>
+            </div>
+            <div id="chE2eeRecipientsWrap">
+              <label>目标设备 kid（逗号分隔，留空默认全部活跃公钥）</label>
+              <input id="chE2eeRecipients" class="mono" placeholder="留空自动包裹全部已登记 P-256 公钥" />
+            </div>
+            <div id="chE2eeEnvKeyWrap" style="display:none">
+              <label>E2EE 密钥环境变量名（推荐，如 NOTIFY_E2EE_KEY）</label>
+              <input id="chE2eeEnvKey" class="mono" placeholder="NOTIFY_E2EE_KEY" />
+            </div>
+            <div id="chE2eeSecretWrap" style="display:none">
+              <label>内联 E2EE 密钥（0600 落盘不回显）</label>
+              <input id="chE2eeSecret" type="password" autocomplete="new-password" placeholder="留空表示不修改" />
+            </div>
+          </div>
+        </div>
         <div class="row" style="margin-top:10px">
           <div style="display:flex;gap:14px">
             <label class="chk"><input id="chEnabled" type="checkbox" checked /> 启用</label>
@@ -160,6 +208,18 @@
           </div>
           <button id="chSaveBtn" class="primary" onclick="saveChannel()">保存渠道</button>
         </div>
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="muted">按方向筛选</span>
+          <select id="chDirFilter" style="width:150px" onchange="renderChannelList()">
+            <option value="">全部方向</option>
+            <option value="outbound">仅出站</option>
+            <option value="inbound">仅入站</option>
+            <option value="both">双向</option>
+          </select>
+        </div>
+        <button onclick="loadChannels()">刷新渠道</button>
       </div>
       <div id="channelList"></div>
     </section>
@@ -514,14 +574,56 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       if (name === 'send') { loadE2eeDevices(); onSendEncryptToggle(); }
     }
 
-    function onTypeChange() {
+    function defaultDirectionForType(t) {
+      if (t === 'sse' || t === 'http-poll') return 'inbound';
+      if (t === 'mqtt' || t === 'ws') return 'both';
+      return 'outbound';
+    }
+
+    function onDirectionChange() {
+      const dir = document.getElementById('chDirection').value;
+      const box = document.getElementById('chE2eeBox');
+      if (box) box.style.display = dir === 'inbound' ? 'none' : '';
+    }
+
+    function onChE2eeToggle() {
+      const on = document.getElementById('chE2eeEnabled').checked;
+      document.getElementById('chE2eeOpts').style.display = on ? 'grid' : 'none';
+      if (on) onChE2eeSchemeChange();
+    }
+
+    function onChE2eeSchemeChange() {
+      const scheme = document.getElementById('chE2eeScheme').value;
+      const isAsym = scheme === 'jwe-ecdh-p256';
+      document.getElementById('chE2eeRecipientsWrap').style.display = isAsym ? '' : 'none';
+      document.getElementById('chE2eeEnvKeyWrap').style.display = isAsym ? 'none' : '';
+      document.getElementById('chE2eeSecretWrap').style.display = isAsym ? 'none' : '';
+    }
+
+    function onTypeChange(preserveDirection = false) {
       const t = document.getElementById('chType').value;
+      const dirSel = document.getElementById('chDirection');
+      if (dirSel) {
+        const allowOut = t !== 'sse' && t !== 'http-poll';
+        const allowIn = t === 'mqtt' || t === 'ws' || t === 'sse' || t === 'http-poll';
+        [...dirSel.options].forEach(opt => {
+          if (opt.value === 'outbound') opt.disabled = !allowOut;
+          if (opt.value === 'inbound') opt.disabled = !allowIn;
+          if (opt.value === 'both') opt.disabled = !(allowOut && allowIn);
+        });
+        if (!preserveDirection || dirSel.selectedOptions[0]?.disabled) {
+          dirSel.value = defaultDirectionForType(t);
+        }
+      }
       document.getElementById('subTopicWrap').style.display = t === 'mqtt' ? '' : 'none';
+      document.getElementById('pollIntervalWrap').style.display = t === 'http-poll' ? '' : 'none';
+      document.getElementById('inboundDeviceWrap').style.display = (t === 'sse' || t === 'ws') ? '' : 'none';
       const isWh = t === 'webhook';
+      const isAuthHdr = isWh || t === 'sse' || t === 'ws' || t === 'http-poll';
       document.getElementById('whMethodWrap').style.display = isWh ? '' : 'none';
-      document.getElementById('whAuthWrap').style.display = isWh ? '' : 'none';
+      document.getElementById('whAuthWrap').style.display = isAuthHdr ? '' : 'none';
       document.getElementById('whTplWrap').style.display = isWh ? '' : 'none';
-      document.getElementById('topicWrap').style.display = isWh ? 'none' : '';
+      document.getElementById('topicWrap').style.display = (isWh || t === 'sse' || t === 'ws' || t === 'http-poll') ? 'none' : '';
       const urlEl = document.getElementById('chUrl');
       const envEl = document.getElementById('chEnvKey');
       if (t === 'pushplus') { urlEl.placeholder = 'https://www.pushplus.plus/send'; envEl.placeholder = 'PUSHPLUS_TOKEN'; }
@@ -529,7 +631,11 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       else if (t === 'ntfy') { urlEl.placeholder = 'https://ntfy.sh'; envEl.placeholder = 'NTFY_TOKEN'; }
       else if (t === 'gotify') { urlEl.placeholder = 'https://gotify.example.com'; envEl.placeholder = 'GOTIFY_TOKEN'; }
       else if (t === 'mqtt') { urlEl.placeholder = 'mqtts://broker.example.com:8883'; envEl.placeholder = 'MQTT_PASSWORD'; }
+      else if (t === 'ws') { urlEl.placeholder = 'wss://host/api/user-notifications/ws'; envEl.placeholder = 'NOTIFY_WS_TOKEN'; }
+      else if (t === 'sse') { urlEl.placeholder = 'https://host/api/user-notifications/stream'; envEl.placeholder = 'NOTIFY_SSE_TOKEN'; }
+      else if (t === 'http-poll') { urlEl.placeholder = 'https://host/api/user-notifications?limit=20'; envEl.placeholder = 'NOTIFY_POLL_TOKEN'; }
       else { urlEl.placeholder = 'https://example.com/webhook'; envEl.placeholder = 'WEBHOOK_TOKEN'; }
+      onDirectionChange();
     }
 
     async function loadHealth() {
@@ -783,40 +889,64 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     }
 
     let channelsCache = [];
+    let channelRuntimeState = { mqtt: {}, inbound: {} };
     let editingChannelId = '';
     let editingBaseSettings = {};
+
+    function dirBadgeHtml(dir) {
+      if (dir === 'inbound') return '<span class="badge warn">↙ 入站</span>';
+      if (dir === 'both') return '<span class="badge ok">⇅ 双向</span>';
+      return '<span class="badge">↗ 出站</span>';
+    }
+
+    function renderChannelList() {
+      const el = document.getElementById('channelList');
+      const filter = document.getElementById('chDirFilter')?.value || '';
+      const list = filter ? channelsCache.filter(c => (c.direction || defaultDirectionForType(c.type)) === filter) : channelsCache;
+      if (list.length === 0) {
+        el.innerHTML = '<div class="card muted">当前筛选下无渠道配置</div>';
+        return;
+      }
+      el.innerHTML = list.map(c => {
+        const dir = c.direction || defaultDirectionForType(c.type);
+        const s = c.settings || {};
+        const e2eeOn = String(s.e2eeEnabled || '').toLowerCase() === 'true';
+        const rtState = (c.type === 'mqtt' ? channelRuntimeState.mqtt[c.id] : channelRuntimeState.inbound[c.id]) || '';
+        return `
+        <div class="card">
+          <div class="row">
+            <div>
+              <strong class="mono">${esc(c.id)}</strong> · ${esc(c.name)}
+              <span class="badge">${esc(c.type)}</span>
+              ${dirBadgeHtml(dir)}
+              <span class="badge ${c.enabled ? 'ok' : 'warn'}">${c.enabled ? '已启用' : '已禁用'}</span>
+              ${e2eeOn ? `<span class="badge ok">🔒 E2EE · ${esc(s.e2eeScheme || 'jwe-ecdh-p256')}</span>` : ''}
+              ${rtState ? `<span class="badge ${rtState.includes('connected') ? 'ok' : 'warn'}">${esc(rtState)}</span>` : ''}
+              ${c.minSeverity ? `<span class="badge">≥ ${esc(c.minSeverity)}</span>` : ''}
+              ${(c.tags || []).map(t => `<span class="badge">#${esc(t)}</span>`).join(' ')}
+            </div>
+            <div style="display:flex;gap:6px">
+              <button onclick="toggleChannelEnabled('${esc(c.id)}',${!c.enabled})">${c.enabled ? '禁用' : '启用'}</button>
+              <button onclick="editChannel('${esc(c.id)}')">编辑</button>
+              <button onclick="testChannel('${esc(c.id)}')">${dir === 'inbound' ? '状态' : '测试'}</button>
+              <button class="danger" onclick="deleteChannel('${esc(c.id)}')">删除</button>
+            </div>
+          </div>
+          <div class="muted mono" style="margin-top:6px;font-size:11px">
+            envSecretKeys: ${esc(JSON.stringify(c.envSecretKeys || {}))} · hasInlineSecrets: ${esc(JSON.stringify(c.hasInlineSecrets || {}))}
+          </div>
+        </div>
+      `;
+      }).join('');
+    }
 
     async function loadChannels() {
       const el = document.getElementById('channelList');
       try {
-        const data = await api('api/v1/channels');
+        const [data, h] = await Promise.all([api('api/v1/channels'), api('health').catch(() => ({}))]);
         channelsCache = Array.isArray(data.items) ? data.items : [];
-        if (channelsCache.length === 0) {
-          el.innerHTML = '<div class="card muted">尚未配置渠道（收件箱与 Pull API 仍可正常使用）</div>';
-          return;
-        }
-        el.innerHTML = channelsCache.map(c => `
-          <div class="card">
-            <div class="row">
-              <div>
-                <strong class="mono">${esc(c.id)}</strong> · ${esc(c.name)}
-                <span class="badge">${esc(c.type)}</span>
-                <span class="badge ${c.enabled ? 'ok' : 'warn'}">${c.enabled ? '已启用' : '已禁用'}</span>
-                ${c.minSeverity ? `<span class="badge">≥ ${esc(c.minSeverity)}</span>` : ''}
-                ${(c.tags || []).map(t => `<span class="badge">#${esc(t)}</span>`).join(' ')}
-              </div>
-              <div style="display:flex;gap:6px">
-                <button onclick="toggleChannelEnabled('${esc(c.id)}',${!c.enabled})">${c.enabled ? '禁用' : '启用'}</button>
-                <button onclick="editChannel('${esc(c.id)}')">编辑</button>
-                <button onclick="testChannel('${esc(c.id)}')">测试</button>
-                <button class="danger" onclick="deleteChannel('${esc(c.id)}')">删除</button>
-              </div>
-            </div>
-            <div class="muted mono" style="margin-top:6px;font-size:11px">
-              envSecretKeys: ${esc(JSON.stringify(c.envSecretKeys || {}))} · hasInlineSecrets: ${esc(JSON.stringify(c.hasInlineSecrets || {}))}
-            </div>
-          </div>
-        `).join('');
+        channelRuntimeState = { mqtt: h.mqttState || {}, inbound: h.inboundState || {} };
+        renderChannelList();
       } catch (e) {
         el.innerHTML = `<div class="card" style="border-color:rgba(239,68,68,.5);color:var(--err)">加载渠道失败：${esc(e.message)}</div>`;
       }
@@ -837,11 +967,14 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       document.getElementById('chId').disabled = true;
       document.getElementById('chName').value = ch.name || '';
       document.getElementById('chType').value = ch.type || 'webhook';
-      onTypeChange();
+      document.getElementById('chDirection').value = ch.direction || defaultDirectionForType(ch.type);
+      onTypeChange(true);
       document.getElementById('chMinSev').value = ch.minSeverity || '';
       document.getElementById('chUrl').value = (ch.type === 'mqtt' ? s.brokerUrl : s.url) || '';
       document.getElementById('chTopic').value = (ch.type === 'mqtt' ? s.publishTopic : s.topic) || '';
       document.getElementById('chSubTopic').value = s.subscribeTopic || '';
+      document.getElementById('chPollInterval').value = s.pollIntervalSec || '';
+      document.getElementById('chDeviceId').value = s.deviceId || '';
       document.getElementById('chMethod').value = (s.method || 'POST').toUpperCase();
       document.getElementById('chAuthHeader').value = s.authHeader || '';
       document.getElementById('chBodyTemplate').value = s.bodyTemplate || '';
@@ -851,6 +984,15 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       document.getElementById('chTags').value = (ch.tags || []).join(',');
       document.getElementById('chEnabled').checked = ch.enabled !== false;
       document.getElementById('chAllowPrivate').checked = Boolean(ch.allowPrivateNet);
+
+      document.getElementById('chE2eeEnabled').checked = String(s.e2eeEnabled || '').toLowerCase() === 'true';
+      document.getElementById('chE2eeScheme').value = s.e2eeScheme || 'jwe-ecdh-p256';
+      document.getElementById('chE2eeScope').value = s.e2eeScope || 'both';
+      document.getElementById('chE2eeRecipients').value = s.e2eeRecipients || '';
+      document.getElementById('chE2eeEnvKey').value = (ch.envSecretKeys && ch.envSecretKeys.e2eeKey) || '';
+      document.getElementById('chE2eeSecret').value = '';
+      document.getElementById('chE2eeSecret').placeholder = (ch.hasInlineSecrets && ch.hasInlineSecrets.e2eeKey) ? '已配置内联 E2EE 密钥（留空保留）' : '留空表示不修改';
+      onChE2eeToggle();
       document.getElementById('viewChannels').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
@@ -867,6 +1009,8 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       document.getElementById('chUrl').value = '';
       document.getElementById('chTopic').value = '';
       document.getElementById('chSubTopic').value = '';
+      document.getElementById('chPollInterval').value = '';
+      document.getElementById('chDeviceId').value = '';
       document.getElementById('chMethod').value = 'POST';
       document.getElementById('chAuthHeader').value = '';
       document.getElementById('chBodyTemplate').value = '';
@@ -876,7 +1020,15 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       document.getElementById('chTags').value = '';
       document.getElementById('chEnabled').checked = true;
       document.getElementById('chAllowPrivate').checked = false;
-      onTypeChange();
+      document.getElementById('chE2eeEnabled').checked = false;
+      document.getElementById('chE2eeScheme').value = 'jwe-ecdh-p256';
+      document.getElementById('chE2eeScope').value = 'both';
+      document.getElementById('chE2eeRecipients').value = '';
+      document.getElementById('chE2eeEnvKey').value = '';
+      document.getElementById('chE2eeSecret').value = '';
+      document.getElementById('chE2eeSecret').placeholder = '留空表示不修改';
+      onTypeChange(false);
+      onChE2eeToggle();
     }
 
     function secretLogicalKey(type) {
@@ -890,11 +1042,13 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     async function saveChannel() {
       const id = (editingChannelId || document.getElementById('chId').value).trim();
       const type = document.getElementById('chType').value;
+      const direction = document.getElementById('chDirection').value;
       const secretKey = secretLogicalKey(type);
       const settings = editingChannelId ? { ...editingBaseSettings } : {};
       const urlVal = document.getElementById('chUrl').value.trim();
       const topicVal = document.getElementById('chTopic').value.trim();
       const subTopicVal = document.getElementById('chSubTopic').value.trim();
+      const authHdr = document.getElementById('chAuthHeader').value.trim();
       if (type === 'mqtt') {
         if (urlVal) settings.brokerUrl = urlVal; else delete settings.brokerUrl;
         if (topicVal) settings.publishTopic = topicVal; else delete settings.publishTopic;
@@ -903,19 +1057,46 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
         if (urlVal) settings.url = urlVal; else delete settings.url;
         if (type === 'webhook') {
           settings.method = document.getElementById('chMethod').value || 'POST';
-          const authHdr = document.getElementById('chAuthHeader').value.trim();
           const tpl = document.getElementById('chBodyTemplate').value.trim();
           if (authHdr) settings.authHeader = authHdr; else delete settings.authHeader;
           if (tpl) settings.bodyTemplate = tpl; else delete settings.bodyTemplate;
+        } else if (type === 'sse' || type === 'ws' || type === 'http-poll') {
+          if (authHdr) settings.authHeader = authHdr; else delete settings.authHeader;
+          if (type === 'http-poll') {
+            const iv = document.getElementById('chPollInterval').value.trim();
+            if (iv) settings.pollIntervalSec = iv; else delete settings.pollIntervalSec;
+          } else {
+            const devId = document.getElementById('chDeviceId').value.trim();
+            if (devId) settings.deviceId = devId; else delete settings.deviceId;
+          }
         } else {
           if (topicVal) settings.topic = topicVal; else delete settings.topic;
         }
       }
 
+      const e2eeOn = direction !== 'inbound' && document.getElementById('chE2eeEnabled').checked;
+      settings.e2eeEnabled = e2eeOn ? 'true' : 'false';
+      if (e2eeOn) {
+        settings.e2eeScheme = document.getElementById('chE2eeScheme').value;
+        settings.e2eeScope = document.getElementById('chE2eeScope').value;
+        const recs = document.getElementById('chE2eeRecipients').value.trim();
+        if (recs) settings.e2eeRecipients = recs; else delete settings.e2eeRecipients;
+      } else {
+        delete settings.e2eeRecipients;
+      }
+
+      const envSecretKeys = {};
       const envKey = document.getElementById('chEnvKey').value.trim();
-      const envSecretKeys = envKey ? { [secretKey]: envKey } : {};
+      if (envKey) envSecretKeys[secretKey] = envKey;
+      const e2eeEnvKey = document.getElementById('chE2eeEnvKey').value.trim();
+      if (e2eeOn && e2eeEnvKey) envSecretKeys.e2eeKey = e2eeEnvKey;
+
+      const inlineSecrets = {};
       const inlineVal = document.getElementById('chSecret').value;
-      const inlineSecrets = inlineVal ? { [secretKey]: inlineVal } : {};
+      if (inlineVal) inlineSecrets[secretKey] = inlineVal;
+      const e2eeInlineVal = document.getElementById('chE2eeSecret').value;
+      if (e2eeOn && e2eeInlineVal) inlineSecrets.e2eeKey = e2eeInlineVal;
+
       const tags = document.getElementById('chTags').value.split(',').map(s => s.trim()).filter(Boolean);
 
       try {
@@ -924,6 +1105,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
           body: JSON.stringify({
             id,
             type,
+            direction,
             name: document.getElementById('chName').value.trim() || id,
             enabled: document.getElementById('chEnabled').checked,
             allowPrivateNet: document.getElementById('chAllowPrivate').checked,
@@ -932,7 +1114,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
             settings,
             envSecretKeys,
             inlineSecrets,
-            keepInlineSecret: inlineVal === '',
+            keepInlineSecret: true,
           }),
         });
         const wasEdit = Boolean(editingChannelId);
@@ -948,7 +1130,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     async function testChannel(id) {
       try {
         const res = await api('api/v1/channels/' + encodeURIComponent(id) + '/test', { method: 'POST', body: '{}' });
-        showToast(res.ok ? `测试成功 (${res.durationMs}ms)` : `测试失败: ${res.error}`);
+        showToast(res.ok ? (res.status ? `连接正常 (${res.status})` : `测试成功 (${res.durationMs}ms)`) : `失败: ${res.error || res.status}`);
       } catch (e) {
         showToast('测试异常: ' + e.message);
       }
@@ -967,7 +1149,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       await api('api/v1/channels/' + encodeURIComponent(id), {
         method: 'PUT',
         body: JSON.stringify({
-          id: ch.id, type: ch.type, name: ch.name, enabled,
+          id: ch.id, type: ch.type, direction: ch.direction || defaultDirectionForType(ch.type), name: ch.name, enabled,
           tags: ch.tags || [], minSeverity: ch.minSeverity || '',
           allowPrivateNet: Boolean(ch.allowPrivateNet),
           settings: ch.settings || {}, envSecretKeys: ch.envSecretKeys || {},
