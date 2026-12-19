@@ -440,6 +440,18 @@ func validateCredentialBytes(data []byte) error {
 	return nil
 }
 
+// isStructuredAgyCredential reports whether an agy OAuth file holds a nested
+// `token` object (real Google OAuth login) rather than a bare stub or empty
+// object such as `{"token":"..."}` or `{}`.
+func isStructuredAgyCredential(data []byte) bool {
+	var parsed map[string]any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return false
+	}
+	tok, ok := parsed["token"].(map[string]any)
+	return ok && len(tok) > 0
+}
+
 // readSourceCredential reads a whitelisted credential source file. It returns
 // (nil, false, nil) when the file does not exist.
 func readSourceCredential(path string, allowed map[string]bool) ([]byte, bool, error) {
@@ -863,6 +875,9 @@ func (s *Server) ReconcileActiveAccountMirrors() {
 					if filepath.Base(target.Path) == agyCredentialFilename {
 						ensureAgySessionMarker(target.Path)
 					}
+				} else if filepath.Base(target.Path) == agyCredentialFilename && isStructuredAgyCredential(content) && !isStructuredAgyCredential(existing) {
+					// Never let a newer degenerate/stub token block healing from a real structured OAuth snapshot.
+					shouldWrite = true
 				} else if !snapshotMtime.IsZero() && snapshotMtime.After(info.ModTime()) {
 					shouldWrite = true
 				}

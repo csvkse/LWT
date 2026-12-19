@@ -449,10 +449,25 @@ function verifyPaseoAgentsHubSyncContract() {
       && hubAccSrc.includes('snapshotMtime.After(info.ModTime())'),
     'agents-hub 缺少启动前镜像对账或 mtime 新鲜度保护',
   );
+  const hubAgentsMgrSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'hub', 'agents_mgr.go'), 'utf8');
   check(
-    'agents-hub accountPaseoMirrorHome 尊重显式 LWT_VOLUMES_ROOT / LWT_VOLUME_PASEO 隔离',
-    /if !explicitRoot \{\s*volumes = append\(volumes, "\/app\/data\/plugins_data\/volumes\/paseo"\)/.test(hubAccSrc),
-    'accounts.go 无条件回退硬编码 paseo 路径，导致隔离测试误读宿主凭据',
+    'agents-hub accountPaseoMirrorHome 与 resolveCloudcliVolume 均尊重显式 LWT_VOLUMES_ROOT 隔离',
+    /if !explicitRoot \{\s*volumes = append\(volumes, "\/app\/data\/plugins_data\/volumes\/paseo"\)/.test(hubAccSrc)
+      && /if !explicitRoot \{\s*candidates = append\(candidates, "\/app\/data\/plugins_data\/volumes\/cloudcli"\)/.test(hubAgentsMgrSrc),
+    'accounts.go 或 agents_mgr.go 无条件回退硬编码宿主路径，导致隔离测试污染真实凭据',
+  );
+  const hubServerTestSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'hub', 'server_test.go'), 'utf8');
+  check(
+    'agents-hub newTestServer 强制隔离 LWT_VOLUMES_ROOT 与 LWT_VOLUME_* 防测试污染线上凭据',
+    hubServerTestSrc.includes('t.Setenv("LWT_VOLUMES_ROOT", volumesRoot)')
+      && hubServerTestSrc.includes('t.Setenv("LWT_VOLUME_PASEO", "")')
+      && hubServerTestSrc.includes('t.Setenv("LWT_VOLUME_CLOUDCLI", "")'),
+    'server_test.go 缺少 LWT_VOLUMES_ROOT / LWT_VOLUME_* 隔离，在容器内跑 go test 会污染真实 OAuth 令牌',
+  );
+  check(
+    'cmdc-auth 与 agents-hub 均校验 agy 结构化 OAuth 令牌以自愈陈旧/假占位文件',
+    cmdcSrc.includes('isStructuredAgyCredential') && hubAccSrc.includes('isStructuredAgyCredential'),
+    'cmdc-auth.js 或 accounts.go 缺少 isStructuredAgyCredential 结构化令牌校验',
   );
 
   const gitignoreSrc = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');

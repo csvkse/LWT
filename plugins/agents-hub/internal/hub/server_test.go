@@ -32,6 +32,14 @@ func newTestServer(t *testing.T) (*Server, string) {
 	}
 
 	volume := t.TempDir()
+	volumesRoot := t.TempDir()
+	// Always isolate projected LWT volume env vars so running `go test` inside a
+	// live Paseo/LWT container can never overwrite real agent OAuth tokens.
+	t.Setenv("LWT_VOLUMES_ROOT", volumesRoot)
+	t.Setenv("LWT_VOLUME_PASEO", "")
+	t.Setenv("LWT_VOLUME_CLOUDCLI", "")
+	t.Setenv("LWT_VOLUME_DSH", "")
+	t.Setenv("LWT_VOLUME_DIR", volume)
 	srv, err := New(Config{Root: root, VolumeDir: volume, BridgeTok: testToken, Version: "test"})
 	if err != nil {
 		t.Fatalf("new server: %v", err)

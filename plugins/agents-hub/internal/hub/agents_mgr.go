@@ -181,9 +181,17 @@ func (s *Server) resolveCloudcliVolume(cfg store.Settings) string {
 	if v := strings.TrimSpace(os.Getenv("LWT_VOLUME_CLOUDCLI")); v != "" {
 		return v
 	}
-	candidates := []string{"/app/data/plugins_data/volumes/cloudcli"}
+	var candidates []string
+	explicitRoot := false
+	if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
+		candidates = append(candidates, filepath.Join(root, "cloudcli"))
+		explicitRoot = true
+	}
 	if s != nil && s.cfg.VolumeDir != "" {
 		candidates = append(candidates, filepath.Join(filepath.Dir(s.cfg.VolumeDir), "cloudcli"))
+	}
+	if !explicitRoot {
+		candidates = append(candidates, "/app/data/plugins_data/volumes/cloudcli")
 	}
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && info.IsDir() {

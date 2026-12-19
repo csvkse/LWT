@@ -10,6 +10,21 @@ const AUTH_FILE = '/root/.commandcode/auth.json';
 const AGY_CREDENTIAL_FILENAME = 'antigravity-oauth-token-unified';
 const AGY_SESSION_FILENAME = 'antigravity-oauth-token-unified-session';
 const MAX_AGY_CREDENTIAL_BYTES = 1024 * 1024;
+
+// A real Google OAuth login from agy 1.6+ stores a nested `token` object
+// (e.g. { token: { ... }, auth_method, unified: true, id_token_email }).
+// Degenerate/placeholder JSON such as `{}` or `{"token":"..."}` must never
+// block preferNewer self-healing from a real structured OAuth source.
+function isStructuredAgyCredential(parsed) {
+  return Boolean(
+    parsed
+    && typeof parsed === 'object'
+    && !Array.isArray(parsed)
+    && parsed.token
+    && typeof parsed.token === 'object'
+    && !Array.isArray(parsed.token)
+  );
+}
 const names = ['cmdc', 'command-code', 'commandcode', 'cmd'];
 
 function executable(file) {
@@ -271,10 +286,11 @@ function syncAgyAuth(home, options = {}) {
     }
 
     let srcBuf;
+    let srcParsed;
     try {
       srcBuf = fs.readFileSync(src);
-      const parsed = JSON.parse(srcBuf.toString('utf8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      srcParsed = JSON.parse(srcBuf.toString('utf8'));
+      if (!srcParsed || typeof srcParsed !== 'object' || Array.isArray(srcParsed)) {
         return { synced: false, reason: 'source-invalid' };
       }
     } catch {
@@ -325,8 +341,13 @@ function syncAgyAuth(home, options = {}) {
       if (options.preferNewer && dstStat.mtimeMs > srcStat.mtimeMs) {
         const parsedDst = JSON.parse(dstBuf.toString('utf8'));
         if (parsedDst && typeof parsedDst === 'object' && !Array.isArray(parsedDst)) {
-          ensureSessionMarker();
-          return { synced: false, existing: true, reason: 'target-newer', target: dst };
+          const srcStructured = isStructuredAgyCredential(srcParsed);
+          const dstStructured = isStructuredAgyCredential(parsedDst);
+          if (dstStructured || !srcStructured) {
+            ensureSessionMarker();
+            return { synced: false, existing: true, reason: 'target-newer', target: dst };
+          }
+          // Fall through to heal degenerate/stub target from structured source.
         }
       }
     } catch (error) {

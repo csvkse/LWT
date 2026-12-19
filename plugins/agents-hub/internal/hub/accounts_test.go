@@ -867,6 +867,21 @@ func TestAccountReconcileActiveAccountMirrors(t *testing.T) {
 	if raw, err := os.ReadFile(paseoToken); err != nil || string(raw) != agyCredential("home-admin") {
 		t.Fatalf("reconcile did not repair corrupt token: got %q err=%v", raw, err)
 	}
+
+	// 5. Degenerate/stub mirror with newer mtime must be healed from a real structured OAuth snapshot.
+	structuredSnap := `{"token":{"access_token":"real-structured"},"unified":true,"auth_method":"consumer"}`
+	writeCredentialFile(t, primaryToken, structuredSnap)
+	if code, body := do(t, srv, http.MethodPost, "/accounts/agy-admin/capture", map[string]any{"confirm": true, "source": "active"}); code != http.StatusOK {
+		t.Fatalf("recapture structured agy = %d: %v", code, body)
+	}
+	writeCredentialFile(t, paseoToken, agyCredential("stub-only"))
+	if err := os.Chtimes(paseoToken, future, future); err != nil {
+		t.Fatal(err)
+	}
+	srv.ReconcileActiveAccountMirrors()
+	if raw, err := os.ReadFile(paseoToken); err != nil || string(raw) != structuredSnap {
+		t.Fatalf("reconcile did not heal newer stub token: got %q err=%v, want structured snapshot", raw, err)
+	}
 }
 
 func TestAccountAgyMissingCredentialAndAPIKeyMode(t *testing.T) {

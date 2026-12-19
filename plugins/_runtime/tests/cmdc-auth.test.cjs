@@ -121,11 +121,32 @@ test('syncAgyAuth preferNewer preserves newer refreshed token and repairs stale/
   assert.equal(refreshed.synced, true);
   assert.equal(fs.readFileSync(dstFile, 'utf8'), opToken);
 
+  // Newer degenerate/stub target must be healed when source is a real structured OAuth token.
+  const structuredOp = JSON.stringify({ token: { access_token: 'real' }, unified: true, auth_method: 'consumer' });
+  const newerStub = JSON.stringify({ token: 'synthetic-stub-only' });
+  fs.writeFileSync(opFile, structuredOp, { mode: 0o600 });
+  fs.writeFileSync(dstFile, newerStub, { mode: 0o600 });
+  const later = new Date(now.getTime() + 60_000);
+  fs.utimesSync(opFile, now, now);
+  fs.utimesSync(dstFile, later, later);
+  const healed = syncAgyAuth(paseoHome, { operatorHome: opHome, preferNewer: true });
+  assert.equal(healed.synced, true);
+  assert.equal(fs.readFileSync(dstFile, 'utf8'), structuredOp);
+
+  // Newer structured target must still be preserved.
+  const newerStructured = JSON.stringify({ token: { access_token: 'rotated' }, unified: true, auth_method: 'consumer' });
+  fs.writeFileSync(dstFile, newerStructured, { mode: 0o600 });
+  fs.utimesSync(dstFile, later, later);
+  const kept = syncAgyAuth(paseoHome, { operatorHome: opHome, preferNewer: true });
+  assert.equal(kept.synced, false);
+  assert.equal(kept.reason, 'target-newer');
+  assert.equal(fs.readFileSync(dstFile, 'utf8'), newerStructured);
+
   // Newer corrupt JSON target still gets repaired.
   fs.writeFileSync(dstFile, '{broken', { mode: 0o600 });
   const future = new Date(now.getTime() + 60_000);
   fs.utimesSync(dstFile, future, future);
   const repaired = syncAgyAuth(paseoHome, { operatorHome: opHome, preferNewer: true });
   assert.equal(repaired.synced, true);
-  assert.equal(fs.readFileSync(dstFile, 'utf8'), opToken);
+  assert.equal(fs.readFileSync(dstFile, 'utf8'), structuredOp);
 });
