@@ -376,7 +376,7 @@ export const API = {
     kv: (id) => `/Plugins/${encodeURIComponent(id)}/Storage/Kv`,
     kvItem: (id, key) => `/Plugins/${encodeURIComponent(id)}/Storage/Kv/${encodeURIComponent(key)}`,
     checkPort: (id, port) => `/Plugins/${encodeURIComponent(id)}/Port/Check?port=${encodeURIComponent(port)}`,
-    switchPort: (id) => `/Plugins/${encodeURIComponent(id)}/Port/Switch`,
+    switchPort: (id) => `/Plugins/${encodeURIComponent(id)}/Port/Switch`, envProfiles: '/Plugins/EnvProfiles', envProfile: (n) => `/Plugins/EnvProfiles/${encodeURIComponent(n)}`, envProfileConsumers: (n) => `/Plugins/EnvProfiles/${encodeURIComponent(n)}/Consumers`, envProfileRestartConsumers: (n) => `/Plugins/EnvProfiles/${encodeURIComponent(n)}/RestartConsumers`,
     gatewayUrl: (id) => `/plugins/${encodeURIComponent(id)}/`,
     systemMode: '/Plugins/SystemMode',
     build: (id) => `/Plugins/${encodeURIComponent(id)}/Build`,

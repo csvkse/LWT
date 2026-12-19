@@ -1,0 +1,98 @@
+{
+  "manifestVersion": 3,
+  "id": "notify-center",
+  "name": "通知中心",
+  "category": "System",
+  "version": "1.0.0",
+  "description": "统一多渠道通知中枢：持久化收件箱（Pull 游标 + SSE）、HTTP Webhook / PushPlus / Bark / ntfy / Gotify / 企业微信 / 钉钉 / 飞书、MQTT 双向收发与 MCP 工具接入",
+  "icon": "📣",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "notify-center",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18102,
+    "portEnv": "PORT",
+    "portConflictPolicy": "strict",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "notify-center-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "envRefs": [
+    "notify-default"
+  ],
+  "security": {
+    "allowedCallers": []
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "通知中心",
+    "icon": "📣"
+  },
+  "customActions": [
+    {
+      "action": "health",
+      "label": "渠道状态自检",
+      "icon": "🩺"
+    }
+  ],
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  }
+}

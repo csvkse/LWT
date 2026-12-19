@@ -33,7 +33,8 @@ export default defineComponent({
   },
   emits: ['close', 'start', 'stop', 'restart', 'delete', 'open-config', 'open-logs', 'open-code',
     'open-kv', 'open-invoke', 'open-customize', 'open-port-switch', 'open-workbench',
-    'open-guide', 'action', 'toggle-enabled', 'toggle-auto-start', 'open-webview', 'archive', 'unarchive'],
+    'open-guide', 'action', 'toggle-enabled', 'toggle-auto-start', 'open-webview', 'archive', 'unarchive',
+    'open-env-profiles'],
   setup(props, { emit }) {
     const activeTab = ref('概览');
     const logs = ref([]);
@@ -279,8 +280,11 @@ export default defineComponent({
             </div>
 
             <div v-if="envRefs.length" class="panel p-3 space-y-1.5 text-xs">
-              <div class="text-fg-secondary">共享环境注入 (envRefs)</div>
-              <span v-for="ref in envRefs" :key="'env-' + ref" class="inline-block mr-1.5 px-2 py-0.5 rounded border border-line-subtle text-action-soft font-mono">{{ ref }}</span>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-fg-secondary">共享环境注入 (envRefs)</span>
+                <button type="button" class="text-action-soft hover:underline text-xs" @click="$emit('open-env-profiles', envRefs[0])">管理授权</button>
+              </div>
+              <span v-for="ref in envRefs" :key="'env-' + ref" class="inline-block mr-1.5 px-2 py-0.5 rounded border border-line-subtle text-action-soft font-mono cursor-pointer hover:border-action/60" @click="$emit('open-env-profiles', ref)">{{ ref }}</span>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button v-if="canStart" type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center justify-center gap-1.5 text-success" @click="$emit('start', plugin)"><AppIcon name="play" :size="16" /><span>启动服务</span></button>

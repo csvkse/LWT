@@ -187,6 +187,22 @@ public partial class PluginsController(IPluginManager pluginManager) : MinimalAp
             : NotFound(new MessageResponse(error ?? "共享环境配置集不存在"));
     }
 
+    /// <summary>查询声明引用了指定共享环境配置集的插件及其授权/重启状态。</summary>
+    [HttpGet("EnvProfiles/{name}/Consumers")]
+    public async Task<IResult> GetEnvProfileConsumers(string name, CancellationToken ct)
+    {
+        var consumers = await pluginManager.GetEnvProfileConsumersAsync(name, ct);
+        return Ok(consumers);
+    }
+
+    /// <summary>一键重启引用了指定共享环境配置集且正在运行的已授权插件。</summary>
+    [HttpPost("EnvProfiles/{name}/RestartConsumers")]
+    public async Task<IResult> RestartEnvProfileConsumers(string name, CancellationToken ct)
+    {
+        var result = await pluginManager.RestartEnvProfileConsumersAsync(name, ct);
+        return Ok(result);
+    }
+
     [HttpPost("{id}/SetEnabled")]    public async Task<IResult> SetEnabled(string id, [FromQuery] bool? enabled, CancellationToken ct)
     {
         var plugin = await pluginManager.GetByIdAsync(id, ct);

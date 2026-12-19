@@ -175,6 +175,9 @@ public static class ServiceCollectionExtensions
         // 插件根目录：Plugins:Root 显式配置优先，否则锚定到数据目录下的 plugins（避免 contentRoot 硬编码绕过 Data:Directory）
         var pluginsRoot = ResolvePluginsRoot(configuration, dataPaths);
 
+        // 统一日志与 MCP 输出密钥脱敏器（借鉴 GitHub Actions ::add-mask::）
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber, LinuxWebTool.Infrastructure.Features.Security.SecretScrubber>();
+
         // 统一插件平台中枢 (Plugin Platform: Resident Services & OneShot Extensions)
         builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>(sp =>
         {
@@ -190,7 +193,9 @@ public static class ServiceCollectionExtensions
                 pluginsRoot,
                 sp.GetRequiredService<ILogger<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>>(),
                 suppressAutoStart,
-                sp.GetRequiredService<LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore>());
+                sp.GetRequiredService<LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore>(),
+                sp.GetRequiredService<HostCredentialProtector>(),
+                sp.GetRequiredService<LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber>());
         });
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Plugins.Contracts.IPluginManager>(sp =>
             sp.GetRequiredService<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>());
@@ -252,6 +257,7 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<IWorkflowActivity, HttpWebhookActivity>();
         builder.Services.AddSingleton<IWorkflowActivity, ExtensionActionActivity>();
         builder.Services.AddSingleton<IWorkflowActivity, WorkerServiceActivity>();
+        builder.Services.AddSingleton<IWorkflowActivity, NotifyCenterActivity>();
         builder.Services.AddSingleton<ActivityRegistry>();
         builder.Services.AddSingleton<IUnifiedExecutionEngine, UnifiedExecutionEngine>();
 

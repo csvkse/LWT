@@ -59,6 +59,12 @@ public interface IPluginManager
     /// <summary>删除共享环境配置集。</summary>
     ValueTask<(bool Success, string? Error)> DeleteEnvProfileAsync(string name, CancellationToken ct = default);
 
+    /// <summary>查询声明引用了指定共享环境配置集的插件及其授权/重启状态。</summary>
+    ValueTask<IReadOnlyList<PluginEnvProfileConsumerDto>> GetEnvProfileConsumersAsync(string name, CancellationToken ct = default);
+
+    /// <summary>一键重启引用了指定共享环境配置集且当前处于运行状态的已授权插件。</summary>
+    ValueTask<PluginEnvRestartConsumersResultDto> RestartEnvProfileConsumersAsync(string name, CancellationToken ct = default);
+
     string? GetInternalSecret(string id);
     event Action? OnPluginStateOrManifestChanged;
 }
