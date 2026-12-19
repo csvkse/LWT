@@ -245,7 +245,7 @@ export default defineComponent({
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5 min-w-0">
                 <h3 id="preview-title" class="font-display font-medium text-sm md:text-base text-fg-primary truncate" :title="fileName || '文件预览'">{{ fileName || '文件预览' }}</h3>
-                <span v-if="isReadOnly" class="badge shrink-0 border-line-subtle bg-surface-2 text-fg-muted">只读</span>
+                <span v-if="isReadOnly" class="hidden sm:inline-flex badge shrink-0 border-line-subtle bg-surface-2 text-fg-muted">只读</span>
                 <span v-if="truncated && !['media', 'epub', 'archive', 'docx', 'excel', 'pptx'].includes(effectiveMode)" class="badge shrink-0 border-danger/40 text-danger">已截断</span>
               </div>
               <div class="hidden sm:flex items-center gap-1.5 text-xs text-fg-muted mt-0.5 min-w-0">

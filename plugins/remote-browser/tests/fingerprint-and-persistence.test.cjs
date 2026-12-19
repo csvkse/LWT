@@ -319,7 +319,7 @@ test('entrypoint clears stale Chromium Singleton* locks and uses basic password 
 
 test('SidecarManager.restart clears stale Chromium locks via docker exec before restarting', async () => {
   const calls = [];
-  const mgr = new docker.SidecarManager();
+  const mgr = new docker.SidecarManager({ probeCdp: async () => true });
   mgr._docker = async (method, reqPath, body) => {
     calls.push({ method, reqPath, body });
     if (method === 'GET' && reqPath.includes('/containers/lwt-browser-')) {

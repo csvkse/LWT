@@ -4,10 +4,11 @@ import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
 import AppIcon from '../AppIcon.js';
 import DangerConfirmModal from '../services/DangerConfirmModal.js';
+import NodeConfigSyncPanel from './NodeConfigSyncPanel.js';
 
 export default defineComponent({
   name: 'NodeOpsDrawer',
-  components: { AppIcon, DangerConfirmModal },
+  components: { AppIcon, DangerConfirmModal, NodeConfigSyncPanel },
   props: {
     open: { type: Boolean, default: false },
     show: { type: Boolean, default: false },
@@ -378,6 +379,8 @@ export default defineComponent({
               <div v-if="slots.length === 0" class="text-xs text-fg-muted">暂无可用的槽位信息。</div>
             </div>
           </section>
+
+          <NodeConfigSyncPanel v-if="node?.id" :node="node" />
         </template>
 
         <DangerConfirmModal

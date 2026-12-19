@@ -200,7 +200,7 @@ export default defineComponent({
               v-if="item.supportsMode"
               :value="item.mode"
               :aria-label="item.label + '打开方式'"
-              class="select text-xs py-1 pr-7"
+              class="select pr-7"
               :data-shortcut-mode="item.id"
               @change="changeMode(item.id, $event.target.value)"
             >

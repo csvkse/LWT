@@ -34,11 +34,40 @@ const HOP_BY_HOP = new Set([
 function pathOnly(url) {
   const raw = url || '/';
   const q = raw.indexOf('?');
-  return q === -1 ? raw : raw.slice(0, q);
+  const pathname = q === -1 ? raw : raw.slice(0, q);
+  if (pathname.length > 1) return pathname.replace(/\/+$/, '') || '/';
+  return pathname;
 }
 
 function isMutatingHttpPath(pathname) {
   return MUTATING_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(prefix));
+}
+
+function isRecoverableError(err) {
+  const code = err && err.code;
+  return code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'EHOSTUNREACH';
+}
+
+function canBufferMethod(method) {
+  const upper = String(method || 'GET').toUpperCase();
+  return upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS' || upper === 'DELETE' || upper === 'PUT';
+}
+
+function readRequestBody(req, limitBytes = 256 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > limitBytes) {
+        reject(new Error('request body too large to buffer'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
 }
 
 function sendJson(res, status, body) {
@@ -61,7 +90,9 @@ function createCdpProxy(opts = {}) {
   const getUpstreamPort = typeof opts.getUpstreamPort === 'function' ? opts.getUpstreamPort : () => 0;
   const controlLock = opts.controlLock;
   const ensureRunning = typeof opts.ensureRunning === 'function' ? opts.ensureRunning : null;
+  const recover = typeof opts.recover === 'function' ? opts.recover : ensureRunning;
   const onTouch = typeof opts.onTouch === 'function' ? opts.onTouch : null;
+  const upstreamTimeoutMs = Number(opts.upstreamTimeoutMs) || 15000;
   const configuredListenPort = Number(opts.listenPort) || 0;
   let actualListenPort = configuredListenPort;
 
@@ -85,21 +116,13 @@ function createCdpProxy(opts = {}) {
     return port;
   }
 
-  async function handleHttp(req, res) {
-    touch();
-    const pathname = pathOnly(req.url);
+  async function runRecover() {
+    if (!recover) return 0;
+    try { await recover(); } catch { /* reported below */ }
+    return Number(getUpstreamPort()) || 0;
+  }
 
-    if (lockState().state === 'HUMAN' && isMutatingHttpPath(pathname)) {
-      sendJson(res, 423, { ok: false, error: LOCKED_TEXT });
-      return;
-    }
-
-    const upstreamPort = await resolveUpstreamPort();
-    if (!upstreamPort) {
-      sendJson(res, 503, { ok: false, error: 'Browser sidecar is not running' });
-      return;
-    }
-
+  function forwardHttp(req, res, upstreamPort, pathname, bufferedBody, allowRetry) {
     const headers = {};
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase();
@@ -107,15 +130,20 @@ function createCdpProxy(opts = {}) {
       headers[lower] = value;
     }
     headers.host = `127.0.0.1:${upstreamPort}`;
+    if (bufferedBody !== null) {
+      headers['content-length'] = String(bufferedBody.length);
+    }
 
     const isJsonEndpoint = JSON_ENDPOINTS.has(pathname) || pathname === '/json/new';
+    let retried = false;
 
     const upstreamReq = http.request({
       host: '127.0.0.1',
       port: upstreamPort,
       method: req.method,
       path: req.url || '/',
-      headers
+      headers,
+      timeout: upstreamTimeoutMs
     }, (upstreamRes) => {
       if (isJsonEndpoint && req.method !== 'HEAD') {
         const chunks = [];
@@ -154,7 +182,27 @@ function createCdpProxy(opts = {}) {
       upstreamRes.pipe(res);
     });
 
+    upstreamReq.on('timeout', () => {
+      upstreamReq.destroy(Object.assign(new Error('upstream timeout'), { code: 'ETIMEDOUT' }));
+    });
+
     upstreamReq.on('error', (err) => {
+      if (allowRetry && !retried && !res.headersSent && recover && isRecoverableError(err)) {
+        retried = true;
+        runRecover().then((nextPort) => {
+          if (res.headersSent || res.destroyed) return;
+          if (!nextPort) {
+            sendJson(res, 503, { ok: false, error: 'Browser sidecar recovery failed' });
+            return;
+          }
+          forwardHttp(req, res, nextPort, pathname, bufferedBody, false);
+        }).catch(() => {
+          if (!res.headersSent) {
+            sendJson(res, 502, { ok: false, error: `CDP upstream unreachable: ${err.message}` });
+          }
+        });
+        return;
+      }
       if (!res.headersSent) {
         sendJson(res, 502, { ok: false, error: `CDP upstream unreachable: ${err.message}` });
       } else {
@@ -162,7 +210,84 @@ function createCdpProxy(opts = {}) {
       }
     });
 
-    req.pipe(upstreamReq);
+    if (bufferedBody !== null) {
+      upstreamReq.end(bufferedBody);
+    } else {
+      req.pipe(upstreamReq);
+    }
+  }
+
+  async function handleHttp(req, res) {
+    touch();
+    const pathname = pathOnly(req.url);
+
+    if (lockState().state === 'HUMAN' && isMutatingHttpPath(pathname)) {
+      sendJson(res, 423, { ok: false, error: LOCKED_TEXT });
+      return;
+    }
+
+    const upstreamPort = await resolveUpstreamPort();
+    if (!upstreamPort) {
+      sendJson(res, 503, { ok: false, error: 'Browser sidecar is not running' });
+      return;
+    }
+
+    let bufferedBody = null;
+    const contentLength = Number(req.headers['content-length'] || 0);
+    if (recover && canBufferMethod(req.method) && !req.headers['transfer-encoding'] && contentLength <= 256 * 1024) {
+      if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' || contentLength === 0) {
+        bufferedBody = Buffer.alloc(0);
+      } else {
+        try { bufferedBody = await readRequestBody(req); } catch { bufferedBody = null; }
+      }
+    }
+
+    forwardHttp(req, res, upstreamPort, pathname, bufferedBody, Boolean(recover && bufferedBody !== null));
+  }
+
+  function connectUpgrade(req, socket, head, upstreamPort, allowRetry) {
+    const upstream = net.connect(upstreamPort, '127.0.0.1', () => {
+      const lines = [];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i];
+        const lower = name.toLowerCase();
+        if (lower === 'host' || lower === 'origin' || lower.startsWith('x-lwt-')) continue;
+        lines.push(`${name}: ${req.rawHeaders[i + 1]}`);
+      }
+      if (req.headers.origin) lines.push(`Origin: http://127.0.0.1:${upstreamPort}`);
+      upstream.write(
+        `${req.method} ${req.url || '/'} HTTP/1.1\r\n`
+        + `Host: 127.0.0.1:${upstreamPort}\r\n`
+        + `${lines.join('\r\n')}\r\n\r\n`
+      );
+      if (head && head.length) upstream.write(head);
+      let lastWsTouch = Date.now();
+      socket.on('data', () => {
+        const now = Date.now();
+        if (now - lastWsTouch >= 30_000) {
+          lastWsTouch = now;
+          touch();
+        }
+      });
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
+
+    let recovered = false;
+    upstream.on('error', (err) => {
+      if (allowRetry && !recovered && !socket.destroyed && recover && isRecoverableError(err)) {
+        recovered = true;
+        runRecover().then((nextPort) => {
+          if (socket.destroyed) return;
+          if (!nextPort) { socket.destroy(); return; }
+          connectUpgrade(req, socket, head, nextPort, false);
+        }).catch(() => socket.destroy());
+        return;
+      }
+      socket.destroy();
+    });
+    socket.on('error', () => upstream.destroy());
+    socket.on('close', () => upstream.destroy());
   }
 
   async function handleUpgrade(req, socket, head) {
@@ -201,36 +326,7 @@ function createCdpProxy(opts = {}) {
       return;
     }
 
-    const upstream = net.connect(upstreamPort, '127.0.0.1', () => {
-      const lines = [];
-      for (let i = 0; i < req.rawHeaders.length; i += 2) {
-        const name = req.rawHeaders[i];
-        const lower = name.toLowerCase();
-        if (lower === 'host' || lower === 'origin' || lower.startsWith('x-lwt-')) continue;
-        lines.push(`${name}: ${req.rawHeaders[i + 1]}`);
-      }
-      if (req.headers.origin) lines.push(`Origin: http://127.0.0.1:${upstreamPort}`);
-      upstream.write(
-        `${req.method} ${req.url || '/'} HTTP/1.1\r\n`
-        + `Host: 127.0.0.1:${upstreamPort}\r\n`
-        + `${lines.join('\r\n')}\r\n\r\n`
-      );
-      if (head && head.length) upstream.write(head);
-      let lastWsTouch = Date.now();
-      socket.on('data', () => {
-        const now = Date.now();
-        if (now - lastWsTouch >= 30_000) {
-          lastWsTouch = now;
-          touch();
-        }
-      });
-      upstream.pipe(socket);
-      socket.pipe(upstream);
-    });
-
-    upstream.on('error', () => socket.destroy());
-    socket.on('error', () => upstream.destroy());
-    socket.on('close', () => upstream.destroy());
+    connectUpgrade(req, socket, head, upstreamPort, Boolean(recover));
   }
 
   const server = http.createServer((req, res) => {
@@ -291,5 +387,6 @@ module.exports = {
   createCdpProxy,
   rewriteCdpUrls,
   isMutatingHttpPath,
+  pathOnly,
   LOCKED_TEXT
 };

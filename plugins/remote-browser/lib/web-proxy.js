@@ -290,10 +290,16 @@ function buildShimScript(_port) {
 `;
 }
 
+function isRecoverableError(err) {
+  const code = err && err.code;
+  return code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'EHOSTUNREACH';
+}
+
 function createWebProxy(opts = {}) {
   const getPort = typeof opts.getPort === 'function' ? opts.getPort : () => 0;
   const authorized = typeof opts.authorized === 'function' ? opts.authorized : () => true;
   const ensureRunning = typeof opts.ensureRunning === 'function' ? opts.ensureRunning : null;
+  const recover = typeof opts.recover === 'function' ? opts.recover : ensureRunning;
   const onTouch = typeof opts.onTouch === 'function' ? opts.onTouch : null;
 
   function touch() {
@@ -311,33 +317,13 @@ function createWebProxy(opts = {}) {
     return port;
   }
 
-  async function handle(req, res) {
-    const urlPath = (req.url || '/').split('?')[0];
+  async function runRecover() {
+    if (!recover) return 0;
+    try { await recover(); } catch { /* reported below */ }
+    return Number(getPort()) || 0;
+  }
 
-    if (urlPath === SHIM_PATH) {
-      const script = buildShimScript(getPort());
-      res.writeHead(200, {
-        'Content-Type': 'application/javascript; charset=utf-8',
-        'Content-Length': Buffer.byteLength(script),
-        'Cache-Control': 'no-store'
-      });
-      res.end(script);
-      return;
-    }
-
-    touch();
-    const port = await resolvePort();
-    if (!port) {
-      const payload = JSON.stringify({ ok: false, error: 'Browser sidecar is not running' });
-      res.writeHead(503, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Length': Buffer.byteLength(payload),
-        'Cache-Control': 'no-store'
-      });
-      res.end(payload);
-      return;
-    }
-
+  function forwardHttp(req, res, port, allowRetry) {
     const headers = {};
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase();
@@ -402,6 +388,23 @@ function createWebProxy(opts = {}) {
     });
 
     upstreamReq.on('error', (err) => {
+      if (allowRetry && !res.headersSent && recover && isRecoverableError(err) && (req.method === 'GET' || req.method === 'HEAD')) {
+        runRecover().then((nextPort) => {
+          if (res.headersSent || res.destroyed) return;
+          if (!nextPort) {
+            res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: false, error: 'Browser sidecar recovery failed' }));
+            return;
+          }
+          forwardHttp(req, res, nextPort, false);
+        }).catch(() => {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: false, error: `Browser upstream unreachable: ${err.message}` }));
+          }
+        });
+        return;
+      }
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ ok: false, error: `Browser upstream unreachable: ${err.message}` }));
@@ -410,7 +413,38 @@ function createWebProxy(opts = {}) {
       }
     });
 
-    req.pipe(upstreamReq);
+    if (req.method === 'GET' || req.method === 'HEAD') upstreamReq.end();
+    else req.pipe(upstreamReq);
+  }
+
+  async function handle(req, res) {
+    const urlPath = (req.url || '/').split('?')[0];
+
+    if (urlPath === SHIM_PATH) {
+      const script = buildShimScript(getPort());
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Length': Buffer.byteLength(script),
+        'Cache-Control': 'no-store'
+      });
+      res.end(script);
+      return;
+    }
+
+    touch();
+    const port = await resolvePort();
+    if (!port) {
+      const payload = JSON.stringify({ ok: false, error: 'Browser sidecar is not running' });
+      res.writeHead(503, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(payload),
+        'Cache-Control': 'no-store'
+      });
+      res.end(payload);
+      return;
+    }
+
+    forwardHttp(req, res, port, Boolean(recover && (req.method === 'GET' || req.method === 'HEAD')));
   }
 
   async function handleUpgrade(req, socket, head) {

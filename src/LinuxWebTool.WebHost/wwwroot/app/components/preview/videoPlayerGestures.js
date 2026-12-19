@@ -1,4 +1,5 @@
 import { resolveGesture } from './videoPlayerCore.js';
+import { buildVolumeLockedHud, normalizeVolume } from './videoPlayerVolume.js';
 
 const INTERACTIVE_SELECTOR = 'button, input, select, a, [data-no-tap]';
 const DEFAULT_TAP_DELAY = 220;
@@ -11,7 +12,8 @@ const LONG_PRESS_MOVE = 10;
 export function createVideoGestures(deps, options = {}) {
   const {
     stageRef, videoRef, locked, unsupported, mediaFailed, currentTime,
-    brightness, volume, muted, setBrightness, seekTo, togglePlay, setHud,
+    brightness, volume, muted, volumeWritable, onVolumeCommit,
+    setBrightness, seekTo, togglePlay, setHud,
   } = deps;
   const tapDelay = Number.isFinite(options.tapDelay) ? Math.max(0, options.tapDelay) : DEFAULT_TAP_DELAY;
   const onSingleTap = options.onSingleTap || deps.onSingleTap;
@@ -29,6 +31,29 @@ export function createVideoGestures(deps, options = {}) {
     if (typeof deps.isLocked === 'function') return Boolean(deps.isLocked());
     if (typeof locked === 'function') return Boolean(locked());
     return Boolean(locked && typeof locked === 'object' ? locked.value : locked);
+  }
+
+  function isVolumeWritable() {
+    if (typeof volumeWritable === 'function') return Boolean(volumeWritable());
+    if (volumeWritable && typeof volumeWritable === 'object') return Boolean(volumeWritable.value);
+    return volumeWritable !== false;
+  }
+
+  function applyVolumeGesture(resolved, autoHideHud = false) {
+    if (!isVolumeWritable()) {
+      setHud(buildVolumeLockedHud(), autoHideHud);
+      return;
+    }
+    const next = normalizeVolume(resolved.targetVolume);
+    if (typeof onVolumeCommit === 'function') {
+      onVolumeCommit(next);
+    } else {
+      const video = videoRef && videoRef.value;
+      if (video) try { video.volume = next; video.muted = next <= 0; } catch { /* ignore */ }
+      if (volume) volume.value = next;
+      if (muted) muted.value = next <= 0;
+    }
+    setHud({ type: 'volume', text: resolved.label, subText: resolved.subLabel || '', percent: resolved.percent }, autoHideHud);
   }
 
   function blocked() {
@@ -122,6 +147,10 @@ export function createVideoGestures(deps, options = {}) {
     const rect = stageRect();
     if (rect.bottom - startY <= BOTTOM_CONTROL_ZONE) return;
     const video = videoRef && videoRef.value;
+    const stateVol = volume && typeof volume === 'object' ? Number(volume.value) : Number(volume);
+    const startVolume = Number.isFinite(stateVol)
+      ? normalizeVolume(stateVol)
+      : (video && Number.isFinite(Number(video.volume)) ? normalizeVolume(video.volume) : 1);
     gesture = {
       pointerId: event.pointerId,
       startX,
@@ -129,7 +158,7 @@ export function createVideoGestures(deps, options = {}) {
       width: rect.width,
       height: rect.height,
       startTime: Number(currentTime && currentTime.value) || 0,
-      startVolume: video && Number.isFinite(Number(video.volume)) ? Number(video.volume) : 1,
+      startVolume,
       startBrightness: Number(brightness && brightness.value) || 1,
       startXRatio: (startX - rect.left) / rect.width,
       duration: video && Number.isFinite(Number(video.duration)) ? Number(video.duration) : 0,
@@ -160,12 +189,14 @@ export function createVideoGestures(deps, options = {}) {
     if (!gesture.moved) clearPendingTap();
     gesture.moved = true;
     if (event.cancelable) event.preventDefault();
-    if (resolved.axis === 'brightness' && typeof setBrightness === 'function') setBrightness(resolved.targetBrightness);
-    else if (resolved.axis === 'volume') {
-      const video = videoRef && videoRef.value;
-      if (video) try { video.volume = resolved.targetVolume; video.muted = resolved.targetVolume <= 0; } catch { /* ignore */ }
-      if (volume) volume.value = resolved.targetVolume;
-      if (muted) muted.value = resolved.targetVolume <= 0;
+    if (resolved.axis === 'brightness' && typeof setBrightness === 'function') {
+      setBrightness(resolved.targetBrightness);
+      setHud({ type: resolved.axis, text: resolved.label, subText: resolved.subLabel || '', percent: resolved.percent });
+      return;
+    }
+    if (resolved.axis === 'volume') {
+      applyVolumeGesture(resolved, false);
+      return;
     }
     setHud({ type: resolved.axis, text: resolved.label, subText: resolved.subLabel || '', percent: resolved.percent });
   }
@@ -190,12 +221,8 @@ export function createVideoGestures(deps, options = {}) {
       if (resolved.axis === 'seek' && !resolved.disabled && !isLocked()) seekTo(resolved.targetTime);
       else if (resolved.axis === 'brightness' && !isLocked() && typeof setBrightness === 'function') setBrightness(resolved.targetBrightness);
       else if (resolved.axis === 'volume' && !isLocked()) {
-        const video = videoRef && videoRef.value;
-        if (video) {
-          try { video.volume = resolved.targetVolume; video.muted = resolved.targetVolume <= 0; } catch { /* ignore */ }
-        }
-        if (volume) volume.value = resolved.targetVolume;
-        if (muted) muted.value = resolved.targetVolume <= 0;
+        applyVolumeGesture(resolved, true);
+        return;
       }
       setHud({ type: resolved.axis, text: resolved.label, subText: resolved.subLabel || '', percent: resolved.percent }, true);
       return;
@@ -223,5 +250,45 @@ export function createVideoGestures(deps, options = {}) {
   return {
     onStagePointerDown, onStagePointerMove, onStagePointerUp, onLostPointerCapture,
     cancel, isLocked,
+  };
+}
+
+// 专门阻断 iOS Safari/Edge WebKit 在视频舞台上双击暂停/播放或快进时触发的页面放大；
+// 仅拦截非交互区域（button/input/select 仍依赖 touch-action: manipulation 保证零延迟点击）。
+export function bindDoubleTapZoomGuard(stageEl, options = {}) {
+  if (!stageEl || typeof stageEl.addEventListener !== 'function') return () => {};
+  const windowMs = Number.isFinite(options.windowMs) ? options.windowMs : 320;
+  const maxDist = Number.isFinite(options.maxDist) ? options.maxDist : 48;
+  const nowFn = typeof options.nowFn === 'function' ? options.nowFn : () => Date.now();
+  let lastTapAt = 0;
+  let lastX = 0;
+  let lastY = 0;
+
+  function onTouchEnd(event) {
+    if (!event || !event.cancelable) return;
+    if (event.touches && event.touches.length > 0) return;
+    if (event.target && typeof event.target.closest === 'function' && event.target.closest(INTERACTIVE_SELECTOR)) {
+      lastTapAt = 0;
+      return;
+    }
+    const touch = event.changedTouches && event.changedTouches[0];
+    const x = touch ? Number(touch.clientX) || 0 : 0;
+    const y = touch ? Number(touch.clientY) || 0 : 0;
+    const now = nowFn();
+    if (lastTapAt && now - lastTapAt <= windowMs && Math.hypot(x - lastX, y - lastY) <= maxDist) {
+      event.preventDefault();
+      lastTapAt = 0;
+      return;
+    }
+    lastTapAt = now;
+    lastX = x;
+    lastY = y;
+  }
+
+  stageEl.addEventListener('touchend', onTouchEnd, { passive: false });
+  return () => {
+    if (typeof stageEl.removeEventListener === 'function') {
+      stageEl.removeEventListener('touchend', onTouchEnd);
+    }
   };
 }

@@ -37,7 +37,8 @@ param(
     [string]$RemoteExec = "",
     [switch]$ProdForDev,
     [switch]$IncludeProdForDev,
-    [string]$Node = ""
+    [string]$Node = "",
+    [switch]$AllowSelfContainerRestart
 )
 
 $ErrorActionPreference = "Stop"
@@ -285,6 +286,21 @@ if ($Mode -eq "Dev") {
     } else {
         $effectiveProdSource = if ($Source -ne "Auto") { $Source } elseif ($SyncMethod -eq "Ghcr") { "Ghcr" } else { "Direct" }
         Write-Success "Adapter [$adapterTag] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort), Source: $effectiveProdSource"
+    }
+}
+
+# 2.5 Self-container suicide guard: block synchronous stop/rm/recreate/rollback targeting the container we run inside.
+$isDestructiveDeploy = $Rollback -or $RecreateOnly -or (-not $CheckOnly -and -not $RemoteExec -and -not $FrontendOnly -and -not $HotUpdatePlugin -and -not $HotBundle -and -not $SelfUpdateRollback -and $Source -ne "ReleaseBundle")
+if ($isDestructiveDeploy -and -not $AllowSelfContainerRestart) {
+    $guardScript = Join-Path $PSScriptRoot "check-self-container-guard.cjs"
+    if (Test-Path $guardScript) {
+        $guardAction = if ($Rollback) { "rollback" } elseif ($RecreateOnly) { "recreate" } else { "swap" }
+        $guardPort = if ($Mode -eq "Dev") { $devPort } else { $webPort }
+        $guardArgs = @($guardScript, "--action", $guardAction, "--target-host", $deployHost, "--target-port", $guardPort, "--target-container", $containerName)
+        & node @guardArgs
+        if ($LASTEXITCODE -eq 2) {
+            throw "Blocked by self-container guard (exit 2). Use -FrontendOnly / -HotUpdatePlugin / -HotBundle -DetachPlugins, run detached on host, or pass -AllowSelfContainerRestart explicitly."
+        }
     }
 }
 

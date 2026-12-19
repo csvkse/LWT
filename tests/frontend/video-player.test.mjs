@@ -27,6 +27,7 @@ const CORE_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/
 const PLAYBACK_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoPlayerPlayback.js', import.meta.url);
 const APPICON_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/AppIcon.js', import.meta.url);
 const GESTURES_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoPlayerGestures.js', import.meta.url);
+const VOLUME_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoPlayerVolume.js', import.meta.url);
 const CONTROLLER_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoPlayerController.js', import.meta.url);
 const WINDOW_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoPlayerWindow.js', import.meta.url);
 const AUTOHIDE_URL = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoPlayerAutoHide.js', import.meta.url);
@@ -105,8 +106,15 @@ async function loadControllerModule(options = {}) {
   const core = await load(CORE_URL, 'core');
   await core.link(() => { throw new Error('unexpected core import'); });
   await core.evaluate();
+  const volumeMod = await load(VOLUME_URL, 'volume');
+  await volumeMod.link(() => { throw new Error('unexpected volume import'); });
+  await volumeMod.evaluate();
   const gestures = await load(GESTURES_URL, 'gestures');
-  await gestures.link((s) => { if (s === './videoPlayerCore.js') return core; throw new Error(`unexpected gestures import ${s}`); });
+  await gestures.link((s) => {
+    if (s === './videoPlayerCore.js') return core;
+    if (s === './videoPlayerVolume.js') return volumeMod;
+    throw new Error(`unexpected gestures import ${s}`);
+  });
   await gestures.evaluate();
   const autoHide = await load(AUTOHIDE_URL, 'autoHide');
   await autoHide.link((s) => { if (s === 'vue') return vue; throw new Error(`unexpected autoHide import ${s}`); });
@@ -130,6 +138,7 @@ async function loadControllerModule(options = {}) {
     if (s === './videoPlayerCore.js') return core;
     if (s === './videoPlayerPlayback.js') return playback;
     if (s === './videoPlayerGestures.js') return gestures;
+    if (s === './videoPlayerVolume.js') return volumeMod;
     if (s === './videoPlayerWindow.js') return videoWindow;
     if (s === './videoPlayerAutoHide.js') return autoHide;
     if (s === '../../utils/markdown.js') return markdownMod;
@@ -809,7 +818,7 @@ test('VIDEO-17: 画面填充模式循环持久化与 Pane 绑定（含 loop/画�
   const paneSource = await readFile(PANE_URL, 'utf8');
   assert.match(paneSource, /@pointerleave="onRootLeave\(\$event\)"/);
   assert.match(paneSource, /:loop="playMode === 'loop-one'"/);
-  assert.match(paneSource, /:class="\['w-full h-full bg-surface-0', videoFitClass\]"/);
+  assert.match(paneSource, /:class="\['w-full h-full lwt-vp-video', videoFitClass\]"/);
   assert.match(paneSource, /@pointerenter="onControlsEnter\(\$event\)"/);
   assert.match(paneSource, /@pointerleave="onControlsLeave\(\$event\)"/);
 });
@@ -936,7 +945,7 @@ test('VIDEO-21: 低干扰播放环、无框控制按钮、禁止模糊滤镜与�
   assert.match(paneSource, /@pointerdown="onStagePointerDown\(\$event\)"/);
   assert.match(paneSource, /@pointerup="onStagePointerUp\(\$event\)"/);
 
-  assert.match(cssSource, /\.lwt-vp-play-ring\s*\{[\s\S]*?background: rgb\(var\(--surface-0-rgb\) \/ 0\.62\)/);
+  assert.match(cssSource, /\.lwt-vp-play-ring\s*\{[\s\S]*?background: rgb\(var\(--vp-canvas-rgb\) \/ 0\.62\)/);
   assert.match(cssSource, /\.lwt-vp-root\.is-playing \.lwt-vp-play-ring\s*\{[\s\S]*?opacity: 0/);
   assert.match(cssSource, /\.lwt-vp-root \.lwt-vp-iconbtn\s*\{[\s\S]*?background: transparent/);
   assert.doesNotMatch(cssSource, /backdrop-filter|backdrop-blur/, '视频样式禁止模糊滤镜（VIDEO-02）');

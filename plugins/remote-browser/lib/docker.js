@@ -228,6 +228,36 @@ function responseJson(response) {
   return null;
 }
 
+function probeCdpReady(port, timeoutMs = 800, httpImpl = http) {
+  const numericPort = Number(port) || 0;
+  if (!numericPort) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(Boolean(ok));
+    };
+    const req = httpImpl.request({
+      host: '127.0.0.1',
+      port: numericPort,
+      method: 'GET',
+      path: '/json/version',
+      headers: { Host: `127.0.0.1:${numericPort}`, Connection: 'close' },
+      timeout: timeoutMs
+    }, (res) => {
+      res.resume();
+      done(res.statusCode >= 200 && res.statusCode < 300);
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      done(false);
+    });
+    req.on('error', () => done(false));
+    req.end();
+  });
+}
+
 class SidecarManager {
   /**
    * @param {object} [options]
@@ -236,6 +266,10 @@ class SidecarManager {
    * @param {object} [options.config]            Static configuration fallback.
    * @param {Function} [options.getConfig]       Configuration provider (called per operation).
    * @param {Function} [options.onStateChange]   Optional state observer.
+   * @param {Function} [options.probeCdp]        Optional CDP readiness probe `(port, timeoutMs) => Promise<boolean>`.
+   * @param {number} [options.cdpReadyTimeoutMs] Max wait for CDP readiness after start/restart.
+   * @param {number} [options.cdpPollIntervalMs] Poll interval for CDP readiness wait.
+   * @param {number} [options.recoverCooldownMs] Cooldown after a failed recovery attempt.
    */
   constructor(options = {}) {
     this.socketPath = options.socketPath
@@ -247,8 +281,14 @@ class SidecarManager {
     this.config = options.config || null;
     this.getConfig = typeof options.getConfig === 'function' ? options.getConfig : null;
     this.onStateChange = typeof options.onStateChange === 'function' ? options.onStateChange : null;
+    this.probeCdp = typeof options.probeCdp === 'function' ? options.probeCdp : null;
+    this.cdpReadyTimeoutMs = Number.isFinite(options.cdpReadyTimeoutMs) ? options.cdpReadyTimeoutMs : 15000;
+    this.cdpPollIntervalMs = Number.isFinite(options.cdpPollIntervalMs) ? options.cdpPollIntervalMs : 250;
+    this.recoverCooldownMs = Number.isFinite(options.recoverCooldownMs) ? options.recoverCooldownMs : 5000;
 
     this._startPromise = null;
+    this._recoverPromise = null;
+    this._lastRecoverFailureAt = 0;
     this._idleTimer = null;
     this._state = 'stopped';
     this._lastActivityAt = 0;
@@ -505,6 +545,75 @@ class SidecarManager {
     }
   }
 
+  async _inspectImageId(imageName) {
+    if (!imageName) return null;
+    try {
+      const response = await this._docker(
+        'GET',
+        `/images/${encodeURIComponent(imageName)}/json`
+      );
+      if (response.statusCode !== 200) return null;
+      const info = responseJson(response) || {};
+      return typeof info.Id === 'string' && info.Id ? info.Id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async _clearStaleLocksViaOneOff(cfg, profileDir) {
+    const volumeName = resolveVolumeName(cfg);
+    try {
+      await this.ensureVolume(volumeName, cfg);
+      const created = await this._docker('POST', '/containers/create', {
+        Image: cfg.image,
+        Entrypoint: ['sh'],
+        Cmd: [
+          '-c',
+          'for f in SingletonLock SingletonSocket SingletonCookie; do rm -f -- "$1/$f" 2>/dev/null || true; done',
+          '_',
+          profileDir
+        ],
+        HostConfig: {
+          Binds: [`${volumeName}:${PROFILE_DATA_DIR}`],
+          NetworkMode: 'none'
+        },
+        Labels: {
+          'lwt.plugin': 'remote-browser',
+          'lwt.role': 'browser-lock-gc'
+        }
+      });
+      const containerId = (responseJson(created) || {}).Id;
+      if (![200, 201].includes(created.statusCode) || !containerId) return false;
+      try {
+        const started = await this._docker('POST', `/containers/${encodeURIComponent(containerId)}/start`);
+        if (![200, 204, 304].includes(started.statusCode)) return false;
+        const waited = await this._docker('POST', `/containers/${encodeURIComponent(containerId)}/wait`);
+        const waitJson = responseJson(waited) || {};
+        return waited.statusCode === 200 && (waitJson.StatusCode === 0 || waitJson.StatusCode === undefined);
+      } finally {
+        await this._docker('DELETE', `/containers/${encodeURIComponent(containerId)}?force=1`).catch(() => {});
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  async _waitForCdpReady(cdpPort, timeoutMs = this.cdpReadyTimeoutMs) {
+    const probe = this.probeCdp || ((port, ms) => probeCdpReady(port, ms));
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (true) {
+      if (await probe(cdpPort, 800)) return true;
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, this.cdpPollIntervalMs));
+    }
+  }
+
+  async _stopContainerGraceful(containerName) {
+    try {
+      await this._docker('POST', `/containers/${encodeURIComponent(containerName)}/stop?t=5`);
+    } catch { /* best effort before force removal or restart */ }
+  }
+
   async start(config) {
     const cfg = this._config(config);
     const endpoints = this.getEndpoints(cfg);
@@ -525,14 +634,22 @@ class SidecarManager {
     const volumeName = resolveVolumeName(cfg);
     const containerName = resolveContainerName(cfg);
     await this.ensureVolume(volumeName, cfg);
+    const targetImageId = await this._inspectImageId(cfg.image);
 
     let info = await this._inspectContainer(containerName);
     if (info) {
       const currentImage = info.Config && info.Config.Image;
+      const currentImageId = info.Image;
       const currentNetwork = info.HostConfig && info.HostConfig.NetworkMode;
-      const imageChanged = Boolean(currentImage && currentImage !== cfg.image);
+      const imageChanged = Boolean(
+        (currentImage && currentImage !== cfg.image)
+        || (targetImageId && currentImageId && currentImageId !== targetImageId)
+      );
       const networkChanged = Boolean(currentNetwork && currentNetwork !== netInfo.networkMode);
       if (imageChanged || networkChanged) {
+        if (info.State && info.State.Running) {
+          await this._stopContainerGraceful(containerName);
+        }
         const removed = await this._docker(
           'DELETE',
           `/containers/${encodeURIComponent(containerName)}?force=1`
@@ -550,14 +667,17 @@ class SidecarManager {
 
     const running = Boolean(info && info.State && info.State.Running);
     if (!running) {
+      await this._clearStaleLocksViaOneOff(cfg, resolveProfileDataDir(cfg));
       await this._startContainer(containerName);
     }
 
+    const cdpReady = await this._waitForCdpReady(endpoints.cdpPort);
     const result = {
       ok: true,
       managed: true,
       state: 'running',
       running: true,
+      cdpReady,
       containerName,
       volumeName,
       networkMode: netInfo.networkMode,
@@ -626,12 +746,14 @@ class SidecarManager {
       throw new Error(`restart: ${containerName}: ${this._errorMessage(response)}`);
     }
 
+    const cdpReady = await this._waitForCdpReady(endpoints.cdpPort);
     this.touchActivity(cfg);
     const result = {
       ok: true,
       managed: true,
       state: 'running',
       running: true,
+      cdpReady,
       containerName,
       volumeName: resolveVolumeName(cfg),
       endpoints
@@ -645,12 +767,14 @@ class SidecarManager {
     const endpoints = this.getEndpoints(cfg);
 
     if (cfg.mode === 'external') {
+      const probe = this.probeCdp || ((port, ms) => probeCdpReady(port, ms));
       return {
         ok: true,
         mode: 'external',
         managed: false,
         state: 'external',
         running: null,
+        cdpReady: await probe(endpoints.cdpPort, 800),
         endpoints
       };
     }
@@ -667,6 +791,7 @@ class SidecarManager {
         managed: true,
         state: 'unavailable',
         running: false,
+        cdpReady: false,
         containerName,
         volumeName,
         endpoints,
@@ -681,6 +806,7 @@ class SidecarManager {
         managed: true,
         state: 'not_created',
         running: false,
+        cdpReady: false,
         containerName,
         volumeName,
         endpoints
@@ -689,12 +815,15 @@ class SidecarManager {
 
     const state = (info.State && info.State.Status) || 'unknown';
     const running = Boolean(info.State && info.State.Running);
+    const probe = this.probeCdp || ((port, ms) => probeCdpReady(port, ms));
+    const cdpReady = running ? await probe(endpoints.cdpPort, 800) : false;
     return {
       ok: true,
       mode: 'managed',
       managed: true,
       state,
       running,
+      cdpReady,
       containerName,
       containerId: info.Id || null,
       volumeName,
@@ -703,6 +832,82 @@ class SidecarManager {
         : null,
       endpoints
     };
+  }
+
+  /**
+   * Recover a stopped, missing, or running-but-CDP-unresponsive sidecar.
+   * Deduplicated via single-flight and guarded by a short failure cooldown.
+   */
+  recover(config) {
+    const cfg = this._config(config);
+    if (cfg.mode === 'external') {
+      return Promise.resolve({
+        ok: true,
+        managed: false,
+        state: 'external',
+        running: null,
+        recovered: false,
+        endpoints: this.getEndpoints(cfg)
+      });
+    }
+
+    if (this._recoverPromise) return this._recoverPromise;
+    if (this._startPromise) return this._startPromise;
+    if (this._lastRecoverFailureAt && Date.now() - this._lastRecoverFailureAt < this.recoverCooldownMs) {
+      return Promise.resolve({
+        ok: false,
+        managed: true,
+        state: this._state,
+        running: this._state === 'running',
+        cdpReady: false,
+        recovered: false,
+        cooldown: true,
+        endpoints: this.getEndpoints(cfg)
+      });
+    }
+
+    let promise;
+    promise = (async () => {
+      const endpoints = this.getEndpoints(cfg);
+      const containerName = resolveContainerName(cfg);
+      const probe = this.probeCdp || ((port, ms) => probeCdpReady(port, ms));
+      const info = await this._inspectContainer(containerName).catch(() => null);
+
+      if (info && info.State && info.State.Running) {
+        if (await probe(endpoints.cdpPort, 1000)) {
+          this.touchActivity(cfg);
+          const okRes = {
+            ok: true,
+            managed: true,
+            state: 'running',
+            running: true,
+            cdpReady: true,
+            recovered: false,
+            containerName,
+            endpoints
+          };
+          this._notifyState('running', okRes);
+          return okRes;
+        }
+        await this._stopContainerGraceful(containerName);
+        await this._clearStaleLocksViaOneOff(cfg, resolveProfileDataDir(cfg));
+      }
+
+      const started = await this.start(cfg);
+      if (started.cdpReady === false) {
+        this._lastRecoverFailureAt = Date.now();
+      } else {
+        this._lastRecoverFailureAt = 0;
+      }
+      return { ...started, recovered: true };
+    })().catch((err) => {
+      this._lastRecoverFailureAt = Date.now();
+      throw err;
+    }).finally(() => {
+      if (this._recoverPromise === promise) this._recoverPromise = null;
+    });
+    this._recoverPromise = promise;
+    return promise;
   }
 
   /**
@@ -773,6 +978,7 @@ class SidecarManager {
 module.exports = {
   SidecarManager,
   dockerRequest,
+  probeCdpReady,
   resolveEnvSuffix,
   resolveContainerName,
   resolveVolumeName,

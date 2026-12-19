@@ -278,9 +278,9 @@
   min-height: 58px;
   padding: 0;
   border-radius: var(--radius-pill);
-  background: rgb(var(--surface-0-rgb) / 0.62);
-  border: 1.5px solid rgb(var(--text-primary-rgb) / 0.72);
-  color: var(--text-primary);
+  background: rgb(var(--vp-canvas-rgb, var(--n-0-rgb)) / 0.62);
+  border: 1.5px solid rgb(var(--vp-ink-rgb, var(--n-11-rgb)) / 0.78);
+  color: rgb(var(--vp-ink-rgb, var(--n-11-rgb)));
   cursor: pointer;
   transition:
     opacity var(--dur-fast) var(--ease-standard),
@@ -289,8 +289,8 @@
     border-color var(--dur-fast) var(--ease-standard);
 }
 [data-testid="file-preview-modal"] .lwt-vp-play-ring:hover {
-  background: rgb(var(--action-rgb) / 0.28);
-  border-color: var(--action-soft);
+  background: rgb(var(--action-rgb) / 0.34);
+  border-color: rgb(var(--vp-accent-ink-rgb, var(--theme-300-rgb)));
   transform: scale(1.05);
 }
 [data-testid="file-preview-modal"] .lwt-vp-play-ring:focus-visible {
@@ -317,11 +317,11 @@
   border: 0;
   background: linear-gradient(
     to top,
-    rgb(var(--surface-0-rgb) / 0.94) 0%,
-    rgb(var(--surface-0-rgb) / 0.62) 60%,
-    rgb(var(--surface-0-rgb) / 0) 100%
+    rgb(var(--vp-canvas-rgb, var(--n-0-rgb)) / 0.88) 0%,
+    rgb(var(--vp-canvas-rgb, var(--n-0-rgb)) / 0.56) 56%,
+    rgb(var(--vp-canvas-rgb, var(--n-0-rgb)) / 0) 100%
   );
-  color: var(--text-primary);
+  color: rgb(var(--vp-ink-rgb, var(--n-11-rgb)));
   transition:
     opacity var(--dur-base) var(--ease-standard),
     transform var(--dur-base) var(--ease-standard);
@@ -336,15 +336,15 @@
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text-primary);
+  color: inherit;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-standard);
 }
 [data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-iconbtn:hover {
-  background: rgb(var(--text-primary-rgb) / 0.14);
+  background: rgb(var(--vp-ink-rgb, var(--n-11-rgb)) / 0.16);
 }
 [data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-iconbtn:active {
-  background: rgb(var(--text-primary-rgb) / 0.22);
+  background: rgb(var(--vp-ink-rgb, var(--n-11-rgb)) / 0.24);
 }
 [data-testid="file-preview-modal"] .lwt-vp-root .lwt-vp-iconbtn:focus-visible {
   outline: 2px solid var(--action-focus);
