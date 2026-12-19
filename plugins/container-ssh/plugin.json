@@ -1,0 +1,174 @@
+{
+  "manifestVersion": 3,
+  "id": "container-ssh",
+  "name": "容器 SSH 服务管理",
+  "category": "System",
+  "version": "1.0.0",
+  "description": "容器内独立 OpenSSH (sshd) 管理服务：按需安装 openssh-server、持久化 Host Key、公钥鉴权管理、ssh-cli Profile 与 known_hosts 一键导出，以及 ACP-HTTP 安全隧道指引",
+  "icon": "🔑",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "container-ssh",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18103,
+    "portEnv": "PORT",
+    "portConflictPolicy": "strict",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "container-ssh-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false,
+    "volumeRefs": [
+      "cloudcli"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "容器 SSH 管理",
+    "icon": "🔑"
+  },
+  "layout": {
+    "sourceEntry": "cmd/container-ssh/main.go",
+    "targetArtifact": "container-ssh",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o container-ssh ./cmd/container-ssh",
+    "fallbackCommand": "go build -o container-ssh ./cmd/container-ssh",
+    "artifacts": [
+      "container-ssh"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "container-ssh"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "container-ssh": {
+        "description": "容器 OpenSSH 生命周期、公钥管理与 ssh-cli 远程 Agent 配置导出",
+        "operations": [
+          "status",
+          "install",
+          "config/get",
+          "config/set",
+          "start",
+          "stop",
+          "reload",
+          "keys/list",
+          "keys/add",
+          "keys/delete",
+          "export/ssh-cli"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "500m",
+      "memory": "128Mi",
+      "pids": 64
+    },
+    "requests": {
+      "cpu": "50m",
+      "memory": "16Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "customActions": [
+    {
+      "action": "status",
+      "label": "SSH 状态自检",
+      "icon": "🩺"
+    }
+  ],
+  "permissions": [
+    "network:listen",
+    "process:spawn",
+    "filesystem:read",
+    "filesystem:write"
+  ]
+}

@@ -121,6 +121,10 @@ test('Paseo WebSocket shim tunnels only the configured loopback daemon', () => {
     'wss://lwt.example/plugins/paseo/web/ws?mode=direct');
   assert.equal(new window.WebSocket('ws://127.0.0.1:6767/ws').url, 'ws://127.0.0.1:6767/ws');
   assert.equal(new window.WebSocket('wss://relay.example:18089/ws').url, 'wss://relay.example:18089/ws');
+  const shimSource = buildShimScript(18089);
+  assert.ok(shimSource.includes('lwt-paseo-ios-fix'));
+  assert.ok(shimSource.includes('font-size:16px!important'));
+  assert.ok(shimSource.includes("typeof document === 'undefined'"));
 });
 
 test('Paseo accepts same-origin upgrades and rejects cross-origin browser requests', () => {

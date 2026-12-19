@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>容器 SSH 服务管理 · container-ssh</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1115;
+      --surface: #171a21;
+      --surface2: #1f242e;
+      --border: #2c3340;
+      --text: #e6e9ef;
+      --muted: #939db0;
+      --accent: #3b82f6;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    button { cursor: pointer; font: inherit; color: var(--text); background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.danger { color: var(--err); border-color: rgba(239,68,68,.4); }
+    button.active { background: rgba(59,130,246,.2); border-color: var(--accent); color: #93c5fd; }
+    main { max-width: 1080px; margin: 0 auto; padding: 14px 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    input, select, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: inherit; }
+    textarea { min-height: 70px; resize: vertical; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; }
+    label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); }
+    .badge.ok { color: var(--ok); border-color: rgba(34,197,94,.4); }
+    .badge.warn { color: var(--warn); border-color: rgba(245,158,11,.4); }
+    .badge.err { color: var(--err); border-color: rgba(239,68,68,.4); }
+    .mono { font-family: ui-monospace, SFMono-Regular, monospace; }
+    .muted { color: var(--muted); }
+    .chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); margin-top: 6px; }
+    .chk input { width: auto; }
+    .code-wrap { position: relative; margin-top: 6px; }
+    pre.code { margin: 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; line-height: 1.5; color: #dbeafe; }
+    .copy-btn { position: absolute; top: 6px; right: 6px; padding: 2px 8px; font-size: 11px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+    th, td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
+    th { background: var(--surface2); color: var(--muted); }
+    .toast { position: fixed; right: 16px; bottom: 16px; background: var(--surface2); border: 1px solid var(--accent); padding: 8px 12px; border-radius: 6px; display: none; z-index: 99; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>🔑 容器 SSH 服务管理</span>
+      <span id="statusBadge" class="badge">连接中...</span>
+    </div>
+    <div class="tabs">
+      <button id="tabOverview" class="active" onclick="switchTab('overview')">运行状态</button>
+      <button id="tabKeys" onclick="switchTab('keys')">公钥管理</button>
+      <button id="tabConfig" onclick="switchTab('config')">配置</button>
+      <button id="tabExport" onclick="switchTab('export')">ssh-cli 导出</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="viewOverview">
+      <div class="card">
+        <div class="row">
+          <div>
+            <strong>OpenSSH 守护进程 (sshd)</strong>
+            <div id="runtimeSummary" class="muted" style="margin-top:4px">加载中...</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button id="btnInstall" onclick="installSshd()">按需安装 openssh-server</button>
+            <button class="primary" onclick="action('start')">启动</button>
+            <button onclick="action('reload')">重载</button>
+            <button class="danger" onclick="action('stop')">停止</button>
+            <button onclick="refresh()">刷新</button>
+          </div>
+        </div>
+        <div id="installBox" style="margin-top:10px;display:none">
+          <div class="muted" id="installMeta"></div>
+          <pre class="code" id="installLog" style="max-height:140px;margin-top:6px"></pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <strong>持久化 Host Keys（容器重建指纹不变）</strong>
+        <div id="hostKeysList" class="muted" style="margin-top:6px">尚未生成（首次启动 sshd 时自动生成）</div>
+      </div>
+
+      <div class="card">
+        <strong>容器内已探测到的 CLI Agent</strong>
+        <table>
+          <thead><tr><th>Agent</th><th>状态</th><th>路径</th><th>来源</th></tr></thead>
+          <tbody id="agentsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="viewKeys" style="display:none">
+      <div class="card">
+        <strong>添加 authorized_keys 公钥</strong>
+        <div class="grid" style="margin-top:8px">
+          <div>
+            <label>备注名称</label>
+            <input id="keyLabel" placeholder="例如：dev-laptop" />
+          </div>
+        </div>
+        <div style="margin-top:8px">
+          <label>OpenSSH 公钥（单行 ssh-ed25519 / ssh-rsa / ecdsa-*）</label>
+          <textarea id="keyContent" placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... user@host"></textarea>
+        </div>
+        <div style="margin-top:8px">
+          <button class="primary" onclick="addKey()">添加并同步</button>
+        </div>
+      </div>
+      <div class="card">
+        <strong>已授权公钥</strong>
+        <table>
+          <thead><tr><th>备注</th><th>类型</th><th>指纹</th><th>操作</th></tr></thead>
+          <tbody id="keysBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="viewConfig" style="display:none">
+      <div class="card">
+        <strong>隔离 sshd 配置（不修改宿主机 /etc/ssh/sshd_config）</strong>
+        <div class="grid" style="margin-top:8px">
+          <div><label>监听地址</label><input id="cfgListen" /></div>
+          <div><label>SSH 端口（建议 2222 避开宿主 22）</label><input id="cfgPort" type="number" /></div>
+          <div><label>登录用户</label><input id="cfgUser" /></div>
+          <div>
+            <label>PermitRootLogin</label>
+            <select id="cfgRoot"><option value="prohibit-password">prohibit-password (仅公钥)</option><option value="no">no</option></select>
+          </div>
+          <div><label>对外连接主机/IP</label><input id="cfgPublicHost" /></div>
+          <div><label>默认 remoteCwd</label><input id="cfgCwd" /></div>
+          <div>
+            <label>默认 remoteAgent</label>
+            <select id="cfgAgent"><option value="claude">claude</option><option value="codex">codex</option><option value="agy">agy</option><option value="custom">custom</option></select>
+          </div>
+          <div><label>ACP-HTTP 隧道端口</label><input id="cfgAcpPort" type="number" /></div>
+        </div>
+        <div style="margin-top:8px"><label>SetEnv PATH（非交互 ssh -T 查找 Agent CLI）</label><input id="cfgExtraPath" class="mono" /></div>
+        <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:6px">
+          <label class="chk"><input type="checkbox" id="cfgPassAuth" />允许密码登录（不推荐）</label>
+          <label class="chk"><input type="checkbox" id="cfgTcpFwd" />允许 TCP 转发 (ssh -N -L)</label>
+          <label class="chk"><input type="checkbox" id="cfgSftp" />启用 internal-sftp</label>
+          <label class="chk"><input type="checkbox" id="cfgSetEnv" />写入 SetEnv PATH</label>
+          <label class="chk"><input type="checkbox" id="cfgStrict" />StrictModes</label>
+          <label class="chk"><input type="checkbox" id="cfgAutoStart" />随插件自启 sshd</label>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px">
+          <button class="primary" onclick="saveConfig()">保存配置</button>
+          <button onclick="saveAndReload()">保存并重载</button>
+        </div>
+      </div>
+      <div class="card">
+        <strong>渲染预览</strong>
+        <pre class="code" id="renderedCfg"></pre>
+      </div>
+    </section>
+
+    <section id="viewExport" style="display:none">
+      <div class="card">
+        <strong>1. agent-orchestration <code>ssh-cli</code> Profile 片段</strong>
+        <div class="code-wrap"><button class="copy-btn" onclick="copyEl('expProfile')">复制</button><pre class="code" id="expProfile"></pre></div>
+      </div>
+      <div class="card">
+        <strong>2. <code>~/.ssh/config</code> 片段</strong>
+        <div class="code-wrap"><button class="copy-btn" onclick="copyEl('expSshCfg')">复制</button><pre class="code" id="expSshCfg"></pre></div>
+      </div>
+      <div class="card">
+        <strong>3. <code>~/.ssh/known_hosts</code> 指纹行</strong>
+        <div class="code-wrap"><button class="copy-btn" onclick="copyEl('expKnown')">复制</button><pre class="code" id="expKnown"></pre></div>
+      </div>
+      <div class="card">
+        <strong>4. 连通性测试 &amp; ACP-HTTP 加密隧道命令</strong>
+        <div class="code-wrap"><button class="copy-btn" onclick="copyEl('expTest')">复制</button><pre class="code" id="expTest"></pre></div>
+        <div class="code-wrap" style="margin-top:8px"><button class="copy-btn" onclick="copyEl('expTunnel')">复制</button><pre class="code" id="expTunnel"></pre></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    let currentCfg = null;
+
+    function toast(msg, isErr) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.style.borderColor = isErr ? 'var(--err)' : 'var(--accent)';
+      el.style.display = 'block';
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => el.style.display = 'none', 2800);
+    }
+
+    async function api(path, opts) {
+      const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    function switchTab(name) {
+      for (const t of ['overview', 'keys', 'config', 'export']) {
+        $('view' + t[0].toUpperCase() + t.slice(1)).style.display = t === name ? '' : 'none';
+        $('tab' + t[0].toUpperCase() + t.slice(1)).classList.toggle('active', t === name);
+      }
+      if (name === 'keys') loadKeys();
+      if (name === 'config') loadConfig();
+      if (name === 'export') loadExport();
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    async function refresh() {
+      try {
+        const d = await api('api/v1/status');
+        const rt = d.runtime;
+        currentCfg = d.config;
+        const badge = $('statusBadge');
+        if (rt.running) {
+          badge.className = 'badge ok';
+          badge.textContent = `运行中 · PID ${rt.pid} · :${d.config.port}`;
+        } else if (rt.sshdInstalled) {
+          badge.className = 'badge warn';
+          badge.textContent = '已安装未启动';
+        } else {
+          badge.className = 'badge err';
+          badge.textContent = '未安装 sshd';
+        }
+        $('btnInstall').style.display = rt.sshdInstalled ? 'none' : '';
+        $('runtimeSummary').textContent = `包管理器: ${rt.packageManager} · sshd: ${rt.sshdPath || '缺失'} · timeout: ${rt.timeoutPath || '缺失'} · 公钥数: ${d.keys}${rt.lastError ? ' · 最近错误: ' + rt.lastError : ''}`;
+
+        const job = rt.installJob || {};
+        if (job.state && job.state !== 'idle') {
+          $('installBox').style.display = '';
+          $('installMeta').textContent = `安装任务 ${job.id} (${job.manager}): ${job.state}${job.error ? ' - ' + job.error : ''}`;
+          $('installLog').textContent = (job.logTail || []).join('\n');
+          if (job.state === 'running') setTimeout(refresh, 1500);
+        } else {
+          $('installBox').style.display = 'none';
+        }
+
+        const hks = rt.hostKeys || [];
+        $('hostKeysList').innerHTML = hks.length
+          ? hks.map(k => `<div class="mono" style="margin-bottom:4px"><span class="badge ok">${esc(k.algorithm)}</span> ${esc(k.fingerprint)}</div>`).join('')
+          : '尚未生成（首次启动 sshd 时自动生成）';
+
+        $('agentsBody').innerHTML = (rt.detectedAgents || []).map(a =>
+          `<tr><td class="mono">${esc(a.name)}</td><td>${a.found ? '<span class="badge ok">可用</span>' : '<span class="badge">缺失</span>'}</td><td class="mono">${esc(a.path || '-')}</td><td>${esc(a.source || '-')}</td></tr>`
+        ).join('');
+      } catch (e) {
+        $('statusBadge').className = 'badge err';
+        $('statusBadge').textContent = '离线';
+        toast(e.message, true);
+      }
+    }
+
+    async function installSshd() {
+      try {
+        await api('api/v1/install', { method: 'POST' });
+        toast('已启动按需安装任务');
+        setTimeout(refresh, 600);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function action(act) {
+      try {
+        await api('api/v1/' + act, { method: 'POST' });
+        toast('已执行 ' + act);
+        refresh();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function loadKeys() {
+      try {
+        const d = await api('api/v1/keys');
+        const rows = d.keys || [];
+        $('keysBody').innerHTML = rows.length
+          ? rows.map(k => `<tr><td>${esc(k.label)}</td><td class="mono">${esc(k.keyType)}</td><td class="mono">${esc(k.fingerprint)}</td><td><button class="danger" onclick="delKey('${esc(k.id)}')">删除</button></td></tr>`).join('')
+          : '<tr><td colspan="4" class="muted">暂无公钥</td></tr>';
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function addKey() {
+      try {
+        await api('api/v1/keys', { method: 'POST', body: JSON.stringify({ label: $('keyLabel').value, publicKey: $('keyContent').value }) });
+        $('keyLabel').value = '';
+        $('keyContent').value = '';
+        toast('已添加并同步 authorized_keys');
+        loadKeys();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function delKey(id) {
+      try {
+        await api('api/v1/keys/' + encodeURIComponent(id), { method: 'DELETE' });
+        toast('已删除');
+        loadKeys();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function loadConfig() {
+      try {
+        const d = await api('api/v1/config');
+        const c = d.config;
+        $('cfgListen').value = c.listenAddress;
+        $('cfgPort').value = c.port;
+        $('cfgUser').value = c.loginUser;
+        $('cfgRoot').value = c.allowRootLogin;
+        $('cfgPublicHost').value = c.publicHost;
+        $('cfgCwd').value = c.defaultRemoteCwd;
+        $('cfgAgent').value = c.defaultRemoteAgent;
+        $('cfgAcpPort').value = c.acpTunnelPort;
+        $('cfgExtraPath').value = c.extraPath;
+        $('cfgPassAuth').checked = !!c.allowPasswordAuth;
+        $('cfgTcpFwd').checked = !!c.allowTcpForwarding;
+        $('cfgSftp').checked = !!c.enableSftp;
+        $('cfgSetEnv').checked = !!c.enableSetEnvPath;
+        $('cfgStrict').checked = !!c.strictModes;
+        $('cfgAutoStart').checked = !!c.autoStartSshd;
+        $('renderedCfg').textContent = d.rendered || '';
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function readCfgForm() {
+      return {
+        listenAddress: $('cfgListen').value,
+        port: Number($('cfgPort').value),
+        loginUser: $('cfgUser').value,
+        allowRootLogin: $('cfgRoot').value,
+        publicHost: $('cfgPublicHost').value,
+        defaultRemoteCwd: $('cfgCwd').value,
+        defaultRemoteAgent: $('cfgAgent').value,
+        acpTunnelPort: Number($('cfgAcpPort').value),
+        extraPath: $('cfgExtraPath').value,
+        allowPasswordAuth: $('cfgPassAuth').checked,
+        allowTcpForwarding: $('cfgTcpFwd').checked,
+        enableSftp: $('cfgSftp').checked,
+        enableSetEnvPath: $('cfgSetEnv').checked,
+        strictModes: $('cfgStrict').checked,
+        autoStartSshd: $('cfgAutoStart').checked
+      };
+    }
+
+    async function saveConfig() {
+      try {
+        const d = await api('api/v1/config', { method: 'PUT', body: JSON.stringify(readCfgForm()) });
+        $('renderedCfg').textContent = d.rendered || '';
+        toast('配置已保存');
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function saveAndReload() {
+      await saveConfig();
+      await action('reload');
+    }
+
+    async function loadExport() {
+      try {
+        const d = await api('api/v1/export/ssh-cli');
+        const ex = d.export;
+        $('expProfile').textContent = JSON.stringify(ex.sshCliProfile, null, 2);
+        $('expSshCfg').textContent = ex.sshConfigSnippet || '';
+        $('expKnown').textContent = (ex.knownHostsLines || []).join('\n') || '# 请先启动 sshd 生成持久化 Host Key';
+        $('expTest').textContent = ex.testCommand || '';
+        $('expTunnel').textContent = ex.tunnelCommand || '';
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function copyEl(id) {
+      navigator.clipboard?.writeText($(id).textContent).then(() => toast('已复制'));
+    }
+
+    refresh();
+  </script>
+</body>
+</html>

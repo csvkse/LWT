@@ -1126,6 +1126,153 @@
           "expectNotContains": "MISSING_EXTRA_PORTS:"
         }
       ]
+    },
+    {
+      "id": "CSSH-01",
+      "module": "plugins.container-ssh.runtime",
+      "title": "容器 SSH 服务插件回环控制面监听、进程存活与 sshd 运行态",
+      "runner": "container-check",
+      "requiresPlugin": "container-ssh",
+      "steps": [
+        {
+          "name": "核验 18103 仅回环监听",
+          "command": "docker exec {{CONTAINER}} sh -c \"ss -tln | grep 18103 | grep -v '127.0.0.1:18103' | grep -q . && echo CSSH_BAD_NON_LOOPBACK || echo CSSH_LOOPBACK_ONLY\"",
+          "expectContains": "CSSH_LOOPBACK_ONLY"
+        },
+        {
+          "name": "核验 container-ssh 进程存活",
+          "command": "docker exec {{CONTAINER}} sh -c \"ps -ef | grep -q '[c]ontainer-ssh' && echo CSSH_PROCESS_ALIVE || echo CSSH_PROCESS_MISSING\"",
+          "expectContains": "CSSH_PROCESS_ALIVE"
+        },
+        {
+          "name": "核验内部 /health 返回 200",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18103/health",
+          "expectContains": "200"
+        },
+        {
+          "name": "负例：无内部密钥访问 /api/v1/status 返回 401",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18103/api/v1/status",
+          "expectContains": "401"
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "CSSH-02",
+      "module": "plugins.container-ssh.ingress",
+      "title": "容器 SSH 插件 Ingress 鉴权边界、控制台资产与 ssh-cli 导出",
+      "runner": "http-probe",
+      "requiresPlugin": "container-ssh",
+      "steps": [
+        {
+          "name": "负例：未认证访问 /plugins/container-ssh/_control/api/v1/status 返回 401",
+          "method": "GET",
+          "path": "/plugins/container-ssh/_control/api/v1/status",
+          "auth": false,
+          "expectStatus": 401
+        },
+        {
+          "name": "管理员会话访问 /plugins/container-ssh/_control/api/v1/status 返回 200",
+          "method": "GET",
+          "path": "/plugins/container-ssh/_control/api/v1/status",
+          "auth": true,
+          "expectStatus": 200
+        },
+        {
+          "name": "ssh-cli 导出端点返回 adapter ssh-cli 与 StrictHostKeyChecking",
+          "method": "GET",
+          "path": "/plugins/container-ssh/_control/api/v1/export/ssh-cli",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "ssh-cli"
+        },
+        {
+          "name": "控制台首页返回 200",
+          "method": "GET",
+          "path": "/plugins/container-ssh/",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "container-ssh"
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "ACP-01",
+      "module": "plugins.acp-http.runtime",
+      "title": "ACP-HTTP 插件回环监听、进程存活与直连 Bearer 鉴权边界",
+      "runner": "container-check",
+      "requiresPlugin": "acp-http",
+      "steps": [
+        {
+          "name": "核验 18104 仅回环监听",
+          "command": "docker exec {{CONTAINER}} sh -c \"ss -tln | grep 18104 | grep -v '127.0.0.1:18104' | grep -q . && echo ACP_BAD_NON_LOOPBACK || echo ACP_LOOPBACK_ONLY\"",
+          "expectContains": "ACP_LOOPBACK_ONLY"
+        },
+        {
+          "name": "核验 acp-http 进程存活",
+          "command": "docker exec {{CONTAINER}} sh -c \"ps -ef | grep -q '[a]cp-http' && echo ACP_PROCESS_ALIVE || echo ACP_PROCESS_MISSING\"",
+          "expectContains": "ACP_PROCESS_ALIVE"
+        },
+        {
+          "name": "核验内部 /health 返回 200",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18104/health",
+          "expectContains": "200"
+        },
+        {
+          "name": "负例：直连 POST /acp 无 Bearer Token 返回 401",
+          "command": "docker exec {{CONTAINER}} curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}' http://127.0.0.1:18104/acp",
+          "expectContains": "401"
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "ACP-02",
+      "module": "plugins.acp-http.ingress",
+      "title": "ACP-HTTP 插件 Ingress bearer_token 策略、控制台与导出契约",
+      "runner": "http-probe",
+      "requiresPlugin": "acp-http",
+      "steps": [
+        {
+          "name": "负例：POST /plugins/acp-http/acp 无 Bearer 返回 401",
+          "method": "POST",
+          "path": "/plugins/acp-http/acp",
+          "auth": false,
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+          },
+          "expectStatus": 401
+        },
+        {
+          "name": "管理员会话访问 /plugins/acp-http/_control/api/v1/status 返回 200",
+          "method": "GET",
+          "path": "/plugins/acp-http/_control/api/v1/status",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "cli-direct"
+        },
+        {
+          "name": "acp-http 导出端点返回直连与 Ingress 双 Profile",
+          "method": "GET",
+          "path": "/plugins/acp-http/_control/api/v1/export/acp-http",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "directProfile"
+        },
+        {
+          "name": "控制台首页返回 200",
+          "method": "GET",
+          "path": "/plugins/acp-http/",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "acp-http"
+        }
+      ],
+      "cleanup": []
     }
   ]
 }

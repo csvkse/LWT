@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ACP-HTTP 远程 Agent 服务 · acp-http</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1115;
+      --surface: #171a21;
+      --surface2: #1f242e;
+      --border: #2c3340;
+      --text: #e6e9ef;
+      --muted: #939db0;
+      --accent: #3b82f6;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    button { cursor: pointer; font: inherit; color: var(--text); background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.danger { color: var(--err); border-color: rgba(239,68,68,.4); }
+    button.active { background: rgba(59,130,246,.2); border-color: var(--accent); color: #93c5fd; }
+    main { max-width: 1080px; margin: 0 auto; padding: 14px 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    input, select, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: inherit; }
+    textarea { min-height: 180px; resize: vertical; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; }
+    label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); }
+    .badge.ok { color: var(--ok); border-color: rgba(34,197,94,.4); }
+    .badge.warn { color: var(--warn); border-color: rgba(245,158,11,.4); }
+    .badge.err { color: var(--err); border-color: rgba(239,68,68,.4); }
+    .mono { font-family: ui-monospace, SFMono-Regular, monospace; }
+    .muted { color: var(--muted); }
+    .code-wrap { position: relative; margin-top: 6px; }
+    pre.code { margin: 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; line-height: 1.5; color: #dbeafe; }
+    .copy-btn { position: absolute; top: 6px; right: 6px; padding: 2px 8px; font-size: 11px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+    th, td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
+    th { background: var(--surface2); color: var(--muted); }
+    .toast { position: fixed; right: 16px; bottom: 16px; background: var(--surface2); border: 1px solid var(--accent); padding: 8px 12px; border-radius: 6px; display: none; z-index: 99; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>🔌 ACP-HTTP 远程 Agent 服务</span>
+      <span id="statusBadge" class="badge">连接中...</span>
+    </div>
+    <div class="tabs">
+      <button id="tabOverview" class="active" onclick="switchTab('overview')">概览与后端</button>
+      <button id="tabConfig" onclick="switchTab('config')">配置</button>
+      <button id="tabExport" onclick="switchTab('export')">acp-http 导出</button>
+      <button id="tabAudit" onclick="switchTab('audit')">审计日志</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="viewOverview">
+      <div class="card">
+        <div class="row">
+          <div>
+            <strong>直连 / SSH 隧道 Bearer Token</strong>
+            <div id="tokenInfo" class="muted mono" style="margin-top:4px">加载中...</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="danger" onclick="rotateToken()">轮换 Token</button>
+            <button onclick="refresh()">刷新</button>
+          </div>
+        </div>
+        <div id="newTokenWrap" style="display:none;margin-top:10px">
+          <div class="muted" style="color:var(--warn)">新 Token 仅此次展示，请立即复制保存（已写入 0600 secrets.json）：</div>
+          <div class="code-wrap"><button class="copy-btn" onclick="copyEl('newTokenVal')">复制</button><pre class="code" id="newTokenVal"></pre></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <strong>已声明 Agent 后端与只读边界</strong>
+        <table>
+          <thead><tr><th>ID</th><th>后端模式</th><th>类型</th><th>二进制</th><th>只读约束</th><th>状态</th></tr></thead>
+          <tbody id="agentsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="viewConfig" style="display:none">
+      <div class="card">
+        <strong>配置 JSON（含 allowedRoots 工作区白名单与双后端 Agent 列表）</strong>
+        <div class="grid" style="margin-top:8px;margin-bottom:8px">
+          <div><label>默认 Agent</label><input id="cfgDefaultAgent" /></div>
+          <div><label>超时秒数</label><input id="cfgTimeout" type="number" /></div>
+          <div><label>默认 remoteCwd</label><input id="cfgCwd" /></div>
+          <div><label>authEnv 名称</label><input id="cfgAuthEnv" /></div>
+        </div>
+        <label>allowedRoots（每行一个绝对路径，越界 cwd 一律拒绝）</label>
+        <textarea id="cfgRoots" style="min-height:68px;margin-bottom:8px"></textarea>
+        <label>agents 定义 (JSON 数组)</label>
+        <textarea id="cfgAgents"></textarea>
+        <div style="margin-top:10px">
+          <button class="primary" onclick="saveConfig()">保存配置</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="viewExport" style="display:none">
+      <div class="card">
+        <strong>方案 1：SSH 隧道直连 Profile（推荐，无需 allowInsecureHttp）</strong>
+        <div class="code-wrap"><button class="copy-btn" onclick="copyEl('expTunnel')">复制</button><pre class="code" id="expTunnel"></pre></div>
+        <div class="code-wrap" style="margin-top:8px"><button class="copy-btn" onclick="copyEl('expDirect')">复制</button><pre class="code" id="expDirect"></pre></div>
+        <div id="expEnvHint" class="muted" style="margin-top:6px"></div>
+      </div>
+      <div class="card">
+        <strong>方案 2：经 LWT Ingress HTTPS 转发 Profile（走网关 bearer_token 策略）</strong>
+        <div class="code-wrap"><button class="copy-btn" onclick="copyEl('expIngress')">复制</button><pre class="code" id="expIngress"></pre></div>
+      </div>
+    </section>
+
+    <section id="viewAudit" style="display:none">
+      <div class="card">
+        <div class="row"><strong>最近调用审计（已脱敏）</strong><button onclick="loadAudit()">刷新</button></div>
+        <table>
+          <thead><tr><th>时间</th><th>动作</th><th>Agent</th><th>模式</th><th>耗时</th><th>结果</th><th>详情</th></tr></thead>
+          <tbody id="auditBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    let currentCfg = null;
+
+    function toast(msg, isErr) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.style.borderColor = isErr ? 'var(--err)' : 'var(--accent)';
+      el.style.display = 'block';
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => el.style.display = 'none', 2800);
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    async function api(path, opts) {
+      const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    function switchTab(name) {
+      for (const t of ['overview', 'config', 'export', 'audit']) {
+        $('view' + t[0].toUpperCase() + t.slice(1)).style.display = t === name ? '' : 'none';
+        $('tab' + t[0].toUpperCase() + t.slice(1)).classList.toggle('active', t === name);
+      }
+      if (name === 'config') loadConfig();
+      if (name === 'export') loadExport();
+      if (name === 'audit') loadAudit();
+    }
+
+    async function refresh() {
+      try {
+        const d = await api('api/v1/status');
+        currentCfg = d.config;
+        const badge = $('statusBadge');
+        badge.className = 'badge ok';
+        badge.textContent = `运行中 · 活跃任务 ${d.activeRuns}`;
+        $('tokenInfo').textContent = `预览: ${d.tokenPreview || '未生成'} · 轮换时间: ${d.tokenRotated || '-'}`;
+        $('agentsBody').innerHTML = (d.agents || []).map(a =>
+          `<tr>
+            <td class="mono">${esc(a.id)}</td>
+            <td class="mono">${esc(a.backend)}</td>
+            <td class="mono">${esc(a.kind)}</td>
+            <td class="mono">${a.found ? esc(a.resolvedPath) : '<span class="muted">未安装</span>'}</td>
+            <td>${a.readOnlyEnforced ? '<span class="badge ok">强制</span>' : '<span class="badge warn">不保证</span>'} <span class="muted">${esc(a.readOnlyRationale)}</span></td>
+            <td>${a.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">禁用</span>'}</td>
+          </tr>`
+        ).join('');
+      } catch (e) {
+        $('statusBadge').className = 'badge err';
+        $('statusBadge').textContent = '离线';
+        toast(e.message, true);
+      }
+    }
+
+    async function rotateToken() {
+      try {
+        const d = await api('api/v1/token/rotate', { method: 'POST' });
+        $('newTokenWrap').style.display = '';
+        $('newTokenVal').textContent = d.bearerToken;
+        toast('Token 已轮换');
+        refresh();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function loadConfig() {
+      try {
+        const d = await api('api/v1/config');
+        const c = d.config;
+        currentCfg = c;
+        $('cfgDefaultAgent').value = c.defaultAgent || '';
+        $('cfgTimeout').value = c.requestTimeoutSeconds || 300;
+        $('cfgCwd').value = c.defaultRemoteCwd || '';
+        $('cfgAuthEnv').value = c.authEnvName || 'LWT_ACP_TOKEN';
+        $('cfgRoots').value = (c.allowedRoots || []).join('\n');
+        $('cfgAgents').value = JSON.stringify(c.agents || [], null, 2);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function saveConfig() {
+      try {
+        const agents = JSON.parse($('cfgAgents').value);
+        const roots = $('cfgRoots').value.split('\n').map(x => x.trim()).filter(Boolean);
+        await api('api/v1/config', {
+          method: 'PUT',
+          body: JSON.stringify({
+            ...currentCfg,
+            defaultAgent: $('cfgDefaultAgent').value.trim(),
+            requestTimeoutSeconds: Number($('cfgTimeout').value),
+            defaultRemoteCwd: $('cfgCwd').value.trim(),
+            authEnvName: $('cfgAuthEnv').value.trim(),
+            allowedRoots: roots,
+            agents
+          })
+        });
+        toast('配置已保存');
+        refresh();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function loadExport() {
+      try {
+        const d = await api('api/v1/export/acp-http');
+        const ex = d.export;
+        $('expTunnel').textContent = ex.tunnelCommand || '';
+        $('expDirect').textContent = JSON.stringify(ex.directProfile, null, 2);
+        $('expIngress').textContent = JSON.stringify(ex.ingressProfile, null, 2);
+        $('expEnvHint').textContent = ex.envHint || '';
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function loadAudit() {
+      try {
+        const d = await api('api/v1/audit');
+        const rows = (d.audit || []).slice().reverse();
+        $('auditBody').innerHTML = rows.length
+          ? rows.map(a => `<tr><td class="mono">${esc(a.at)}</td><td>${esc(a.action)}</td><td class="mono">${esc(a.agent || '-')}</td><td>${esc(a.mode || '-')}</td><td>${a.durationMs ? a.durationMs + 'ms' : '-'}</td><td>${a.success ? '<span class="badge ok">OK</span>' : '<span class="badge err">ERR</span>'}</td><td>${esc(a.detail)}</td></tr>`).join('')
+          : '<tr><td colspan="7" class="muted">暂无记录</td></tr>';
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function copyEl(id) {
+      navigator.clipboard?.writeText($(id).textContent).then(() => toast('已复制'));
+    }
+
+    refresh();
+  </script>
+</body>
+</html>

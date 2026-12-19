@@ -154,8 +154,12 @@ public sealed record IngressRewriteConfig
 
 public sealed record IngressSecurityConfig
 {
-    public string Auth { get; init; } = "inherit"; // "inherit" | "platform_session" | "secret_token" | "none"
+    public string Auth { get; init; } = "inherit"; // "inherit" | "platform_session" | "secret_token" | "bearer_token" | "none"
     public string TokenHeader { get; init; } = "X-LWT-Token";
+    /// <summary>可选请求头令牌前缀（如 <c>"Bearer "</c>）；配置后提取器会校验并剥离该前缀。</summary>
+    public string? TokenPrefix { get; init; }
+    /// <summary>在 <c>secret_token</c> 模式下是否额外接受 <c>Authorization: Bearer &lt;token&gt;</c>。</summary>
+    public bool AllowBearerAuth { get; init; }
     public string? TokenQuery { get; init; } = "token";
     public string? TokenSubprotocolPrefix { get; init; } = "lwt-token.";
     public string? SecretValue { get; init; }

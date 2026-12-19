@@ -279,4 +279,50 @@ test('HTML contains MCP probe-all button, tool modal, and row tool controls', ()
   assert.ok(html.includes('id="btn-refresh-mcp"'));
   assert.ok(html.includes('refreshMcpWithFeedback'));
   assert.ok(html.includes('refreshAgentsWithFeedback'));
+  assert.doesNotMatch(script, /addEventListener\(\s*'click'\s*,\s*\(\)\s*=>\s*load(?:Mcp|Agents)\(/, 'refresh/probe buttons must not bypass busy-feedback wrappers');
+});
+
+test('refreshAgentsWithFeedback and refreshMcpWithFeedback restore button state on errors', async () => {
+  const nodes = new Map([
+    ['btn-refresh-agents', makeFakeElement('btn-refresh-agents')],
+    ['btn-refresh-mcp', makeFakeElement('btn-refresh-mcp')],
+  ]);
+  nodes.get('btn-refresh-agents').innerHTML = '↻ 刷新探测';
+  nodes.get('btn-refresh-mcp').innerHTML = '↻ 刷新探测';
+  const toasts = [];
+  const indicators = [];
+
+  const source = [
+    extractFunction('setButtonBusy'),
+    'let refreshAgentsBusy = false;',
+    extractFunction('refreshAgentsWithFeedback'),
+    'let refreshMcpBusy = false;',
+    extractFunction('refreshMcpWithFeedback'),
+  ].join('\n\n');
+
+  const ctx = {
+    esc,
+    state: { agentsCatalog: [] },
+    $: (id) => nodes.get(id) || makeFakeElement(id),
+    setTabIndicator: (tab, text) => indicators.push({ tab, text }),
+    toast: (msg, kind) => toasts.push({ msg, kind }),
+    loadAgents: async () => { throw new Error('probe timeout'); },
+    loadMcp: async () => ({ ok: false, error: 'backend offline' }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(source, ctx);
+
+  await ctx.refreshAgentsWithFeedback();
+  assert.equal(nodes.get('btn-refresh-agents').disabled, false);
+  assert.equal(nodes.get('btn-refresh-agents').innerHTML, '↻ 刷新探测');
+  assert.deepEqual(indicators.at(-1), { tab: 'agents', text: '' });
+  assert.equal(toasts.at(-1).kind, 'err');
+  assert.match(toasts.at(-1).msg, /probe timeout/);
+
+  await ctx.refreshMcpWithFeedback();
+  assert.equal(nodes.get('btn-refresh-mcp').disabled, false);
+  assert.equal(nodes.get('btn-refresh-mcp').innerHTML, '↻ 刷新探测');
+  assert.deepEqual(indicators.at(-1), { tab: 'mcp', text: '' });
+  assert.equal(toasts.at(-1).kind, 'err');
+  assert.match(toasts.at(-1).msg, /backend offline/);
 });

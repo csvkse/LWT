@@ -1,0 +1,195 @@
+{
+  "manifestVersion": 3,
+  "id": "acp-http",
+  "name": "ACP-HTTP 远程 Agent 服务",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "零依赖 Go 原生 ACP Streamable HTTP/SSE 桥接服务：兼容 agent-orchestration acp-http 适配器，提供 CLI 直驱（真只读约束）与可选 stdio-ACP 子进程桥接双后端",
+  "icon": "🔌",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "acp-http",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18104,
+    "portEnv": "PORT",
+    "portConflictPolicy": "strict",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "acp-http-rpc",
+        "purpose": "api",
+        "match": {
+          "path": "/acp",
+          "pathType": "Exact",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": false
+        },
+        "security": {
+          "auth": "bearer_token"
+        },
+        "transport": {
+          "mode": "sse",
+          "bufferPolicy": "unbuffered"
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      },
+      {
+        "name": "acp-http-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false,
+    "volumeRefs": [
+      "cloudcli"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "ACP-HTTP 控制台",
+    "icon": "🔌"
+  },
+  "layout": {
+    "sourceEntry": "cmd/acp-http/main.go",
+    "targetArtifact": "acp-http",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o acp-http ./cmd/acp-http",
+    "fallbackCommand": "go build -o acp-http ./cmd/acp-http",
+    "artifacts": [
+      "acp-http"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "acp-http"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "acp-http": {
+        "description": "ACP Streamable HTTP/SSE 远程 Agent 桥接（CLI 直驱 + 可选 stdio-ACP）",
+        "operations": [
+          "acp",
+          "status",
+          "config/get",
+          "config/set",
+          "token/rotate",
+          "export/acp-http"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "256Mi",
+      "pids": 128
+    },
+    "requests": {
+      "cpu": "50m",
+      "memory": "24Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "customActions": [
+    {
+      "action": "status",
+      "label": "ACP 诊断",
+      "icon": "🩺"
+    }
+  ],
+  "permissions": [
+    "network:listen",
+    "process:spawn",
+    "filesystem:read",
+    "filesystem:write"
+  ]
+}

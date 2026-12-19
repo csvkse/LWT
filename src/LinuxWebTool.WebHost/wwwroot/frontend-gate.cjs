@@ -1434,6 +1434,14 @@ console.log('✅ FE-BREADCRUMB-PATH-GUARD：面包屑防双斜杠、路径规范
   if (!/data-dock-collapsed/.test(dockSrc) || !/data-dock-edge/.test(dockSrc)) {
     failGuard('FE-DOCK-COLLAPSE-GUARD', 'FloatingActionDock.js 必须保留 data-dock-collapsed / data-dock-edge 贴边收起契约');
   }
+  const vvSrc = fs.readFileSync(path.join(gateAppRoot, 'composables/useVisualViewport.js'), 'utf8');
+  const wbHostSrc = fs.readFileSync(path.join(gateAppRoot, 'components/WorkbenchTrayHost.js'), 'utf8');
+  if (!/window\.visualViewport/.test(vvSrc)
+      || !/removeEventListener\('resize'/.test(vvSrc)
+      || !/useVisualViewport\(\)/.test(wbHostSrc)
+      || !/vp\.keyboardOpen/.test(wbHostSrc)) {
+    failGuard('FE-IFRAME-VISUAL-VIEWPORT-GUARD', 'useVisualViewport.js 必须监听并清理 visualViewport 事件，且 WorkbenchTrayHost.js 须按 vp.keyboardOpen 调整 iframe 槽位高度，防止 iOS 软键盘弹起时光标错位');
+  }
   const paletteSrc = fs.readFileSync(path.join(gateAppRoot, 'components/CommandPalette.js'), 'utf8');
   if (!/data-scroll-lock="true"/.test(paletteSrc) || /(?:pt|max-h)-\[\d+vh\]/.test(paletteSrc) || !/no-scrollbar/.test(paletteSrc)) {
     failGuard('FE-CMD-PALETTE-GUARD', 'CommandPalette.js 必须声明 data-scroll-lock="true"、使用 dvh 而非 vh、并隐藏移动端滚动条 (no-scrollbar)');
@@ -1497,5 +1505,61 @@ console.log('✅ FE-BREADCRUMB-PATH-GUARD：面包屑防双斜杠、路径规范
   }
 }
 console.log('✅ FE-SE3-SCROLL-AND-TRAY-GUARD：SE3 滚动锁、无 100vw 溢出、工具条防拥挤、悬浮坞贴边收起与托盘防嵌套滚动门禁通过');
+
+// FE-FILES-COPY-PATH-GUARD：文件管理器双端一键复制路径入口 + 禁止绕过 copyToClipboard（确保 HTTP 环境兜底）
+{
+  const filesViewFile = path.join(gateAppRoot, 'views', 'FilesView.js');
+  const copyBtnFile = path.join(gateAppRoot, 'components', 'files', 'CopyPathButton.js');
+  const crumbSheetFile = path.join(gateAppRoot, 'components', 'files', 'MobileBreadcrumbSheet.js');
+  const filesCompDir = path.join(gateAppRoot, 'components', 'files');
+
+  if (!fs.existsSync(copyBtnFile)) {
+    failGuard('FE-FILES-COPY-PATH-GUARD', '缺少 components/files/CopyPathButton.js 通用复制路径按钮组件');
+  } else {
+    const copyBtnSrc = fs.readFileSync(copyBtnFile, 'utf8');
+    if (!copyBtnSrc.includes('copyToClipboard') || !copyBtnSrc.includes('clearTimeout(timer)')
+      || !copyBtnSrc.includes("copied ? 'check' : 'copy'") || !copyBtnSrc.includes('aria-label="复制当前路径"')) {
+      failGuard('FE-FILES-COPY-PATH-GUARD', 'CopyPathButton.js 必须复用 copyToClipboard、提供 check/copy 反馈、声明 aria-label 并在卸载时清理 timer');
+    }
+  }
+
+  const filesViewSrc = fs.readFileSync(filesViewFile, 'utf8');
+  if (!filesViewSrc.includes('CopyPathButton')
+    || !filesViewSrc.includes('test-id="files-copy-path"')
+    || !filesViewSrc.includes('test-id="files-copy-path-mobile"')) {
+    failGuard('FE-FILES-COPY-PATH-GUARD', 'FilesView.js 必须同时在桌面端面包屑栏与移动端工具区接入 CopyPathButton');
+  }
+
+  if (fs.existsSync(crumbSheetFile)) {
+    const crumbSrc = fs.readFileSync(crumbSheetFile, 'utf8');
+    if (!crumbSrc.includes('data-testid="breadcrumb-copy-path"') || !crumbSrc.includes('copyToClipboard')) {
+      failGuard('FE-FILES-COPY-PATH-GUARD', 'MobileBreadcrumbSheet.js 必须保留 breadcrumb-copy-path 按钮并复用 copyToClipboard');
+    }
+  }
+
+  const clipboardAuditFiles = [filesViewFile];
+  if (fs.existsSync(filesCompDir)) {
+    for (const name of fs.readdirSync(filesCompDir)) {
+      if (name.endsWith('.js')) clipboardAuditFiles.push(path.join(filesCompDir, name));
+    }
+  }
+  for (const file of clipboardAuditFiles) {
+    const src = fs.readFileSync(file, 'utf8');
+    if (/navigator\.clipboard\.writeText\s*\(/.test(src)) {
+      failGuard('FE-FILES-COPY-PATH-GUARD', `${path.relative(gateAppRoot, file)} 禁止直接调用 navigator.clipboard.writeText（HTTP 局域网地址会静默失效），请改用 utils/markdown.js 的 copyToClipboard`);
+    }
+  }
+
+  const copyPathTest = path.resolve(__dirname, '../../../tests/frontend/files-copy-path.test.mjs');
+  const copyPathResult = spawnSync(process.execPath, ['--test', copyPathTest], {
+    encoding: 'utf8', timeout: 20000, windowsHide: true,
+  });
+  if (copyPathResult.error || copyPathResult.status !== 0) {
+    console.error('[FE-FILES-COPY-PATH-GUARD] 文件管理器复制路径行为门禁失败');
+    console.error(copyPathResult.stdout || copyPathResult.stderr || copyPathResult.error?.message);
+    process.exit(1);
+  }
+}
+console.log('✅ FE-FILES-COPY-PATH-GUARD：文件管理器双端复制路径入口与 HTTP 剪贴板兜底门禁通过');
 
 console.log('✅ 前端架构门禁通过');
