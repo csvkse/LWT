@@ -62,15 +62,18 @@ test('SETTINGS-SSE-01: streamPost parses SSE event/data frames and always target
   } finally { config.setActiveNodeRoute(null); }
 });
 
-test('SETTINGS-SSE-02: settings route, navigation and four panel modules are wired', async () => {
+test('SETTINGS-SSE-02: settings route, navigation and five panel modules are wired', async () => {
   const root = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/', import.meta.url);
-  const [router, nav, view, agent, update, security, general] = await Promise.all([
+  const [router, nav, view, agent, update, security, general, shortcuts] = await Promise.all([
     'router/index.js', 'utils/navGroups.js', 'views/SettingsView.js', 'components/settings/SettingsAgentTab.js',
-    'components/system/SelfUpdateCard.js', 'components/settings/SettingsSecurityTab.js', 'components/settings/SettingsGeneralTab.js',
+    'components/system/SelfUpdateCard.js', 'components/settings/SettingsSecurityTab.js',
+    'components/settings/SettingsGeneralTab.js', 'components/settings/SettingsShortcutsTab.js',
   ].map(path => readFile(new URL(path, root), 'utf8')));
   assert.match(router, /path: '\/settings'.*name: 'settings'.*SettingsView\.js/);
   assert.match(nav, /path: '\/settings', label: '系统设置'/);
   assert.match(nav, /'\/settings'/);
-  for (const source of [agent, update, security, general]) assert.match(source, /export default defineComponent/);
-  assert.match(view, /agent[\s\S]*update[\s\S]*security[\s\S]*general/);
+  for (const source of [agent, update, security, general, shortcuts]) assert.match(source, /export default defineComponent/);
+  assert.match(view, /agent[\s\S]*update[\s\S]*security[\s\S]*general[\s\S]*shortcuts/);
+  assert.doesNotMatch(view, /data-settings-quick=/);
+  assert.match(security, /return\s*\{[^}]*\brouter\b[^}]*\}/);
 });

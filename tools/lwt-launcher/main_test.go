@@ -360,7 +360,7 @@ func TestImageBuildIDChangeArchivesOverride(t *testing.T) {
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("expected one override archive, got %v (err=%v)", matches, err)
 	}
-	if _, err := os.Stat(filepath.Join(matches[0], "current")); err != nil {
+	if _, err := os.Lstat(filepath.Join(matches[0], "current")); err != nil {
 		t.Fatalf("archived current missing in %s: %v", matches[0], err)
 	}
 	last, err := os.ReadFile(filepath.Join(rt.runtimeDir, "last-image-build-id"))

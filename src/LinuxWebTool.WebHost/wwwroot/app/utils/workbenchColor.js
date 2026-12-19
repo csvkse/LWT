@@ -207,7 +207,64 @@ export function extractDominantColor(doc, win) {
   return best;
 }
 
-function derivePalette({ surface, accent, light }) {
+function isOpaqueColor(raw) {
+  return Boolean(parseCssColor(raw));
+}
+
+/**
+ * Extract the actual workspace surface (background) color without letting
+ * bright text foregrounds or saturated buttons hijack the toolbar background.
+ */
+export function extractSurfaceColor(doc, win) {
+  if (!doc) return null;
+  const view = win || doc.defaultView || null;
+  const getStyle = (el) => {
+    if (!el) return null;
+    try {
+      if (view && typeof view.getComputedStyle === 'function') return view.getComputedStyle(el);
+      if (typeof getComputedStyle === 'function') return getComputedStyle(el);
+    } catch { /* ignore */ }
+    return null;
+  };
+  try {
+    const meta = doc.querySelector?.("meta[name='theme-color']");
+    const metaColor = meta ? parseCssColor(meta.getAttribute('content')) : null;
+    if (metaColor) return metaColor;
+
+    // Prefer the page's own header/banner background so the outer toolbar blends seamlessly.
+    const topBar = doc.querySelector?.('header, [role="banner"], nav');
+    if (topBar) {
+      const topStyle = getStyle(topBar);
+      const topBg = topStyle ? parseCssColor(topStyle.backgroundColor) : null;
+      if (topBg && isOpaqueColor(topStyle.backgroundColor)) return topBg;
+    }
+
+    // Fall back to explicit body / documentElement background (no dark-luminance penalty!).
+    const bodyBg = doc.body ? parseCssColor(getStyle(doc.body)?.backgroundColor) : null;
+    if (bodyBg) return bodyBg;
+    const rootStyle = getStyle(doc.documentElement);
+    const rootBg = rootStyle ? parseCssColor(rootStyle.backgroundColor) : null;
+    if (rootBg) return rootBg;
+
+    for (const name of ['--surface-0', '--surface-1', '--bg', '--background', '--panel']) {
+      const value = rootStyle?.getPropertyValue?.(name);
+      const parsed = value ? parseCssColor(value) : null;
+      if (parsed) return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function extractWorkbenchColors(doc, win) {
+  const surface = extractSurfaceColor(doc, win);
+  const accent = extractDominantColor(doc, win);
+  if (!surface && !accent) return null;
+  return { surface, accent };
+}
+
+function derivePalette({ surface, accent, light, blendSurfaceLift = 0.05 }) {
   const base = surface.map(clampByte);
   const desiredFg = light ? rgb(12, 22, 34) : rgb(244, 248, 255);
   const fgPrimary = ensureContrast(desiredFg, base, 7);
@@ -223,10 +280,10 @@ function derivePalette({ surface, accent, light }) {
   return {
     light,
     surface: base,
-    surface1: mixRgb(base, rgb(255, 255, 255), 0.05),
-    surface2: mixRgb(base, rgb(255, 255, 255), 0.09),
-    surface3: mixRgb(base, rgb(255, 255, 255), 0.14),
-    surface4: mixRgb(base, rgb(255, 255, 255), 0.19),
+    surface1: blendSurfaceLift > 0 ? mixRgb(base, light ? rgb(0, 0, 0) : rgb(255, 255, 255), blendSurfaceLift) : base,
+    surface2: mixRgb(base, light ? rgb(0, 0, 0) : rgb(255, 255, 255), 0.08),
+    surface3: mixRgb(base, light ? rgb(0, 0, 0) : rgb(255, 255, 255), 0.13),
+    surface4: mixRgb(base, light ? rgb(0, 0, 0) : rgb(255, 255, 255), 0.18),
     fgPrimary,
     fgSecondary,
     fgMuted,
@@ -250,6 +307,33 @@ export function buildWorkbenchPalette(preset, sampledColor) {
   const entry = PRESET_MAP.get(key);
   if (!entry || key === 'neutral') return null;
   if (key === 'follow') {
+    if (sampledColor && typeof sampledColor === 'object' && !Array.isArray(sampledColor)) {
+      const surface = parseCssColor(sampledColor.surface);
+      const accent = parseCssColor(sampledColor.accent);
+      if (surface) {
+        const light = relativeLuminance(surface) > 0.55;
+        return derivePalette({
+          light,
+          surface,
+          accent: accent || (light ? rgb(37, 99, 235) : rgb(56, 189, 248)),
+          blendSurfaceLift: 0,
+        });
+      }
+      if (!accent) return null;
+      const lum = relativeLuminance(accent);
+      if (lum > 0.55) {
+        return derivePalette({
+          light: true,
+          surface: mixRgb(accent, rgb(255, 255, 255), 0.80),
+          accent: mixRgb(accent, rgb(12, 30, 48), 0.2),
+        });
+      }
+      return derivePalette({
+        light: false,
+        surface: mixRgb(accent, rgb(8, 13, 22), 0.72),
+        accent,
+      });
+    }
     const source = parseCssColor(sampledColor);
     if (!source) return null;
     const lum = relativeLuminance(source);
@@ -337,7 +421,7 @@ export function watchWorkbenchColor(iframe, options = {}) {
   const sample = () => {
     if (disposed) return;
     try {
-      if (typeof onColor === 'function') onColor(extractDominantColor(doc, view));
+      if (typeof onColor === 'function') onColor(extractWorkbenchColors(doc, view));
     } catch { /* 提取失败静默退回中性 */ }
   };
   const schedule = () => {

@@ -65,7 +65,8 @@ const DEFAULTS = {
   maxProxySessions: 3,
   idleTimeoutMinutes: 30,
   debugMode: false,
-  debugTtlMinutes: 60
+  debugTtlMinutes: 60,
+  unrestrictedDebugMode: false
 };
 
 const SECRET_FIELDS = ['bridgeToken', 'encryptionKey'];
@@ -76,6 +77,7 @@ const DEFAULT_FINGERPRINT_PRESET = {
   userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   secChUa: '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
   acceptLanguage: 'zh-CN,zh;q=0.9,en;q=0.8',
+  locale: 'zh-CN',
   timezone: 'Asia/Shanghai',
   viewport: '1440x900',
   antiAutomationFlags: true,
@@ -88,6 +90,7 @@ const SITE_DEFAULTS = {
   entryUrl: '',
   authority: '',
   channel: 'proxy',
+  proxyEngine: 'builtin',
   persistence: 'ephemeral',
   egressMode: 'public-only',
   allowedResourceHosts: [],
@@ -97,6 +100,7 @@ const SITE_DEFAULTS = {
 };
 
 const CHANNELS = new Set(['proxy', 'browser']);
+const PROXY_ENGINES = new Set(['builtin', 'rammerhead']);
 const PERSISTENCE_MODES = new Set(['ephemeral', 'persistent']);
 const EGRESS_MODES = new Set(['internal-allow', 'public-only']);
 const ISOLATION_MODES = new Set(['port_l1_5', 'domain_l2']);
@@ -294,10 +298,11 @@ function sanitizeConfig(input) {
     riskNoticeAckVersion: typeof merged.riskNoticeAckVersion === 'string'
       ? merged.riskNoticeAckVersion.trim().slice(0, 64)
       : DEFAULTS.riskNoticeAckVersion,
-    maxProxySessions: parseInteger(merged.maxProxySessions, DEFAULTS.maxProxySessions, 1, 32),
+    maxProxySessions: parseInteger(merged.maxProxySessions, DEFAULTS.maxProxySessions, 1, 64),
     idleTimeoutMinutes: parseInteger(merged.idleTimeoutMinutes, DEFAULTS.idleTimeoutMinutes, 0, 1440),
     debugMode: parseBoolean(merged.debugMode, DEFAULTS.debugMode),
-    debugTtlMinutes: parseInteger(merged.debugTtlMinutes, DEFAULTS.debugTtlMinutes, 1, 1440)
+    debugTtlMinutes: parseInteger(merged.debugTtlMinutes, DEFAULTS.debugTtlMinutes, 0, 1440),
+    unrestrictedDebugMode: parseBoolean(merged.unrestrictedDebugMode, DEFAULTS.unrestrictedDebugMode)
   };
   for (const field of SECRET_FIELDS) delete next[field];
   return next;
@@ -407,6 +412,7 @@ function normalizeSite(input) {
   }
 
   const channel = CHANNELS.has(input.channel) ? input.channel : SITE_DEFAULTS.channel;
+  const proxyEngine = PROXY_ENGINES.has(input.proxyEngine) ? input.proxyEngine : SITE_DEFAULTS.proxyEngine;
   const persistence = PERSISTENCE_MODES.has(input.persistence) ? input.persistence : SITE_DEFAULTS.persistence;
   const egressMode = EGRESS_MODES.has(input.egressMode) ? input.egressMode : SITE_DEFAULTS.egressMode;
 
@@ -447,6 +453,7 @@ function normalizeSite(input) {
     entryUrl: parsed.toString(),
     authority,
     channel,
+    proxyEngine,
     persistence,
     egressMode,
     allowedResourceHosts,
@@ -463,13 +470,48 @@ function loadSites() {
   for (const item of list) {
     try {
       out.push(normalizeSite(item));
-    } catch { /* skip malformed entries */ }
+    } catch { /* skip malformed entries; raw invalid entries backed up on write */ }
   }
   return out;
 }
 
+function loadSiteIssues() {
+  const raw = readJson(sitesPath(), []);
+  if (!Array.isArray(raw)) return [{ index: -1, error: 'sites.json is not an array' }];
+  const issues = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    try {
+      normalizeSite(raw[i]);
+    } catch (err) {
+      issues.push({
+        index: i,
+        siteId: raw[i] && typeof raw[i].siteId === 'string' ? raw[i].siteId : '',
+        error: err && err.message ? err.message : 'invalid site entry'
+      });
+    }
+  }
+  return issues;
+}
+
+function backupMalformedFileIfNeeded(file, validator) {
+  if (!fs.existsSync(file)) return;
+  const raw = readJson(file, null);
+  if (!Array.isArray(raw)) return;
+  const hasInvalid = raw.some((item) => {
+    try { validator(item); return false; } catch { return true; }
+  });
+  if (hasInvalid) {
+    try {
+      const backup = `${file}.invalid.${Date.now()}.bak`;
+      fs.copyFileSync(file, backup);
+      try { fs.chmodSync(backup, 0o600); } catch { /* best effort */ }
+    } catch { /* best effort */ }
+  }
+}
+
 function saveSites(sites) {
   const normalized = (Array.isArray(sites) ? sites : []).map(normalizeSite);
+  backupMalformedFileIfNeeded(sitesPath(), normalizeSite);
   writeJsonAtomic(sitesPath(), normalized, 0o600);
   return normalized;
 }
@@ -500,6 +542,12 @@ function deleteSite(siteId) {
 
 const PRESET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+function inferLocaleFromAcceptLanguage(acceptLanguage) {
+  if (typeof acceptLanguage !== 'string' || !acceptLanguage.trim()) return '';
+  const first = acceptLanguage.split(',')[0].split(';')[0].trim();
+  return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(first) ? first : '';
+}
+
 function normalizePreset(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('preset must be an object');
@@ -509,12 +557,16 @@ function normalizePreset(input) {
   const base = presetId === DEFAULT_FINGERPRINT_PRESET.presetId
     ? DEFAULT_FINGERPRINT_PRESET
     : { ...DEFAULT_FINGERPRINT_PRESET, presetId, name: presetId };
+  const acceptLanguage = parseString(input.acceptLanguage, base.acceptLanguage, 256);
+  const explicitLocale = typeof input.locale === 'string' ? input.locale.trim().slice(0, 32) : '';
+  const locale = explicitLocale || inferLocaleFromAcceptLanguage(acceptLanguage) || base.locale || '';
   return {
     presetId,
     name: parseString(input.name, base.name, 128),
     userAgent: parseString(input.userAgent, base.userAgent, 512),
     secChUa: typeof input.secChUa === 'string' ? input.secChUa.trim().slice(0, 512) : base.secChUa,
-    acceptLanguage: parseString(input.acceptLanguage, base.acceptLanguage, 256),
+    acceptLanguage,
+    locale,
     timezone: parseString(input.timezone, base.timezone, 64),
     viewport: parseString(input.viewport, base.viewport, 32),
     antiAutomationFlags: input.antiAutomationFlags === undefined
@@ -600,15 +652,49 @@ function decodeEncryptionKey(value) {
   }
 }
 
+function hasEncryptedSessionFiles() {
+  const root = path.join(getVolumeDir(), 'storage', 'sessions');
+  try {
+    if (!fs.existsSync(root)) return false;
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (fs.existsSync(path.join(root, entry.name, 'state.enc'))) return true;
+    }
+  } catch { /* best effort */ }
+  return false;
+}
+
 function loadSecrets() {
   const file = secretsPath();
-  const stored = readJson(file, {});
+  const existed = fs.existsSync(file);
+  let stored = {};
+  let parseFailed = false;
+  if (existed) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) stored = parsed;
+      else parseFailed = true;
+    } catch {
+      parseFailed = true;
+    }
+  }
   let changed = false;
+  const keyValid = Boolean(decodeEncryptionKey(stored.encryptionKey));
+  if (!keyValid && (parseFailed || existed) && hasEncryptedSessionFiles()) {
+    throw new Error('encryption_key_corrupt: secrets.json encryptionKey is invalid while encrypted session state exists; refusing to regenerate and orphan existing state');
+  }
+  if (parseFailed && existed) {
+    try {
+      const backup = `${file}.corrupt.${Date.now()}.bak`;
+      fs.copyFileSync(file, backup);
+      try { fs.chmodSync(backup, 0o600); } catch { /* best effort */ }
+    } catch { /* best effort */ }
+  }
   if (typeof stored.bridgeToken !== 'string' || !stored.bridgeToken.trim()) {
     stored.bridgeToken = crypto.randomBytes(24).toString('hex');
     changed = true;
   }
-  if (!decodeEncryptionKey(stored.encryptionKey)) {
+  if (!keyValid) {
     stored.encryptionKey = generateEncryptionKey();
     changed = true;
   }
@@ -663,6 +749,7 @@ module.exports = {
   SITE_DEFAULTS,
   DEFAULT_FINGERPRINT_PRESET,
   CHANNELS,
+  PROXY_ENGINES,
   PERSISTENCE_MODES,
   EGRESS_MODES,
   ISOLATION_MODES,
@@ -682,10 +769,12 @@ module.exports = {
   normalizeSiteId,
   normalizeSite,
   loadSites,
+  loadSiteIssues,
   saveSites,
   getSite,
   upsertSite,
   deleteSite,
+  inferLocaleFromAcceptLanguage,
   normalizePreset,
   loadPresets,
   savePresets,
@@ -696,5 +785,6 @@ module.exports = {
   saveSecrets,
   getEncryptionKeyBuffer,
   decodeEncryptionKey,
+  writeJsonAtomic,
   publicView
 };

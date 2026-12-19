@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   WORKBENCH_COLOR_PRESETS, DEFAULT_COLOR_PRESET, parseCssColor, contrastRatio,
-  extractDominantColor, buildWorkbenchPalette, paletteToCssVars, watchWorkbenchColor,
+  extractDominantColor, extractSurfaceColor, extractWorkbenchColors,
+  buildWorkbenchPalette, paletteToCssVars, watchWorkbenchColor,
 } from '../../src/LinuxWebTool.WebHost/wwwroot/app/utils/workbenchColor.js';
 
 test('COLOR-01: 预设包含默认跟随与其它色彩搭配，默认值为 follow', () => {
@@ -118,4 +119,29 @@ test('COLOR-07: 同源监听在 DOM/主题变化时防抖更新并正确清理',
   assert.equal(colors.length, 2, '连续变化应合并为一次更新');
   state.cleanup();
   assert.equal(observed.disconnected, true);
+});
+
+test('COLOR-08: 深色工作区 (#070b14) 含浅色文字与高饱和按钮时，工具条底色严格跟随深色背景', () => {
+  const styles = new Map();
+  const root = {};
+  const body = {};
+  const button = {};
+  styles.set(root, { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(226, 232, 240)', getPropertyValue: () => '' });
+  styles.set(body, { backgroundColor: 'rgb(7, 11, 20)', color: 'rgb(226, 232, 240)' });
+  styles.set(button, { backgroundColor: 'rgb(56, 189, 248)', color: 'rgb(226, 232, 240)' });
+  const doc = {
+    documentElement: root,
+    body,
+    querySelector: () => null,
+    querySelectorAll: () => [button],
+  };
+  const win = { getComputedStyle: (el) => styles.get(el) };
+  assert.deepEqual(extractSurfaceColor(doc, win), [7, 11, 20]);
+  const sampled = extractWorkbenchColors(doc, win);
+  const palette = buildWorkbenchPalette('follow', sampled);
+  assert.equal(palette.light, false, '深色背景不能被亮色按钮误判为浅色模式');
+  assert.deepEqual(palette.surface, [7, 11, 20]);
+  assert.deepEqual(palette.surface1, [7, 11, 20], '工具条底色应直接与工作区一致');
+  assert.ok(contrastRatio(palette.fgPrimary, palette.surface1) >= 4.5);
+  assert.ok(contrastRatio(palette.action, palette.surface1) >= 4.5);
 });

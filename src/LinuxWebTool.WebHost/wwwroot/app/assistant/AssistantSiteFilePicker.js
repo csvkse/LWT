@@ -2,7 +2,7 @@
 import { computed, defineComponent, ref, watch } from 'vue';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
-import { buildFileBreadcrumbs } from '../utils/filePaths.js';
+import { buildFileBreadcrumbs, shouldShowBreadcrumbSeparator } from '../utils/filePaths.js';
 import { formatBytes } from './AssistantAttachmentCore.js';
 import AppIcon from '../components/AppIcon.js';
 
@@ -145,7 +145,7 @@ export default defineComponent({
     return {
       currentPath, entries, loading, error, notice, keyword, manualPath, dirReadOnly,
       breadcrumbs, filtered, canGoUp, quickPaths,
-      close, goCrumb, goUp, openDir, pickQuick, submitManual, refresh, iconOf, pickEntry, formatBytes,
+      close, goCrumb, goUp, openDir, pickQuick, submitManual, refresh, iconOf, pickEntry, formatBytes, shouldShowBreadcrumbSeparator,
     };
   },
   template: `
@@ -171,7 +171,7 @@ export default defineComponent({
               <button type="button" class="btn btn-xs shrink-0" :disabled="!canGoUp || loading" aria-label="返回上级目录" @click="goUp()"><AppIcon name="arrowUp" :size="13" /><span class="ml-1">上级</span></button>
               <div class="flex items-center gap-1 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5" aria-label="路径面包屑">
                 <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path">
-                  <span v-if="index > 0" class="text-fg-muted shrink-0">/</span>
+                  <span v-if="shouldShowBreadcrumbSeparator(breadcrumbs, index)" class="text-fg-muted shrink-0">/</span>
                   <button type="button" class="text-xs whitespace-nowrap shrink-0 hover:text-action-soft" :class="index === breadcrumbs.length - 1 ? 'text-fg-primary font-medium' : 'text-fg-secondary'" @click="goCrumb(crumb)">{{ crumb.name }}</button>
                 </template>
               </div>

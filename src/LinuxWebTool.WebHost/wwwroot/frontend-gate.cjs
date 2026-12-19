@@ -39,6 +39,9 @@
  *  FE-MOBILE-FIXED-BOTTOM-STACK .terminal-keybar bottom 必须计入 --tabbar-height，且 foundations.css 声明 data-scroll-lock 滚动锁
  *  FE-NAV-MOBILE-UI-GUARDS 上述四条桌面/移动端导航与布局门禁的行为验证（tests/frontend/navigation-and-mobile-ui-gates.test.mjs）
  *  FE-OVERFLOW-CLIP-GUARD 插件宽网格 minmax 防窄屏溢出、卡片/键值断字、主应用表格横向滚动与抽屉头部内边距门禁（tests/frontend/overflow-and-clip-guard.test.mjs）
+ *  FE-FLICKER-GUARD   图片切图双缓冲、延迟加载提示与列表刷新防抖动门禁
+ *  FE-DND-FLICKER-GUARD 拖拽提示横幅必须为 fixed/absolute + pointer-events-none（禁文档流插入推挤目标导致 60Hz 闪烁），dragleave 必须校验子元素穿越并去重状态，目录树需自动滚动选中节点并兼容 dirsOnly/hasSubdirs
+ *  FE-BREADCRUMB-PATH-GUARD 路径面包屑禁止无条件渲染 "/" 分隔符或对 buildFileBreadcrumbs 结果仅判 index>0（防 "/ /" 双斜杠），且选择器路径栏不得在头部重复展示 currentPath
  *  FE-SCROLLBAR-STABILITY CSS 核心样式必须声明 scrollbar-gutter: stable 与 overflow-y: scroll 锁定视口槽位，根治长列表加载横向跳动
  *  FE-CROSS-MODULE-NAVIGATION 跨模块导航适配器与路径/聚焦解耦门禁（文件/目录解构、聚焦提取、事务 Nonce 与多环境分发）
  *  FE-TOKEN-ONLY   视图中禁止裸 Hex 色值与 9/10/11px 极小字号，必须使用设计令牌
@@ -1289,5 +1292,93 @@ if (flickerGuardResult.error || flickerGuardResult.status !== 0) {
   process.exit(1);
 }
 console.log('✅ FE-FLICKER-GUARD：图片切图双缓冲、延迟加载提示与列表刷新防抖动门禁通过');
+
+// FE-WS-REMOTE-AUTH：防止新增/修改 WebSocket 入口漏传远程代理鉴权 token（导致远程节点模式 401）
+const gateAppRoot = path.join(__dirname, 'app');
+const configSource = fs.readFileSync(path.join(gateAppRoot, 'config.js'), 'utf8');
+const wsHelperMatch = configSource.match(/export const buildActiveNodeWsUrl\s*=\s*\(([^)]*)\)/);
+if (!wsHelperMatch || !/\btoken\b/.test(wsHelperMatch[1])) {
+  console.error('[FE-WS-REMOTE-AUTH] config.js buildActiveNodeWsUrl 必须支持 token 参数以通过远程代理鉴权');
+  process.exit(1);
+}
+const wsDefMatches = [...configSource.matchAll(/\bws:\s*\(([^)]*)\)\s*=>([^\n]*buildActiveNodeWsUrl\([^\n]*)/g)];
+for (const m of wsDefMatches) {
+  if (!/\btoken\b/.test(m[1]) || !(/token/.test(m[2]))) {
+    console.error(`[FE-WS-REMOTE-AUTH] WS URL 构造器缺少 token 透传: ${m[0].slice(0, 120)}`);
+    process.exit(1);
+  }
+}
+const terminalViewSource = fs.readFileSync(path.join(gateAppRoot, 'views/TerminalView.js'), 'utf8');
+if (!/API\.terminal\.ws\([^)]*auth\.token/.test(terminalViewSource)) {
+  console.error('[FE-WS-REMOTE-AUTH] TerminalView.js 调用 API.terminal.ws 必须传入 auth.token');
+  process.exit(1);
+}
+console.log('✅ FE-WS-REMOTE-AUTH：远程代理 WebSocket 鉴权 token 透传门禁通过');
+
+// FE-DRAWER-SHRINK-GUARD：防止受限高度 Flex 抽屉内横滚工具条缺 shrink-0 被压扁裁切边框
+const appLayoutSource = fs.readFileSync(path.join(gateAppRoot, 'components/AppLayout.js'), 'utf8');
+if (!/max-h-\[85dvh\] overflow-hidden flex flex-col/.test(appLayoutSource)
+    || !/flex-1 min-h-0 overflow-y-auto overscroll-contain/.test(appLayoutSource)) {
+  console.error('[FE-DRAWER-SHRINK-GUARD] AppLayout.js 移动端抽屉必须隔离滚动容器（外层 overflow-hidden，内层 flex-1 min-h-0 overflow-y-auto）');
+  process.exit(1);
+}
+if (!/<div v-else class="shrink-0 rounded-lg border border-line-subtle\/40 bg-surface-1\/50 overflow-hidden">/.test(appLayoutSource)
+    || !/<div class="shrink-0 mt-1 pt-2 border-t border-line-subtle\/50 flex flex-col gap-1">/.test(appLayoutSource)
+    || !/<router-link\s+v-if="group\.isDirect"\s+:to="group\.path"\s+class="shrink-0 /.test(appLayoutSource)) {
+  console.error('[FE-DRAWER-SHRINK-GUARD] AppLayout.js 移动端抽屉纵向滚动列表的直接子项（直达入口 / 分组卡片 / 底部账号区）必须全部声明 shrink-0，防止展开长分组时把其他分组压扁裁切');
+  process.exit(1);
+}
+const drawerNodeBarSource = fs.readFileSync(path.join(gateAppRoot, 'components/MobileDrawerNodeBar.js'), 'utf8');
+if (!/class="shrink-0 [^"]*" data-testid="drawer-node-switcher"/.test(drawerNodeBarSource)) {
+  console.error('[FE-DRAWER-SHRINK-GUARD] MobileDrawerNodeBar.js 根节点必须声明 shrink-0 防止被纵向 Flex 压缩裁切边框');
+  process.exit(1);
+}
+console.log('✅ FE-DRAWER-SHRINK-GUARD：移动端抽屉固定头与防边框裁切门禁通过');
+
+// FE-DND-FLICKER-GUARD：全仓扫描拖拽提示横幅须脱离文档流 + pointer-events-none，并执行拖拽防闪烁与目录树行为门禁
+{
+  const scanDirs = [path.join(gateAppRoot, 'views'), path.join(gateAppRoot, 'components')];
+  const walkJs = (dir, out = []) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkJs(full, out);
+      else if (entry.name.endsWith('.js')) out.push(full);
+    }
+    return out;
+  };
+  for (const dir of scanDirs) {
+    for (const file of walkJs(dir)) {
+      const src = fs.readFileSync(file, 'utf8');
+      const banners = src.match(/<div\b[^>]*(?:data-testid="[^"]*drag-banner[^"]*"|v-if="[^"]*dragBanner[^"]*")[^>]*>/gi) || [];
+      for (const tag of banners) {
+        if (!/\b(?:fixed|absolute)\b/.test(tag) || !/\bpointer-events-none\b/.test(tag)) {
+          console.error(`[FE-DND-FLICKER-GUARD] ${path.relative(__dirname, file)} 拖拽提示横幅必须声明 fixed/absolute 与 pointer-events-none，防止推挤目标导致拖拽闪烁: ${tag.slice(0, 140)}`);
+          process.exit(1);
+        }
+      }
+    }
+  }
+  const dndTests = path.resolve(__dirname, '../../../tests/frontend/directory-tree-and-dnd.test.mjs');
+  const dndResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', dndTests], {
+    encoding: 'utf8', timeout: 30000, windowsHide: true,
+  });
+  if (dndResult.error || dndResult.status !== 0) {
+    console.error('[FE-DND-FLICKER-GUARD] 文件拖拽防闪烁与目录树行为门禁失败');
+    console.error(dndResult.stdout || dndResult.stderr || dndResult.error?.message);
+    process.exit(1);
+  }
+}
+console.log('✅ FE-DND-FLICKER-GUARD：拖拽提示零位移浮层、dragleave 防误清与目录树契约门禁通过');
+
+const breadcrumbPathTests = path.resolve(__dirname, '../../../tests/frontend/breadcrumb-path-guard.test.mjs');
+const breadcrumbPathResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', breadcrumbPathTests], {
+  encoding: 'utf8', timeout: 30000, windowsHide: true,
+});
+if (breadcrumbPathResult.error || breadcrumbPathResult.status !== 0) {
+  console.error('[FE-BREADCRUMB-PATH-GUARD] 面包屑分隔符与路径规范化门禁失败');
+  console.error(breadcrumbPathResult.stdout || breadcrumbPathResult.stderr || breadcrumbPathResult.error?.message);
+  process.exit(1);
+}
+console.log('✅ FE-BREADCRUMB-PATH-GUARD：面包屑防双斜杠、路径规范化与选择器交互契约门禁通过');
 
 console.log('✅ 前端架构门禁通过');

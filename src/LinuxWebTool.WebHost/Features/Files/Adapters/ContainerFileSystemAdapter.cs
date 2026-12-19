@@ -64,7 +64,10 @@ public sealed class ContainerFileSystemAdapter(
         return (true, null);
     }
 
-    public async Task<IResult> ListAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+    public Task<IResult> ListAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+        => ListAsync(path, httpContext, dirsOnly: false, ct);
+
+    public async Task<IResult> ListAsync(string path, HttpContext httpContext, bool dirsOnly, CancellationToken ct = default)
     {
         if (!TryNormalize(path, out var normalized, out var failure)) return failure!;
 
@@ -111,11 +114,13 @@ public sealed class ContainerFileSystemAdapter(
                 return Results.Json(new MessageResponse(result.Error ?? "读取挂载目录超时"),
                     statusCode: result.Busy ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status504GatewayTimeout);
             }
-            var smbEntries = result.Entries.Select(e => new FileEntryResponse(
-                e.Name, Join(normalized, e.Name), e.IsDirectory, e.IsDirectory ? 0 : e.Size, e.Modified,
-                e.IsDirectory ? string.Empty : Path.GetExtension(e.Name), !e.IsDirectory && IsTextExtension(e.Name),
-                IsSymlink: false
-            )).ToList();
+            var smbEntries = result.Entries
+                .Where(e => !dirsOnly || e.IsDirectory)
+                .Select(e => new FileEntryResponse(
+                    e.Name, Join(normalized, e.Name), e.IsDirectory, e.IsDirectory ? 0 : e.Size, e.Modified,
+                    e.IsDirectory ? string.Empty : Path.GetExtension(e.Name), !e.IsDirectory && IsTextExtension(e.Name),
+                    IsSymlink: false, HasSubdirs: null
+                )).ToList();
             return Results.Ok(new FileListResponse(normalized, Parent(normalized), Name(normalized), normalized == "/", smbEntries, false, TargetId, ReadOnlyMountDetector.IsReadOnlyPath(normalized)));
         }
 
@@ -134,7 +139,7 @@ public sealed class ContainerFileSystemAdapter(
         List<FileEntryResponse> entries;
         try
         {
-            entries = BuildEntries(normalized, ct);
+            entries = BuildEntries(normalized, dirsOnly, ct);
         }
         catch (UnauthorizedAccessException)
         {
@@ -909,12 +914,28 @@ public sealed class ContainerFileSystemAdapter(
     }
 
 
-    private static List<FileEntryResponse> BuildEntries(string normalized, CancellationToken ct = default)
+    internal static bool? ProbeHasSubdirs(string physicalDir)
+    {
+        try
+        {
+            using var enumerator = Directory.EnumerateDirectories(physicalDir).GetEnumerator();
+            return enumerator.MoveNext();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static List<FileEntryResponse> BuildEntries(string normalized, bool dirsOnly = false, CancellationToken ct = default)
     {
         var dirInfo = new DirectoryInfo(normalized);
         var entries = new List<FileEntryResponse>();
         var scanned = 0;
-        foreach (var info in dirInfo.EnumerateFileSystemInfos())
+        IEnumerable<FileSystemInfo> source = dirsOnly
+            ? dirInfo.EnumerateDirectories()
+            : dirInfo.EnumerateFileSystemInfos();
+        foreach (var info in source)
         {
             if ((scanned++ & 255) == 0) ct.ThrowIfCancellationRequested();
             var name = info.Name;
@@ -935,7 +956,7 @@ public sealed class ContainerFileSystemAdapter(
             catch { modified = DateTime.UtcNow; }
 
             entries.Add(isDirectory
-                ? new FileEntryResponse(name, Join(normalized, name), true, 0, modified, "", false, isSymlink)
+                ? new FileEntryResponse(name, Join(normalized, name), true, 0, modified, "", false, isSymlink, dirsOnly ? ProbeHasSubdirs(info.FullName) : null)
                 : new FileEntryResponse(name, Join(normalized, name), false, size, modified, Path.GetExtension(name), IsTextExtension(name), isSymlink));
         }
         entries.Sort(static (a, b) =>
@@ -1006,6 +1027,39 @@ public sealed class ContainerFileSystemAdapter(
             if (!System.IO.File.Exists(target) && !Directory.Exists(target)) return target;
         }
         throw new IOException("重名文件过多，无法生成唯一文件名");
+    }
+
+    public async Task<IResult> GetPropertiesAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!TryNormalize(path, out var normalized, out var failure)) return failure!;
+        var (allowed, reason) = await CheckFileAccessAsync(normalized, isWrite: false, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(reason ?? "无权限访问该路径"), statusCode: StatusCodes.Status403Forbidden);
+        var isSmb = OperatingSystem.IsLinux() && mountHealth.GetSmbMountRoot(normalized) is not null;
+        return FilePropertiesService.GetProperties(normalized, normalized, TargetId, string.Empty, ReadOnlyMountDetector.IsReadOnlyPath(normalized), skipDeepStats: isSmb);
+    }
+
+    public async Task<IResult> CalcDirectorySizeAsync(FileCalcSizeRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!TryNormalize(request.Path, out var normalized, out var failure)) return failure!;
+        var (allowed, reason) = await CheckFileAccessAsync(normalized, isWrite: false, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(reason ?? "无权限访问该路径"), statusCode: StatusCodes.Status403Forbidden);
+        return FilePropertiesService.CalculateDirectorySize(normalized, normalized, request.FollowSymlinks, request.SameFileSystem, ct);
+    }
+
+    public async Task<IResult> CalcChecksumAsync(FileChecksumRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!TryNormalize(request.Path, out var normalized, out var failure)) return failure!;
+        var (allowed, reason) = await CheckFileAccessAsync(normalized, isWrite: false, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(reason ?? "无权限访问该路径"), statusCode: StatusCodes.Status403Forbidden);
+        return await FilePropertiesService.CalculateChecksumAsync(normalized, normalized, request.Algorithm, ct);
+    }
+
+    public async Task<IResult> SetPermissionsAsync(FilePermissionsRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        if (!TryNormalize(request.Path, out var normalized, out var failure)) return failure!;
+        var (allowed, reason) = await CheckFileAccessAsync(normalized, isWrite: true, httpContext);
+        if (!allowed) return Results.Json(new MessageResponse(reason ?? "无权限修改该路径"), statusCode: StatusCodes.Status403Forbidden);
+        return FilePropertiesService.SetPermissions(normalized, normalized, string.Empty, request);
     }
 
     public static bool TryNormalize(string input, out string path, out IResult? failure)

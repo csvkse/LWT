@@ -130,7 +130,7 @@ export default defineComponent({
 
     return {
       schema, analysis, loading, separatorHint, rawOpen, fieldValue,
-      isPrimary, enabledCount,
+      primaryKeys, isPrimary, enabledCount,
       onFieldInput, onCheckboxChange, onRawInput, onRawToggle, resetDefaults,
     };
   },

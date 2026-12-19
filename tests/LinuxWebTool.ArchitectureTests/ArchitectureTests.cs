@@ -3108,4 +3108,64 @@ public class ArchitectureTests
         Assert.True(offenders.Length == 0,
             "仓库不得追踪 *.exe（Windows PE 产物会触发杀软误报），请 git rm --cached 并加入 .gitignore: " + string.Join(", ", offenders));
     }
+
+    [Fact]
+    public void LinuxArch091_禁止业务代码裸用进程Cwd或ContentRootPath拼数据路径()
+    {
+        var srcDir = Path.Combine(RepoRoot, "src");
+        var csFiles = Directory.GetFiles(srcDir, "*.cs", SearchOption.AllDirectories)
+            .Where(f =>
+            {
+                var norm = f.Replace('\\', '/');
+                return !norm.Contains("/bin/", StringComparison.OrdinalIgnoreCase)
+                    && !norm.Contains("/obj/", StringComparison.OrdinalIgnoreCase);
+            })
+            .ToArray();
+
+        LinuxWebTool.ArchitectureTests.Support.BaselineEngine.AssertNonEmptyScope(csFiles.Length, "src 生产 C# 源码");
+
+        // 明确允许的单一事实源白名单：
+        // - TerminalWorkingDirectoryResolver.cs：统一容器默认终端工作目录解析器（已内置槽位路径排除）
+        // - SelfUpdateService.Bundle.cs：定位 WebHost 自身 wwwroot 静态资源回退
+        // - EasyTierHostSupervisor.cs / EasyTierNativeMethods.cs：历史备选探测路径（排在 AppContext.BaseDirectory 之后，禁止新增同类用法）
+        var cwdAllowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "src/LinuxWebTool.Infrastructure/Features/Terminal/Platform/TerminalWorkingDirectoryResolver.cs",
+            "src/LinuxWebTool.Infrastructure/Features/SelfUpdate/SelfUpdateService.Bundle.cs",
+            "src/LinuxWebTool.Infrastructure/Features/EasyTier/Adapters/EasyTierHostSupervisor.cs",
+            "src/LinuxWebTool.Infrastructure/Features/EasyTier/Adapters/Native/EasyTierNativeMethods.cs",
+        };
+        // 明确允许以 ContentRootPath 拼接 "data" 的文件：
+        // - DataPaths.cs：未显式配置 Data:Directory 时的唯一根锚点
+        // - PipelineExtensions.cs：L1 前端热更 wwwroot-live 多路径探测兜底
+        var contentRootDataAllowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "src/LinuxWebTool.Infrastructure/Shared/Support/DataPaths.cs",
+            "src/LinuxWebTool.WebHost/Composition/PipelineExtensions.cs",
+        };
+
+        var cwdRegex = new Regex(@"\b(?:Directory\.GetCurrentDirectory\s*\(|Environment\.CurrentDirectory\b)", RegexOptions.Compiled);
+        var contentRootDataRegex = new Regex(@"Path\.Combine\s*\([^)]*(?:ContentRootPath|contentRoot)\s*,\s*""data""", RegexOptions.Compiled);
+
+        var violations = new List<string>();
+        foreach (var file in csFiles)
+        {
+            var rel = Path.GetRelativePath(RepoRoot, file).Replace('\\', '/');
+            var raw = File.ReadAllText(file);
+            // 去除单行与块注释，避免注释说明触发误报
+            var code = Regex.Replace(raw, @"/\*[\s\S]*?\*/|//[^\r\n]*", string.Empty);
+
+            if (!cwdAllowed.Contains(rel) && cwdRegex.IsMatch(code))
+            {
+                violations.Add($"{rel} 禁止裸用 Directory.GetCurrentDirectory() / Environment.CurrentDirectory（槽位运行模式下指向不可变 releases/slot-*/bin）；请改用 DataPaths / AppContext.BaseDirectory / TerminalWorkingDirectoryResolver");
+            }
+
+            if (!contentRootDataAllowed.Contains(rel) && contentRootDataRegex.IsMatch(code))
+            {
+                violations.Add($"{rel} 禁止使用 ContentRootPath/contentRoot 拼接 \"data\" 目录（会绕过 Data:Directory 落入槽位目录）；请改用 DataPaths");
+            }
+        }
+
+        Assert.True(violations.Count == 0, "发现违规路径用法：\n" + string.Join("\n", violations));
+    }
 }

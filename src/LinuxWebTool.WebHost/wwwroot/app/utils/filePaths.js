@@ -11,9 +11,33 @@ export function buildFileBreadcrumbs(path) {
   return parts;
 }
 
+// 判断面包屑第 index 项前是否需要绘制 "/" 分隔符（避免 root="/" 或 "C:/" 后出现双斜杠 "/ /"）
+export function shouldShowBreadcrumbSeparator(breadcrumbs, index) {
+  if (!Array.isArray(breadcrumbs) || index <= 0 || index >= breadcrumbs.length) return false;
+  const prevName = String(breadcrumbs[index - 1]?.name ?? '');
+  return prevName !== '' && !prevName.endsWith('/');
+}
+
 export function normalizeSlashes(path) {
   if (!path) return '';
   return path.replace(/\\+/g, '/').replace(/\/+/g, '/');
+}
+
+// 规范化浏览器/选择器路径：收敛重复斜杠、去尾斜杠，同时保留 Windows 盘符与 UNC 根语义
+export function normalizeBrowsePath(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '/';
+  const isUnc = /^(\/\/|\\\\)[^/\\]+[/\\][^/\\]+/.test(trimmed);
+  const slashed = normalizeSlashes(trimmed);
+  if (isUnc) {
+    const uncPath = ('/' + slashed).replace(/\/+$/, '');
+    const segments = uncPath.slice(2).split('/').filter(Boolean);
+    return segments.length <= 2 ? `${uncPath}/` : uncPath;
+  }
+  if (/^[a-zA-Z]:\/?$/.test(slashed)) return `${slashed[0]}:/`;
+  if (/^[a-zA-Z]:\//.test(slashed)) return slashed.replace(/\/+$/, '');
+  const withLead = slashed.startsWith('/') ? slashed : `/${slashed}`;
+  return withLead.replace(/\/+$/, '') || '/';
 }
 
 export function getRelativePath(basePath, fullPath) {

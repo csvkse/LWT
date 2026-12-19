@@ -164,7 +164,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show" class="fixed inset-0 z-dropdown flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件操作参数" @click.self="handleBackdropClick()">
+    <div v-if="show" class="fixed inset-0 z-sheet flex items-center justify-center p-4 bg-scrim-strong backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件操作参数" @click.self="handleBackdropClick()">
       <div class="panel w-full max-w-xl p-5 border border-action/30 flex flex-col max-h-[90vh]">
         <!-- 弹窗头部 -->
         <div class="flex items-center justify-between pb-3 border-b border-line-subtle/50">

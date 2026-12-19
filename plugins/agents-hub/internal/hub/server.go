@@ -64,6 +64,9 @@ type Server struct {
 	agentsCache      []AgentStatus
 	agentsCacheAt    time.Time
 	agentsRefreshing bool
+
+	// mcpCacheMu serializes read-modify-write updates to mcp_tools_cache.json.
+	mcpCacheMu sync.Mutex
 }
 
 // New builds a server and loads settings.
@@ -152,6 +155,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /mcp", s.auth(s.handleGetMCP))
 	mux.HandleFunc("PUT /mcp/servers/{id}", s.auth(s.handlePutMCPServer))
 	mux.HandleFunc("DELETE /mcp/servers/{id}", s.auth(s.handleDeleteMCPServer))
+	mux.HandleFunc("GET /mcp/servers/{id}/tools", s.auth(s.handleGetMCPServerTools))
+	mux.HandleFunc("POST /mcp/servers/{id}/probe", s.auth(s.handleProbeMCPServer))
+	mux.HandleFunc("POST /mcp/probe", s.auth(s.handleProbeAllMCP))
 	mux.HandleFunc("POST /mcp/import", s.auth(s.handleImportMCP))
 	mux.HandleFunc("PUT /mcp/bindings", s.auth(s.handlePutMCPBindings))
 	mux.HandleFunc("GET /mcp/preview", s.auth(s.handlePreviewMCP))

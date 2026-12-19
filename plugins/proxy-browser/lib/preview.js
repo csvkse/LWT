@@ -568,7 +568,6 @@ function parsePreviewHtml(html, baseUrl, site, pageId, limits) {
   report.title = title;
 
   function parseForm(formEl) {
-    if (report.formsAccepted >= 1) { report.formsRejected += 1; return null; }
     const attrs = formEl.attrs || {};
     const method = String(attrs.method || 'get').trim().toLowerCase();
     if (method !== 'get') { report.formsRejected += 1; return null; }
@@ -582,7 +581,9 @@ function parsePreviewHtml(html, baseUrl, site, pageId, limits) {
     let hasSubmit = false;
     let fieldCount = 0;
     let hiddenCount = 0;
-    let sawUnsupported = false;
+    let score = 0;
+    if (/search|query|find/i.test(action)) score += 3;
+    if (/search/i.test(String(attrs.role || '') + ' ' + String(attrs.class || '') + ' ' + String(attrs.id || ''))) score += 2;
 
     const controls = collectElements(formEl, (el) => ['input', 'textarea', 'button'].includes(el.tag), 120);
     for (const control of controls) {
@@ -622,6 +623,8 @@ function parsePreviewHtml(html, baseUrl, site, pageId, limits) {
         }
         if (!['text', 'search', 'email'].includes(type)) continue;
         if (fieldCount >= limit.maxFormFields || Object.prototype.hasOwnProperty.call(schema, name)) continue;
+        if (type === 'search') score += 4;
+        if (/^(?:q|wd|kw|query|search|word|s|keyword|text)$/i.test(name)) score += 3;
         const max = Math.min(limit.maxFormFieldLen, Math.max(1, Number.parseInt(cAttrs.maxlength || String(limit.maxFormFieldLen), 10) || limit.maxFormFieldLen));
         const required = Object.prototype.hasOwnProperty.call(cAttrs, 'required');
         const placeholder = cleanText(cAttrs.placeholder || cAttrs['aria-label'] || '', 80);
@@ -644,24 +647,39 @@ function parsePreviewHtml(html, baseUrl, site, pageId, limits) {
         children.push({ t: 'el', tag: 'textarea', attrs: outAttrs, children: [] });
       }
     }
-    if (!hasSubmit || fieldCount === 0 || sawUnsupported) {
+    if (!hasSubmit || fieldCount === 0) {
       report.formsRejected += 1;
       return null;
     }
-    const formId = `f-${maps._formSeq + 1}`;
-    maps._formSeq += 1;
-    maps.forms.set(formId, { actionUrl: action, method: 'get', schema, hiddenDefaults, fieldOrder });
-    report.formsAccepted += 1;
-    return { t: 'form', formId, attrs: { class: 'real-form' }, children };
+    return { action, schema, hiddenDefaults, fieldOrder, children, score };
   }
 
-  // Parse at most one safe GET form from the whole document (search forms often
-  // live outside <main>).
+  // Pick the best safe GET form (prefer search forms over unrelated top forms).
   let formNode = null;
+  let bestForm = null;
   const forms = collectElements(root, (el) => el.tag === 'form', 40);
   for (const formEl of forms) {
-    const parsedForm = parseForm(formEl);
-    if (parsedForm && !formNode) formNode = parsedForm;
+    const candidate = parseForm(formEl);
+    if (!candidate) continue;
+    if (!bestForm || candidate.score > bestForm.score) {
+      if (bestForm) report.formsRejected += 1;
+      bestForm = candidate;
+    } else {
+      report.formsRejected += 1;
+    }
+  }
+  if (bestForm) {
+    const formId = `f-${maps._formSeq + 1}`;
+    maps._formSeq += 1;
+    maps.forms.set(formId, {
+      actionUrl: bestForm.action,
+      method: 'get',
+      schema: bestForm.schema,
+      hiddenDefaults: bestForm.hiddenDefaults,
+      fieldOrder: bestForm.fieldOrder
+    });
+    report.formsAccepted += 1;
+    formNode = { t: 'form', formId, attrs: { class: 'real-form' }, children: bestForm.children };
   }
 
   const budget = { nodes: 0, textChars: 0 };
@@ -1064,7 +1082,9 @@ function pinnedRequest(validated, headers, timeoutMs, requestImpl) {
         reject(previewError('upstream_timeout', 502, 'upstream request timed out'));
         return;
       }
-      reject(previewError('upstream_network_error', 502, 'upstream request failed'));
+      reject(previewError('upstream_network_error', 502, 'upstream request failed', {
+        reason: err && err.code ? safeCode(err.code, 'network_error') : 'network_error'
+      }));
     });
     req.end();
   });
@@ -1117,12 +1137,16 @@ async function requestGuarded(ctx, rawUrl, opts) {
   for (let redirectCount = 0; ; redirectCount += 1) {
     if (ctx.isClosed && ctx.isClosed()) throw previewError('preview_closed', 409, 'preview is closed');
     const validated = await validateTargetAsync(guard, current, opts.role, site, sites);
+    const preset = typeof ctx.getPreset === 'function' ? ctx.getPreset(site.fingerprintPresetId) : null;
     const headers = {
-      'user-agent': USER_AGENT,
+      'user-agent': (preset && preset.userAgent) || USER_AGENT,
       'accept': opts.accept,
       'accept-encoding': 'identity',
       'connection': 'close'
     };
+    if (preset && preset.acceptLanguage) {
+      headers['accept-language'] = preset.acceptLanguage;
+    }
     let cookieHeader = '';
     try {
       cookieHeader = sessionManager.getCookieHeader(sessionId, validated.url.toString());
@@ -1134,9 +1158,15 @@ async function requestGuarded(ctx, rawUrl, opts) {
       if (stats) stats.cookieHeadersApplied += 1;
     }
     if (stats) stats.upstreamRequests += 1;
-    const res = (site && typeof site.upstreamProxyUrl === 'string' && site.upstreamProxyUrl.trim())
-      ? await proxiedRequest(site.upstreamProxyUrl, validated, headers, timeoutMs)
-      : await pinnedRequest(validated, headers, timeoutMs, ctx.requestImpl);
+    let res;
+    if (site && typeof site.upstreamProxyUrl === 'string' && site.upstreamProxyUrl.trim()) {
+      if (typeof guard.checkUpstreamProxy === 'function') {
+        await guard.checkUpstreamProxy(site.upstreamProxyUrl);
+      }
+      res = await proxiedRequest(site.upstreamProxyUrl, validated, headers, timeoutMs);
+    } else {
+      res = await pinnedRequest(validated, headers, timeoutMs, ctx.requestImpl);
+    }
     const status = res.statusCode || 0;
     const contentType = String(res.headers['content-type'] || '').toLowerCase();
     const setCookies = Array.isArray(res.headers['set-cookie'])
@@ -1239,6 +1269,7 @@ class PreviewBroker {
     this.sessionId = options.sessionId;
     this.limits = Object.assign({}, LIMITS, options.limits || {});
     this.requestImpl = options.requestImpl;
+    this.getPreset = typeof options.getPreset === 'function' ? options.getPreset : null;
     this.closed = false;
     this.pageSeq = 0;
     this.history = [];
@@ -1292,6 +1323,7 @@ class PreviewBroker {
       sites: this.sites,
       limits: this.limits,
       requestImpl: this.requestImpl,
+      getPreset: this.getPreset,
       stats: this.stats,
       isClosed: () => this.closed
     }, rawUrl, {
@@ -1303,10 +1335,18 @@ class PreviewBroker {
       acceptType: /^text\/html\b/
     });
     const charset = parseCharset(result.contentType);
-    if (charset && !/^(utf-?8|us-ascii)$/.test(charset)) {
+    let html;
+    if (!charset || /^(utf-?8|us-ascii)$/.test(charset)) {
+      html = result.buffer.toString('utf8');
+    } else if (/^(gbk|gb2312|gb18030)$/.test(charset)) {
+      try {
+        html = new TextDecoder(charset).decode(result.buffer);
+      } catch (_) {
+        throw previewError('unsupported_charset', 502, 'upstream charset is not supported');
+      }
+    } else {
       throw previewError('unsupported_charset', 502, 'upstream charset is not supported');
     }
-    const html = result.buffer.toString('utf8');
     return Object.assign({}, result, { html });
   }
 
@@ -1585,6 +1625,7 @@ function createPreviewService(opts) {
   const limits = options.limits || {};
   const requestImpl = options.requestImpl;
   const getSites = typeof options.getSites === 'function' ? options.getSites : () => [];
+  const getPreset = typeof options.getPreset === 'function' ? options.getPreset : null;
   const previews = new Map();
   let sweepTimer = null;
   if (options.autoSweep !== false) {
@@ -1603,7 +1644,8 @@ function createPreviewService(opts) {
     if (previews.size >= maxPreviews) {
       throw makeError('too_many_previews', 429, 'maximum concurrent previews reached');
     }
-    const created = sessionManager.createSession({ site, channel: 'proxy', persistence: 'ephemeral' });
+    const persistence = site && site.persistence === 'persistent' ? 'persistent' : 'ephemeral';
+    const created = sessionManager.createSession({ site, channel: 'proxy', persistence });
     let broker = null;
     try {
       sessionManager.markStarting(created.sessionId);
@@ -1616,7 +1658,8 @@ function createPreviewService(opts) {
         sessionManager,
         sessionId: ready.sessionId,
         limits: Object.assign({}, LIMITS, limits),
-        requestImpl
+        requestImpl,
+        getPreset
       });
       previews.set(ready.sessionId, broker);
       const page = await broker.open();

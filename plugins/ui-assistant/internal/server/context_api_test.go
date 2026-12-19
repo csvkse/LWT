@@ -373,3 +373,122 @@ func TestIdleSessionReaperRemovesExpiredSessions(t *testing.T) {
 		t.Fatalf("expired session still present")
 	}
 }
+
+func TestContextUsageUsesLatestPromptTokensNotCumulative(t *testing.T) {
+	prov := &mockProvider{script: func(req provider.ChatRequest, call int) (provider.ChatResponse, []string, error) {
+		return provider.ChatResponse{
+			Content:      "ok",
+			FinishReason: "stop",
+			Usage:        provider.Usage{PromptTokens: 60000, CompletionTokens: 100, TotalTokens: 60100},
+		}, []string{"ok"}, nil
+	}}
+	env := newTestEnv(t, envOptions{provider: prov, setKey: true})
+	putConfig(t, env, map[string]any{"contextWindow": 128000, "autoCompactEnabled": false, "compactKeepRecentTurns": 1, "compactStrategy": "trim"})
+
+	id := env.createSession("tab-1", policy.ModeReadOnly, "usage-check")
+	sse, _ := env.openSSE(id, "tab-1")
+	sse.waitEvent(t, "hello", 2*time.Second)
+
+	for i := 0; i < 3; i++ {
+		resp, data := env.do(http.MethodPost, "/api/sessions/"+id+"/messages", map[string]any{"clientId": "tab-1", "text": "turn"})
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("turn %d: %d %s", i, resp.StatusCode, data)
+		}
+		waitTurnEnd(t, sse, 3*time.Second)
+	}
+
+	// Cumulative spend is 180000, but latest single-request prompt is 60000.
+	ts, ok := env.engine.Transcript().Get(id)
+	if !ok || ts.Usage == nil {
+		t.Fatalf("missing transcript usage")
+	}
+	if ts.Usage.PromptTokens != 180000 {
+		t.Fatalf("expected cumulative promptTokens=180000, got %d", ts.Usage.PromptTokens)
+	}
+	if ts.Usage.LastPromptTokens != 60000 {
+		t.Fatalf("expected lastPromptTokens=60000, got %d", ts.Usage.LastPromptTokens)
+	}
+
+	// Delete live session so context falls back to PERSISTED transcript.
+	resp, _ := env.do(http.MethodDelete, "/api/sessions/"+id+"?clientId=tab-1", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete live: %d", resp.StatusCode)
+	}
+	resp, data := env.do(http.MethodGet, "/api/sessions/"+id+"/context?clientId=tab-1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("persisted context: %d %s", resp.StatusCode, data)
+	}
+	var ctxView struct {
+		EstimatedTokens int `json:"estimatedTokens"`
+		PromptTokens    int `json:"promptTokens"`
+	}
+	if err := json.Unmarshal(data, &ctxView); err != nil {
+		t.Fatalf("decode context: %v", err)
+	}
+	if ctxView.PromptTokens != 60000 || ctxView.EstimatedTokens != 60000 {
+		t.Fatalf("persisted context should use lastPromptTokens=60000, got %+v", ctxView)
+	}
+
+	// Resume session: live context must stay around 60000, never 180000.
+	resp, data = env.do(http.MethodPost, "/api/sessions/"+id+"/resume", map[string]any{"clientId": "tab-2"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resume: %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.do(http.MethodGet, "/api/sessions/"+id+"/context?clientId=tab-2", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resumed context: %d %s", resp.StatusCode, data)
+	}
+	if err := json.Unmarshal(data, &ctxView); err != nil {
+		t.Fatalf("decode resumed context: %v", err)
+	}
+	if ctxView.PromptTokens != 60000 || ctxView.EstimatedTokens >= 128000 {
+		t.Fatalf("resumed context inflated by cumulative spend: %+v", ctxView)
+	}
+
+	// Compact clears persisted LastPromptTokens while preserving cumulative PromptTokens.
+	resp, data = env.do(http.MethodPost, "/api/sessions/"+id+"/compact", map[string]any{"clientId": "tab-2", "strategy": "trim"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("compact: %d %s", resp.StatusCode, data)
+	}
+	ts, _ = env.engine.Transcript().Get(id)
+	if ts.Usage.LastPromptTokens != 0 || ts.Usage.PromptTokens != 180000 {
+		t.Fatalf("after compact expected LastPromptTokens=0 and cumulative=180000, got %+v", ts.Usage)
+	}
+
+	// Legacy transcript without LastPromptTokens (cumulative 147000 only) must not inflate context.
+	legacy := *ts.Usage
+	legacy.PromptTokens = 147000
+	legacy.LastPromptTokens = 0
+	legacy.LastCompletionTokens = 0
+	if err := env.engine.Transcript().RecordUsage(id, legacy); err != nil {
+		t.Fatalf("record legacy usage: %v", err)
+	}
+	resp, _ = env.do(http.MethodDelete, "/api/sessions/"+id+"?clientId=tab-2", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete live 2: %d", resp.StatusCode)
+	}
+	resp, data = env.do(http.MethodGet, "/api/sessions/"+id+"/context?clientId=tab-2", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("legacy persisted context: %d %s", resp.StatusCode, data)
+	}
+	if err := json.Unmarshal(data, &ctxView); err != nil {
+		t.Fatalf("decode legacy context: %v", err)
+	}
+	if ctxView.PromptTokens != 0 || ctxView.EstimatedTokens >= 128000 {
+		t.Fatalf("legacy cumulative promptTokens leaked into context: %+v", ctxView)
+	}
+	resp, data = env.do(http.MethodPost, "/api/sessions/"+id+"/resume", map[string]any{"clientId": "tab-3"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resume legacy: %d %s", resp.StatusCode, data)
+	}
+	resp, data = env.do(http.MethodGet, "/api/sessions/"+id+"/context?clientId=tab-3", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resumed legacy context: %d %s", resp.StatusCode, data)
+	}
+	if err := json.Unmarshal(data, &ctxView); err != nil {
+		t.Fatalf("decode resumed legacy context: %v", err)
+	}
+	if ctxView.PromptTokens != 0 || ctxView.EstimatedTokens >= 128000 {
+		t.Fatalf("resumed legacy cumulative promptTokens leaked into context: %+v", ctxView)
+	}
+}

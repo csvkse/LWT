@@ -261,3 +261,108 @@ test('FAV-12: 串行持久化按顺序保存并触发失败回调', async () => 
   assert.deepEqual(failures, ['保存失败']);
   assert.deepEqual(plain(ns.loadFavorites()), [{ path: '/bad', alias: 'bad' }]);
 });
+
+test('FAV-13: 渐进披露可见计数精确避免半截裁切，拖拽插入索引计算准确', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const vm = await import('node:vm');
+  const popoverUrl = new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/files/FavoritesOverflowPopover.js', import.meta.url);
+  const src = await readFile(popoverUrl, 'utf8');
+  const context = vm.createContext({});
+  const mod = new vm.SourceTextModule(src, { context });
+  await mod.link((spec) => {
+    if (spec === 'vue') {
+      return new vm.SyntheticModule(['computed', 'defineComponent', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch'], function () {
+        this.setExport('computed', (fn) => ({ value: fn() }));
+        this.setExport('defineComponent', (o) => o);
+        this.setExport('nextTick', async () => {});
+        this.setExport('onBeforeUnmount', () => {});
+        this.setExport('onMounted', () => {});
+        this.setExport('ref', (v) => ({ value: v }));
+        this.setExport('watch', () => {});
+      }, { context });
+    }
+    return new vm.SyntheticModule(['default'], function () {
+      this.setExport('default', { name: 'AppIcon' });
+    }, { context });
+  });
+  await mod.evaluate();
+
+  const { computeVisibleFavoriteCount, computeFavoriteDropIndex, FAV_REORDER_MIME } = mod.namespace;
+  assert.equal(FAV_REORDER_MIME, 'application/x-lwt-fav-reorder');
+  // 全部可放下时不预留溢出按钮宽度
+  assert.equal(computeVisibleFavoriteCount([60, 60, 60], 200, { gap: 6, overflowBtnWidth: 64 }), 3);
+  // 溢出时预留 » +N 宽度且只保留完整项
+  assert.equal(computeVisibleFavoriteCount([60, 60, 60, 60], 200, { gap: 6, overflowBtnWidth: 64 }), 2);
+  // 极端窄屏安全返回 0（仅显示 » +N）
+  assert.equal(computeVisibleFavoriteCount([80, 80], 50, { gap: 6, overflowBtnWidth: 64 }), 0);
+  // 拖拽重排插入索引
+  assert.equal(computeFavoriteDropIndex(0, 2, true), 2);
+  assert.equal(computeFavoriteDropIndex(0, 2, false), 1);
+  assert.equal(computeFavoriteDropIndex(3, 1, false), 1);
+  assert.equal(computeFavoriteDropIndex(3, 1, true), 2);
+  assert.equal(computeFavoriteDropIndex(1, 1, true), 1);
+});
+
+test('FAV-14: FileFavoritesBar 与 FavoritesOverflowPopover 满足溢出浮层 Teleport、拖拽隔离与检索契约', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const barSrc = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/FileFavoritesBar.js', import.meta.url), 'utf8');
+  const popSrc = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/files/FavoritesOverflowPopover.js', import.meta.url), 'utf8');
+  const modalSrc = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/files/FavoritesManageModal.js', import.meta.url), 'utf8');
+  const filesSrc = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/views/FilesView.js', import.meta.url), 'utf8');
+
+  assert.match(popSrc, /<Teleport to="body">/, '溢出/分组浮层必须 Teleport 到 body 防祖先裁切');
+  assert.match(popSrc, /role="menu"/);
+  assert.match(popSrc, /alias\.includes\(q\) \|\| path\.includes\(q\) \|\| group\.includes\(q\)/);
+
+  assert.match(barSrc, /FAV_REORDER_MIME/, '收藏排序拖拽必须使用独立 MIME 与文件投放隔离');
+  assert.match(barSrc, /data-fav-probe="true"/, '必须通过离屏测量精确计算可见项');
+  assert.match(barSrc, /activeInOverflow/, '当前目录在溢出列表中时必须高亮提示');
+  assert.match(barSrc, /data-fav-group-trigger="true"/, '分组必须以独立胶囊呈现并支持展开与拖拽归组');
+  assert.match(barSrc, /emit\('reorder', \{ fromIndex, toIndex \}\)/);
+
+  assert.match(modalSrc, /role="dialog"/);
+  assert.match(modalSrc, /aria-modal="true"/);
+  assert.match(modalSrc, /fav\.path === favorites\[favorites\.length - 1\]\?\.path/, '搜索过滤时下移禁用状态必须基于原始列表');
+  assert.match(modalSrc, /createGroup/, '管理弹窗支持新建分组');
+  assert.match(modalSrc, /onSectionDrop/, '管理弹窗支持跨组拖拽');
+
+  assert.match(filesSrc, /@reorder="reorderFavoritePath\(\$event\)"/);
+  assert.match(filesSrc, /@set-group="setFavoriteGroupPath\(\$event\)"/);
+  assert.match(filesSrc, /@rename-group="renameFavoriteGroupName\(\$event\)"/);
+  assert.match(filesSrc, /@dissolve-group="dissolveFavoriteGroupName\(\$event\)"/);
+});
+
+test('FAV-15: 单层分组增删改、解散保项与栏位聚合向后兼容', async () => {
+  const { ns } = await loadModule();
+  const base = ns.sanitizeFavorites([
+    { path: '/a', alias: 'A' },
+    { path: '/p1', alias: 'P1', group: '  项目   代码  ' },
+    { path: '/p2', alias: 'P2', group: '项目 代码' },
+    { path: '/o1', alias: 'O1', group: '运维' },
+    { path: '/b', alias: 'B', group: 'G'.repeat(60) },
+  ]);
+
+  assert.equal('group' in base[0], false, '未分组项不应强行写入空 group 字段');
+  assert.equal(base[1].group, '项目 代码');
+  assert.equal(base[4].group.length, ns.MAX_FAVORITE_GROUP_LENGTH);
+  assert.deepEqual(plain(ns.listFavoriteGroups(base)), ['项目 代码', '运维', 'G'.repeat(ns.MAX_FAVORITE_GROUP_LENGTH)]);
+
+  const moved = ns.setFavoriteGroup(base, '/a', '运维');
+  assert.equal(moved.find((f) => f.path === '/a').group, '运维');
+  const ungrouped = ns.setFavoriteGroup(moved, '/a', '');
+  assert.equal('group' in ungrouped.find((f) => f.path === '/a'), false);
+
+  const merged = ns.renameFavoriteGroup(base, '运维', '项目 代码');
+  assert.equal(merged.filter((f) => f.group === '项目 代码').length, 3);
+  assert.equal(merged.some((f) => f.group === '运维'), false);
+
+  const dissolved = ns.dissolveFavoriteGroup(merged, '项目 代码');
+  assert.equal(dissolved.length, base.length, '解散分组不得删除任何收藏项');
+  assert.equal(dissolved.some((f) => f.group === '项目 代码'), false);
+
+  const part = ns.partitionFavoritesForBar(base);
+  assert.deepEqual(
+    plain(part.entries.map((e) => (e.kind === 'item' ? e.fav.path : `group:${e.name}:${e.items.length}`))),
+    ['/a', 'group:项目 代码:2', 'group:运维:1', `group:${'G'.repeat(ns.MAX_FAVORITE_GROUP_LENGTH)}:1`],
+  );
+});

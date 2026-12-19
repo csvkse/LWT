@@ -5,6 +5,7 @@ using LinuxWebTool.Contracts.Features.Mcp.Contracts;
 using LinuxWebTool.Contracts.Features.Security.Contracts;
 using LinuxWebTool.Contracts.Features.Terminal.Contracts;
 using LinuxWebTool.Infrastructure.Features.Security.Adapters;
+using LinuxWebTool.Infrastructure.Features.Terminal.Platform;
 using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
 using LinuxWebTool.Infrastructure.Shared.Support;
 
@@ -17,7 +18,9 @@ public sealed class TerminalMcpToolProvider(
     IShellExecutor shellExecutor,
     IPtySessionManager ptySessionManager,
     IOperationLogger operationLogger,
-    ISecurityPolicyEngine policyEngine) : IMcpToolProvider
+    ISecurityPolicyEngine policyEngine,
+    IConfiguration? configuration = null,
+    ILogger<TerminalMcpToolProvider>? logger = null) : IMcpToolProvider
 {
     private static JsonElement Schema(string json) => JsonDocument.Parse(json).RootElement.Clone();
     private static readonly JsonElement EmptyObjectSchema = Schema("""{"type":"object","properties":{}}""");
@@ -192,6 +195,10 @@ public sealed class TerminalMcpToolProvider(
                     {
                         cwd = PathScopeGuard.GetAllowedRoots(context.CallerKey.AllowedPaths).FirstOrDefault();
                     }
+                }
+                if (string.IsNullOrWhiteSpace(cwd))
+                {
+                    cwd = TerminalWorkingDirectoryResolver.ResolveContainerDefault(configuration, logger);
                 }
                 var options = new PtyStartOptions(Executable: exe, WorkingDirectory: cwd);
                 var session = await ptySessionManager.CreateSessionAsync(options, context.CancellationToken);

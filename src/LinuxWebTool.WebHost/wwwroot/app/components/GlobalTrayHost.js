@@ -7,6 +7,7 @@
 import { defineComponent, onBeforeUnmount, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import GlobalTrayPopover from './GlobalTrayPopover.js';
+import { loadQuickTools } from './GlobalTrayPinnedFlyout.js';
 import GlobalQuickOverlay from './GlobalQuickOverlay.js';
 import {
   GLOBAL_TRAY_ACTION_ID,
@@ -17,7 +18,14 @@ import {
   openGlobalOverlay,
   registerGlobalTrayItem,
   toggleGlobalTray,
+  updateGlobalTrayItem,
 } from '../store/globalTray.js';
+import {
+  getShortcutHint,
+  getShortcutMode,
+  shouldTriggerShortcut,
+  shortcutsState,
+} from '../store/shortcuts.js';
 import {
   registerFloatingAction,
   unregisterFloatingAction,
@@ -27,12 +35,6 @@ import { assistantPanelState, toggleAssistantPanel } from '../store/assistantPan
 import { terminalLocation } from '../store/terminalLocation.js';
 import { minimizedCount as wbMinimizedCount } from '../store/workbenchTray.js';
 import { buildFilesSwitchQuery, buildTerminalSwitchQuery } from '../utils/filesTerminalNav.js';
-
-function isEditableTarget(el) {
-  if (!el) return false;
-  const tag = String(el.tagName || '').toLowerCase();
-  return tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(el.isContentEditable);
-}
 
 export default defineComponent({
   name: 'GlobalTrayHost',
@@ -85,13 +87,31 @@ export default defineComponent({
     }
 
     function onKeydown(event) {
-      if (!event || !event.altKey || event.ctrlKey || event.metaKey) return;
-      if (isEditableTarget(event.target)) return;
-      const key = String(event.key || '').toLowerCase();
-      if (key === 'a') { event.preventDefault?.(); closeGlobalTray(); toggleAssistantPanel(); }
-      else if (key === 't') { event.preventDefault?.(); closeGlobalTray(); goTerminal(); }
-      else if (key === 'f') { event.preventDefault?.(); closeGlobalTray(); goFiles(); }
-      else if (key === 'g') { event.preventDefault?.(); toggleGlobalTray(); }
+      if (!event || event.defaultPrevented) return;
+      if (shouldTriggerShortcut(event, 'assistant')) {
+        event.preventDefault?.();
+        closeGlobalTray();
+        toggleAssistantPanel();
+      } else if (shouldTriggerShortcut(event, 'terminal')) {
+        event.preventDefault?.();
+        closeGlobalTray();
+        if (getShortcutMode('terminal') === 'overlay') openGlobalOverlay('terminal');
+        else goTerminal();
+      } else if (shouldTriggerShortcut(event, 'files')) {
+        event.preventDefault?.();
+        closeGlobalTray();
+        if (getShortcutMode('files') === 'overlay') openGlobalOverlay('files');
+        else goFiles();
+      } else if (shouldTriggerShortcut(event, 'tray')) {
+        event.preventDefault?.();
+        toggleGlobalTray();
+      }
+    }
+
+    function syncShortcutHints() {
+      updateGlobalTrayItem('assistant', { shortcutHint: getShortcutHint('assistant') });
+      updateGlobalTrayItem('terminal', { shortcutHint: getShortcutHint('terminal') });
+      updateGlobalTrayItem('files', { shortcutHint: getShortcutHint('files') });
     }
 
     onMounted(() => {
@@ -103,7 +123,7 @@ export default defineComponent({
         section: 'tools',
         priority: 100,
         order: 10,
-        shortcutHint: 'Alt+A',
+        shortcutHint: getShortcutHint('assistant'),
         active: () => assistantPanelState.open,
         badgeDotClass: () => assistantPanelState.badgeDotClass,
         onClick: () => { toggleAssistantPanel(); },
@@ -112,12 +132,12 @@ export default defineComponent({
       cleanups.push(registerGlobalTrayItem({
         id: 'terminal',
         label: 'Web 终端',
-        description: '直达或浮窗打开交互终端（复用目录）',
+        description: '直达或浮窗打开（复用目录）',
         icon: 'terminal',
         section: 'tools',
         priority: 100,
         order: 20,
-        shortcutHint: 'Alt+T',
+        shortcutHint: getShortcutHint('terminal'),
         supportsOverlay: true,
         active: () => route.path === '/terminal',
         onClick: () => goTerminal(),
@@ -127,12 +147,12 @@ export default defineComponent({
       cleanups.push(registerGlobalTrayItem({
         id: 'files',
         label: '文件管理',
-        description: '直达或浮窗浏览文件（同步终端目录）',
+        description: '直达或浮窗浏览（同步目录）',
         icon: 'folder',
         section: 'tools',
         priority: 100,
         order: 30,
-        shortcutHint: 'Alt+F',
+        shortcutHint: getShortcutHint('files'),
         supportsOverlay: true,
         active: () => route.path === '/files',
         onClick: () => goFiles(),
@@ -154,12 +174,17 @@ export default defineComponent({
       });
 
       syncDockButton();
+      loadQuickTools();
       if (typeof window !== 'undefined') window.addEventListener('keydown', onKeydown);
     });
 
     watch(
       () => [globalTrayOpen.value, assistantPanelState.open, assistantPanelState.badgeDotClass, wbMinimizedCount.value, route.path],
       () => syncDockButton(),
+    );
+    watch(
+      () => [shortcutsState.bindings.assistant, shortcutsState.bindings.terminal, shortcutsState.bindings.files],
+      () => syncShortcutHints(),
     );
 
     onBeforeUnmount(() => {

@@ -110,3 +110,22 @@ test('FULLSCREEN-SCROLL-LOCK-02: 全站所有具备全屏模式的视图/组件�
     `以下全屏组件未绑定 data-fullscreen-overlay，全屏时会露出宿主右侧全局滚动条: ${missingLock.join(', ')}`,
   );
 });
+
+test('PLUGIN-DIALOG-LAYER-01: 插件弹窗/抽屉海拔不得低于 z-sheet 且 PluginConfigDrawer 必须 Teleport 到 body 并显式恢复 pointer-events', () => {
+  const pluginsDir = path.join(appDir, 'components/plugins');
+  const violations = [];
+  for (const file of fs.readdirSync(pluginsDir).filter((f) => f.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(pluginsDir, file), 'utf8');
+    for (const tag of src.matchAll(/<div\b[^>]*role="dialog"[^>]*>/gi)) {
+      if (/\bz-(?:overlay|dropdown)\b/.test(tag[0])) {
+        violations.push(`${file}: role="dialog" 海拔过低（不得使用 z-overlay/z-dropdown，会被悬浮坞 81 遮挡）`);
+      }
+    }
+  }
+  assert.deepEqual(violations, []);
+
+  const configDrawer = fs.readFileSync(path.join(pluginsDir, 'PluginConfigDrawer.js'), 'utf8');
+  assert.match(configDrawer, /<Teleport\s+to="body">/i, 'PluginConfigDrawer 必须 Teleport 到 body，避免陷入 WorkbenchView z-modal 堆叠上下文');
+  assert.match(configDrawer, /\bz-sheet\b/, 'PluginConfigDrawer 必须使用 z-sheet (85) 高于工作台悬浮坞 (81)');
+  assert.match(configDrawer, /\bpointer-events-auto\b/, 'PluginConfigDrawer 必须显式声明 pointer-events-auto，免疫父级 pointer-events-none');
+});

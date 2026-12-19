@@ -32,6 +32,7 @@ const {
   sanitizePathForLog,
   sanitizeDiagnostic
 } = require('./session-store');
+const { RammerheadEngine } = require('./rammerhead-engine');
 
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -252,21 +253,26 @@ function applyFingerprintHeaders(headers, preset) {
   return out;
 }
 
-function rewriteSetCookieForProxy(header) {
+function rewriteSetCookieForProxy(header, opts) {
   if (typeof header !== 'string' || !header.trim()) return null;
+  const options = opts || {};
   const first = header.split(';')[0];
   const eq = first.indexOf('=');
   if (eq <= 0) return null;
   const name = first.slice(0, eq).trim().toLowerCase();
   if (name === 'lwt_token' || name === DATA_SESSION_COOKIE) return null;
-  return header.replace(/;\s*domain=[^;]*/gi, '');
+  let next = header.replace(/;\s*domain=[^;]*/gi, '');
+  if (options.stripSecure === true) {
+    next = next.replace(/;\s*secure\b/gi, '');
+  }
+  return next;
 }
 
 function hasCredentialLeak(value) {
   return typeof value === 'string' && /(^|;\s*)lwt_token=/i.test(value);
 }
 
-function sanitizeResponseHeaders(rawHeaders) {
+function sanitizeResponseHeaders(rawHeaders, opts) {
   const out = {};
   const raw = rawHeaders || {};
   for (const key of Object.keys(raw)) {
@@ -278,7 +284,7 @@ function sanitizeResponseHeaders(rawHeaders) {
       const list = Array.isArray(raw[key]) ? raw[key] : [raw[key]];
       const rewritten = [];
       for (const item of list) {
-        const next = rewriteSetCookieForProxy(item);
+        const next = rewriteSetCookieForProxy(item, opts);
         if (next && !hasCredentialLeak(next)) rewritten.push(next);
       }
       if (rewritten.length > 0) out['set-cookie'] = rewritten;
@@ -404,37 +410,49 @@ function sendJson(res, status, body, extraHeaders) {
 
 function createUpstreamRequest(params) {
   const {
-    target, method, headers, verified, site, rejectUnauthorized
+    target, method, headers, verified, site, rejectUnauthorized, timeoutMs, proxyVerified
   } = params;
   const port = verified.port || (target.protocol === 'https:' ? 443 : 80);
   const requestPath = `${target.pathname || '/'}${target.search || ''}`;
-  const allowInvalidCert = rejectUnauthorized === false;
+  const shouldRejectUnauthorized = rejectUnauthorized !== false;
+  const reqTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30000;
 
   if (site && site.upstreamProxyUrl) {
     const proxy = new URL(site.upstreamProxyUrl);
+    const proxyHost = (proxyVerified && proxyVerified.address) || proxy.hostname;
+    const proxyPort = (proxyVerified && proxyVerified.port)
+      || (proxy.port ? Number(proxy.port) : (proxy.protocol === 'https:' ? 443 : 80));
+    const proxyTransport = proxy.protocol === 'https:' ? https : http;
     if (target.protocol === 'http:') {
-      const proxyTransport = proxy.protocol === 'https:' ? https : http;
-      const req = proxyTransport.request({
-        hostname: proxy.hostname,
-        port: proxy.port ? Number(proxy.port) : (proxy.protocol === 'https:' ? 443 : 80),
+      const opts = {
+        hostname: proxyHost,
+        port: proxyPort,
         method,
         path: target.href,
         headers: { ...headers, host: target.host },
-        rejectUnauthorized: allowInvalidCert,
+        rejectUnauthorized: shouldRejectUnauthorized,
+        timeout: reqTimeoutMs,
         agent: false
-      });
-      return Promise.resolve(req);
+      };
+      if (proxy.protocol === 'https:' && !net.isIP(proxy.hostname)) opts.servername = proxy.hostname;
+      return Promise.resolve(proxyTransport.request(opts));
     }
     return new Promise((resolve, reject) => {
-      const proxyTransport = proxy.protocol === 'https:' ? https : http;
-      const connectReq = proxyTransport.request({
-        hostname: proxy.hostname,
-        port: proxy.port ? Number(proxy.port) : (proxy.protocol === 'https:' ? 443 : 80),
+      const connectOpts = {
+        hostname: proxyHost,
+        port: proxyPort,
         method: 'CONNECT',
         path: `${target.hostname}:${port}`,
         headers: { host: `${target.hostname}:${port}` },
-        rejectUnauthorized: allowInvalidCert,
+        rejectUnauthorized: shouldRejectUnauthorized,
+        timeout: reqTimeoutMs,
         agent: false
+      };
+      if (proxy.protocol === 'https:' && !net.isIP(proxy.hostname)) connectOpts.servername = proxy.hostname;
+      const connectReq = proxyTransport.request(connectOpts);
+      connectReq.on('timeout', () => {
+        const err = Object.assign(new Error('upstream proxy CONNECT timed out'), { code: 'ETIMEDOUT' });
+        try { connectReq.destroy(err); } catch { /* ignore */ }
       });
       connectReq.on('connect', (proxyRes, socket, head) => {
         if (proxyRes.statusCode !== 200) {
@@ -446,7 +464,8 @@ function createUpstreamRequest(params) {
         const secureSocket = tls.connect({
           socket,
           servername: target.hostname,
-          rejectUnauthorized: !allowInvalidCert
+          rejectUnauthorized: shouldRejectUnauthorized,
+          ALPNProtocols: ['http/1.1']
         });
         secureSocket.once('error', reject);
         const req = https.request({
@@ -456,6 +475,7 @@ function createUpstreamRequest(params) {
           path: requestPath,
           headers,
           agent: false,
+          timeout: reqTimeoutMs,
           servername: target.hostname,
           createConnection: () => secureSocket
         });
@@ -474,9 +494,14 @@ function createUpstreamRequest(params) {
     path: requestPath,
     headers,
     agent: false,
-    rejectUnauthorized: allowInvalidCert
+    timeout: reqTimeoutMs,
+    rejectUnauthorized: shouldRejectUnauthorized
   };
-  if (target.protocol === 'https:') options.servername = target.hostname;
+  if (target.protocol === 'https:') {
+    options.servername = target.hostname;
+    // Advertise HTTP/1.1 ALPN so edges like Baidu do not reset ClientHello without ALPN.
+    options.ALPNProtocols = ['http/1.1'];
+  }
   return Promise.resolve(transport.request(options));
 }
 
@@ -491,7 +516,8 @@ function openUpstreamTunnel(params) {
       host: verified.address,
       port,
       servername: target.hostname,
-      rejectUnauthorized: params.rejectUnauthorized !== false
+      rejectUnauthorized: params.rejectUnauthorized !== false,
+      ALPNProtocols: ['http/1.1']
     });
     const send = () => {
       const lines = [`${params.method} ${requestPath} HTTP/1.1`];
@@ -571,9 +597,83 @@ function createDataPlaneServer(opts) {
     : (presetId) => pbConfig.getPreset(presetId);
   const logger = typeof options.logger === 'function' ? options.logger : null;
   const rejectUnauthorized = options.rejectUnauthorized !== false;
+  const upstreamTimeoutMs = Number.isFinite(options.upstreamTimeoutMs) && options.upstreamTimeoutMs > 0
+    ? options.upstreamTimeoutMs
+    : 30000;
+  const getDataPlaneOrigin = typeof options.getDataPlaneOrigin === 'function'
+    ? options.getDataPlaneOrigin
+    : () => '';
   const sockets = new Set();
 
   let rammerheadInfo = options.rammerheadInfo || detectRammerhead(volumeDir, options);
+  let rammerheadEngine = null;
+
+  function ensureRammerheadEngine() {
+    if (rammerheadEngine) return rammerheadEngine;
+    const info = rammerheadInfo && rammerheadInfo.installed
+      ? rammerheadInfo
+      : (rammerheadInfo = detectRammerhead(volumeDir, options));
+    if (!info || !info.installed || !info.path) {
+      throw new EgressError('rammerhead_not_installed', 503, 'Rammerhead runtime is not installed in the plugin volume');
+    }
+    rammerheadEngine = new RammerheadEngine({
+      rammerheadPath: info.path,
+      egressGuard: guard,
+      sessionManager: manager,
+      getPreset,
+      getDataPlaneOrigin,
+      getFallbackOrigin: () => {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') return `http://${host}:${port}`;
+        return `http://${addr.address}:${addr.port}`;
+      },
+      rejectUnauthorized,
+      upstreamTimeoutMs,
+      emitDiagnostic
+    });
+    return rammerheadEngine;
+  }
+
+  function destroyRammerheadSession(lwtSessionId) {
+    if (rammerheadEngine) rammerheadEngine.destroySession(lwtSessionId);
+  }
+
+  function isHttpsDataPlane(req) {
+    try {
+      const configured = getDataPlaneOrigin();
+      if (typeof configured === 'string' && configured.startsWith('https://')) return true;
+    } catch { /* ignore */ }
+    const xfProto = req && req.headers && req.headers['x-forwarded-proto'];
+    if (typeof xfProto === 'string' && xfProto.split(',')[0].trim().toLowerCase() === 'https') return true;
+    return false;
+  }
+
+  function isAllowedWsOrigin(req, site) {
+    const rawOrigin = req && req.headers && req.headers.origin;
+    if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) return true;
+    let originUrl;
+    try {
+      originUrl = new URL(rawOrigin.trim());
+    } catch {
+      return false;
+    }
+    const allowed = new Set();
+    try {
+      const configured = getDataPlaneOrigin();
+      if (configured) allowed.add(new URL(configured).origin);
+    } catch { /* ignore */ }
+    try {
+      const addr = server.address();
+      if (addr && typeof addr !== 'string') {
+        allowed.add(`http://${addr.address}:${addr.port}`);
+        if (addr.address === '127.0.0.1') allowed.add(`http://localhost:${addr.port}`);
+      }
+    } catch { /* ignore */ }
+    if (site && site.entryUrl) {
+      try { allowed.add(new URL(site.entryUrl).origin); } catch { /* ignore */ }
+    }
+    return allowed.has(originUrl.origin);
+  }
 
   function emitDiagnostic(entry) {
     const safe = manager.recordDiagnostic(entry);
@@ -615,27 +715,19 @@ function createDataPlaneServer(opts) {
     sendJson(res, status, payload);
   }
 
-  async function authenticateRequest(req, targetUrl) {
-    const ticket = extractTicket(req, targetUrl);
-    if (ticket) {
-      const redeemed = manager.redeemTicket(ticket, 'data');
-      if (!redeemed) return { error: 'ticket_invalid' };
-      return { session: redeemed.session, issuedByTicket: true };
-    }
-    const session = getSessionIdFromRequest(manager, req);
-    if (!session) return { error: 'ticket_required' };
-    return { session, issuedByTicket: false };
-  }
-
   async function handleRequest(req, res) {
     const startedAt = process.hrtime.bigint();
     const method = (req.method || 'GET').toUpperCase();
 
     if (req.url === '/_pb/health' && (method === 'GET' || method === 'HEAD')) {
+      const installed = Boolean(rammerheadInfo && rammerheadInfo.installed);
+      const running = Boolean(rammerheadEngine && rammerheadEngine.isRunning());
       sendJson(res, 200, {
         ok: true,
-        rammerheadInstalled: Boolean(rammerheadInfo && rammerheadInfo.installed),
-        engine: rammerheadInfo && rammerheadInfo.installed ? 'rammerhead' : 'builtin-forwarder'
+        rammerheadInstalled: installed,
+        rammerheadIntegrated: installed,
+        rammerheadRunning: running,
+        engine: running ? 'rammerhead+builtin' : 'builtin-forwarder'
       });
       return;
     }
@@ -645,18 +737,9 @@ function createDataPlaneServer(opts) {
     try {
       const preview = new URL(req.url || '/', 'http://placeholder.invalid');
       const previewPath = sanitizePathForLog(preview.pathname);
-      // Auth needs a target object for query-ticket extraction; build after
-      // peeking the ticket header first.
       const headerTicket = typeof req.headers['x-pb-ticket'] === 'string'
         ? req.headers['x-pb-ticket'].trim()
         : '';
-      let baseTarget;
-      try {
-        baseTarget = buildTargetUrl(req.url || '/', { entryUrl: 'http://placeholder.invalid' });
-      } catch {
-        baseTarget = new URL('http://placeholder.invalid/');
-      }
-      // Resolve the true target after session identification below.
       const ticket = headerTicket || (preview.searchParams.get('pb_ticket') || '').trim();
 
       if (ticket) {
@@ -670,6 +753,16 @@ function createDataPlaneServer(opts) {
       } else {
         const session = getSessionIdFromRequest(manager, req);
         if (!session) {
+          // Allow anonymous same-origin Hammerhead subresources (e.g. CORS fetch
+          // with credentials:'omit' used for icons/.avg_color images) bound to an
+          // active 128-bit rhSessionId; EgressGuard still validates every hop.
+          if (rammerheadEngine && typeof rammerheadEngine.resolveAnonymousSubresourceSession === 'function') {
+            const anon = rammerheadEngine.resolveAnonymousSubresourceSession(req);
+            if (anon) {
+              rammerheadEngine.forwardHttp(req, res, anon.session, anon.rhSessionId);
+              return;
+            }
+          }
           emitDiagnostic({ event: 'data_plane.unauthorized', action: method, result: 'ticket_required', status: 401, path: previewPath });
           sendJson(res, 401, { error: 'ticket_required', code: 'ticket_required' });
           return;
@@ -678,16 +771,77 @@ function createDataPlaneServer(opts) {
       }
 
       const session = auth.session;
+
+      // Dispatch opt-in Rammerhead sessions through the guarded loopback engine.
+      if (session.site && session.site.proxyEngine === 'rammerhead') {
+        let engine;
+        try {
+          engine = ensureRammerheadEngine();
+        } catch (err) {
+          failureResponse(res, err, {
+            method, path: previewPath, siteId: session.siteId, sessionId: session.sessionId
+          });
+          return;
+        }
+        let rhSessionId;
+        try {
+          rhSessionId = await engine.ensureSession(session);
+        } catch (err) {
+          failureResponse(res, err, {
+            method, path: previewPath, siteId: session.siteId, sessionId: session.sessionId
+          });
+          return;
+        }
+        if (auth.issuedByTicket) {
+          const secureDataPlane = isHttpsDataPlane(req);
+          const cookieValue = createSessionCookieValue(manager, session.sessionId);
+          const sessionCookie = `${DATA_SESSION_COOKIE}=${cookieValue}; Path=/; HttpOnly; SameSite=Lax${secureDataPlane ? '; Secure' : ''}`;
+          const entryPath = engine.buildEntryPath(rhSessionId, session.site.entryUrl);
+          emitDiagnostic({
+            event: 'rammerhead.session_redirect',
+            action: method,
+            result: 'ok',
+            status: 302,
+            path: sanitizePathForLog(entryPath),
+            siteId: session.siteId,
+            sessionId: session.sessionId,
+            engine: 'rammerhead'
+          });
+          res.writeHead(302, {
+            location: entryPath,
+            'set-cookie': [sessionCookie],
+            'cache-control': 'no-store'
+          });
+          res.end();
+          return;
+        }
+        engine.forwardHttp(req, res, session, rhSessionId);
+        return;
+      }
+
       target = buildTargetUrl(req.url || '/', session.site);
       target.searchParams.delete('pb_ticket');
       const pathForLog = sanitizePathForLog(target.pathname);
+
+      let proxyVerified = null;
+      if (session.site && session.site.upstreamProxyUrl && typeof guard.checkUpstreamProxy === 'function') {
+        try {
+          proxyVerified = await guard.checkUpstreamProxy(session.site.upstreamProxyUrl);
+        } catch (err) {
+          failureResponse(res, err, {
+            method, path: pathForLog, siteId: session.siteId, sessionId: session.sessionId, host: target.hostname
+          });
+          return;
+        }
+      }
 
       let verified;
       try {
         verified = await guard.check(target.href, {
           site: session.site,
           sites: guard.getSites(),
-          egressMode: session.egressMode
+          egressMode: session.egressMode,
+          useUpstreamProxy: Boolean(proxyVerified && proxyVerified.url)
         });
       } catch (err) {
         if (err instanceof EgressError && err.code === 'target_switch_required' && err.details.targetSiteId) {
@@ -706,6 +860,19 @@ function createDataPlaneServer(opts) {
           host: target.hostname
         });
         return;
+      }
+
+      if (verified && verified.debugPublicOverride) {
+        emitDiagnostic({
+          event: 'egress.debug_public_allowed',
+          action: method,
+          result: 'debug_public_allowed',
+          path: pathForLog,
+          siteId: session.siteId,
+          sessionId: session.sessionId,
+          channel: session.channel,
+          host: verified.host
+        });
       }
 
       const preset = getPreset(session.site.fingerprintPresetId);
@@ -734,8 +901,10 @@ function createDataPlaneServer(opts) {
           method,
           headers,
           verified,
+          proxyVerified,
           site: session.site,
-          rejectUnauthorized
+          rejectUnauthorized,
+          timeoutMs: upstreamTimeoutMs
         });
       } catch (err) {
         failureResponse(res, err, {
@@ -748,7 +917,12 @@ function createDataPlaneServer(opts) {
         upstreamReq.once('response', resolve);
         upstreamReq.once('error', reject);
       });
+      upstreamReq.setTimeout(upstreamTimeoutMs, () => {
+        const timeoutErr = Object.assign(new Error('upstream request timed out'), { code: 'ETIMEDOUT' });
+        try { upstreamReq.destroy(timeoutErr); } catch { /* ignore */ }
+      });
       req.on('aborted', () => { try { upstreamReq.destroy(); } catch { /* ignore */ } });
+      req.on('error', () => { try { upstreamReq.destroy(); } catch { /* ignore */ } });
       upstreamReq.on('error', () => { /* handled by responsePromise or stream error */ });
       req.pipe(upstreamReq);
 
@@ -756,20 +930,23 @@ function createDataPlaneServer(opts) {
       try {
         upstreamRes = await responsePromise;
       } catch (err) {
+        const isTimeout = err && err.code === 'ETIMEDOUT';
+        const statusCode = isTimeout ? 504 : 502;
+        const errCode = isTimeout ? 'upstream_timeout' : 'upstream_error';
         const latencyMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
         emitDiagnostic({
           event: 'data_plane.upstream_error',
           action: method,
           result: 'error',
           reason: err && err.code ? err.code : 'request_error',
-          status: 502,
+          status: statusCode,
           latencyMs,
           path: pathForLog,
           siteId: session.siteId,
           sessionId: session.sessionId,
           host: target.hostname
         });
-        sendJson(res, 502, { error: 'upstream_error', code: 'upstream_error' });
+        sendJson(res, statusCode, { error: errCode, code: errCode });
         return;
       }
 
@@ -828,14 +1005,25 @@ function createDataPlaneServer(opts) {
             upstreamRes.headers.location = `${resolved.pathname}${resolved.search}`;
           } else {
             upstreamRes.headers.location = resolved.toString();
+            emitDiagnostic({
+              event: 'data_plane.redirect_external_allowed',
+              action: method,
+              result: 'forwarded',
+              status,
+              path: sanitizePathForLog(resolved.pathname),
+              siteId: session.siteId,
+              sessionId: session.sessionId,
+              host: resolved.hostname
+            });
           }
         }
       }
 
-      const responseHeaders = sanitizeResponseHeaders(upstreamRes.headers);
+      const secureDataPlane = isHttpsDataPlane(req);
+      const responseHeaders = sanitizeResponseHeaders(upstreamRes.headers, { stripSecure: !secureDataPlane });
       if (auth.issuedByTicket) {
         const cookieValue = createSessionCookieValue(manager, session.sessionId);
-        const sessionCookie = `${DATA_SESSION_COOKIE}=${cookieValue}; Path=/; HttpOnly; SameSite=Lax`;
+        const sessionCookie = `${DATA_SESSION_COOKIE}=${cookieValue}; Path=/; HttpOnly; SameSite=Lax${secureDataPlane ? '; Secure' : ''}`;
         const existing = Array.isArray(responseHeaders['set-cookie'])
           ? responseHeaders['set-cookie']
           : (responseHeaders['set-cookie'] ? [responseHeaders['set-cookie']] : []);
@@ -927,9 +1115,49 @@ function createDataPlaneServer(opts) {
         }
       }
 
+      if (session.site && session.site.proxyEngine === 'rammerhead') {
+        if (!isAllowedWsOrigin(req, session.site)) {
+          emitDiagnostic({
+            event: 'data_plane.ws_blocked',
+            action: method,
+            result: 'blocked',
+            reason: 'ws_origin_mismatch',
+            status: 403,
+            siteId: session.siteId,
+            sessionId: session.sessionId
+          });
+          rejectSocket(403, 'ws_origin_mismatch');
+          return;
+        }
+        try {
+          const engine = ensureRammerheadEngine();
+          const rhSessionId = await engine.ensureSession(session);
+          engine.forwardUpgrade(req, socket, head, session, rhSessionId);
+        } catch {
+          rejectSocket(503, 'rammerhead_unavailable');
+        }
+        return;
+      }
+
       const target = buildTargetUrl(req.url || '/', session.site);
       target.searchParams.delete('pb_ticket');
       const pathForLog = sanitizePathForLog(target.pathname);
+
+      if (!isAllowedWsOrigin(req, session.site)) {
+        emitDiagnostic({
+          event: 'data_plane.ws_blocked',
+          action: method,
+          result: 'blocked',
+          reason: 'ws_origin_mismatch',
+          status: 403,
+          path: pathForLog,
+          siteId: session.siteId,
+          sessionId: session.sessionId,
+          host: target.hostname
+        });
+        rejectSocket(403, 'ws_origin_mismatch');
+        return;
+      }
 
       let verified;
       try {
@@ -960,6 +1188,19 @@ function createDataPlaneServer(opts) {
         }
         rejectSocket(err instanceof EgressError ? err.status : 403, err && err.code ? err.code : 'egress_blocked');
         return;
+      }
+
+      if (verified && verified.debugPublicOverride) {
+        emitDiagnostic({
+          event: 'egress.debug_public_allowed',
+          action: method,
+          result: 'debug_public_allowed',
+          path: pathForLog,
+          siteId: session.siteId,
+          sessionId: session.sessionId,
+          channel: session.channel,
+          host: verified.host
+        });
       }
 
       const preset = getPreset(session.site.fingerprintPresetId);
@@ -1055,27 +1296,41 @@ function createDataPlaneServer(opts) {
     },
     stop() {
       return new Promise((resolve) => {
-        for (const socket of sockets) {
-          try { socket.destroy(); } catch { /* ignore */ }
-        }
-        sockets.clear();
-        server.close(() => resolve());
+        const stopEngine = rammerheadEngine ? rammerheadEngine.stop().catch(() => {}) : Promise.resolve();
+        stopEngine.finally(() => {
+          for (const socket of sockets) {
+            try { socket.destroy(); } catch { /* ignore */ }
+          }
+          sockets.clear();
+          server.close(() => resolve());
+        });
       });
     },
+    destroyRammerheadSession,
     address() {
       const addr = server.address();
       if (!addr || typeof addr === 'string') return { host, port, origin: `http://${host}:${port}` };
       return { host: addr.address, port: addr.port, origin: `http://${addr.address}:${addr.port}` };
     },
     status() {
+      const installed = Boolean(rammerheadInfo && rammerheadInfo.installed);
+      const running = Boolean(rammerheadEngine && rammerheadEngine.isRunning());
       return {
         ok: true,
         listening: Boolean(server.listening),
         host: this.address().host,
         port: this.address().port,
-        engine: rammerheadInfo && rammerheadInfo.installed ? 'rammerhead' : 'builtin-forwarder',
-        rammerheadInstalled: Boolean(rammerheadInfo && rammerheadInfo.installed),
-        rammerheadVersion: rammerheadInfo ? rammerheadInfo.version : null
+        engine: running ? 'rammerhead+builtin' : 'builtin-forwarder',
+        rammerheadInstalled: installed,
+        rammerheadIntegrated: installed,
+        rammerheadRunning: running,
+        rammerheadSessions: rammerheadEngine ? rammerheadEngine.activeSessionCount() : 0,
+        rammerheadVersion: rammerheadInfo ? rammerheadInfo.version : null,
+        engineNote: installed
+          ? (running
+            ? 'Rammerhead 受控改写引擎运行中（按站点 proxyEngine=rammerhead 启用，受 EgressGuard 与 DNS pinning 约束）。'
+            : 'Rammerhead 已安装且已集成（待机按需启动）；站点设置 proxyEngine=rammerhead 即可启用。')
+          : '未安装 Rammerhead；当前数据面运行内置转发器（不改写页面 HTML/JS/子域链接）。'
       };
     },
     refreshRammerhead() {
@@ -1117,11 +1372,18 @@ class RammerheadAdapter {
 
   status() {
     const info = this.detect();
+    const installed = Boolean(info.installed);
+    const running = Boolean(this.dataPlane && typeof this.dataPlane.status === 'function' && this.dataPlane.status().rammerheadRunning);
     return {
-      rammerheadInstalled: Boolean(info.installed),
+      rammerheadInstalled: installed,
+      rammerheadIntegrated: installed,
+      rammerheadRunning: running,
       version: info.version,
       path: info.path,
-      engine: info.installed ? 'rammerhead' : 'builtin-forwarder'
+      engine: running ? 'rammerhead+builtin' : 'builtin-forwarder',
+      note: installed
+        ? 'Rammerhead 受控改写引擎已集成（按站点 proxyEngine=rammerhead 启用，受 EgressGuard 与票据鉴权约束）。'
+        : '未安装 Rammerhead，当前使用内置转发器。'
     };
   }
 
@@ -1140,6 +1402,7 @@ module.exports = {
   RammerheadAdapter,
   createDataPlaneServer,
   createDataPlane: createDataPlaneServer,
+  createUpstreamRequest,
   detectRammerhead,
   installRammerhead,
   stripCredentialHeaders,

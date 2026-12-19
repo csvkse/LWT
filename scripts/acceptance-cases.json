@@ -1081,6 +1081,51 @@
           ]
         }
       ]
+    },
+    {
+      "id": "TERM-01",
+      "module": "terminal.default-cwd",
+      "title": "默认容器终端工作目录不得落入热更发布槽位目录（创建后自动清理）",
+      "runner": "container-check",
+      "steps": [
+        {
+          "name": "容器内创建默认 container 终端校验 workingDirectory 非槽位路径并清理",
+          "command": "docker exec {{CONTAINER}} node -e 'const fs=require(\"fs\");const http=require(\"http\");const admin=JSON.parse(fs.readFileSync(\"/app/data/admin.json\",\"utf8\"));const pwd=admin.generatedPassword||admin.password||\"\";const req=(m,p,b,t)=>new Promise((res,rej)=>{const d=b?JSON.stringify(b):null;const h={\"Content-Type\":\"application/json\"};if(t)h.Authorization=\"Bearer \"+t;const r=http.request({host:\"127.0.0.1\",port:5270,path:p,method:m,headers:h,timeout:10000},x=>{let s=\"\";x.on(\"data\",c=>s+=c);x.on(\"end\",()=>res({status:x.statusCode,body:s}))});r.on(\"error\",rej);r.on(\"timeout\",()=>{r.destroy();rej(new Error(\"timeout\"))});if(d)r.write(d);r.end()});(async()=>{const l=await req(\"POST\",\"/api/Auth/Login\",{userName:\"admin\",password:pwd});if(l.status!==200)throw new Error(\"login \"+l.status);const tok=JSON.parse(l.body).token;const c=await req(\"POST\",\"/api/Terminal/Sessions\",{columns:80,rows:24,target:\"container\"},tok);if(c.status!==200)throw new Error(\"create \"+c.status+\" \"+c.body);const j=JSON.parse(c.body);const sid=j.sessionId;const cwd=String(j.workingDirectory||\"\");try{if(!cwd)throw new Error(\"empty cwd\");if(cwd.toLowerCase().includes(\"/runtime/releases/\"))throw new Error(\"SLOT_CWD:\"+cwd);console.log(\"TERM_DEFAULT_CWD_OK:\"+cwd)}finally{await req(\"DELETE\",\"/api/Terminal/Sessions/\"+sid,null,tok);console.log(\"TERM_SMOKE_CLEANED\")}})().catch(e=>{console.error(e.message||e);process.exit(1)})'",
+          "expectContains": "TERM_DEFAULT_CWD_OK:",
+          "expectNotContains": "SLOT_CWD:",
+          "expectContainsAny": [
+            "TERM_SMOKE_CLEANED"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "OPS-01",
+      "module": "plugins.artifact-store",
+      "title": "插件产物存储锚定持久化数据目录（禁止落入发布槽位 bin/data/operations）",
+      "runner": "container-check",
+      "steps": [
+        {
+          "name": "核验槽位 bin/data/operations 未被误创建且持久化数据目录可写",
+          "command": "docker exec {{CONTAINER}} sh -c 'test -d /app/data && ! test -d /app/data/runtime/current/bin/data/operations && echo OPS_ARTIFACT_ISOLATION_OK || echo OPS_ARTIFACT_SLOT_POLLUTED'",
+          "expectContains": "OPS_ARTIFACT_ISOLATION_OK",
+          "expectNotContains": "OPS_ARTIFACT_SLOT_POLLUTED"
+        }
+      ]
+    },
+    {
+      "id": "PLG-EXTRAPORTS-01",
+      "module": "plugins.lifecycle-takeover",
+      "title": "运行中的多端口插件必须完整持有 allocatedExtraPorts（拦截 DetachPlugins 热更新丢端口导致 unknown_port 502）",
+      "runner": "container-check",
+      "steps": [
+        {
+          "name": "扫描所有运行中且声明 network.extraPorts 的常驻插件校验 allocatedExtraPorts 非空",
+          "command": "docker exec {{CONTAINER}} node -e 'const fs=require(\"fs\");const http=require(\"http\");const admin=JSON.parse(fs.readFileSync(\"/app/data/admin.json\",\"utf8\"));const pwd=admin.generatedPassword||admin.password||\"\";const req=(m,p,b,t)=>new Promise((res,rej)=>{const d=b?JSON.stringify(b):null;const h={\"Content-Type\":\"application/json\"};if(t)h.Authorization=\"Bearer \"+t;const r=http.request({host:\"127.0.0.1\",port:5270,path:p,method:m,headers:h,timeout:10000},x=>{let s=\"\";x.on(\"data\",c=>s+=c);x.on(\"end\",()=>res({status:x.statusCode,body:s}))});r.on(\"error\",rej);if(d)r.write(d);r.end()});(async()=>{const l=await req(\"POST\",\"/api/Auth/Login\",{userName:\"admin\",password:pwd});if(l.status!==200)throw new Error(\"login \"+l.status);const tok=JSON.parse(l.body).token;const list=await req(\"GET\",\"/api/Plugins\",null,tok);if(list.status!==200)throw new Error(\"plugins \"+list.status);const arr=JSON.parse(list.body);const missing=[];for(const p of arr){const declared=(p.manifest&&p.manifest.network&&p.manifest.network.extraPorts)||[];if(p.state===2&&declared.length>0){const got=p.allocatedExtraPorts||{};const miss=declared.map(x=>x.name).filter(n=>!got[n]);if(miss.length)missing.push(p.manifest.id+\":\"+miss.join(\",\"))}}if(missing.length)throw new Error(\"MISSING_EXTRA_PORTS:\"+missing.join(\";\"));console.log(\"EXTRAPORTS_OK\")})().catch(e=>{console.error(e.message||e);process.exit(1)})'",
+          "expectContains": "EXTRAPORTS_OK",
+          "expectNotContains": "MISSING_EXTRA_PORTS:"
+        }
+      ]
     }
   ]
 }

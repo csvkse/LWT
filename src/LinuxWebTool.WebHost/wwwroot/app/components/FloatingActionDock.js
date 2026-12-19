@@ -23,10 +23,9 @@ function detectMobile() {
 export default defineComponent({
   name: 'FloatingActionDock',
   components: { AppIcon },
-  props: {
-    draggable: { type: Boolean, default: true },
-  },
-  setup(props) {
+  props: { draggable: { type: Boolean, default: true }, overWorkbench: { type: Boolean, default: false } },
+  emits: ['dragging-change'],
+  setup(props, ctx) {
     // 路由切换瞬间旧页 Fab 先注销、新页 Fab 挂载后注册，actions 会短暂收缩为 1 项
     // （仅剩全局助手），导致移动端从 Speed-Dial 闪回单按钮再切回。数量增长立即生效；
     // 数量从多动作收缩时短暂保持上一帧快照，跨过单帧空窗后再按新状态收敛。
@@ -34,6 +33,7 @@ export default defineComponent({
     const rootRef = ref(null);
     const isMobile = ref(detectMobile());
     const scopedRawActions = computed(() => rawActions.value.filter((item) => {
+      if (props.overWorkbench && item.id !== 'global-tray' && item.id !== 'workbench-tray') return false;
       if (isMobile.value && item.desktopOnly) return false;
       if (!isMobile.value && item.mobileOnly) return false;
       return true;
@@ -245,11 +245,8 @@ export default defineComponent({
     watch(isMobile, (mobile) => { if (!mobile) menuOpen.value = false; });
     // 离开桌面拖拽态（切到移动端 / 关闭 draggable）时清除协调器写入的行内位移，
     // 否则残留 transform 会叠加在 CSS fixed 定位上。
-    watch(dragEnabled, (active) => {
-      const el = rootRef.value;
-      if (!el || !el.style || active) return;
-      el.style.transform = '';
-    });
+    watch(dragEnabled, (active) => { const el = rootRef.value; if (el?.style && !active) el.style.transform = ''; });
+    watch(drag.isDragging, (dragging) => ctx?.emit?.('dragging-change', Boolean(dragging)));
 
     return {
       actions,
@@ -277,6 +274,7 @@ export default defineComponent({
       ref="rootRef"
       class="floating-dock"
       :class="{ 'is-open': showSpeedDial && menuOpen }"
+      :data-over-workbench="overWorkbench ? 'true' : undefined"
       data-floating-dock="true"
       data-assistant-fab="true"
       :style="dockStyle"

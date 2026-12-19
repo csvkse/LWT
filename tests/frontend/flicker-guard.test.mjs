@@ -131,3 +131,74 @@ test('FLICKER-06: 移动端 .btn.hit-target 不得用 position:relative 覆写 .
   assert.doesNotMatch(css, /\.btn\.hit-target\s*\{[^}]*position:\s*relative/, '禁止裸 .btn.hit-target 覆盖 .absolute/.fixed 定位');
   assert.match(css, /\.btn\.hit-target:not\(\.absolute\):not\(\.fixed\)\s*\{[^}]*position:\s*relative/, '需使用 :not(.absolute):not(.fixed) 保护绝对/固定定位按钮');
 });
+
+test('FLICKER-07: 底部锚定托盘/浮层防首帧高度跳动、防空洞留白与滚动条重排门禁', () => {
+  const css = fs.readFileSync(path.join(APP_ROOT, 'design-system/components.css'), 'utf8');
+  assert.doesNotMatch(
+    css,
+    /\.global-tray-panel\s*\{[^}]*\bheight\s*:/,
+    '禁止在 .global-tray-panel 写死 height，避免折叠子菜单时底部出现大块空白'
+  );
+  assert.match(
+    css,
+    /\.global-tray-body\s*\{[^}]*scrollbar-gutter:\s*stable/,
+    '.global-tray-body 必须声明 scrollbar-gutter: stable，避免滚动条显隐触发换行重排抖动'
+  );
+  assert.match(
+    css,
+    /\.global-tray-pinned-flyout\s*\{/,
+    '桌面端固定工具需使用独立弹出子菜单 .global-tray-pinned-flyout，避免撑高主面板造成按钮位移'
+  );
+
+  // 全仓扫描 *TrayPopover.js / *TrayFlyout.js / *TrayPinnedFlyout.js
+  const trayFiles = collectJsFiles(path.join(APP_ROOT, 'components'))
+    .filter((f) => /(?:TrayPopover|TrayPinnedFlyout|TrayFlyout)\.js$/.test(path.basename(f)));
+  const violations = [];
+  for (const file of trayFiles) {
+    const rel = path.relative(APP_ROOT, file).replace(/\\/g, '/');
+    const src = fs.readFileSync(file, 'utf8');
+    // 禁止在 60dvh 的 workspace-tray-panel 内层嵌套更大的 dvh max-h 限制（如 max-h-[65dvh]）
+    if (src.includes('workspace-tray-panel')) {
+      for (const [, pct] of src.matchAll(/\bmax-h-\[(\d+)dvh\]/g)) {
+        if (Number(pct) > 60) {
+          violations.push(`${rel}: 内层 max-h-[${pct}dvh] 超过 .workspace-tray-panel 的 60dvh 上限`);
+        }
+      }
+    }
+    // 禁止在组件内用局部 ref([]) 异步拉取数据且缺少 loaded/loading 首帧占位（会引起打开后跳高）
+    const hasAsyncLoad = /async function\s+load\w*\s*\(/.test(src) || /await\s+http\(/.test(src);
+    if (hasAsyncLoad && /setup\s*\([\s\S]*?const\s+\w+\s*=\s*ref\(\[\]\)/.test(src)) {
+      if (!/loaded/i.test(src) && !/loading/i.test(src)) {
+        violations.push(`${rel}: 存在局部 ref([]) 异步加载且缺少 loaded/loading 首帧占位，打开托盘后会跳高`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `托盘高度稳定性门禁失败:\n${violations.join('\n')}`);
+
+  // 锁定全局托盘预加载 + 首帧占位契约
+  const hostSrc = fs.readFileSync(path.join(APP_ROOT, 'components/GlobalTrayHost.js'), 'utf8');
+  const popoverSrc = fs.readFileSync(path.join(APP_ROOT, 'components/GlobalTrayPopover.js'), 'utf8');
+  const flyoutSrc = fs.readFileSync(path.join(APP_ROOT, 'components/GlobalTrayPinnedFlyout.js'), 'utf8');
+  assert.match(hostSrc, /loadQuickTools\(\)/, 'GlobalTrayHost.js 必须在挂载后预加载固定工具列表');
+  assert.match(flyoutSrc, /export const quickPluginsLoaded\s*=\s*ref\(false\)/, 'GlobalTrayPinnedFlyout.js 需导出共享 quickPluginsLoaded 状态');
+  assert.match(popoverSrc, /v-if="pinnedTools\.length > 0 \|\| !quickPluginsLoaded"/, 'GlobalTrayPopover.js 需在未加载完成前首帧保留固定工具行高度');
+});
+
+test('FLICKER-08: 异步 Popover 列表禁止挂载后无占位动态插入 <section v-if="list.length > 0">', () => {
+  const popoverFiles = collectJsFiles(path.join(APP_ROOT, 'components'))
+    .filter((f) => /Popover\.js$/.test(path.basename(f)));
+  const violations = [];
+  for (const file of popoverFiles) {
+    const rel = path.relative(APP_ROOT, file).replace(/\\/g, '/');
+    const src = fs.readFileSync(file, 'utf8');
+    if (!/\bonMounted\s*\(/.test(src)) continue;
+    const loadsOnMount = /onMounted\s*\([\s\S]{0,200}\bload\w*\s*\(/.test(src);
+    if (!loadsOnMount) continue;
+    for (const [, cond] of src.matchAll(/<section\b[^>]*\bv-if="([^"]*\.length\s*>\s*0[^"]*)"/g)) {
+      if (!/(?:loaded|loading|ready|pending|initialized)/i.test(cond)) {
+        violations.push(`${rel}: 挂载异步加载的 Popover 使用裸 v-if="${cond}"，首帧会缺行随后跳高`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `Popover 异步插入跳动门禁失败:\n${violations.join('\n')}`);
+});

@@ -323,7 +323,10 @@ public sealed class DockerContainerFileSystemAdapter(
         catch (Exception ex) { return FileOperationService.MapException(ex); }
     }
 
-    public async Task<IResult> ListAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+    public Task<IResult> ListAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+        => ListAsync(path, httpContext, dirsOnly: false, ct);
+
+    public async Task<IResult> ListAsync(string path, HttpContext httpContext, bool dirsOnly, CancellationToken ct = default)
     {
         var containerId = ExtractContainerId(httpContext);
         if (string.IsNullOrWhiteSpace(containerId))
@@ -344,7 +347,7 @@ public sealed class DockerContainerFileSystemAdapter(
 
             try
             {
-                var entries = BuildEntries(normalized, phys);
+                var entries = BuildEntries(normalized, phys, dirsOnly);
                 var fullTargetId = $"docker:{inspect.Id}";
                 return Results.Ok(new FileListResponse(normalized, Parent(normalized), Name(normalized), normalized == "/", entries, false, fullTargetId));
             }
@@ -379,6 +382,7 @@ public sealed class DockerContainerFileSystemAdapter(
                     if (string.IsNullOrWhiteSpace(cleanName)) continue;
 
                     var isDir = entry.EntryType == TarEntryType.Directory;
+                    if (dirsOnly && !isDir) continue;
                     var entryVirtual = Join(normalized, cleanName);
                     entries.Add(new FileEntryResponse(
                         cleanName,
@@ -801,7 +805,7 @@ public sealed class DockerContainerFileSystemAdapter(
         }
     }
 
-    private static List<FileEntryResponse> BuildEntries(string virtualDir, string physicalDir)
+    private static List<FileEntryResponse> BuildEntries(string virtualDir, string physicalDir, bool dirsOnly = false)
     {
         var entries = new List<FileEntryResponse>();
         foreach (var dir in Directory.EnumerateDirectories(physicalDir).OrderBy(d => d, StringComparer.Ordinal))
@@ -815,8 +819,9 @@ public sealed class DockerContainerFileSystemAdapter(
                 isSymlink = fsi.LinkTarget is not null || (fsi.Attributes & FileAttributes.ReparsePoint) != 0;
             }
             catch { }
-            entries.Add(new FileEntryResponse(name, Join(virtualDir, name), true, 0, File.GetLastWriteTime(dir), "", false, isSymlink));
+            entries.Add(new FileEntryResponse(name, Join(virtualDir, name), true, 0, File.GetLastWriteTime(dir), "", false, isSymlink, dirsOnly ? ContainerFileSystemAdapter.ProbeHasSubdirs(dir) : null));
         }
+        if (dirsOnly) return entries;
         foreach (var file in Directory.EnumerateFiles(physicalDir).OrderBy(f => f, StringComparer.Ordinal))
         {
             var name = Path.GetFileName(file);
@@ -849,6 +854,46 @@ public sealed class DockerContainerFileSystemAdapter(
             failure = Results.BadRequest(new MessageResponse(ex.Message));
             return false;
         }
+    }
+
+    private async Task<(bool Ok, string Normalized, string Physical, string RootPrefix, string FullTargetId, IResult? Error)> ResolveRunningProcRootAsync(string rawPath, HttpContext httpContext, CancellationToken ct)
+    {
+        var containerId = ExtractContainerId(httpContext);
+        if (string.IsNullOrWhiteSpace(containerId))
+            return (false, "", "", "", "", Results.BadRequest(new MessageResponse("未指定目标 Docker 容器 ID")));
+        if (!TryNormalize(rawPath, out var normalized, out var failure))
+            return (false, "", "", "", "", failure);
+        var inspect = await dockerAdapter.InspectContainerAsync(containerId, ct);
+        if (inspect == null)
+            return (false, "", "", "", "", Results.NotFound(new MessageResponse($"容器 [{containerId}] 不存在")));
+        var rootPrefix = $"/proc/{inspect.Pid}/root";
+        if (!inspect.Running || inspect.Pid <= 0 || !OperatingSystem.IsLinux() || !Directory.Exists(rootPrefix))
+            return (false, "", "", "", "", Results.BadRequest(new MessageResponse("目标容器未运行或不支持 /proc/<pid>/root 直通访问")));
+        return (true, normalized, ResolvePhysicalPath(inspect.Pid, normalized), rootPrefix, $"docker:{inspect.Id}", null);
+    }
+
+    public async Task<IResult> GetPropertiesAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+    {
+        var r = await ResolveRunningProcRootAsync(path, httpContext, ct);
+        return r.Ok ? FilePropertiesService.GetProperties(r.Normalized, r.Physical, r.FullTargetId, r.RootPrefix, isReadOnly: false) : r.Error!;
+    }
+
+    public async Task<IResult> CalcDirectorySizeAsync(FileCalcSizeRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        var r = await ResolveRunningProcRootAsync(request.Path, httpContext, ct);
+        return r.Ok ? FilePropertiesService.CalculateDirectorySize(r.Normalized, r.Physical, request.FollowSymlinks, request.SameFileSystem, ct) : r.Error!;
+    }
+
+    public async Task<IResult> CalcChecksumAsync(FileChecksumRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        var r = await ResolveRunningProcRootAsync(request.Path, httpContext, ct);
+        return r.Ok ? await FilePropertiesService.CalculateChecksumAsync(r.Normalized, r.Physical, request.Algorithm, ct) : r.Error!;
+    }
+
+    public async Task<IResult> SetPermissionsAsync(FilePermissionsRequest request, HttpContext httpContext, CancellationToken ct = default)
+    {
+        var r = await ResolveRunningProcRootAsync(request.Path, httpContext, ct);
+        return r.Ok ? FilePropertiesService.SetPermissions(r.Normalized, r.Physical, r.RootPrefix, request) : r.Error!;
     }
 
     private static string? Parent(string normalized)

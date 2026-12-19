@@ -50,7 +50,7 @@ import {
 } from '../../src/LinuxWebTool.WebHost/wwwroot/app/assistant/AssistantAttachmentCore.js';
 import { processImageFile, captureScreenshot } from '../../src/LinuxWebTool.WebHost/wwwroot/app/assistant/AssistantAttachments.js';
 import * as IconRegistry from '../../src/LinuxWebTool.WebHost/wwwroot/app/utils/icons.js';
-import { buildFileBreadcrumbs } from '../../src/LinuxWebTool.WebHost/wwwroot/app/utils/filePaths.js';
+import { buildFileBreadcrumbs, shouldShowBreadcrumbSeparator } from '../../src/LinuxWebTool.WebHost/wwwroot/app/utils/filePaths.js';
 
 function makeEl(tag, attrs = {}, options = {}) {
   const element = {
@@ -1020,7 +1020,7 @@ async function loadAssistantContextModule() {
   return module.namespace;
 }
 
-async function loadAssistantSessionModule() {
+async function loadAssistantSessionModule({ storedId = '' } = {}) {
   const source = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/assistant/AssistantPanelSession.js', import.meta.url), 'utf8');
   const context = vm.createContext({ setTimeout, clearTimeout, setInterval, clearInterval, window: undefined, document: undefined });
   const module = new vm.SourceTextModule(source, { context });
@@ -1046,7 +1046,7 @@ async function loadAssistantSessionModule() {
       }),
     },
     './AssistantSessionStorage.js': {
-      readActiveSessionId: () => '', writeActiveSessionId() {}, clearActiveSessionId() {},
+      readActiveSessionId: () => storedId, writeActiveSessionId() {}, clearActiveSessionId() {},
     },
     './AssistantCardState.js': AssistantCardState,
   };
@@ -1308,8 +1308,8 @@ test('ASST-RESP-01: narrow viewport panel bounds, header anti-overlap, layout sw
   assert.match(source, /text-sm font-semibold text-fg-primary truncate min-w-0">UI 通用助手<\/span>/);
   assert.match(source, /<span class="ml-1 hidden sm:inline">\{\{ modeLabel \}\}<\/span>/, '窄屏模式按钮仅显示图标，给标题留出可读宽度');
   assert.match(source, /class="hidden sm:flex items-center rounded border border-line-subtle overflow-hidden"[^>]*data-assistant-layout-switch="true"/);
-  assert.match(source, /class="hidden md:block absolute left-0 top-0 bottom-0 w-1\.5 cursor-ew-resize/);
-  assert.match(source, /class="hidden md:block absolute left-0 right-0 top-0 h-1\.5 cursor-ns-resize/);
+  assert.match(source, /class="hidden md:block absolute left-0 top-0 bottom-0 w-(?:1\.5|2)[^\"]*cursor-ew-resize/);
+  assert.match(source, /class="hidden md:block absolute left-0 right-0 top-0 h-(?:1\.5|2)[^\"]*cursor-ns-resize/);
   assert.doesNotMatch(source, /whitespace-nowrap shrink-0">UI 通用助手/);
 
   // 层级：面板 z-modal 必须高于页面 .fab 与移动端导航，且低于审批/确认层 z-sheet。
@@ -1537,7 +1537,7 @@ async function loadAssistantSiteFilePickerModule() {
     vue: { computed, ref, defineComponent: (options) => options, watch() {} },
     '../api/client.js': { http: async () => ({ ok: true, data: { path: '/', entries: [] } }) },
     '../config.js': { API: { files: { list: '/Files', content: '/Files/Content' } } },
-    '../utils/filePaths.js': { buildFileBreadcrumbs },
+    '../utils/filePaths.js': { buildFileBreadcrumbs, shouldShowBreadcrumbSeparator },
     './AssistantAttachmentCore.js': { formatBytes: (value) => `${value} B` },
     '../components/AppIcon.js': { default: { name: 'AppIcon' } },
   };
@@ -1684,4 +1684,45 @@ test('CTX-BAR: context bar disabled state exposes clear title reason', async () 
   assert.match(source, /助手正在处理消息，完成后再压缩/);
   assert.match(source, /会话尚未就绪，暂不可压缩/);
   assert.match(source, /disabledReason/);
+});
+
+test('SESSION-RESUME-HISTORY: ensureSession restores messages and preserves resumed mode', async () => {
+  const { useAssistantSession } = await loadAssistantSessionModule({ storedId: 's_prev' });
+  const stub = makeSessionStub([]);
+  let historyCalls = 0;
+  stub.resume = async (id) => ({ ok: true, data: { sessionId: id, mode: 'read_write' } });
+  stub.getHistory = async (id) => {
+    historyCalls += 1;
+    assert.equal(id, 's_prev');
+    return {
+      ok: true,
+      data: {
+        sessionId: 's_prev',
+        mode: 'read_only',
+        messages: [
+          { kind: 'message', role: 'user', content: '上一轮问题' },
+          { kind: 'message', role: 'assistant', content: '上一轮回复' },
+        ],
+      },
+    };
+  };
+  const session = useAssistantSession({ createTransport: () => stub });
+  const ok = await session.ensureSession();
+  assert.equal(ok, true);
+  assert.equal(historyCalls, 1);
+  assert.equal(session.sessionId.value, 's_prev');
+  assert.equal(session.mode.value, 'read_write', 'resumed session mode must win over stale history mode');
+  assert.equal(session.messages.value.length, 2);
+  assert.equal(session.messages.value[0].text, '上一轮问题');
+  assert.equal(session.messages.value[1].text, '上一轮回复');
+});
+
+test('MSG-EMPTY-HINT: empty-state hint reflects current mode instead of hardcoded read_only', async () => {
+  const msgSource = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/assistant/AssistantMessages.js', import.meta.url), 'utf8');
+  const panelSource = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/assistant/AssistantPanel.js', import.meta.url), 'utf8');
+  assert.match(msgSource, /当前读写模式/);
+  assert.match(msgSource, /当前无限制模式/);
+  assert.match(msgSource, /\{\{\s*emptyHint\s*\}\}/);
+  assert.doesNotMatch(msgSource, /默认只读模式/);
+  assert.match(panelSource, /<AssistantMessages[^>]*:mode="mode"/);
 });

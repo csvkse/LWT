@@ -190,7 +190,8 @@ export default defineComponent({
     };
   },
   template: `
-    <div v-if="show && plugin" class="fixed inset-0 z-dropdown flex items-center justify-end bg-scrim backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件配置中心" @click.self="handleBackdropClick()">
+    <Teleport to="body">
+    <div v-if="show && plugin" class="fixed inset-0 z-sheet pointer-events-auto flex items-center justify-end bg-scrim backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="插件配置中心" @click.self="handleBackdropClick()">
       <div class="panel w-full max-w-xl h-full p-0 flex flex-col border-l border-warning/40 rounded-none shadow-2xl">
         <!-- 抽屉头部 -->
         <div class="px-4 py-3 bg-surface-1 border-b border-line-subtle/60 flex items-center justify-between shrink-0">
@@ -300,5 +301,6 @@ export default defineComponent({
         </div>
       </div>
     </div>
+    </Teleport>
   `,
 });

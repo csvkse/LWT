@@ -181,7 +181,7 @@ export default defineComponent({
   template: `
     <div
       v-if="show"
-      class="fixed inset-0 z-dropdown flex justify-end bg-scrim backdrop-blur-xs transition-opacity"
+      class="fixed inset-0 z-sheet flex justify-end bg-scrim backdrop-blur-xs transition-opacity"
       @click.self="close()" role="dialog" aria-modal="true" aria-label="微服务与微函数透明互调 Universal RPC">
       <div class="w-full max-w-xl bg-surface-1 border-l border-line-subtle/80 h-full flex flex-col shadow-2xl">
         <!-- 抽屉头部 -->

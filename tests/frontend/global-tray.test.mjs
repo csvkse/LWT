@@ -123,3 +123,28 @@ test('GTRAY-04: 单球聚合契约（AppLayout 传入 tray-hosted，无重复浮
   assert.match(overlay, /data-assistant-fab="true"/);
   assert.match(overlay, /role="dialog"/);
 });
+
+test('GTRAY-05: 固定工具采用紧凑主面板 + 桌面端左侧弹出子菜单 + 首帧预加载占位', async () => {
+  const host = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/GlobalTrayHost.js', import.meta.url), 'utf8');
+  const popover = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/GlobalTrayPopover.js', import.meta.url), 'utf8');
+  const flyout = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/GlobalTrayPinnedFlyout.js', import.meta.url), 'utf8');
+  const css = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/design-system/components.css', import.meta.url), 'utf8');
+  assert.match(host, /loadQuickTools\(\)/);
+  assert.match(popover, /pinnedTools\.length > 0 \|\| !quickPluginsLoaded/);
+  assert.match(popover, /global-tray-body/);
+  assert.match(popover, /GlobalTrayPinnedFlyout/);
+  assert.match(popover, /data-tray-pinned-toggle="true"/);
+  assert.match(popover, /aria-haspopup="menu"/);
+  assert.match(popover, /:aria-expanded="pinnedOpen\.toString\(\)"/);
+  assert.match(popover, /chevron-left/);
+  assert.match(popover, /data-tray-pinned-list="true"/);
+  assert.match(flyout, /export const quickPlugins = ref\(\[\]\)/);
+  assert.match(flyout, /export const quickPluginsLoaded = ref\(false\)/);
+  assert.match(flyout, /export async function loadQuickTools/);
+  assert.match(flyout, /data-tray-pinned-flyout="true"/);
+  assert.match(flyout, /grid-cols-2/);
+  assert.doesNotMatch(css, /\.global-tray-panel\s*\{[^}]*height:\s*min\(28rem/);
+  assert.match(css, /\.global-tray-pinned-flyout\s*\{/);
+  assert.match(css, /\.global-tray-body\s*\{[^}]*scrollbar-gutter:\s*stable/);
+  assert.match(css, /\.global-tray-pinned-toggle:focus-visible/);
+});

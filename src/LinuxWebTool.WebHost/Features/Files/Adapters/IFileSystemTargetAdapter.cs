@@ -19,6 +19,12 @@ public interface IFileSystemTargetAdapter
     Task<IResult> ListAsync(string path, HttpContext httpContext, CancellationToken ct = default);
 
     /// <summary>
+    /// 列出目录条目（dirsOnly=true 时仅返回子目录并探测 hasSubdirs）
+    /// </summary>
+    Task<IResult> ListAsync(string path, HttpContext httpContext, bool dirsOnly, CancellationToken ct = default)
+        => ListAsync(path, httpContext, ct);
+
+    /// <summary>
     /// 读取文本或二进制内容（支持指定偏移、最大字节数与文本/Hex 模式）
     /// </summary>
     Task<IResult> ReadContentAsync(string path, HttpContext httpContext, CancellationToken ct = default);
@@ -82,4 +88,20 @@ public interface IFileSystemTargetAdapter
 
     /// <summary>压缩单文件/目录/多选为 zip/tar/tar.gz。</summary>
     Task<IResult> CompressAsync(ArchiveCompressRequest request, HttpContext httpContext, CancellationToken ct = default);
+
+    /// <summary>获取文件或目录详细属性（POSIX 权限、UID/GID、Inode、硬链、时间、软链目标等）。</summary>
+    Task<IResult> GetPropertiesAsync(string path, HttpContext httpContext, CancellationToken ct = default)
+        => Task.FromResult(Results.Json(new MessageResponse("当前目标环境暂不支持属性查看"), statusCode: StatusCodes.Status501NotImplemented));
+
+    /// <summary>按需递归计算目录总大小与子项数量（带超时、条目上限与不跨挂载点保护）。</summary>
+    Task<IResult> CalcDirectorySizeAsync(FileCalcSizeRequest request, HttpContext httpContext, CancellationToken ct = default)
+        => Task.FromResult(Results.Json(new MessageResponse("当前目标环境暂不支持目录大小统计"), statusCode: StatusCodes.Status501NotImplemented));
+
+    /// <summary>按需流式计算文件校验和（MD5 / SHA-1 / SHA-256）。</summary>
+    Task<IResult> CalcChecksumAsync(FileChecksumRequest request, HttpContext httpContext, CancellationToken ct = default)
+        => Task.FromResult(Results.Json(new MessageResponse("当前目标环境暂不支持校验和计算"), statusCode: StatusCodes.Status501NotImplemented));
+
+    /// <summary>修改文件或目录的 POSIX 权限（chmod）与属主/属组（chown）。</summary>
+    Task<IResult> SetPermissionsAsync(FilePermissionsRequest request, HttpContext httpContext, CancellationToken ct = default)
+        => Task.FromResult(Results.Json(new MessageResponse("当前目标环境暂不支持修改权限"), statusCode: StatusCodes.Status501NotImplemented));
 }

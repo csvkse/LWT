@@ -1,8 +1,9 @@
-import { defineComponent, onMounted, ref, watch } from 'vue';
+import { computed, defineComponent, nextTick, onMounted, ref, watch } from 'vue';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
-import { buildFileBreadcrumbs, inferExcludeRuleOptions } from '../utils/filePaths.js';
+import { buildFileBreadcrumbs, inferExcludeRuleOptions, normalizeBrowsePath, shouldShowBreadcrumbSeparator } from '../utils/filePaths.js';
+import { formatBytes as fmtBytes, formatTime as fmtTime } from '../utils/format.js';
 import AppIcon from './AppIcon.js';
 
 // 文件/文件夹选择器弹窗：浏览服务器目录并返回所选路径。
@@ -22,31 +23,46 @@ export default defineComponent({
   },
   emits: ['select', 'close', 'select-exclude'],
   setup(props, { emit }) {
-    const currentPath = ref(props.startPath || '/');
+    const currentPath = ref(normalizeBrowsePath(props.startPath));
     const currentTarget = ref(props.target || 'container');
     const isPrivilegedContainer = ref(false);
     const entries = ref([]);
     const loading = ref(false);
     const error = ref('');
     const selectedFile = ref(''); // mode='file' 时选中的文件路径
-    const breadcrumbs = ref([]);
+    const breadcrumbs = ref(buildFileBreadcrumbs(currentPath.value));
     const virtualRoot = ref(false);
     const excludeRuleModal = ref(null); // { entry, info, selectedPattern }
+    const filterText = ref('');
+    const editingPath = ref(false);
+    const pathInput = ref(currentPath.value);
+    const pathInputRef = ref(null);
+    const isRoot = computed(() => breadcrumbs.value.length <= 1);
+    const isDockerTarget = computed(() => String(currentTarget.value || '').startsWith('docker:'));
+    const filteredEntries = computed(() => {
+      const q = filterText.value.trim().toLowerCase();
+      if (!q) return entries.value;
+      return entries.value.filter((entry) => String(entry?.name || '').toLowerCase().includes(q));
+    });
 
     async function load(targetPath = currentPath.value) {
+      const requested = normalizeBrowsePath(targetPath);
       loading.value = true;
       error.value = '';
       try {
         const result = await http(API.files.list, {
           method: 'GET',
-          params: { path: targetPath, target: currentTarget.value }
+          params: { path: requested, target: currentTarget.value }
         });
         if (result.ok && result.data && Array.isArray(result.data.entries)) {
+          const resolved = normalizeBrowsePath(result.data.path || requested);
           entries.value = result.data.entries;
-          currentPath.value = result.data.path;
+          currentPath.value = resolved;
           virtualRoot.value = result.data.isVirtualRoot === true;
-          breadcrumbs.value = buildFileBreadcrumbs(result.data.path);
+          breadcrumbs.value = buildFileBreadcrumbs(result.data.path || resolved);
+          if (virtualRoot.value && breadcrumbs.value[0]) breadcrumbs.value[0].name = '磁盘';
           selectedFile.value = '';
+          filterText.value = '';
           return;
         }
         error.value = result.message || '目录加载失败';
@@ -61,37 +77,64 @@ export default defineComponent({
       if (currentTarget.value === t) return;
       currentTarget.value = t;
       currentPath.value = '/';
+      editingPath.value = false;
       await load('/');
     }
 
     watch(() => props.show, (val) => {
       if (val) {
         currentTarget.value = props.target || 'container';
-        currentPath.value = props.startPath || '/';
+        currentPath.value = normalizeBrowsePath(props.startPath);
+        editingPath.value = false;
         load(currentPath.value);
       }
     });
 
     watch(() => props.startPath, (val) => {
-      if (val && props.show) {
-        currentPath.value = val;
-        load(val);
+      const next = normalizeBrowsePath(val);
+      if (val && props.show && next !== currentPath.value) {
+        currentPath.value = next;
+        load(next);
       }
     });
 
     watch(() => props.target, (val) => {
-      if (val) {
-        currentTarget.value = val;
-      }
+      if (val) currentTarget.value = val;
     });
 
     function goPath(path) {
       load(path);
     }
 
+    function goHome() {
+      goPath('/');
+    }
+
     function goUp() {
       const parts = breadcrumbs.value;
       if (parts.length > 1) goPath(parts[parts.length - 2].path);
+    }
+
+    function startEditPath() {
+      pathInput.value = currentPath.value || '/';
+      editingPath.value = true;
+      nextTick(() => {
+        pathInputRef.value?.focus?.();
+        pathInputRef.value?.select?.();
+      });
+    }
+
+    function cancelEditPath() {
+      editingPath.value = false;
+    }
+
+    async function submitPathInput() {
+      const raw = pathInput.value.trim();
+      editingPath.value = false;
+      if (!raw) return;
+      const normalized = normalizeBrowsePath(raw);
+      if (normalized === currentPath.value) return;
+      await goPath(normalized);
     }
 
     function openEntry(entry) {
@@ -110,7 +153,7 @@ export default defineComponent({
     function pickDir(entry) {
       emit('select', entry.path, currentTarget.value);
       selectedFile.value = '';
-      currentPath.value = props.startPath;
+      currentPath.value = normalizeBrowsePath(props.startPath);
     }
 
     function openExcludeMenu(entry) {
@@ -153,26 +196,15 @@ export default defineComponent({
     }
 
     function close() {
-      currentPath.value = props.startPath || '/';
+      currentPath.value = normalizeBrowsePath(props.startPath);
       selectedFile.value = '';
+      editingPath.value = false;
       excludeRuleModal.value = null;
       emit('close');
     }
 
-    function formatBytes(n) {
-      if (!n) return '—';
-      if (n < 1024) return n + ' B';
-      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-      if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
-      return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
-    }
-
-    function formatTime(t) {
-      if (!t) return '';
-      const d = new Date(t);
-      const pad = (x) => String(x).padStart(2, '0');
-      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    }
+    const formatBytes = (n) => (n ? fmtBytes(n) : '—');
+    const formatTime = (t) => (t ? fmtTime(t).slice(0, 16) : '');
 
     onMounted(async () => {
       try {
@@ -186,10 +218,11 @@ export default defineComponent({
     });
 
     return {
-      currentPath, currentTarget, isPrivilegedContainer, switchTarget,
-      entries, loading, error, selectedFile, breadcrumbs, virtualRoot,
+      currentPath, currentTarget, isPrivilegedContainer, isDockerTarget, switchTarget, isRoot,
+      entries, filteredEntries, filterText, loading, error, selectedFile, breadcrumbs, virtualRoot,
+      editingPath, pathInput, pathInputRef, startEditPath, cancelEditPath, submitPathInput, shouldShowBreadcrumbSeparator,
       excludeRuleModal,
-      load, goPath, goUp, openEntry, confirmSelect, close, pickFile, pickDir,
+      load, goPath, goHome, goUp, openEntry, confirmSelect, close, pickFile, pickDir,
       openExcludeMenu, confirmAddExclude, formatBytes, formatTime,
     };
   },
@@ -201,30 +234,18 @@ export default defineComponent({
             {{ title || (mode === 'file' ? '选择文件' : mode === 'any' ? '选择文件 / 文件夹' : mode === 'exclude' ? '点选目录/文件添加排除规则' : '选择文件夹') }}
           </h3>
 
-          <!-- 仅在特权容器环境中显示目标环境切换 -->
-          <div v-if="allowTargetSwitch && isPrivilegedContainer" class="flex items-center bg-surface-1 border border-line-strong/60 rounded p-0.5 text-xs ml-2">
-            <button 
-              type="button"
-              class="px-2 py-0.5 rounded transition-colors flex items-center gap-1 font-medium"
-              :class="currentTarget === 'container' ? 'bg-action/20 text-action-soft border border-action/40' : 'text-fg-secondary hover:text-fg-primary'"
-              @click="switchTarget('container')"
-            >
+          <!-- 仅在特权容器环境且非 docker:<id> 锁定时显示目标环境切换 -->
+          <div v-if="allowTargetSwitch && isPrivilegedContainer && !isDockerTarget" class="flex items-center bg-surface-1 border border-line-strong/60 rounded p-0.5 text-xs ml-2">
+            <button type="button" class="px-2 py-0.5 rounded transition-colors flex items-center gap-1 font-medium" :class="currentTarget === 'container' ? 'bg-action/20 text-action-soft border border-action/40' : 'text-fg-secondary hover:text-fg-primary'" @click="switchTarget('container')">
               <span><AppIcon name="package" :size="14" /> 容器</span>
             </button>
-            <button 
-              type="button"
-              class="px-2 py-0.5 rounded transition-colors flex items-center gap-1 font-medium"
-              :class="currentTarget === 'host' ? 'bg-warning/20 text-warning border border-warning/40' : 'text-fg-secondary hover:text-fg-primary'"
-              @click="switchTarget('host')"
-            >
+            <button type="button" class="px-2 py-0.5 rounded transition-colors flex items-center gap-1 font-medium" :class="currentTarget === 'host' ? 'bg-warning/20 text-warning border border-warning/40' : 'text-fg-secondary hover:text-fg-primary'" @click="switchTarget('host')">
               <span><AppIcon name="server" :size="14" /> 宿主</span>
             </button>
           </div>
 
-          <span class="text-xs text-fg-muted ml-2 truncate min-w-0 flex-1" :title="currentPath">
-            <span v-if="currentTarget === 'host'" class="text-warning font-mono mr-1">[宿主]</span>
-            {{ currentPath }}
-          </span>
+          <span v-else-if="isDockerTarget" class="badge border-action/40 text-action-soft text-xs shrink-0 ml-2">容器 {{ currentTarget.slice(7, 15) }}</span>
+          <span v-if="currentTarget === 'host'" class="badge border-warning/40 text-warning text-xs font-mono shrink-0 ml-1">宿主</span>
           <button class="btn btn-xs ml-auto shrink-0" @click="close()" aria-label="关闭"><AppIcon name="close" :size="16" /></button>
         </div>
 
@@ -234,15 +255,23 @@ export default defineComponent({
           <span class="text-fg-muted ml-auto shrink-0">(点击右侧 ＋ 排除 按钮生成规则)</span>
         </div>
 
-        <div class="flex items-center gap-2 text-xs text-fg-muted mb-2">
-          <button class="btn btn-xs shrink-0" @click="goUp()"><AppIcon name="arrowUp" :size="14" /> 上一级</button>
-          <div class="flex items-center gap-2 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5">
-            <template v-for="(crumb, i) in breadcrumbs" :key="crumb.path">
-              <span class="text-fg-muted shrink-0">/</span>
-              <button class="hover:text-action-soft whitespace-nowrap shrink-0" @click="goPath(crumb.path)">{{ crumb.name }}</button>
-            </template>
+        <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-muted mb-2">
+          <button type="button" class="btn btn-xs shrink-0" :disabled="isRoot || loading" :title="currentTarget === 'host' ? '宿主根目录' : '容器根目录'" :aria-label="currentTarget === 'host' ? '返回宿主根目录' : '返回容器根目录'" @click="goHome()"><AppIcon :name="currentTarget === 'host' ? 'server' : 'home'" :size="14" /></button>
+          <button type="button" class="btn btn-xs shrink-0" :disabled="isRoot || loading" @click="goUp()"><AppIcon name="arrowUp" :size="14" /> 上一级</button>
+          <div v-if="editingPath" class="flex-1 min-w-[10rem]">
+            <input ref="pathInputRef" v-model="pathInput" type="text" class="input font-mono w-full" placeholder="输入完整路径回车跳转，如 /data/lwt" aria-label="输入完整路径" @keyup.enter="submitPathInput()" @keyup.esc="cancelEditPath()" @blur="cancelEditPath()" />
           </div>
-          <button class="btn btn-xs ml-auto shrink-0" @click="load()">刷新</button>
+          <div v-else class="flex items-center gap-1 flex-1 min-w-[10rem] bg-surface-1/60 border border-line-subtle/60 rounded-lg px-2 py-1 font-mono cursor-text" title="双击或点右侧图标手动输入路径" @dblclick="startEditPath()">
+            <div class="flex items-center gap-1 overflow-x-auto no-scrollbar flex-1 min-w-0" aria-label="路径面包屑">
+              <template v-for="(crumb, i) in breadcrumbs" :key="crumb.path">
+                <span v-if="shouldShowBreadcrumbSeparator(breadcrumbs, i)" class="text-fg-muted shrink-0">/</span>
+                <button type="button" class="px-1 rounded hover:text-action-soft whitespace-nowrap shrink-0 transition-colors" :class="i === breadcrumbs.length - 1 ? 'text-fg-primary font-medium' : 'text-action-soft'" @click="goPath(crumb.path)">{{ crumb.name }}</button>
+              </template>
+            </div>
+            <button type="button" class="btn btn-ghost p-0.5 text-fg-muted hover:text-action-soft shrink-0" title="手动输入路径跳转" aria-label="手动输入路径" @click="startEditPath()"><AppIcon name="edit" :size="12" /></button>
+          </div>
+          <input v-model="filterText" type="text" class="input w-28 sm:w-36 shrink-0" placeholder="过滤…" aria-label="过滤当前目录" />
+          <button type="button" class="btn btn-xs shrink-0" :disabled="loading" @click="load()">刷新</button>
         </div>
 
         <div v-if="error" class="text-danger text-xs mb-2">{{ error }}</div>
@@ -257,8 +286,8 @@ export default defineComponent({
               </tr>
             </thead>
             <tbody>
-              <tr v-if="!entries.length && !loading"><td colspan="4" class="text-fg-muted py-8 text-center">{{ currentPath === '/' ? '根目录为空' : '此目录为空' }}</td></tr>
-              <tr v-for="entry in entries" :key="entry.path" @click="openEntry(entry)"
+              <tr v-if="!filteredEntries.length && !loading"><td colspan="4" class="text-fg-muted py-8 text-center">{{ filterText ? '无匹配项' : (currentPath === '/' ? '根目录为空' : '此目录为空') }}</td></tr>
+              <tr v-for="entry in filteredEntries" :key="entry.path" @click="openEntry(entry)"
                   class="cursor-pointer hover:bg-action/5 transition"
                   :class="{ 'bg-action/10': selectedFile === entry.path }">
                 <td>
@@ -286,8 +315,8 @@ export default defineComponent({
             </tbody>
           </table>
           <div class="md:hidden divide-y divide-line-subtle/40 list-viewport" data-testid="filepicker-mobile-list">
-            <div v-if="!entries.length && !loading" class="text-fg-muted py-8 text-center text-xs">{{ currentPath === '/' ? '根目录为空' : '此目录为空' }}</div>
-            <div v-for="entry in entries" :key="'m-' + entry.path" @click="openEntry(entry)"
+            <div v-if="!filteredEntries.length && !loading" class="text-fg-muted py-8 text-center text-xs">{{ filterText ? '无匹配项' : (currentPath === '/' ? '根目录为空' : '此目录为空') }}</div>
+            <div v-for="entry in filteredEntries" :key="'m-' + entry.path" @click="openEntry(entry)"
                  class="p-3 flex flex-col gap-1.5 cursor-pointer hover:bg-action/5 transition min-w-0"
                  :class="{ 'bg-action/10': selectedFile === entry.path }">
               <div class="flex items-center gap-1.5 min-w-0">

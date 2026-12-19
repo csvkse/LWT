@@ -228,6 +228,29 @@ public sealed class PluginPortManager
         };
     }
 
+    /// <summary>接管升级保活插件时恢复既有具名内部端口分配记录（不再做端口冲突探测）。</summary>
+    public void AdoptExtraPorts(string pluginId, IReadOnlyDictionary<string, int>? extraPorts)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId) || extraPorts is not { Count: > 0 })
+        {
+            return;
+        }
+
+        var bag = _extraAllocations.GetOrAdd(
+            pluginId,
+            _ => new ConcurrentDictionary<string, PortAllocationResult>(StringComparer.OrdinalIgnoreCase));
+        foreach (var (name, port) in extraPorts)
+        {
+            if (string.IsNullOrWhiteSpace(name) || port < 1024 || port > 65535)
+            {
+                continue;
+            }
+
+            AdoptPort(ExtraKey(pluginId, name), port);
+            bag[name] = new PortAllocationResult { Port = port, RequestedPort = port };
+        }
+    }
+
     /// <summary>
     /// 释放插件占用的全部端口：主端口与所有具名内部端口。
     /// 停止/崩溃清理统一调用它，避免具名端口在插件重启后仍被视为占用。

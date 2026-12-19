@@ -106,6 +106,8 @@ fi
   --start-maximized \
   --no-first-run \
   --no-default-browser-check \
+  --disable-session-crashed-bubble \
+  --hide-crash-restore-bubble \
   --no-sandbox \
   --disable-gpu \
   --disable-dev-shm-usage \

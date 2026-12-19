@@ -169,9 +169,23 @@ test('FOPS-05: FileOpsModals 提供解压默认/子目录选择、压缩多选�
         normalizeRemotePath: opsHelpers.ns.normalizeRemotePath,
         baseNameOf: opsHelpers.ns.baseNameOf,
         joinRemotePath: opsHelpers.ns.joinRemotePath,
+        parentOf: opsHelpers.ns.parentOf,
       };
       return new vm.SyntheticModule(Object.keys(values), function () {
         for (const [k, v] of Object.entries(values)) this.setExport(k, v);
+      }, { context });
+    }
+    if (specifier === '../../composables/useDirectoryTree.js') {
+      const values = {
+        createDisabledPathMatcher: (disabled = []) => (p) => disabled.some((b) => p === b || p.startsWith(`${b}/`)),
+      };
+      return new vm.SyntheticModule(Object.keys(values), function () {
+        for (const [k, v] of Object.entries(values)) this.setExport(k, v);
+      }, { context });
+    }
+    if (specifier === './DirectoryTreePicker.js') {
+      return new vm.SyntheticModule(['default'], function () {
+        this.setExport('default', { name: 'DirectoryTreePicker', template: '<div></div>' });
       }, { context });
     }
     throw new Error(`Unexpected dependency: ${specifier}`);

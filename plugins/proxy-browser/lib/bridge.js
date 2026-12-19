@@ -137,18 +137,33 @@ function createApp(opts) {
     maxSessions: bootConfig.maxProxySessions
   });
 
-  const initialPluginPorts = Array.isArray(options.pluginPorts) ? options.pluginPorts.slice() : [];
+  const initialPluginPorts = Array.isArray(options.pluginPorts) ? options.pluginPorts.slice() : [18091];
   if (controlPort > 0) initialPluginPorts.push(controlPort);
   if (dataPort > 0) initialPluginPorts.push(dataPort);
+  const resolvedRemoteBaseUrl = options.remoteBrowserBaseUrl || process.env.REMOTE_BROWSER_BASE_URL || undefined;
+  if (resolvedRemoteBaseUrl) {
+    try {
+      const rbUrl = new URL(resolvedRemoteBaseUrl);
+      const rbPort = rbUrl.port ? Number(rbUrl.port) : (rbUrl.protocol === 'https:' ? 443 : 80);
+      if (Number.isInteger(rbPort) && rbPort > 0 && !initialPluginPorts.includes(rbPort)) {
+        // Skip adding test loopback fake remote ports when caller injected custom egressGuard.
+        if (!options.egressGuard) initialPluginPorts.push(rbPort);
+      }
+    } catch { /* validated by RemoteBrowserAdapter */ }
+  }
   const egressGuard = options.egressGuard || new EgressGuard({
     sites: () => pbConfig.loadSites(),
     adminPorts: options.adminPorts,
-    pluginPorts: initialPluginPorts
+    pluginPorts: initialPluginPorts,
+    allowAllPublicHosts: () => Boolean(pbConfig.loadConfig().unrestrictedDebugMode)
   });
+  if (!egressGuard._customAllowAllPublic) {
+    egressGuard.allowAllPublicHosts = () => Boolean(pbConfig.loadConfig().unrestrictedDebugMode);
+  }
 
   const rammerheadAdapter = options.rammerheadAdapter || new RammerheadAdapter({ volumeDir });
   const remoteBrowserAdapter = options.remoteBrowserAdapter || new RemoteBrowserAdapter({
-    baseUrl: options.remoteBrowserBaseUrl || process.env.REMOTE_BROWSER_BASE_URL || undefined,
+    baseUrl: resolvedRemoteBaseUrl,
     httpImpl: options.remoteBrowserHttpImpl,
     bridgeToken: options.remoteBrowserToken || process.env.REMOTE_BROWSER_BRIDGE_TOKEN || '',
     internalSecret: options.remoteBrowserInternalSecret !== undefined
@@ -161,6 +176,7 @@ function createApp(opts) {
     sessionManager,
     egressGuard,
     getSites: () => pbConfig.loadSites(),
+    getPreset: (presetId) => pbConfig.getPreset(presetId),
     limits: options.previewLimits,
     requestImpl: options.previewRequestImpl,
     maxPreviews: options.previewMaxPreviews,
@@ -184,37 +200,60 @@ function createApp(opts) {
     port: dataPort,
     rammerheadInfo: rammerheadAdapter.info,
     rejectUnauthorized: options.rejectUnauthorized,
+    upstreamTimeoutMs: options.upstreamTimeoutMs,
+    getDataPlaneOrigin: () => pbConfig.loadConfig().dataPlaneOrigin,
     logger: dataLogger
   });
+  rammerheadAdapter.dataPlane = dataPlane;
 
-  let debugExpiresAtMs = bootConfig.debugMode
+  let debugExpiresAtMs = (bootConfig.debugMode && !bootConfig.unrestrictedDebugMode && bootConfig.debugTtlMinutes > 0)
     ? now() + bootConfig.debugTtlMinutes * 60000
     : null;
 
-  function debugInfo(cfg) {
-    const active = Boolean(cfg.debugMode)
-      && (debugExpiresAtMs === null || now() < debugExpiresAtMs);
-    const remainingSeconds = active
-      ? (debugExpiresAtMs === null
-        ? cfg.debugTtlMinutes * 60
-        : Math.max(0, Math.ceil((debugExpiresAtMs - now()) / 1000)))
-      : 0;
-    return {
-      enabled: active,
-      remainingSeconds,
-      ttlMinutes: cfg.debugTtlMinutes,
-      expiresAt: active && debugExpiresAtMs !== null ? new Date(debugExpiresAtMs).toISOString() : null
-    };
+  function effectiveMaxSessions(cfg) {
+    return cfg.unrestrictedDebugMode ? Math.max(cfg.maxProxySessions, 32) : cfg.maxProxySessions;
+  }
+
+  function effectiveIdleTimeoutMs(cfg) {
+    return cfg.unrestrictedDebugMode ? 0 : cfg.idleTimeoutMinutes * 60000;
   }
 
   function debugEnabled(cfg) {
-    return Boolean(cfg.debugMode)
-      && (debugExpiresAtMs === null || now() < debugExpiresAtMs);
+    if (cfg.unrestrictedDebugMode) return true;
+    if (!cfg.debugMode) return false;
+    if (cfg.debugTtlMinutes === 0) return true;
+    return debugExpiresAtMs === null || now() < debugExpiresAtMs;
+  }
+
+  function debugInfo(cfg) {
+    const unrestricted = Boolean(cfg.unrestrictedDebugMode);
+    const active = debugEnabled(cfg);
+    const permanent = active && (unrestricted || cfg.debugTtlMinutes === 0 || debugExpiresAtMs === null);
+    const remainingSeconds = (active && !permanent && debugExpiresAtMs !== null)
+      ? Math.max(0, Math.ceil((debugExpiresAtMs - now()) / 1000))
+      : 0;
+    return {
+      enabled: active,
+      unrestricted,
+      permanent,
+      remainingSeconds,
+      ttlMinutes: cfg.debugTtlMinutes,
+      maxSessions: effectiveMaxSessions(cfg),
+      idleTimeoutMinutes: unrestricted ? 0 : cfg.idleTimeoutMinutes,
+      expiresAt: (active && !permanent && debugExpiresAtMs !== null) ? new Date(debugExpiresAtMs).toISOString() : null
+    };
   }
 
   function applyConfigRuntime(next, previous, rawPatch) {
-    sessionManager.setMaxSessions(next.maxProxySessions);
-    sessionManager.idleTimeoutMs = next.idleTimeoutMinutes * 60000;
+    sessionManager.setMaxSessions(effectiveMaxSessions(next));
+    sessionManager.idleTimeoutMs = effectiveIdleTimeoutMs(next);
+    if (typeof sessionManager.setDiagnosticsLimit === 'function') {
+      sessionManager.setDiagnosticsLimit(next.unrestrictedDebugMode ? 2000 : 200);
+    }
+    if (next.unrestrictedDebugMode || (next.debugMode && next.debugTtlMinutes === 0)) {
+      debugExpiresAtMs = null;
+      return;
+    }
     if (!next.debugMode) {
       debugExpiresAtMs = null;
       return;
@@ -225,6 +264,7 @@ function createApp(opts) {
       debugExpiresAtMs = now() + next.debugTtlMinutes * 60000;
     }
   }
+  applyConfigRuntime(bootConfig, null, null);
 
   function riskState(cfg) {
     return {
@@ -266,11 +306,14 @@ function createApp(opts) {
 
   function createProxySession(site, navigation) {
     const nav = navigation || resolveProxyNavigation();
+    if (site && site.proxyEngine === 'rammerhead' && !rammerheadAdapter.isInstalled()) {
+      throw new SessionError('rammerhead_not_installed', 503, '该站点启用了 Rammerhead 引擎，但运行卷内尚未安装 Rammerhead');
+    }
     const created = sessionManager.createSession({ site, channel: 'proxy' });
     try {
       sessionManager.markStarting(created.sessionId);
       const ready = sessionManager.markReady(created.sessionId, {
-        engine: rammerheadAdapter.info.installed ? 'rammerhead' : 'builtin-forwarder'
+        engine: site && site.proxyEngine === 'rammerhead' ? 'rammerhead' : 'builtin-forwarder'
       });
       const ticket = sessionManager.issueTicket(ready.sessionId, { audience: 'data', ttlMs: 30000 });
       const navigationUrl = buildNavigationUrl(site, ticket, nav.origin);
@@ -381,13 +424,18 @@ function createApp(opts) {
         const probe = await remoteBrowserAdapter.health();
         remoteBrowserReady = Boolean(probe && probe.available);
       } catch { remoteBrowserReady = false; }
+      const rhStatus = rammerheadAdapter.status();
       json(res, 200, {
         ok: true,
         service: 'proxy-browser-bridge',
         version: '0.1.0',
         uptimeSeconds: Math.round(process.uptime()),
         engines: {
-          rammerhead: Boolean(rammerheadAdapter.info.installed),
+          rammerhead: Boolean(rhStatus.rammerheadInstalled && rhStatus.rammerheadIntegrated),
+          rammerheadInstalled: Boolean(rhStatus.rammerheadInstalled),
+          rammerheadIntegrated: Boolean(rhStatus.rammerheadIntegrated),
+          rammerheadRunning: Boolean(rhStatus.rammerheadRunning),
+          builtinForwarder: true,
           remoteBrowser: remoteBrowserReady
         }
       });
@@ -401,6 +449,7 @@ function createApp(opts) {
       } catch (err) {
         remoteBrowser = { available: false, ok: false, error: err && err.code ? err.code : 'remote_browser_unreachable' };
       }
+      const siteIssues = pbConfig.loadSiteIssues();
       json(res, 200, {
         ok: true,
         bridge: { version: '0.1.0', pid: process.pid, controlPort, dataPort },
@@ -415,7 +464,8 @@ function createApp(opts) {
           ...dataPlane.status(),
           navigation: dataPlaneNavigationStatus(cfg)
         },
-        sessions: sessionManager.listSessions()
+        sessions: sessionManager.listSessions(),
+        ...(siteIssues.length > 0 ? { siteIssues } : {})
       });
     },
 
@@ -456,17 +506,26 @@ function createApp(opts) {
     },
 
     'GET /sites': (_req, res) => {
-      json(res, 200, { ok: true, sites: pbConfig.loadSites() });
+      const siteIssues = pbConfig.loadSiteIssues();
+      json(res, 200, {
+        ok: true,
+        sites: pbConfig.loadSites(),
+        ...(siteIssues.length > 0 ? { siteIssues } : {})
+      });
     },
 
     'POST /sites': async (req, res) => {
       const body = await readBody(req, MAX_BODY_BYTES);
       const input = body && typeof body.site === 'object' && body.site !== null ? body.site : body;
       try {
-        const site = pbConfig.upsertSite(input || {});
+        const normalized = pbConfig.normalizeSite(input || {});
+        if (normalized.upstreamProxyUrl && typeof egressGuard.checkUpstreamProxySync === 'function') {
+          egressGuard.checkUpstreamProxySync(normalized.upstreamProxyUrl);
+        }
+        const site = pbConfig.upsertSite(normalized);
         json(res, 201, { ok: true, site });
       } catch (err) {
-        throw Object.assign(err, { status: 400, code: 'invalid_site' });
+        throw Object.assign(err, { status: 400, code: err && err.code === 'upstream_proxy_blocked' ? 'upstream_proxy_blocked' : 'invalid_site' });
       }
     },
 
@@ -523,8 +582,8 @@ function createApp(opts) {
         sendSessionError(res, err);
         return;
       }
-      sessionManager.setMaxSessions(cfg.maxProxySessions);
-      sessionManager.idleTimeoutMs = cfg.idleTimeoutMinutes * 60000;
+      sessionManager.setMaxSessions(effectiveMaxSessions(cfg));
+      sessionManager.idleTimeoutMs = effectiveIdleTimeoutMs(cfg);
       try {
         const payload = await openSessionForSite(site, channel);
         json(res, 201, { ok: true, ...payload });
@@ -569,8 +628,8 @@ function createApp(opts) {
           json(res, 403, { ok: false, error: 'site_disabled', code: 'site_disabled' });
           return;
         }
-        sessionManager.setMaxSessions(cfg.maxProxySessions);
-        sessionManager.idleTimeoutMs = cfg.idleTimeoutMinutes * 60000;
+        sessionManager.setMaxSessions(effectiveMaxSessions(cfg));
+        sessionManager.idleTimeoutMs = effectiveIdleTimeoutMs(cfg);
         try {
           const payload = await previewService.open(site);
           json(res, 201, { ok: true, ...payload });
@@ -624,6 +683,20 @@ function createApp(opts) {
       };
     }
 
+    if (pathname === '/diagnostics/observed-hosts' && method === 'GET') {
+      return (_req, res) => {
+        const cfg = pbConfig.loadConfig();
+        if (!debugEnabled(cfg)) {
+          json(res, 403, { ok: false, error: 'debug_disabled', code: 'debug_disabled' });
+          return;
+        }
+        const hosts = typeof sessionManager.getObservedExternalHosts === 'function'
+          ? sessionManager.getObservedExternalHosts({})
+          : [];
+        json(res, 200, { ok: true, hosts });
+      };
+    }
+
     if (pathname === '/diagnostics' && method === 'GET') {
       return (req, res) => {
         const cfg = pbConfig.loadConfig();
@@ -631,7 +704,41 @@ function createApp(opts) {
           json(res, 403, { ok: false, error: 'debug_disabled', code: 'debug_disabled' });
           return;
         }
-        json(res, 200, { ok: true, diagnostics: sessionManager.getDiagnostics({ limit: 200 }) });
+        json(res, 200, { ok: true, diagnostics: sessionManager.getDiagnostics({ limit: cfg.unrestrictedDebugMode ? 2000 : 200 }) });
+      };
+    }
+
+    let hostAddMatch = pathname.match(/^\/sites\/([^/]+)\/allowed-hosts$/);
+    if (hostAddMatch && method === 'POST') {
+      return async (req, res) => {
+        const siteId = decodePathSegment(hostAddMatch[1]);
+        let existing;
+        try {
+          existing = requireSite(siteId);
+        } catch (err) {
+          sendSessionError(res, err);
+          return;
+        }
+        const body = await readBody(req, MAX_BODY_BYTES);
+        const rawList = Array.isArray(body && body.hosts)
+          ? body.hosts
+          : (body && body.host ? [body.host] : []);
+        if (!rawList.length) {
+          json(res, 400, { ok: false, error: 'host_required', message: 'host or hosts is required' });
+          return;
+        }
+        try {
+          const merged = [...(existing.allowedResourceHosts || []), ...rawList];
+          const site = pbConfig.upsertSite({ ...existing, allowedResourceHosts: merged });
+          const closedSessions = sessionManager.closeSessionsForSite(siteId, 'allowed_hosts_updated');
+          for (const sid of closedSessions) {
+            previewService.forgetSession(sid);
+            if (typeof dataPlane.destroyRammerheadSession === 'function') dataPlane.destroyRammerheadSession(sid);
+          }
+          json(res, 200, { ok: true, site, closedSessions });
+        } catch (err) {
+          json(res, 400, { ok: false, error: 'invalid_host', message: err && err.message ? err.message : 'invalid host' });
+        }
       };
     }
 
@@ -649,6 +756,10 @@ function createApp(opts) {
         let site = null;
         try { site = pbConfig.getSite(normalizedId); } catch { site = null; }
         const purge = sessionManager.purgePersistentState(normalizedId);
+        for (const sid of (purge.closedSessions || [])) {
+          previewService.forgetSession(sid);
+          if (typeof dataPlane.destroyRammerheadSession === 'function') dataPlane.destroyRammerheadSession(sid);
+        }
         let browser = null;
         if (site && site.channel === 'browser') {
           try {
@@ -691,10 +802,34 @@ function createApp(opts) {
           let existing = null;
           try { existing = pbConfig.getSite(siteId); } catch { existing = null; }
           try {
-            const site = pbConfig.upsertSite({ ...(existing || {}), ...(input || {}), siteId });
-            json(res, 200, { ok: true, site });
+            const normalized = pbConfig.normalizeSite({ ...(existing || {}), ...(input || {}), siteId });
+            if (normalized.upstreamProxyUrl && typeof egressGuard.checkUpstreamProxySync === 'function') {
+              egressGuard.checkUpstreamProxySync(normalized.upstreamProxyUrl);
+            }
+            const site = pbConfig.upsertSite(normalized);
+            const policyChanged = existing && (
+              existing.entryUrl !== site.entryUrl
+              || existing.authority !== site.authority
+              || existing.channel !== site.channel
+              || existing.proxyEngine !== site.proxyEngine
+              || existing.persistence !== site.persistence
+              || existing.egressMode !== site.egressMode
+              || existing.upstreamProxyUrl !== site.upstreamProxyUrl
+              || existing.fingerprintPresetId !== site.fingerprintPresetId
+              || existing.enabled !== site.enabled
+              || JSON.stringify(existing.allowedResourceHosts) !== JSON.stringify(site.allowedResourceHosts)
+            );
+            const closedSessions = policyChanged
+              ? sessionManager.closeSessionsForSite(siteId, 'site_policy_updated')
+              : [];
+            for (const sid of closedSessions) {
+              previewService.forgetSession(sid);
+              if (typeof dataPlane.destroyRammerheadSession === 'function') dataPlane.destroyRammerheadSession(sid);
+            }
+            json(res, 200, { ok: true, site, closedSessions });
           } catch (err) {
-            json(res, 400, { ok: false, error: 'invalid_site', message: err.message });
+            const code = err && err.code === 'upstream_proxy_blocked' ? 'upstream_proxy_blocked' : 'invalid_site';
+            json(res, 400, { ok: false, error: code, code, message: err.message });
           }
         };
       }
@@ -712,7 +847,12 @@ function createApp(opts) {
             json(res, 404, { ok: false, error: 'site_not_found' });
             return;
           }
-          json(res, 200, { ok: true, removed: true, siteId });
+          const closedSessions = sessionManager.closeSessionsForSite(siteId, 'site_deleted');
+          for (const sid of closedSessions) {
+            previewService.forgetSession(sid);
+            if (typeof dataPlane.destroyRammerheadSession === 'function') dataPlane.destroyRammerheadSession(sid);
+          }
+          json(res, 200, { ok: true, removed: true, siteId, closedSessions });
         };
       }
     }
@@ -811,6 +951,8 @@ function createApp(opts) {
         }
         try {
           sessionManager.closeSession(sessionId);
+          previewService.forgetSession(sessionId);
+          if (typeof dataPlane.destroyRammerheadSession === 'function') dataPlane.destroyRammerheadSession(sessionId);
         } catch { /* old context is always isolated */ }
         sessionManager.setMaxSessions(cfg.maxProxySessions);
         sessionManager.idleTimeoutMs = cfg.idleTimeoutMinutes * 60000;
@@ -863,6 +1005,7 @@ function createApp(opts) {
           const sessionId = decodePathSegment(sessionIdRaw);
           const closed = sessionManager.closeSession(sessionId);
           previewService.forgetSession(sessionId);
+          if (typeof dataPlane.destroyRammerheadSession === 'function') dataPlane.destroyRammerheadSession(sessionId);
           json(res, 200, {
             ok: true,
             sessionId,

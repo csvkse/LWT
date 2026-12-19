@@ -289,13 +289,17 @@ test('WT-09: 返回插件中心默认最小化到托盘，关闭按钮显式销�
   const backFn = viewSource.match(/function handleBack\(\)\s*\{([\s\S]*?)\n    \}/);
   assert.ok(backFn, 'WorkbenchView 应定义 handleBack');
   assert.match(backFn[1], /minimizeEntry\(id\)/, 'handleBack 必须最小化到托盘');
+  assert.match(backFn[1], /minimizeAll\(\)/, 'handleBack 必须确保全部工作台最小化避免逐个返回');
   assert.doesNotMatch(backFn[1], /closeTrayEntry/, 'handleBack 不得直接销毁托盘条目');
-  assert.match(backFn[1], /router\.push\('\/plugins'\)/);
+  assert.match(backFn[1], /router\.replace\('\/plugins'\)/, 'handleBack 使用 replace 避免堆叠历史');
 
   const closeFn = viewSource.match(/function handleClose\(\)\s*\{([\s\S]*?)\n    \}/);
   assert.ok(closeFn, 'WorkbenchView 应定义 handleClose');
   assert.match(closeFn[1], /closeTrayEntry\(id\)/, 'handleClose 必须销毁托盘条目');
-  assert.match(closeFn[1], /router\.push\('\/plugins'\)/);
+  assert.match(closeFn[1], /router\.replace\('\/plugins'\)/, 'handleClose 使用 replace 避免堆叠历史');
+
+  const trayPopoverSrc = await readFile(new URL('components/WorkbenchTrayPopover.js', appRoot), 'utf8');
+  assert.match(trayPopoverSrc, /router\.replace\(target\)/, '多工作台切换时须使用 replace 避免返回逐个退栈');
 
   assert.match(viewSource, /data-testid="workbench-back-plugins"[^>]*@click="handleBack\(\)"/);
   assert.match(viewSource, /data-testid="workbench-collapsed-back-plugins"[^>]*@click="handleBack\(\)"/);

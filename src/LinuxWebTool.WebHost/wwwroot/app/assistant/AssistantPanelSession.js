@@ -173,6 +173,15 @@ export function useAssistantSession(options = {}) {
           const resumed = await client.resume(storedId);
           if (resumed?.ok && resumed.data) {
             sessionId.value = resumed.data.sessionId || storedId; writeActiveSessionId(sessionId.value);
+            const resumedMode = isValidMode(resumed.data.mode) ? resumed.data.mode : '';
+            if (resumedMode) mode.value = resumedMode;
+            try {
+              if (typeof client.getHistory === 'function') {
+                const hist = await client.getHistory(sessionId.value);
+                if (hist?.ok && hist.data) applyHistory(hist.data);
+              }
+            } catch { /* 历史加载失败不阻塞恢复会话 */ }
+            if (resumedMode) mode.value = resumedMode;
             status.value = 'ready'; offline.value = false; client.connectEvents(sessionId.value, {}, {}); context?.refresh(); return true;
           }
         } catch { /* stale stored session: fall back to creating a new one */ }

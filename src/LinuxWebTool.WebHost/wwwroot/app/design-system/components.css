@@ -683,6 +683,10 @@ button.badge:hover,
 .floating-dock.is-open {
   z-index: var(--z-dropdown);
 }
+/* 工作台激活时条件式提权至 81：刚好高于工作台 --z-modal (80)，仍严格低于托盘/弹窗/抽屉 --z-sheet (85) */
+.floating-dock[data-over-workbench="true"] {
+  z-index: calc(var(--z-modal) + 1);
+}
 .floating-dock-btn {
   position: relative;
   display: inline-flex;
@@ -1149,6 +1153,26 @@ button.badge:hover,
   max-height: 60dvh;
   border-radius: var(--radius-lg);
   overflow: hidden;
+}
+/* 桌面端：固定工具在主面板左侧弹出，主面板保持紧凑高度、零空白零抖动 */
+@media (min-width: 768px) {
+  .global-tray-pinned-flyout {
+    pointer-events: auto;
+    position: fixed;
+    right: calc(var(--space-5) + min(24rem, calc(100vw - var(--space-6))) + var(--space-2));
+    bottom: calc(var(--space-5) + var(--control-lg) + var(--space-2));
+    width: min(19rem, calc(100vw - min(24rem, calc(100vw - var(--space-6))) - var(--space-7)));
+    max-height: 60dvh;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+}
+.global-tray-body {
+  scrollbar-gutter: stable;
+}
+.global-tray-pinned-toggle:focus-visible {
+  outline: 1px solid var(--action-soft);
+  outline-offset: 0;
 }
 @media (max-width: 767px) {
   .workspace-tray-overlay {

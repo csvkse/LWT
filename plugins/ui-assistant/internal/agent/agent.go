@@ -854,7 +854,11 @@ func (e *Engine) runTurn(sess *session.Session, clientID string, run *runState, 
 			run.history = append(run.history, assistantMsg)
 			run.mu.Unlock()
 			e.persistTranscriptMessage(sess, assistantMsg)
-			e.persistTurnUsage(sess, turnUsage)
+			run.mu.Lock()
+			lastPrompt := run.lastPromptTokens
+			lastCompletion := run.lastCompletionTokens
+			run.mu.Unlock()
+			e.persistTurnUsage(sess, turnUsage, lastPrompt, lastCompletion)
 			e.touchHistory(sess)
 			_ = sess.Transition(session.StateCompleted)
 			setPhase("idle")

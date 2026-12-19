@@ -73,7 +73,9 @@ export default defineComponent({
       resetConfirm();
       restore(entry.pluginId);
       closeTray();
-      router.push('/workbench/' + encodeURIComponent(entry.pluginId));
+      const target = '/workbench/' + encodeURIComponent(entry.pluginId);
+      if (route.name === 'workbench' || String(route.path || '').startsWith('/workbench')) router.replace(target);
+      else router.push(target);
     }
 
     function closeEntry(entry) {

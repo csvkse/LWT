@@ -23,11 +23,14 @@ const (
 	maxTranscriptMsgBytes = 16 * 1024
 )
 
-// TranscriptUsage aggregates token usage for a transcript session.
+// TranscriptUsage stores cumulative token usage alongside the latest request's
+// prompt/completion counts for accurate context window estimation on resume.
 type TranscriptUsage struct {
-	PromptTokens     int `json:"promptTokens"`
-	CompletionTokens int `json:"completionTokens"`
-	TotalTokens      int `json:"totalTokens"`
+	PromptTokens         int `json:"promptTokens"`
+	CompletionTokens     int `json:"completionTokens"`
+	TotalTokens          int `json:"totalTokens"`
+	LastPromptTokens     int `json:"lastPromptTokens,omitempty"`
+	LastCompletionTokens int `json:"lastCompletionTokens,omitempty"`
 }
 
 // TranscriptMessage is a provider-agnostic chat message persisted in transcript.jsonl.

@@ -215,7 +215,7 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Plugins.Contracts.INativeCommandExecutor, LinuxWebTool.Application.Features.Plugins.NativeCommandExecutor>();
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Plugins.Contracts.IPluginOperationStore, LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginOperationStore>();
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Plugins.Contracts.IPluginArtifactStore>(sp =>
-            new LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginArtifactStore(Path.Combine(contentRoot, "data", "operations")));
+            new LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginArtifactStore(dataPaths.PathFor("operations")));
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Plugins.Contracts.IResidentControlClient, LinuxWebTool.Infrastructure.Features.Plugins.Adapters.ResidentControlClient>();
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Plugins.Contracts.IPluginOperationCoordinator>(sp =>
         {

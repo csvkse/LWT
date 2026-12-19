@@ -65,7 +65,8 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
         PluginStateMachine stateMachine,
         PluginPortManager portManager,
         PluginProcessRingBuffer ringBuffer,
-        out string? error)
+        out string? error,
+        IReadOnlyDictionary<string, int>? allocatedExtraPorts = null)
     {
         error = null;
         if (string.IsNullOrWhiteSpace(pluginId) || pid <= 0)
@@ -85,6 +86,10 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
                 if (allocatedPort.HasValue)
                 {
                     portManager.AdoptPort(pluginId, allocatedPort.Value);
+                }
+                if (allocatedExtraPorts is { Count: > 0 })
+                {
+                    portManager.AdoptExtraPorts(pluginId, allocatedExtraPorts);
                 }
                 _startedAtUtc[pluginId] = startedAtUtc;
                 return true;
@@ -143,6 +148,10 @@ public sealed class ResidentExecutionStrategy : IExecutionProfileStrategy
         if (allocatedPort.HasValue)
         {
             portManager.AdoptPort(pluginId, allocatedPort.Value);
+        }
+        if (allocatedExtraPorts is { Count: > 0 })
+        {
+            portManager.AdoptExtraPorts(pluginId, allocatedExtraPorts);
         }
 
         try

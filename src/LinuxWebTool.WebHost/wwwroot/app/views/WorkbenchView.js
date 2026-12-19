@@ -14,8 +14,9 @@ import PluginConfigDrawer from '../components/plugins/PluginConfigDrawer.js';
 import WorkbenchEnhancePopover from '../components/plugins/WorkbenchEnhancePopover.js';
 import {
   close as closeTrayEntry, getEntry, getLastNonWorkbenchPath, hasEntry, minimize as minimizeEntry,
-  minimizeAll, openOrActivate, refresh as refreshEntry, restore as restoreEntry, updateEntry,
+  minimizeAll, openOrActivate, refresh as refreshEntry, restore as restoreEntry, trayEntries, updateEntry,
 } from '../store/workbenchTray.js';
+import { toggleGlobalTray } from '../store/globalTray.js';
 import { applyActiveEnhance, getActiveIframe } from '../utils/workbenchFrameRegistry.js';
 
 const STATE_TEXT = { 1: '就绪', 2: '运行中', 3: '异常/降级', 4: '异常/降级', 5: '异常/降级' };
@@ -225,19 +226,24 @@ export default defineComponent({
 
     function handleBack() {
       const id = pluginId.value;
-      if (id) {
-        floatDrag.endDrag?.();
-        if (entry.value) updateEntry(id, { dragging: false });
-        minimizeEntry(id);
-      }
-      router.push('/plugins');
+      floatDrag.endDrag?.();
+      if (id && entry.value) updateEntry(id, { dragging: false });
+      if (id) minimizeEntry(id);
+      minimizeAll();
+      router.replace('/plugins');
     }
 
     function handleClose() {
       const id = pluginId.value;
       floatDrag.endDrag?.();
       if (id) closeTrayEntry(id);
-      router.push('/plugins');
+      minimizeAll();
+      router.replace('/plugins');
+    }
+
+    const trayCount = computed(() => trayEntries.value.length);
+    function openTraySwitch() {
+      toggleGlobalTray();
     }
 
     function handleMinimizeToTray() {
@@ -407,7 +413,7 @@ export default defineComponent({
       stateLabel, stateDotClass, loadedPluginId,
       handleBack, handleClose, handleMinimizeToTray, handleConfig, handleConfigSaved,
       handleReload, handleOpenTab, toggleCollapsed, applyEnhance,
-      switchToConsole, switchToWorkbench,
+      switchToConsole, switchToWorkbench, trayCount, openTraySwitch,
     };
   },
   template: `
@@ -454,6 +460,9 @@ export default defineComponent({
             </button>
           </div>
           <WorkbenchEnhancePopover :plugin="plugin" :status-info="enhanceStatus" @apply="applyEnhance()" />
+          <button type="button" data-testid="workbench-open-tray" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="打开快捷托盘 / 切换工作台" aria-label="打开快捷托盘或切换工作台" @click="openTraySwitch()">
+            <AppIcon name="tray" :size="14" /><span class="hidden sm:inline whitespace-nowrap">托盘</span><span v-if="trayCount > 1" class="badge !px-1 !py-0 !text-xs border-action/40 text-action-soft font-mono">{{ trayCount }}</span>
+          </button>
           <button type="button" class="btn btn-ghost btn-xs p-1 sm:px-2 sm:py-1 flex items-center gap-1 text-fg-secondary hover:text-action-soft shrink-0" title="打开插件配置" aria-label="打开插件配置" @click="handleConfig()">
             <AppIcon name="settings" :size="14" /><span class="hidden sm:inline whitespace-nowrap">配置</span>
           </button>
@@ -495,6 +504,9 @@ export default defineComponent({
         <span class="w-px h-3.5 bg-line-subtle/80 shrink-0" aria-hidden="true"></span>
         <button type="button" data-testid="workbench-collapsed-back-plugins" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="最小化到托盘并返回插件中心" aria-label="最小化到托盘并返回插件中心" @click="handleBack()">
           <AppIcon name="back" :size="14" />
+        </button>
+        <button type="button" data-testid="workbench-collapsed-open-tray" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="打开快捷托盘 / 切换工作台" aria-label="打开快捷托盘或切换工作台" @click="openTraySwitch()">
+          <AppIcon name="tray" :size="14" />
         </button>
         <button v-if="hasWorkbench && isWorkbenchPane" type="button" class="btn btn-ghost btn-xs p-1 text-fg-secondary hover:text-action-soft rounded-full shrink-0" title="切换到控制台" aria-label="切换到控制台" @click="switchToConsole()">
           <AppIcon name="terminal" :size="14" />
