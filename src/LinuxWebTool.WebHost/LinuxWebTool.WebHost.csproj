@@ -48,4 +48,8 @@
   <ItemGroup>
     <TrimmerRootAssembly Include="Quartz" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LinuxWebTool.UnitTests" />
+  </ItemGroup>
 </Project>

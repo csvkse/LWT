@@ -1836,9 +1836,9 @@ export default defineComponent({
               <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" :disabled="isReadOnly" @click="copySelected('cut', entry)">剪切</button>
               <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" :disabled="isReadOnly" @click="moveSelected(entry)">移动到</button>
               <button v-if="!virtualRoot && entry.isDirectory && canPasteHere" type="button" class="btn btn-xs btn-primary hit-target" :disabled="isReadOnly" @click="pasteTo(entry.path)">粘贴到此</button>
-              <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" :disabled="isReadOnly" @click="openOpsModal('link', [entry])">链接</button>
-              <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" :disabled="isReadOnly" @click="compressSelected(entry)">压缩</button>
-              <button v-if="!virtualRoot && isArchiveEntry(entry)" type="button" class="btn btn-xs btn-primary hit-target" :disabled="isReadOnly" @click="openOpsModal('extract', [entry])">解压</button>
+              <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" @click="openOpsModal('link', [entry])">链接</button>
+              <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" @click="compressSelected(entry)">压缩</button>
+              <button v-if="!virtualRoot && isArchiveEntry(entry)" type="button" class="btn btn-xs btn-primary hit-target" @click="openOpsModal('extract', [entry])">解压</button>
               <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" @click="openProperties(entry)">属性</button>
               <button v-if="!virtualRoot" type="button" class="btn btn-xs hit-target" :disabled="isReadOnly" @click="renameEntry(entry)">重命名</button>
               <button v-if="!virtualRoot" type="button" class="btn btn-xs btn-danger hit-target" :disabled="isReadOnly" @click="removeEntry(entry)">删除</button>
@@ -1948,6 +1948,7 @@ export default defineComponent({
         :favorites="favorites"
         :conflict="fileConflict"
         :busy="fileOpsBusy"
+        :is-read-only="isReadOnly"
         @close="closeOpsModal()"
         @move="onMoveSubmitted($event)"
         @link="onLinkSubmitted($event)"

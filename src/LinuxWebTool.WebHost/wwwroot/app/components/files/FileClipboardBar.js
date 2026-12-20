@@ -31,7 +31,7 @@ export default defineComponent({
           <button type="button" class="btn btn-xs hit-target" :disabled="virtualRoot || isReadOnly || busy" @click="$emit('move')">
             移动到
           </button>
-          <button type="button" class="btn btn-xs hit-target" :disabled="virtualRoot || isReadOnly || busy" @click="$emit('compress')">
+          <button type="button" class="btn btn-xs hit-target" :disabled="virtualRoot || busy" :title="isReadOnly ? '当前目录只读，压缩时请选择可写输出目录' : '压缩所选'" @click="$emit('compress')">
             压缩所选
           </button>
           <button type="button" class="btn btn-ghost btn-xs hit-target text-fg-muted" @click="$emit('clear-selection')">

@@ -2,6 +2,8 @@ namespace LinuxWebTool.WebHost.Features.Files.Adapters;
 
 internal static class ReadOnlyMountDetector
 {
+    public const string ReadOnlyMountMessage = "当前路径位于只读 (ro) 挂载点，禁止写入";
+    public const string ReadOnlyMountCode = "read_only_mount";
     private const string MountInfoPath = "/proc/self/mountinfo";
 
     public static bool IsReadOnlyPath(string? physicalPath, string? mountInfoPath = null)
@@ -35,9 +37,11 @@ internal static class ReadOnlyMountDetector
         }
 
         string? bestMount = null;
-        var bestReadOnly = false;
+        var bestCandidates = new List<(int MountId, int ParentId, bool IsReadOnly, int Order)>();
+        var order = 0;
         foreach (var line in mountInfoContent.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
+            var currentOrder = order++;
             var separator = line.IndexOf(" - ", StringComparison.Ordinal);
             if (separator <= 0)
             {
@@ -62,21 +66,57 @@ internal static class ReadOnlyMountDetector
             }
             var isReadOnly = HasRoOption(prefix.Length > 5 ? prefix[5] : string.Empty)
                 || HasRoOption(suffix.Length > 2 ? suffix[2] : string.Empty);
+            var mountId = int.TryParse(prefix[0], out var mid) ? mid : -1;
+            var parentId = int.TryParse(prefix[1], out var pid) ? pid : -1;
 
-            if (bestMount is not null && mountPoint.Length == bestMount.Length)
+            if (bestMount is null || mountPoint.Length > bestMount.Length)
             {
-                if (isReadOnly)
-                {
-                    bestReadOnly = true;
-                }
-                continue;
+                bestMount = mountPoint;
+                bestCandidates.Clear();
             }
 
-            bestMount = mountPoint;
-            bestReadOnly = isReadOnly;
+            bestCandidates.Add((mountId, parentId, isReadOnly, currentOrder));
         }
 
-        return bestReadOnly;
+        if (bestCandidates.Count == 0)
+        {
+            return false;
+        }
+        if (bestCandidates.Count == 1)
+        {
+            return bestCandidates[0].IsReadOnly;
+        }
+
+        // 同一挂载点存在堆叠挂载时，沿 parent_id 链取最顶层（不被其他同路径挂载覆盖），并列时取 mountinfo 中靠后的条目。
+        var parentIds = new HashSet<int>();
+        foreach (var candidate in bestCandidates)
+        {
+            if (candidate.ParentId >= 0)
+            {
+                parentIds.Add(candidate.ParentId);
+            }
+        }
+
+        var topMost = bestCandidates[0];
+        var foundTopLeaf = false;
+        foreach (var candidate in bestCandidates)
+        {
+            var isLeaf = candidate.MountId < 0 || !parentIds.Contains(candidate.MountId);
+            if (isLeaf)
+            {
+                if (!foundTopLeaf || candidate.Order > topMost.Order)
+                {
+                    topMost = candidate;
+                    foundTopLeaf = true;
+                }
+            }
+            else if (!foundTopLeaf && candidate.Order > topMost.Order)
+            {
+                topMost = candidate;
+            }
+        }
+
+        return topMost.IsReadOnly;
     }
 
     private static bool Covers(string mountPoint, string path)

@@ -51,10 +51,10 @@ export default defineComponent({
           <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('cut')">剪切</button>
           <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('move')">移动到…</button>
           <button v-if="entry.isDirectory && canPasteHere" type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-action-soft disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('paste-into')">粘贴到此目录</button>
-          <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('link')">创建链接…</button>
+          <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary disabled:opacity-40" :disabled="virtualRoot" @click="fire('link')">创建链接…</button>
           <div class="my-0.5 border-t border-line-subtle/60"></div>
-          <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('compress')">压缩…</button>
-          <button v-if="isArchive" type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-action-soft disabled:opacity-40" :disabled="virtualRoot || isReadOnly" @click="fire('extract')">解压…</button>
+          <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary disabled:opacity-40" :disabled="virtualRoot" @click="fire('compress')">压缩…</button>
+          <button v-if="isArchive" type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-action-soft disabled:opacity-40" :disabled="virtualRoot" @click="fire('extract')">解压…</button>
           <div class="my-0.5 border-t border-line-subtle/60"></div>
           <button type="button" role="menuitem" class="w-full text-left px-2.5 py-1.5 rounded hover:bg-action/15 text-fg-primary" @click="fire('properties')">属性…</button>
           <div class="my-0.5 border-t border-line-subtle/60"></div>

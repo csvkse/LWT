@@ -357,7 +357,6 @@ public sealed class HostPiercingFileSystemAdapter(
     }
 
     private const string HostMountInfoPath = "/proc/1/mountinfo";
-    private const string ReadOnlyMountMessage = "当前路径位于只读 (ro) 挂载点，禁止写入";
 
     private static bool IsHostReadOnly(string normalizedPath) =>
         ReadOnlyMountDetector.IsReadOnlyPath(normalizedPath, HostMountInfoPath);
@@ -383,12 +382,13 @@ public sealed class HostPiercingFileSystemAdapter(
             if (!destAllowed) return ForbiddenMessage(destError);
             if (HostCriticalPathGuard.IsProtected(destination, isDestructiveOperation: true, out var guardReason))
                 return BadRequestMessage(guardReason!);
-            foreach (var path in normalizedSources.Paths.Append(destination))
-                if (IsHostReadOnly(path)) return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+            if (IsHostReadOnly(destination))
+                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
+            var ensureWritable = normalizedSources.Paths.Any(IsHostReadOnly);
             var sourcePhysicals = normalizedSources.Paths.Select(HostPathResolver.ResolvePhysicalPath).ToList();
             var response = await FileOperationService.CopyAsync(
-                sourcePhysicals, HostPathResolver.ResolvePhysicalPath(destination), request.ConflictPolicy, ToVirtualPhysical, ct);
+                sourcePhysicals, HostPathResolver.ResolvePhysicalPath(destination), request.ConflictPolicy, ToVirtualPhysical, ct, ensureWritable);
             await operationLogger.LogAsync("复制宿主文件", "文件管理", string.Join(", ", normalizedSources.Paths.Select(Name)), destination, clientIp: httpContext.GetClientIp());
             return FileOperationService.OkResult(response);
         }
@@ -419,7 +419,7 @@ public sealed class HostPiercingFileSystemAdapter(
             if (HostCriticalPathGuard.IsProtected(destination, isDestructiveOperation: true, out var guardDest))
                 return BadRequestMessage(guardDest!);
             foreach (var path in normalizedSources.Paths.Append(destination))
-                if (IsHostReadOnly(path)) return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+                if (IsHostReadOnly(path)) return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
             var sourcePhysicals = normalizedSources.Paths.Select(HostPathResolver.ResolvePhysicalPath).ToList();
             var response = await FileOperationService.MoveAsync(
@@ -449,8 +449,8 @@ public sealed class HostPiercingFileSystemAdapter(
                 return BadRequestMessage(guardSource!);
             if (HostCriticalPathGuard.IsProtected(destination, isDestructiveOperation: true, out var guardDest))
                 return BadRequestMessage(guardDest!);
-            if (IsHostReadOnly(source) || IsHostReadOnly(destination))
-                return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+            if (IsHostReadOnly(destination))
+                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
             var created = FileOperationService.CreateLink(
                 HostPathResolver.ResolvePhysicalPath(source), HostPathResolver.ResolvePhysicalPath(destination), request.LinkKind, source);
@@ -487,8 +487,8 @@ public sealed class HostPiercingFileSystemAdapter(
             if (!writeAllowed) return ForbiddenMessage(writeError);
             if (HostCriticalPathGuard.IsProtected(destVirtual, isDestructiveOperation: true, out var guardReason))
                 return BadRequestMessage(guardReason!);
-            if (IsHostReadOnly(archive) || IsHostReadOnly(destVirtual))
-                return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+            if (IsHostReadOnly(destVirtual))
+                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
             var archivePhysical = HostPathResolver.ResolvePhysicalPath(archive);
             var destPhysical = destinationVirtual is null ? null : HostPathResolver.ResolvePhysicalPath(destinationVirtual);
@@ -523,8 +523,8 @@ public sealed class HostPiercingFileSystemAdapter(
             if (!writeAllowed) return ForbiddenMessage(writeError);
             if (HostCriticalPathGuard.IsProtected(destination, isDestructiveOperation: true, out var guardReason))
                 return BadRequestMessage(guardReason!);
-            foreach (var path in normalizedSources.Paths.Append(destination))
-                if (IsHostReadOnly(path)) return BadRequestMessage(ReadOnlyMountMessage, StatusCodes.Status403Forbidden);
+            if (IsHostReadOnly(destination))
+                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
             var sourcePhysicals = normalizedSources.Paths.Select(HostPathResolver.ResolvePhysicalPath).ToList();
             await FileOperationService.CompressAsync(

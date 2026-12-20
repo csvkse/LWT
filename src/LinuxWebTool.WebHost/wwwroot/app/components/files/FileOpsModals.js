@@ -15,6 +15,7 @@ export default defineComponent({
     favorites: { type: Array, default: () => [] },
     conflict: { type: Object, default: null },
     busy: { type: Boolean, default: false },
+    isReadOnly: { type: Boolean, default: false },
   },
   emits: ['close', 'move', 'link', 'extract', 'compress', 'resolve-conflict'],
   setup(props, { emit }) {
@@ -51,21 +52,25 @@ export default defineComponent({
     });
     const isArchive = computed(() => Boolean(source.value && !source.value.isDirectory));
     const conflictList = computed(() => (Array.isArray(props.conflict?.conflicts) ? props.conflict.conflicts : []));
+    const linkDestIsCurrentRo = computed(() => props.isReadOnly && normalizeRemotePath(linkDestination.value) === normalizeRemotePath(props.currentPath));
+    const compressDestIsCurrentRo = computed(() => props.isReadOnly && normalizeRemotePath(compressDestination.value) === normalizeRemotePath(props.currentPath));
+    const extractDestIsCurrentRo = computed(() => props.isReadOnly && (extractMode.value !== 'custom' || normalizeRemotePath(extractDestination.value) === normalizeRemotePath(props.currentPath)));
 
     function reset() {
       const dir = normalizeRemotePath(props.currentPath);
+      const ro = Boolean(props.isReadOnly);
       moveDestination.value = dir;
       movePolicy.value = 'error';
       linkDestination.value = dir;
       linkKind.value = 'symbolic';
-      showLinkPicker.value = false;
+      showLinkPicker.value = ro;
       extractDestination.value = dir;
-      extractMode.value = 'current';
+      extractMode.value = ro ? 'custom' : 'current';
       extractPolicy.value = 'error';
-      showExtractPicker.value = false;
+      showExtractPicker.value = ro;
       compressDestination.value = dir;
       compressFormat.value = 'zip';
-      showCompressPicker.value = false;
+      showCompressPicker.value = ro;
       includeSymlinks.value = false;
       const list = items.value;
       const first = list[0];
@@ -80,7 +85,7 @@ export default defineComponent({
       }
     }
 
-    watch(() => [props.show, props.kind, props.items, props.currentPath], () => {
+    watch(() => [props.show, props.kind, props.items, props.currentPath, props.isReadOnly], () => {
       if (props.show) reset();
     }, { immediate: true });
 
@@ -144,6 +149,7 @@ export default defineComponent({
       extractMode, extractDestination, extractPolicy, showExtractPicker,
       compressFormat, compressName, compressDestination, showCompressPicker, includeSymlinks,
       items, source, isArchive, conflictList, joinRemotePath,
+      linkDestIsCurrentRo, compressDestIsCurrentRo, extractDestIsCurrentRo,
       close, submitMove, submitLink, submitExtract, submitCompress, resolve,
     };
   },
@@ -216,6 +222,7 @@ export default defineComponent({
             test-id="files-link-tree-picker"
           />
           <input v-else id="files-link-dest" v-model="linkDestination" type="text" class="input font-mono w-full" />
+          <p v-if="linkDestIsCurrentRo" class="text-xs text-warning mt-2">当前目录位于只读 (ro) 挂载点，请选择可写所在目录。</p>
           <p class="text-xs text-fg-muted mt-2">硬链接仅支持同挂载分区且不能作用于目录。目标：{{ joinRemotePath(linkDestination, linkName) }}</p>
           <div class="flex justify-end gap-2 mt-5">
             <button type="button" class="btn" @click="close()">取消</button>
@@ -226,15 +233,16 @@ export default defineComponent({
         <template v-else-if="kind === 'extract'">
           <h3 class="font-display text-base text-action-soft mb-3">解压压缩包</h3>
           <p class="text-xs text-fg-muted mb-2 break-all">{{ source?.path }}</p>
-          <label class="flex items-center gap-2 text-xs text-fg-secondary mb-1">
-            <input type="radio" name="files-extract-mode" value="current" v-model="extractMode" /> 解压到当前目录
+          <label class="flex items-center gap-2 text-xs mb-1" :class="isReadOnly ? 'text-fg-muted opacity-60' : 'text-fg-secondary'">
+            <input type="radio" name="files-extract-mode" value="current" v-model="extractMode" :disabled="isReadOnly" /> 解压到当前目录
           </label>
-          <label class="flex items-center gap-2 text-xs text-fg-secondary mb-1">
-            <input type="radio" name="files-extract-mode" value="subfolder" v-model="extractMode" /> 解压到同名目录
+          <label class="flex items-center gap-2 text-xs mb-1" :class="isReadOnly ? 'text-fg-muted opacity-60' : 'text-fg-secondary'">
+            <input type="radio" name="files-extract-mode" value="subfolder" v-model="extractMode" :disabled="isReadOnly" /> 解压到同名目录
           </label>
           <label class="flex items-center gap-2 text-xs text-fg-secondary mb-1">
             <input type="radio" name="files-extract-mode" value="custom" v-model="extractMode" /> 解压到指定目录
           </label>
+          <p v-if="extractDestIsCurrentRo" class="text-xs text-warning mt-1">当前目录位于只读 (ro) 挂载点，请选择可写目标目录。</p>
           <div v-if="extractMode === 'custom'" class="mt-2 flex flex-col gap-2">
             <div class="flex items-center gap-1.5">
               <input v-if="!showExtractPicker" v-model="extractDestination" type="text" class="input font-mono flex-1 min-w-0" placeholder="/目标目录" />
@@ -287,6 +295,7 @@ export default defineComponent({
             test-id="files-compress-tree-picker"
           />
           <input v-else id="files-compress-dest" v-model="compressDestination" type="text" class="input font-mono w-full" />
+          <p v-if="compressDestIsCurrentRo" class="text-xs text-warning mt-2">当前目录位于只读 (ro) 挂载点，请选择可写输出目录。</p>
           <label class="flex items-center gap-2 text-xs text-fg-secondary mt-3">
             <input type="checkbox" v-model="includeSymlinks" class="accent-action" /> 包含符号链接
           </label>

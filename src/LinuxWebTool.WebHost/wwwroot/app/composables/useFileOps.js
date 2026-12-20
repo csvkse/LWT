@@ -91,7 +91,7 @@ export function useFileOps({ getTarget, getDirectory, reload } = {}) {
     return { ok: false };
   }
 
-  function validateTransfer(sourcePaths, destinationDirectory) {
+  function validateTransfer(kind, sourcePaths, destinationDirectory) {
     const paths = (Array.isArray(sourcePaths) ? sourcePaths : [sourcePaths]).filter(Boolean).map(normalizeRemotePath);
     const dest = normalizeRemotePath(destinationDirectory);
     if (!paths.length) { toast.error('未选择要操作的文件'); return null; }
@@ -100,14 +100,14 @@ export function useFileOps({ getTarget, getDirectory, reload } = {}) {
       return null;
     }
     if (paths.some((p) => dest === p || dest.startsWith(p + '/'))) {
-      toast.error('不能移动到自身或其子目录');
+      toast.error(kind === 'copy' ? '不能复制到自身或其子目录' : '不能移动到自身或其子目录');
       return null;
     }
     return { paths, dest };
   }
 
   async function transfer(kind, sourcePaths, destinationDirectory, options = {}) {
-    const checked = validateTransfer(sourcePaths, destinationDirectory);
+    const checked = validateTransfer(kind, sourcePaths, destinationDirectory);
     if (!checked) return false;
     busy.value = true;
     lastError.value = '';

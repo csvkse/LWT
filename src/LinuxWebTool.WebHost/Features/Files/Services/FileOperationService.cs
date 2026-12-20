@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
 using LinuxWebTool.WebHost.Composition;
+using LinuxWebTool.WebHost.Features.Files.Adapters;
 using LinuxWebTool.WebHost.Features.Files.Routes;
 
 namespace LinuxWebTool.WebHost.Features.Files.Services;
@@ -12,6 +13,7 @@ public static class FileOperationService
 {
     private const int BufferSize = 64 * 1024;
     private const int EXDEV = 18;
+    private const int EROFS = 30;
     private const int EPERM = 1;
     private const int EACCES = 13;
     private const int EEXIST = 17;
@@ -45,10 +47,16 @@ public static class FileOperationService
             AppJsonSerializerContext.Default.FileOperationResponse,
             statusCode: statusCode);
 
+    public static bool IsReadOnlyFileSystemException(IOException ex) =>
+        ex.HResult == EROFS
+        || ex.Message.Contains("Read-only file system", StringComparison.OrdinalIgnoreCase)
+        || ex.Message.Contains("EROFS", StringComparison.Ordinal);
+
     public static IResult MapException(Exception exception) => exception switch
     {
         FileOperationException fileException => ErrorResult(fileException),
         UnauthorizedAccessException => MessageError($"无权限访问目标路径：{exception.Message}", StatusCodes.Status403Forbidden, "forbidden"),
+        IOException ioException when IsReadOnlyFileSystemException(ioException) => MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode),
         IOException ioException => MessageError($"文件系统操作失败：{ioException.Message}", StatusCodes.Status409Conflict, "io_error"),
         _ => MessageError($"文件操作失败：{exception.Message}", StatusCodes.Status500InternalServerError, "internal_error")
     };
@@ -64,7 +72,7 @@ public static class FileOperationService
 
     public static async Task<FileOperationResponse> CopyAsync(
         IReadOnlyList<string> sourcePhysicals, string destinationDirectoryPhysical,
-        string? conflictPolicy, Func<string, string> toDisplay, CancellationToken ct = default)
+        string? conflictPolicy, Func<string, string> toDisplay, CancellationToken ct = default, bool ensureWritable = false)
     {
         var policy = NormalizeConflictPolicy(conflictPolicy);
         if (sourcePhysicals.Count == 0) throw FileOperationException.BadRequest("缺少源路径");
@@ -92,7 +100,7 @@ public static class FileOperationService
         foreach (var (source, target) in targets)
         {
             ct.ThrowIfCancellationRequested();
-            var actual = CopyItem(source, target, policy, ct);
+            var actual = CopyItem(source, target, policy, ct, ensureWritable);
             results.Add(new FileOperationResult(toDisplay(source), toDisplay(actual), "copied"));
         }
         return new FileOperationResponse(true, $"已复制 {results.Count} 项", results);
@@ -359,7 +367,7 @@ public static class FileOperationService
         }
     }
 
-    private static string CopyItem(string source, string destination, string policy, CancellationToken ct)
+    private static string CopyItem(string source, string destination, string policy, CancellationToken ct, bool ensureWritable = false)
     {
         var target = destination;
         if (PathEntryExists(target))
@@ -369,9 +377,10 @@ public static class FileOperationService
             {
                 var sourceIsDir = Directory.Exists(source) && !IsSymlink(source);
                 var destIsDir = Directory.Exists(target) && !IsSymlink(target);
-                if (sourceIsDir && destIsDir) { CopyDirectoryMerge(source, target, policy, ct); return target; }
+                if (sourceIsDir && destIsDir) { CopyDirectoryMerge(source, target, policy, ct, ensureWritable); return target; }
                 if (sourceIsDir != destIsDir) throw FileOperationException.Conflict("源与目标类型不一致，无法覆盖", target);
                 if (Directory.Exists(target) && !IsSymlink(target)) throw FileOperationException.Conflict("目标目录已存在", target);
+                if (ensureWritable) EnsureOwnerWritable(target);
                 File.Delete(target);
             }
             else throw FileOperationException.Conflict("目标路径已存在", target);
@@ -379,11 +388,11 @@ public static class FileOperationService
         if (Directory.Exists(source) && !IsSymlink(source))
         {
             if (IsWithin(target, source)) throw FileOperationException.BadRequest("禁止将目录复制到自身或其子目录");
-            CopyDirectoryNoPolicy(source, target, ct);
+            CopyDirectoryNoPolicy(source, target, ct, ensureWritable);
         }
         else
         {
-            CopyFileOrLink(source, target, overwrite: policy == "overwrite");
+            CopyFileOrLink(source, target, overwrite: policy == "overwrite", ensureWritable);
         }
         return target;
     }
@@ -399,7 +408,7 @@ public static class FileOperationService
                 var destIsDir = Directory.Exists(destination) && !IsSymlink(destination);
                 if (sourceIsDir && destIsDir)
                 {
-                    CopyDirectoryMerge(source, destination, policy, ct);
+                    CopyDirectoryMerge(source, destination, policy, ct, ensureWritable: false);
                     Directory.Delete(source, recursive: true);
                     return destination;
                 }
@@ -413,7 +422,7 @@ public static class FileOperationService
         return destination;
     }
 
-    private static void CopyDirectoryNoPolicy(string sourceDir, string destDir, CancellationToken ct)
+    private static void CopyDirectoryNoPolicy(string sourceDir, string destDir, CancellationToken ct, bool ensureWritable = false)
     {
         ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(destDir);
@@ -423,30 +432,30 @@ public static class FileOperationService
             var target = Path.Combine(destDir, info.Name);
             if (IsSymlink(info.FullName))
             {
-                CopyFileOrLink(info.FullName, target, overwrite: false);
+                CopyFileOrLink(info.FullName, target, overwrite: false, ensureWritable);
             }
             else if (info is DirectoryInfo)
             {
-                CopyDirectoryNoPolicy(info.FullName, target, ct);
+                CopyDirectoryNoPolicy(info.FullName, target, ct, ensureWritable);
             }
             else
             {
-                CopyFileOrLink(info.FullName, target, overwrite: false);
+                CopyFileOrLink(info.FullName, target, overwrite: false, ensureWritable);
             }
         }
     }
 
-    private static void CopyDirectoryMerge(string sourceDir, string destDir, string policy, CancellationToken ct)
+    private static void CopyDirectoryMerge(string sourceDir, string destDir, string policy, CancellationToken ct, bool ensureWritable = false)
     {
         Directory.CreateDirectory(destDir);
         foreach (var info in new DirectoryInfo(sourceDir).EnumerateFileSystemInfos())
         {
             ct.ThrowIfCancellationRequested();
-            CopyItem(info.FullName, Path.Combine(destDir, info.Name), policy, ct);
+            CopyItem(info.FullName, Path.Combine(destDir, info.Name), policy, ct, ensureWritable);
         }
     }
 
-    private static void CopyFileOrLink(string source, string dest, bool overwrite)
+    private static void CopyFileOrLink(string source, string dest, bool overwrite, bool ensureWritable = false)
     {
         var parent = Path.GetDirectoryName(dest);
         if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
@@ -463,8 +472,28 @@ public static class FileOperationService
             else File.CreateSymbolicLink(dest, linkTarget);
             return;
         }
+        if (overwrite && ensureWritable && File.Exists(dest)) EnsureOwnerWritable(dest);
         File.Copy(source, dest, overwrite);
+        if (ensureWritable) EnsureOwnerWritable(dest);
         try { File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(source)); } catch { }
+    }
+
+    private static void EnsureOwnerWritable(string filePath)
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return;
+        try
+        {
+            if (IsSymlink(filePath)) return;
+            var mode = File.GetUnixFileMode(filePath);
+            if ((mode & UnixFileMode.UserWrite) == 0)
+            {
+                File.SetUnixFileMode(filePath, mode | UnixFileMode.UserWrite);
+            }
+        }
+        catch
+        {
+            // 部分文件系统或无权限场景下忽略 chmod，保留原复制结果
+        }
     }
 
     private static string UniquePath(string target, HashSet<string> used)

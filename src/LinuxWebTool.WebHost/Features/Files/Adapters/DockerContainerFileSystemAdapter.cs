@@ -154,14 +154,14 @@ public sealed class DockerContainerFileSystemAdapter(
             if (IsProtectedContainerPath(destination))
                 return FileOperationService.MessageError("容器受保护路径禁止写入", StatusCodes.Status400BadRequest, "protected_path");
             var root = $"/proc/{running.Pid}/root";
-            foreach (var path in sources.Paths.Append(destination))
-                if (IsContainerReadOnly(running.Pid, path))
-                    return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+            if (IsContainerReadOnly(running.Pid, destination))
+                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
+            var ensureWritable = sources.Paths.Any(p => IsContainerReadOnly(running.Pid, p));
             var response = await FileOperationService.CopyAsync(
                 sources.Paths.Select(p => ResolvePhysicalPath(running.Pid, p)).ToList(),
                 ResolvePhysicalPath(running.Pid, destination), request.ConflictPolicy,
-                p => FileOperationService.PhysicalToVirtual(p, root), ct);
+                p => FileOperationService.PhysicalToVirtual(p, root), ct, ensureWritable);
             await operationLogger.LogAsync("复制容器文件", "文件管理", string.Join(", ", sources.Paths.Select(Name)), destination, clientIp: httpContext.GetClientIp());
             return FileOperationService.OkResult(response);
         }
@@ -197,7 +197,7 @@ public sealed class DockerContainerFileSystemAdapter(
             var root = $"/proc/{running.Pid}/root";
             foreach (var path in sources.Paths.Append(destination))
                 if (IsContainerReadOnly(running.Pid, path))
-                    return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+                    return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
             var response = await FileOperationService.MoveAsync(
                 sources.Paths.Select(p => ResolvePhysicalPath(running.Pid, p)).ToList(),
@@ -229,8 +229,8 @@ public sealed class DockerContainerFileSystemAdapter(
             if (!destAllowed) return ForbiddenMessage(destError);
             if (IsProtectedContainerPath(source) || IsProtectedContainerPath(destination))
                 return FileOperationService.MessageError("容器受保护路径禁止创建链接", StatusCodes.Status400BadRequest, "protected_path");
-            if (IsContainerReadOnly(running.Pid, source) || IsContainerReadOnly(running.Pid, destination))
-                return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+            if (IsContainerReadOnly(running.Pid, destination))
+                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
             var created = FileOperationService.CreateLink(
                 ResolvePhysicalPath(running.Pid, source), ResolvePhysicalPath(running.Pid, destination), request.LinkKind, source);
@@ -270,8 +270,8 @@ public sealed class DockerContainerFileSystemAdapter(
             if (!writeAllowed) return ForbiddenMessage(writeError);
             if (IsProtectedContainerPath(destVirtual))
                 return FileOperationService.MessageError("容器受保护路径禁止解压写入", StatusCodes.Status400BadRequest, "protected_path");
-            if (IsContainerReadOnly(running.Pid, archive) || IsContainerReadOnly(running.Pid, destVirtual))
-                return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+            if (IsContainerReadOnly(running.Pid, destVirtual))
+                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
             var root = $"/proc/{running.Pid}/root";
             var destPhysical = destinationVirtual is null ? null : ResolvePhysicalPath(running.Pid, destinationVirtual);
@@ -309,9 +309,8 @@ public sealed class DockerContainerFileSystemAdapter(
             if (!writeAllowed) return ForbiddenMessage(writeError);
             if (IsProtectedContainerPath(destination))
                 return FileOperationService.MessageError("容器受保护路径禁止写入压缩包", StatusCodes.Status400BadRequest, "protected_path");
-            foreach (var path in sources.Paths.Append(destination))
-                if (IsContainerReadOnly(running.Pid, path))
-                    return FileOperationService.MessageError("当前路径位于只读 (ro) 挂载点，禁止写入", StatusCodes.Status403Forbidden, "read_only_mount");
+            if (IsContainerReadOnly(running.Pid, destination))
+                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
 
             await FileOperationService.CompressAsync(
                 sources.Paths.Select(p => ResolvePhysicalPath(running.Pid, p)).ToList(),
@@ -349,7 +348,7 @@ public sealed class DockerContainerFileSystemAdapter(
             {
                 var entries = BuildEntries(normalized, phys, dirsOnly);
                 var fullTargetId = $"docker:{inspect.Id}";
-                return Results.Ok(new FileListResponse(normalized, Parent(normalized), Name(normalized), normalized == "/", entries, false, fullTargetId));
+                return Results.Ok(new FileListResponse(normalized, Parent(normalized), Name(normalized), normalized == "/", entries, false, fullTargetId, IsContainerReadOnly(inspect.Pid, normalized)));
             }
             catch (Exception ex)
             {
@@ -397,7 +396,7 @@ public sealed class DockerContainerFileSystemAdapter(
                 }
 
                 var fullTargetId = $"docker:{inspect.Id}";
-                return Results.Ok(new FileListResponse(normalized, Parent(normalized), Name(normalized), normalized == "/", entries, false, fullTargetId));
+                return Results.Ok(new FileListResponse(normalized, Parent(normalized), Name(normalized), normalized == "/", entries, false, fullTargetId, IsContainerReadOnly(inspect.Pid, normalized)));
             }
         }
         catch (Exception ex)
@@ -875,7 +874,10 @@ public sealed class DockerContainerFileSystemAdapter(
     public async Task<IResult> GetPropertiesAsync(string path, HttpContext httpContext, CancellationToken ct = default)
     {
         var r = await ResolveRunningProcRootAsync(path, httpContext, ct);
-        return r.Ok ? FilePropertiesService.GetProperties(r.Normalized, r.Physical, r.FullTargetId, r.RootPrefix, isReadOnly: false) : r.Error!;
+        if (!r.Ok) return r.Error!;
+        var inspect = await dockerAdapter.InspectContainerAsync(ExtractContainerId(httpContext), ct);
+        var isReadOnly = inspect is { Running: true, Pid: > 0 } && IsContainerReadOnly(inspect.Pid, r.Normalized);
+        return FilePropertiesService.GetProperties(r.Normalized, r.Physical, r.FullTargetId, r.RootPrefix, isReadOnly);
     }
 
     public async Task<IResult> CalcDirectorySizeAsync(FileCalcSizeRequest request, HttpContext httpContext, CancellationToken ct = default)
@@ -893,7 +895,11 @@ public sealed class DockerContainerFileSystemAdapter(
     public async Task<IResult> SetPermissionsAsync(FilePermissionsRequest request, HttpContext httpContext, CancellationToken ct = default)
     {
         var r = await ResolveRunningProcRootAsync(request.Path, httpContext, ct);
-        return r.Ok ? FilePropertiesService.SetPermissions(r.Normalized, r.Physical, r.RootPrefix, request) : r.Error!;
+        if (!r.Ok) return r.Error!;
+        var inspect = await dockerAdapter.InspectContainerAsync(ExtractContainerId(httpContext), ct);
+        if (inspect is { Running: true, Pid: > 0 } && IsContainerReadOnly(inspect.Pid, r.Normalized))
+            return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+        return FilePropertiesService.SetPermissions(r.Normalized, r.Physical, r.RootPrefix, request);
     }
 
     private static string? Parent(string normalized)

@@ -347,4 +347,84 @@ public sealed class FileOperationServiceTests : IDisposable
 
         Assert.Equal("tar-content", File.ReadAllText(Path.Combine(outDir, "tar-src", "x.txt")));
     }
+
+    // ---------- Read-only source & EROFS ----------
+
+    [Fact]
+    public async Task CopyAsync_WithEnsureWritable_AddsOwnerWriteBitOnReadOnlyFiles()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        var sourceDir = P("ro-src");
+        var destDir = P("rw-dest");
+        Directory.CreateDirectory(sourceDir);
+        Directory.CreateDirectory(destDir);
+
+        var roExec = Path.Combine(sourceDir, "run.sh");
+        var roDoc = Path.Combine(sourceDir, "notes.txt");
+        WriteText(roExec, "#!/bin/sh\necho hi\n");
+        WriteText(roDoc, "hello");
+        File.SetUnixFileMode(roExec, UnixFileMode.UserRead | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        File.SetUnixFileMode(roDoc, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+
+        var response = await FileOperationService.CopyAsync([roExec, roDoc], destDir, "error", Identity, ensureWritable: true);
+        Assert.True(response.Ok);
+
+        var copiedExecMode = File.GetUnixFileMode(Path.Combine(destDir, "run.sh"));
+        var copiedDocMode = File.GetUnixFileMode(Path.Combine(destDir, "notes.txt"));
+        Assert.True((copiedExecMode & UnixFileMode.UserWrite) != 0);
+        Assert.True((copiedExecMode & UnixFileMode.UserExecute) != 0);
+        Assert.True((copiedDocMode & UnixFileMode.UserWrite) != 0);
+        Assert.Equal(UnixFileMode.None, copiedDocMode & UnixFileMode.GroupWrite);
+        Assert.Equal(UnixFileMode.None, copiedDocMode & UnixFileMode.OtherWrite);
+
+        // ensureWritable: false 保持源只读权限位不变
+        var destPreserve = P("rw-preserve");
+        Directory.CreateDirectory(destPreserve);
+        await FileOperationService.CopyAsync([roDoc], destPreserve, "error", Identity, ensureWritable: false);
+        Assert.Equal(UnixFileMode.None, File.GetUnixFileMode(Path.Combine(destPreserve, "notes.txt")) & UnixFileMode.UserWrite);
+    }
+
+    [Fact]
+    public async Task CopyAsync_OverwriteExistingReadOnlyFile_WithEnsureWritable_Succeeds()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        var sourceDir = P("ro-ow-src");
+        var destDir = P("ro-ow-dest");
+        Directory.CreateDirectory(sourceDir);
+        Directory.CreateDirectory(destDir);
+        var src = Path.Combine(sourceDir, "file.txt");
+        var dst = Path.Combine(destDir, "file.txt");
+        WriteText(src, "updated");
+        WriteText(dst, "old");
+        File.SetUnixFileMode(src, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        File.SetUnixFileMode(dst, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+
+        var response = await FileOperationService.CopyAsync([src], destDir, "overwrite", Identity, ensureWritable: true);
+
+        Assert.True(response.Ok);
+        Assert.Equal("updated", File.ReadAllText(dst));
+        Assert.True((File.GetUnixFileMode(dst) & UnixFileMode.UserWrite) != 0);
+    }
+
+    [Fact]
+    public void IsReadOnlyFileSystemException_RecognizesErofsHResultAndMessage()
+    {
+        var byHResult = new IOException("write failed") { HResult = 30 };
+        var byMessage = new IOException("Read-only file system : '/mnt/ro/test'");
+        var other = new IOException("disk full") { HResult = 28 };
+
+        Assert.True(FileOperationService.IsReadOnlyFileSystemException(byHResult));
+        Assert.True(FileOperationService.IsReadOnlyFileSystemException(byMessage));
+        Assert.False(FileOperationService.IsReadOnlyFileSystemException(other));
+    }
+
+    [Fact]
+    public void MapException_MapsErofsTo403()
+    {
+        var result = FileOperationService.MapException(new IOException("Read-only file system"));
+        var status = Assert.IsAssignableFrom<Microsoft.AspNetCore.Http.IStatusCodeHttpResult>(result);
+        Assert.Equal(Microsoft.AspNetCore.Http.StatusCodes.Status403Forbidden, status.StatusCode);
+    }
 }

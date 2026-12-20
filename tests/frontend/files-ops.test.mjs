@@ -209,3 +209,95 @@ test('FOPS-05: FileOpsModals 提供解压默认/子目录选择、压缩多选�
   assert.equal(emitted[1][1].createSubfolder, true);
   assert.equal(emitted[1][1].archivePath, '/work/a.zip');
 });
+
+test('FOPS-06: 只读目录允许复制/压缩/解压/链接到可写目录，FileOpsModals 自动引导选择目标目录', async () => {
+  const { ns, toasts } = await loadFileOps();
+  const ops = ns.useFileOps({ getTarget: () => 'container', getDirectory: () => '/rw', reload: async () => {} });
+  assert.equal(await ops.copy(['/ro/dir'], '/ro/dir/sub'), false);
+  assert.match(toasts.at(-1)[1], /不能复制到自身或其子目录/);
+
+  const clipboardBarSrc = await readFile(sourceUrl('components/files/FileClipboardBar.js'), 'utf8');
+  assert.doesNotMatch(clipboardBarSrc, /:disabled="virtualRoot \|\| isReadOnly \|\| busy" @click="\$emit\('compress'\)"/);
+  assert.match(clipboardBarSrc, /:disabled="virtualRoot \|\| isReadOnly \|\| busy" @click="\$emit\('cut'\)"/);
+  assert.match(clipboardBarSrc, /:disabled="virtualRoot \|\| isReadOnly \|\| busy" @click="\$emit\('move'\)"/);
+
+  const rowMenuSrc = await readFile(sourceUrl('components/files/FileRowMenu.js'), 'utf8');
+  assert.doesNotMatch(rowMenuSrc, /:disabled="virtualRoot \|\| isReadOnly" @click="fire\('link'\)"/);
+  assert.doesNotMatch(rowMenuSrc, /:disabled="virtualRoot \|\| isReadOnly" @click="fire\('compress'\)"/);
+  assert.doesNotMatch(rowMenuSrc, /:disabled="virtualRoot \|\| isReadOnly" @click="fire\('extract'\)"/);
+  assert.match(rowMenuSrc, /:disabled="virtualRoot \|\| isReadOnly" @click="fire\('cut'\)"/);
+  assert.match(rowMenuSrc, /:disabled="virtualRoot \|\| isReadOnly" @click="fire\('remove'\)"/);
+
+  const filesViewSrc = await readFile(sourceUrl('views/FilesView.js'), 'utf8');
+  assert.doesNotMatch(filesViewSrc, /:disabled="isReadOnly" @click="openOpsModal\('link'/);
+  assert.doesNotMatch(filesViewSrc, /:disabled="isReadOnly" @click="compressSelected\(entry\)"/);
+  assert.doesNotMatch(filesViewSrc, /:disabled="isReadOnly" @click="openOpsModal\('extract'/);
+  assert.match(filesViewSrc, /<FileOpsModals[\s\S]*?:is-read-only="isReadOnly"/);
+
+  const modalSrc = await readFile(sourceUrl('components/files/FileOpsModals.js'), 'utf8');
+  const context = vm.createContext({});
+  const opsHelpers = await loadFileOps();
+  const mod = new vm.SourceTextModule(modalSrc, { context });
+  await mod.link((specifier) => {
+    if (specifier === 'vue') {
+      const vue = { computed, defineComponent: (o) => o, ref, watch: (_, cb, opts) => { if (opts?.immediate) cb(); } };
+      return new vm.SyntheticModule(Object.keys(vue), function () {
+        for (const [k, v] of Object.entries(vue)) this.setExport(k, v);
+      }, { context });
+    }
+    if (specifier === '../../composables/useFileOps.js') {
+      const values = {
+        normalizeRemotePath: opsHelpers.ns.normalizeRemotePath,
+        baseNameOf: opsHelpers.ns.baseNameOf,
+        joinRemotePath: opsHelpers.ns.joinRemotePath,
+        parentOf: opsHelpers.ns.parentOf,
+      };
+      return new vm.SyntheticModule(Object.keys(values), function () {
+        for (const [k, v] of Object.entries(values)) this.setExport(k, v);
+      }, { context });
+    }
+    if (specifier === '../../composables/useDirectoryTree.js') {
+      const values = {
+        createDisabledPathMatcher: (disabled = []) => (p) => disabled.some((b) => p === b || p.startsWith(`${b}/`)),
+      };
+      return new vm.SyntheticModule(Object.keys(values), function () {
+        for (const [k, v] of Object.entries(values)) this.setExport(k, v);
+      }, { context });
+    }
+    if (specifier === './DirectoryTreePicker.js') {
+      return new vm.SyntheticModule(['default'], function () {
+        this.setExport('default', { name: 'DirectoryTreePicker', template: '<div></div>' });
+      }, { context });
+    }
+    throw new Error(`Unexpected dependency: ${specifier}`);
+  });
+  await mod.evaluate();
+
+  const roExtract = mod.namespace.default.setup(
+    { show: true, kind: 'extract', target: 'container', currentPath: '/ro/dir', items: [{ path: '/ro/dir/a.zip', name: 'a.zip' }], isReadOnly: true, conflict: null, busy: false },
+    { emit: () => {} },
+  );
+  assert.equal(roExtract.extractMode.value, 'custom');
+  assert.equal(roExtract.showExtractPicker.value, true);
+  assert.equal(roExtract.extractDestIsCurrentRo.value, true);
+  roExtract.extractDestination.value = '/rw/out';
+  assert.equal(roExtract.extractDestIsCurrentRo.value, false);
+
+  const roCompress = mod.namespace.default.setup(
+    { show: true, kind: 'compress', target: 'container', currentPath: '/ro/dir', items: [{ path: '/ro/dir/a', name: 'a' }], isReadOnly: true, conflict: null, busy: false },
+    { emit: () => {} },
+  );
+  assert.equal(roCompress.showCompressPicker.value, true);
+  assert.equal(roCompress.compressDestIsCurrentRo.value, true);
+  roCompress.compressDestination.value = '/rw/out';
+  assert.equal(roCompress.compressDestIsCurrentRo.value, false);
+
+  const roLink = mod.namespace.default.setup(
+    { show: true, kind: 'link', target: 'container', currentPath: '/ro/dir', items: [{ path: '/ro/dir/a', name: 'a' }], isReadOnly: true, conflict: null, busy: false },
+    { emit: () => {} },
+  );
+  assert.equal(roLink.showLinkPicker.value, true);
+  assert.equal(roLink.linkDestIsCurrentRo.value, true);
+  roLink.linkDestination.value = '/rw/out';
+  assert.equal(roLink.linkDestIsCurrentRo.value, false);
+});

@@ -24,8 +24,6 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return adapterFactory.GetAdapter(target);
     }
 
-    private const string ReadOnlyMountMessage = "当前路径位于只读 (ro) 挂载点，禁止写入";
-
     private IResult? GuardReadOnly(string? target, params string[] paths)
     {
         if (!OperatingSystem.IsLinux()) return null;
@@ -49,7 +47,7 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
 
             if (ReadOnlyMountDetector.IsReadOnlyPath(normalized, mountInfoPath))
             {
-                return Results.Json(new MessageResponse(ReadOnlyMountMessage), statusCode: StatusCodes.Status403Forbidden);
+                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
             }
         }
 
@@ -133,12 +131,11 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
 
     // ---------- 复制 / 移动 / 链接 / 压缩 / 解压 ----------
 
-    /// <summary>复制文件或目录（支持多选批量）到目标目录。</summary>
+    /// <summary>复制文件或目录（支持多选批量）到目标目录。仅校验目标目录写入权限，允许从只读挂载点复制到可写目录。</summary>
     [HttpPost("Copy")]
     public async Task<IResult> Copy([FromBody] FileTransferRequest request)
     {
-        var gatePaths = (request.SourcePaths ?? []).Append(request.DestinationDirectory).ToArray();
-        var readOnly = GuardReadOnly(request.Target, gatePaths); if (readOnly is not null) return readOnly;
+        var readOnly = GuardReadOnly(request.Target, request.DestinationDirectory); if (readOnly is not null) return readOnly;
         var adapter = ResolveAdapter(request.Target);
         return await adapter.CopyAsync(request, HttpContext, HttpContext.RequestAborted);
     }
@@ -153,20 +150,20 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return await adapter.MoveAsync(request, HttpContext, HttpContext.RequestAborted);
     }
 
-    /// <summary>创建软链接或硬链接。</summary>
+    /// <summary>创建软链接或硬链接。仅校验链接目标位置（DestinationPath）写入权限。</summary>
     [HttpPost("Link")]
     public async Task<IResult> Link([FromBody] FileLinkRequest request)
     {
-        var readOnly = GuardReadOnly(request.Target, request.SourcePath, request.DestinationPath); if (readOnly is not null) return readOnly;
+        var readOnly = GuardReadOnly(request.Target, request.DestinationPath); if (readOnly is not null) return readOnly;
         var adapter = ResolveAdapter(request.Target);
         return await adapter.LinkAsync(request, HttpContext, HttpContext.RequestAborted);
     }
 
-    /// <summary>解压 zip/tar/tar.gz 压缩包到当前目录或指定目录。</summary>
+    /// <summary>解压 zip/tar/tar.gz 压缩包到当前目录或指定目录。仅校验解压目标目录写入权限，允许从只读挂载点解压到可写目录。</summary>
     [HttpPost("Extract")]
     public async Task<IResult> Extract([FromBody] ArchiveExtractRequest request)
     {
-        var gatePaths = new List<string> { request.ArchivePath };
+        var gatePaths = new List<string>();
         try
         {
             string? baseVirtual;
@@ -208,11 +205,11 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return await adapter.ExtractArchiveAsync(request, HttpContext, HttpContext.RequestAborted);
     }
 
-    /// <summary>将单文件、目录或多选路径压缩为 zip/tar/tar.gz。</summary>
+    /// <summary>将单文件、目录或多选路径压缩为 zip/tar/tar.gz。仅校验输出压缩包路径写入权限，允许从只读挂载点压缩到可写目录。</summary>
     [HttpPost("Compress")]
     public async Task<IResult> Compress([FromBody] ArchiveCompressRequest request)
     {
-        var gatePaths = new List<string>(request.SourcePaths ?? []);
+        var gatePaths = new List<string>();
         try
         {
             if (!string.IsNullOrWhiteSpace(request.DestinationPath))
