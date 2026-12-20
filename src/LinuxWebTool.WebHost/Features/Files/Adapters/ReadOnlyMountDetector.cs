@@ -1,3 +1,5 @@
+using LinuxWebTool.WebHost.Features.Files.Services;
+
 namespace LinuxWebTool.WebHost.Features.Files.Adapters;
 
 internal static class ReadOnlyMountDetector
@@ -5,6 +7,76 @@ internal static class ReadOnlyMountDetector
     public const string ReadOnlyMountMessage = "当前路径位于只读 (ro) 挂载点，禁止写入";
     public const string ReadOnlyMountCode = "read_only_mount";
     private const string MountInfoPath = "/proc/self/mountinfo";
+
+    public static IResult ForbiddenResult() =>
+        FileOperationService.MessageError(ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountCode);
+
+    /// <summary>
+    /// 统一写入路径只读守卫（仅校验实际发生写入/删除/改名的目标路径，严禁传入只读源路径）。
+    /// </summary>
+    public static IResult? GuardWritePaths(string? target, params string?[] writePaths)
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        if (!string.IsNullOrWhiteSpace(target) && target.StartsWith("docker:", StringComparison.OrdinalIgnoreCase)) return null;
+
+        var isHostTarget = string.Equals(target, "host", StringComparison.OrdinalIgnoreCase);
+        var mountInfoPath = isHostTarget ? "/proc/1/mountinfo" : null;
+        foreach (var raw in writePaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+
+            string normalized;
+            try
+            {
+                normalized = isHostTarget ? HostPathResolver.NormalizePosixPath(raw) : FileBrowserPath.Normalize(raw);
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (IsReadOnlyPath(normalized, mountInfoPath))
+            {
+                return ForbiddenResult();
+            }
+
+            // 容器目标额外用内核 statvfs(ST_RDONLY) 兜底校验符号链接穿透等 mountinfo 难以直接反映的场景
+            if (!isHostTarget && IsSymlinkPathReadOnlyViaStatvfs(normalized))
+            {
+                return ForbiddenResult();
+            }
+        }
+
+        return null;
+    }
+
+    public static bool IsAnyReadOnly(IEnumerable<string?> paths, string? mountInfoPath = null)
+    {
+        foreach (var path in paths)
+        {
+            if (!string.IsNullOrWhiteSpace(path) && IsReadOnlyPath(path, mountInfoPath))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsSymlinkPathReadOnlyViaStatvfs(string normalizedPath)
+    {
+        try
+        {
+            if (!ArchivePathGuard.IsSymbolicLinkPath(normalizedPath))
+            {
+                return false;
+            }
+            return LinuxStatxHelper.TryIsReadOnlyMount(normalizedPath, out var isRo) && isRo;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public static bool IsReadOnlyPath(string? physicalPath, string? mountInfoPath = null)
     {

@@ -155,7 +155,7 @@ public sealed class DockerContainerFileSystemAdapter(
                 return FileOperationService.MessageError("容器受保护路径禁止写入", StatusCodes.Status400BadRequest, "protected_path");
             var root = $"/proc/{running.Pid}/root";
             if (IsContainerReadOnly(running.Pid, destination))
-                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+                return ReadOnlyMountDetector.ForbiddenResult();
 
             var ensureWritable = sources.Paths.Any(p => IsContainerReadOnly(running.Pid, p));
             var response = await FileOperationService.CopyAsync(
@@ -197,7 +197,7 @@ public sealed class DockerContainerFileSystemAdapter(
             var root = $"/proc/{running.Pid}/root";
             foreach (var path in sources.Paths.Append(destination))
                 if (IsContainerReadOnly(running.Pid, path))
-                    return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+                    return ReadOnlyMountDetector.ForbiddenResult();
 
             var response = await FileOperationService.MoveAsync(
                 sources.Paths.Select(p => ResolvePhysicalPath(running.Pid, p)).ToList(),
@@ -230,7 +230,7 @@ public sealed class DockerContainerFileSystemAdapter(
             if (IsProtectedContainerPath(source) || IsProtectedContainerPath(destination))
                 return FileOperationService.MessageError("容器受保护路径禁止创建链接", StatusCodes.Status400BadRequest, "protected_path");
             if (IsContainerReadOnly(running.Pid, destination))
-                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+                return ReadOnlyMountDetector.ForbiddenResult();
 
             var created = FileOperationService.CreateLink(
                 ResolvePhysicalPath(running.Pid, source), ResolvePhysicalPath(running.Pid, destination), request.LinkKind, source);
@@ -271,7 +271,7 @@ public sealed class DockerContainerFileSystemAdapter(
             if (IsProtectedContainerPath(destVirtual))
                 return FileOperationService.MessageError("容器受保护路径禁止解压写入", StatusCodes.Status400BadRequest, "protected_path");
             if (IsContainerReadOnly(running.Pid, destVirtual))
-                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+                return ReadOnlyMountDetector.ForbiddenResult();
 
             var root = $"/proc/{running.Pid}/root";
             var destPhysical = destinationVirtual is null ? null : ResolvePhysicalPath(running.Pid, destinationVirtual);
@@ -310,7 +310,7 @@ public sealed class DockerContainerFileSystemAdapter(
             if (IsProtectedContainerPath(destination))
                 return FileOperationService.MessageError("容器受保护路径禁止写入压缩包", StatusCodes.Status400BadRequest, "protected_path");
             if (IsContainerReadOnly(running.Pid, destination))
-                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+                return ReadOnlyMountDetector.ForbiddenResult();
 
             await FileOperationService.CompressAsync(
                 sources.Paths.Select(p => ResolvePhysicalPath(running.Pid, p)).ToList(),
@@ -895,7 +895,7 @@ public sealed class DockerContainerFileSystemAdapter(
         var r = await ResolveRunningProcRootAsync(request.Path, httpContext, ct);
         if (!r.Ok) return r.Error!;
         if (IsContainerReadOnly(r.Pid, r.Normalized))
-            return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+            return ReadOnlyMountDetector.ForbiddenResult();
         return FilePropertiesService.SetPermissions(r.Normalized, r.Physical, r.RootPrefix, request);
     }
 

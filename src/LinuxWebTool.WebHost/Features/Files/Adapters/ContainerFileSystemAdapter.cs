@@ -631,7 +631,7 @@ public sealed class ContainerFileSystemAdapter(
             var (destAllowed, destError) = await CheckFileAccessAsync(destination, isWrite: true, httpContext);
             if (!destAllowed) return ForbiddenMessage(destError);
             if (IsProtected(destination)) return BadRequestMessage("程序数据目录禁止写入");
-            if (GuardReadOnly(destination)) return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+            if (GuardReadOnly(destination)) return ReadOnlyMountDetector.ForbiddenResult();
 
             var ensureWritable = normalizedSources.Paths.Any(GuardReadOnly);
             var response = await FileOperationService.CopyAsync(normalizedSources.Paths, destination, request.ConflictPolicy, p => p, ct, ensureWritable);
@@ -662,7 +662,7 @@ public sealed class ContainerFileSystemAdapter(
             if (!destAllowed) return ForbiddenMessage(destError);
             if (IsProtected(destination)) return BadRequestMessage("程序数据目录禁止写入");
             foreach (var path in normalizedSources.Paths.Append(destination))
-                if (GuardReadOnly(path)) return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+                if (GuardReadOnly(path)) return ReadOnlyMountDetector.ForbiddenResult();
 
             var response = await FileOperationService.MoveAsync(normalizedSources.Paths, destination, request.ConflictPolicy, p => p, ct);
             await operationLogger.LogAsync("移动文件", "文件管理", string.Join(", ", normalizedSources.Paths.Select(Name)), destination, clientIp: httpContext.GetClientIp());
@@ -687,7 +687,7 @@ public sealed class ContainerFileSystemAdapter(
             if (!destAllowed) return ForbiddenMessage(destError);
             if (IsProtected(source) || IsProtected(destination)) return BadRequestMessage("程序数据目录禁止创建链接");
             if (GuardReadOnly(destination))
-                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+                return ReadOnlyMountDetector.ForbiddenResult();
 
             var created = FileOperationService.CreateLink(source, destination, request.LinkKind, source);
             await operationLogger.LogAsync("创建链接", "文件管理", $"{Name(source)} -> {Name(created)}", Parent(created), clientIp: httpContext.GetClientIp());
@@ -722,7 +722,7 @@ public sealed class ContainerFileSystemAdapter(
             if (!writeAllowed) return ForbiddenMessage(writeError);
             if (IsProtected(destVirtual)) return BadRequestMessage("程序数据目录禁止解压写入");
             if (GuardReadOnly(destVirtual))
-                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+                return ReadOnlyMountDetector.ForbiddenResult();
 
             var response = await FileOperationService.ExtractArchiveAsync(
                 archive, destination, request.CreateSubfolder, request.ConflictPolicy, request.EntryPaths, p => p, ct);
@@ -754,7 +754,7 @@ public sealed class ContainerFileSystemAdapter(
             if (!writeAllowed) return ForbiddenMessage(writeError);
             if (IsProtected(destination)) return BadRequestMessage("程序数据目录禁止写入压缩包");
             if (GuardReadOnly(destination))
-                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
+                return ReadOnlyMountDetector.ForbiddenResult();
 
             await FileOperationService.CompressAsync(normalizedSources.Paths, destination, request.Format, request.CompressionLevel, request.IncludeSymlinks, ct);
             await operationLogger.LogAsync("压缩文件", "文件管理", Name(destination), Parent(destination), clientIp: httpContext.GetClientIp());

@@ -69,6 +69,63 @@ internal static class LinuxStatxHelper
     [DllImport(LibC, EntryPoint = "lchown", SetLastError = true)]
     private static extern int NativeLchown([MarshalAs(UnmanagedType.LPUTF8Str)] string pathname, uint owner, uint group);
 
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private struct StatvfsNative
+    {
+        [FieldOffset(0)] public ulong FBsize;
+        [FieldOffset(8)] public ulong FFrsize;
+        [FieldOffset(64)] public ulong FFsid;
+        [FieldOffset(72)] public ulong FFlag;
+        [FieldOffset(80)] public ulong FNamemax;
+    }
+
+    private const ulong ST_RDONLY = 1UL;
+
+    [DllImport(LibC, EntryPoint = "statvfs", SetLastError = true)]
+    private static extern int NativeStatvfs([MarshalAs(UnmanagedType.LPUTF8Str)] string pathname, out StatvfsNative buf);
+
+    /// <summary>
+    /// 通过 Linux statvfs(2) 查询路径（或最近已存在父目录）所在挂载点的内核 ST_RDONLY 标志。
+    /// 仅在 64 位 Linux（glibc / musl LP64 布局一致）上启用，失败时返回 false 由调用方回退 mountinfo。
+    /// </summary>
+    public static bool TryIsReadOnlyMount(string path, out bool isReadOnly)
+    {
+        isReadOnly = false;
+        if (!OperatingSystem.IsLinux() || !Environment.Is64BitProcess || string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var probe = path;
+            for (var depth = 0; depth < 32 && !string.IsNullOrEmpty(probe); depth++)
+            {
+                if (File.Exists(probe) || Directory.Exists(probe))
+                {
+                    if (NativeStatvfs(probe, out var buf) == 0)
+                    {
+                        isReadOnly = (buf.FFlag & ST_RDONLY) != 0;
+                        return true;
+                    }
+                    return false;
+                }
+
+                var parent = Path.GetDirectoryName(probe.TrimEnd('/'));
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, probe, StringComparison.Ordinal))
+                {
+                    break;
+                }
+                probe = parent;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static bool TryStatNoFollow(string path, out StatxInfo info)
     {
         info = default;

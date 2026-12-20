@@ -56,7 +56,7 @@ public static class FileOperationService
     {
         FileOperationException fileException => ErrorResult(fileException),
         UnauthorizedAccessException => MessageError($"无权限访问目标路径：{exception.Message}", StatusCodes.Status403Forbidden, "forbidden"),
-        IOException ioException when IsReadOnlyFileSystemException(ioException) => MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode),
+        IOException ioException when IsReadOnlyFileSystemException(ioException) => ReadOnlyMountDetector.ForbiddenResult(),
         IOException ioException => MessageError($"文件系统操作失败：{ioException.Message}", StatusCodes.Status409Conflict, "io_error"),
         _ => MessageError($"文件操作失败：{exception.Message}", StatusCodes.Status500InternalServerError, "internal_error")
     };

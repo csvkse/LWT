@@ -24,35 +24,8 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return adapterFactory.GetAdapter(target);
     }
 
-    private IResult? GuardReadOnly(string? target, params string[] paths)
-    {
-        if (!OperatingSystem.IsLinux()) return null;
-        if (!string.IsNullOrWhiteSpace(target) && target.StartsWith("docker:", StringComparison.OrdinalIgnoreCase)) return null;
-
-        var isHostTarget = string.Equals(target, "host", StringComparison.OrdinalIgnoreCase);
-        var mountInfoPath = isHostTarget ? "/proc/1/mountinfo" : null;
-        foreach (var raw in paths)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) continue;
-
-            string normalized;
-            try
-            {
-                normalized = isHostTarget ? HostPathResolver.NormalizePosixPath(raw) : FileBrowserPath.Normalize(raw);
-            }
-            catch
-            {
-                continue;
-            }
-
-            if (ReadOnlyMountDetector.IsReadOnlyPath(normalized, mountInfoPath))
-            {
-                return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
-            }
-        }
-
-        return null;
-    }
+    private static IResult? GuardReadOnly(string? target, params string?[] writePaths) =>
+        ReadOnlyMountDetector.GuardWritePaths(target, writePaths);
 
     // ---------- 目录列表 ----------
 

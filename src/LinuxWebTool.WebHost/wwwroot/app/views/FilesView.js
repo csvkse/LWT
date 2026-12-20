@@ -5,6 +5,7 @@ import { API } from '../config.js';
 import { openConfirm } from '../store/modal.js';
 import { toast } from '../store/toast.js';
 import { buildFileBreadcrumbs, shouldShowBreadcrumbSeparator } from '../utils/filePaths.js';
+import { formatTime as fmtLocalTime } from '../utils/format.js';
 import { createFileListWindow, createSearchDebouncer, FILE_LIST_WINDOW_DEFAULTS } from '../utils/fileListWindow.js';
 import FilePreviewModal from '../components/FilePreviewModal.js';
 import FileFavoritesBar from '../components/FileFavoritesBar.js';
@@ -684,10 +685,8 @@ export default defineComponent({
     }
 
     function formatTime(t) {
-      if (!t || t.startsWith('0001-')) return '—';
-      const d = new Date(t);
-      const pad = (x) => String(x).padStart(2, '0');
-      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const text = fmtLocalTime(t);
+      return text === '—' ? '—' : text.slice(0, 16);
     }
 
     function iconFor(entry) {
