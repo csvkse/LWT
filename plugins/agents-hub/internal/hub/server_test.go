@@ -1748,3 +1748,32 @@ func TestReconcileActiveProviderMirrorsAllRemainingAgentsAndSecrets(t *testing.T
 		t.Fatalf("expected idempotent second run, got %+v", second)
 	}
 }
+
+func TestResolveSiblingVolumeIsolationAndSettingsHygiene(t *testing.T) {
+	srv, _ := newTestServer(t)
+	isolated := t.TempDir()
+	t.Setenv("LWT_VOLUMES_ROOT", isolated)
+	t.Setenv("LWT_VOLUME_CLOUDCLI", "")
+	t.Setenv("LWT_VOLUME_PASEO", "")
+	t.Setenv("LWT_VOLUME_ORCA", "")
+	if got := srv.resolveSiblingVolume("cloudcli", "LWT_VOLUME_CLOUDCLI", "", false); got != "" {
+		t.Fatalf("isolated LWT_VOLUMES_ROOT must not leak host volume, got %q", got)
+	}
+	vol := filepath.Join(isolated, "cloudcli")
+	if err := os.MkdirAll(filepath.Join(vol, "home"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.resolveSiblingVolumeHome("cloudcli", "LWT_VOLUME_CLOUDCLI"); got != filepath.Join(vol, "home") {
+		t.Fatalf("expected isolated cloudcli home, got %q", got)
+	}
+
+	large := make([]byte, claudeSettingsWarnBytes+16)
+	for i := range large {
+		large[i] = ' '
+	}
+	largePayload := append([]byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"dup"}]},{"hooks":[{"type":"command","command":"dup"}]}]}}`), large...)
+	warns := inspectClaudeSettingsHygiene("/mock/settings.json", largePayload)
+	if len(warns) != 2 {
+		t.Fatalf("expected size + duplicate hook warnings, got %v", warns)
+	}
+}

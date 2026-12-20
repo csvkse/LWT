@@ -44,8 +44,28 @@ if (-not $SkipFrontend) {
     }
 }
 
-Write-Host "== [6/7] Smoke Tests ==" -ForegroundColor Cyan
+Write-Host "== [6/7] Smoke & Plugin Contract Tests ==" -ForegroundColor Cyan
 node --test (Join-Path $root "tests/smoke/http-contract.test.mjs") (Join-Path $root "tests/smoke/performance.test.mjs") (Join-Path $root "tests/frontend/self-container-guard.test.mjs") (Join-Path $root "tests/frontend/hot-update-and-sync-gates.test.mjs")
 if ($LASTEXITCODE -ne 0) { throw "Smoke tests failed" }
+
+$runtimeTests = (Get-ChildItem (Join-Path $root "plugins/_runtime/tests/*.test.cjs")).FullName
+if ($runtimeTests.Count -gt 0) {
+    node --test $runtimeTests
+    if ($LASTEXITCODE -ne 0) { throw "Plugin runtime tests failed" }
+}
+
+node (Join-Path $root "scripts/verify-ui-and-agent-contracts.mjs")
+if ($LASTEXITCODE -ne 0) { throw "UI and agent contract gate failed" }
+
+if (Get-Command go -ErrorAction SilentlyContinue) {
+    Write-Host "-- agents-hub Go unit tests" -ForegroundColor DarkGray
+    Push-Location (Join-Path $root "plugins/agents-hub")
+    try {
+        go test -count=1 ./...
+        if ($LASTEXITCODE -ne 0) { throw "agents-hub Go tests failed" }
+    } finally {
+        Pop-Location
+    }
+}
 
 Write-Host "`nAll Fast Gate Verifications PASSED." -ForegroundColor Green

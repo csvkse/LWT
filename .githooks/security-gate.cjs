@@ -482,6 +482,15 @@ function shouldSkipPath(relPath) {
   return false;
 }
 
+// 受控行内豁免解析：格式 `security-gate:ignore <RULE_ID> reason=<非空原因>`
+// 严禁豁免已知历史泄密 SEC-KNOWN-LEAKS，防止滥用绕过红线。
+function hasInlineExemption(line, ruleId) {
+  if (!line || ruleId === 'SEC-KNOWN-LEAKS') return false;
+  const re = /security-gate:ignore\s+([A-Z0-9-]+)\s+reason=(\S+)/;
+  const m = re.exec(line);
+  return Boolean(m && m[1] === ruleId && m[2].length > 0);
+}
+
 // 4. 扫描核心引擎
 function runSecurityGate() {
   const isStaged = process.argv.includes('--staged');
@@ -499,6 +508,7 @@ function runSecurityGate() {
       if (rule.stagedOnly && !isStaged) continue;
       const result = rule.evaluate(content, { isStaged, filePath: normPath });
       if (result) {
+        if (hasInlineExemption(content, rule.id)) continue;
         // 检查基线豁免
         const isExempt = (baseline.exemptions || []).some((ex, exIdx) => {
           if (ex.file === normPath && ex.rule === rule.id) {
@@ -601,6 +611,7 @@ if (require.main === module) {
     isSafeIPv4,
     isPrivateLanIPv4,
     isSafeMAC,
-    isSafeIPv6
+    isSafeIPv6,
+    hasInlineExemption
   };
 }

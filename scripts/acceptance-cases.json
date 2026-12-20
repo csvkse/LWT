@@ -632,7 +632,7 @@
         },
         {
           "name": "核验账号快照目录为 700/600（未创建时记录 ABSENT）",
-          "command": "docker exec {{CONTAINER}} sh -c \"d=/app/data/plugins/agents-hub/state/account-snapshots; if [ ! -d \\\"$d\\\" ]; then echo ACC_SNAPSHOT_DIR_ABSENT; else bad=$(find \\\"$d\\\" -perm /077 -print 2>/dev/null | head -n 1); if [ -z \\\"$bad\\\" ]; then echo ACC_SNAPSHOT_PERMS_OK; else echo ACC_SNAPSHOT_PERMS_BAD; fi; fi\"",
+          "command": "docker exec {{CONTAINER}} sh -c \"d=/app/data/plugins_data/volumes/agents-hub/state/account-snapshots; if [ ! -d \\\"$d\\\" ]; then echo ACC_SNAPSHOT_DIR_ABSENT; else bad=$(find \\\"$d\\\" -perm /077 -print 2>/dev/null | head -n 1); if [ -z \\\"$bad\\\" ]; then echo ACC_SNAPSHOT_PERMS_OK; else echo ACC_SNAPSHOT_PERMS_BAD; fi; fi\"",
           "expectContainsAny": [
             "ACC_SNAPSHOT_PERMS_OK",
             "ACC_SNAPSHOT_DIR_ABSENT"
@@ -640,10 +640,51 @@
         },
         {
           "name": "核验 accounts.json 权限为 600（未创建时记录 ABSENT）",
-          "command": "docker exec {{CONTAINER}} sh -c \"f=/app/data/plugins/agents-hub/state/accounts.json; if [ ! -e \\\"$f\\\" ]; then echo ACC_ACCOUNTS_META_ABSENT; elif find \\\"$f\\\" -perm /077 -print 2>/dev/null | grep -q .; then echo ACC_ACCOUNTS_META_BAD; else echo ACC_ACCOUNTS_META_OK; fi\"",
+          "command": "docker exec {{CONTAINER}} sh -c \"f=/app/data/plugins_data/volumes/agents-hub/state/accounts.json; if [ ! -e \\\"$f\\\" ]; then echo ACC_ACCOUNTS_META_ABSENT; elif find \\\"$f\\\" -perm /077 -print 2>/dev/null | grep -q .; then echo ACC_ACCOUNTS_META_BAD; else echo ACC_ACCOUNTS_META_OK; fi\"",
           "expectContainsAny": [
             "ACC_ACCOUNTS_META_OK",
             "ACC_ACCOUNTS_META_ABSENT"
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "ACC-05",
+      "module": "plugins.agents-hub.reconcile",
+      "title": "agents-hub 多 Agent 镜像对账接口幂等返回 ok=true",
+      "runner": "http-probe",
+      "requiresPlugin": "agents-hub",
+      "steps": [
+        {
+          "name": "调用 POST /plugins/agents-hub/providers/reconcile",
+          "method": "POST",
+          "path": "/plugins/agents-hub/providers/reconcile",
+          "expectStatus": 200,
+          "expectJsonContains": {
+            "ok": true
+          }
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "ACC-06",
+      "module": "plugins.agents-env-drift",
+      "title": "运行中 Orca/Paseo 及子 daemon 环境变量一致且线上配置无测试夹具残留",
+      "runner": "container-check",
+      "steps": [
+        {
+          "name": "核验 Orca/Paseo 关键进程均携带共享 CLAUDE_CONFIG_DIR/CODEX_HOME/OPENCODE_CONFIG_DIR",
+          "command": "docker exec {{CONTAINER}} sh -c 'bad=0; for p in $(ps -ef | grep -E \"orcad-server|daemon-entry|orca-terminal-host\" | grep -v grep | awk \"{print \\$2}\"); do env=$(tr \"\\0\" \"\\n\" < \"/proc/$p/environ\" 2>/dev/null); for k in CLAUDE_CONFIG_DIR CODEX_HOME OPENCODE_CONFIG_DIR; do echo \"$env\" | grep -q \"^$k=\" || { echo \"DRIFT_PID_${p}_MISSING_${k}\"; bad=1; }; done; done; [ \"$bad\" = 0 ] && echo AGENT_ENV_ALIGNED_OK'",
+          "expectContains": "AGENT_ENV_ALIGNED_OK"
+        },
+        {
+          "name": "核验线上 codex config.toml 不含单测泄漏夹具（example.com / model_providers.cx）",
+          "command": "docker exec {{CONTAINER}} sh -c 'f=/app/data/plugins_data/volumes/cloudcli/home/.codex/config.toml; if [ ! -f \"$f\" ]; then echo CODEX_CFG_ABSENT; elif grep -qE \"model_providers\\.cx|https://example\\.com\" \"$f\"; then echo TEST_FIXTURE_LEAK; else echo CODEX_CFG_CLEAN; fi'",
+          "expectContainsAny": [
+            "CODEX_CFG_CLEAN",
+            "CODEX_CFG_ABSENT"
           ]
         }
       ],

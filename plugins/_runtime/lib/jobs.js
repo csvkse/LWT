@@ -136,6 +136,7 @@ function run(command, args, options) {
         cwd: options.cwd,
         env: options.env,
         stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
         windowsHide: true
       });
     } catch (err) {
@@ -167,8 +168,9 @@ function run(command, args, options) {
  * Terminate a child and its descendants.
  *
  * SIGKILL alone does not stop a Windows process tree (`cmd.exe` survives and
- * keeps the pipes open), so Windows uses taskkill /T /F. POSIX keeps SIGKILL,
- * which is enough because the spawned shell is the process group leader.
+ * keeps the pipes open), so Windows uses taskkill /T /F. On POSIX we spawn with
+ * `detached: true` so the child leads its own process group and kill `-pid` to
+ * terminate descendant processes holding inherited stdio pipes.
  */
 function killTree(child) {
   if (!child || child.exitCode != null) return;
@@ -178,7 +180,7 @@ function killTree(child) {
       spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
       return;
     }
-    child.kill('SIGKILL');
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
   } catch { /* already gone */ }
 }
 

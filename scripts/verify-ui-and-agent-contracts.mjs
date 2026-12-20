@@ -449,12 +449,15 @@ function verifyPaseoAgentsHubSyncContract() {
       && (hubAccSrc.includes('snapshotMtime.After(info.ModTime())') || hubAccSrc.includes('isBetterAccountCandidate(')),
     'agents-hub 缺少启动前镜像对账或 mtime 新鲜度保护',
   );
+  const hubVolumesSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'hub', 'volumes.go'), 'utf8');
   const hubAgentsMgrSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'hub', 'agents_mgr.go'), 'utf8');
   check(
-    'agents-hub accountPaseoMirrorHome 与 resolveCloudcliVolume 均尊重显式 LWT_VOLUMES_ROOT 隔离',
-    /if !explicitRoot \{\s*volumes = append\(volumes, "\/app\/data\/plugins_data\/volumes\/paseo"\)/.test(hubAccSrc)
-      && /if !explicitRoot \{\s*candidates = append\(candidates, "\/app\/data\/plugins_data\/volumes\/cloudcli"\)/.test(hubAgentsMgrSrc),
-    'accounts.go 或 agents_mgr.go 无条件回退硬编码宿主路径，导致隔离测试污染真实凭据',
+    'agents-hub 统一 resolveSiblingVolume 尊重显式 LWT_VOLUMES_ROOT 隔离',
+    /if !explicitRoot \{\s*candidates = append\(candidates, "\/app\/data\/plugins_data\/volumes\/"\+name\)/.test(hubVolumesSrc)
+      && hubAgentsMgrSrc.includes('s.resolveSiblingVolume("cloudcli"')
+      && hubAccSrc.includes('s.resolveSiblingVolumeHome("paseo"')
+      && hubAccSrc.includes('s.resolveSiblingVolumeHome("orca"'),
+    'resolveSiblingVolume 未统一复用或缺少 !explicitRoot 守卫',
   );
   const hubServerTestSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'hub', 'server_test.go'), 'utf8');
   check(
@@ -867,6 +870,30 @@ function verifyRepoWidePluginGates() {
     }
   }
   check('G9 插件 resolveLib() 导入符号均在 _runtime/lib 真实导出', badLibRefs.length === 0, badLibRefs.join(', '));
+
+  // G10: Multi-agent shared env/daemon consistency & single volume resolver helper.
+  const orcaJs = fs.readFileSync(path.join(pluginsDir, 'orca', 'lib', 'orca.js'), 'utf8');
+  const paseoJs = fs.readFileSync(path.join(pluginsDir, 'paseo', 'lib', 'paseo.js'), 'utf8');
+  const mcpGo = fs.readFileSync(path.join(pluginsDir, 'agents-hub', 'internal', 'hub', 'mcp.go'), 'utf8');
+  const providersGo = fs.readFileSync(path.join(pluginsDir, 'agents-hub', 'internal', 'hub', 'providers.go'), 'utf8');
+  check(
+    'G10 插件共享环境/孤儿守护与统一卷解析器契约',
+    orcaJs.includes('reapDriftedOrcaDaemon')
+      && orcaJs.includes('syncClaudeEnv: true')
+      && paseoJs.includes('syncClaudeEnv: true')
+      && mcpGo.includes('s.resolveSiblingVolume(')
+      && providersGo.includes('s.resolveSiblingVolume(')
+      && providersGo.includes('inspectClaudeSettingsHygiene'),
+    'orca/paseo 共享环境守护、统一 resolveSiblingVolume 或 settings 体积告警缺失',
+  );
+
+  // G11: Guard against stale wrong agents-hub state path in acceptance-cases.json.
+  const acceptCasesTxt = fs.readFileSync(path.join(ROOT, 'scripts', 'acceptance-cases.json'), 'utf8');
+  check(
+    'G11 acceptance-cases.json 使用真实 agents-hub 状态卷路径（防 ABSENT 假绿）',
+    !acceptCasesTxt.includes('/app/data/plugins/agents-hub/state'),
+    'acceptance-cases.json 仍包含错误路径 /app/data/plugins/agents-hub/state（应为 /app/data/plugins_data/volumes/agents-hub/state）',
+  );
 }
 
 verifyPopoverPersistence();

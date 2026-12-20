@@ -309,63 +309,13 @@ func (s *Server) accountMirrorHome() string {
 // platform-projected volume variables and LWT_VOLUMES_ROOT instead of a single
 // distro path.
 func (s *Server) accountPaseoMirrorHome() string {
-	var volumes []string
-	explicitRoot := false
-	if v := strings.TrimSpace(os.Getenv("LWT_VOLUME_PASEO")); v != "" {
-		volumes = append(volumes, v)
-		explicitRoot = true
-	}
-	if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
-		volumes = append(volumes, filepath.Join(root, "paseo"))
-		explicitRoot = true
-	}
-	if s != nil && s.cfg.VolumeDir != "" {
-		volumes = append(volumes,
-			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "paseo"),
-			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "paseo"),
-		)
-	}
-	if !explicitRoot {
-		volumes = append(volumes, "/app/data/plugins_data/volumes/paseo")
-	}
-	for _, volume := range volumes {
-		home := filepath.Join(volume, "home")
-		if info, err := os.Stat(home); err == nil && info.IsDir() {
-			return home
-		}
-	}
-	return ""
+	return s.resolveSiblingVolumeHome("paseo", "LWT_VOLUME_PASEO")
 }
 
 // accountOrcaMirrorHome resolves the Orca workbench HOME, mirroring Paseo's
 // resolution and explicit LWT_VOLUMES_ROOT isolation rules.
 func (s *Server) accountOrcaMirrorHome() string {
-	var volumes []string
-	explicitRoot := false
-	if v := strings.TrimSpace(os.Getenv("LWT_VOLUME_ORCA")); v != "" {
-		volumes = append(volumes, v)
-		explicitRoot = true
-	}
-	if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
-		volumes = append(volumes, filepath.Join(root, "orca"))
-		explicitRoot = true
-	}
-	if s != nil && s.cfg.VolumeDir != "" {
-		volumes = append(volumes,
-			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "orca"),
-			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "orca"),
-		)
-	}
-	if !explicitRoot {
-		volumes = append(volumes, "/app/data/plugins_data/volumes/orca")
-	}
-	for _, volume := range volumes {
-		home := filepath.Join(volume, "home")
-		if info, err := os.Stat(home); err == nil && info.IsDir() {
-			return home
-		}
-	}
-	return ""
+	return s.resolveSiblingVolumeHome("orca", "LWT_VOLUME_ORCA")
 }
 
 // accountOrcaCodexRuntimeHome resolves Orca's internal per-terminal CODEX_HOME

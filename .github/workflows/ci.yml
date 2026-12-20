@@ -57,6 +57,10 @@ jobs:
         working-directory: tools/lwt-launcher
         run: go test -v -race ./... -count=1
 
+      - name: Agents-Hub Tests (多 Agent 同步与自愈门禁)
+        working-directory: plugins/agents-hub
+        run: go test -race ./... -count=1
+
       - name: Restore & Build
         run: dotnet build LinuxWebTool.slnx -c Release --nologo
 
@@ -77,6 +81,11 @@ jobs:
 
       - name: Smoke harness regression tests
         run: node --test tests/smoke/http-contract.test.mjs tests/smoke/performance.test.mjs
+
+      - name: Plugin runtime & UI/Agent contract gates
+        run: |
+          node --test plugins/_runtime/tests/*.test.cjs
+          node scripts/verify-ui-and-agent-contracts.mjs
 
       - name: Test and Coverage reports
         if: always()

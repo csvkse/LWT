@@ -1345,26 +1345,7 @@ func (s *Server) resolveTargets() provider.TargetSet {
 	cfg := s.Settings()
 	targets := provider.DefaultTargets(os.Getenv("HOME"))
 
-	volume := strings.TrimSpace(cfg.CloudcliVolume)
-	if volume == "" {
-		// The platform projects the referenced volume's path, so a plugin that
-		// declares cloudcli in storage.volumeRefs needs no manual setting.
-		volume = strings.TrimSpace(os.Getenv("LWT_VOLUME_CLOUDCLI"))
-	}
-	if volume == "" && s.cfg.VolumeDir != "" {
-		// Auto-detect sibling CloudCLI volume inside the same LWT container so
-		// operators do not have to configure cloudcliVolume manually before
-		// CloudCLI's Claude Code can see activated provider credentials.
-		for _, candidate := range []string{
-			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "cloudcli"),
-			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "cloudcli"),
-		} {
-			if info, err := os.Stat(filepath.Join(candidate, "home")); err == nil && info.IsDir() {
-				volume = candidate
-				break
-			}
-		}
-	}
+	volume := s.resolveSiblingVolume("cloudcli", "LWT_VOLUME_CLOUDCLI", cfg.CloudcliVolume, true)
 	if volume != "" {
 		// Mirror the layout the CloudCLI plugin actually launches with:
 		// home/.config/opencode (XDG_CONFIG_HOME). Claude and Codex are handled
@@ -1380,18 +1361,7 @@ func (s *Server) resolveTargets() provider.TargetSet {
 	// dsh keeps its config inside the plugin volume. The platform-projected path
 	// is authoritative; the sibling lookup covers a container where the env var
 	// was not projected (older host, manual launch).
-	dshVolume := strings.TrimSpace(os.Getenv("LWT_VOLUME_DSH"))
-	if dshVolume == "" && s.cfg.VolumeDir != "" {
-		for _, candidate := range []string{
-			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "dsh"),
-			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "dsh"),
-		} {
-			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-				dshVolume = candidate
-				break
-			}
-		}
-	}
+	dshVolume := s.resolveSiblingVolume("dsh", "LWT_VOLUME_DSH", "", false)
 	if dshVolume != "" {
 		if info, err := os.Stat(dshVolume); err == nil && info.IsDir() {
 			targets[provider.AgentDsh] = filepath.Join(dshVolume, "config.json")
@@ -1478,7 +1448,59 @@ type ProviderReconcileSummary struct {
 	Repaired []string `json:"repaired"`
 	Linked   []string `json:"linked,omitempty"`
 	Skipped  []string `json:"skipped,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 	Errors   []string `json:"errors,omitempty"`
+}
+
+const claudeSettingsWarnBytes = 32 * 1024
+
+func inspectClaudeSettingsHygiene(path string, raw []byte) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var warnings []string
+	if len(raw) > claudeSettingsWarnBytes {
+		warnings = append(warnings, fmt.Sprintf("%s is large (%d bytes > %d bytes; check external hook bloat)", path, len(raw), claudeSettingsWarnBytes))
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return warnings
+	}
+	hooks, _ := doc["hooks"].(map[string]any)
+	dupes := 0
+	for _, rawEvent := range hooks {
+		seen := map[string]bool{}
+		for _, entry := range toAnySlice(rawEvent) {
+			em, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, h := range toAnySlice(em["hooks"]) {
+				hm, ok := h.(map[string]any)
+				if !ok {
+					continue
+				}
+				cmd, _ := hm["command"].(string)
+				if cmd == "" {
+					continue
+				}
+				if seen[cmd] {
+					dupes++
+				} else {
+					seen[cmd] = true
+				}
+			}
+		}
+	}
+	if dupes > 0 {
+		warnings = append(warnings, fmt.Sprintf("%s contains %d duplicate hook command(s)", path, dupes))
+	}
+	return warnings
+}
+
+func toAnySlice(value any) []any {
+	items, _ := value.([]any)
+	return items
 }
 
 // claudeManagedEnvAligned reports whether existing settings.json already carries
@@ -1719,6 +1741,11 @@ func (s *Server) ReconcileActiveProviderMirrors() ProviderReconcileSummary {
 			if readErr != nil {
 				summary.Errors = append(summary.Errors, path+": "+readErr.Error())
 				continue
+			}
+			if agent == provider.AgentClaude && len(existing) > 0 {
+				if warns := inspectClaudeSettingsHygiene(path, existing); len(warns) > 0 {
+					summary.Warnings = append(summary.Warnings, warns...)
+				}
 			}
 			merged, renderErr := provider.Render(agent, toProviderProfile(profile), apiKey, existing)
 			if renderErr != nil {

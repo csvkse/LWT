@@ -48,3 +48,10 @@ test('SEC-LAN-IPV4-STAGED enforces only on staged lines with allow-lan-ip opt-ou
   assert.equal(byId['SEC-LAN-IPV4-STAGED'].evaluate('cidr="192.168.1.0/24"', { isStaged: true, filePath: 'plugins/foo/a.go' }), null);
   assert.equal(byId['SEC-LAN-IPV4-STAGED'].evaluate(`host="${lanIP}"`, { isStaged: true, filePath: 'scripts/deploy-remote.ps1' }), null);
 });
+
+test('hasInlineExemption requires exact rule id and non-empty reason, and never bypasses SEC-KNOWN-LEAKS', () => {
+  assert.equal(gate.hasInlineExemption('x // security-gate:ignore SEC-PRIVATE-KEY reason=regex-pattern', 'SEC-PRIVATE-KEY'), true);
+  assert.equal(gate.hasInlineExemption('x // security-gate:ignore SEC-PRIVATE-KEY reason=regex-pattern', 'SEC-OPENAI-KEY'), false);
+  assert.equal(gate.hasInlineExemption('x // security-gate:ignore SEC-PRIVATE-KEY', 'SEC-PRIVATE-KEY'), false);
+  assert.equal(gate.hasInlineExemption('x // security-gate:ignore SEC-KNOWN-LEAKS reason=nope', 'SEC-KNOWN-LEAKS'), false);
+});

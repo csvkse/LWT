@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { constants } = require('node:os');
+const { atomicWriteFileSync } = require('./atomic-fs');
 const { randomUUID } = require('node:crypto');
 
 const AUTH_FILE = '/root/.commandcode/auth.json';
@@ -682,14 +683,10 @@ function syncClaudeManagedEnv(claudeConfigDir, options = {}) {
     if (!changed) return { synced: false, reason: 'aligned' };
 
     const nextRoot = { ...dstRoot, env: nextEnv };
-    const tmpFile = path.join(dstDir, `.settings.json.${process.pid}.${Date.now()}.tmp`);
     try {
-      fs.writeFileSync(tmpFile, `${JSON.stringify(nextRoot, null, 2)}\n`, { mode: 0o600 });
-      fs.chmodSync(tmpFile, 0o600);
-      fs.renameSync(tmpFile, dstPath);
+      atomicWriteFileSync(dstPath, `${JSON.stringify(nextRoot, null, 2)}\n`, { mode: 0o600 });
       return { synced: true, target: dstPath };
     } catch (error) {
-      try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
       return { synced: false, reason: (error && error.code) || 'write-error' };
     }
   } catch (error) {

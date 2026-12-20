@@ -35,21 +35,7 @@ func (s *Server) mcpTargets() []mcp.AgentTarget {
 	targets := mcp.DefaultTargets(home)
 
 	cfg := s.Settings()
-	volume := strings.TrimSpace(cfg.CloudcliVolume)
-	if volume == "" {
-		volume = strings.TrimSpace(os.Getenv("LWT_VOLUME_CLOUDCLI"))
-	}
-	if volume == "" && s.cfg.VolumeDir != "" {
-		for _, candidate := range []string{
-			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "cloudcli"),
-			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "cloudcli"),
-		} {
-			if info, err := os.Stat(filepath.Join(candidate, "home")); err == nil && info.IsDir() {
-				volume = candidate
-				break
-			}
-		}
-	}
+	volume := s.resolveSiblingVolume("cloudcli", "LWT_VOLUME_CLOUDCLI", cfg.CloudcliVolume, true)
 	if volume != "" {
 		cloudHome := filepath.Join(volume, "home")
 		if info, err := os.Stat(cloudHome); err == nil && info.IsDir() {
@@ -95,18 +81,7 @@ func (s *Server) mcpTargets() []mcp.AgentTarget {
 	// dsh's DSH_HOME is the plugin volume's home/; resolve it the same way the
 	// provider targets do so the Cordis patch lands where the running harness
 	// reads it.
-	dshVolume := strings.TrimSpace(os.Getenv("LWT_VOLUME_DSH"))
-	if dshVolume == "" && s.cfg.VolumeDir != "" {
-		for _, candidate := range []string{
-			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "dsh"),
-			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "dsh"),
-		} {
-			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-				dshVolume = candidate
-				break
-			}
-		}
-	}
+	dshVolume := s.resolveSiblingVolume("dsh", "LWT_VOLUME_DSH", "", false)
 	if dshVolume != "" {
 		cordisPath := filepath.Join(dshVolume, "home", "profiles", "web", "cordis.patch.yml")
 		for i := range targets {
