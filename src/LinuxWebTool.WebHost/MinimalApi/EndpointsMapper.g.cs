@@ -157,6 +157,7 @@ namespace LinuxWebTool.WebHost.MinimalApi
             var group_SchedulesController = app.MapGroup("/api/Schedules");
             group_SchedulesController.RequireAuthorization();
             group_SchedulesController.MapGet("", async ([FromServices] SchedulesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.GetAll(); });
+            group_SchedulesController.MapGet("McpTools", async ([FromServices] SchedulesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.ListMcpTools(); });
             group_SchedulesController.MapPost("", async ([FromServices] SchedulesController ctrl, HttpContext ctx, [FromBody] SaveScheduleRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Create(request); });
             group_SchedulesController.MapPut("{id:guid}", async ([FromServices] SchedulesController ctrl, HttpContext ctx, Guid id, [FromBody] SaveScheduleRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Update(id, request); });
             group_SchedulesController.MapDelete("{id:guid}", async ([FromServices] SchedulesController ctrl, HttpContext ctx, Guid id) => { ctrl.HttpContext = ctx; return await ctrl.Delete(id); });

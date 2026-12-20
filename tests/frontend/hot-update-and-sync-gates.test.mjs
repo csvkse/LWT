@@ -14,7 +14,9 @@ import {
   resolveTargetEnvFile,
   validateContainerName,
   verifyActivatedSlot,
+  withSshKey,
 } from '../../scripts/hot-update-bundle.mjs';
+import { stripTerminalNoise } from '../../scripts/hot-update-plugin.mjs';
 import { compareHashMaps } from '../../scripts/check-wwwroot-sync.mjs';
 
 const SYNC_SCRIPT = new URL('../../scripts/check-wwwroot-sync.mjs', import.meta.url).pathname;
@@ -154,4 +156,71 @@ test('HOTPLUGIN-01: hot-update-plugin 复用共享 SSH/容器助手、无 bash -
   const parsed = JSON.parse(out);
   assert.equal(parsed.container, 'linuxwebtool-dev');
   assert.equal(parsed.envFile, 'env/.env.dev.70');
+});
+
+test('HOTBUNDLE-08: withSshKey 同时兼容同步与异步回调，且 Promise 结束后必定清理私钥', async () => {
+  const fakeEnv = { _PRIVATE_KEY: '-----BEGIN TEST KEY-----\nDUMMY\n-----END TEST KEY-----\n' };
+
+  let syncKeyPath = '';
+  const syncVal = withSshKey(fakeEnv, (kp) => {
+    syncKeyPath = kp;
+    assert.equal(fs.existsSync(kp), true);
+    return 42;
+  });
+  assert.equal(syncVal, 42);
+  assert.equal(fs.existsSync(syncKeyPath), false, '同步回调结束后必须立即删除临时私钥');
+
+  let asyncKeyPath = '';
+  const asyncVal = await withSshKey(fakeEnv, async (kp) => {
+    asyncKeyPath = kp;
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fs.existsSync(kp), true, '异步回调 await 后临时私钥仍应存在');
+    return 'ok';
+  });
+  assert.equal(asyncVal, 'ok');
+  assert.equal(fs.existsSync(asyncKeyPath), false, '异步回调 resolve 后必须删除临时私钥');
+
+  let rejectKeyPath = '';
+  await assert.rejects(
+    withSshKey(fakeEnv, async (kp) => {
+      rejectKeyPath = kp;
+      await new Promise((r) => setTimeout(r, 10));
+      throw new Error('boom');
+    }),
+    /boom/,
+  );
+  assert.equal(fs.existsSync(rejectKeyPath), false, '异步回调 reject 后必须删除临时私钥');
+});
+
+test('HOTPLUGIN-02: stripTerminalNoise 清除 OSC 133 / ANSI / CRLF 控制序列', () => {
+  const noisy = '\x1b]133;C\x07\x1b[32m200\x1b[0m\r\n\x1b]133;D;0\x07';
+  assert.equal(stripTerminalNoise(noisy).trim(), '200');
+  const titleSeq = '\x1b]0;root@host\x074190921\r\n';
+  assert.equal(stripTerminalNoise(titleSeq).trim(), '4190921');
+});
+
+test('ACC-NO-HARDCODED-TARGET: acceptance-cases.json（含 base64 解码脚本）禁止硬编码容器名与节点端口', () => {
+  const casesPath = new URL('../../scripts/acceptance-cases.json', import.meta.url);
+  const manifest = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
+  const violations = [];
+  for (const c of manifest.cases || []) {
+    for (const step of c.steps || []) {
+      const cmd = String(step.command || '');
+      let textToCheck = cmd;
+      const b64Match = cmd.match(/echo\s+([A-Za-z0-9+/=]{20,})\s*\|\s*base64\s+-d/);
+      if (b64Match) {
+        textToCheck += '\n' + Buffer.from(b64Match[1], 'base64').toString('utf8');
+      }
+      if (/\blinuxwebtool-(?:dev|prodfordev)\b/.test(textToCheck)) {
+        violations.push(`${c.id}: 硬编码容器名（请改用 {{CONTAINER}}）`);
+      }
+      if (/127\.0\.0\.1:(?:5270|5271|5272)\b/.test(textToCheck)) {
+        violations.push(`${c.id}: 硬编码本地端口（请改用 {{PORT}} 或 {{BASE_URL}}）`);
+      }
+      if (/\b10\.126\.1\.(?:60|70|71)\b/.test(textToCheck)) {
+        violations.push(`${c.id}: 硬编码节点 IP（请改用 {{BASE_URL}}）`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `验收用例存在硬编码目标:\n${violations.join('\n')}`);
 });

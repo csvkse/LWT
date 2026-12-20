@@ -1,4 +1,7 @@
+using System.Text.Json;
 using LinuxWebTool.Contracts.Features.Commands.Contracts;
+using LinuxWebTool.Contracts.Features.Mcp.Contracts;
+using LinuxWebTool.Contracts.Shared.Support;
 using LinuxWebTool.Infrastructure.Shared.Persistence;
 using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
 using Quartz;
@@ -16,6 +19,7 @@ public class SchedulesController(
     GroupStore groupStore,
     ExecutionStore executionStore,
     IScheduleManager scheduleManager,
+    IMcpToolDispatcher mcpDispatcher,
     IOperationLogger operationLogger) : MinimalApi.ControllerBase
 {
     [HttpGet]
@@ -43,6 +47,38 @@ public class SchedulesController(
                     commandName = "(工作流已删除)";
                 }
             }
+            else if (t.TargetBizType == (int)TargetBizType.PluginInvoke)
+            {
+                try
+                {
+                    var cfg = string.IsNullOrWhiteSpace(t.PluginConfigJson)
+                        ? null
+                        : JsonSerializer.Deserialize(t.PluginConfigJson, WorkflowJsonContext.Default.SchedulePluginInvokeConfig);
+                    var method = string.IsNullOrWhiteSpace(cfg?.Method) ? "GET" : cfg!.Method!.ToUpperInvariant();
+                    var path = (cfg?.Path ?? string.Empty).TrimStart('/');
+                    commandName = cfg is not null ? $"[插件] {cfg.PluginId}" : "[插件] (配置缺失)";
+                    commandText = cfg is not null ? $"{method} /{path}" : string.Empty;
+                }
+                catch
+                {
+                    commandName = "[插件] (配置无效)";
+                }
+            }
+            else if (t.TargetBizType == (int)TargetBizType.McpTool)
+            {
+                try
+                {
+                    var cfg = string.IsNullOrWhiteSpace(t.PluginConfigJson)
+                        ? null
+                        : JsonSerializer.Deserialize(t.PluginConfigJson, WorkflowJsonContext.Default.ScheduleMcpToolConfig);
+                    commandName = cfg is not null ? $"[MCP] {cfg.ToolName}" : "[MCP] (配置缺失)";
+                    commandText = cfg?.ArgumentsJson ?? "{}";
+                }
+                catch
+                {
+                    commandName = "[MCP] (配置无效)";
+                }
+            }
             else if (commands.TryGetValue(t.CommandId, out var command))
             {
                 commandName = command.Name;
@@ -57,9 +93,17 @@ public class SchedulesController(
                 t.IsPinned, t.SortOrder, t.TimeoutSeconds, t.Arguments, 
                 t.LastRunTime, t.NextRunTime, t.CreateTime, t.UpdateTime,
                 t.TargetHostMode, t.TargetHostId, t.TargetHostIds, t.FailurePolicy, t.TargetBizType, t.WorkflowId,
-                t.ExecutionTarget ?? "container");
+                t.ExecutionTarget ?? "container", t.PluginConfigJson, t.MaxRetries, t.NotifyOnFailure, t.MisfirePolicy);
         });
         return Ok(items.ToList());
+    }
+
+    /// <summary>获取全部可调度的内置与动态插件 MCP 工具列表。</summary>
+    [HttpGet("McpTools")]
+    public async Task<IResult> ListMcpTools()
+    {
+        var tools = await mcpDispatcher.ListToolsAsync(HttpContext.RequestAborted);
+        return Ok(tools.ToList());
     }
 
     [HttpPost]
@@ -87,7 +131,11 @@ public class SchedulesController(
             FailurePolicy = (int)request.FailurePolicy,
             TargetBizType = (int)request.TargetBizType,
             WorkflowId = string.IsNullOrWhiteSpace(request.WorkflowId) ? null : request.WorkflowId.Trim(),
-            ExecutionTarget = string.IsNullOrWhiteSpace(request.ExecutionTarget) ? "container" : request.ExecutionTarget.Trim()
+            ExecutionTarget = string.IsNullOrWhiteSpace(request.ExecutionTarget) ? "container" : request.ExecutionTarget.Trim(),
+            PluginConfigJson = string.IsNullOrWhiteSpace(request.PluginConfigJson) ? null : request.PluginConfigJson.Trim(),
+            MaxRetries = Math.Clamp(request.MaxRetries, 0, 3),
+            NotifyOnFailure = request.NotifyOnFailure,
+            MisfirePolicy = request.MisfirePolicy == 1 ? 1 : 0
         };
         await scheduleStore.InsertAsync(task);
         task.NextRunTime = await SyncScheduleAsync(task);
@@ -125,6 +173,10 @@ public class SchedulesController(
         task.TargetBizType = (int)request.TargetBizType;
         task.WorkflowId = string.IsNullOrWhiteSpace(request.WorkflowId) ? null : request.WorkflowId.Trim();
         task.ExecutionTarget = string.IsNullOrWhiteSpace(request.ExecutionTarget) ? "container" : request.ExecutionTarget.Trim();
+        task.PluginConfigJson = string.IsNullOrWhiteSpace(request.PluginConfigJson) ? null : request.PluginConfigJson.Trim();
+        task.MaxRetries = Math.Clamp(request.MaxRetries, 0, 3);
+        task.NotifyOnFailure = request.NotifyOnFailure;
+        task.MisfirePolicy = request.MisfirePolicy == 1 ? 1 : 0;
 
         await scheduleStore.UpdateAsync(task);
         task.NextRunTime = await SyncScheduleAsync(task);
@@ -210,12 +262,58 @@ public class SchedulesController(
                 return (false, "引用的工作流不存在", string.Empty);
             }
         }
+        else if (request.TargetBizType == TargetBizType.PluginInvoke)
+        {
+            if (string.IsNullOrWhiteSpace(request.PluginConfigJson))
+            {
+                return (false, "插件直调配置不能为空", string.Empty);
+            }
+            try
+            {
+                var cfg = JsonSerializer.Deserialize(request.PluginConfigJson, WorkflowJsonContext.Default.SchedulePluginInvokeConfig);
+                if (cfg is null || string.IsNullOrWhiteSpace(cfg.PluginId) || !PluginSecurityGuard.IsValidPluginId(cfg.PluginId))
+                {
+                    return (false, "插件直调配置缺少有效的 pluginId", string.Empty);
+                }
+            }
+            catch (JsonException)
+            {
+                return (false, "插件直调配置 JSON 格式无效", string.Empty);
+            }
+        }
+        else if (request.TargetBizType == TargetBizType.McpTool)
+        {
+            if (string.IsNullOrWhiteSpace(request.PluginConfigJson))
+            {
+                return (false, "MCP 工具配置不能为空", string.Empty);
+            }
+            try
+            {
+                var cfg = JsonSerializer.Deserialize(request.PluginConfigJson, WorkflowJsonContext.Default.ScheduleMcpToolConfig);
+                if (cfg is null || string.IsNullOrWhiteSpace(cfg.ToolName))
+                {
+                    return (false, "MCP 工具配置缺少有效的 toolName", string.Empty);
+                }
+                if (!string.IsNullOrWhiteSpace(cfg.ArgumentsJson))
+                {
+                    using var _ = JsonDocument.Parse(cfg.ArgumentsJson);
+                }
+            }
+            catch (JsonException)
+            {
+                return (false, "MCP 工具配置或参数 JSON 格式无效", string.Empty);
+            }
+        }
         else
         {
             if (await commandStore.GetByIdAsync(request.CommandId) is null)
             {
                 return (false, "引用的指令不存在", string.Empty);
             }
+        }
+        if (request.MaxRetries is < 0 or > 3)
+        {
+            return (false, "重试次数必须在 0~3 之间", string.Empty);
         }
 
         if (!CronHelper.TryNormalize(request.CronExpression, out var cron, out var cronError))

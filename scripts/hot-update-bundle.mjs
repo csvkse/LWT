@@ -456,7 +456,12 @@ async function main() {
         console.log('[HotBundle] WebHost 正在切链（常驻插件保活中），等待健康检查...');
         await new Promise((r) => setTimeout(r, 1500));
         await waitForHealth(baseUrl, 105);
-        const afterToken = await login(baseUrl, env);
+        let afterToken;
+        try {
+          afterToken = await login(baseUrl, env);
+        } catch (loginErr) {
+          throw new Error(`${loginErr.message}（提示：若本次升级包含零历史兼容认证轮换，旧 admin.json 已被重置为 0600 随机强密码，请从容器 /app/data/admin.json 同步新密码至本地 env 文件后重试）`);
+        }
         const after = await fetchJson(`${baseUrl}/api/SelfUpdate/status`, {
           headers: { Authorization: `Bearer ${afterToken}` },
         });

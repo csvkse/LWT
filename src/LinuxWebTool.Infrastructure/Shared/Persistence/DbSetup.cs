@@ -128,7 +128,11 @@ CREATE TABLE IF NOT EXISTS schedule_task (
   FailurePolicy INTEGER NOT NULL DEFAULT 0,
   TargetBizType INTEGER NOT NULL DEFAULT 0,
   WorkflowId TEXT COLLATE NOCASE,
-  ExecutionTarget TEXT NOT NULL DEFAULT 'container'
+  ExecutionTarget TEXT NOT NULL DEFAULT 'container',
+  PluginConfigJson TEXT,
+  MaxRetries INTEGER NOT NULL DEFAULT 0,
+  NotifyOnFailure INTEGER NOT NULL DEFAULT 0,
+  MisfirePolicy INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS workflows (
   Id TEXT PRIMARY KEY COLLATE NOCASE,
@@ -609,6 +613,10 @@ CREATE TABLE IF NOT EXISTS workspace_ui_pref (
         EnsureColumnExists(db, "schedule_task", "TargetBizType", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(db, "schedule_task", "WorkflowId", "TEXT COLLATE NOCASE");
         EnsureColumnExists(db, "schedule_task", "ExecutionTarget", "TEXT NOT NULL DEFAULT 'container'");
+        EnsureColumnExists(db, "schedule_task", "PluginConfigJson", "TEXT");
+        EnsureColumnExists(db, "schedule_task", "MaxRetries", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(db, "schedule_task", "NotifyOnFailure", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(db, "schedule_task", "MisfirePolicy", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(db, "execution_record", "TargetType", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(db, "execution_record", "TargetHostId", "TEXT COLLATE NOCASE");
         EnsureColumnExists(db, "execution_record", "TargetHostName", "TEXT");

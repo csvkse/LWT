@@ -136,5 +136,37 @@ public sealed class AuthArchitectureTests
         var pluginsController = File.ReadAllText(pluginsControllerPath);
         Assert.Contains("FixedTimeEquals", pluginsController, StringComparison.Ordinal);
         Assert.DoesNotContain("string.Equals(incomingSecret", pluginsController, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "HttpClient",
+            File.ReadAllText(Path.Combine(RepoRoot, "src/LinuxWebTool.Infrastructure/Features/Workflows/Adapters/WorkflowServiceActivities.cs")),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARCH_SCHED_PLUGIN_01_WorkflowActivitiesMustUsePluginBroker()
+    {
+        var path = Path.Combine(RepoRoot, "src/LinuxWebTool.Infrastructure/Features/Workflows/Adapters/WorkflowServiceActivities.cs");
+        var text = File.ReadAllText(path);
+        Assert.DoesNotContain("new HttpClient", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("http://127.0.0.1:", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARCH_AUTH_05_NoBareSecurityStampClaimLookup()
+    {
+        var violations = new List<string>();
+        foreach (var file in EnumerateSourceCsFiles())
+        {
+            var content = File.ReadAllText(file);
+            if (content.Contains("FindFirst(\"SecurityStamp\")", StringComparison.Ordinal) ||
+                content.Contains("FindFirst(\"stamp\")", StringComparison.Ordinal))
+            {
+                violations.Add(Path.GetRelativePath(RepoRoot, file));
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            $"ARCH-AUTH-05 违规：请使用 JwtClaimNames.Stamp 常量替代裸字符串 FindFirst：{string.Join(", ", violations)}");
     }
 }

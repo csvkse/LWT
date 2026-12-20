@@ -33,7 +33,17 @@ public sealed class ScheduleManager(ISchedulerFactory schedulerFactory, ILogger<
         var trigger = TriggerBuilder.Create()
             .ForJob(key)
             .WithIdentity($"{task.Id}-trigger", GroupName)
-            .WithCronSchedule(task.CronExpression, schedule => schedule.WithMisfireHandlingInstructionDoNothing())
+            .WithCronSchedule(task.CronExpression, schedule =>
+            {
+                if (task.MisfirePolicy == 1)
+                {
+                    schedule.WithMisfireHandlingInstructionFireAndProceed();
+                }
+                else
+                {
+                    schedule.WithMisfireHandlingInstructionDoNothing();
+                }
+            })
             .Build();
 
         await scheduler.ScheduleJob(job, trigger);

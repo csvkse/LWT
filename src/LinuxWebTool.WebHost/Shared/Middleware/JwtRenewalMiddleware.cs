@@ -23,7 +23,7 @@ public sealed class JwtRenewalMiddleware(RequestDelegate next)
         if (isAdmin)
         {
             var rawToken = ExtractAdminJwt(context, out var fromBearerHeader);
-            var jti = context.User.FindFirst("jti")?.Value;
+            var jti = context.User.FindFirst(JwtClaimNames.Jti)?.Value;
             if (!string.IsNullOrEmpty(rawToken) &&
                 !revocationService.IsRevoked(jti) &&
                 jwtIssuer.ShouldRenew(rawToken, out var userName, out var stamp) &&

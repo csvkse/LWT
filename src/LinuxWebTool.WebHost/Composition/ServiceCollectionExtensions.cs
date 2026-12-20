@@ -269,6 +269,7 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<IWorkflowActivity, ExtensionActionActivity>();
         builder.Services.AddSingleton<IWorkflowActivity, WorkerServiceActivity>();
         builder.Services.AddSingleton<IWorkflowActivity, NotifyCenterActivity>();
+        builder.Services.AddSingleton<IWorkflowActivity, McpToolActivity>();
         builder.Services.AddSingleton<ActivityRegistry>();
         builder.Services.AddSingleton<IUnifiedExecutionEngine, UnifiedExecutionEngine>();
 
@@ -410,8 +411,8 @@ public static class ServiceCollectionExtensions
                         var adminCred = context.HttpContext.RequestServices.GetRequiredService<AdminCredentialService>();
                         var revocation = context.HttpContext.RequestServices.GetRequiredService<TokenRevocationService>();
                         var userName = context.Principal?.FindFirst("sub")?.Value;
-                        var stamp = context.Principal?.FindFirst("stamp")?.Value;
-                        var jti = context.Principal?.FindFirst("jti")?.Value;
+                        var stamp = context.Principal?.FindFirst(JwtClaimNames.Stamp)?.Value;
+                        var jti = context.Principal?.FindFirst(JwtClaimNames.Jti)?.Value;
 
                         if (string.IsNullOrEmpty(userName) ||
                             !string.Equals(userName, adminCred.Account.UserName, StringComparison.Ordinal) ||
@@ -465,6 +466,7 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<IMcpToolProvider, PluginsMcpToolProvider>();
         builder.Services.AddSingleton<IMcpToolProvider, DynamicPluginMcpToolProvider>();
         builder.Services.AddSingleton<McpServerEngine>();
+        builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Mcp.Contracts.IMcpToolDispatcher, McpServerEngineDispatcher>();
 
         // EasyTier 虚拟组网管理器与内核宿主
         builder.Services.AddSingleton<EasyTierNodeStore>();

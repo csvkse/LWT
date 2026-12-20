@@ -61,6 +61,7 @@ export const API = {
   },
   schedules: {
     list: '/Schedules',
+    mcpTools: '/Schedules/McpTools',
     item: (id) => `/Schedules/${id}`,
     toggle: (id) => `/Schedules/${id}/Toggle`,
     runNow: (id) => `/Schedules/${id}/RunNow`,

@@ -56,6 +56,8 @@ public enum TargetBizType
 {
     Command = 0,
     Workflow = 1,
+    PluginInvoke = 2,
+    McpTool = 3,
 }
 
 /// <summary>分组业务类型：指令分组 / 定时任务分组。</summary>

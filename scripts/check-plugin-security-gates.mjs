@@ -143,8 +143,48 @@ export function runAllChecks(pluginsRoot = PLUGINS_ROOT) {
   return { issues, scannedGoFiles: goFiles.length, scannedManifests: manifests.length };
 }
 
+export function scanPluginBinaryFreshness(pluginsRoot = PLUGINS_ROOT) {
+  const warnings = [];
+  for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(pluginsRoot, entry.name);
+    const goMod = path.join(dir, 'go.mod');
+    const binPath = path.join(dir, entry.name);
+    if (!fs.existsSync(goMod) || !fs.existsSync(binPath)) continue;
+    const binMtime = fs.statSync(binPath).mtimeMs;
+    const goFiles = walkGoFiles(dir).filter((f) => !f.endsWith('_test.go'));
+    let newestGo = null;
+    for (const gf of goFiles) {
+      const mt = fs.statSync(gf).mtimeMs;
+      if (mt > binMtime + 1000 && (!newestGo || mt > newestGo.mt)) {
+        newestGo = { file: path.relative(path.dirname(pluginsRoot), gf).replace(/\\/g, '/'), mt };
+      }
+    }
+    if (newestGo) {
+      warnings.push({
+        rule: 'PLG-BIN-STALE',
+        file: newestGo.file,
+        message: `源码晚于预编二进制 plugins/${entry.name}/${entry.name}，热更新时请加 --build 重编`,
+      });
+    }
+  }
+  return warnings;
+}
+
 function main() {
+  const strictFreshness = process.argv.includes('--strict-freshness');
   const { issues, scannedGoFiles, scannedManifests } = runAllChecks();
+  const freshnessWarnings = scanPluginBinaryFreshness();
+  if (freshnessWarnings.length > 0) {
+    const logger = strictFreshness ? console.error : console.warn;
+    logger(`⚠️  [Plugin Gate] 检测到 ${freshnessWarnings.length} 个插件源码晚于预编二进制：`);
+    for (const w of freshnessWarnings) {
+      logger(`  [${w.rule}] ${w.file}: ${w.message}`);
+    }
+    if (strictFreshness) {
+      process.exit(1);
+    }
+  }
   if (issues.length > 0) {
     console.error(`❌ [Plugin Gate] 发现 ${issues.length} 项违规：`);
     for (const iss of issues) {

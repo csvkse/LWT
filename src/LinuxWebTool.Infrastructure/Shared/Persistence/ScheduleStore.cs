@@ -34,10 +34,12 @@ public partial class ScheduleStore(DbConnectionFactory factory)
         var sql = @"
 INSERT INTO schedule_task (
     Id, Name, CommandId, CronExpression, Enabled, GroupId, IsPinned, SortOrder, TimeoutSeconds, Arguments, 
-    LastRunTime, NextRunTime, CreateTime, UpdateTime, TargetHostMode, TargetHostId, TargetHostIds, FailurePolicy, TargetBizType, WorkflowId, ExecutionTarget
+    LastRunTime, NextRunTime, CreateTime, UpdateTime, TargetHostMode, TargetHostId, TargetHostIds, FailurePolicy, TargetBizType, WorkflowId, ExecutionTarget,
+    PluginConfigJson, MaxRetries, NotifyOnFailure, MisfirePolicy
 ) VALUES (
     @Id, @Name, @CommandId, @CronExpression, @Enabled, @GroupId, @IsPinned, @SortOrder, @TimeoutSeconds, @Arguments, 
-    @LastRunTime, @NextRunTime, @CreateTime, @UpdateTime, @TargetHostMode, @TargetHostId, @TargetHostIds, @FailurePolicy, @TargetBizType, @WorkflowId, @ExecutionTarget
+    @LastRunTime, @NextRunTime, @CreateTime, @UpdateTime, @TargetHostMode, @TargetHostId, @TargetHostIds, @FailurePolicy, @TargetBizType, @WorkflowId, @ExecutionTarget,
+    @PluginConfigJson, @MaxRetries, @NotifyOnFailure, @MisfirePolicy
 )";
         await db.ExecuteAsync(sql, task);
     }
@@ -53,7 +55,8 @@ UPDATE schedule_task SET
     Arguments = @Arguments, LastRunTime = @LastRunTime, NextRunTime = @NextRunTime, UpdateTime = @UpdateTime,
     TargetHostMode = @TargetHostMode, TargetHostId = @TargetHostId, TargetHostIds = @TargetHostIds,
     FailurePolicy = @FailurePolicy, TargetBizType = @TargetBizType, WorkflowId = @WorkflowId,
-    ExecutionTarget = @ExecutionTarget
+    ExecutionTarget = @ExecutionTarget, PluginConfigJson = @PluginConfigJson,
+    MaxRetries = @MaxRetries, NotifyOnFailure = @NotifyOnFailure, MisfirePolicy = @MisfirePolicy
 WHERE Id = @Id COLLATE NOCASE";
         await db.ExecuteAsync(sql, task);
     }

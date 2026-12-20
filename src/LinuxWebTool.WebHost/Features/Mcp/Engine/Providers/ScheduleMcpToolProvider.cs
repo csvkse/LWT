@@ -53,9 +53,13 @@ public sealed class ScheduleMcpToolProvider(
         "properties": {
             "name": { "type": "string", "description": "定时任务名称（必填）" },
             "cron": { "type": "string", "description": "标准 Cron 表达式，如 0 0 * * *（必填）" },
-            "target_biz_type": { "type": "integer", "enum": [0, 1], "description": "调度目标类型：0=指令(Command), 1=工作流(Workflow)，默认 0" },
+            "target_biz_type": { "type": "integer", "enum": [0, 1, 2, 3], "description": "调度目标类型：0=指令(Command), 1=工作流(Workflow), 2=插件直调(PluginInvoke), 3=MCP工具(McpTool)，默认 0" },
             "command_id": { "type": "string", "description": "绑定的指令模版 ID（当 target_biz_type=0 时必填）" },
             "workflow_id": { "type": "string", "description": "绑定的工作流 ID（当 target_biz_type=1 时必填）" },
+            "plugin_config_json": { "type": "string", "description": "插件直调或 MCP 工具配置 JSON（target_biz_type=2: {pluginId,method,path,payload,autoStart}；target_biz_type=3: {toolName,argumentsJson}）" },
+            "max_retries": { "type": "integer", "minimum": 0, "maximum": 3, "description": "瞬时故障重试次数（0~3，Polly.Core 指数退避）" },
+            "notify_on_failure": { "type": "boolean", "description": "失败时是否自动通过 notify-center 发送告警" },
+            "misfire_policy": { "type": "integer", "enum": [0, 1], "description": "错失策略：0=跳过，1=重启后补跑一次" },
             "target_host_mode": { "type": "integer", "enum": [0, 1, 2], "description": "执行主机模式：0=本地, 1=单远程主机, 2=多远程主机，默认 0" },
             "target_host_id": { "type": "string", "description": "单远程主机 ID（当 target_host_mode=1 时有效）" },
             "target_host_ids": { "type": "string", "description": "多远程主机 ID 数组 JSON 字符串（当 target_host_mode=2 时有效）" },
@@ -169,6 +173,11 @@ public sealed class ScheduleMcpToolProvider(
                     if (!string.IsNullOrWhiteSpace(t.TargetHostIds)) writer.WriteString("target_host_ids", t.TargetHostIds);
                     else writer.WriteNull("target_host_ids");
                     writer.WriteNumber("failure_policy", t.FailurePolicy);
+                    if (!string.IsNullOrWhiteSpace(t.PluginConfigJson)) writer.WriteString("plugin_config_json", t.PluginConfigJson);
+                    else writer.WriteNull("plugin_config_json");
+                    writer.WriteNumber("max_retries", t.MaxRetries);
+                    writer.WriteBoolean("notify_on_failure", t.NotifyOnFailure);
+                    writer.WriteNumber("misfire_policy", t.MisfirePolicy);
                     if (t.NextRunTime.HasValue) writer.WriteString("next_run", t.NextRunTime.Value.ToString("O"));
                     else writer.WriteNull("next_run");
                     if (t.LastRunTime.HasValue) writer.WriteString("last_run", t.LastRunTime.Value.ToString("O"));
@@ -193,11 +202,17 @@ public sealed class ScheduleMcpToolProvider(
                 var hostIds = args.TryGetProperty("target_host_ids", out var hisProp) ? hisProp.GetString()?.Trim() : null;
                 var failPolicy = args.TryGetProperty("failure_policy", out var fpProp) ? fpProp.GetInt32() : 0;
                 var taskArgs = args.TryGetProperty("arguments", out var aProp) ? aProp.GetString()?.Trim() : null;
+                var pluginConfigJson = args.TryGetProperty("plugin_config_json", out var pcProp) ? pcProp.GetString()?.Trim() : null;
+                var maxRetries = args.TryGetProperty("max_retries", out var mrProp) ? Math.Clamp(mrProp.GetInt32(), 0, 3) : 0;
+                var notifyOnFailure = args.TryGetProperty("notify_on_failure", out var nfProp) && nfProp.GetBoolean();
+                var misfirePolicy = args.TryGetProperty("misfire_policy", out var mpProp) && mpProp.GetInt32() == 1 ? 1 : 0;
 
                 if (bizType == 0 && cmdId == Guid.Empty)
                     return McpToolExecutionResult.Error("command_id is required when target_biz_type is 0");
                 if (bizType == 1 && string.IsNullOrWhiteSpace(wfId))
                     return McpToolExecutionResult.Error("workflow_id is required when target_biz_type is 1");
+                if (bizType is 2 or 3 && string.IsNullOrWhiteSpace(pluginConfigJson))
+                    return McpToolExecutionResult.Error("plugin_config_json is required when target_biz_type is 2 or 3");
 
                 var task = new ScheduleTask
                 {
@@ -213,6 +228,10 @@ public sealed class ScheduleMcpToolProvider(
                     TargetHostIds = hostIds,
                     FailurePolicy = failPolicy,
                     Arguments = taskArgs,
+                    PluginConfigJson = pluginConfigJson,
+                    MaxRetries = maxRetries,
+                    NotifyOnFailure = notifyOnFailure,
+                    MisfirePolicy = misfirePolicy,
                     CreateTime = DateTime.UtcNow,
                     UpdateTime = DateTime.UtcNow
                 };

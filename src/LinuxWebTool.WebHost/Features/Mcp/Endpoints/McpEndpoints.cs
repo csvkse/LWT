@@ -235,7 +235,7 @@ public static class McpEndpoints
         }
 
         var userName = context.User?.Identity?.Name ?? "admin";
-        var stamp = context.User?.FindFirst("stamp")?.Value;
+        var stamp = context.User?.FindFirst(JwtClaimNames.Stamp)?.Value;
         return (CallerKind.AdminSession, userName, stamp);
     }
 

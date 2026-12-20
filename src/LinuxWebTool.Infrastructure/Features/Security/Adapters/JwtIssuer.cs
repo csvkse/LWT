@@ -81,12 +81,12 @@ public sealed class JwtIssuer
 
         var claims = new Dictionary<string, object>
         {
-            ["sub"] = userName,
-            ["jti"] = jti,
+            [JwtClaimNames.Subject] = userName,
+            [JwtClaimNames.Jti] = jti,
         };
         if (!string.IsNullOrEmpty(securityStamp))
         {
-            claims["stamp"] = securityStamp;
+            claims[JwtClaimNames.Stamp] = securityStamp;
         }
 
         SymmetricSecurityKey signingKey;

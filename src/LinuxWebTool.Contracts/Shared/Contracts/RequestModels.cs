@@ -41,7 +41,11 @@ public sealed record SaveScheduleRequest(
     FailurePolicy FailurePolicy = FailurePolicy.FailFast,
     TargetBizType TargetBizType = TargetBizType.Command,
     string? WorkflowId = null,
-    string ExecutionTarget = "container");
+    string ExecutionTarget = "container",
+    string? PluginConfigJson = null,
+    int MaxRetries = 0,
+    bool NotifyOnFailure = false,
+    int MisfirePolicy = 0);
 
 public sealed record SaveGroupRequest(string Name, GroupBizType BizType, int SortOrder);
 

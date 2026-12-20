@@ -99,12 +99,6 @@ public sealed class WorkerServiceActivity(
     IPluginManager pluginManager,
     ILogger<WorkerServiceActivity> logger) : IWorkflowActivity
 {
-    private static readonly HttpClient _httpClient = new(new SocketsHttpHandler
-    {
-        PooledConnectionLifetime = TimeSpan.FromMinutes(15),
-        ConnectTimeout = TimeSpan.FromSeconds(10)
-    });
-
     public string ActivityType => "worker";
 
     public async Task<ActivityResult> ExecuteAsync(ActivityExecutionContext context, CancellationToken cancellationToken = default)
@@ -226,33 +220,37 @@ public sealed class WorkerServiceActivity(
 
                     p.TryGetValue("subPath", out var subPath);
                     if (string.IsNullOrWhiteSpace(subPath)) p.TryGetValue("sub_path", out subPath);
-                    subPath = subPath?.TrimStart('/') ?? "";
+                    subPath = subPath?.TrimStart('/') ?? string.Empty;
 
                     p.TryGetValue("method", out var method);
                     method = string.IsNullOrWhiteSpace(method) ? "GET" : method.ToUpperInvariant();
 
                     p.TryGetValue("body", out var body);
+                    p.TryGetValue("contentType", out var contentType);
+                    p.TryGetValue("maxRetries", out var maxRetriesRaw);
+                    var maxRetries = int.TryParse(maxRetriesRaw, out var mr) ? Math.Clamp(mr, 0, 3) : 0;
 
-                    var client = _httpClient;
-                    var uri = $"http://127.0.0.1:{plugin!.AllocatedPort!.Value}/{subPath}";
-                    using var req = new HttpRequestMessage(new HttpMethod(method), uri);
-                    if (!string.IsNullOrWhiteSpace(body) && (method == "POST" || method == "PUT" || method == "PATCH"))
+                    // 统一经由 IPluginManager.InvokeServiceAsync -> PluginBroker 调用，
+                    // 自动注入 X-LWT-Internal-Secret 与 X-LWT-Caller-Auth=workflow，复用超时、响应上限与 Polly 重试。
+                    var brokerResp = await pluginManager.InvokeServiceAsync(new PluginInvokeRequest
                     {
-                        req.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                    }
-
-                    var resp = await client.SendAsync(req, cancellationToken);
-                    var content = await resp.Content.ReadAsStringAsync(cancellationToken);
+                        PluginId = workerId,
+                        ActionOrPath = subPath,
+                        Method = method,
+                        Payload = body,
+                        ContentType = string.IsNullOrWhiteSpace(contentType) ? "application/json" : contentType,
+                        CallerAuth = "workflow",
+                        MaxRetries = maxRetries,
+                    }, cancellationToken);
                     sw.Stop();
 
-                    var isHttpOk = resp.IsSuccessStatusCode;
                     return new ActivityResult(
-                        Status: isHttpOk ? ExecutionStatus.Success : failureStatus,
-                        ExitCode: (int)resp.StatusCode,
-                        Output: content,
-                        ErrorOutput: isHttpOk ? string.Empty : $"HTTP 状态码: {(int)resp.StatusCode} {resp.ReasonPhrase}",
+                        Status: brokerResp.Success ? ExecutionStatus.Success : failureStatus,
+                        ExitCode: brokerResp.StatusCode,
+                        Output: brokerResp.Success ? (brokerResp.Output ?? string.Empty) : string.Empty,
+                        ErrorOutput: brokerResp.Success ? string.Empty : (brokerResp.Output ?? $"HTTP 状态码: {brokerResp.StatusCode}"),
                         DurationMs: sw.ElapsedMilliseconds,
-                        TimedOut: false);
+                        TimedOut: brokerResp.StatusCode == 504);
                 }
             }
         }
@@ -343,8 +341,10 @@ public sealed class NotifyCenterActivity(
             {
                 PluginId = "notify-center",
                 ActionOrPath = "/api/v1/notify",
+                Method = "POST",
                 Payload = Encoding.UTF8.GetString(ms.ToArray()),
-                ContentType = "application/json"
+                ContentType = "application/json",
+                CallerAuth = "workflow"
             }, cancellationToken);
             sw.Stop();
             return new ActivityResult(

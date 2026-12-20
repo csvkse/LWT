@@ -2,6 +2,15 @@ using System.Collections.Frozen;
 
 namespace LinuxWebTool.Contracts.Features.Security.Contracts;
 
+/// <summary>统一 JWT 声明名常量（杜绝签发端与校验端裸字符串漂移）。</summary>
+public static class JwtClaimNames
+{
+    public const string Subject = "sub";
+    public const string Jti = "jti";
+    public const string Stamp = "stamp";
+    public const string TokenType = "TokenType";
+}
+
 /// <summary>标准化 API Key 权限 Scope 常量（替代平铺布尔列，支持零表变更扩展新模块）。</summary>
 public static class ApiScopes
 {

@@ -29,6 +29,8 @@ export default defineComponent({
     const tasks = ref([]);
     const commands = ref([]);
     const workflows = ref([]);
+    const plugins = ref([]);
+    const mcpTools = ref([]);
     const remoteHosts = ref([]);
     const groups = ref([]);
     const loading = ref(false);
@@ -57,6 +59,16 @@ export default defineComponent({
       targetHostIds: '',
       failurePolicy: 0,
       executionTarget: 'container',
+      pluginId: '',
+      pluginMethod: 'POST',
+      pluginPath: '',
+      pluginPayload: '',
+      pluginAutoStart: true,
+      mcpToolName: '',
+      mcpArgsJson: '{}',
+      maxRetries: 0,
+      notifyOnFailure: false,
+      misfirePolicy: 0,
     });
 
     const selectedCommand = computed(() => commands.value.find((c) => c.id === form.commandId));
@@ -87,18 +99,22 @@ export default defineComponent({
     async function load() {
       loading.value = true;
       try {
-        const [taskResult, commandResult, groupResult, hostResult, wfResult] = await Promise.all([
+        const [taskResult, commandResult, groupResult, hostResult, wfResult, plgResult, mcpResult] = await Promise.all([
           http(API.schedules.list, { method: 'GET' }),
           http(API.commands.list, { method: 'GET' }),
           http(API.groups.list, { method: 'GET', params: { bizType: 1 } }),
           http(API.remoteHosts.list, { method: 'GET' }),
           http(API.workflows.list, { method: 'GET' }),
+          http(API.plugins.list, { method: 'GET' }),
+          http(API.schedules.mcpTools, { method: 'GET' }),
         ]);
         if (taskResult.ok) tasks.value = taskResult.data;
         if (commandResult.ok) commands.value = commandResult.data;
         if (groupResult.ok) groups.value = groupResult.data;
         if (hostResult.ok) remoteHosts.value = hostResult.data || [];
         if (wfResult.ok) workflows.value = wfResult.data || [];
+        if (plgResult.ok) plugins.value = Array.isArray(plgResult.data) ? plgResult.data : (plgResult.data?.items || []);
+        if (mcpResult.ok) mcpTools.value = Array.isArray(mcpResult.data) ? mcpResult.data : [];
         try {
           const envRes = await http(API.services.environment);
           if (envRes.ok && envRes.data) {
@@ -149,12 +165,26 @@ export default defineComponent({
         targetHostIds: '',
         failurePolicy: 0,
         executionTarget: firstCmd?.executionTarget || 'container',
+        pluginId: plugins.value[0]?.id || '',
+        pluginMethod: 'POST',
+        pluginPath: '',
+        pluginPayload: '',
+        pluginAutoStart: true,
+        mcpToolName: mcpTools.value[0]?.name || '',
+        mcpArgsJson: '{}',
+        maxRetries: 0,
+        notifyOnFailure: false,
+        misfirePolicy: 0,
       });
       showEditor.value = true;
     }
 
     function openEdit(task) {
       editingId.value = task.id;
+      let pCfg = {};
+      if (task.pluginConfigJson) {
+        try { pCfg = JSON.parse(task.pluginConfigJson) || {}; } catch { pCfg = {}; }
+      }
       Object.assign(form, {
         name: task.name,
         commandId: task.commandId,
@@ -172,14 +202,45 @@ export default defineComponent({
         targetHostIds: task.targetHostIds || '',
         failurePolicy: task.failurePolicy || 0,
         executionTarget: task.executionTarget || 'container',
+        pluginId: pCfg.pluginId || plugins.value[0]?.id || '',
+        pluginMethod: pCfg.method || 'POST',
+        pluginPath: pCfg.path || '',
+        pluginPayload: pCfg.payload || '',
+        pluginAutoStart: pCfg.autoStart !== false,
+        mcpToolName: pCfg.toolName || mcpTools.value[0]?.name || '',
+        mcpArgsJson: pCfg.argumentsJson || '{}',
+        maxRetries: task.maxRetries || 0,
+        notifyOnFailure: Boolean(task.notifyOnFailure),
+        misfirePolicy: task.misfirePolicy || 0,
       });
       showEditor.value = true;
     }
 
     async function save() {
       if (!form.name.trim()) return toast.error('请输入任务名称');
-      if (Number(form.targetBizType) === 1) {
+      const bizType = Number(form.targetBizType) || 0;
+      let pluginConfigJson = null;
+      if (bizType === 1) {
         if (!form.workflowId) return toast.error('请选择要执行的工作流');
+      } else if (bizType === 2) {
+        if (!form.pluginId) return toast.error('请选择目标插件');
+        pluginConfigJson = JSON.stringify({
+          pluginId: form.pluginId,
+          method: form.pluginMethod || 'GET',
+          path: form.pluginPath || '',
+          payload: form.pluginPayload || null,
+          contentType: 'application/json',
+          autoStart: Boolean(form.pluginAutoStart),
+        });
+      } else if (bizType === 3) {
+        if (!form.mcpToolName) return toast.error('请选择 MCP 工具');
+        if (form.mcpArgsJson.trim()) {
+          try { JSON.parse(form.mcpArgsJson); } catch { return toast.error('MCP 参数必须是有效 JSON'); }
+        }
+        pluginConfigJson = JSON.stringify({
+          toolName: form.mcpToolName,
+          argumentsJson: form.mcpArgsJson.trim() || null,
+        });
       } else {
         if (!form.commandId) return toast.error('请选择要执行的指令');
       }
@@ -196,20 +257,24 @@ export default defineComponent({
         }
         const payload = {
           name: form.name,
-          commandId: form.commandId,
+          commandId: bizType === 0 ? form.commandId : '00000000-0000-0000-0000-000000000000',
           cronExpression: form.cronExpression,
           enabled: form.enabled,
           groupId: groupId || null,
           isPinned: form.isPinned,
           timeoutSeconds: Number(form.timeoutSeconds) || null,
           arguments: form.arguments || null,
-          targetBizType: Number(form.targetBizType) || 0,
-          workflowId: form.workflowId || null,
+          targetBizType: bizType,
+          workflowId: bizType === 1 ? (form.workflowId || null) : null,
           targetHostMode: Number(form.targetHostMode) || 0,
           targetHostId: form.targetHostId || null,
           targetHostIds: form.targetHostIds || null,
           failurePolicy: Number(form.failurePolicy) || 0,
           executionTarget: form.executionTarget || 'container',
+          pluginConfigJson,
+          maxRetries: Number(form.maxRetries) || 0,
+          notifyOnFailure: Boolean(form.notifyOnFailure),
+          misfirePolicy: Number(form.misfirePolicy) || 0,
         };
         const request = editingId.value
           ? http(API.schedules.item(editingId.value), { method: 'PUT', body: payload })
@@ -250,6 +315,10 @@ export default defineComponent({
                 targetHostIds: null,
                 failurePolicy: task.failurePolicy,
                 executionTarget: task.executionTarget || 'container',
+                pluginConfigJson: task.pluginConfigJson || null,
+                maxRetries: task.maxRetries || 0,
+                notifyOnFailure: Boolean(task.notifyOnFailure),
+                misfirePolicy: task.misfirePolicy || 0,
               },
             });
           }
@@ -296,6 +365,10 @@ export default defineComponent({
           targetHostIds: task.targetHostIds,
           failurePolicy: task.failurePolicy,
           executionTarget: task.executionTarget || 'container',
+          pluginConfigJson: task.pluginConfigJson || null,
+          maxRetries: task.maxRetries || 0,
+          notifyOnFailure: Boolean(task.notifyOnFailure),
+          misfirePolicy: task.misfirePolicy || 0,
         },
       });
       if (result.ok) await load();
@@ -324,7 +397,7 @@ export default defineComponent({
     onMounted(load);
 
     return {
-      tasks, commands, workflows, remoteHosts, groups, loading, runningId,
+      tasks, commands, workflows, plugins, mcpTools, remoteHosts, groups, loading, runningId,
       showEditor, editingId, form, saving, openCreate, openEdit, save,
       toggleEnabled, runNow, togglePin, remove, goRecords,
       selectedCommand, selectedWorkflow, optionLabel, onCommandSelectChange,
@@ -390,6 +463,8 @@ export default defineComponent({
                 <div class="truncate text-action-soft font-mono text-xs flex items-center gap-1.5" :title="task.commandText">
                   <span class="truncate">{{ task.commandName }}</span>
                   <span v-if="task.targetBizType === 1" class="badge border-accent/50 text-accent-soft !text-[0.625rem] shrink-0">工作流</span>
+                  <span v-else-if="task.targetBizType === 2" class="badge border-info/50 text-info !text-[0.625rem] shrink-0">插件</span>
+                  <span v-else-if="task.targetBizType === 3" class="badge border-warning/50 text-warning !text-[0.625rem] shrink-0">MCP</span>
                   <span v-else-if="task.scriptType === 1" class="badge border-accent/50 text-accent-soft !text-[0.625rem] shrink-0">脚本</span>
                 </div>
               </td>
@@ -472,9 +547,11 @@ export default defineComponent({
 
             <label class="block">
               <span class="text-xs text-fg-muted mb-1 block">调度对象类型</span>
-              <div class="flex gap-2">
-                <button class="btn flex-1" :class="Number(form.targetBizType) === 0 ? 'btn-primary' : ''" @click="form.targetBizType = 0"><AppIcon name="terminal" :size="14" /> 单指令 / 脚本</button>
-                <button class="btn flex-1" :class="Number(form.targetBizType) === 1 ? 'btn-primary' : ''" @click="form.targetBizType = 1"><AppIcon name="shuffle" :size="14" /> 工作流管道</button>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button class="btn btn-xs" :class="Number(form.targetBizType) === 0 ? 'btn-primary' : ''" @click="form.targetBizType = 0"><AppIcon name="terminal" :size="14" /> 指令/脚本</button>
+                <button class="btn btn-xs" :class="Number(form.targetBizType) === 1 ? 'btn-primary' : ''" @click="form.targetBizType = 1"><AppIcon name="shuffle" :size="14" /> 工作流</button>
+                <button class="btn btn-xs" :class="Number(form.targetBizType) === 2 ? 'btn-primary' : ''" @click="form.targetBizType = 2"><AppIcon name="puzzle" :size="14" /> 插件直调</button>
+                <button class="btn btn-xs" :class="Number(form.targetBizType) === 3 ? 'btn-primary' : ''" @click="form.targetBizType = 3"><AppIcon name="zap" :size="14" /> MCP 工具</button>
               </div>
             </label>
 
@@ -534,7 +611,7 @@ export default defineComponent({
             </template>
 
             <!-- 工作流模式 -->
-            <template v-else>
+            <template v-else-if="Number(form.targetBizType) === 1">
               <label class="block">
                 <span class="text-xs text-fg-muted mb-1 block">工作流定义 *</span>
                 <select class="input" v-model="form.workflowId">
@@ -544,6 +621,55 @@ export default defineComponent({
                 <div v-if="selectedWorkflow" class="text-xs text-fg-secondary mt-1">
                   {{ selectedWorkflow.description || '无工作流描述' }}
                 </div>
+              </label>
+            </template>
+
+            <!-- 插件直调模式 -->
+            <template v-else-if="Number(form.targetBizType) === 2">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <label class="block sm:col-span-2">
+                  <span class="text-xs text-fg-muted mb-1 block">目标插件 *</span>
+                  <select class="input" v-model="form.pluginId">
+                    <option value="" disabled>请选择插件</option>
+                    <option v-for="p in plugins" :key="p.id" :value="p.id">{{ p.name || p.id }} ({{ p.id }})</option>
+                  </select>
+                </label>
+                <label class="block">
+                  <span class="text-xs text-fg-muted mb-1 block">HTTP 方法</span>
+                  <select class="input font-mono" v-model="form.pluginMethod">
+                    <option value="GET">GET</option>
+                    <option value="POST">POST</option>
+                    <option value="PUT">PUT</option>
+                    <option value="PATCH">PATCH</option>
+                    <option value="DELETE">DELETE</option>
+                  </select>
+                </label>
+              </div>
+              <label class="block">
+                <span class="text-xs text-fg-muted mb-1 block">接口路径 / 动作名</span>
+                <input class="input font-mono" v-model="form.pluginPath" placeholder="例如：/providers/reconcile 或 /api/v1/gc" />
+              </label>
+              <label class="block">
+                <span class="text-xs text-fg-muted mb-1 block">请求体 JSON（可选）</span>
+                <textarea class="input font-mono" rows="3" v-model="form.pluginPayload" placeholder='{"dryRun": false}'></textarea>
+              </label>
+              <label class="flex items-center gap-2 text-xs text-fg-secondary">
+                <input type="checkbox" v-model="form.pluginAutoStart" class="accent-action" /> 插件未运行时自动拉起（经 PluginBroker 统一注入内部密钥）
+              </label>
+            </template>
+
+            <!-- MCP 工具直调模式 -->
+            <template v-else-if="Number(form.targetBizType) === 3">
+              <label class="block">
+                <span class="text-xs text-fg-muted mb-1 block">MCP 工具 *</span>
+                <select class="input font-mono" v-model="form.mcpToolName">
+                  <option value="" disabled>请选择 MCP 工具</option>
+                  <option v-for="tool in mcpTools" :key="tool.name" :value="tool.name">{{ tool.name }} — {{ (tool.description || '').slice(0, 36) }}</option>
+                </select>
+              </label>
+              <label class="block">
+                <span class="text-xs text-fg-muted mb-1 block">工具参数 JSON</span>
+                <textarea class="input font-mono" rows="3" v-model="form.mcpArgsJson" placeholder='{}'></textarea>
               </label>
             </template>
 
@@ -573,12 +699,33 @@ export default defineComponent({
             </div>
 
             <input v-if="form.groupId === NEW_GROUP" class="input" v-model="form.newGroupName" placeholder="新分组名称" />
-            <div class="flex gap-5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label class="block">
+                <span class="text-xs text-fg-muted mb-1 block">瞬时故障重试（Polly 退避）</span>
+                <select class="input" v-model.number="form.maxRetries">
+                  <option :value="0">不重试 (0)</option>
+                  <option :value="1">重试 1 次</option>
+                  <option :value="2">重试 2 次</option>
+                  <option :value="3">重试 3 次</option>
+                </select>
+              </label>
+              <label class="block">
+                <span class="text-xs text-fg-muted mb-1 block">错失触发策略</span>
+                <select class="input" v-model.number="form.misfirePolicy">
+                  <option :value="0">跳过漏跑 (DoNothing)</option>
+                  <option :value="1">重启后补跑一次 (FireAndProceed)</option>
+                </select>
+              </label>
+            </div>
+            <div class="flex flex-wrap gap-5">
               <label class="flex items-center gap-2 text-sm text-fg-secondary">
                 <input type="checkbox" v-model="form.enabled" class="accent-action" /> 创建后启用
               </label>
               <label class="flex items-center gap-2 text-sm text-fg-secondary">
                 <input type="checkbox" v-model="form.isPinned" class="accent-action" /> 置顶显示
+              </label>
+              <label class="flex items-center gap-2 text-sm text-fg-secondary">
+                <input type="checkbox" v-model="form.notifyOnFailure" class="accent-action" /> 失败自动告警
               </label>
             </div>
           </div>

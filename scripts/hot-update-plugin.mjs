@@ -67,7 +67,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-function stripTerminalNoise(text) {
+export function stripTerminalNoise(text) {
   return String(text || '')
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
@@ -400,7 +400,9 @@ async function main() {
   console.log('✅ 插件在线热更新完成（零容器停机）');
 }
 
-main().catch((err) => {
-  console.error(`❌ ${err.message}`);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`❌ ${err.message}`);
+    process.exit(1);
+  });
+}

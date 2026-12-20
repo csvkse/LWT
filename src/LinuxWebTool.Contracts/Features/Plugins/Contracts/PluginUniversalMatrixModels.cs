@@ -140,10 +140,16 @@ public sealed record PluginInvokeRequest
 {
     public required string PluginId { get; init; }
     public required string ActionOrPath { get; init; }
+    /// <summary>显式 HTTP 方法（GET/POST/PUT/PATCH/DELETE/HEAD）；为空时兼容旧行为（有 Payload 走 POST，否则 GET）。</summary>
+    public string? Method { get; init; }
     public string? Payload { get; init; }
     public string? Operation => ActionOrPath;
     public string? ContentType { get; init; }
     public IReadOnlyDictionary<string, string>? Headers { get; init; }
+    /// <summary>宿主可信调用来源标记（如 "platform" / "scheduler" / "workflow"），写入 X-LWT-Caller-Auth。</summary>
+    public string? CallerAuth { get; init; }
+    /// <summary>针对瞬时故障（502/503/504）的最大重试次数（0~3，基于 Polly.Core 指数退避）。</summary>
+    public int MaxRetries { get; init; }
 }
 
 public sealed record PluginInvokeResponse

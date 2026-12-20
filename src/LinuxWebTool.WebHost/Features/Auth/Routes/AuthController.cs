@@ -73,11 +73,11 @@ public class AuthController(
     public async Task<IResult> Renew()
     {
         var userName = User.Identity?.Name;
-        var stamp = User.FindFirst("stamp")?.Value;
-        var jti = User.FindFirst("jti")?.Value;
+        var stamp = User.FindFirst(JwtClaimNames.Stamp)?.Value;
+        var jti = User.FindFirst(JwtClaimNames.Jti)?.Value;
         if (string.IsNullOrWhiteSpace(userName) ||
             User.Identity?.IsAuthenticated != true ||
-            User.FindFirst("TokenType")?.Value == "ApiKey" ||
+            User.FindFirst(JwtClaimNames.TokenType)?.Value == "ApiKey" ||
             !string.Equals(userName, adminCredential.Account.UserName, StringComparison.Ordinal) ||
             !adminCredential.ValidateSecurityStamp(stamp) ||
             revocationService.IsRevoked(jti))
@@ -96,7 +96,7 @@ public class AuthController(
     [Authorize]
     public async Task<IResult> Logout([FromBody] LogoutRequest? request = null)
     {
-        if (User.FindFirst("TokenType")?.Value == "ApiKey")
+        if (User.FindFirst(JwtClaimNames.TokenType)?.Value == "ApiKey")
         {
             return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse("API Key 不可调用管理员退出接口"));
         }
@@ -113,7 +113,7 @@ public class AuthController(
         }
         else
         {
-            var jti = User.FindFirst("jti")?.Value;
+            var jti = User.FindFirst(JwtClaimNames.Jti)?.Value;
             var expClaim = User.FindFirst("exp")?.Value;
             var expiresAt = long.TryParse(expClaim, out var expUnix)
                 ? DateTimeOffset.FromUnixTimeSeconds(expUnix)
