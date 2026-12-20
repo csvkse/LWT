@@ -1,32 +1,27 @@
 /**
  * InfiniWeb / MobileTool 统一端对端加密模块（无构建纯 ESM，零后端密钥依赖）
  *
- * 标准与兼容：
- *   1. RFC 7516 JWE（Compact 与多收件人 General JSON Serialization）
+ * 标准与特性：
+ *   1. 纯标准 RFC 7516 JWE（Compact 与多收件人 General JSON Serialization）
  *      - jwe-ecdh-p256: ECDH-ES+A256KW + A256GCM（P-256 非对称多设备，推荐）
- *      - jwe-pbes2:     PBES2-HS512+A256KW + A256GCM（自定义口令，p2c 默认 600,000）
+ *      - jwe-pbes2:     PBES2-HS512+A256KW + A256GCM（自定义口令，p2c 默认 100,000，上限 120,000）
  *      - jwe-a256kw:    A256KW + A256GCM（高熵预共享密钥 / HKDF-SHA256）
- *   2. 向后兼容 MobileTool 历史格式（MTE2E:v1:aes256gcm / MTE2E:v1:aes256gcm-key）
- *   3. 双引擎自动切换：
+ *   2. 双引擎自动切换：
  *      - 安全上下文（HTTPS / localhost / Node 22）：原生 Web Crypto + jose.esm.js
  *      - 明文 HTTP 内网 IP（crypto.subtle 不可用）：纯 JS @noble/{ciphers,hashes,curves} 回退
- *   4. 可插拔 Codec Registry：未知未来方案（v2 / age / 自定义算法）优雅降级为 unsupported
+ *   3. 可插拔 Codec Registry：未知未来方案（age / 自定义算法）优雅降级为 unsupported
  */
 
 import * as jose from './vendor/crypto/jose.esm.js';
 import { gcm, aeskw, sha256, sha512, pbkdf2, hkdf, p256, randomBytes } from './vendor/crypto/noble-crypto.esm.js';
 
 export const A256KW_HKDF_INFO = 'infiniweb-notify-jwe-a256kw-v1';
-export const DEFAULT_PBES2_ITERATIONS = 600_000;
-export const MAX_PBES2_ITERATIONS = 1_000_000;
+export const DEFAULT_PBES2_ITERATIONS = 100_000;
+export const MAX_PBES2_ITERATIONS = 120_000;
 export const DEFAULT_ENCRYPTED_TITLE = '🔒 加密通知';
 export const DEFAULT_ENCRYPTED_SUMMARY = '🔒 加密通知（请在本地解密查看）';
 export const VAULT_STORAGE_KEY = 'lwt_notify_e2ee_vault_v1';
 
-const MTE2E_PREFIX_RE = /^MTE2E:v(\d+):([a-z0-9._-]+):/i;
-const MTE2E_V1_PBKDF2_PREFIX = 'MTE2E:v1:aes256gcm:';
-const MTE2E_V1_HKDF_PREFIX = 'MTE2E:v1:aes256gcm-key:';
-const MTE2E_V1_HKDF_INFO = new TextEncoder().encode('mobiletool-notify-e2ee-v1');
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -202,27 +197,12 @@ function inspectBodyOnly(bodyText) {
   }
   const trimmed = bodyText.trim();
 
-  // 1. MTE2E:v{n}:{scheme}:...
-  const mt = MTE2E_PREFIX_RE.exec(trimmed);
-  if (mt) {
-    const ver = mt[1];
-    const scheme = mt[2];
-    return {
-      isEncrypted: true,
-      format: `mte2ee-v${ver}`,
-      alg: `mte2ee-v${ver}:${scheme}`,
-      enc: 'A256GCM',
-      kid: null,
-      recipients: [],
-    };
-  }
-
-  // 2. age-encryption.org/v{n}
+  // 1. age-encryption.org/v{n}
   if (/^age-encryption\.org\//i.test(trimmed)) {
     return { isEncrypted: true, format: 'age', alg: 'age', enc: null, kid: null, recipients: [] };
   }
 
-  // 3. RFC 7516 JWE Compact Serialization
+  // 2. RFC 7516 JWE Compact Serialization
   if (trimmed.startsWith('eyJ') && !/\s/.test(trimmed)) {
     const parts = trimmed.split('.');
     if (parts.length === 5) {
@@ -244,7 +224,7 @@ function inspectBodyOnly(bodyText) {
     }
   }
 
-  // 4. RFC 7516 JWE General JSON Serialization
+  // 3. RFC 7516 JWE General JSON Serialization
   if (trimmed.startsWith('{') && trimmed.includes('"ciphertext"') && trimmed.includes('"protected"')) {
     try {
       const obj = JSON.parse(trimmed);
@@ -280,7 +260,6 @@ function inspectBodyOnly(bodyText) {
 export function looksLikeEncryptedPrefix(text) {
   if (typeof text !== 'string' || !text.trim()) return false;
   const trimmed = text.trimStart();
-  if (MTE2E_PREFIX_RE.test(trimmed)) return true;
   if (/^age-encryption\.org\//i.test(trimmed)) return true;
   if (trimmed.startsWith('eyJ')) {
     const first = trimmed.split('.')[0];
@@ -484,7 +463,6 @@ export class NotifyPayloadCodecRegistry {
       displayName: c.displayName,
       standard: c.standard,
       asymmetric: Boolean(c.asymmetric),
-      readOnlyLegacy: Boolean(c.readOnlyLegacy),
     }));
   }
 }
@@ -552,11 +530,14 @@ export function createDefaultRegistry() {
   reg.register({
     id: 'jwe-pbes2',
     standard: 'RFC 7516 JWE',
-    displayName: 'JWE PBES2-HS512+A256KW（自定义口令，p2c=600,000）',
+    displayName: 'JWE PBES2-HS512+A256KW（自定义口令，p2c=100,000）',
     asymmetric: false,
     async encode(plainText, passphrase, opts = {}) {
       const engine = getActiveEngine(opts.forceEngine);
       const p2c = opts.p2c || DEFAULT_PBES2_ITERATIONS;
+      if (!Number.isInteger(p2c) || p2c <= 0 || p2c > MAX_PBES2_ITERATIONS) {
+        throw new Error(`PBES2 迭代次数超出安全上限 (${MAX_PBES2_ITERATIONS})`);
+      }
       const p2sBytes = getRandomBytes(16);
       const pwBytes = encoder.encode(String(passphrase));
       if (engine === 'noble-js') {
@@ -569,7 +550,8 @@ export function createDefaultRegistry() {
         );
       }
       return await new jose.CompactEncrypt(encoder.encode(plainText))
-        .setProtectedHeader({ alg: 'PBES2-HS512+A256KW', enc: 'A256GCM', p2c, p2s: toBase64Url(p2sBytes) })
+        .setProtectedHeader({ alg: 'PBES2-HS512+A256KW', enc: 'A256GCM' })
+        .setKeyManagementParameters({ p2c, p2s: p2sBytes })
         .encrypt(pwBytes);
     },
     canDecode: (info) => typeof info.alg === 'string' && info.alg.startsWith('PBES2-HS512+A256KW'),
@@ -640,66 +622,6 @@ export function createDefaultRegistry() {
     },
   });
 
-  // 4. Legacy MobileTool v1: PBKDF2-SHA256 (100k) + AES-256-GCM
-  reg.register({
-    id: 'aes-256-gcm-v1',
-    standard: 'MTE2E v1',
-    displayName: 'AES-256-GCM（MobileTool v1 口令兼容，只读）',
-    asymmetric: false,
-    readOnlyLegacy: true,
-    canDecode: (info) => info.alg === 'mte2ee-v1:aes256gcm',
-    async encode(plainText, passphrase) {
-      const salt = getRandomBytes(16);
-      const nonce = getRandomBytes(12);
-      const key = pbkdf2(sha256, encoder.encode(String(passphrase)), salt, { c: 100_000, dkLen: 32 });
-      const aad = encoder.encode('MTE2E:v1:aes256gcm');
-      const sealed = gcm(key, nonce, aad).encrypt(encoder.encode(plainText));
-      const ct = sealed.slice(0, sealed.length - 16);
-      const tag = sealed.slice(sealed.length - 16);
-      return `${MTE2E_V1_PBKDF2_PREFIX}${toBase64Url(salt)}:${toBase64Url(nonce)}:${toBase64Url(tag)}:${toBase64Url(ct)}`;
-    },
-    async decode(envelopeText, passphrase) {
-      const trimmed = envelopeText.trim();
-      const parts = trimmed.slice(MTE2E_V1_PBKDF2_PREFIX.length).split(':');
-      if (parts.length !== 4) throw new Error('Invalid MTE2E v1 envelope');
-      const [salt, nonce, tag, ct] = parts.map(fromBase64Url);
-      const key = pbkdf2(sha256, encoder.encode(String(passphrase)), salt, { c: 100_000, dkLen: 32 });
-      const aad = encoder.encode('MTE2E:v1:aes256gcm');
-      const plain = gcm(key, nonce, aad).decrypt(concatBytes(ct, tag));
-      return decoder.decode(plain);
-    },
-  });
-
-  // 5. Legacy MobileTool v1: HKDF-SHA256 + AES-256-GCM
-  reg.register({
-    id: 'aes-256-gcm-key-v1',
-    standard: 'MTE2E v1',
-    displayName: 'AES-256-GCM（MobileTool v1 密钥兼容，只读）',
-    asymmetric: false,
-    readOnlyLegacy: true,
-    canDecode: (info) => info.alg === 'mte2ee-v1:aes256gcm-key',
-    async encode(plainText, psk) {
-      const salt = getRandomBytes(16);
-      const nonce = getRandomBytes(12);
-      const key = hkdf(sha256, encoder.encode(String(psk)), salt, MTE2E_V1_HKDF_INFO, 32);
-      const aad = encoder.encode('MTE2E:v1:aes256gcm-key');
-      const sealed = gcm(key, nonce, aad).encrypt(encoder.encode(plainText));
-      const ct = sealed.slice(0, sealed.length - 16);
-      const tag = sealed.slice(sealed.length - 16);
-      return `${MTE2E_V1_HKDF_PREFIX}${toBase64Url(salt)}:${toBase64Url(nonce)}:${toBase64Url(tag)}:${toBase64Url(ct)}`;
-    },
-    async decode(envelopeText, psk) {
-      const trimmed = envelopeText.trim();
-      const parts = trimmed.slice(MTE2E_V1_HKDF_PREFIX.length).split(':');
-      if (parts.length !== 4) throw new Error('Invalid MTE2E v1 key envelope');
-      const [salt, nonce, tag, ct] = parts.map(fromBase64Url);
-      const key = hkdf(sha256, encoder.encode(String(psk)), salt, MTE2E_V1_HKDF_INFO, 32);
-      const aad = encoder.encode('MTE2E:v1:aes256gcm-key');
-      const plain = gcm(key, nonce, aad).decrypt(concatBytes(ct, tag));
-      return decoder.decode(plain);
-    },
-  });
-
   return reg;
 }
 
@@ -744,10 +666,10 @@ export async function encryptNotificationPayload({
 
 function unwrapBothEnvelope(decryptedText, fallbackTitle) {
   const t = decryptedText.trimStart();
-  if (t.startsWith('{') && (t.includes('"jwe_scope"') || t.includes('"mte2ee_scope"'))) {
+  if (t.startsWith('{') && t.includes('"jwe_scope"')) {
     try {
       const obj = JSON.parse(decryptedText);
-      if (obj && (obj.jwe_scope === 'both' || obj.mte2ee_scope === 'both')) {
+      if (obj && obj.jwe_scope === 'both') {
         return {
           title: typeof obj.title === 'string' ? obj.title : fallbackTitle,
           body: typeof obj.body === 'string' ? obj.body : '',

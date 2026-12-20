@@ -182,7 +182,7 @@
               <label>加密方案</label>
               <select id="chE2eeScheme" onchange="onChE2eeSchemeChange()">
                 <option value="jwe-ecdh-p256">JWE ECDH-ES+A256KW（仅用公钥，零知识推荐）</option>
-                <option value="jwe-pbes2">JWE PBES2-HS512+A256KW（口令，p2c=600,000）</option>
+                <option value="jwe-pbes2">JWE PBES2-HS512+A256KW（口令，p2c=100,000）</option>
                 <option value="jwe-a256kw">JWE A256KW（高熵预共享密钥）</option>
               </select>
             </div>
@@ -280,8 +280,8 @@
           <div>
             <label>密钥类型</label>
             <select id="e2eeKeyKind">
-              <option value="passphrase">自定义口令 (PBES2 / v1)</option>
-              <option value="psk">高熵预共享密钥 (A256KW / v1-key)</option>
+              <option value="passphrase">自定义口令 (JWE PBES2)</option>
+              <option value="psk">高熵预共享密钥 (JWE A256KW)</option>
             </select>
           </div>
           <div><label>口令 / 密钥内容</label><input id="e2eeKeySecret" type="password" autocomplete="new-password" placeholder="仅存于本地，不上传" /></div>
@@ -366,7 +366,7 @@
               <label>加密方案</label>
               <select id="sendE2eeScheme" onchange="onSendSchemeChange()">
                 <option value="jwe-ecdh-p256">JWE ECDH-ES+A256KW（多设备公钥）</option>
-                <option value="jwe-pbes2">JWE PBES2-HS512+A256KW（口令）</option>
+                <option value="jwe-pbes2">JWE PBES2-HS512+A256KW（口令，p2c=100,000）</option>
                 <option value="jwe-a256kw">JWE A256KW（预共享密钥）</option>
               </select>
             </div>

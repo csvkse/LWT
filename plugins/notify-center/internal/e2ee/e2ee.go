@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"regexp"
 	"strings"
 
 	"linuxwebtool.local/notify-center/internal/model"
@@ -16,9 +15,7 @@ const (
 	DefaultEncryptedTitle   = "🔒 加密通知"
 )
 
-var mtE2eePrefixRe = regexp.MustCompile(`(?i)^MTE2E:v(\d+):([a-z0-9._-]+):`)
-
-// DefaultSchemes 与 DNSPodForNETCore / MobileTool 完全对齐的方案目录。
+// DefaultSchemes 与 DNSPodForNETCore / MobileTool 完全对齐的纯标准 RFC 7516 JWE 方案目录。
 func DefaultSchemes() []model.E2eeScheme {
 	return []model.E2eeScheme{
 		{
@@ -32,7 +29,7 @@ func DefaultSchemes() []model.E2eeScheme {
 		{
 			ID:          "jwe-pbes2",
 			Standard:    "RFC 7516 JWE",
-			DisplayName: "JWE PBES2-HS512+A256KW（自定义口令，p2c=600,000）",
+			DisplayName: "JWE PBES2-HS512+A256KW（自定义口令，p2c=100,000）",
 			Alg:         "PBES2-HS512+A256KW",
 			Enc:         "A256GCM",
 			Asymmetric:  false,
@@ -44,24 +41,6 @@ func DefaultSchemes() []model.E2eeScheme {
 			Alg:         "A256KW",
 			Enc:         "A256GCM",
 			Asymmetric:  false,
-		},
-		{
-			ID:             "aes-256-gcm-v1",
-			Standard:       "MTE2E v1",
-			DisplayName:    "AES-256-GCM（MobileTool v1 口令兼容，只读）",
-			Alg:            "PBKDF2-SHA256-100k+AES256GCM",
-			Enc:            "A256GCM",
-			Asymmetric:     false,
-			ReadOnlyLegacy: true,
-		},
-		{
-			ID:             "aes-256-gcm-key-v1",
-			Standard:       "MTE2E v1",
-			DisplayName:    "AES-256-GCM（MobileTool v1 密钥兼容，只读）",
-			Alg:            "HKDF-SHA256+AES256GCM",
-			Enc:            "A256GCM",
-			Asymmetric:     false,
-			ReadOnlyLegacy: true,
 		},
 	}
 }
@@ -137,16 +116,7 @@ func inspectBody(body string) Info {
 		return Info{}
 	}
 
-	// 1. 通用 MTE2E:v{n}:{scheme}:...
-	if m := mtE2eePrefixRe.FindStringSubmatch(trimmed); len(m) == 3 {
-		return Info{
-			IsEncrypted: true,
-			Scheme:      "mte2ee-v" + m[1] + ":" + m[2],
-			Format:      "mte2ee-v" + m[1],
-		}
-	}
-
-	// 2. age-encryption.org/v{n}
+	// 1. age-encryption.org/v{n}
 	if strings.HasPrefix(strings.ToLower(trimmed), "age-encryption.org/") {
 		return Info{
 			IsEncrypted: true,
@@ -155,7 +125,7 @@ func inspectBody(body string) Info {
 		}
 	}
 
-	// 3. RFC 7516 JWE Compact Serialization（5 段 Base64URL）
+	// 2. RFC 7516 JWE Compact Serialization（5 段 Base64URL）
 	if strings.HasPrefix(trimmed, "eyJ") && !strings.ContainsAny(trimmed, " \t\r\n") {
 		parts := strings.Split(trimmed, ".")
 		if len(parts) == 5 {
@@ -170,7 +140,7 @@ func inspectBody(body string) Info {
 		}
 	}
 
-	// 4. RFC 7516 JWE General JSON Serialization
+	// 3. RFC 7516 JWE General JSON Serialization
 	if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"ciphertext"`) && strings.Contains(trimmed, `"protected"`) {
 		var obj struct {
 			Protected  string `json:"protected"`
@@ -217,9 +187,6 @@ func LooksLikeEncryptedPrefix(text string) bool {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return false
-	}
-	if mtE2eePrefixRe.MatchString(trimmed) {
-		return true
 	}
 	if strings.HasPrefix(strings.ToLower(trimmed), "age-encryption.org/") {
 		return true

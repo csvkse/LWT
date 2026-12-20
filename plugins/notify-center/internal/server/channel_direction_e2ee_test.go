@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -136,12 +137,34 @@ func TestChannel_Outbound_GoJose_AutoEncrypt_AllSchemes_And_NoDoubleEncrypt(t *t
 	if !pbes2N.IsEncrypted || pbes2N.E2eeFormat != "jwe-compact" || pbes2N.Title != "机密标题" || !strings.HasPrefix(pbes2N.Body, "eyJ") {
 		t.Fatalf("expected PBES2 JWE compact (body scope) for wh-pbes2, got %+v", pbes2N)
 	}
+	// Verify PBES2 header uses jose-jwt compatible default p2c=100000 (< 120000)
+	if parts := strings.Split(pbes2N.Body, "."); len(parts) == 5 {
+		hdrRaw, err := base64.RawURLEncoding.DecodeString(parts[0])
+		if err != nil {
+			t.Fatalf("decode pbes2 protected header failed: %v", err)
+		}
+		var hdr struct {
+			Alg string `json:"alg"`
+			P2C int    `json:"p2c"`
+		}
+		if err := json.Unmarshal(hdrRaw, &hdr); err != nil || hdr.Alg != "PBES2-HS512+A256KW" || hdr.P2C != 100000 {
+			t.Fatalf("expected PBES2 p2c=100000, got %+v", hdr)
+		}
+		if e2ee.DefaultPBES2Iterations != 100000 || e2ee.MaxPBES2Iterations != 120000 {
+			t.Fatalf("unexpected PBES2 constants: default=%d max=%d", e2ee.DefaultPBES2Iterations, e2ee.MaxPBES2Iterations)
+		}
+	}
+	if _, err := e2ee.EncryptNotification(model.Notification{ID: "over", Title: "T", Body: "B"}, e2ee.EncryptOptions{
+		Scheme: "jwe-pbes2", Scope: "body", Secret: "s", PBES2Count: e2ee.MaxPBES2Iterations + 1,
+	}); err == nil {
+		t.Fatalf("expected error when PBES2Count exceeds MaxPBES2Iterations (%d)", e2ee.MaxPBES2Iterations)
+	}
 	if !a256kwN.IsEncrypted || a256kwN.E2eeFormat != "jwe-compact" || a256kwN.Title != e2ee.DefaultEncryptedTitle || !strings.HasPrefix(a256kwN.Body, "eyJ") {
 		t.Fatalf("expected A256KW JWE compact (both scope) for wh-a256kw, got %+v", a256kwN)
 	}
 
-	// Already-encrypted notification must NOT be double-encrypted
-	preEnc := "MTE2E:v1:aes256gcm:salt:nonce:tag:ct"
+	// Already-encrypted RFC 7516 JWE notification must NOT be double-encrypted
+	preEnc := a256kwN.Body
 	n2Resp, _ := http.Post(ts.URL+"/api/v1/notify?wait=true", "application/json", strings.NewReader(`{"title":"Enc","body":"`+preEnc+`","channels":["wh-a256kw"]}`))
 	n2Resp.Body.Close()
 	mu.Lock()

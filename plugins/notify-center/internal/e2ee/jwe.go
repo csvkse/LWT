@@ -15,7 +15,8 @@ import (
 
 const (
 	A256KWHKDFInfo           = "infiniweb-notify-jwe-a256kw-v1"
-	DefaultPBES2Iterations   = 600000
+	DefaultPBES2Iterations   = 100000
+	MaxPBES2Iterations       = 120000
 	DefaultPBES2SaltLenBytes = 16
 )
 
@@ -126,6 +127,9 @@ func EncryptNotification(n model.Notification, opts EncryptOptions) (model.Notif
 		p2c := opts.PBES2Count
 		if p2c <= 0 {
 			p2c = DefaultPBES2Iterations
+		}
+		if p2c > MaxPBES2Iterations {
+			return n, fmt.Errorf("PBES2 迭代次数 p2c=%d 超出安全上限 (%d)", p2c, MaxPBES2Iterations)
 		}
 		recip := jose.Recipient{
 			Algorithm:  jose.PBES2_HS512_A256KW,

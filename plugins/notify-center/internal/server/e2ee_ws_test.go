@@ -62,8 +62,13 @@ func TestE2ee_Schemes_DeviceDirectory_And_PrivateKeyRejection(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&schemesRes)
 	resp.Body.Close()
-	if len(schemesRes.Items) != 5 {
-		t.Fatalf("expected 5 e2ee schemes, got %d", len(schemesRes.Items))
+	if len(schemesRes.Items) != 3 {
+		t.Fatalf("expected 3 pure RFC 7516 JWE schemes, got %d: %+v", len(schemesRes.Items), schemesRes.Items)
+	}
+	for _, s := range schemesRes.Items {
+		if s.ID == "jwe-pbes2" && !strings.Contains(s.DisplayName, "100,000") {
+			t.Fatalf("expected jwe-pbes2 display name to mention 100,000 iterations, got %q", s.DisplayName)
+		}
 	}
 
 	pubJWK, privJWK, _, _ := generateTestP256JWK(t)
@@ -205,10 +210,18 @@ func TestE2ee_SummaryProtection_SearchSkip_And_WeComNoTruncation(t *testing.T) {
 		t.Fatalf("expected safe WeCom reminder containing notification ID, got: %s", wecomPayload)
 	}
 
-	// Unknown future scheme via metadata/prefix must be accepted without error
-	fut := e2ee.Inspect("MTE2E:v9:future-quantum-alg:abc:def", nil)
-	if !fut.IsEncrypted || fut.Scheme != "mte2ee-v9:future-quantum-alg" {
-		t.Fatalf("expected future MTE2E scheme detection, got %+v", fut)
+	// Unknown future scheme via metadata / age prefix must be accepted without error
+	fut := e2ee.Inspect("opaque-future-cipher", map[string]any{"e2ee": map[string]any{"scheme": "future-quantum-alg"}})
+	if !fut.IsEncrypted || fut.Scheme != "future-quantum-alg" {
+		t.Fatalf("expected future metadata scheme detection, got %+v", fut)
+	}
+	ageInfo := e2ee.Inspect("age-encryption.org/v1\n-> X25519 abc", nil)
+	if !ageInfo.IsEncrypted || ageInfo.Scheme != "age" {
+		t.Fatalf("expected age prefix detection, got %+v", ageInfo)
+	}
+	// Legacy MTE2E v1 prefix must no longer be recognized as encrypted
+	if leg := e2ee.Inspect("MTE2E:v1:aes256gcm:salt:nonce:tag:ct", nil); leg.IsEncrypted {
+		t.Fatalf("expected legacy MTE2E prefix not to be recognized after JWE-only migration, got %+v", leg)
 	}
 }
 
@@ -383,8 +396,10 @@ func TestWebSocket_Bidirectional_And_SelfSuppression(t *testing.T) {
 		t.Fatalf("expected ready on wsB, got %v %v", readyB, err)
 	}
 
-	// A sends notification over WS
-	if err := wsA.sendText(`{"type":"notify","reqId":"n1","request":{"title":"WS Ping","body":"MTE2E:v1:aes256gcm:a:b:c:d","severity":"warn"}}`); err != nil {
+	// A sends RFC 7516 JWE encrypted notification over WS
+	wsJweHdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"PBES2-HS512+A256KW","enc":"A256GCM","p2c":100000,"p2s":"c2FsdDEyMzQ1Njc4OTBhYg"}`))
+	wsJweBody := wsJweHdr + ".ek.iv.ct.tag"
+	if err := wsA.sendText(fmt.Sprintf(`{"type":"notify","reqId":"n1","request":{"title":"WS Ping","body":"%s","severity":"warn"}}`, wsJweBody)); err != nil {
 		t.Fatal(err)
 	}
 	resA, err := wsA.readJSON(2 * time.Second)
