@@ -23,6 +23,8 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
     private readonly PluginPreferenceStore? _preferenceStore;
     private readonly LinuxWebTool.Infrastructure.Features.RemoteHost.Security.HostCredentialProtector? _credentialProtector;
     private readonly LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber? _secretScrubber;
+    private readonly IHostApplicationLifetime? _hostLifetime;
+    private CancellationTokenRegistration _applicationStartedReg;
     private readonly ConcurrentDictionary<PluginRuntime, IRuntimeAdapter> _adapters = new();
     private readonly ConcurrentDictionary<string, PluginStateMachine> _stateMachines = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, PluginProcessRingBuffer> _logBuffers = new(StringComparer.OrdinalIgnoreCase);
@@ -76,7 +78,8 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         bool suppressAutoStart = false,
         PluginPreferenceStore? preferenceStore = null,
         LinuxWebTool.Infrastructure.Features.RemoteHost.Security.HostCredentialProtector? credentialProtector = null,
-        LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber? secretScrubber = null)
+        LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber? secretScrubber = null,
+        IHostApplicationLifetime? hostLifetime = null)
     {
         _pluginsRoot = string.IsNullOrWhiteSpace(pluginsRoot)
             ? Path.Combine(baseDir, "data", "plugins")
@@ -86,6 +89,7 @@ public sealed partial class PluginManager : IPluginManager, IHostedService
         _preferenceStore = preferenceStore;
         _credentialProtector = credentialProtector;
         _secretScrubber = secretScrubber;
+        _hostLifetime = hostLifetime;
 
         _residentStrategy.SetSecretScrubber(secretScrubber);
         _oneShotStrategy.SetSecretScrubber(secretScrubber);

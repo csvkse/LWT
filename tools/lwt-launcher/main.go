@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,22 +28,27 @@ const (
 	exitCodeApplyUpgrade = 42
 	exitCodeRollback     = 43
 
-	defaultRuntimeDir       = "/app/data/runtime"
-	defaultImageBuildIDFile = "/app/IMAGE_BUILD_ID"
-	defaultHealthPort       = "5270"
-	defaultHealthTimeoutSec = 20.0
-	defaultHealthPollMs     = 500
+	defaultRuntimeDir          = "/app/data/runtime"
+	defaultImageBuildIDFile    = "/app/IMAGE_BUILD_ID"
+	defaultHealthPort          = "5270"
+	defaultHealthTimeoutSec    = 45.0
+	defaultJitHealthTimeoutSec = 90.0
+	maxHealthTimeoutSec        = 300.0
+	defaultHealthPollMs        = 500
+	defaultHealthProbeTimeout  = 5 * time.Second
+	defaultStopGracePeriod     = 3 * time.Second
 )
 
 type config struct {
-	runtimeDir       string
-	imageBuildIDPath string
-	ignoreOverride   bool
-	healthURL        string
-	healthTimeout    time.Duration
-	pollInterval     time.Duration
-	dbPath           string
-	defaultDir       string
+	runtimeDir           string
+	imageBuildIDPath     string
+	ignoreOverride       bool
+	healthURL            string
+	healthTimeout        time.Duration
+	healthTimeoutFromEnv bool
+	pollInterval         time.Duration
+	dbPath               string
+	defaultDir           string
 }
 
 func envOrDefault(key, fallback string) string {
@@ -63,9 +69,14 @@ func loadConfig() config {
 	}
 
 	timeoutSec := defaultHealthTimeoutSec
+	timeoutFromEnv := false
 	if raw := strings.TrimSpace(os.Getenv("LWT_HEALTH_TIMEOUT_SEC")); raw != "" {
 		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed > 0 {
+			if parsed > maxHealthTimeoutSec {
+				parsed = maxHealthTimeoutSec
+			}
 			timeoutSec = parsed
+			timeoutFromEnv = true
 		}
 	}
 
@@ -93,14 +104,15 @@ func loadConfig() config {
 	}
 
 	return config{
-		runtimeDir:       runtimeDir,
-		imageBuildIDPath: imagePath,
-		ignoreOverride:   ignore,
-		healthURL:        healthURL,
-		healthTimeout:    time.Duration(timeoutSec * float64(time.Second)),
-		pollInterval:     time.Duration(pollMs) * time.Millisecond,
-		dbPath:           dbPath,
-		defaultDir:       wd,
+		runtimeDir:           runtimeDir,
+		imageBuildIDPath:     imagePath,
+		ignoreOverride:       ignore,
+		healthURL:            healthURL,
+		healthTimeout:        time.Duration(timeoutSec * float64(time.Second)),
+		healthTimeoutFromEnv: timeoutFromEnv,
+		pollInterval:         time.Duration(pollMs) * time.Millisecond,
+		dbPath:               dbPath,
+		defaultDir:           wd,
 	}
 }
 
@@ -119,18 +131,21 @@ type manifest struct {
 }
 
 type launchTarget struct {
-	command string
-	args    []string
-	dir     string
-	env     []string
-	slotID  string
+	command               string
+	args                  []string
+	dir                   string
+	env                   []string
+	slotID                string
+	runtimeMode           string
+	healthTimeoutOverride time.Duration
 }
 
 type switchRequest struct {
-	TargetSlotID    string `json:"targetSlotId"`
-	SlotID          string `json:"slotId"`
-	TargetSlot      string `json:"targetSlot"`
-	RestoreDatabase bool   `json:"restoreDatabase"`
+	TargetSlotID         string  `json:"targetSlotId"`
+	SlotID               string  `json:"slotId"`
+	TargetSlot           string  `json:"targetSlot"`
+	RestoreDatabase      bool    `json:"restoreDatabase"`
+	HealthTimeoutSeconds float64 `json:"healthTimeoutSeconds"`
 }
 
 func (r switchRequest) target() string {
@@ -313,7 +328,7 @@ func archiveOverride(runtimeDir, buildID string) (string, error) {
 		return "", err
 	}
 	var firstErr error
-	for _, name := range []string{"current", "previous", "wwwroot-live", "switch-request.json", "pending.json"} {
+	for _, name := range []string{"current", "previous", "wwwroot-live", "switch-request.json", "pending.json", "state.json", "rollback-reason.json"} {
 		src := filepath.Join(runtimeDir, name)
 		if _, err := os.Lstat(src); err != nil {
 			continue
@@ -353,7 +368,7 @@ func newLauncher(cfg config, defaultArgs []string, stdout, stderr io.Writer) *la
 		out:        stdout,
 		errOut:     stderr,
 		sigCh:      make(chan os.Signal, 8),
-		httpClient: &http.Client{Timeout: time.Second},
+		httpClient: &http.Client{Timeout: defaultHealthProbeTimeout},
 	}
 	if len(defaultArgs) > 0 {
 		l.hasDefault = true
@@ -441,11 +456,12 @@ func (l *launcher) targetFromSlotDir(slotDir, slotID string) (launchTarget, erro
 		}
 	}
 	return launchTarget{
-		command: cmd,
-		args:    append([]string(nil), m.Entry.Args...),
-		dir:     dir,
-		env:     env,
-		slotID:  slotID,
+		command:     cmd,
+		args:        append([]string(nil), m.Entry.Args...),
+		dir:         dir,
+		env:         env,
+		slotID:      slotID,
+		runtimeMode: strings.TrimSpace(m.RuntimeMode),
 	}, nil
 }
 
@@ -580,6 +596,14 @@ func (l *launcher) applyUpgrade() (launchTarget, bool, bool) {
 		return launchTarget{}, false, false
 	}
 
+	if req.HealthTimeoutSeconds > 0 {
+		sec := req.HealthTimeoutSeconds
+		if sec > maxHealthTimeoutSec {
+			sec = maxHealthTimeoutSec
+		}
+		target.healthTimeoutOverride = time.Duration(sec * float64(time.Second))
+	}
+
 	oldID := l.currentSlotID()
 	if oldID != "" && oldID != targetID {
 		if err := atomicSwitchSlot(l.cfg.runtimeDir, "previous", oldID); err != nil {
@@ -665,6 +689,14 @@ func (l *launcher) rollback() (launchTarget, bool) {
 		}
 	}
 
+	if req.HealthTimeoutSeconds > 0 {
+		sec := req.HealthTimeoutSeconds
+		if sec > maxHealthTimeoutSec {
+			sec = maxHealthTimeoutSec
+		}
+		target.healthTimeoutOverride = time.Duration(sec * float64(time.Second))
+	}
+
 	oldID := l.currentSlotID()
 	if err := atomicSwitchSlot(l.cfg.runtimeDir, "current", targetID); err != nil {
 		reason := "failed to switch current slot during rollback: " + err.Error()
@@ -736,9 +768,24 @@ func (l *launcher) autoRollback(failedSlot string, reason string, exitCode int) 
 	return target, true
 }
 
+func (l *launcher) effectiveHealthTimeout(target launchTarget) time.Duration {
+	if target.healthTimeoutOverride > 0 {
+		return target.healthTimeoutOverride
+	}
+	if l.cfg.healthTimeoutFromEnv {
+		return l.cfg.healthTimeout
+	}
+	if strings.EqualFold(target.runtimeMode, "jit") {
+		return time.Duration(defaultJitHealthTimeoutSec * float64(time.Second))
+	}
+	return l.cfg.healthTimeout
+}
+
 func (l *launcher) recordActivation(target launchTarget) {
 	l.removeRuntimeFile("switch-request.json")
 	l.removeRuntimeFile("pending.json")
+	l.removeRuntimeFile("detached-plugins.json")
+	l.removeRuntimeFile(".detach-plugins-once")
 	l.writeState(runtimeState{
 		Status:         "active",
 		ActiveSlotID:   target.slotID,
@@ -821,7 +868,7 @@ func (l *launcher) stopChild(cmd *exec.Cmd, done <-chan childExit) {
 	select {
 	case <-done:
 		return
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(defaultStopGracePeriod):
 	}
 	_ = cmd.Process.Kill()
 	select {
@@ -830,18 +877,36 @@ func (l *launcher) stopChild(cmd *exec.Cmd, done <-chan childExit) {
 	}
 }
 
-func (l *launcher) probeHealth() bool {
-	req, err := http.NewRequest(http.MethodGet, l.cfg.healthURL, nil)
+func (l *launcher) probeHealth(remaining time.Duration) (bool, string) {
+	timeout := defaultHealthProbeTimeout
+	if remaining > 0 && remaining < timeout {
+		timeout = remaining
+	}
+	if timeout < 100*time.Millisecond {
+		timeout = 100 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.cfg.healthURL, nil)
 	if err != nil {
-		return false
+		return false, "request_error"
 	}
 	resp, err := l.httpClient.Do(req)
 	if err != nil {
-		return false
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || strings.Contains(err.Error(), "Timeout") || strings.Contains(err.Error(), "deadline exceeded") {
+			return false, "timeout"
+		}
+		if strings.Contains(err.Error(), "connection refused") {
+			return false, "conn_refused"
+		}
+		return false, "net_error"
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode == http.StatusOK
+	if resp.StatusCode == http.StatusOK {
+		return true, "HTTP 200"
+	}
+	return false, fmt.Sprintf("HTTP %d", resp.StatusCode)
 }
 
 func (l *launcher) fallbackTarget() (launchTarget, bool) {
@@ -895,7 +960,15 @@ func (l *launcher) supervise(target launchTarget, watchdog bool) int {
 		}
 
 		healthy := !watchdog
-		deadline := time.Now().Add(l.cfg.healthTimeout)
+		healthTimeout := l.effectiveHealthTimeout(target)
+		startTime := time.Now()
+		deadline := startTime.Add(healthTimeout)
+		lastDiag := ""
+		attempts := 0
+		if watchdog {
+			l.logf("health watchdog armed for slot %s (mode=%s, timeout=%s, probeTimeout=%s, url=%s)",
+				target.slotID, target.runtimeMode, healthTimeout, defaultHealthProbeTimeout, l.cfg.healthURL)
+		}
 		ticker := time.NewTicker(l.cfg.pollInterval)
 		shutdown := false
 		restart := false
@@ -963,8 +1036,9 @@ func (l *launcher) supervise(target launchTarget, watchdog bool) int {
 
 			case <-ticker.C:
 				if watchdog && !healthy {
-					if !time.Now().Before(deadline) {
-						reason := fmt.Sprintf("health check timeout after %s (%s)", l.cfg.healthTimeout, l.cfg.healthURL)
+					remaining := time.Until(deadline)
+					if remaining <= 0 {
+						reason := fmt.Sprintf("health check timeout after %s (%s, attempts=%d, last=%s)", healthTimeout, l.cfg.healthURL, attempts, lastDiag)
 						l.logf("%s", reason)
 						ticker.Stop()
 						l.stopChild(cmd, done)
@@ -977,10 +1051,16 @@ func (l *launcher) supervise(target launchTarget, watchdog bool) int {
 						restart = true
 						break inner
 					}
-					if l.probeHealth() {
+					attempts++
+					ok, diag := l.probeHealth(remaining)
+					if ok {
 						healthy = true
 						ticker.Stop()
+						l.logf("health check passed in %s after %d attempt(s)", time.Since(startTime).Round(time.Millisecond), attempts)
 						l.recordActivation(target)
+					} else if diag != lastDiag {
+						l.logf("health probe attempt %d pending (%s, elapsed=%s)", attempts, diag, time.Since(startTime).Round(time.Millisecond))
+						lastDiag = diag
 					}
 				}
 			}

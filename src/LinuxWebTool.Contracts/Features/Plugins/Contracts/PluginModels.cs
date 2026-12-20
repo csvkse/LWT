@@ -91,6 +91,8 @@ public sealed record PluginStorageConfig
 public sealed record PluginSecuritySpec
 {
     public IReadOnlyList<string> AllowedCallers { get; init; } = [];
+    /// <summary>插件声明申请的宿主受控代理能力（如 remote-hosts:exec、managed-nodes:exec），缺省为空（默认拒绝）。</summary>
+    public IReadOnlyList<string> HostCapabilities { get; init; } = [];
 }
 
 public sealed record PluginSupervisionConfig

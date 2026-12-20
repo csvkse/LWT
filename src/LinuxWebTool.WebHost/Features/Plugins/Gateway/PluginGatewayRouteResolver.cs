@@ -170,7 +170,8 @@ public static class PluginGatewayRouteResolver
             destination,
             string.IsNullOrWhiteSpace(target.UpstreamHost) ? "loopback" : target.UpstreamHost,
             route.Rewrite ?? new IngressRewriteConfig(),
-            route.Entry);
+            route.Entry,
+            route.Transport);
         rejectReason = null;
         return true;
     }

@@ -28,12 +28,21 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const WWWROOT_SRC = path.join(REPO_ROOT, 'src', 'LinuxWebTool.WebHost', 'wwwroot');
 const WEBHOST_CSPROJ = path.join(REPO_ROOT, 'src', 'LinuxWebTool.WebHost', 'LinuxWebTool.WebHost.csproj');
 
-const TARGET_ENV_MAP = {
-  pfd70: 'env/.envprodfordev',
-  pfd71: 'env/.envprodfordev.71',
-  dev: 'env/.envdev',
-  prod: 'env/.envprod',
+const TARGET_ENV_CANDIDATES = {
+  pfd70: ['env/.env.prodfordev.70', 'env/.envprodfordev'],
+  pfd71: ['env/.env.prodfordev.71', 'env/.envprodfordev.71'],
+  dev: ['env/.env.dev.70', 'env/.envdev'],
+  prod: ['env/.env.prod.60', 'env/.envprod'],
 };
+
+export function resolveTargetEnvFile(target, { exists = fs.existsSync, repoRoot = REPO_ROOT } = {}) {
+  const candidates = TARGET_ENV_CANDIDATES[target];
+  if (!candidates) return '';
+  for (const rel of candidates) {
+    if (exists(path.resolve(repoRoot, rel))) return rel;
+  }
+  return candidates[0];
+}
 
 export function parseEnvFile(content) {
   const map = {};
@@ -188,13 +197,22 @@ function parseArgs(argv) {
   return opts;
 }
 
-async function waitForHealth(baseUrl, timeoutSec = 40) {
+export function verifyActivatedSlot(afterStatus, expectedSlotId) {
+  const actual = afterStatus?.runningSlotId || '';
+  if (!expectedSlotId || actual === expectedSlotId) {
+    return { ok: true, actual };
+  }
+  const reason = afterStatus?.lastRollbackReason || afterStatus?.lastError || afterStatus?.state || '未知原因';
+  throw new Error(`新槽位未能激活（期望 ${expectedSlotId}，实际运行 ${actual || 'image-base'}）：${reason}`);
+}
+
+async function waitForHealth(baseUrl, timeoutSec = 105) {
   const deadline = Date.now() + timeoutSec * 1000;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2500) });
+      const res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(5000) });
       if (res.ok) return true;
-    } catch { /* retrying during 1-2s launcher switch */ }
+    } catch { /* retrying during launcher switch / JIT warmup */ }
     await new Promise((r) => setTimeout(r, 800));
   }
   throw new Error(`健康检查超时 (${timeoutSec}s): ${baseUrl}/health`);
@@ -202,7 +220,7 @@ async function waitForHealth(baseUrl, timeoutSec = 40) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const envRel = opts.envFile || TARGET_ENV_MAP[opts.target];
+  const envRel = opts.envFile || resolveTargetEnvFile(opts.target);
   if (!envRel) {
     throw new Error('请指定 --target pfd70|pfd71|dev|prod 或 --env <path>');
   }
@@ -357,26 +375,24 @@ async function main() {
         // activate 触发 lwt-launcher 切链时，响应连接可能被瞬间关闭；先等待健康检查并核对 slotId
         console.warn(`[HotBundle] activate 响应中断 (${err.message})，正在核对是否已完成切链...`);
         await new Promise((r) => setTimeout(r, 1500));
-        await waitForHealth(baseUrl, 45);
+        await waitForHealth(baseUrl, 105);
         const checkToken = await login(baseUrl, env);
         const checkStatus = await fetchJson(`${baseUrl}/api/SelfUpdate/status`, {
           headers: { Authorization: `Bearer ${checkToken}` },
         });
-        if (checkStatus.runningSlotId === stageRes.slotId) {
-          actRes = { success: true, stopping: true };
-        } else {
-          throw err;
-        }
+        verifyActivatedSlot(checkStatus, stageRes.slotId);
+        actRes = { success: true, stopping: true };
       }
       if (!actRes.success) throw new Error(`activate 失败: ${actRes.message}`);
       if (actRes.stopping) {
         console.log('[HotBundle] WebHost 正在切链（常驻插件保活中），等待健康检查...');
         await new Promise((r) => setTimeout(r, 1500));
-        await waitForHealth(baseUrl, 45);
+        await waitForHealth(baseUrl, 105);
         const afterToken = await login(baseUrl, env);
         const after = await fetchJson(`${baseUrl}/api/SelfUpdate/status`, {
           headers: { Authorization: `Bearer ${afterToken}` },
         });
+        verifyActivatedSlot(after, stageRes.slotId);
         const syncScript = path.join(REPO_ROOT, 'scripts', 'check-wwwroot-sync.mjs');
         if (fs.existsSync(syncScript)) {
           runCommand(process.execPath, [syncScript, '--url', baseUrl]);

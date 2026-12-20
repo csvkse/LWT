@@ -10,6 +10,8 @@ import {
   isLocalSelfTarget,
   parseEnvFile,
   resolveDotnet10Executable,
+  resolveTargetEnvFile,
+  verifyActivatedSlot,
 } from '../../scripts/hot-update-bundle.mjs';
 import { compareHashMaps } from '../../scripts/check-wwwroot-sync.mjs';
 
@@ -88,4 +90,31 @@ test('HOTBUNDLE-03: 默认 detachPlugins=true 且门禁/文档已交叉引用', 
   assert.match(guard, /hot-update-bundle\.mjs/);
   assert.match(agents, /hot-update-bundle\.mjs/);
   assert.match(agents, /check-wwwroot-sync\.mjs/);
+});
+
+test('HOTBUNDLE-04: verifyActivatedSlot 拦截静默回滚，匹配槽位放行', () => {
+  assert.deepEqual(verifyActivatedSlot({ runningSlotId: 'slot-new' }, 'slot-new'), { ok: true, actual: 'slot-new' });
+  assert.throws(
+    () => verifyActivatedSlot({ runningSlotId: 'slot-old', lastRollbackReason: 'health check timeout' }, 'slot-new'),
+    /期望 slot-new.*实际运行 slot-old.*health check timeout/,
+  );
+});
+
+test('HOTBUNDLE-05: resolveTargetEnvFile 优先规范名 .env.<env>.<node> 并兼容旧名回退', () => {
+  assert.equal(
+    resolveTargetEnvFile('pfd70', { exists: (p) => p.endsWith('env/.env.prodfordev.70') }),
+    'env/.env.prodfordev.70',
+  );
+  assert.equal(
+    resolveTargetEnvFile('pfd70', { exists: (p) => p.endsWith('env/.envprodfordev') }),
+    'env/.envprodfordev',
+  );
+  assert.equal(
+    resolveTargetEnvFile('dev', { exists: (p) => p.endsWith('env/.envdev') }),
+    'env/.envdev',
+  );
+  assert.equal(
+    resolveTargetEnvFile('prod', { exists: (p) => p.endsWith('env/.env.prod.60') }),
+    'env/.env.prod.60',
+  );
 });

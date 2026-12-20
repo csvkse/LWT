@@ -38,7 +38,20 @@ public sealed partial class PluginsMcpToolProvider(
             new McpToolDefinition("notify_inbox_list", "拉取 notify-center 收件箱通知列表（支持游标分页与未读过滤）", NotifyInboxListSchema),
             new McpToolDefinition("notify_inbox_ack", "将 notify-center 收件箱中的通知标记为已读/未读/归档", NotifyInboxAckSchema),
             new McpToolDefinition("notify_channel_test", "测试 notify-center 中指定通知渠道的连通性", NotifyChannelTestSchema),
-            new McpToolDefinition("notify_e2ee_devices", "查询 notify-center 已登记的端对端加密设备 P-256 公钥目录（不含私钥，供加密通知推送使用）", NotifyE2eeDevicesSchema)
+            new McpToolDefinition("notify_e2ee_devices", "查询 notify-center 已登记的端对端加密设备 P-256 公钥目录（不含私钥，供加密通知推送使用）", NotifyE2eeDevicesSchema),
+            new McpToolDefinition("remote_build_list_projects", "列出 remote-build 插件中配置的远程构建项目预设", EmptyObjectSchema),
+            new McpToolDefinition("remote_build_list_hosts", "列出 remote-build 插件中配置的远端构建主机（脱敏）", EmptyObjectSchema),
+            new McpToolDefinition("remote_build_probe_host", "探测指定远端构建主机的连通性、OS/架构、磁盘余量与 Docker/SDK 就绪状态", RemoteBuildHostSchema),
+            new McpToolDefinition("remote_build_gc", "清理（或 dry_run 预览）远端构建主机的过期历史任务与 BuildKit 缓存，自动跳过 pinned 任务", RemoteBuildGcSchema),
+            new McpToolDefinition("remote_build_plan", "对指定远程构建项目执行 Dry-Run 源码同步预览、.dockerignore 对齐检查与敏感文件拦截检查", RemoteBuildProjectSchema),
+            new McpToolDefinition("remote_build_start", "启动指定项目的远程构建任务（支持 idempotency_key 幂等与 wait_seconds 长轮询等待返回精简 digest）", RemoteBuildStartSchema),
+            new McpToolDefinition("remote_build_status", "查询远程构建任务状态（默认返回 token 精简的 digest 含 nextActionHint；compact=false 返回完整记录）", RemoteBuildStatusSchema),
+            new McpToolDefinition("remote_build_logs", "按游标获取远程构建任务增量日志事件（支持 after_seq / limit / errors_only）", RemoteBuildLogsSchema),
+            new McpToolDefinition("remote_build_cancel", "取消正在进行的远程构建任务并优雅终止远端整个进程组", RemoteBuildJobSchema),
+            new McpToolDefinition("remote_build_pin", "锁定或解锁指定构建任务产物（pinned=true 时免于远端 GC 清理）", RemoteBuildPinSchema),
+            new McpToolDefinition("remote_build_exec_artifact", "在已成功 (Succeeded) 构建任务的产物上下文中执行一次透传命令（高危命令需 confirm_token，带审计与幂等）", RemoteBuildExecArtifactSchema),
+            new McpToolDefinition("remote_build_debug_start", "在已成功构建任务上启动仅监听远端 127.0.0.1 的长驻远程调试会话（返回 wsPath 与 lwt-rb debug-forward 命令）", RemoteBuildDebugStartSchema),
+            new McpToolDefinition("remote_build_debug_stop", "停止远程调试会话并回收远端调试进程组", RemoteBuildDebugStopSchema)
         ];
     }
 
@@ -92,6 +105,45 @@ public sealed partial class PluginsMcpToolProvider(
 
             case "notify_e2ee_devices":
                 return await HandleNotifyE2eeDevicesAsync(args);
+
+            case "remote_build_list_projects":
+                return await HandleRemoteBuildListProjectsAsync();
+
+            case "remote_build_list_hosts":
+                return await HandleRemoteBuildListHostsAsync();
+
+            case "remote_build_probe_host":
+                return await HandleRemoteBuildProbeHostAsync(args);
+
+            case "remote_build_gc":
+                return await HandleRemoteBuildGcAsync(args);
+
+            case "remote_build_plan":
+                return await HandleRemoteBuildPlanAsync(args);
+
+            case "remote_build_start":
+                return await HandleRemoteBuildStartAsync(args);
+
+            case "remote_build_status":
+                return await HandleRemoteBuildStatusAsync(args);
+
+            case "remote_build_logs":
+                return await HandleRemoteBuildLogsAsync(args);
+
+            case "remote_build_cancel":
+                return await HandleRemoteBuildCancelAsync(args);
+
+            case "remote_build_pin":
+                return await HandleRemoteBuildPinAsync(args);
+
+            case "remote_build_exec_artifact":
+                return await HandleRemoteBuildExecArtifactAsync(args);
+
+            case "remote_build_debug_start":
+                return await HandleRemoteBuildDebugStartAsync(args);
+
+            case "remote_build_debug_stop":
+                return await HandleRemoteBuildDebugStopAsync(args);
 
             default:
                 return null;

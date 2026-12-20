@@ -716,6 +716,15 @@ namespace LinuxWebTool.WebHost.Composition;
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.SelfUpdate.Contracts.UpdateBackendLayer))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.SelfUpdate.Contracts.PendingUpdatePlan))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.SelfUpdate.Contracts.SwitchRequestPayload))]
+[JsonSerializable(typeof(LinuxWebTool.WebHost.Features.Plugins.Routes.BrokerRemoteHostDto))]
+[JsonSerializable(typeof(List<LinuxWebTool.WebHost.Features.Plugins.Routes.BrokerRemoteHostDto>))]
+[JsonSerializable(typeof(LinuxWebTool.WebHost.Features.Plugins.Routes.BrokerNodeDto))]
+[JsonSerializable(typeof(List<LinuxWebTool.WebHost.Features.Plugins.Routes.BrokerNodeDto>))]
+[JsonSerializable(typeof(LinuxWebTool.WebHost.Features.Plugins.Routes.BrokerExecRequest))]
+[JsonSerializable(typeof(LinuxWebTool.WebHost.Features.Plugins.Routes.BrokerExecResponse))]
+[JsonSerializable(typeof(LinuxWebTool.WebHost.Features.Plugins.Routes.BrokerConfirmPrepareRequest))]
+[JsonSerializable(typeof(LinuxWebTool.WebHost.Features.Plugins.Routes.BrokerConfirmPrepareResponse))]
+[JsonSerializable(typeof(LinuxWebTool.WebHost.Features.Plugins.Routes.BrokerConfirmConsumeRequest))]
 
 public partial class AppJsonSerializerContext
  : JsonSerializerContext

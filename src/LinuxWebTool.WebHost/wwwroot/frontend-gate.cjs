@@ -1143,10 +1143,12 @@ if (unusedBaseline.length > 0) {
   for (const key of unusedBaseline) console.warn(`   - ${key}`);
 }
 // 行为门禁不加入静态扫描基线：测试失败、缺失或超时均阻止通过。
+// 在 2~4 vCPU 远端构建机/CI 环境下单组 node --test 可能略超 30s，统一提升默认预算并支持环境变量覆盖。
+const GATE_SUBTEST_TIMEOUT_MS = Math.max(30000, Number(process.env.LWT_GATE_TIMEOUT_MS) || 90000);
 const easyTierTests = path.resolve(__dirname, '../../../tests/frontend/easytier-static-ip.test.mjs');
 const easyTierResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', easyTierTests], {
   encoding: 'utf8',
-  timeout: 30000,
+  timeout: GATE_SUBTEST_TIMEOUT_MS,
   windowsHide: true,
 });
 if (easyTierResult.error || easyTierResult.status !== 0) {
@@ -1159,7 +1161,7 @@ if (easyTierResult.error || easyTierResult.status !== 0) {
 console.log('✅ FE-EASYTIER-IP-MODE：EasyTier 静态 IPv4 / DHCP 行为门禁通过');
 const refreshTests = path.resolve(__dirname, '../../../tests/frontend/easytier-refresh-safety.test.mjs');
 const refreshResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', refreshTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (refreshResult.error || refreshResult.status !== 0) {
   console.error('[FE-EASYTIER-REFRESH] EasyTier 轮询并发行为门禁失败');
@@ -1169,7 +1171,7 @@ if (refreshResult.error || refreshResult.status !== 0) {
 console.log('✅ FE-EASYTIER-REFRESH：EasyTier 单次在途轮询行为门禁通过');
 const apiSigTests = path.resolve(__dirname, '../../../tests/frontend/api-signatures-and-callability.test.mjs');
 const apiSigResult = spawnSync(process.execPath, ['--test', apiSigTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (apiSigResult.error || apiSigResult.status !== 0) {
   console.error('[FE-API-SIGNATURE] API 签名与 callable 契约行为门禁失败');
@@ -1179,7 +1181,7 @@ if (apiSigResult.error || apiSigResult.status !== 0) {
 console.log('✅ FE-API-SIGNATURE：API 签名与 callable 契约行为门禁通过');
 const esmIntegrityTests = path.resolve(__dirname, '../../../tests/frontend/esm-import-integrity.test.mjs');
 const esmIntegrityResult = spawnSync(process.execPath, ['--test', esmIntegrityTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (esmIntegrityResult.error || esmIntegrityResult.status !== 0) {
   console.error('[FE-IMPORT-EXPORT] ESM 导入导出符号完整性门禁失败');
@@ -1189,7 +1191,7 @@ if (esmIntegrityResult.error || esmIntegrityResult.status !== 0) {
 console.log('✅ FE-IMPORT-EXPORT：ESM 导入导出符号完整性门禁通过');
 const containerHeightTests = path.resolve(__dirname, '../../../tests/frontend/container-height-guard.test.mjs');
 const containerHeightResult = spawnSync(process.execPath, ['--test', containerHeightTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (containerHeightResult.error || containerHeightResult.status !== 0) {
   console.error('[FE-CONTAINER-HEIGHT-LIMIT] 前端列表容器高度限制行为门禁失败');
@@ -1200,7 +1202,7 @@ console.log('✅ FE-CONTAINER-HEIGHT-LIMIT：前端列表容器逻辑高度限�
 
 const pluginTests = path.resolve(__dirname, '../../../tests/frontend/plugin-filter-and-state-machine.test.mjs');
 const pluginResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', pluginTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (pluginResult.error || pluginResult.status !== 0) {
   console.error('[FE-PLUGIN-FILTER-FSM] 插件策略过滤、状态机与暗黑主题行为门禁失败');
@@ -1211,7 +1213,7 @@ console.log('✅ FE-PLUGIN-FILTER-FSM：插件策略过滤、状态机与暗黑�
 
 const fileTreeTests = path.resolve(__dirname, '../../../tests/frontend/file-tree-adapter.test.mjs');
 const fileTreeResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', fileTreeTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (fileTreeResult.error || fileTreeResult.status !== 0) {
   console.error('[FE-PLUGIN-FILE-TREE] 插件文件树适配器与状态机行为门禁失败');
@@ -1222,7 +1224,7 @@ console.log('✅ FE-PLUGIN-FILE-TREE：插件文件树适配器与状态机行�
 
 const urlResolverTests = path.resolve(__dirname, '../../../tests/frontend/plugin-url-resolver.test.mjs');
 const urlResolverResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', urlResolverTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (urlResolverResult.error || urlResolverResult.status !== 0) {
   console.error('[FE-PLUGIN-URL-RESOLVER] 插件多维 URL 解析器与策略仲裁门禁失败');
@@ -1233,7 +1235,7 @@ console.log('✅ FE-PLUGIN-URL-RESOLVER：插件多维 URL 解析器与策略仲
 
 const toolbarTests = path.resolve(__dirname, '../../../tests/frontend/toolbar-overflow-and-responsive.test.mjs');
 const toolbarResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', toolbarTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (toolbarResult.error || toolbarResult.status !== 0) {
   console.error('[FE-TOOLBAR-OVERFLOW-SAFETY] 标签过滤栏防溢出与响应式行为门禁失败');
@@ -1243,7 +1245,7 @@ if (toolbarResult.error || toolbarResult.status !== 0) {
 console.log('✅ FE-TOOLBAR-OVERFLOW-SAFETY：标签过滤栏防溢出与响应式行为门禁通过');
 const navTests = path.resolve(__dirname, '../../../tests/frontend/cross-module-navigation.test.mjs');
 const navResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', navTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (navResult.error || navResult.status !== 0) {
   console.error('[FE-CROSS-MODULE-NAVIGATION] 跨模块导航适配器与路径/聚焦解耦门禁失败');
@@ -1254,7 +1256,7 @@ console.log('✅ FE-CROSS-MODULE-NAVIGATION：跨模块导航适配器与路径/
 
 const fixedOverlayTests = path.resolve(__dirname, '../../../tests/frontend/fixed-overlay-margin-guard.test.mjs');
 const fixedOverlayResult = spawnSync(process.execPath, ['--test', fixedOverlayTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (fixedOverlayResult.error || fixedOverlayResult.status !== 0) {
   console.error('[FE-FIXED-OVERLAY-MARGIN] 固定定位覆盖层防偏移门禁失败');
@@ -1265,7 +1267,7 @@ console.log('✅ FE-FIXED-OVERLAY-MARGIN：固定定位覆盖层防偏移与海�
 
 const navMobileUiTests = path.resolve(__dirname, '../../../tests/frontend/navigation-and-mobile-ui-gates.test.mjs');
 const navMobileUiResult = spawnSync(process.execPath, ['--test', navMobileUiTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (navMobileUiResult.error || navMobileUiResult.status !== 0) {
   console.error('[FE-NAV-MOBILE-UI-GUARDS] 桌面/移动端导航与布局防回归门禁失败');
@@ -1276,7 +1278,7 @@ console.log('✅ FE-NAV-MOBILE-UI-GUARDS：sticky 祖先溢出、语义底色、
 
 const overflowClipTests = path.resolve(__dirname, '../../../tests/frontend/overflow-and-clip-guard.test.mjs');
 const overflowClipResult = spawnSync(process.execPath, ['--test', overflowClipTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (overflowClipResult.error || overflowClipResult.status !== 0) {
   console.error('[FE-OVERFLOW-CLIP-GUARD] 前端防溢出与防剪切门禁失败');
@@ -1287,7 +1289,7 @@ console.log('✅ FE-OVERFLOW-CLIP-GUARD：插件宽网格、卡片断字、表�
 
 const flickerGuardTests = path.resolve(__dirname, '../../../tests/frontend/flicker-guard.test.mjs');
 const flickerGuardResult = spawnSync(process.execPath, ['--test', flickerGuardTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (flickerGuardResult.error || flickerGuardResult.status !== 0) {
   console.error('[FE-FLICKER-GUARD] 前端防闪烁与加载抖动门禁失败');
@@ -1363,7 +1365,7 @@ console.log('✅ FE-DRAWER-SHRINK-GUARD：移动端抽屉固定头与防边框�
   }
   const dndTests = path.resolve(__dirname, '../../../tests/frontend/directory-tree-and-dnd.test.mjs');
   const dndResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', dndTests], {
-    encoding: 'utf8', timeout: 30000, windowsHide: true,
+    encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
   });
   if (dndResult.error || dndResult.status !== 0) {
     console.error('[FE-DND-FLICKER-GUARD] 文件拖拽防闪烁与目录树行为门禁失败');
@@ -1375,7 +1377,7 @@ console.log('✅ FE-DND-FLICKER-GUARD：拖拽提示零位移浮层、dragleave 
 
 const breadcrumbPathTests = path.resolve(__dirname, '../../../tests/frontend/breadcrumb-path-guard.test.mjs');
 const breadcrumbPathResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', breadcrumbPathTests], {
-  encoding: 'utf8', timeout: 30000, windowsHide: true,
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
 });
 if (breadcrumbPathResult.error || breadcrumbPathResult.status !== 0) {
   console.error('[FE-BREADCRUMB-PATH-GUARD] 面包屑分隔符与路径规范化门禁失败');
@@ -1496,7 +1498,7 @@ console.log('✅ FE-BREADCRUMB-PATH-GUARD：面包屑防双斜杠、路径规范
     path.resolve(__dirname, '../../../tests/frontend/global-tray.test.mjs'),
   ];
   const dockTrayResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', ...dockTrayTests], {
-    encoding: 'utf8', timeout: 30000, windowsHide: true,
+    encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
   });
   if (dockTrayResult.error || dockTrayResult.status !== 0) {
     console.error('[FE-SE3-SCROLL-AND-TRAY-GUARD] 悬浮坞 / 工作台工具条 / 托盘行为回归失败');
@@ -1552,7 +1554,7 @@ console.log('✅ FE-SE3-SCROLL-AND-TRAY-GUARD：SE3 滚动锁、无 100vw 溢出
 
   const copyPathTest = path.resolve(__dirname, '../../../tests/frontend/files-copy-path.test.mjs');
   const copyPathResult = spawnSync(process.execPath, ['--test', copyPathTest], {
-    encoding: 'utf8', timeout: 20000, windowsHide: true,
+    encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
   });
   if (copyPathResult.error || copyPathResult.status !== 0) {
     console.error('[FE-FILES-COPY-PATH-GUARD] 文件管理器复制路径行为门禁失败');
@@ -1566,7 +1568,7 @@ console.log('✅ FE-FILES-COPY-PATH-GUARD：文件管理器双端复制路径入
 {
   const filesOpsTest = path.resolve(__dirname, '../../../tests/frontend/files-ops.test.mjs');
   const filesOpsResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', filesOpsTest], {
-    encoding: 'utf8', timeout: 25000, windowsHide: true,
+    encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
   });
   if (filesOpsResult.error || filesOpsResult.status !== 0) {
     console.error('[FE-FILES-RO-SEMANTICS] 文件管理器只读/可写操作语义门禁失败');

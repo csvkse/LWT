@@ -168,12 +168,14 @@ public sealed partial class SelfUpdateService
             }
 
             WritePending(plan);
+            var healthTimeoutSeconds = string.Equals(manifest.RuntimeMode, "jit", StringComparison.OrdinalIgnoreCase) ? 90 : 45;
             var payload = new SwitchRequestPayload
             {
                 TargetSlotId = slotId,
                 RestoreDatabase = false,
                 DatabasePath = LiveDatabasePath,
                 BackupDbPath = backupRelativePath is null ? null : Path.Combine(_releasesDir, slotId, backupRelativePath),
+                HealthTimeoutSeconds = healthTimeoutSeconds,
                 RequestedBy = "SelfUpdateService",
                 CreatedAtUtc = NowUtc(),
             };

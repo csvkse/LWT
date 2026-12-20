@@ -221,7 +221,9 @@ RUN sed -i 's/\r$//' /app/terminal-bashrc.sh 2>/dev/null || true && \
 
 VOLUME ["/app/data"]
 
-HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
+ENV LWT_HEALTH_TIMEOUT_SEC=90
+
+HEALTHCHECK --interval=20s --timeout=5s --start-period=30s --retries=3 \
     CMD wget -q --spider http://127.0.0.1:5270/health || exit 1
 
 ENTRYPOINT ["/opt/lwt/bin/lwt-launcher", "--", "/usr/share/dotnet/dotnet", "LinuxWebTool.WebHost.dll"]

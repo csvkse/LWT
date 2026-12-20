@@ -4,6 +4,7 @@
 
 > [!IMPORTANT]
 > **跨平台首选快捷命令（Linux 容器无需 `pwsh`，避开规则截断与 `mise` 遮蔽）**：
+> - **REMOTE-BUILD-FIRST 远端优先构建门禁（禁止静默回退本地构建，已启用命令/Hook 硬阻断）**：`node scripts/build-remote-first.mjs`（先 `--check-only` 探测多节点优先级 [`scripts/remote-build-nodes.json`](file:///data/lwt/works/csharp/web/WebToolForLinux/scripts/remote-build-nodes.json)，`priority` 数值越小越优先；可用 `--priority pfd70,pfd71` 或 `LWT_REMOTE_BUILD_PRIORITY` 覆写）。**硬阻断已接入** [`.claude/settings.json`](file:///data/lwt/works/csharp/web/WebToolForLinux/.claude/settings.json)、[`scripts/check-remote-build-guard.cjs`](file:///data/lwt/works/csharp/web/WebToolForLinux/scripts/check-remote-build-guard.cjs) 与 `scripts/verify-fast.mjs`，直接执行本地 `dotnet build/publish`、`go build`、`docker build` 会被拦截（退出码 `2`/`3`）。**若全部远端节点不可用**：必须先报告原因并获用户明确许可后，才允许携带 `LWT_ALLOW_LOCAL_BUILD=1 LWT_LOCAL_BUILD_REASON="<原因>"`（或 `--allow-local --local-reason "<原因>"`）执行本地构建。
 > - **ProdForDev 容器热更（0 容器重建，常驻插件保活）**：`node scripts/hot-update-bundle.mjs --target pfd70`（支持 `pfd71`、`--policy WhenIdle`）
 > - **跨平台快速验证门禁（替代 `verify-fast.ps1`）**：`node scripts/verify-fast.mjs`（可选 `--skip-frontend` / `--skip-dotnet`）
 
@@ -14,7 +15,7 @@
 - **后端**：.NET 10 WebHost (C# 14)，标准生产目标为 Alpine Linux Native AOT 独立无解释器 ELF 二进制。
 - **前端**：纯原生 ESM 架构（Vanilla JS + CSS Variables），零构建打包工具（无需 Webpack/Vite/npm run build），按需动态路由加载。
 - **系统底座**：宿主特权 Docker 容器，托管 PTY 伪终端动态库（C 语言原生 `liblinuxwebtool_pty.so`）、FRP、EasyTier、端口转发、Samba 共享、定时任务与插件微服务。
-- **凭据隔离**：开发配置使用 `env/.envdev`，生产配置使用 `env/.envprod`，Dev70 正式开发用 Pro 配置使用 `env/.envprodfordev`。三份文件均由 `.gitignore` 忽略，**严禁提交至 Git**。
+- **凭据隔离**：`env/` 全部文件均由 `.gitignore` 忽略且权限必须收敛为 `0600`，**严禁提交至 Git**。统一推荐规范命名 `.env.<env>.<node>[.<role>]`（如 `.env.dev.70`、`.env.prod.60`、`.env.prodfordev.70`、`.env.prodfordev.71`、最小权限 Agent 文件 `.env.prodfordev.71.agent`）；脚本同时向后兼容历史命名 `.envdev` / `.envprod` / `.envprodfordev` / `.envprodfordev.71`。
 
 ---
 

@@ -16,13 +16,15 @@ namespace LinuxWebTool.WebHost.Features.Plugins.Gateway;
 /// <param name="UpstreamHost">上游 Host 策略：<c>loopback</c> 覆盖为目标 authority，<c>preserve</c> 透传浏览器 Host。</param>
 /// <param name="Rewrite">响应改写开关（Cookie Path / Location / 响应体根相对路径）。</param>
 /// <param name="Entry">入口引导策略；关闭时保持上游 401 原样。</param>
+/// <param name="Transport">传输策略（缓冲与流式空闲活动超时）；null 时沿用平台默认。</param>
 public sealed record PluginProxyPolicy(
     string PluginId,
     string MountPrefix,
     string Destination,
     string UpstreamHost,
     IngressRewriteConfig Rewrite,
-    IngressEntryConfig? Entry = null);
+    IngressEntryConfig? Entry = null,
+    IngressTransportConfig? Transport = null);
 
 /// <summary>
 /// 子路径反向代理的 YARP <see cref="HttpTransformer"/>：剥前缀、内部头隔离、Host 策略，以及 Set-Cookie / Location 改写。

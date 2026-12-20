@@ -132,6 +132,9 @@ public sealed record IngressTransportConfig
 
     /// <summary>缓冲策略：default = 平台默认；unbuffered = 逐块透传（SSE / 双向流）。</summary>
     public string BufferPolicy { get; init; } = "default";
+
+    /// <summary>可选流式空闲活动超时（秒）；0 表示沿用平台默认值（unbuffered 模式默认 600 秒）。有效范围 10~3600。</summary>
+    public int ActivityTimeoutSeconds { get; init; }
 }
 
 /// <summary>子路径反代的响应改写开关；缺省全关，保持旧行为。</summary>

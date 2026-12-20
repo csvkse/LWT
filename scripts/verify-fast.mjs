@@ -15,8 +15,12 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolveDotnet10Executable } from './hot-update-bundle.mjs';
+
+const require = createRequire(import.meta.url);
+const { checkCommand: checkRemoteBuildGuard } = require('./check-remote-build-guard.cjs');
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
@@ -52,7 +56,16 @@ if (!goOnly) {
 }
 
 if (!skipDotnet) {
-  const dotnet = resolveDotnet10Executable();
+  const rbGuard = checkRemoteBuildGuard('dotnet build LinuxWebTool.slnx', process.env);
+  if (!rbGuard.allowed) {
+    console.error(rbGuard.message);
+    process.exit(3);
+  }
+  const { bin: dotnet } = resolveDotnet10Executable();
+  if (!dotnet) {
+    console.error('FAILED: 未找到 .NET 10 SDK（可通过环境变量 LWT_DOTNET_PATH 指定 dotnet 可执行文件路径）');
+    process.exit(1);
+  }
   runStep('[1/7] dotnet build', dotnet, ['build', path.join(REPO_ROOT, 'LinuxWebTool.slnx'), '-c', 'Release', '--nologo', '-v', 'q']);
   runStep('[2/7] Architecture Tests', dotnet, ['test', path.join(REPO_ROOT, 'tests', 'LinuxWebTool.ArchitectureTests', 'LinuxWebTool.ArchitectureTests.csproj'), '-c', 'Release', '--no-build', '--nologo']);
   runStep('[3/7] Unit Tests', dotnet, ['test', path.join(REPO_ROOT, 'tests', 'LinuxWebTool.UnitTests', 'LinuxWebTool.UnitTests.csproj'), '-c', 'Release', '--no-build', '--nologo']);
@@ -82,6 +95,7 @@ if (!goOnly) {
     path.join(REPO_ROOT, 'tests', 'smoke', 'performance.test.mjs'),
     path.join(REPO_ROOT, 'tests', 'frontend', 'self-container-guard.test.mjs'),
     path.join(REPO_ROOT, 'tests', 'frontend', 'hot-update-and-sync-gates.test.mjs'),
+    path.join(REPO_ROOT, 'tests', 'frontend', 'remote-build-policy.test.mjs'),
   ]);
 
   const pluginRuntimeTests = listFiles(path.join(REPO_ROOT, 'plugins', '_runtime', 'tests'), '.test.cjs');

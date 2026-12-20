@@ -92,6 +92,7 @@ public sealed record SwitchRequestPayload
     public bool RestoreDatabase { get; init; }
     public string? DatabasePath { get; init; }
     public string? BackupDbPath { get; init; }
+    public int? HealthTimeoutSeconds { get; init; }
     public string? RequestedBy { get; init; }
     public DateTimeOffset CreatedAtUtc { get; init; }
 }

@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "defaultPolicy": "remote_first_ask_local",
+  "description": "多节点远端构建优先级配置（严禁写入任何真实 API Key 或 SSH 私钥；凭据仅存于 .gitignore 忽略的 env/* 文件）。priority 数值越小优先级越高。",
+  "nodes": [
+    {
+      "id": "pfd71",
+      "label": "ProdForDev 71 (默认主构建节点)",
+      "priority": 10,
+      "enabled": true,
+      "agentEnvFile": "env/.env.prodfordev.71.agent",
+      "hostId": "lwt-pfd71-host",
+      "projectId": "webtool-for-linux",
+      "mode": "git_patch",
+      "tags": ["primary", "prodfordev", "docker"],
+      "notes": "通过 env/.env.prodfordev.71.agent 最小权限 API Key 驱动 remote-build，产物默认 remote_only。"
+    },
+    {
+      "id": "pfd70",
+      "label": "ProdForDev 70 (备选构建节点)",
+      "priority": 20,
+      "enabled": false,
+      "agentEnvFile": "env/.env.prodfordev.70.agent",
+      "hostId": "lwt-pfd70-host",
+      "projectId": "webtool-for-linux",
+      "mode": "git_patch",
+      "tags": ["secondary", "prodfordev"],
+      "notes": "按需启用：部署 remote-build、创建最小权限 Agent env 文件并将 enabled 设为 true。"
+    },
+    {
+      "id": "dev70",
+      "label": "Dev 70 (兜底构建节点)",
+      "priority": 30,
+      "enabled": false,
+      "agentEnvFile": "env/.env.dev.70.agent",
+      "hostId": "lwt-dev70-host",
+      "projectId": "webtool-for-linux",
+      "mode": "git_patch",
+      "tags": ["fallback", "dev"],
+      "notes": "按需启用：与正式生产严格隔离。"
+    }
+  ]
+}

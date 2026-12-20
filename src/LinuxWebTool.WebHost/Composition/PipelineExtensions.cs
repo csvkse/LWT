@@ -108,6 +108,7 @@ public static class PipelineExtensions
         app.MapAutoControllers();
         app.MapManagedNodeProxyEndpoints();
         app.MapManagedNodeScanEndpoints();
+        LinuxWebTool.WebHost.Features.Plugins.Routes.PluginHostBrokerEndpoints.MapPluginHostBrokerEndpoints(app);
         app.MapTerminalEndpoints();
         app.MapRemoteTerminalEndpoints();
         app.MapMcpEndpoints();

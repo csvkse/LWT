@@ -94,18 +94,26 @@ if ($ProdForDev) {
 if (-not $EnvFile) {
     if ($ProdForDev) {
         $envDir = Join-Path $PSScriptRoot "../env"
-        $defaultProdForDevEnv = Join-Path $envDir ".envprodfordev"
+        $canonicalPfdDefault = Join-Path $envDir ".env.prodfordev.70"
+        $legacyPfdDefault = Join-Path $envDir ".envprodfordev"
+        $defaultProdForDevEnv = if (Test-Path $canonicalPfdDefault) { $canonicalPfdDefault } else { $legacyPfdDefault }
         $discoveredEnvFiles = @()
+        $seenLabels = @{}
         if (Test-Path $defaultProdForDevEnv) {
             $discoveredEnvFiles += [PSCustomObject]@{ Label = "default"; Path = (Resolve-Path $defaultProdForDevEnv).Path }
+            $seenLabels["default"] = $true
         }
-        $extraNodeFiles = Get-ChildItem -Path $envDir -Filter ".envprodfordev.*" -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like ".envprodfordev.*" -and $_.Name.Length -gt ".envprodfordev.".Length -and $_.Name -notmatch '\.(bak|backup|example|sample|tmp)$' } |
-            Sort-Object Name
-        foreach ($nf in $extraNodeFiles) {
-            $nodeSuffixName = $nf.Name.Substring(".envprodfordev.".Length)
-            if (-not [string]::IsNullOrWhiteSpace($nodeSuffixName)) {
+        $extraNodeFiles = @()
+        $extraNodeFiles += Get-ChildItem -Path $envDir -Filter ".env.prodfordev.*" -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '\.(agent|bak|backup|example|sample|tmp)$' -and $_.Name -ne ".env.prodfordev.70" }
+        $extraNodeFiles += Get-ChildItem -Path $envDir -Filter ".envprodfordev.*" -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name.Length -gt ".envprodfordev.".Length -and $_.Name -notmatch '\.(agent|bak|backup|example|sample|tmp)$' }
+        foreach ($nf in ($extraNodeFiles | Sort-Object Name)) {
+            $prefix = if ($nf.Name -like ".env.prodfordev.*") { ".env.prodfordev." } else { ".envprodfordev." }
+            $nodeSuffixName = $nf.Name.Substring($prefix.Length)
+            if (-not [string]::IsNullOrWhiteSpace($nodeSuffixName) -and -not $seenLabels.ContainsKey($nodeSuffixName)) {
                 $discoveredEnvFiles += [PSCustomObject]@{ Label = $nodeSuffixName; Path = $nf.FullName }
+                $seenLabels[$nodeSuffixName] = $true
             }
         }
 
@@ -151,9 +159,12 @@ if (-not $EnvFile) {
                 return
             }
 
-            $candidateNodeFile = Join-Path $envDir ".envprodfordev.$reqNode"
-            if (Test-Path $candidateNodeFile) {
-                $EnvFile = $candidateNodeFile
+            $canonicalNodeFile = Join-Path $envDir ".env.prodfordev.$reqNode"
+            $legacyNodeFile = Join-Path $envDir ".envprodfordev.$reqNode"
+            if (Test-Path $canonicalNodeFile) {
+                $EnvFile = $canonicalNodeFile
+            } elseif (Test-Path $legacyNodeFile) {
+                $EnvFile = $legacyNodeFile
             } elseif (($reqNode -ieq "default") -and (Test-Path $defaultProdForDevEnv)) {
                 $EnvFile = $defaultProdForDevEnv
             } elseif (Test-Path $defaultProdForDevEnv) {
@@ -165,14 +176,17 @@ if (-not $EnvFile) {
             if (-not $EnvFile) {
                 $availLabels = @($discoveredEnvFiles | ForEach-Object { $_.Label })
                 $availText = if ($availLabels.Count -gt 0) { " Available: $($availLabels -join ', ')." } else { "" }
-                throw "ProdForDev node '$reqNode' config not found (expected env/.envprodfordev.$reqNode).$availText"
+                throw "ProdForDev node '$reqNode' config not found (expected env/.env.prodfordev.$reqNode or legacy env/.envprodfordev.$reqNode).$availText"
             }
         } else {
-            $EnvFile = if (Test-Path $defaultProdForDevEnv) { $defaultProdForDevEnv } else { Join-Path $PSScriptRoot "../env/.envdev" }
+            $canonicalDev = Join-Path $PSScriptRoot "../env/.env.dev.70"
+            $legacyDev = Join-Path $PSScriptRoot "../env/.envdev"
+            $EnvFile = if (Test-Path $defaultProdForDevEnv) { $defaultProdForDevEnv } elseif (Test-Path $canonicalDev) { $canonicalDev } else { $legacyDev }
         }
     } else {
-        $configName = if ($Mode -eq 'Dev') { '.envdev' } else { '.envprod' }
-        $EnvFile = Join-Path $PSScriptRoot "../env/$configName"
+        $canonicalPath = Join-Path $PSScriptRoot (if ($Mode -eq 'Dev') { "../env/.env.dev.70" } else { "../env/.env.prod.60" })
+        $legacyPath = Join-Path $PSScriptRoot (if ($Mode -eq 'Dev') { "../env/.envdev" } else { "../env/.envprod" })
+        $EnvFile = if (Test-Path $canonicalPath) { $canonicalPath } else { $legacyPath }
     }
 }
 
@@ -226,7 +240,7 @@ foreach ($line in $lines) {
 
 $activeNode = if (-not [string]::IsNullOrWhiteSpace($Node)) {
     $Node.Trim()
-} elseif ($ProdForDev -and (Split-Path -Leaf $resolvedEnvPath) -match '^\.envprodfordev\.(.+)$') {
+} elseif ($ProdForDev -and (Split-Path -Leaf $resolvedEnvPath) -match '^\.env\.?prodfordev\.(.+)$') {
     $matches[1]
 } else {
     ""

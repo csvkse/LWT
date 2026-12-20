@@ -224,7 +224,9 @@ RUN sed -i 's/\r$//' /app/terminal-bashrc.sh 2>/dev/null || true
 # data/ 聚合全部持久化数据：SQLite、admin.json、jwt 密钥、logs/ —— 单卷挂载即可完整持久化
 VOLUME ["/app/data"]
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+ENV LWT_HEALTH_TIMEOUT_SEC=45
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD wget -q --spider http://127.0.0.1:5270/health || exit 1
 
 ENTRYPOINT ["/usr/local/bin/lwt-launcher", "--", "./LinuxWebTool.WebHost"]

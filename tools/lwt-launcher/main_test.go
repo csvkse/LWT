@@ -638,3 +638,83 @@ func TestSignalForwardingDoesNotRollback(t *testing.T) {
 		t.Fatalf("signal shutdown should not log automatic rollback; output:\n%s", out.String())
 	}
 }
+
+func TestEffectiveHealthTimeoutPrecedence(t *testing.T) {
+	t.Setenv("LWT_HEALTH_TIMEOUT_SEC", "")
+	cfg := loadConfig()
+	l := newLauncher(cfg, nil, &bytes.Buffer{}, &bytes.Buffer{})
+	if got := l.effectiveHealthTimeout(launchTarget{runtimeMode: "aot"}); got != 45*time.Second {
+		t.Fatalf("expected 45s default for aot, got %s", got)
+	}
+	if got := l.effectiveHealthTimeout(launchTarget{runtimeMode: "jit"}); got != 90*time.Second {
+		t.Fatalf("expected 90s default for jit, got %s", got)
+	}
+
+	t.Setenv("LWT_HEALTH_TIMEOUT_SEC", "60")
+	cfgEnv := loadConfig()
+	lEnv := newLauncher(cfgEnv, nil, &bytes.Buffer{}, &bytes.Buffer{})
+	if got := lEnv.effectiveHealthTimeout(launchTarget{runtimeMode: "jit"}); got != 60*time.Second {
+		t.Fatalf("expected env 60s to override jit default, got %s", got)
+	}
+	if got := lEnv.effectiveHealthTimeout(launchTarget{runtimeMode: "jit", healthTimeoutOverride: 120 * time.Second}); got != 120*time.Second {
+		t.Fatalf("expected per-upgrade override 120s, got %s", got)
+	}
+
+	t.Setenv("LWT_HEALTH_TIMEOUT_SEC", "999")
+	cfgClamp := loadConfig()
+	if cfgClamp.healthTimeout != 300*time.Second {
+		t.Fatalf("expected max clamp 300s, got %s", cfgClamp.healthTimeout)
+	}
+}
+
+func TestAutoRollbackPreservesDetachedPluginsAndActivationClears(t *testing.T) {
+	rt := newTestRuntime(t)
+	rt.writeSlot(t, "slot-a", "exit", "0")
+	rt.writeSlot(t, "slot-b", "exit", "0")
+	rt.switchSlot(t, "previous", "slot-a")
+	rt.switchSlot(t, "current", "slot-b")
+	rt.writeSwitchRequest(t, map[string]any{"targetSlotId": "slot-b"})
+
+	detached := filepath.Join(rt.runtimeDir, "detached-plugins.json")
+	marker := filepath.Join(rt.runtimeDir, ".detach-plugins-once")
+	if err := os.WriteFile(detached, []byte(`[{"pluginId":"p1","pid":123}]`), 0o600); err != nil {
+		t.Fatalf("write detached: %v", err)
+	}
+	if err := os.WriteFile(marker, []byte("1"), 0o600); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+
+	l := newLauncher(loadConfig(), nil, &bytes.Buffer{}, &bytes.Buffer{})
+	if _, ok := l.autoRollback("slot-b", "test timeout", 0); !ok {
+		t.Fatalf("expected autoRollback success")
+	}
+	if _, err := os.Stat(detached); err != nil {
+		t.Fatalf("detached-plugins.json must be preserved across autoRollback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rt.runtimeDir, "switch-request.json")); !os.IsNotExist(err) {
+		t.Fatalf("switch-request.json should be removed on autoRollback")
+	}
+
+	l.recordActivation(launchTarget{slotID: "slot-a"})
+	if _, err := os.Stat(detached); !os.IsNotExist(err) {
+		t.Fatalf("detached-plugins.json should be removed on recordActivation")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf(".detach-plugins-once should be removed on recordActivation")
+	}
+}
+
+func TestProbeHealthHandlesSlowResponseAboveOneSecond(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(1300 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := config{healthURL: srv.URL + "/health"}
+	l := newLauncher(cfg, nil, &bytes.Buffer{}, &bytes.Buffer{})
+	ok, diag := l.probeHealth(5 * time.Second)
+	if !ok || diag != "HTTP 200" {
+		t.Fatalf("expected slow 1.3s JIT-like /health to pass, got ok=%v diag=%q", ok, diag)
+	}
+}

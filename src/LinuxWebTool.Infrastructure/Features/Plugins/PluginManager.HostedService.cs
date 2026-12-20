@@ -32,6 +32,7 @@ public sealed partial class PluginManager : IHostedService
             adopted = await TryAdoptDetachedPluginsAsync(cancellationToken);
         }
 
+        var runAutoStart = false;
         if (PluginSafeModeGuard.IsSafeModeEnabled())
         {
             _logger?.LogWarning("🛡️ [SAFE_MODE] 检测到环境变量已激活纯净安全模式 (LWT_SAFE_MODE=true)！已跳过所有插件的开机自启动与后台自动恢复。");
@@ -47,7 +48,7 @@ public sealed partial class PluginManager : IHostedService
         else
         {
             _adoptedPluginIds = adopted;
-            await ExecuteStartupAutoStartAsync(cancellationToken);
+            runAutoStart = true;
         }
 
         if (adopted.Count > 0)
@@ -56,11 +57,42 @@ public sealed partial class PluginManager : IHostedService
         }
 
         _supervisorCts = new CancellationTokenSource();
-        _supervisorTask = RunSupervisorLoopAsync(_supervisorCts.Token);
+        var ct = _supervisorCts.Token;
+        if (runAutoStart && _hostLifetime is not null)
+        {
+            // 不阻塞 Kestrel 绑定端口与首次 /health 探活：待宿主完成监听后异步拉起未接管的常驻插件，
+            // 再按顺序进入守护循环，避免与启动期 JIT 编译争抢 CPU 导致 lwt-launcher 超时回滚。
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _applicationStartedReg = _hostLifetime.ApplicationStarted.Register(() => tcs.TrySetResult());
+            _supervisorTask = Task.Run(async () =>
+            {
+                try
+                {
+                    using var _ = ct.Register(() => tcs.TrySetCanceled(ct));
+                    await tcs.Task.ConfigureAwait(false);
+                    await ExecuteStartupAutoStartAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                await RunSupervisorLoopAsync(ct).ConfigureAwait(false);
+            }, ct);
+        }
+        else if (runAutoStart)
+        {
+            await ExecuteStartupAutoStartAsync(cancellationToken);
+            _supervisorTask = RunSupervisorLoopAsync(ct);
+        }
+        else
+        {
+            _supervisorTask = RunSupervisorLoopAsync(ct);
+        }
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        try { _applicationStartedReg.Dispose(); } catch { }
         if (_supervisorCts != null)
         {
             _supervisorCts.Cancel();
@@ -295,7 +327,17 @@ public sealed partial class PluginManager : IHostedService
             return adopted;
         }
 
-        try { File.Delete(path); } catch { }
+        // 若存在未完结的 switch-request.json（升级观察期内），保留 detached-plugins.json，
+        // 交由 lwt-launcher 在健康检查通过后清理；一旦超时回滚，旧槽位仍可完整接管全部保活插件。
+        var switchInFlight = File.Exists(Path.Combine(ResolveRuntimeDir(), "switch-request.json"));
+        if (!switchInFlight)
+        {
+            try { File.Delete(path); } catch { }
+        }
+        else
+        {
+            _logger?.LogInformation("升级观察期内暂不删除 detached-plugins.json（待 lwt-launcher 健康通过后统一清理）");
+        }
 
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -663,6 +705,10 @@ public sealed partial class PluginManager : IHostedService
                 }
             }
             NotifyPluginStateOrManifestChanged();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _logger?.LogInformation("插件开机自启流程已随宿主停机取消");
         }
         catch (Exception ex)
         {

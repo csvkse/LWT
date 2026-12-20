@@ -1,0 +1,182 @@
+{
+  "manifestVersion": 3,
+  "id": "remote-build",
+  "name": "远程构建中心",
+  "category": "DevOps",
+  "version": "1.0.0",
+  "description": "面向多语言与多远端主机的洁净远程构建插件：通过 Git/忽略规则与敏感文件硬拦截避免源码污染，支持四区隔离（src/cache/out/logs）、Dry-Run 预览、分离执行与进程组取消、SSE 实时日志（Last-Event-ID + 15s 心跳）、异常自动分类脱敏并经 notify-center 告警，默认 remote_only 产物策略；支持 ssh_cli、原生 x/crypto/ssh、宿主受控 RemoteHosts 与 ManagedNode 四种传输后端及可选 AI 根因诊断。",
+  "icon": "🏗️",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "remote-build",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18110,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "remote-build-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "unbuffered",
+          "activityTimeoutSeconds": 1800
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "security": {
+    "allowedCallers": [
+      "mcp",
+      "ui-assistant",
+      "agents-hub",
+      "paseo"
+    ],
+    "hostCapabilities": [
+      "remote-hosts:exec",
+      "managed-nodes:exec",
+      "high-risk:confirm"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "远程构建中心",
+    "icon": "🏗️"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/remote-build/main.go",
+    "targetArtifact": "remote-build",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o remote-build ./cmd/remote-build",
+    "fallbackCommand": "go build -o remote-build ./cmd/remote-build",
+    "artifacts": [
+      "remote-build"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 180,
+    "cleanTargets": [
+      "remote-build"
+    ]
+  },
+  "customActions": [
+    {
+      "action": "capabilities",
+      "label": "环境能力自省",
+      "icon": "🔍"
+    },
+    {
+      "action": "probe-all",
+      "label": "远端主机预检",
+      "icon": "🩺"
+    },
+    {
+      "action": "gc-dryrun",
+      "label": "缓存回收预览",
+      "icon": "🧹"
+    },
+    {
+      "action": "health",
+      "label": "健康自检",
+      "icon": "💓"
+    }
+  ],
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  },
+  "interface": {
+    "services": {
+      "list-projects": {
+        "method": "GET",
+        "path": "/api/projects",
+        "description": "列出所有远程构建项目预设"
+      },
+      "plan-build": {
+        "method": "POST",
+        "path": "/api/builds/plan",
+        "description": "执行 Dry-Run 源码同步预览与敏感文件拦截检查"
+      },
+      "start-build": {
+        "method": "POST",
+        "path": "/api/builds",
+        "description": "异步启动远程构建任务（立即返回 jobId）"
+      },
+      "get-build": {
+        "method": "GET",
+        "path": "/api/builds/{id}",
+        "description": "查询指定构建任务的状态、阶段耗时与异常分类摘要"
+      },
+      "cancel-build": {
+        "method": "POST",
+        "path": "/api/builds/{id}/cancel",
+        "description": "取消指定构建任务并终止远端整个进程组"
+      }
+    }
+  },
+  "resources": {
+    "maxMemoryMb": 256
+  }
+}

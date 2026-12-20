@@ -35,8 +35,33 @@ public sealed class PluginSubpathForwarder(
         ActivityHeadersPropagator = null
     });
 
-    /// <summary>关闭响应缓冲以保留 SSE 与流式响应的实时性。</summary>
-    private static readonly ForwarderRequestConfig RequestConfig = new() { AllowResponseBuffering = false };
+    /// <summary>默认请求配置：关闭响应缓冲以保留 SSE 与流式响应的实时性。</summary>
+    private static readonly ForwarderRequestConfig DefaultRequestConfig = new() { AllowResponseBuffering = false };
+
+    /// <summary>依据路由 <c>transport</c> 契约解析缓冲策略与空闲活动超时（unbuffered 默认 600s，显式配置钳制在 10~3600s）。</summary>
+    public static ForwarderRequestConfig ResolveRequestConfig(LinuxWebTool.Contracts.Features.Plugins.Contracts.IngressTransportConfig? transport)
+    {
+        if (transport is null)
+        {
+            return DefaultRequestConfig;
+        }
+
+        var isUnbuffered = string.Equals(transport.BufferPolicy, "unbuffered", StringComparison.OrdinalIgnoreCase);
+        var timeoutSeconds = transport.ActivityTimeoutSeconds;
+        if (timeoutSeconds <= 0)
+        {
+            return isUnbuffered
+                ? new ForwarderRequestConfig { AllowResponseBuffering = false, ActivityTimeout = TimeSpan.FromSeconds(600) }
+                : DefaultRequestConfig;
+        }
+
+        var clamped = Math.Clamp(timeoutSeconds, 10, 3600);
+        return new ForwarderRequestConfig
+        {
+            AllowResponseBuffering = false,
+            ActivityTimeout = TimeSpan.FromSeconds(clamped)
+        };
+    }
 
     /// <summary>
     /// 转发当前请求到策略声明的上游。
@@ -60,8 +85,9 @@ public sealed class PluginSubpathForwarder(
         Func<HttpContext, Task<bool>>? onUnauthorized = null)
     {
         var transformer = new PluginSubpathProxyTransformer(policy, internalSecret, onUnauthorized);
+        var requestConfig = ResolveRequestConfig(policy.Transport);
 
-        var error = await forwarder.SendAsync(context, policy.Destination, Client, RequestConfig, transformer, ct);
+        var error = await forwarder.SendAsync(context, policy.Destination, Client, requestConfig, transformer, ct);
         if (error == ForwarderError.None)
         {
             return new PluginForwardResult(true, context.Response.StatusCode);

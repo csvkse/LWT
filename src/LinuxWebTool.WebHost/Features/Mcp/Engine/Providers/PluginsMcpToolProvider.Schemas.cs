@@ -165,4 +165,132 @@ public sealed partial class PluginsMcpToolProvider
         }
     }
     """);
+
+    private static readonly JsonElement RemoteBuildHostSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "host_id": { "type": "string", "description": "remote-build 主机 ID" }
+        },
+        "required": ["host_id"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildGcSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "host_id": { "type": "string", "description": "remote-build 主机 ID" },
+            "dry_run": { "type": "boolean", "description": "是否仅预览（默认 true，安全只读）" }
+        },
+        "required": ["host_id"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildProjectSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "project_id": { "type": "string", "description": "remote-build 项目预设 ID" }
+        },
+        "required": ["project_id"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildStartSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "project_id": { "type": "string", "description": "remote-build 项目预设 ID" },
+            "clean_cache": { "type": "boolean", "description": "是否在本次构建前清空远端 cache/ 依赖缓存" },
+            "idempotency_key": { "type": "string", "description": "可选：幂等键，防止 Agent 重试触发重复构建" },
+            "wait_seconds": { "type": "integer", "description": "可选：长轮询等待秒数（1~300），结束时直接返回精简 digest" }
+        },
+        "required": ["project_id"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildStatusSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "job_id": { "type": "string", "description": "remote-build 构建任务 ID" },
+            "compact": { "type": "boolean", "description": "是否返回 token 精简 digest（默认 true）" }
+        },
+        "required": ["job_id"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildJobSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "job_id": { "type": "string", "description": "remote-build 构建任务 ID" }
+        },
+        "required": ["job_id"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildPinSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "job_id": { "type": "string", "description": "remote-build 构建任务 ID" },
+            "pinned": { "type": "boolean", "description": "true 锁定防 GC 清理，false 解除锁定（默认 true）" },
+            "note": { "type": "string", "description": "可选：锁定原因（如正在部署或调试）" }
+        },
+        "required": ["job_id"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildExecArtifactSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "job_id": { "type": "string", "description": "已成功 (Succeeded) 的 remote-build 构建任务 ID" },
+            "command": { "type": "string", "description": "依赖产物执行的一次性命令（可引用 $LWT_ARTIFACT_DIR、$LWT_IMAGE_ID_FILE、$LWT_MANIFEST_PATH）" },
+            "timeout_seconds": { "type": "integer", "description": "超时秒数（1~600，默认 180）" },
+            "idempotency_key": { "type": "string", "description": "可选：幂等键，防止重试重复部署" },
+            "confirm_token": { "type": "string", "description": "高危命令需传入 /api/builds/{id}/exec/prepare 签发的单次确认令牌" }
+        },
+        "required": ["job_id", "command"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildDebugStartSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "job_id": { "type": "string", "description": "已成功 (Succeeded) 的 remote-build 构建任务 ID" },
+            "preset": { "type": "string", "description": "dlv | vsdbg | node | python | custom", "enum": ["dlv", "vsdbg", "node", "python", "custom"] },
+            "remote_port": { "type": "integer", "description": "远端 127.0.0.1 绑定端口（1024~65535）" },
+            "command": { "type": "string", "description": "可选：custom 启动命令（严禁 0.0.0.0）" },
+            "idle_ttl_sec": { "type": "integer", "description": "空闲自动回收秒数（默认 1800）" }
+        },
+        "required": ["job_id"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildDebugStopSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "session_id": { "type": "string", "description": "调试会话 ID" }
+        },
+        "required": ["session_id"]
+    }
+    """);
+
+    private static readonly JsonElement RemoteBuildLogsSchema = Schema("""
+    {
+        "type": "object",
+        "properties": {
+            "job_id": { "type": "string", "description": "remote-build 构建任务 ID" },
+            "after_seq": { "type": "integer", "description": "可选：仅拉取此事件序号之后的增量日志" },
+            "limit": { "type": "integer", "description": "可选：最大返回条数（1~2000，默认 200）" },
+            "errors_only": { "type": "boolean", "description": "可选：仅返回错误/异常/完成事件（省 token）" }
+        },
+        "required": ["job_id"]
+    }
+    """);
 }

@@ -199,7 +199,8 @@ public static class ServiceCollectionExtensions
                 suppressAutoStart,
                 sp.GetRequiredService<LinuxWebTool.Infrastructure.Features.Plugins.Storage.PluginPreferenceStore>(),
                 sp.GetRequiredService<HostCredentialProtector>(),
-                sp.GetRequiredService<LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber>());
+                sp.GetRequiredService<LinuxWebTool.Contracts.Features.Security.Contracts.ISecretScrubber>(),
+                sp.GetService<IHostApplicationLifetime>());
         });
         builder.Services.AddSingleton<LinuxWebTool.Contracts.Features.Plugins.Contracts.IPluginManager>(sp =>
             sp.GetRequiredService<LinuxWebTool.Infrastructure.Features.Plugins.PluginManager>());

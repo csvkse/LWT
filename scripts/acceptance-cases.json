@@ -1416,6 +1416,150 @@
         }
       ],
       "cleanup": []
+    },
+    {
+      "id": "RB-01",
+      "module": "plugins.remote-build",
+      "title": "remote-build 插件健康探针与能力自省（Git + 可选 direct_tar）",
+      "runner": "http-probe",
+      "requiresPlugin": "remote-build",
+      "steps": [
+        {
+          "name": "健康检查返回 ok",
+          "method": "GET",
+          "path": "/plugins/remote-build/health",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "\"ok\""
+        },
+        {
+          "name": "能力自省包含 git 与 4 种传输后端",
+          "method": "GET",
+          "path": "/plugins/remote-build/api/capabilities",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "ssh_native"
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "RB-02",
+      "module": "plugins.remote-build",
+      "title": "remote-build 控制台静态页面与主机/项目 API 可用性",
+      "runner": "http-probe",
+      "requiresPlugin": "remote-build",
+      "steps": [
+        {
+          "name": "控制台首页返回 200",
+          "method": "GET",
+          "path": "/plugins/remote-build/",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "远程构建中心"
+        },
+        {
+          "name": "主机与调试会话列表可读取",
+          "method": "GET",
+          "path": "/plugins/remote-build/api/debug/sessions",
+          "auth": true,
+          "expectStatus": 200
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "RB-03",
+      "module": "plugins.remote-build",
+      "title": "remote-build direct_tar 预演与参数/宿主代理鉴权负例",
+      "runner": "http-probe",
+      "requiresPlugin": "remote-build",
+      "steps": [
+        {
+          "name": "direct_tar 模式 Dry-Run 预演通过（无须 Git）",
+          "method": "POST",
+          "path": "/plugins/remote-build/api/builds/plan",
+          "auth": true,
+          "body": {
+            "project": {
+              "id": "qa-smoke-dt-plan",
+              "name": "QA DirectTar Plan",
+              "hostId": "qa-smoke-host",
+              "sourceMode": "direct_tar",
+              "buildCommand": "echo ok"
+            }
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"canProceed\":true",
+            "direct_tar_upload",
+            "\"artifactPolicy\":\"remote_only\""
+          ]
+        },
+        {
+          "name": "负例：git_remote 缺少 gitRepoUrl/localSourceDir 必须返回 400",
+          "method": "POST",
+          "path": "/plugins/remote-build/api/projects",
+          "auth": true,
+          "body": {
+            "id": "qa-smoke-invalid-git",
+            "name": "QA Invalid Git",
+            "hostId": "qa-smoke-host",
+            "sourceMode": "git_remote",
+            "buildCommand": "echo ok"
+          },
+          "expectStatus": 400
+        },
+        {
+          "name": "负例：未授权调用 PluginHostBroker 必须返回 403",
+          "method": "GET",
+          "path": "/api/PluginHostBroker/RemoteHosts",
+          "auth": false,
+          "expectStatus": 403
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "RB-04",
+      "module": "plugins.remote-build",
+      "title": "remote-build 13 个 MCP 工具已注册可发现",
+      "runner": "http-probe",
+      "requiresPlugin": "remote-build",
+      "steps": [
+        {
+          "name": "MCP tools/list 包含全部 13 个 remote_build_* 工具",
+          "method": "POST",
+          "path": "/mcp",
+          "auth": true,
+          "headers": {
+            "Accept": "application/json, text/event-stream"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": "rb-04",
+            "method": "tools/list",
+            "params": {}
+          },
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "remote_build_list_projects",
+            "remote_build_list_hosts",
+            "remote_build_probe_host",
+            "remote_build_gc",
+            "remote_build_plan",
+            "remote_build_start",
+            "remote_build_status",
+            "remote_build_logs",
+            "remote_build_cancel",
+            "remote_build_pin",
+            "remote_build_exec_artifact",
+            "remote_build_debug_start",
+            "remote_build_debug_stop"
+          ]
+        }
+      ],
+      "cleanup": []
     }
   ]
 }

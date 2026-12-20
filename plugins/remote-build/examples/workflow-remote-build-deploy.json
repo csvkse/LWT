@@ -1,0 +1,46 @@
+{
+  "name": "远程构建并告警/部署示例工作流",
+  "description": "通过 remote-build 插件异步启动远程构建，完成后依据结果通知 notify-center",
+  "stages": [
+    {
+      "name": "Preflight",
+      "steps": [
+        {
+          "name": "ProbeRemoteHosts",
+          "activityType": "extension",
+          "failurePolicy": "PauseOnFailure",
+          "parameters": {
+            "pluginId": "remote-build",
+            "action": "probe-all"
+          }
+        }
+      ]
+    },
+    {
+      "name": "BuildAndNotify",
+      "steps": [
+        {
+          "name": "TriggerRemoteBuild",
+          "activityType": "worker",
+          "failurePolicy": "Fail",
+          "parameters": {
+            "pluginId": "remote-build",
+            "path": "/api/builds",
+            "method": "POST",
+            "body": "{\"projectId\":\"your-project-id\",\"triggeredBy\":\"workflow\",\"waitSeconds\":180}"
+          }
+        },
+        {
+          "name": "NotifyBuildFinished",
+          "activityType": "notify",
+          "parameters": {
+            "title": "远程构建工作流完成",
+            "body": "请在 LWT 远程构建中心查看构建 digest、日志与产物状态。",
+            "severity": "info",
+            "tags": "remote-build,workflow"
+          }
+        }
+      ]
+    }
+  ]
+}

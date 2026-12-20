@@ -83,6 +83,7 @@
       "paseo",
       "proxy-browser",
       "remote-browser",
+      "remote-build",
       "ssh-access-guard",
       "tool-manager",
       "ui-assistant",

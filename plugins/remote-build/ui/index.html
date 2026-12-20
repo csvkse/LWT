@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>远程构建中心 - LinuxWebTool</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="brand">
+        <span class="icon">🏗️</span>
+        <div>
+          <h1>远程构建中心</h1>
+          <div class="sub">洁净源码同步 · 四区隔离（src/cache/out/logs）· 默认 remote_only 产物策略 · 异常脱敏告警</div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="btnRefresh">↻ 刷新</button>
+        <button class="btn" id="btnCaps">🔍 环境能力</button>
+        <button class="btn btn-primary" id="btnQuickBuild">▶ 快速构建</button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview">总览与任务</button>
+      <button class="tab" data-tab="console">实时控制台</button>
+      <button class="tab" data-tab="projects">项目预设</button>
+      <button class="tab" data-tab="hosts">远端主机</button>
+    </nav>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- 总览与任务 -->
+    <section id="tab-overview" class="tab-panel">
+      <div class="stats-grid">
+        <div class="card">
+          <div class="card-label">活跃 / 排队构建</div>
+          <div class="card-value text-cyan" id="statActive">0</div>
+          <div class="card-foot" id="statActiveFoot">分离式执行（重启不丢任务）</div>
+        </div>
+        <div class="card">
+          <div class="card-label">近期成功率</div>
+          <div class="card-value text-green" id="statSuccessRate">—</div>
+          <div class="card-foot" id="statSuccessFoot">0 次历史记录</div>
+        </div>
+        <div class="card">
+          <div class="card-label">已配置项目 / 主机</div>
+          <div class="card-value" id="statEntities">0 / 0</div>
+          <div class="card-foot">默认产物保留在远程</div>
+        </div>
+        <div class="card">
+          <div class="card-label">异常告警 / 宿主代理</div>
+          <div class="card-value text-amber" id="statInterop">—</div>
+          <div class="card-foot" id="statInteropFoot">notify-center / host-broker</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-head">
+          <h2>构建任务记录</h2>
+          <span class="sub">点击任意任务进入实时 SSE 控制台与异常报告</span>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>任务 ID</th>
+                <th>项目 / 主机</th>
+                <th>状态 / 阶段</th>
+                <th>Commit / 文件</th>
+                <th>耗时</th>
+                <th>异常分类</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="jobsTbody">
+              <tr><td colspan="7" class="empty">暂无构建记录，先在「远端主机」与「项目预设」中配置后发起构建。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 实时控制台 -->
+    <section id="tab-console" class="tab-panel hidden">
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <h2 id="consoleTitle">未选择构建任务</h2>
+            <div class="sub" id="consoleMeta">选择总览中的任务以连接 SSE 日志流（Last-Event-ID 断点续看 + 15s 心跳）</div>
+          </div>
+          <div class="actions">
+            <button class="btn btn-sm" id="btnPin" disabled>📌 锁定产物</button>
+            <button class="btn btn-sm" id="btnDiagnose" disabled>🤖 AI 根因诊断</button>
+            <button class="btn btn-sm" id="btnRerun" disabled>↻ 重跑</button>
+            <button class="btn btn-sm btn-danger" id="btnCancel" disabled>■ 取消构建</button>
+          </div>
+        </div>
+
+        <div class="phase-bar" id="phaseBar"></div>
+        <div class="progress"><div class="progress-fill" id="consoleProgress"></div></div>
+        <div class="console-stats" id="consoleStats"></div>
+
+        <div id="anomalyBox" class="banner hidden"></div>
+        <div id="diagnosisBox" class="banner banner-info hidden"></div>
+
+        <pre class="terminal" id="consoleLog">等待选择任务...</pre>
+
+        <div class="artifacts-box" id="artifactsBox">
+          <div class="panel-head">
+            <h3>构建产物</h3>
+            <span class="sub" id="artifactsMeta">默认 remote_only（不回写本地源码树）</span>
+          </div>
+          <div id="artifactsList" class="sub">暂无产物</div>
+          <form id="artifactExecForm" class="form" style="margin-top:10px">
+            <div class="row-2">
+              <input name="command" placeholder='依赖产物执行命令，如 ls -la "$LWT_ARTIFACT_DIR"' />
+              <div class="actions">
+                <button type="submit" class="btn btn-sm btn-primary" id="btnExecArtifact" disabled>⚡ 执行产物命令</button>
+                <select id="debugPreset" class="btn btn-sm">
+                  <option value="dlv">dlv (2345)</option>
+                  <option value="node">node (9229)</option>
+                  <option value="python">python (5678)</option>
+                  <option value="vsdbg">vsdbg (4711)</option>
+                </select>
+                <button type="button" class="btn btn-sm" id="btnStartDebug" disabled>🐞 启动调试</button>
+              </div>
+            </div>
+          </form>
+          <div id="debugSessionsBox" class="sub" style="margin-top:8px"></div>
+          <div id="execHistoryBox" class="sub" style="margin-top:8px"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 项目预设 -->
+    <section id="tab-projects" class="tab-panel hidden">
+      <div class="grid-2">
+        <div class="card">
+          <div class="panel-head">
+            <h2>新增 / 编辑构建项目</h2>
+          </div>
+          <form id="projectForm" class="form">
+            <input type="hidden" name="id" />
+            <div class="row-2">
+              <label>项目名称<input name="name" required placeholder="例如：LWT 后端 AOT" /></label>
+              <label>远端构建主机<select name="hostId" id="projHostSelect" required></select></label>
+            </div>
+            <div class="row-2">
+              <label>源码同步模式（推荐 Git；无 Git 可选 direct_tar）
+                <select name="sourceMode" id="projSourceMode">
+                  <option value="git_remote">git_remote（远端直拉 Git 仓库，零 LWT 带宽）</option>
+                  <option value="git_patch">git_patch（Git 基准 + WIP 二进制补丁，Agent 推荐）</option>
+                  <option value="git_bundle">git_bundle（本地 Git 仓库打包流，无需外部 Git 服务器）</option>
+                  <option value="direct_tar">direct_tar（非 Git 单向过滤打包上传，原子替换 src）</option>
+                </select>
+              </label>
+              <label>Git 分支 / Tag / Commit（可选）<input name="gitRef" placeholder="main / HEAD" /></label>
+            </div>
+            <div class="row-2">
+              <label>Git 仓库地址 (gitRepoUrl)<input name="gitRepoUrl" placeholder="https://github.com/org/repo.git" /></label>
+              <label>Git 认证环境变量名（SharedEnvProfiles v2）<input name="gitAuthEnvKey" placeholder="GIT_TOKEN" /></label>
+            </div>
+            <label>本地源码目录路径（git_bundle / direct_tar 服务端直读时必填）<input name="localSourceDir" placeholder="/data/lwt/works/..." /></label>
+            <label>构建命令 (buildCommand)<textarea name="buildCommand" rows="2" required placeholder="go build -o out/app ./cmd/app"></textarea></label>
+            <label>测试命令 (可选)<input name="testCommand" placeholder="go test ./..." /></label>
+            <div class="row-2">
+              <label>缓存预设
+                <select name="cachePreset">
+                  <option value="none">none（无预设）</option>
+                  <option value="dotnet">dotnet（NuGet / CLI 缓存）</option>
+                  <option value="go">go（GOCACHE / GOMODCACHE）</option>
+                  <option value="node">node（npm / pnpm / yarn）</option>
+                  <option value="python">python（pip / uv）</option>
+                  <option value="rust">rust（CARGO_HOME）</option>
+                  <option value="docker_buildkit">docker_buildkit</option>
+                </select>
+              </label>
+              <label>产物策略（默认仅远程）
+                <select name="artifactPolicy">
+                  <option value="remote_only" selected>remote_only（仅保留远程）</option>
+                  <option value="isolated_dir">isolated_dir（拉至独立隔离目录）</option>
+                  <option value="verify_only">verify_only（仅校验编译/测试）</option>
+                </select>
+              </label>
+            </div>
+            <div class="row-2">
+              <label>产物匹配路径（逗号分隔）<input name="artifactPaths" placeholder="out/*,dist/*.tar.gz" /></label>
+              <label>额外排除规则（逗号分隔）<input name="extraExcludes" placeholder="*.log,tmp/" /></label>
+            </div>
+            <div class="checks">
+              <label class="chk"><input type="checkbox" name="includeGitDir" />携带 .git</label>
+              <label class="chk"><input type="checkbox" name="gitShallow" />浅克隆 (--depth 1)</label>
+              <label class="chk"><input type="checkbox" name="respectDockerIgnore" />Docker 同步复用 .dockerignore</label>
+              <label class="chk"><input type="checkbox" name="notifyOnFailure" checked />失败自动告警</label>
+              <label class="chk"><input type="checkbox" name="notifyOnRecovery" checked />恢复通知</label>
+              <label class="chk"><input type="checkbox" name="notifyOnRegression" />耗时回退告警</label>
+              <label class="chk"><input type="checkbox" name="watchEnabled" />文件变更自动触发</label>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn" id="btnPlanPreview">👁 Dry-Run 预览</button>
+              <button type="submit" class="btn btn-primary">💾 保存项目</button>
+              <button type="button" class="btn" id="btnProjReset">重置</button>
+            </div>
+          </form>
+          <div id="planPreviewBox" class="banner banner-info hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="panel-head"><h2>已配置项目</h2></div>
+          <div id="projectsList" class="list-stack"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 远端主机 -->
+    <section id="tab-hosts" class="tab-panel hidden">
+      <div class="grid-2">
+        <div class="card">
+          <div class="panel-head"><h2>新增 / 编辑远端主机</h2></div>
+          <form id="hostForm" class="form">
+            <input type="hidden" name="id" />
+            <div class="row-2">
+              <label>名称<input name="name" required placeholder="例如：BuildBox-Linux" /></label>
+              <label>传输后端
+                <select name="backend" id="hostBackend">
+                  <option value="ssh_cli">ssh_cli（系统 OpenSSH，零依赖）</option>
+                  <option value="ssh_native">ssh_native（纯 Go SSH，支持密码/指纹固定）</option>
+                  <option value="host_broker">host_broker（复用宿主 RemoteHosts，不接触私钥）</option>
+                  <option value="managed_node">managed_node（LWT 托管节点）</option>
+                </select>
+              </label>
+            </div>
+
+            <div id="sshFields">
+              <div class="row-3">
+                <label>地址<input name="host" placeholder="192.0.2.10" /></label>
+                <label>端口<input name="port" type="number" value="22" /></label>
+                <label>用户<input name="user" value="builder" /></label>
+              </div>
+              <div class="row-2">
+                <label>认证方式
+                  <select name="authType">
+                    <option value="key">key（私钥）</option>
+                    <option value="password">password（密码，需 ssh_native）</option>
+                    <option value="agent">agent（SSH Agent）</option>
+                  </select>
+                </label>
+                <label>私钥路径（可选）<input name="keyPath" placeholder="/root/.ssh/id_ed25519" /></label>
+              </div>
+              <div class="row-2">
+                <label>写入密码 / Passphrase / PEM（AES-GCM 加密）<input name="secret" type="password" autocomplete="new-password" placeholder="留空则保持不变" /></label>
+                <label>环境变量凭据名（SharedEnvProfiles v2）<input name="credentialEnvKey" placeholder="BUILD_HOST_KEY" /></label>
+              </div>
+            </div>
+
+            <div id="brokerRemoteFields" class="hidden">
+              <label>选择宿主托管 RemoteHost<select name="remoteHostId" id="brokerRemoteSelect"></select></label>
+            </div>
+            <div id="brokerNodeFields" class="hidden">
+              <label>选择 LWT 托管节点<select name="managedNodeId" id="brokerNodeSelect"></select></label>
+            </div>
+
+            <div class="row-3">
+              <label>远端构建根目录<input name="remoteBaseDir" value="/var/lib/lwt-build" required /></label>
+              <label>最低磁盘余量 (MB)<input name="minFreeDiskMB" type="number" value="2048" /></label>
+              <label>保留最近任务数<input name="keepLastN" type="number" value="5" /></label>
+            </div>
+            <div class="checks">
+              <label class="chk"><input type="checkbox" name="dockerGcEnabled" />启用 BuildKit 缓存回收 (GC)</label>
+              <label class="chk"><input type="checkbox" name="dockerPruneDangling" />同时清理虚悬镜像 (dangling)</label>
+            </div>
+            <label>BuildKit 缓存保留上限 (MB)<input name="dockerKeepStorageMB" type="number" value="4096" /></label>
+            <div class="actions">
+              <button type="submit" class="btn btn-primary">💾 保存主机</button>
+              <button type="button" class="btn" id="btnHostReset">重置</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="panel-head"><h2>主机列表</h2></div>
+          <div id="hostsList" class="list-stack"></div>
+          <div id="probeResultBox" class="banner banner-info hidden"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
