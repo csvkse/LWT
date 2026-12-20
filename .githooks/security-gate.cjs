@@ -66,7 +66,47 @@ function isSafeIPv4(ip) {
   if (a === 169 && b === 254) return true; // RFC 3927 Link-Local
   if (a === 198 && (b === 18 || b === 19)) return true; // RFC 2544 Benchmark
   if (a === 100 && b >= 64 && b <= 127) return true; // RFC 6598 CGNAT / Shared Address Space
-  if (ip === '8.8.8.8' || ip === '8.8.4.4' || ip === '1.1.1.1' || ip === '1.2.3.4') return true; // Public DNS / Test Stubs
+  if (
+    ip === '8.8.8.8' || ip === '8.8.4.4' || ip === '1.1.1.1' || ip === '1.0.0.1' ||
+    ip === '223.5.5.5' || ip === '223.6.6.6' || ip === '119.29.29.29' || ip === '114.114.114.114' ||
+    ip === '1.2.3.4'
+  ) return true; // Public DNS / Test Stubs
+  return false;
+}
+
+// 私有局域网 IPv4 检测 (10/8, 172.16/12, 192.168/16；不含 RFC 5737 示例网段与回环)
+function isPrivateLanIPv4(ip) {
+  const parts = ip.split('.').map(p => parseInt(p, 10));
+  if (parts.length !== 4 || parts.some(p => isNaN(p) || p < 0 || p > 255)) return false;
+  const [a, b] = parts;
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+// MAC 地址合规性校验 (允许全零/广播/RFC 7042 示例地址/显式顺序占位符)
+function isSafeMAC(raw) {
+  const ml = String(raw || '').toLowerCase().replace(/-/g, ':');
+  if (
+    ml === '00:00:00:00:00:00' ||
+    ml === 'ff:ff:ff:ff:ff:ff' ||
+    ml === 'aa:bb:cc:dd:ee:ff' ||
+    ml === '00:11:22:33:44:55' ||
+    ml === '11:22:33:44:55:66'
+  ) {
+    return true;
+  }
+  // RFC 7042 文档与保留示例前缀
+  if (ml.startsWith('00:53:00:') || ml.startsWith('02:00:5e:') || ml.startsWith('01:00:5e:')) {
+    return true;
+  }
+  return false;
+}
+
+// 公网 IPv6 合规性校验 (仅拦截 2000::/3 全球单播，放行 RFC 3849 文档前缀及 SSRF 测试向量)
+function isSafeIPv6(raw) {
+  const v = String(raw || '').toLowerCase();
+  if (v.startsWith('2001:db8:') || v.startsWith('2001:0db8:')) return true;
+  if (v.startsWith('2001:2::') || v.startsWith('2001:0000:') || v.startsWith('2002:7f00:')) return true;
+  if (v.startsWith('fe80:') || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('ff') || v === '::1') return true;
   return false;
 }
 
@@ -289,7 +329,7 @@ const RULES = [
     name: '公网真实 IPv4 与非标动态域名防泄露',
     description: '校验网络地址上下文中的 IPv4 (须符合 RFC 5737 测试保留或 RFC 1918 私网) 与非标动态域名',
     evaluate(line) {
-      const isNetContext = /(?:https?:\/\/|tcp:\/\/|udp:\/\/|\bhost\s*[:=]|\bip\s*[:=]|\bserver\s*[:=]|\bpeer\s*[:=])/i.test(line);
+      const isNetContext = /(?:https?:\/\/|tcp:\/\/|udp:\/\/|\bhost\s*[:=]|\bip\s*[:=]|\bserver\s*[:=]|\bpeer\s*[:=]|\bproxyurl\s*[:=]|\bproxy_url\s*[:=]|\bendpoint\s*[:=]|\btarget\s*[:=]|\bgateway\s*[:=]|\blisten\s*[:=]|\bbind\s*[:=]|\baddr(?:ess)?\s*[:=]|\bdns\s*[:=]|\bbase_?url\s*[:=]|\bvalue\s*=)/i.test(line);
       if (!isNetContext) return null;
       if (MOCK_LEXICON.test(line)) return null;
 
@@ -307,6 +347,80 @@ const RULES = [
         const domain = m[1];
         if (domain.includes('example.com') || domain.includes('public.easytier.top') || domain.includes('ghfast.top')) continue;
         return { match: domain, message: `检测到疑似未脱敏的私有动态域名: ${domain} (请改用 example.com 或 easytier-peer.example.com)` };
+      }
+      return null;
+    }
+  },
+  {
+    id: 'SEC-MAC-ADDRESS',
+    name: '真实 MAC 地址防泄露',
+    description: '公开仓库禁止硬编码真实局域网/设备 MAC，请改用 RFC 7042 示例前缀 (00:53:00:*:*:* / 02:00:5e:*:*:*)',
+    evaluate(line) {
+      if (line.includes('security-gate: allow-mac')) return null;
+      // 冒号分隔 MAC 全量检测
+      const colonRe = /\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b/g;
+      let m;
+      while ((m = colonRe.exec(line)) !== null) {
+        const mac = m[0];
+        if (!isSafeMAC(mac)) {
+          return { match: mac, message: `检测到疑似真实 MAC 地址: ${mac} (请改用 00:53:00:00:00:01 或 02:00:5e:10:00:01)` };
+        }
+      }
+      // 连字符分隔 MAC 仅在 MAC/网卡上下文中检测，避免误伤 PE 头等十六进制字节序列
+      if (/(?:\bmac\b|hwaddr|ether|lladdr|bssid)/i.test(line)) {
+        const hyphenRe = /\b(?:[0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2}\b/g;
+        while ((m = hyphenRe.exec(line)) !== null) {
+          const mac = m[0];
+          if (!isSafeMAC(mac)) {
+            return { match: mac, message: `检测到疑似真实连字符 MAC 地址: ${mac} (请改用 00:53:00:00:00:01 或 02:00:5e:10:00:01)` };
+          }
+        }
+      }
+      return null;
+    }
+  },
+  {
+    id: 'SEC-PUBLIC-IPV6',
+    name: '公网真实 IPv6 地址防泄露',
+    description: '拦截 2000::/3 全球单播 IPv6 地址，请改用 RFC 3849 文档前缀 2001:db8::/32',
+    evaluate(line) {
+      if (line.includes('security-gate: allow-ipv6')) return null;
+      // 使用负向后行断言避免把 ULA/fe80 地址（如 fd42:...:2d84:...）的后半段误判为公网 IPv6
+      const v6Re = /(?<![0-9a-fA-F:])(?:2[0-9a-fA-F]{3}|3[0-9a-fA-F]{3}):[0-9a-fA-F:]{3,}\b/g;
+      let m;
+      while ((m = v6Re.exec(line)) !== null) {
+        const ip = m[0];
+        if (!ip.includes('::') && ip.split(':').length < 4) continue;
+        if (!isSafeIPv6(ip)) {
+          return { match: ip, message: `检测到疑似真实公网 IPv6 地址: ${ip} (请改用 RFC 3849 示例前缀 2001:db8::1)` };
+        }
+      }
+      return null;
+    }
+  },
+  {
+    id: 'SEC-LAN-IPV4-STAGED',
+    name: '新增私有局域网 IPv4 防硬编码（暂存区增量）',
+    description: '仅在 --staged 新增行上拦截硬编码真实私网 IPv4（10/8、172.16/12、192.168/16），避免污染公开代码与测试',
+    stagedOnly: true,
+    evaluate(line, ctx = {}) {
+      if (!ctx.isStaged) return null;
+      if (line.includes('security-gate: allow-lan-ip')) return null;
+      const normPath = String(ctx.filePath || '').replace(/\\/g, '/');
+      if (normPath === 'AGENTS.md' || normPath.startsWith('scripts/deploy-') || normPath.startsWith('docs/archive/')) {
+        return null;
+      }
+      const isNetContext = /(?:https?:\/\/|tcp:\/\/|udp:\/\/|socks5h?:\/\/|\bhost\s*[:=]|\bip\s*[:=]|\bserver\s*[:=]|\bpeer\s*[:=]|\bproxyurl\s*[:=]|\bproxy_url\s*[:=]|\bendpoint\s*[:=]|\btarget\s*[:=]|\bgateway\s*[:=]|\blisten\s*[:=]|\bbind\s*[:=]|\baddr(?:ess)?\s*[:=]|\bdns\s*[:=]|\bbase_?url\s*[:=]|\bvalue\s*=)/i.test(line);
+      if (!isNetContext) return null;
+      const ipRe = /\b([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\b/g;
+      let m;
+      while ((m = ipRe.exec(line)) !== null) {
+        const ip = m[1];
+        // 允许通配监听 0.0.0.0 或常用标准示例子网，重点拦截具体主机硬编码（保留 192.168.1.0/24 CIDR 示例）
+        if (line.includes(ip + '/')) continue;
+        if (isPrivateLanIPv4(ip)) {
+          return { match: ip, message: `新增代码中检测到硬编码私网 IPv4: ${ip} (公开仓库建议改用 RFC 5737 示例 IP 如 192.0.2.1，若确需保留请加注释 security-gate: allow-lan-ip)` };
+        }
       }
       return null;
     }
@@ -382,7 +496,8 @@ function runSecurityGate() {
 
   function checkLine(normPath, lineNo, content) {
     for (const rule of RULES) {
-      const result = rule.evaluate(content);
+      if (rule.stagedOnly && !isStaged) continue;
+      const result = rule.evaluate(content, { isStaged, filePath: normPath });
       if (result) {
         // 检查基线豁免
         const isExempt = (baseline.exemptions || []).some((ex, exIdx) => {
@@ -478,4 +593,14 @@ function runSecurityGate() {
   process.exit(0);
 }
 
-runSecurityGate();
+if (require.main === module) {
+  runSecurityGate();
+} else {
+  module.exports = {
+    RULES,
+    isSafeIPv4,
+    isPrivateLanIPv4,
+    isSafeMAC,
+    isSafeIPv6
+  };
+}

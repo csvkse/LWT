@@ -26,6 +26,46 @@
       "file": "plugins/ai-gateway/internal/ssrf/ssrf_test.go",
       "rule": "SEC-UNMASKED-NETWORK-ADDRESS",
       "reason": "SSRF 防护测试组播保留地址 (RFC 5771 224.0.0.1)"
+    },
+    {
+      "file": "docs/archive/2026-11/lxc-advanced-network-and-dynamic-resource-tuning-plan.md",
+      "rule": "SEC-MAC-ADDRESS",
+      "reason": "存量归档历史设计文档示例 MAC，新提交严禁新增真实 MAC"
+    },
+    {
+      "file": "docs/archive/2026-11/lxc-container-network-ip-duplicate-analysis-and-solution.md",
+      "rule": "SEC-MAC-ADDRESS",
+      "reason": "存量归档历史排障文档示例 MAC，新提交严禁新增真实 MAC"
+    },
+    {
+      "file": "plugins/lxc-manager/internal/driver/hardware.go",
+      "rule": "SEC-MAC-ADDRESS",
+      "reason": "存量占位示例 MAC (52:54:00:12:34:56)"
+    },
+    {
+      "file": "plugins/lxc-manager/internal/incus/discovery_test.go",
+      "rule": "SEC-MAC-ADDRESS",
+      "reason": "存量单元测试夹具 MAC"
+    },
+    {
+      "file": "plugins/lxc-manager/internal/terminal/session.go",
+      "rule": "SEC-MAC-ADDRESS",
+      "reason": "存量注释/模拟输出示例 MAC"
+    },
+    {
+      "file": "tests/LinuxWebTool.UnitTests/ServicesP2DiskAndNetworkTests.cs",
+      "rule": "SEC-MAC-ADDRESS",
+      "reason": "存量单元测试夹具 MAC (52:54:00:12:34:56 / aa:bb:cc)"
+    },
+    {
+      "file": "tests/LinuxWebTool.UnitTests/AgentModeUnitTests.cs",
+      "rule": "SEC-PUBLIC-IPV6",
+      "reason": "存量 CIDR 负向测试向量 (2001:db9::1)"
+    },
+    {
+      "file": "plugins/proxy-browser/tests/optimizations.test.cjs",
+      "rule": "SEC-UNMASKED-NETWORK-ADDRESS",
+      "reason": "存量代理 SSRF/DNS 单元测试示例 IP"
     }
   ]
 }

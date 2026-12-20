@@ -2212,6 +2212,9 @@ public class ArchitectureTests
         Assert.Contains("SEC-ENTROPY-HEX", gateContent);
         Assert.Contains("SEC-PSEUDO-MASKING", gateContent);
         Assert.Contains("SEC-UNMASKED-NETWORK-ADDRESS", gateContent);
+        Assert.Contains("SEC-MAC-ADDRESS", gateContent);
+        Assert.Contains("SEC-PUBLIC-IPV6", gateContent);
+        Assert.Contains("SEC-LAN-IPV4-STAGED", gateContent);
 
         // 3. 验证 .gitignore 强制隔离敏感目录 docs_secret/ 与 env/
         var gitignoreFile = Path.Combine(RepoRoot, ".gitignore");
