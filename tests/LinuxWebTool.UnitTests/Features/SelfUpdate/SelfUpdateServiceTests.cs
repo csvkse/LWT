@@ -330,6 +330,37 @@ public sealed class SelfUpdateServiceTests
         Assert.Equal(0, tracker.ActiveCount);
     }
 
+    [Fact]
+    public async Task GetStatus_HidesStaleRollbackReason_WhenNewerSlotIsActive()
+    {
+        var ctx = CreateContext();
+        try
+        {
+            var runtimeDir = Path.Combine(ctx.Root, "runtime");
+            Directory.CreateDirectory(runtimeDir);
+            File.WriteAllText(
+                Path.Combine(runtimeDir, "state.json"),
+                "{\"status\":\"active\",\"activeSlotId\":\"slot-new\"}");
+            File.WriteAllText(
+                Path.Combine(runtimeDir, "rollback-reason.json"),
+                "{\"reason\":\"old timeout\",\"activeSlotId\":\"slot-old\",\"failedSlotId\":\"slot-bad\",\"timeUtc\":\"2026-12-19T00:00:00Z\"}");
+
+            var staleStatus = await ctx.Service.GetStatusAsync();
+            Assert.Null(staleStatus.LastRollbackReason);
+
+            // 若当前运行槽位就是发生回滚的目标槽位，则继续保留原因便于排障
+            File.WriteAllText(
+                Path.Combine(runtimeDir, "state.json"),
+                "{\"status\":\"active\",\"activeSlotId\":\"slot-old\"}");
+            var matchingStatus = await ctx.Service.GetStatusAsync();
+            Assert.Equal("old timeout", matchingStatus.LastRollbackReason);
+        }
+        finally
+        {
+            ctx.Dispose();
+        }
+    }
+
     // ---------- 测试基础设施 ----------
 
     private static TestContext CreateContext(FakeWorkloads? workloads = null, IGitHubReleaseUpdateClient? releaseClient = null, TimeProvider? timeProvider = null)

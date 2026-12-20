@@ -335,6 +335,7 @@ type launcher struct {
 	errOut        io.Writer
 	sigCh         chan os.Signal
 	httpClient    *http.Client
+	reaper        *childReaper
 }
 
 func parseDefaultArgs(args []string) []string {
@@ -748,7 +749,7 @@ func (l *launcher) recordActivation(target launchTarget) {
 
 // ---------- process supervision ----------
 
-func (l *launcher) start(target launchTarget) (*exec.Cmd, <-chan error, error) {
+func (l *launcher) start(target launchTarget) (*exec.Cmd, <-chan childExit, error) {
 	cmd := exec.Command(target.command, target.args...)
 	if target.dir != "" {
 		cmd.Dir = target.dir
@@ -757,11 +758,32 @@ func (l *launcher) start(target launchTarget) (*exec.Cmd, <-chan error, error) {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = l.out
 	cmd.Stderr = l.errOut
+	if l.reaper != nil {
+		// Hold reaper lock across Start+register so SIGCHLD cannot reap the child
+		// before its PID is registered as the supervised waiter.
+		l.reaper.lockStart()
+		if err := cmd.Start(); err != nil {
+			l.reaper.unlockStart()
+			return nil, nil, err
+		}
+		waitCh := l.reaper.registerLocked(cmd.Process.Pid)
+		l.reaper.unlockStart()
+		done := make(chan childExit, 1)
+		go func() {
+			res := <-waitCh
+			_ = cmd.Process.Release()
+			done <- res
+		}()
+		return cmd, done, nil
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	done := make(chan childExit, 1)
+	go func() {
+		err := cmd.Wait()
+		done <- childExit{code: exitCodeOf(err), err: err}
+	}()
 	return cmd, done, nil
 }
 
@@ -789,7 +811,7 @@ func (l *launcher) forwardSignal(cmd *exec.Cmd, sig os.Signal) {
 }
 
 // stopChild asks the child to exit, then kills it after a short grace period.
-func (l *launcher) stopChild(cmd *exec.Cmd, done <-chan error) {
+func (l *launcher) stopChild(cmd *exec.Cmd, done <-chan childExit) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
@@ -846,8 +868,8 @@ func (l *launcher) runSimple(target launchTarget) int {
 		case sig := <-l.sigCh:
 			shutdown = true
 			l.forwardSignal(cmd, sig)
-		case err := <-done:
-			code := exitCodeOf(err)
+		case res := <-done:
+			code := res.code
 			if shutdown {
 				l.logf("forwarded signal; exiting with code %d without rollback", code)
 			}
@@ -887,9 +909,9 @@ func (l *launcher) supervise(target launchTarget, watchdog bool) int {
 				shutdown = true
 				l.forwardSignal(cmd, sig)
 
-			case err := <-done:
+			case res := <-done:
 				ticker.Stop()
-				code := exitCodeOf(err)
+				code := res.code
 				if shutdown {
 					l.logf("forwarded signal; child exited with code %d (no rollback)", code)
 					return code
@@ -979,6 +1001,15 @@ func runLauncher(args []string, stdout, stderr io.Writer) int {
 
 	signal.Notify(l.sigCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(l.sigCh)
+
+	if os.Getpid() == 1 {
+		l.reaper = newChildReaper()
+		if l.reaper != nil {
+			l.reaper.start()
+			defer l.reaper.stop()
+			l.logf("running as PID 1; SIGCHLD orphan zombie reaper enabled")
+		}
+	}
 
 	if cfg.ignoreOverride {
 		l.logf("LWT_IGNORE_RUNTIME_OVERRIDE is set; running image default command")

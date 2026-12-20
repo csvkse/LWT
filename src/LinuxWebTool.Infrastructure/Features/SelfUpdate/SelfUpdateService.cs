@@ -108,7 +108,7 @@ public sealed partial class SelfUpdateService : ISelfUpdateService, IDisposable
             CurrentSlotId = currentSlotId,
             PreviousSlotId = previousSlotId,
             HotFrontendSlotId = hotSlotId,
-            LastRollbackReason = state.RollbackReason ?? ReadRollbackReason(),
+            LastRollbackReason = state.RollbackReason ?? ReadRollbackReason(currentSlotId, status),
             LastActivatedAtUtc = state.LastActivatedAtUtc,
             LastError = state.LastError,
         };
@@ -332,10 +332,21 @@ public sealed partial class SelfUpdateService : ISelfUpdateService, IDisposable
         WriteJson(PendingPath, pending, SelfUpdateJsonContext.Default.PendingUpdatePlan);
     }
 
-    private string? ReadRollbackReason()
+    private string? ReadRollbackReason(string? currentSlotId, string? status)
     {
         var record = ReadJson(Path.Combine(_runtimeDir, "rollback-reason.json"), SelfUpdateJsonContext.Default.SelfUpdateRollbackRecord);
-        return record?.Reason;
+        if (record is null || string.IsNullOrWhiteSpace(record.Reason))
+        {
+            return null;
+        }
+        // 若后续已成功切换并稳定运行在新的槽位上，不再透出历史旧槽位的回滚原因，避免排障误导。
+        var isActiveHealthy = string.Equals(status, "active", StringComparison.OrdinalIgnoreCase);
+        if (isActiveHealthy && !string.IsNullOrWhiteSpace(currentSlotId)
+            && !string.Equals(record.ActiveSlotId, currentSlotId, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        return record.Reason;
     }
 
     private UpdateManifest? ReadSlotManifest(string slotId)
