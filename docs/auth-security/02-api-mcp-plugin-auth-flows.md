@@ -1,6 +1,6 @@
-# 02. Web / API / MCP / 插件网关处理流程与架构设计模式
+# 02. Web / API / OAuth / MCP / 插件网关处理流程与架构设计模式
 
-> 本文档提炼统一认证授权体系中的**核心领域模型、5 条端到端处理流程**以及**高并发/高安全工程实现技巧**，供后续项目直接参照或按需裁剪。
+> 本文档提炼统一认证授权体系中的**核心领域模型、7 条端到端处理流程**以及**高并发/高安全/跨平台工程实现技巧**，供单租户与多用户 OAuth/OIDC 项目直接参照或按需裁剪。
 
 ---
 
@@ -183,13 +183,92 @@ sequenceDiagram
 
 ---
 
-## 7. 高并发与高安全底层实现技巧速查
+## 7. 流程六：多用户双 Token RTR + 双向 OAuth/OIDC + 阶梯 MFA（Step-Up）
+
+适用于包含**多用户注册、TOTP/Passkey 强二因子、外部 OAuth 联邦登录（GitHub/Google）以及自建 OAuth 2.1 / OIDC 授权服务器（OpenIddict）**的系统：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SPA as 多 SPA 浏览器 (/app, /spa)
+    participant Auth as AuthController + CredentialBoundary
+    participant RTR as DualTokenAuthService (CAS + FamilyId)
+    participant StepUp as StepUpVerificationService
+    participant OAS as OpenIddict AS (/connect/token, /logout)
+
+    SPA->>Auth: POST /api/Auth/Login {userName, password}
+    Auth->>Auth: 校验 auth_login 限流 & LockoutEndUtc (423 + Retry-After)
+    alt 账号已启用 TOTP / Passkey
+        Auth->>StepUp: CreateSession(scope="auth:login:mfa")
+        Auth-->>SPA: 200 {mfaRequired:true, challengeId} (绝不下发任何 Cookie)
+        SPA->>Auth: POST /api/Auth/Login/Mfa {challengeId, method, proof}
+    end
+    Auth->>RTR: IssueInitialTokenPair(serverFp="UA|IP")
+    Auth-->>SPA: Set-Cookie: infiniweb_at (HttpOnly, Lax, /, 5~15m)<br/>Set-Cookie: infiniweb_rt (HttpOnly, Strict, /api/Auth, 14d)
+
+    Note over SPA,RTR: Access Token 过期 -> 401 -> 跨 Tab 锁静默轮换
+    SPA->>Auth: POST /api/Auth/Refresh (自动带 infiniweb_rt + Origin/Sec-Fetch-Site)
+    Auth->>Auth: CredentialBoundary CSRF 同源校验 (跨站 -> 403)
+    Auth->>RTR: CAS 原子轮换 (强制 Rotate=true, 10s 宽限期防多 Tab 抖动)
+    alt 检测到不同指纹重放已轮换 RT
+        RTR->>RTR: RevokeEntireFamily(familyId) 全族连坐吊销
+    end
+    Auth-->>SPA: 200 + 刷新 infiniweb_at & infiniweb_rt 双 Cookie
+
+    Note over SPA,OAS: OAuth AS 与主站登出联动
+    SPA->>Auth: POST /api/Auth/Logout
+    Auth->>RTR: RevokeByRawToken(rt)
+    Auth->>OAS: RevokeSessionAsync(Identity.Interactive) + 删全套 Cookie
+```
+
+### 关键设计要点
+1. **双 `HttpOnly` Cookie 最小作用域隔离**：
+   - `AccessToken` Cookie（如 `infiniweb_at`）：`HttpOnly; SameSite=Lax; Path=/; Secure=Request.IsHttps`，短生命周期（5~15m），覆盖 `/api/*`、同源 WebSocket 与多 SPA 共享登录态。
+   - `RefreshToken` Cookie（如 `infiniweb_rt`）：`HttpOnly; SameSite=Strict; Path=/api/Auth; Secure=Request.IsHttps`，绝不随普通业务/静态请求发送。
+   - **API/CLI 兼容不破坏**：`Login`/`Refresh` 响应体仍可保留 JSON `{ accessToken, refreshToken }` 供 CLI、移动端与集成测试使用；`RequestCredentials.Read` 遵循**显式 `Authorization`/API Key Header 优先、无 Header 时回退读 `infiniweb_at`（标记 `FromCookie=true`）**，避免浏览器的后台 Cookie 与 Swagger/API Key 头产生 `400 ambiguous_credentials`。
+2. **Cookie CSRF 守卫同时覆盖 `at` 与 `rt`**：
+   - 写请求（`POST`/`PUT`/`PATCH`/`DELETE`）凡经 `FromCookie`（`infiniweb_at`）或携带 `infiniweb_rt` 访问 `/Refresh`/`/Logout` 且无显式 `Authorization` 头时，强制校验 `Sec-Fetch-Site`（仅放行 `same-origin`/`none`）与 `Origin`/`Referer` 严格同源（含归一化默认端口 80/443），跨站一律 **`403 csrf_origin_rejected`**。
+3. **未登录前置 Step-Up 与已登录 Step-Up 爆炸半径隔离**：
+   - 忘记密码（`auth:password:reset`）、登录 MFA（`auth:login:mfa`）与匿名防刷（`auth:public:*`）连续失败仅锁定挑战会话与跨会话防刷窗口；**只有已登录会话内的敏感操作提权（`expectedUserId` 非空且非前置 Scope）连续失败才撤销在线会话**。
+4. **OAuth 授权服务器生产加固**：
+   - 生产环境通过配置加载持久化 X.509 PFX 签名/加密证书，仅在未配置时回退开发证书；
+   - `/connect/token` 在 `authorization_code`、`refresh_token`、`device_code` 全授权类型下复核 `account.SecurityVersion`、`client.Status == Enabled` 及未撤销的 `OAuthAccountGrant`；
+   - `/connect/logout` 撤销数据库交互会话并拒绝无 `id_token_hint` 的跨站 GET 登出；
+   - 客户端注册回调校验 `RedirectUris` 与 `PostLogoutRedirectUris` 严格限制 `http`/`https`（即使在 `Development` 也禁止 `javascript:`/`data:`）。
+
+---
+
+## 8. 流程七：存量多 SPA 前端平滑退场 `localStorage`（Cookie-First 迁移模式）
+
+当项目同时维护多个原生 ESM / Vue SPA（例如主站 `/app` + 后台管理 `/spa`）且存在既有客户端单元测试时，按以下 5 步即可零破坏完成 `localStorage` 令牌清零：
+
+1. **启动与登出主动清理历史残留键**：模块初始化与 `clear()`/`doLogout()` 时显式 `localStorage.removeItem(...)` 清除所有旧键（`userToken`、`ddns_token`、`apijson_auth_token`、`legacyUserToken`），杜绝升级后旧 XSS 遗留凭证残留。
+2. **令牌严格驻留内存（RAM-only）**：`auth.state.token` 与 `client.js` 中的 `memoryAccessToken` 仅存 JS 内存态（绝不读写 `localStorage`），用于当前标签页复制示例/显式 Header；页面刷新后内存清空完全正常。
+3. **硬刷新保活与路由守卫协同**：
+   - 切忌写 `if (auth.state.token && !auth.state.verified) await auth.init()`——因为刷新后 `auth.state.token` 为空字符串，会导致直接误跳 `/login`！
+   - 正确写法：引入 `state.initialized` 标志，路由守卫与 `onMounted` 统一在 `!state.verified && !state.initialized` 时调用 `auth.init()` -> `GET /api/Auth/Me`（`credentials: 'same-origin'` 自动带 `HttpOnly` Cookie）-> 遇 `401` 自动触发 `navigator.locks` 跨 Tab 锁调用 `POST /api/Auth/Refresh` 并重放一次。
+   - `isLoggedIn` 判定改为 `computed(() => state.verified)`（不再强依赖 `!!state.token`）。
+4. **全量 `fetch` 统一 `credentials: 'same-origin'` 与空 Bearer 防御**：
+   - 附件下载、SSE 实时通知（`connectRealtime`）、`/spa` 各子视图（Logs/Metrics/ConfigCenter）统一走 `authHeaders()` / `bearerHeaders()` + `credentials: 'same-origin'`，切忌硬拼 `'Bearer ' + store.authToken.value`（Cookie-only 刷新后 `authToken` 为空会导致发出畸形头 `Authorization: Bearer `）。
+5. **原生 ESM 零构建项目的语法防踩坑**：
+   - 无打包工具时，浏览器直接解析 ES Module，重复 `import { auth }` 会直接白屏报错 `Identifier 'auth' has already been declared`（而剥离 `import` 的 `new Function` 单元测试测不出来！）。
+   - **铁律**：每次改完前端模块必须执行 `node --check <file>` 批量语法校验 + 真实浏览器（Playwright）冷启/硬刷新/跨 SPA SSO/退出验收。
+
+---
+
+## 9. 高并发、高安全与跨平台底层实现技巧速查
 
 | 场景 | 推荐实现 | 避免的反模式 |
 | :--- | :--- | :--- |
-| **敏感文件落盘**（`admin.json`、`jwt-secret.key`） | 写同目录 `.tmp` → Linux `UnixFileMode.UserRead \| UserWrite` (`0600`) → `File.Move(..., overwrite: true)` | 直接 `File.WriteAllText`（半写损坏 + 默认 `0644` 权限过宽） |
-| **热配置内存读取**（`AdminAccount`） | `record` 不可变对象 + `Volatile.Read` / `Interlocked.Exchange` | 多线程直接修改可变实体属性或无锁读脏数据 |
+| **敏感文件落盘**（`admin.json`、`jwt-secret.key`、自签 `.pfx`/`.pwd`） | 写同目录 `.tmp` → Linux `UnixFileMode.UserRead \| UserWrite` (`0600`) → `File.Move(..., overwrite: true)` | 直接 `File.WriteAllText`（半写损坏 + 默认 `0644` 权限过宽） |
+| **热配置内存读取**（`AdminAccount`、密钥环） | `record` 不可变对象 + `Volatile.Read` / `Interlocked.Exchange`；依赖 `IConfiguration` 时绑定 `IConfiguration.GetReloadToken()`（`IChangeToken`）缓存解析快照 | 多线程改可变对象；每请求通过反射重新绑定 `IConfiguration` 密钥环 |
+| **JWT 类型快速识别（区分一/第三方 Token）** | 切片定位前两个 `.` → `Base64UrlEncoder.DecodeBytes` + `JsonDocument.Parse` 轻量检查 `alg`/`client_id`/`scope` | 每请求 `new JwtSecurityTokenHandler().ReadJwtToken(...)`（高 GC 分配） |
+| **安全快照缓存防击穿与即时失效** | FusionCache 走 `GetOrSetAsync`（Single-Flight 防并发击穿），负结果用零时长避免缓存空洞；所有改密/改角色/禁启用/删号/全退路径显式调用 `_snapshotCache?.Invalidate(userId)` | 手写 `TryGet` + 查库 + `Set`（并发击穿 DB）；改状态后忘记驱逐快照缓存 |
+| **API Key 缓存与 `LastUsedAt` 去抖** | 按需开关有界 TTL `MemoryCache`（如 30s）+ 全部写操作主动 `Invalidate`；`LastUsedAt` 60s 内存去抖并在请求内同步落库 | 每次请求同步 `UPDATE api_key SET LastUsedAt`；或在内存库测试环境下用无跟踪 `Task.Run` 写库导致连接释放竞态 |
 | **所有密钥/密码/BasicAuth 比对** | `CryptographicOperations.FixedTimeEquals(utf8A, utf8B)`（先比长度） | `string.Equals(secretA, secretB)`（时序侧信道风险） |
 | **JWT 签名密钥轮换** | JSON 密钥环 `{ current: {kid, key}, previous: {kid, key} }` + `IssuerSigningKeyResolver` 按 `kid` 匹配 | 单密钥硬替换（轮换瞬间踢掉全站在线用户） |
+| **Linux/Windows 相对回调 URI 校验** | 先判 `redirect == expectedRelativePath`，仅 `!valid && !redirect.StartsWith("//") && Uri.TryCreate(..., UriKind.Absolute, out var uri) && !uri.IsFile` 才走绝对 URL 校验 | 直接 `if (Uri.TryCreate(redirect, UriKind.Absolute, out var uri))`（Linux 下 `/path` 误判为 `file://`） |
+| **后量子算法（ML-KEM-768）跨平台兼容** | `Lazy<MLKemService>` + 优先 .NET 10 原生 `MLKem.IsSupported`，不支持（OpenSSL < 3.5）时自动回退 `BouncyCastle.Cryptography` 纯托管 FIPS-203 `MLKemParameters.ml_kem_768` | 静态字段直接 `MLKem.GenerateKey(...)`（旧 OpenSSL 容器 `TypeInitializationException` 永久瘫痪） |
+| **本地/容器 TLS 证书零入库托管** | 外部未配路径时用内置 `CertificateRequest` 生成 RSA-2048 自签证书 + 32B 随机 `.pwd`（均 `0600`）存入 `App_Data/Certificates/`，临期（<7 天）自动轮换 | 把 `server.pfx` 与 `"Password": "ServerPassword123"` 提交到 Git |
 | **Native AOT JSON 序列化** | 全部 DTO 注册到 `[JsonSerializable]` 源生成上下文并显式传 `JsonTypeInfo` | 反射版 `JsonSerializer.Serialize(obj)`（AOT 运行时崩溃） |
-| **登录防爆破锁定时间** | 全程 `DateTimeOffset.UtcNow` + 成功登录后清空计数 + 失败计数带窗口重置 | 本地时区 `DateTime.Now`（夏令时/容器时区漂移异常） |
+| **登录防爆破锁定时间** | 全程 `DateTimeOffset.UtcNow` / `TimeProvider` + 成功登录后清空计数 + 失败计数带窗口重置 | 本地时区 `DateTime.Now`（夏令时/容器时区漂移异常） |

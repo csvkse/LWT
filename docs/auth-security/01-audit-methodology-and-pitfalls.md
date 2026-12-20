@@ -1,6 +1,6 @@
 # 01. 认证授权全链路审计流程与实战避坑清单
 
-> 本文档总结如何对一个包含 **Web 管理台 + REST API + API Key + MCP Server + 反代/插件网关** 的系统开展系统化安全、逻辑与性能审查，并提炼 12 类在真实项目中反复出现的隐蔽漏洞反模式。
+> 本文档总结如何对一个包含 **Web 管理台 + REST API + OAuth/OIDC 双向认证 + API Key + MCP Server + WebDAV/次级协议 + 反代/插件网关** 的系统开展系统化安全、逻辑与性能审查，并提炼 **20 类**在真实项目中反复出现的隐蔽漏洞反模式。
 
 ---
 
@@ -22,20 +22,24 @@ flowchart LR
 1. **阶段 1 — 入口测绘（Attack Surface Inventory）**：
    - 全局搜索所有 `[AllowAnonymous]`、匿名路由、Minimal API `Map*`、WebSocket Upgrade 入口、Reverse Proxy / YARP 路由。
    - 检查静态资源扩展名放行逻辑（如 `.js`/`.html`）是否位于 `/api`、`/mcp` 鉴权判定之前——曾有项目因后缀放行导致 `/api/Admin.js` 绕过认证。
-2. **阶段 2 — 静态凭据与启动迁移（Boot & Persistence Audit）**：
-   - 核对密码算法（是否存在无盐 SHA-256、MD5、明文比对回退？）、JWT 密钥生成与落盘权限（是否默认 `0644` 被同机低权限进程可读？）。
+2. **阶段 2 — 静态凭据、证书与启动迁移（Boot & Persistence Audit）**：
+   - 核对密码算法（是否存在无盐 SHA-256、MD5、明文比对回退？）、JWT/OAuth 签名密钥与证书落盘权限（是否默认 `0644` 被同机低权限进程可读？OAuth AS 生产重启是否仍使用临时开发证书导致全站 Token 失效？）。
+   - **排查 Git 跟踪的私钥与运行期日志**：检查仓库是否误提交 `.pfx`/`.p12`/`.key` 私钥、硬编码证书密码（如 `appsettings.json`）、以及因重构后 `.gitignore` 路径过期导致的 `App_Data/` 第三方回调日志（含用户 OpenID/PII）。
    - **重点排查数据库启动迁移脚本**：检查是否存在历史数据清洗逻辑误把新字段置空或放宽权限（如本次真实发现的 `AUTH-00`）。
-3. **阶段 3 — 会话生命周期（Session Lifecycle）**：
-   - 登录与改密是否都有防爆破（IP 限流 + 账号锁定 + 受信反代 `X-Forwarded-For` 白名单）？
-   - 退出接口是否真的在服务端吊销令牌？改密后旧 JWT、旧 Cookie、活跃 WebSocket/SSE 是否立即失效？
-   - 刷新令牌/滑动续约在 Cookie-only 模式下能否正常工作？是否会把新 token 错误泄露到响应体或跨站响应头？
-4. **阶段 4 — API Key 与授权矩阵（Authorization & Scoping）**：
+3. **阶段 3 — 会话生命周期、MFA 与 OAuth/OIDC（Session, MFA & Federation）**：
+   - **排查全部密码核验入口**：除主登录外，逐一核查 Legacy 登录（如 `GetJwtToken`/`/Auth/login`）、外部登录绑定（`bind-existing`）、改密（`ChangePassword`）与静态令牌换票接口——是否都覆盖了限流、账号锁定（`LockoutEndUtc`）与 MFA 强校验？
+   - **排查未登录前置 Step-Up 的 DoS 爆炸半径**：忘记密码、预登录 MFA 挑战连续失败 N 次时，只应锁定当前挑战会话与防刷窗口，**严禁递增目标用户 `SecurityVersion` 或撤销其在线 Refresh Token**（否则匿名攻击者可凭用户名远程踢掉任意在线用户）。
+   - **排查 OAuth/OIDC 双向边界**：资源服务器是否允许 `?access_token=` 传参？账户主权接口（`AccountController`、`UserGrantsController`）是否错误挂载了第三方 OAuth Scheme？`/connect/token` 在 `authorization_code`/`refresh_token`/`device_code` 全类型下是否复核了 `SecurityVersion`、客户端 `Enabled` 状态与未撤销 `Grant`？`/connect/logout` 是否撤销 DB 交互会话且防跨站 GET 登出？设备指纹是否盲信客户端请求头（如 `X-Device-Fingerprint`）导致宽限期误杀？
+   - 退出接口是否真的在服务端吊销令牌并同步清理全部 Cookie（`at`、`rt`、`Identity.Interactive`、`reauth_ticket`）？改密/降权/禁用用户时是否同步递增 `SecurityVersion` 与 `KeySecurityVersion` 并主动失效快照缓存？
+4. **阶段 4 — API Key、次级协议与授权矩阵（Authorization & Scoping）**：
    - API Key 是否只从请求头读取？是否残留 `?apiKey=`/`?key=`？
+   - **排查次级协议复用 API Key**（如 WebDAV Basic Auth、MQTT、Webhook）：是否完整校验了 5 重不变量——① `Status == Active` ② 通道开关（`AllowApi`） ③ 业务 `Scopes` ④ 资源路径边界（`AllowedResources`） ⑤ `Owner.KeySecurityVersion == Key.OwnerKeySecurityVersion`？
+   - **排查 API Key 全生命周期状态机**：`Clone` 是否漏拷 `AllowedResources`/`GuardrailPolicyId`？管理员开关 `AdminToggle` 能否错误复活 `Revoked` 或 `SuspendedByPasswordChange` 的 Key？`Update` 是否同步刷新权限矩阵表？护栏策略（Guardrail）是真实 Fail-Closed 执行还是空桩？
    - 缓存是否有 TTL？禁用/删除/改权限后是否同步清理全部缓存及辅助字典（防内存慢泄漏）？
    - **逐个排查批量/编排/快捷接口**（如 `BatchExecute`、`QuickExecute`、`Invoke`、`Import`）：中间件通常只校验 URL 路径段，Body 里的 `ids[]` 或目标资源极易漏检！
 5. **阶段 5 — MCP、WebSocket 与媒体流（Real-Time & Streaming）**：
-   - SSE/WS 建立的 `sessionId` 是否绑定了创建者身份？别人拿到或猜到 `sessionId` 能否 `POST /mcp/message` 注入？
-   - `ReadToEndAsync()` 读取请求体是否有字节上限？下行推送 `Channel` 是否有界？并发会话数和空闲时间是否有上限？
+   - SSE/WS 建立的 `sessionId` 是否绑定了创建者身份？**严禁以 `HttpContext.Connection.Id` 作为会话回退键**（反向代理 HTTP/1.1 Keep-Alive 或 HTTP/2 多路复用会导致不同用户共享同一 TCP 连接 ID，引发跨用户会话串号！）。
+   - `ReadToEndAsync()` 读取请求体是否有字节上限？下行推送 `Channel` 是否有界？并发会话数和空闲时间是否有上限（用有界 `MemoryCache` 替代无界 `ConcurrentDictionary`）？
    - 工具白名单为空 `[]` 或解析异常时是 **Fail-Closed（拒绝全部）** 还是 **Fail-Open（放行全部）**？
    - 视频 HLS `.m3u8`、图片缩略图、文件下载、终端 WS 是否把长效管理员 JWT 拼进 URL？
 6. **阶段 6 — 反代、网关与插件侧车（Proxy & Sidecar Boundaries）**：
@@ -46,9 +50,9 @@ flowchart LR
 
 ---
 
-## 2. 十二类高频漏洞反模式与根治对照表
+## 2. 二十类高频漏洞反模式与根治对照表
 
-下表将本次重构中实际暴露并根治的 27 项问题归纳为 12 类跨项目通用反模式，便于后续代码评审直接对照：
+下表将跨项目审计重构中实际暴露并根治的 40+ 项真实问题归纳为 **20 类通用反模式**，便于后续代码评审直接对照：
 
 | # | 反模式名称 | STRIDE | 典型脆弱代码特征 | 实际危害 | 根治方案 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
@@ -64,6 +68,14 @@ flowchart LR
 | **10** | **匿名反代路由泄露内部密钥** | E | 转发器无条件 `req.Headers.Add("X-Internal-Secret", secret)` | 访问 `auth: "none"` 或 `PublicPath` 的匿名访客携带了可信内部密钥，直接触发上游特权接口 | 抽离 `PluginOutboundHeaderPolicy`，统一剥离入站内部头并规定匿名/公开路由返回 `secret = null` |
 | **11** | **插件存储/互调把 API Key 当管理员** | E | `if (User.Identity?.IsAuthenticated == true) return true;` | 任意普通 API Key 可跨插件读写其他插件私有 KV/事件总线或无视 `AllowedPaths` 调用内部服务 | 明确区分 `CallerKind`：私有存储仅允许 `AdminSession`/`AgentMaster` 或插件自身 `FixedTimeEquals` 密钥；`Invoke` 按 `plugins:access` + `AllowedPaths` 裁剪 |
 | **12** | **无白名单信任 `X-Forwarded-For` 与串行探测超时** | S / D | 无条件取 `X-Forwarded-For` 第一个 IP；`foreach` 串行探测 N 个插件 MCP（5s×N） | 攻击者伪造 `X-Forwarded-For` 绕过登录限流/锁定；单插件卡顿拖垮全局 `tools/list` | 启用 `ForwardedHeadersOptions` 受信 CIDR 白名单；插件发现改为 `Task.WhenAll` 并行探测 + 短 TTL 缓存 |
+| **13** | **OAuth 令牌越权访问账户主权与 Query 泄露** | E / I | `AccountController`/`UserGrantsController` 挂载 `LocalOAuthScheme`；`OnMessageReceived` 读 `?access_token=` | 第三方 OAuth 客户端借 `account.manage` 或泄露的 URL 令牌篡改用户密码、MFA 或授权列表 | 账户主权与授权管理仅开放第一方 JWT Scheme；OAuth 资源服务器强制 Header-only 并拦截多凭据冲突（`Ambiguous`） |
+| **14** | **外部登录 `bind-existing` 绕过 MFA 与锁定** | S / E | 绑定已有本地账号时仅校验密码，未查 `LockoutEndUtc` 与 `TotpEnabled`/`HasPasskey` | 攻击者拿到泄露密码即可绕过 TOTP/Passkey 强二因子，通过绑定自有 GitHub/Google 直接接管账号 | 统一纳入 `auth_login` 限流 + `LockoutEndUtc` 锁定；已启 MFA 账号严禁凭密码静默绑定登录 |
+| **15** | **未登录 Step-Up 失败全局踢人 DoS** | D | `ForgotPassword` / 预登录 MFA 连续 5 次失败调用 `InvalidateSecurityVersionAsync` 与撤销全量 RT | 匿名攻击者只需知道受害者用户名，5 次错码即可远程踢断受害者所有在线设备 | 明确区分未登录前置 Scope（`auth:password:reset`/`auth:login:mfa`/`auth:public:*`），仅锁挑战会话，严禁触碰受害者在线会话 |
+| **16** | **次级协议复用 API Key 漏检五重边界** | E | WebDAV Basic Handler 仅验证 Key 存在，未查 `Status`/`AllowApi`/`Scopes`/`AllowedResources`/`KeySecurityVersion` | 已吊销、仅限 MCP、受限目录或改密挂起的 API Key 可通过 WebDAV 读写全盘文件 | 所有次级协议（WebDAV/MQTT/Webhook）统一复用五重校验；跨 DDD 模块可通过只读契约 DTO 透传 `KeySecurityVersion` |
+| **17** | **API Key 状态机漏洞与护栏空桩** | E | `Clone` 丢弃 `AllowedResources`/`GuardrailPolicyId`；`AdminToggle` 复活 `Revoked` Key；`SecurityGuardrailStrategy` 直接返回放行 | 克隆受限 Key 变成全权 Key；已吊销/改密挂起 Key 被误激活；IP/只读护栏形同虚设 | `Clone`/`Update` 完整拷贝并同步权限矩阵；禁止复活 `Revoked`/`SuspendedByPasswordChange`；护栏缺失或配置畸形一律 Fail-Closed |
+| **18** | **MCP 代理连接 ID 串号与客户端指纹伪造** | S / D | 无用户标识时用 `ctx.Connection.Id` 做会话键；ExternalLogin 信任客户端 `X-Device-Fingerprint` 头 | 反代 TCP Keep-Alive 复用引发跨用户会话串号；伪造指纹导致 RTR 宽限期冲突误杀全族令牌 | MCP 会话键严格取已认证主体标识 + 有界 `MemoryCache`；设备指纹全链路统一由服务端按 `UA\|IP` 计算 |
+| **19** | **仓库跟踪私钥证书、硬编码密码与 PII 日志** | I | `.gitignore` 放行 `!**/Certificates/*.pfx` 且目录路径过时，导致 `server.pfx`、`ServerPassword123` 与 `App_Data/WeChat_*` 入库 | 源码泄露即等价于 TLS 私钥与真实用户 OpenID/聊天回调记录泄露 | 从 Git 清退私钥与运行日志并收紧 `.gitignore`；本地/容器缺省按需生成 `0600` 自签证书 + 随机密码 sidecar；CI 门禁锁死 |
+| **20** | **Linux `Uri.TryCreate` 陷阱与 OpenSSL PQC 兼容崩塌** | D | `if (Uri.TryCreate("/api/...", UriKind.Absolute, out var uri))`；静态字段直接调用 `MLKem.GenerateKey(...)` | Linux 下 `/path` 被解析为 `file://` 绝对 URI 导致所有相对回调被拒；OpenSSL < 3.5 容器静态构造 `PlatformNotSupportedException` 永久毒化控制器 | 相对路径校验与绝对路径用 `else if (... && !uri.IsFile)` 互斥；后量子算法用 `Lazy<T>` + `MLKem.IsSupported` 原生/BouncyCastle 纯托管双后端回退 |
 
 > STRIDE 缩写：`S` Spoofing（身份伪造）、`T` Tampering（篡改）、`R` Repudiation（抵赖）、`I` Information Disclosure（信息泄露）、`D` Denial of Service（拒绝服务）、`E` Elevation of Privilege（权限提升）。
 
@@ -71,32 +83,47 @@ flowchart LR
 
 ## 3. 跨项目快速初筛命令集（复制即用）
 
-审查任何新项目（.NET / Node / Go / Python）时，可先用以下 6 条只读搜索命令在 1 分钟内定位高危点：
+审查任何新项目（.NET / Node / Go / Python）时，可先用以下 10 条只读搜索命令在 2 分钟内定位高危点：
 
 ```bash
-# 1. 排查 URL Query 传凭据（?token= / ?apiKey= / ?key=）
+# 1. 排查 URL Query 传凭据（?token= / ?access_token= / ?apiKey= / ?key=）
 grep -rn --exclude-dir=bin --exclude-dir=obj --exclude-dir=node_modules \
-  -E 'Query\[["'\''](token|access_token|apiKey|key|lwt_token)["'\'']\]|searchParams\.get\(["'\''](token|apiKey|key)["'\'']\)' src/
+  -E 'Query\[["'\''](token|access_token|apiKey|key|lwt_token)["'\'']\]|Query\.TryGetValue\(["'\''](token|access_token|apiKey|key)["'\'']|searchParams\.get\(["'\''](token|access_token|apiKey|key)["'\'']\)' src/
 
 # 2. 排查手写 JWT 验签（可能绕过统一黑名单/SecurityStamp 校验）
 grep -rn --exclude-dir=bin --exclude-dir=obj \
-  -E 'ValidateTokenAsync|ReadJsonWebToken|jwt\.verify\(|ParseWithClaims' src/
+  -E 'ValidateTokenAsync|ReadJsonWebToken|new JwtSecurityTokenHandler|jwt\.verify\(|ParseWithClaims' src/
 
 # 3. 排查前端把 Token 写入 localStorage / sessionStorage / document.cookie
-grep -rn --exclude-dir=node_modules \
-  -E '(localStorage|sessionStorage)\.(set|get)Item\([^)]*token|document\.cookie\s*=' src/
+grep -rn --exclude-dir=node_modules --exclude-dir=vendor \
+  -E '(localStorage|sessionStorage)\.(set|get)Item\([^)]*(token|Token|AUTH_KEY)|document\.cookie\s*=' src/
 
 # 4. 排查不安全的密钥字符串直比（非恒定时间）与原始 Cookie 存在性判断
 grep -rn --exclude-dir=bin --exclude-dir=obj \
   -E 'string\.Equals\([^)]*(Secret|Token|Password)|Cookies\.TryGetValue\(["'\''][^"'\'']*token' src/
 
-# 5. 排查无上限请求体读取与无界异步队列（MCP / SSE / Webhook DoS 风险）
+# 5. 排查无上限请求体读取与无界异步队列/字典（MCP / SSE / Webhook DoS 风险）
 grep -rn --exclude-dir=bin --exclude-dir=obj \
   -E 'ReadToEndAsync|CreateUnbounded|io\.ReadAll\(' src/
 
 # 6. 排查内部信任头（X-Internal-* / X-LWT-*）是否在多处散落注入
 grep -rn --exclude-dir=bin --exclude-dir=obj \
   -E 'X-[A-Z0-9_-]*(Internal|Secret|Auth-User|Caller)' src/
+
+# 7. 排查反代连接复用串号（Connection.Id 做会话键）与客户端伪造指纹头
+grep -rn --exclude-dir=bin --exclude-dir=obj \
+  -E 'Connection\.Id|X-Device-Fingerprint' src/
+
+# 8. 排查 Linux 下 Uri.TryCreate(..., UriKind.Absolute) 误判 POSIX 相对路径为 file://
+grep -rn --exclude-dir=bin --exclude-dir=obj \
+  -E 'Uri\.TryCreate\([^)]*UriKind\.Absolute' src/
+
+# 9. 排查 Git 跟踪的私钥证书、硬编码密码与运行期 PII 日志
+git ls-files | grep -iE '\.(pfx|p12|key|pem)$|App_Data/|WeChat_' || true
+
+# 10. 排查所有密码验证入口（对照限流策略与账号锁定表，防遗漏次级入口）
+grep -rn --exclude-dir=bin --exclude-dir=obj \
+  -E 'ValidateCredentials|VerifyPassword|bind-existing|GetJwtToken|ChangePassword' src/
 ```
 
 ---

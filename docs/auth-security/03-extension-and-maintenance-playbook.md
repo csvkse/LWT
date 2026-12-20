@@ -83,15 +83,45 @@
 
 ---
 
-## 6. 移植到其他项目的最小落地检查表（技术栈无关）
+## 6. 场景 F：新增 OAuth/OIDC 联邦源、受保护资源或次级协议（WebDAV/MQTT/Webhook）
 
-将本套体系复制到新项目（无论后端是 **.NET / Go / Node / Python**，前端是 **Vue / React / Vanilla**）时，按以下 8 项逐一勾选即可达到同等安全基线：
+1. **新增外部 OAuth/OIDC 登录源（ExternalLogin Federation）**：
+   - 回调路径校验必须兼容 Linux/Windows：先判精确相对路径，仅 `!valid && !startsWith("//") && Uri.TryCreate(..., Absolute) && !uri.IsFile` 才走 `https` / `http://loopback` 绝对校验。
+   - 任何「绑定已有本地账号（`bind-existing`）」流程必须：① 纳入 `auth_login` 限流分区 ② 前置校验 `LockoutEndUtc` 并记录失败次数 ③ **对已启用 TOTP/Passkey 的账号严禁仅凭密码静默绑定登录** ④ 签发双 Token 时由服务端统一计算 `UA|IP` 设备指纹（绝不信 `X-Device-Fingerprint` 头）并下发 `HttpOnly` `at` + `rt` 双 Cookie。
+2. **新增 OAuth 资源端点**：
+   - 资源服务器仅允许 `Authorization: Bearer` 请求头提取令牌，严禁读取 `?access_token=`，遇到多凭据直接 `400 ambiguous_credentials`。
+   - **账户主权红线**：涉及改密、注销、MFA 管理、OAuth 授权列表撤销的控制器（如 `AccountController`、`UserGrantsController`）严禁挂载第三方 OAuth Scheme，仅允许第一方会话。
+3. **新增复用 API Key 的次级协议入口（如 WebDAV Basic Auth / MQTT / Webhook）**：
+   - 统一强制校验 5 重不变量：`Status == Active`、`AllowApi == true`、命中协议专属 Scope（如 `storage`）、请求路径命中 `AllowedResources`、以及 `Owner.KeySecurityVersion == Key.OwnerKeySecurityVersion`。
+   - 若次级协议位于独立 DDD Feature 项目，通过 `Application.Contracts` 的只读摘要 DTO（带默认可选属性）透传 `KeySecurityVersion`，避免破坏分层依赖边界。
+
+---
+
+## 7. 场景 G：仓库凭据卫生与运行期 TLS 证书托管 SOP
+
+1. **新服务引入 TLS（MQTT / OAuth AS / Webhook）时的默认约定**：
+   - 生产环境通过环境变量/Secret 挂载外部 `.pfx` 路径与密码（如 `Mqtt__Certificate__Path` / `AuthorizationServer__SigningCertificatePath`）；
+   - 本地开发与无外挂测试容器缺省不要求仓库内置证书：运行期在 `App_Data/Certificates/` 按需生成自签证书 + 随机 32B `.pwd` sidecar（原子写盘 + Linux `0600` 权限，临期自动轮换）；
+   - 当显式配置了外部路径但文件缺失或未配密码且未开启 `AutoGenerateIfMissing` 时，必须 Fail-Closed 报错阻断启动。
+2. **发现仓库误提交 `.pfx` / 运行期 PII 日志时的止血步骤**：
+   - 从 `.csproj` 与 `appsettings.json` 移除静态证书复制与硬编码密码；
+   - `git rm` 移除跟踪的证书与运行期日志目录（如 `App_Data/WeChat_*`），在 `.gitignore` 中删除所有 `!*.pfx` 例外并按当前真实目录结构补齐忽略规则；
+   - 在架构测试中添加静态卫生门禁（见 [04. 自动化门禁](04-gates-scripts-and-verification.md)）防止复发；
+   - 若仓库已推送过公网/多人远端，立即轮换泄露证书/密钥，并视合规要求用 `git filter-repo` 清理历史提交。
+
+---
+
+## 8. 移植到其他项目的最小落地检查表（技术栈无关）
+
+将本套体系复制到新项目（无论后端是 **.NET / Go / Node / Python**，前端是 **Vue / React / Vanilla**）时，按以下 10 项逐一勾选即可达到同等安全基线：
 
 - [ ] **密码与密钥**：密码用 PBKDF2-SHA256(600k) 或 Argon2id + PHC 格式；密钥文件 `0600` 原子写入；所有密钥比对用恒定时间函数（.NET `CryptographicOperations.FixedTimeEquals` / Go `subtle.ConstantTimeCompare` / Node `crypto.timingSafeEqual` / Python `hmac.compare_digest`）。
-- [ ] **JWT 与真退出**：JWT 含 `kid` + `jti` + `stamp`；实现 `POST /auth/logout` 写入持久化黑名单（SQLite/Redis）+ 内存镜像；提供 `allSessions` 轮换 `SecurityStamp`。
-- [ ] **防爆破与反代**：登录和改密挂限流中间件 + 账号级 UTC 锁定；显式配置受信反代 CIDR，严禁无条件信任 `X-Forwarded-For`。
-- [ ] **前端零 `localStorage` Token**：登录下发 `HttpOnly; SameSite=Lax`（HTTPS 加 `Secure`）Cookie；`fetch` 带 `credentials: 'same-origin'`；写操作加 `Origin == Host` + `Sec-Fetch-Site` CSRF 中间件。
-- [ ] **API Key 现代化**：Header-only（禁 Query 传参）；单列 `Scopes` JSON 数组；TTL 缓存 + 预解析边界；Fail-Closed 白名单（仅 `["*"]` 通配）。
-- [ ] **长连接与流式防护**：WebSocket/SSE/媒体直链用同源 Cookie 或短效 `SingleUse`/`Windowed` 票据；MCP/SSE 绑定会话所有者、限 Body 大小（`413`）、限队列容量与最大会话数。
+- [ ] **JWT / 双 Token RTR 与真退出**：JWT 含 `kid` + `jti` + `stamp`（或 `security_version`）；单设备退出吊销 `jti` / Refresh 家族并同步清理所有 SSO/交互 Cookie；全设备退出、改密、降权、禁用同步递增 `SecurityVersion` + `KeySecurityVersion` 并立即 `Invalidate` 安全快照缓存。
+- [ ] **全入口防爆破与 Step-Up 隔离**：所有密码入口（主登录、Legacy 登录、`bind-existing`、改密）统一限流 + UTC 账号锁定 + 受信反代 CIDR 白名单；已启 MFA 账号严禁经绑定/静态令牌绕过；未登录前置 Step-Up（忘记密码）失败绝不踢断受害者在线会话。
+- [ ] **前端零 `localStorage` Token（含多 SPA）**：下发全站 `HttpOnly; SameSite=Lax`（HTTPS 加 `Secure`）`at` Cookie + 窄路径 `SameSite=Strict` `rt` Cookie；启动与退出主动清零历史 `localStorage` 残留；`fetch` 带 `credentials: 'same-origin'`；写操作（含 `/Refresh`、`/Logout`）加 `Origin == Host` + `Sec-Fetch-Site` CSRF 守卫；发版前 `node --check` 查 ESM 语法。
+- [ ] **API Key 与次级协议现代化**：Header-only（禁 Query 传参）；单列 `Scopes` JSON 数组；TTL 缓存 + 预解析边界 + 去抖 `LastUsedAt`；Fail-Closed 白名单（仅 `["*"]` 通配）与 Fail-Closed 护栏策略；`Clone`/`AdminToggle`/`Update` 状态机闭环；WebDAV 等次级协议强制五重校验。
+- [ ] **OAuth/OIDC 双向隔离**：账户主权与授权管理仅开放第一方会话；OAuth 资源端严禁 `?access_token=`；`/connect/token` 全授权类型校验版本/客户端状态/授权记录；`/connect/logout` 撤销 DB 会话并防跨站 GET；相对回调 URI 防范 Linux `file://` 陷阱。
+- [ ] **长连接与流式防护**：WebSocket/SSE/媒体直链用同源 Cookie 或短效 `SingleUse`/`Windowed` 票据；MCP/SSE 严禁回退 `Connection.Id`，强绑定已认证主体、有界 `MemoryCache`、限 Body 大小（`413`）、限队列容量与最大会话数。
 - [ ] **网关/侧车出站头策略**：所有反代路径走唯一出站头策略函数，先剥离入站内部头，匿名/公开路由绝不注入内部信任密钥。
-- [ ] **静态门禁入 CI**：将 `ARCH-AUTH-01~04`（禁手写验签/禁 Query 凭据/内部密钥集中注入/禁明文比对）与 `FE-AUTH-01`（禁前端存储 Token）写入自动化测试与 CI。
+- [ ] **仓库凭据卫生与跨平台韧性**：零 `.pfx`/`.p12`/硬编码证书密码/运行期 PII 日志入库（本地按需生成 `0600` 自签证书）；后量子加密（如 ML-KEM-768）采用 `Lazy` + 原生/托管双后端回退防 OpenSSL 版本差异崩塌。
+- [ ] **静态门禁 + 在线闭环验收**：将架构门禁、OAuth 门禁、仓库卫生门禁与前端零 `localStorage` 门禁写入 CI，并以零依赖安全契约脚本 + Playwright 真实浏览器硬刷新/跨 SPA/退出验收收口。

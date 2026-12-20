@@ -1,8 +1,8 @@
-# 统一认证、授权与 API / MCP 安全工程指南 (`docs/auth-security/`)
+# 统一认证、授权与 API / MCP / OAuth 安全工程指南 (`docs/auth-security/`)
 
-> 本手册沉淀自 LinuxWebTool (LWT) 零历史兼容统一认证与授权架构重构实战（参考原始设计决议：[unified-auth-and-authorization-architecture-plan.md](../architecture/unified-auth-and-authorization-architecture-plan.md)）。
+> 本手册沉淀自 **LinuxWebTool (LWT)** 零历史兼容统一认证重构与 **InfiniWeb (DNSPodForNETCore)** 多用户双 Token RTR / 双向 OAuth 2.1 & OIDC 联邦 / Step-Up MFA / WebDAV / 多 SPA 零 `localStorage` 改造的跨项目实战经验（原始设计参考：[unified-auth-and-authorization-architecture-plan.md](../architecture/unified-auth-and-authorization-architecture-plan.md)）。
 >
-> **目标**：提供一套**语言与框架无关、可直接复用到其他 Web / REST API / MCP Server / 插件网关项目**的审计方法论、架构设计模式、处理流程、扩展 SOP 与自动化防回归门禁体系。
+> **目标**：提供一套**语言与框架无关、可直接复用到其他 Web / REST API / OAuth & OIDC / MCP Server / WebDAV / 插件网关项目**的审计方法论、架构设计模式、处理流程、性能优化技巧、扩展 SOP 与自动化防回归门禁及验收脚本体系。
 
 ---
 
@@ -10,14 +10,14 @@
 
 | 分册 | 主题 | 适用场景 |
 | :--- | :--- | :--- |
-| **[01. 全链路审计流程与实战避坑清单](01-audit-methodology-and-pitfalls.md)** | 6 步系统化安全审计法、12 类高频漏洞反模式（含 STRIDE 映射与根治手段）、跨项目 `grep/rg` 快速初筛命令 | 接手存量项目做登录/API/MCP/网关安全审查 |
-| **[02. Web / API / MCP / 插件网关处理流程与架构模式](02-api-mcp-plugin-auth-flows.md)** | `CallerIdentity` 单一真相源、全站 `HttpOnly` Cookie + CSRF、Header-only `Scopes` API Key、MCP SSE 所有者绑定与限流、短效资源票据、出站内部密钥隔离 | 设计或重构多端认证授权架构 |
-| **[03. 日常维护、扩展 SOP 与跨项目落地手册](03-extension-and-maintenance-playbook.md)** | 新增 API 模块 / MCP 工具 / 媒体直链 / 插件路由的标准操作步骤、应急响应（密钥轮换/强制下线/Key 吊销）、跨技术栈（.NET/Go/Node/Python）移植清单 | 迭代新增业务模块、团队日常维护、新项目复用 |
-| **[04. 自动化门禁、测试矩阵与验证命令速查](04-gates-scripts-and-verification.md)** | `ARCH-AUTH-01~04`、`FE-AUTH-01`、`check-plugin-security-gates`、`security-gate` 规则说明、16 条安全负向回归用例与 `dotnet`/`node`/`curl` 验证命令 | CI 门禁固化、上线前回归验证与真机冒烟 |
+| **[01. 全链路审计流程与实战避坑清单](01-audit-methodology-and-pitfalls.md)** | 6 步系统化安全审计法、**20 类高频漏洞反模式**（含 OAuth/OIDC、MFA、Step-Up DoS、WebDAV、MCP 代理串号、Linux URI 陷阱、仓库私钥治理与 STRIDE 映射）、10 条跨项目 `grep` 快速初筛命令 | 接手存量项目做登录/OAuth/API/MCP/网关/仓库安全审查 |
+| **[02. Web / API / OAuth / MCP / 插件网关处理流程与架构模式](02-api-mcp-plugin-auth-flows.md)** | `CallerIdentity` 单一真相源、全站 `HttpOnly` Cookie + CSRF、双 Token RTR + 双向 OAuth/OIDC + Step-Up MFA、多 SPA 平滑退场 `localStorage`、Header-only `Scopes` API Key、MCP SSE 所有者绑定、热路径性能优化与跨平台加密技巧 | 设计或重构单租户/多租户认证授权与高性能鉴权管线 |
+| **[03. 日常维护、扩展 SOP 与跨项目落地手册](03-extension-and-maintenance-playbook.md)** | 新增 API 模块 / MCP 工具 / 媒体直链 / 插件路由 / OAuth 联邦源与次级协议（WebDAV）的标准 SOP、仓库凭据卫生与自签证书托管、应急响应、跨技术栈（.NET/Go/Node/Python）10 项移植清单 | 迭代新增业务模块、团队日常维护、新项目复用 |
+| **[04. 自动化门禁、测试矩阵与验证命令速查](04-gates-scripts-and-verification.md)** | 后端架构/OAuth/仓库卫生/前端/插件/凭据六维自动化门禁、**24 条安全负向回归用例**、零依赖 Node.js 全链路契约验收脚本、Playwright 多 SPA 闭环验收清单与 `curl` 冒烟模板 | CI 门禁固化、上线前回归验证、开发实例与真机在线验收 |
 
 ---
 
-## 2. 十条认证与授权黄金军规（跨项目通用）
+## 2. 十二条认证与授权黄金军规（跨项目通用）
 
 1. **单一真相源（Single Source of Truth）**：所有入口（管理员会话、集群主控、API Key、短效票据、插件互调）在认证管线阶段统一归一化为不可变 `CallerIdentity`（含 `Kind`、`SubjectId`、`SecurityStamp`、`TokenJti`、`Scopes`、`ResourceBoundary`），下游控制器/引擎/代理严禁重复手写验签。
 2. **浏览器零 `localStorage` JWT**：前端浏览器会话全部由服务端下发的 `HttpOnly; SameSite=Lax`（HTTPS 下加 `Secure`）Cookie 承载；前端仅维护内存态 `authenticated` 布尔标志，杜绝 XSS 窃取长效令牌与 `document.cookie` 镜像。
@@ -29,6 +29,8 @@
 8. **批量接口与路径匹配防绕过**：`BatchExecute` 等批量编排入口必须对列表内每一项独立执行白名单与安全策略引擎校验；HTTP 路径白名单必须先做多轮解码检测并显式拒绝 `..`、`\`、`%2e` 及同级前缀碰撞（`/plugins/foo` 绝不能匹配 `/plugins/foo2`）。
 9. **MCP 长连接强绑定所有者与资源有界**：`GET /mcp/sse` 建立的会话强绑定创建者身份，`POST /mcp/message` 跨身份/跨 Key 注入一律 `403`；RPC 请求体硬上限 `2 MiB`（超限 `413`）、推送队列有界（防慢消费者 OOM）、总会话数有上限且自动回收空闲会话。
 10. **反代/插件出站头集中裁决**：所有代理转发路径统一经单一策略类（`PluginOutboundHeaderPolicy`）无条件剥离入站 `X-LWT-*` 头；**匿名/公开路由（`auth: "none"` / `Anonymous` / `PublicPath`）严禁注入平台内部密钥**；第三方反代子路径下保留上游自带的 `Authorization` 头不被平台抢占。
+11. **双向 OAuth/OIDC 与账户主权隔离 + 全登录入口防爆破**：账户主权端点（改密、注销、MFA、OAuth 授权管理）仅允许第一方会话，严禁向第三方 OAuth Token 开放；所有密码核验入口（主登录、Legacy `GetJwtToken`、外部登录 `bind-existing`、改密）必须共享同一套账号锁定与限流策略，且启用 MFA 的账号严禁经 `bind-existing` 或静态 Token 绕过；未登录前置 Step-Up（如忘记密码）失败仅锁挑战会话，绝不能远程踢断受害者在线会话。
+12. **零仓库私钥/运行日志托管 + 跨平台安全兼容**：严禁将 `.pfx`/`.p12` 私钥、硬编码证书密码或含真实 OpenID/PII 的运行期日志提交至 Git（本地/容器缺省采用按需自动生成 `0600` 自签证书 + 随机密码 sidecar）；跨平台路径与加密代码必须显式防范 Linux `Uri.TryCreate("/path", UriKind.Absolute)` 误判 `file://` 与 OpenSSL 版本差异（如 ML-KEM 原生/托管双后端回退）。
 
 ---
 
