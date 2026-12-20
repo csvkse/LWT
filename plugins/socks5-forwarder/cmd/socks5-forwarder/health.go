@@ -190,6 +190,4 @@ func SelectUpstream(strategy string, candidateIDs []string, nodeMap map[string]*
 		}
 		return validNodes[0], nil
 	}
-
-	return validNodes[0], nil
 }

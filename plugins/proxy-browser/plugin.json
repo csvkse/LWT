@@ -13,7 +13,7 @@
   "target": "container",
   "network": {
     "mode": "port",
-    "port": 18098,
+    "port": 18111,
     "portEnv": "PORT",
     "portConflictPolicy": "avoid",
     "authMode": "inherit",

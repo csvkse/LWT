@@ -198,3 +198,36 @@ func TestServerProbeAndUnrankedRoutes(t *testing.T) {
 		t.Fatalf("expected 200 OK for probe, got %d: %s", recProbe.Code, recProbe.Body.String())
 	}
 }
+
+func TestServerRejectsAuthBypasses(t *testing.T) {
+	s := NewServer(ServerOptions{
+		Secret:   "real-internal-secret",
+		Detector: capabilities.NewDetector(),
+		Manager:  fsm.NewTaskManager(),
+	})
+
+	cases := []struct {
+		name   string
+		path   string
+		header map[string]string
+	}{
+		{"no creds", "/api/capabilities", nil},
+		{"fake 16+ query token", "/api/capabilities?token=0123456789abcdef0123", nil},
+		{"fake 16+ bearer token", "/api/capabilities", map[string]string{"Authorization": "Bearer 0123456789abcdef0123"}},
+		{"spoofed AdminSession without secret", "/api/capabilities", map[string]string{"X-LWT-Auth-Type": "AdminSession"}},
+		{"raw auth header without Bearer", "/api/capabilities", map[string]string{"Authorization": "0123456789abcdef0123"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			for k, v := range tc.header {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s: expected 401, got %d", tc.name, rec.Code)
+			}
+		})
+	}
+}

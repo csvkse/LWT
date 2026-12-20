@@ -395,7 +395,9 @@ func (m *Manager) EnsureHostKeys() error {
 			continue
 		}
 		args := append(append([]string(nil), spec.args...), "-f", keyPath)
-		out, err := exec.Command(keygen, args...).CombinedOutput()
+		kctx, kcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		out, err := exec.CommandContext(kctx, keygen, args...).CombinedOutput()
+		kcancel()
 		if err != nil {
 			return fmt.Errorf("generate %s host key: %w (%s)", spec.alg, err, strings.TrimSpace(string(out)))
 		}
@@ -442,7 +444,9 @@ func (m *Manager) ValidateRenderedConfig() error {
 	}
 	// Privilege separation dir required by OpenSSH on Alpine/Debian.
 	_ = os.MkdirAll("/run/sshd", 0o755)
-	out, err := exec.Command(sshdPath, "-t", "-f", m.configPath).CombinedOutput()
+	vctx, vcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer vcancel()
+	out, err := exec.CommandContext(vctx, sshdPath, "-t", "-f", m.configPath).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("sshd -t failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}

@@ -93,17 +93,15 @@ func (s *Server) registerRoutes() {
 
 func (s *Server) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-LWT-Internal-Secret")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") && s.opts.Secret != "" {
 			got := r.Header.Get("X-LWT-Internal-Secret")
-			authType := r.Header.Get("X-LWT-Auth-Type")
-			if authType != "AdminSession" && subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.Secret)) != 1 {
+			if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.Secret)) != 1 {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}

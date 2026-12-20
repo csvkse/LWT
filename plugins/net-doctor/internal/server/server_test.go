@@ -42,12 +42,22 @@ func TestHealthAndSecretAuth(t *testing.T) {
 		t.Fatalf("expected 200 with secret, got %d", w.Code)
 	}
 
-	// /api/* with AdminSession header from host proxy must succeed.
+	// /api/* with spoofed AdminSession header and NO internal secret must be rejected.
+	reqSpoof := httptest.NewRequest(http.MethodGet, "/api/defaults", nil)
+	reqSpoof.Header.Set("X-LWT-Auth-Type", "AdminSession")
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, reqSpoof)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for spoofed AdminSession without secret, got %d", w.Code)
+	}
+
+	// /api/* with AdminSession header AND valid internal secret from host proxy must succeed.
 	req2 := httptest.NewRequest(http.MethodGet, "/api/defaults", nil)
+	req2.Header.Set("X-LWT-Internal-Secret", "topsecret")
 	req2.Header.Set("X-LWT-Auth-Type", "AdminSession")
 	w = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, req2)
 	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 with AdminSession, got %d", w.Code)
+		t.Fatalf("expected 200 with AdminSession and valid secret, got %d", w.Code)
 	}
 }

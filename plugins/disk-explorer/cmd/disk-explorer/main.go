@@ -80,11 +80,13 @@ func main() {
 	})
 
 	httpServer := &http.Server{
-		Addr:         fmt.Sprintf(":%d", port),
-		Handler:      srv.Handler(),
-		ReadTimeout:  60 * time.Second,
-		WriteTimeout: 0, // SSE 长连接需要无写超时
-		IdleTimeout:  120 * time.Second,
+		Addr:              fmt.Sprintf("127.0.0.1:%d", port),
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      0, // SSE 长连接需要无写超时
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	// 优雅退出监听

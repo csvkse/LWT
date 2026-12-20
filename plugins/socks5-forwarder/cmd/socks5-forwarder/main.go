@@ -51,7 +51,7 @@ func main() {
 	// API: 创建 / 修改入站规则
 	mux.HandleFunc("POST /api/inbounds", func(w http.ResponseWriter, r *http.Request) {
 		var p InboundProfile
-		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&p); err != nil {
 			writeError(w, http.StatusBadRequest, "解析入站配置 JSON 失败: "+err.Error())
 			return
 		}
@@ -95,7 +95,7 @@ func main() {
 	// API: 创建 / 修改上游节点
 	mux.HandleFunc("POST /api/upstreams", func(w http.ResponseWriter, r *http.Request) {
 		var node UpstreamNode
-		if err := json.NewDecoder(r.Body).Decode(&node); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&node); err != nil {
 			writeError(w, http.StatusBadRequest, "解析节点配置 JSON 失败: "+err.Error())
 			return
 		}
@@ -151,7 +151,7 @@ func main() {
 			Link string `json:"link"`
 			Text string `json:"text"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "解析请求参数失败: "+err.Error())
 			return
 		}
@@ -200,7 +200,7 @@ func main() {
 	// API: 创建 / 修改链式代理配置
 	mux.HandleFunc("POST /api/chains", func(w http.ResponseWriter, r *http.Request) {
 		var c ProxyChainConfig
-		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&c); err != nil {
 			writeError(w, http.StatusBadRequest, "解析链式代理配置失败: "+err.Error())
 			return
 		}
@@ -236,7 +236,7 @@ func main() {
 	// API: 创建 / 修改分流线路
 	mux.HandleFunc("POST /api/pipelines", func(w http.ResponseWriter, r *http.Request) {
 		var p RoutingPipeline
-		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&p); err != nil {
 			writeError(w, http.StatusBadRequest, "解析分流线路配置失败: "+err.Error())
 			return
 		}
@@ -268,7 +268,7 @@ func main() {
 			PipelineID string `json:"pipelineId"`
 			OutboundID string `json:"outboundId"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "解析切网参数失败: "+err.Error())
 			return
 		}
@@ -312,12 +312,15 @@ func main() {
 	fs := http.FileServer(http.Dir(uiDir))
 	mux.Handle("/", fs)
 
-	serverAddr := fmt.Sprintf("0.0.0.0:%d", *webPort)
+	serverAddr := fmt.Sprintf("127.0.0.1:%d", *webPort)
 	server := &http.Server{
-		Addr:         serverAddr,
-		Handler:      corsMiddleware(mux),
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		Addr:              serverAddr,
+		Handler:           corsMiddleware(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {

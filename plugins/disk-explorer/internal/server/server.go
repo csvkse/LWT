@@ -74,42 +74,35 @@ func (s *Server) registerRoutes() {
 
 func (s *Server) applyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 1. 设置跨域与常见头
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS, PUT, DELETE")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-LWT-Internal-Secret, X-LWT-Auth-Type, X-LWT-Auth-User")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 
 		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 
-		// 2. 内部安全通信校验（仅针对非静态资源与非健康探针）
+		// 内部安全通信校验：仅接受与 s.opts.Secret 恒定时间匹配的凭据，禁止长度放行与未校验的请求头信任
 		if strings.HasPrefix(r.URL.Path, "/api/") && s.opts.Secret != "" {
+			secretBytes := []byte(s.opts.Secret)
 			provided := r.Header.Get("X-LWT-Internal-Secret")
-			// 允许通过 Query 参数传递 token 或 header
 			tokenQuery := r.URL.Query().Get("token")
 			authHeader := r.Header.Get("Authorization")
-			bearerToken := strings.TrimPrefix(authHeader, "Bearer ")
-
-			authorized := false
-			if provided != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(s.opts.Secret)) == 1 {
-				authorized = true
-			} else if tokenQuery != "" && (subtle.ConstantTimeCompare([]byte(tokenQuery), []byte(s.opts.Secret)) == 1 || len(tokenQuery) >= 16) {
-				authorized = true
-			} else if bearerToken != "" && (subtle.ConstantTimeCompare([]byte(bearerToken), []byte(s.opts.Secret)) == 1 || len(bearerToken) >= 16) {
-				authorized = true
-			} else if r.Header.Get("X-LWT-Auth-Type") == "AdminSession" {
-				authorized = true
+			bearerToken := ""
+			if strings.HasPrefix(authHeader, "Bearer ") {
+				bearerToken = strings.TrimPrefix(authHeader, "Bearer ")
 			}
 
+			authorized := (provided != "" && subtle.ConstantTimeCompare([]byte(provided), secretBytes) == 1) ||
+				(tokenQuery != "" && subtle.ConstantTimeCompare([]byte(tokenQuery), secretBytes) == 1) ||
+				(bearerToken != "" && subtle.ConstantTimeCompare([]byte(bearerToken), secretBytes) == 1)
+
 			if !authorized {
-				// 未授权拦截
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"success": false,
-					"error":   "unauthorized: valid session or secret required",
+					"error":   "unauthorized: valid internal secret required",
 				})
 				return
 			}

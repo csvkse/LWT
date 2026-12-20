@@ -114,6 +114,7 @@ func (r *jobRegistry) start(kind string, fn func(ctx context.Context, report fun
 	}
 
 	go func() {
+		defer cancel()
 		r.mu.Lock()
 		if current, ok := r.jobs[id]; ok {
 			current.State = JobRunning

@@ -1126,7 +1126,7 @@ func (s *Server) startMetricsHttp(boundAddr string) {
 				EnableWinningIPPromote *bool            `json:"enableWinningIpPromote"`
 				EnableParallelRacing   *bool            `json:"enableParallelRacing"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid json payload"})
 				return
@@ -1211,7 +1211,7 @@ func (s *Server) startMetricsHttp(boundAddr string) {
 				Username string `json:"username"`
 				Password string `json:"password"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid json payload"})
 				return
@@ -1252,10 +1252,12 @@ func (s *Server) startMetricsHttp(boundAddr string) {
 	})
 
 	server := &http.Server{
-		Addr:         fmt.Sprintf("127.0.0.1:%d", metricsPort),
-		Handler:      mux,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 5 * time.Second,
+		Addr:              fmt.Sprintf("127.0.0.1:%d", metricsPort),
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      5 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {
