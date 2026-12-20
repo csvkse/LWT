@@ -39,9 +39,9 @@ test('WEBVIEW-FS-02: PluginWebviewModal 提供全屏入口、悬浮退出控制�
   assert.match(source, /@click="exitFullscreen\(\)"/);
   assert.match(source, /name="minimize"/);
 
-  // 悬浮按钮支持拖拽且拖拽期间屏蔽 iframe 指针事件
+  // 悬浮按钮支持拖拽（由 useFloatingDrag 统一接管 window pointermove/up/cancel）且拖拽期间屏蔽 iframe 指针事件
   assert.match(source, /@pointerdown="onFloatPointerDown\(\$event\)"/);
-  assert.match(source, /@pointermove="onFloatPointerMove\(\$event\)"/);
+  assert.doesNotMatch(source, /@pointermove|@pointerup|@pointercancel/);
   assert.match(source, /'pointer-events-none': isDraggingFloat/);
 
   // 支持 Esc 退出全屏与 iframe allow-modals 安全契约

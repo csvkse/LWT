@@ -139,7 +139,11 @@ export default defineComponent({
       const current = entry.value;
       if (current) updateEntry(current.pluginId, { dragging: Boolean(dragging) });
       if (!dragging && floatDrag.position?.value) {
-        toolbarPrefs.saveFloatPos(floatDrag.position.value);
+        const pos = floatDrag.position.value;
+        const saved = toolbarPrefs.state.floatPos;
+        if (!saved || saved.x !== Math.round(pos.x) || saved.y !== Math.round(pos.y)) {
+          toolbarPrefs.saveFloatPos(pos);
+        }
       }
     });
 

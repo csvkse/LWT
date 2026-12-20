@@ -171,8 +171,6 @@ export default defineComponent({
       assetUrl, activeUrl, displayUrl, overrideUrl, overrideTitle, enhanceStatus,
       enterFullscreen, exitFullscreen,
       onFloatPointerDown: floatDrag.onPointerDown,
-      onFloatPointerMove: floatDrag.onPointerMove,
-      onFloatPointerUp: floatDrag.onPointerUp,
       onFloatClickCapture: floatDrag.onClickCapture,
       handleClose, handleReload, handleOpenTab,
       handleIframeLoad, applyEnhance, closeWorkbench,
@@ -247,9 +245,6 @@ export default defineComponent({
               :style="floatStyle"
               title="拖拽可调整悬浮按钮位置"
               @pointerdown="onFloatPointerDown($event)"
-              @pointermove="onFloatPointerMove($event)"
-              @pointerup="onFloatPointerUp($event)"
-              @pointercancel="onFloatPointerUp($event)"
               @click.capture="onFloatClickCapture($event)"
             >
               <span class="px-0.5 text-fg-muted flex items-center shrink-0" aria-hidden="true">

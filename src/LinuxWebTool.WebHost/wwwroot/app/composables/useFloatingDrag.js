@@ -2,15 +2,17 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 // 悬浮控制条拖拽组合式函数。
 // 关键约束：
-// 1. 指针在 pointerdown 阶段立即 setPointerCapture，指针移出元素/经过 iframe 时
-//    事件仍回到控制条，避免断拖；调用方据此对 iframe 施加 pointer-events-none 兜底。
-// 2. 位移只在 requestAnimationFrame 中写入 transform: translate3d(...)，
-//    拖拽期间不修改任何响应式状态，不触发 Vue 重渲染，也不读写 left/top。
+// 1. pointerdown 阶段立即进入拖拽态（调用方据此对 iframe 施加 pointer-events-none），
+//    位移超过 threshold 后再 setPointerCapture，既防断拖又不拦截子按钮正常 click。
+// 2. 位移只在 requestAnimationFrame 中写入 left/top/right/bottom + transform: translate3d(...)，
+//    确保首次拖拽（anchor/left:50% 初始态）与后续拖拽始终处于同一视口坐标系，
+//    且拖拽期间不修改任何响应式状态、不触发 Vue 重渲染。
 // 3. 仅在手势结束（pointerup / pointercancel / blur / 卸载）时把夹紧到视口
 //    安全边距内的坐标提交回响应式状态。
 const DEFAULT_MARGIN = 8;
 const DEFAULT_TOP = 10;
 const DEFAULT_THRESHOLD = 4;
+const CLICK_SUPPRESS_MS = 120;
 
 export function useFloatingDrag(elRef, options = {}) {
   const margin = Number.isFinite(options.margin) ? options.margin : DEFAULT_MARGIN;
@@ -21,17 +23,9 @@ export function useFloatingDrag(elRef, options = {}) {
   const collisionPriority = Number.isFinite(options.priority) ? options.priority : 0;
   const collisionAnchor = options.anchor || null;
 
-  const isDragging = ref(false);
-  const position = ref(null);
-
-  let state = null;
-  let pending = null;
-  let rafId = 0;
-  let suppressClick = false;
-  let clickTimer = 0;
-  let detachElement = null;
-  let collisionHandle = null;
-  let collisionEl = null;
+  const isDragging = ref(false), position = ref(null);
+  let state = null, pending = null, rafId = 0, suppressClick = false, clickTimer = 0;
+  let detachElement = null, collisionHandle = null, collisionEl = null;
 
   const floatStyle = computed(() => {
     const base = {
@@ -69,7 +63,24 @@ export function useFloatingDrag(elRef, options = {}) {
 
   function writeTransform(x, y) {
     const el = elRef.value;
-    if (el) el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    if (!el || !el.style) return;
+    // 与 floatingCollision.applyFloatingLayout 保持同一坐标系：
+    // 首次拖拽时 position 仍为 null（元素可能处于 right/bottom/left:50% 锚点态），
+    // 若仅改 transform 会叠加锚点偏移导致胶囊飞出视口，必须同步归一化到 left:0 / top:0。
+    el.style.left = '0px';
+    el.style.top = '0px';
+    el.style.right = 'auto';
+    el.style.bottom = 'auto';
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  }
+
+  function restoreInlineStyle(el, saved) {
+    if (!el || !el.style || !saved) return;
+    el.style.left = saved.left;
+    el.style.top = saved.top;
+    el.style.right = saved.right;
+    el.style.bottom = saved.bottom;
+    el.style.transform = saved.transform;
   }
 
   function flushFrame() {
@@ -95,6 +106,9 @@ export function useFloatingDrag(elRef, options = {}) {
     const el = elRef.value;
     if (!el) return;
 
+    suppressClick = false;
+    window.clearTimeout(clickTimer);
+    clickTimer = 0;
     const rect = el.getBoundingClientRect();
     state = {
       pointerId: event.pointerId,
@@ -106,6 +120,13 @@ export function useFloatingDrag(elRef, options = {}) {
       height: rect.height,
       moved: false,
       captured: false,
+      savedStyle: el.style ? {
+        left: el.style.left || '',
+        top: el.style.top || '',
+        right: el.style.right || '',
+        bottom: el.style.bottom || '',
+        transform: el.style.transform || '',
+      } : null,
     };
     // 立即进入拖拽态：iframe 同步屏蔽指针事件，防止指针划过 iframe 时丢失事件。
     // 注意：仅在位移超过 threshold 后才 setPointerCapture，避免拦截子按钮的正常 click。
@@ -118,6 +139,10 @@ export function useFloatingDrag(elRef, options = {}) {
 
   function handlePointerMove(event) {
     if (!state || event.pointerId !== state.pointerId) return;
+    if (event.pointerType === 'mouse' && typeof event.buttons === 'number' && event.buttons === 0) {
+      endDrag();
+      return;
+    }
     const dx = event.clientX - state.startX;
     const dy = event.clientY - state.startY;
     if (!state.moved) {
@@ -157,20 +182,15 @@ export function useFloatingDrag(elRef, options = {}) {
     clickTimer = window.setTimeout(() => {
       suppressClick = false;
       clickTimer = 0;
-    }, 0);
+    }, CLICK_SUPPRESS_MS);
   }
 
   function endDrag(options2 = {}) {
     if (!state) return;
-    const { pointerId, moved, captured } = state;
-    const el = elRef.value;
-    const next = pending;
-    state = null;
-    pending = null;
-    if (rafId) {
-      window.cancelAnimationFrame(rafId);
-      rafId = 0;
-    }
+    const { pointerId, moved, captured, savedStyle } = state;
+    const el = elRef.value, next = pending;
+    state = null; pending = null;
+    if (rafId) { window.cancelAnimationFrame(rafId); rafId = 0; }
     removeWindowListeners();
 
     if (moved && next && !options2.discard) {
@@ -178,6 +198,9 @@ export function useFloatingDrag(elRef, options = {}) {
       position.value = next;
       if (collisionHandle) collisionHandle.setPreferred(next.x, next.y, { dragging: false, immediate: true });
       if (!options2.silent) suppressNextClick();
+    } else if (moved && options2.discard) {
+      restoreInlineStyle(el, savedStyle);
+      if (collisionHandle) collisionHandle.setDragging(false);
     }
     if (captured && el && pointerId !== undefined) {
       try {
@@ -198,6 +221,7 @@ export function useFloatingDrag(elRef, options = {}) {
 
   // 视口变化后重新夹紧已提交的位置，避免控制条停留在不可见区域。
   function reposition() {
+    if (state) return;
     if (collisionHandle) {
       collision.recompute();
       return;
@@ -248,40 +272,29 @@ export function useFloatingDrag(elRef, options = {}) {
       });
       collisionEl = el;
     }
-    const onLostCapture = () => {
-      if (state) endDrag();
+    const onLostCapture = (event) => {
+      if (!state) return;
+      if (event && event.pointerId !== undefined && event.pointerId !== state.pointerId) return;
+      // 仅清理捕获标记，不提前终止拖拽；window 监听与 iframe pointer-events-none 可继续完成手势。
+      state.captured = false;
     };
     el.addEventListener('lostpointercapture', onLostCapture);
     detachElement = () => el.removeEventListener('lostpointercapture', onLostCapture);
-  });
+  }, { immediate: true });
 
   onBeforeUnmount(() => {
     endDrag({ silent: true });
     removeWindowListeners();
-    window.clearTimeout(clickTimer);
-    clickTimer = 0;
-    if (detachElement) {
-      detachElement();
-      detachElement = null;
-    }
-    if (collisionHandle) {
-      collisionHandle.unregister();
-      collisionHandle = null;
-      collisionEl = null;
-    }
+    window.clearTimeout(clickTimer); clickTimer = 0;
+    if (detachElement) { detachElement(); detachElement = null; }
+    if (collisionHandle) { collisionHandle.unregister(); collisionHandle = null; collisionEl = null; }
   });
 
   return {
-    isDragging,
-    position,
-    floatStyle,
-    onPointerDown: handlePointerDown,
-    onPointerMove: handlePointerMove,
-    onPointerUp: handlePointerUp,
-    onClickCapture: handleClickCapture,
-    endDrag,
-    reposition,
-    reset,
+    isDragging, position, floatStyle,
+    onPointerDown: handlePointerDown, onPointerMove: handlePointerMove,
+    onPointerUp: handlePointerUp, onClickCapture: handleClickCapture,
+    endDrag, reposition, reset,
   };
 }
 
@@ -294,13 +307,12 @@ export function attachFloatingControl(element, coordinator, config = {}) {
     width: config.width, height: config.height, order: config.order,
   });
   const st = { on: false, pid: null, sx: 0, sy: 0, ox: 0, oy: 0, w: 0, h: 0, moved: false, x: 0, y: 0 };
-  let suppressClick = false;
-  let suppressTimer = 0;
+  let suppressClick = false, suppressTimer = 0;
 
   function onMove(event) {
     if (!st.on || event.pointerId !== st.pid) return;
-    const dx = event.clientX - st.sx;
-    const dy = event.clientY - st.sy;
+    if (event.pointerType === 'mouse' && typeof event.buttons === 'number' && event.buttons === 0) { end(false); return; }
+    const dx = event.clientX - st.sx, dy = event.clientY - st.sy;
     if (!st.moved) {
       if (Math.hypot(dx, dy) < threshold) return;
       st.moved = true;
@@ -309,74 +321,50 @@ export function attachFloatingControl(element, coordinator, config = {}) {
     }
     if (event.cancelable) event.preventDefault();
     const next = coordinator.clamp(st.ox + dx, st.oy + dy, st.w, st.h);
-    st.x = next.x;
-    st.y = next.y;
+    st.x = next.x; st.y = next.y;
     handle.setPreferred(next.x, next.y, { dragging: true, immediate: true });
   }
-
   function onUp(event) { if (st.on && event.pointerId === st.pid) end(false); }
   function onBlur() { end(true); }
-
   function end(silent) {
     if (!st.on) return;
     const { moved, pid, x, y } = st;
-    st.on = false;
-    st.pid = null;
+    st.on = false; st.pid = null;
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
     window.removeEventListener('pointercancel', onUp);
     window.removeEventListener('blur', onBlur);
     element.style.cursor = '';
-    if (pid !== null) {
-      try { if (element.hasPointerCapture?.(pid)) element.releasePointerCapture(pid); } catch { /* ignore */ }
-    }
+    if (pid !== null) { try { if (element.hasPointerCapture?.(pid)) element.releasePointerCapture(pid); } catch { /* ignore */ } }
     if (moved) {
       handle.setPreferred(x, y, { dragging: false, immediate: true });
       if (!silent) {
-        suppressClick = true;
-        window.clearTimeout(suppressTimer);
-        suppressTimer = window.setTimeout(() => { suppressClick = false; suppressTimer = 0; }, 0);
+        suppressClick = true; window.clearTimeout(suppressTimer);
+        suppressTimer = window.setTimeout(() => { suppressClick = false; suppressTimer = 0; }, CLICK_SUPPRESS_MS);
       }
     } else handle.setDragging(false);
   }
-
   function onDown(event) {
     if (st.on || event.isPrimary === false || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    suppressClick = false; window.clearTimeout(suppressTimer); suppressTimer = 0;
     const rect = element.getBoundingClientRect();
-    st.on = true;
-    st.moved = false;
-    st.pid = event.pointerId;
-    st.sx = event.clientX;
-    st.sy = event.clientY;
-    st.ox = rect.left;
-    st.oy = rect.top;
-    st.w = rect.width;
-    st.h = rect.height;
-    st.x = rect.left;
-    st.y = rect.top;
+    Object.assign(st, { on: true, moved: false, pid: event.pointerId, sx: event.clientX, sy: event.clientY, ox: rect.left, oy: rect.top, w: rect.width, h: rect.height, x: rect.left, y: rect.top });
     window.addEventListener('pointermove', onMove, { passive: false });
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
     window.addEventListener('blur', onBlur);
   }
-
   function onClickCapture(event) {
     if (!suppressClick) return;
-    suppressClick = false;
-    event.stopPropagation();
-    event.preventDefault();
+    suppressClick = false; event.stopPropagation(); event.preventDefault();
   }
-
   element.style.touchAction = 'none';
   element.addEventListener('pointerdown', onDown);
   element.addEventListener('click', onClickCapture, true);
-
   return {
     handle,
     destroy() {
-      end(true);
-      window.clearTimeout(suppressTimer);
-      suppressTimer = 0;
+      end(true); window.clearTimeout(suppressTimer); suppressTimer = 0;
       element.removeEventListener('pointerdown', onDown);
       element.removeEventListener('click', onClickCapture, true);
       handle.unregister();
