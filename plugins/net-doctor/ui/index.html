@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>网络诊断与劫持检测 - LinuxWebTool</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">🩺</div>
+        <div>
+          <h1>网络诊断与劫持检测</h1>
+          <div class="subtitle">
+            <span>局域网 · HTTP/SOCKS5 线路质量 · DNS/TLS 劫持 · 出口画像</span>
+            <span id="env-badge" class="pill pill-info">检测环境中...</span>
+          </div>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-export" class="btn btn-secondary" disabled>导出 JSON</button>
+        <button id="btn-alert-test" class="btn btn-secondary">测试告警</button>
+        <button id="btn-run" class="btn btn-primary">一键全面体检</button>
+      </div>
+    </header>
+
+    <section id="env-banner" class="banner hidden"></section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>探测线路配置</h2>
+        <div class="inline-actions">
+          <button id="btn-load-forwarder" class="btn btn-sm btn-secondary">导入 socks5-forwarder</button>
+          <button id="btn-add-route" class="btn btn-sm btn-secondary">+ 添加代理线路</button>
+        </div>
+      </div>
+      <div id="route-list" class="route-list"></div>
+      <div class="options-row">
+        <label><input type="checkbox" id="opt-lan" checked> 局域网检测</label>
+        <label><input type="checkbox" id="opt-dns" checked> DNS vs DoH 污染检测</label>
+        <label><input type="checkbox" id="opt-mlkem" checked> Go 1.24 X25519MLKEM768 对比</label>
+        <label><input type="checkbox" id="opt-hostns"> 穿透宿主命名空间</label>
+        <label><input type="checkbox" id="opt-nmap"> 调用 nmap 扫描</label>
+        <label><input type="checkbox" id="opt-notify"> 异常推送 notify-center</label>
+      </div>
+    </section>
+
+    <section id="summary-card" class="card hidden">
+      <div class="summary-grid">
+        <div>
+          <div class="muted">总体状态</div>
+          <div id="overall-level" class="big-state">-</div>
+        </div>
+        <div>
+          <div class="muted">耗时</div>
+          <div id="overall-duration" class="big-num">-</div>
+        </div>
+        <div>
+          <div class="muted">告警 / 提示</div>
+          <div id="overall-findings" class="big-num">-</div>
+        </div>
+        <div>
+          <div class="muted">说明</div>
+          <div id="overall-summary" class="text-sm">-</div>
+        </div>
+      </div>
+      <div id="findings-list" class="findings"></div>
+    </section>
+
+    <section id="routes-results" class="stack"></section>
+
+    <section id="dns-card" class="card hidden">
+      <div class="card-head">
+        <h2>DNS 污染与 NXDOMAIN 劫持检测</h2>
+        <span id="dns-meta" class="muted text-sm"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>域名</th>
+              <th>明文 UDP 解析</th>
+              <th>DoH 解析</th>
+              <th>判定</th>
+              <th>说明</th>
+            </tr>
+          </thead>
+          <tbody id="dns-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="lan-card" class="card hidden">
+      <div class="card-head">
+        <h2>局域网与路由状态</h2>
+        <span id="lan-meta" class="muted text-sm"></span>
+      </div>
+      <div class="two-col">
+        <div>
+          <h3>网卡接口</h3>
+          <div id="iface-list" class="mini-list"></div>
+        </div>
+        <div>
+          <h3>ARP 邻居表</h3>
+          <div id="arp-list" class="mini-list"></div>
+        </div>
+      </div>
+      <div id="nmap-wrap" class="hidden">
+        <h3>Nmap 在线主机</h3>
+        <div id="nmap-list" class="mini-list"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>基线与最近历史</h2>
+        <button id="btn-reset-baseline" class="btn btn-sm btn-danger">重置基线</button>
+      </div>
+      <div class="two-col">
+        <div>
+          <h3>信任基线</h3>
+          <div id="baseline-view" class="mini-list muted">暂无基线记录</div>
+        </div>
+        <div>
+          <h3>最近体检记录</h3>
+          <div id="history-view" class="mini-list muted">暂无记录</div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,192 @@
+{
+  "manifestVersion": 3,
+  "id": "net-doctor",
+  "name": "网络诊断与劫持检测",
+  "category": "Network",
+  "version": "1.0.0",
+  "description": "零依赖纯 Go 网络诊断插件：分层检测局域网（网卡/MTU/路由/ARP 欺骗/可选宿主机穿透与 nmap）、多线路（直连/HTTP/SOCKS5 及 socks5-forwarder 联动）、DNS 污染与 NXDOMAIN 劫持、TLS 证书指纹基线、Go 1.24 X25519MLKEM768 黑洞与出口地区拦截。",
+  "icon": "🩺",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "net-doctor",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18107,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "net-doctor-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "dependencies": [
+    {
+      "id": "nsenter",
+      "name": "util-linux (nsenter)",
+      "scope": "container",
+      "kind": "binary",
+      "required": false,
+      "recommended": true,
+      "description": "可选：用于穿透读取宿主机网络命名空间 /proc/net/arp 与路由表",
+      "probe": {
+        "command": "nsenter",
+        "args": ["--version"]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache util-linux-misc",
+        "debian": "apt update && apt install -y util-linux"
+      }
+    },
+    {
+      "id": "nmap",
+      "name": "Nmap 局域网扫描器",
+      "scope": "container",
+      "kind": "binary",
+      "required": false,
+      "recommended": false,
+      "description": "可选：在宿主机或 host 网络模式下执行局域网在线设备与 MAC 厂商清点",
+      "probe": {
+        "command": "nmap",
+        "args": ["--version"]
+      },
+      "installGuide": {
+        "alpine": "apk add --no-cache nmap",
+        "debian": "apt update && apt install -y nmap"
+      }
+    }
+  ],
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "网络诊断与劫持检测",
+    "icon": "🩺"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/net-doctor/main.go",
+    "targetArtifact": "net-doctor",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o net-doctor ./cmd/net-doctor",
+    "fallbackCommand": "go build -o net-doctor ./cmd/net-doctor",
+    "artifacts": [
+      "net-doctor"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "net-doctor"
+    ]
+  },
+  "customActions": [
+    {
+      "action": "capabilities",
+      "label": "环境能力自省",
+      "icon": "🔍"
+    },
+    {
+      "action": "diagnose",
+      "label": "一键全面体检",
+      "icon": "⚡"
+    }
+  ],
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "net-doctor-api": {
+        "description": "局域网、多协议代理线路质量、DNS/TLS 劫持与出口画像诊断服务",
+        "operations": [
+          "capabilities",
+          "defaults",
+          "forwarder-routes",
+          "lan",
+          "diagnose",
+          "history",
+          "baselines"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "500m",
+      "memory": "128Mi",
+      "pids": 40
+    },
+    "requests": {
+      "cpu": "50m",
+      "memory": "24Mi"
+    }
+  }
+}
