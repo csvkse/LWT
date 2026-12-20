@@ -1,27 +1,32 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using LinuxWebTool.Infrastructure.Shared.Support;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
 namespace LinuxWebTool.Infrastructure.Features.Security.Adapters;
 
-public sealed class AdminAccount
+/// <summary>不可变管理员账户快照（配合 Volatile 读写消除并发改密竞态）。</summary>
+public sealed record AdminAccount(
+    string UserName,
+    string PasswordHash,
+    string SecurityStamp)
 {
-    public string UserName { get; set; } = "admin";
-
-    /// <summary>SHA256(Salt+password) 十六进制。</summary>
-    public string PasswordHash { get; set; } = string.Empty;
-
-    /// <summary>独立随机安全戳记（GUID 标识）。改密或改用户名时轮换，使旧 Token 立即失效且不泄露密码特征。</summary>
-    public string SecurityStamp { get; set; } = string.Empty;
+    public static readonly AdminAccount Empty = new("admin", string.Empty, string.Empty);
 }
 
 /// <summary>
-/// 单管理员账户。
-/// 凭据优先级：显式密码（appsettings 的 Admin:Password 或环境变量 Admin__Password，每次启动生效并覆盖文件）
-/// > data/admin.json（自动生成密码的持久化）> 首次启动随机生成（密码打印到程序日志）。
+/// 单管理员账户服务（零历史兼容）：
+/// - 仅接受 PHC 格式 PBKDF2-SHA256 哈希；
+/// - 不可变快照 + Interlocked 原子切换，杜绝读写竞态；
+/// - admin.json 原子落盘且收敛 POSIX 0600 权限。
 /// </summary>
 public sealed class AdminCredentialService
 {
     private readonly string _filePath;
     private readonly ILogger<AdminCredentialService> _logger;
+    private AdminAccount _account = AdminAccount.Empty;
 
     public AdminCredentialService(IConfiguration configuration, DataPaths dataPaths, ILogger<AdminCredentialService> logger)
     {
@@ -30,120 +35,152 @@ public sealed class AdminCredentialService
         Initialize(configuration);
     }
 
-    public AdminAccount Account { get; private set; } = new();
+    public AdminAccount Account => Volatile.Read(ref _account);
 
     public bool Validate(string userName, string password)
     {
-        return string.Equals(userName, Account.UserName, StringComparison.Ordinal)
-            && PasswordHasher.Verify(password, Account.PasswordHash);
+        var snap = Account;
+        return string.Equals(userName, snap.UserName, StringComparison.Ordinal)
+            && PasswordHasher.Verify(password, snap.PasswordHash);
     }
 
     public bool ValidateSecurityStamp(string? stamp)
     {
-        return !string.IsNullOrEmpty(Account.SecurityStamp)
-            && !string.IsNullOrEmpty(stamp)
-            && string.Equals(Account.SecurityStamp, stamp, StringComparison.Ordinal);
+        var snap = Account;
+        if (string.IsNullOrEmpty(snap.SecurityStamp) || string.IsNullOrEmpty(stamp))
+        {
+            return false;
+        }
+
+        var left = System.Text.Encoding.UTF8.GetBytes(snap.SecurityStamp);
+        var right = System.Text.Encoding.UTF8.GetBytes(stamp);
+        return left.Length == right.Length && CryptographicOperations.FixedTimeEquals(left, right);
     }
 
     public void RestoreSecurityStamp(string stamp)
     {
-        if (!string.IsNullOrWhiteSpace(stamp))
+        if (string.IsNullOrWhiteSpace(stamp))
         {
-            Account.SecurityStamp = stamp;
-            Persist(generatedPassword: null);
+            return;
         }
+
+        var snap = Account;
+        var updated = snap with { SecurityStamp = stamp.Trim() };
+        Interlocked.Exchange(ref _account, updated);
+        Persist(updated, generatedPassword: null);
     }
 
-    /// <summary>修改管理员凭据（Web 端改密入口）：只传新用户名则仅改名，只传新密码则仅改密，互不干扰。无论改名还是改密均自动轮换 SecurityStamp。</summary>
+    /// <summary>轮换安全戳记，立即使全部已签发管理员会话与资源票据失效。</summary>
+    public string RotateSecurityStamp()
+    {
+        var snap = Account;
+        var newStamp = Guid.NewGuid().ToString("N");
+        var updated = snap with { SecurityStamp = newStamp };
+        Interlocked.Exchange(ref _account, updated);
+        Persist(updated, generatedPassword: null);
+        _logger.LogInformation("管理员安全戳记已轮换，所有既有会话已吊销");
+        return newStamp;
+    }
+
+    /// <summary>修改管理员用户名与/或密码，自动轮换 SecurityStamp 并清除初始明文密码字段。</summary>
     public void UpdateCredential(string? newUserName, string? newPassword)
     {
+        var snap = Account;
+        var userName = snap.UserName;
+        var hash = snap.PasswordHash;
         var changed = false;
-        if (!string.IsNullOrWhiteSpace(newUserName) && !string.Equals(Account.UserName, newUserName.Trim(), StringComparison.Ordinal))
+
+        if (!string.IsNullOrWhiteSpace(newUserName) && !string.Equals(userName, newUserName.Trim(), StringComparison.Ordinal))
         {
-            Account.UserName = newUserName.Trim();
+            userName = newUserName.Trim();
             changed = true;
         }
         if (!string.IsNullOrWhiteSpace(newPassword))
         {
-            Account.PasswordHash = PasswordHasher.Hash(newPassword);
+            hash = PasswordHasher.Hash(newPassword);
             changed = true;
         }
-        if (changed || string.IsNullOrEmpty(Account.SecurityStamp))
-        {
-            Account.SecurityStamp = Guid.NewGuid().ToString("N");
-        }
-        Persist(generatedPassword: null);
-        _logger.LogInformation("管理员凭据已修改：用户名 {UserName}，安全戳记已轮换", Account.UserName);
+
+        var stamp = (changed || string.IsNullOrEmpty(snap.SecurityStamp))
+            ? Guid.NewGuid().ToString("N")
+            : snap.SecurityStamp;
+
+        var updated = new AdminAccount(userName, hash, stamp);
+        Interlocked.Exchange(ref _account, updated);
+        Persist(updated, generatedPassword: null);
+        _logger.LogInformation("管理员凭据已修改：用户名 {UserName}，安全戳记已轮换", updated.UserName);
     }
 
     private void Initialize(IConfiguration configuration)
     {
-        // 优先级：显式密码（appsettings 的 Admin:Password 或环境变量 Admin__Password，ASP.NET Core 配置系统自动合并）
-        //       > data/admin.json（自动生成密码的持久化）> 首次启动随机生成。
-        // 显式配置每次启动都生效：修改环境变量后重启即可换号/换密码（会同步覆盖 admin.json 的 hash）。
         var configuredUserName = configuration["Admin:UserName"];
         var configuredPassword = configuration["Admin:Password"];
         if (!string.IsNullOrEmpty(configuredPassword))
         {
             var userName = string.IsNullOrWhiteSpace(configuredUserName) ? "admin" : configuredUserName.Trim();
-            var newHash = PasswordHasher.Hash(configuredPassword);
+            string hash;
             string stamp;
-            if (TryLoadFromFile() && string.Equals(Account.PasswordHash, newHash, StringComparison.Ordinal) && !string.IsNullOrEmpty(Account.SecurityStamp))
+            if (TryLoadFromFile(out var loaded) &&
+                string.Equals(loaded.UserName, userName, StringComparison.Ordinal) &&
+                PasswordHasher.Verify(configuredPassword, loaded.PasswordHash) &&
+                !string.IsNullOrEmpty(loaded.SecurityStamp))
             {
-                stamp = Account.SecurityStamp;
+                hash = loaded.PasswordHash;
+                stamp = loaded.SecurityStamp;
             }
             else
             {
+                hash = PasswordHasher.Hash(configuredPassword);
                 stamp = Guid.NewGuid().ToString("N");
             }
 
-            Account = new AdminAccount
-            {
-                UserName = userName,
-                PasswordHash = newHash,
-                SecurityStamp = stamp,
-            };
-            Persist(generatedPassword: null);
-            _logger.LogInformation("管理员账户来自显式配置（appsettings 或环境变量 Admin__UserName / Admin__Password）：用户名 {UserName}", userName);
+            var acc = new AdminAccount(userName, hash, stamp);
+            Interlocked.Exchange(ref _account, acc);
+            Persist(acc, generatedPassword: null);
+            _logger.LogInformation("管理员账户来自显式配置（Admin__UserName / Admin__Password）：用户名 {UserName}", userName);
             return;
         }
 
-        if (TryLoadFromFile())
+        if (TryLoadFromFile(out var existing))
         {
+            Interlocked.Exchange(ref _account, existing);
+            SecureFileWriter.EnsureOwnerOnlyPermissions(_filePath);
             return;
         }
 
         var generatedPassword = GenerateRandomPassword();
-        Account = new AdminAccount
-        {
-            UserName = string.IsNullOrWhiteSpace(configuredUserName) ? "admin" : configuredUserName.Trim(),
-            PasswordHash = PasswordHasher.Hash(generatedPassword),
-            SecurityStamp = Guid.NewGuid().ToString("N"),
-        };
-        Persist(generatedPassword);
-        _logger.LogWarning("首次启动已生成管理员账户：用户名 {UserName}，密码 {Password}（已保存到 {File}，请尽快登录并修改配置）",
-            Account.UserName, generatedPassword, _filePath);
+        var fresh = new AdminAccount(
+            string.IsNullOrWhiteSpace(configuredUserName) ? "admin" : configuredUserName.Trim(),
+            PasswordHasher.Hash(generatedPassword),
+            Guid.NewGuid().ToString("N"));
+        Interlocked.Exchange(ref _account, fresh);
+        Persist(fresh, generatedPassword);
+        _logger.LogWarning("首次启动已生成管理员账户：用户名 {UserName}（初始密码已以 0600 权限写入 {File}，请尽快登录修改）",
+            fresh.UserName, _filePath);
     }
 
-    private void Persist(string? generatedPassword)
+    private void Persist(AdminAccount account, string? generatedPassword)
     {
-        var persisted = new System.Text.Json.Nodes.JsonObject
+        var persisted = new JsonObject
         {
-            ["userName"] = Account.UserName,
-            ["passwordHash"] = Account.PasswordHash,
-            ["securityStamp"] = Account.SecurityStamp,
+            ["userName"] = account.UserName,
+            ["passwordHash"] = account.PasswordHash,
+            ["securityStamp"] = account.SecurityStamp,
         };
         if (generatedPassword is not null)
         {
             persisted["generatedPassword"] = generatedPassword;
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!);
-        File.WriteAllText(_filePath, persisted.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        SecureFileWriter.WriteTextAtomic(
+            _filePath,
+            persisted.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+            ownerOnly: true);
     }
 
-    private bool TryLoadFromFile()
+    private bool TryLoadFromFile(out AdminAccount account)
     {
+        account = AdminAccount.Empty;
         try
         {
             if (!File.Exists(_filePath))
@@ -151,14 +188,15 @@ public sealed class AdminCredentialService
                 return false;
             }
 
-            var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(_filePath));
-            if (node is not System.Text.Json.Nodes.JsonObject obj) return false;
+            var node = JsonNode.Parse(File.ReadAllText(_filePath));
+            if (node is not JsonObject obj) return false;
 
             var userName = obj["userName"]?.GetValue<string>();
             var hash = obj["passwordHash"]?.GetValue<string>();
 
-            if (string.IsNullOrEmpty(userName) || string.IsNullOrEmpty(hash))
+            if (string.IsNullOrEmpty(userName) || !PasswordHasher.IsValidPhcHash(hash))
             {
+                _logger.LogWarning("检测到 {File} 中存在非 PHC 格式的旧版/损坏密码哈希，按零历史兼容策略重新初始化", _filePath);
                 return false;
             }
 
@@ -170,23 +208,13 @@ public sealed class AdminCredentialService
                 needsPersist = true;
             }
 
-            Account = new AdminAccount { UserName = userName, PasswordHash = hash, SecurityStamp = stamp };
+            account = new AdminAccount(userName, hash!, stamp);
             if (needsPersist)
             {
-                Persist(obj["generatedPassword"]?.GetValue<string>());
+                Persist(account, obj["generatedPassword"]?.GetValue<string>());
             }
 
-            // 自动生成密码的场景：文件里保留了明文，每次启动都回显，避免用户忘记密码后无处可查。
-            var generated = obj["generatedPassword"]?.GetValue<string>();
-            if (!string.IsNullOrEmpty(generated))
-            {
-                _logger.LogWarning("当前管理员凭据（自动生成，文件 {File}）：用户名 {UserName}，密码 {Password}。可通过网页右上角 ⚙ 修改，或用环境变量 Admin__Password 覆盖",
-                    _filePath, userName, generated);
-            }
-            else
-            {
-                _logger.LogInformation("管理员账户已从 {File} 加载（用户名 {UserName}，密码来自显式配置或网页修改）", _filePath, userName);
-            }
+            _logger.LogInformation("管理员账户已从 {File} 加载（用户名 {UserName}）", _filePath, userName);
             return true;
         }
         catch (Exception ex)
@@ -198,7 +226,6 @@ public sealed class AdminCredentialService
 
     private static string GenerateRandomPassword()
     {
-        // 去掉易混淆字符的 16 位密码。
         const string chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
         var bytes = RandomNumberGenerator.GetBytes(16);
         return new string(bytes.Select(b => chars[b % chars.Length]).ToArray());

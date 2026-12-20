@@ -30,11 +30,9 @@ public static class ManagedNodeProxyEndpoints
             string nodeId,
             string? targetPath,
             HttpContext context,
-            ManagedNodeProxyForwarder forwarder,
-            JwtIssuer jwtIssuer,
-            AdminCredentialService adminCred) =>
+            ManagedNodeProxyForwarder forwarder) =>
         {
-            await forwarder.HandleAsync(context, nodeId, targetPath, jwtIssuer, adminCred);
+            await forwarder.HandleAsync(context, nodeId, targetPath);
         });
         return app;
     }
@@ -64,11 +62,9 @@ public sealed class ManagedNodeProxyForwarder(
     public async Task HandleAsync(
         HttpContext context,
         string nodeId,
-        string? targetPath,
-        JwtIssuer jwtIssuer,
-        AdminCredentialService adminCred)
+        string? targetPath)
     {
-        if (!await IsAdminAuthorizedAsync(context, jwtIssuer, adminCred).ConfigureAwait(false))
+        if (!IsAdminAuthorized(context))
         {
             await WriteErrorAsync(context, StatusCodes.Status401Unauthorized, "需要管理员登录认证");
             return;
@@ -129,53 +125,16 @@ public sealed class ManagedNodeProxyForwarder(
         }
     }
 
-    private static async Task<bool> IsAdminAuthorizedAsync(
-        HttpContext context,
-        JwtIssuer jwtIssuer,
-        AdminCredentialService adminCred)
+    private static bool IsAdminAuthorized(HttpContext context)
     {
-        if (context.User?.Identity?.IsAuthenticated == true)
-        {
-            var tokenType = context.User.FindFirst("TokenType")?.Value;
-            if (string.Equals(tokenType, "ApiKey", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-            return true;
-        }
-
-        var isUpgrade = context.WebSockets.IsWebSocketRequest
-            || string.Equals(context.Request.Headers.Upgrade.ToString(), "websocket", StringComparison.OrdinalIgnoreCase);
-        if (!isUpgrade)
+        // 统一信任全局认证管线（HttpOnly Cookie / Bearer JWT / ResourceTicket），禁止 API Key 与 ?token= Query JWT
+        if (context.User?.Identity?.IsAuthenticated != true)
         {
             return false;
         }
 
-        var tokenQuery = context.Request.Query["token"].ToString();
-        if (string.IsNullOrWhiteSpace(tokenQuery))
-        {
-            return false;
-        }
-
-        try
-        {
-            var result = await JwtIssuer.TokenHandler.ValidateTokenAsync(
-                tokenQuery, jwtIssuer.BuildValidationParameters()).ConfigureAwait(false);
-            if (!result.IsValid || result.ClaimsIdentity is null)
-            {
-                return false;
-            }
-
-            var userName = result.ClaimsIdentity.FindFirst("sub")?.Value;
-            var stamp = result.ClaimsIdentity.FindFirst("stamp")?.Value;
-            return !string.IsNullOrEmpty(userName)
-                && string.Equals(userName, adminCred.Account.UserName, StringComparison.Ordinal)
-                && adminCred.ValidateSecurityStamp(stamp);
-        }
-        catch
-        {
-            return false;
-        }
+        var tokenType = context.User.FindFirst("TokenType")?.Value;
+        return !string.Equals(tokenType, "ApiKey", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>禁止 targetPath 指回 /_agent/ 内部入口或再次嵌套 /api/Nodes/{id}/proxy/。</summary>

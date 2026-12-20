@@ -89,16 +89,6 @@ public sealed class PluginAuthGatewayEvaluator(
             }
         }
 
-        if (context.Request.Query.TryGetValue("apiKey", out var queryKey) && !string.IsNullOrWhiteSpace(queryKey))
-        {
-            return queryKey.ToString().Trim();
-        }
-
-        if (context.Request.Query.TryGetValue("key", out var fallbackKey) && !string.IsNullOrWhiteSpace(fallbackKey))
-        {
-            return fallbackKey.ToString().Trim();
-        }
-
         return null;
     }
 }

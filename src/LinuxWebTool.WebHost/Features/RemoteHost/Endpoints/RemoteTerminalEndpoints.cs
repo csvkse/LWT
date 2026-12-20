@@ -1,7 +1,6 @@
 using System.Net.WebSockets;
 using System.Text;
 using LinuxWebTool.Infrastructure.Features.RemoteHost.Adapters;
-using LinuxWebTool.Infrastructure.Features.Security.Adapters;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -16,9 +15,7 @@ public static class RemoteTerminalEndpoints
             string id,
             string sessionId,
             HttpContext context,
-            RemoteTerminalSessionManager sessions,
-            JwtIssuer jwtIssuer,
-            AdminCredentialService adminCred) =>
+            RemoteTerminalSessionManager sessions) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)
             {
@@ -26,36 +23,8 @@ public static class RemoteTerminalEndpoints
                 return;
             }
 
-            // 1. 验证身份
-            var isAuthenticated = context.User?.Identity?.IsAuthenticated == true;
-            if (!isAuthenticated)
-            {
-                var tokenQuery = context.Request.Query["token"].ToString();
-                if (!string.IsNullOrWhiteSpace(tokenQuery))
-                {
-                    try
-                    {
-                        var result = await JwtIssuer.TokenHandler.ValidateTokenAsync(
-                            tokenQuery,
-                            jwtIssuer.BuildValidationParameters()).ConfigureAwait(false);
-
-                        if (result.IsValid && result.ClaimsIdentity is not null)
-                        {
-                            var userName = result.ClaimsIdentity.FindFirst("sub")?.Value;
-                            var stamp = result.ClaimsIdentity.FindFirst("stamp")?.Value;
-                            isAuthenticated = !string.IsNullOrEmpty(userName)
-                                && string.Equals(userName, adminCred.Account.UserName, StringComparison.Ordinal)
-                                && adminCred.ValidateSecurityStamp(stamp);
-                        }
-                    }
-                    catch
-                    {
-                        isAuthenticated = false;
-                    }
-                }
-            }
-
-            if (!isAuthenticated)
+            // 1. 统一信任全局认证管线（HttpOnly Cookie / Bearer / ApiKey / ResourceTicket），彻底废除 ?token= JWT
+            if (context.User?.Identity?.IsAuthenticated != true)
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 return;

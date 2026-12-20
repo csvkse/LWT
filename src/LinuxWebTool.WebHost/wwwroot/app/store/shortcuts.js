@@ -118,7 +118,7 @@ export async function saveShortcuts() {
   const payload = serializePayload();
   writeUiStorage(SHORTCUTS_CACHE_KEY, payload);
   shortcutsState.error = '';
-  if (!auth.token) return { ok: true, localOnly: true };
+  if (!auth.authenticated) return { ok: true, localOnly: true };
   shortcutsState.saving = true;
   try {
     const res = await http(API.plugins.uiPreference, {
@@ -144,7 +144,7 @@ let inFlightLoad = null;
 export async function loadShortcuts({ force = false } = {}) {
   const cached = readUiStorage(SHORTCUTS_CACHE_KEY, null);
   if (cached && !shortcutsState.loaded) applyPayload(cached);
-  if (!auth.token || (shortcutsState.loaded && !force)) return shortcutsState;
+  if (!auth.authenticated || (shortcutsState.loaded && !force)) return shortcutsState;
   if (inFlightLoad && !force) return inFlightLoad;
   inFlightLoad = (async () => {
     try {

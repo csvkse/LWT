@@ -512,13 +512,7 @@ public sealed class NodesManagementIntegrationTests
         var admin = await TestServerFixture.CreateAdminClientAsync();
         var createPayload = new CreateApiKeyRequest(
             Name: "Nodes Test Key",
-            AllowApi: true,
-            AllowMcp: false,
-            AllowTerminal: false,
-            AllowSchedules: false,
-            AllowFiles: false,
-            AllowTranscode: false,
-            AllowGateway: false);
+            Scopes: [LinuxWebTool.Contracts.Features.Security.Contracts.ApiScopes.ApiAccess]);
         var createJson = JsonSerializer.Serialize(createPayload, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var createResp = await admin.PostAsync("/api/ApiKeys", TestServerFixture.Json(createJson));
         Assert.Equal(HttpStatusCode.OK, createResp.StatusCode);

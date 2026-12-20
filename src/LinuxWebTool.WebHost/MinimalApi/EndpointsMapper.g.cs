@@ -74,10 +74,12 @@ namespace LinuxWebTool.WebHost.MinimalApi
         {
             var group_AuthController = app.MapGroup("/api/Auth");
             group_AuthController.RequireAuthorization();
-            group_AuthController.MapPost("Login", async ([FromServices] AuthController ctrl, HttpContext ctx, [FromBody] LoginRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Login(request); }).AllowAnonymous();
+            group_AuthController.MapPost("Login", async ([FromServices] AuthController ctrl, HttpContext ctx, [FromBody] LoginRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Login(request); }).AllowAnonymous().RequireRateLimiting("auth-strict");
             group_AuthController.MapGet("Check", ([FromServices] AuthController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.Check(); });
             group_AuthController.MapPost("Renew", async ([FromServices] AuthController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.Renew(); });
-            group_AuthController.MapPost("ChangeCredential", async ([FromServices] AuthController ctrl, HttpContext ctx, [FromBody] ChangeCredentialRequest request) => { ctrl.HttpContext = ctx; return await ctrl.ChangeCredential(request); });
+            group_AuthController.MapPost("Logout", async ([FromServices] AuthController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; LogoutRequest? req = null; if (ctx.Request.HasJsonContentType()) { req = await ctx.Request.ReadFromJsonAsync(LinuxWebTool.WebHost.Composition.AppJsonSerializerContext.Default.LogoutRequest); } return await ctrl.Logout(req); });
+            group_AuthController.MapPost("Ticket", ([FromServices] AuthController ctrl, HttpContext ctx, [FromBody] IssueTicketRequest request) => { ctrl.HttpContext = ctx; return ctrl.IssueTicket(request); });
+            group_AuthController.MapPost("ChangeCredential", async ([FromServices] AuthController ctrl, HttpContext ctx, [FromBody] ChangeCredentialRequest request) => { ctrl.HttpContext = ctx; return await ctrl.ChangeCredential(request); }).RequireRateLimiting("auth-strict");
 
             var group_CommandsController = app.MapGroup("/api/Commands");
             group_CommandsController.RequireAuthorization();

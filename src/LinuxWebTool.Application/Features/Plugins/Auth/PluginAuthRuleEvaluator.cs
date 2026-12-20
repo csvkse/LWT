@@ -69,7 +69,7 @@ public static class PluginAuthRuleEvaluator
             : "Bearer realm=\"LWT Plugin Gateway\"";
 
         var reason = mode == "apikey"
-            ? "该微服务被配置为仅允许 API Key 访问，请提供有效的 X-Api-Key 请求头或 query 参数"
+            ? "该微服务被配置为仅允许 API Key 访问，请提供有效的 X-Api-Key 请求头或 Authorization: Bearer lwt_..."
             : "微服务访问受限：需要身份认证，请登录管理员账号或提供已授权的 API Key";
 
         return PluginAuthDecision.Denied(401, reason, challenge);

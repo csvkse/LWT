@@ -49,7 +49,7 @@ function saveWorkbench(id, url, title) {
 function resolveConsoleUrl(pluginData) {
   if (!pluginData) return '';
   if (PluginUrlResolver.hasWebview(pluginData)) {
-    return PluginUrlResolver.getWebviewUrl(pluginData, auth.token || '');
+    return PluginUrlResolver.getWebviewUrl(pluginData);
   }
   if (PluginUrlResolver.hasIndependentHttpGateway(pluginData)) {
     return PluginUrlResolver.getGatewayUrl(pluginData);

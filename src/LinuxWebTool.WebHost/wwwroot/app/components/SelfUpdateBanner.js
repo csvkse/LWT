@@ -7,8 +7,8 @@ import { toast } from '../store/toast.js';
 import AppIcon from './AppIcon.js';
 
 // 顶部待生效更新横幅：仅在管理员已登录且存在 pending 计划时显示，探测失败静默降级。
-export function shouldShowSelfUpdateBanner({ isPublic, token, pending } = {}) {
-  return Boolean(!isPublic && token && pending);
+export function shouldShowSelfUpdateBanner({ isPublic, authenticated, token, pending } = {}) {
+  return Boolean(!isPublic && (authenticated || token) && pending);
 }
 
 export function describeBannerPending(pending) {
@@ -33,13 +33,13 @@ export default defineComponent({
     const isPublic = computed(() => Boolean(route.meta && route.meta.public));
     const visible = computed(() => shouldShowSelfUpdateBanner({
       isPublic: isPublic.value,
-      token: auth.token,
+      authenticated: auth.authenticated,
       pending: pending.value,
     }));
 
     async function probe() {
       const seq = ++probeSeq;
-      if (!auth.token || isPublic.value) {
+      if (!auth.authenticated || isPublic.value) {
         pending.value = null;
         return;
       }
@@ -96,7 +96,7 @@ export default defineComponent({
       router.push({ path: '/settings', query: { tab: 'update' } });
     }
 
-    watch(() => auth.token, () => { probe(); });
+    watch(() => auth.authenticated, () => { probe(); });
 
     onMounted(() => {
       probe();

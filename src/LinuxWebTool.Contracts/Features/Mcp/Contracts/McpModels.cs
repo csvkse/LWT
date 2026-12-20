@@ -1,17 +1,81 @@
+using System.Buffers;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace LinuxWebTool.Contracts.Features.Mcp.Contracts;
+
+/// <summary>
+/// JSON-RPC 2.0 兼容的请求/响应标识符（AOT 零反射）：
+/// 按规范接受 String、Number 与 Null，并严格原样回显类型（如数字 1 回显为 1，字符串 "1" 回显为 "1"）。
+/// </summary>
+[JsonConverter(typeof(JsonRpcIdJsonConverter))]
+public readonly record struct JsonRpcId
+{
+    public string? StringValue { get; }
+    public string? RawNumber { get; }
+    public bool IsNull => StringValue is null && RawNumber is null;
+
+    private JsonRpcId(string? stringValue, string? rawNumber)
+    {
+        StringValue = stringValue;
+        RawNumber = rawNumber;
+    }
+
+    public static JsonRpcId Null => default;
+    public static JsonRpcId FromString(string? value) => value is null ? default : new(value, null);
+    public static JsonRpcId FromNumber(string rawNumber) => new(null, rawNumber);
+
+    public static implicit operator JsonRpcId(string? value) => FromString(value);
+    public static implicit operator JsonRpcId(long value) => new(null, value.ToString(CultureInfo.InvariantCulture));
+
+    public override string ToString() => StringValue ?? RawNumber ?? string.Empty;
+}
+
+public sealed class JsonRpcIdJsonConverter : JsonConverter<JsonRpcId>
+{
+    public override JsonRpcId Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        return reader.TokenType switch
+        {
+            JsonTokenType.Null => JsonRpcId.Null,
+            JsonTokenType.String => JsonRpcId.FromString(reader.GetString()),
+            JsonTokenType.Number => JsonRpcId.FromNumber(
+                Encoding.UTF8.GetString(reader.HasValueSequence ? reader.ValueSequence.ToArray() : reader.ValueSpan)),
+            _ => throw new JsonException($"JSON-RPC id 仅支持 string、number 或 null，实际类型为 {reader.TokenType}")
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, JsonRpcId value, JsonSerializerOptions options)
+    {
+        if (value.StringValue is not null)
+        {
+            writer.WriteStringValue(value.StringValue);
+        }
+        else if (value.RawNumber is not null)
+        {
+            writer.WriteRawValue(value.RawNumber, skipInputValidation: true);
+        }
+        else
+        {
+            writer.WriteNullValue();
+        }
+    }
+}
 
 /// <summary>MCP JSON-RPC 2.0 请求模型</summary>
 public sealed record McpRpcRequest(
     string JsonRpc,
-    string? Id,
+    JsonRpcId? Id,
     string Method,
-    System.Text.Json.JsonElement? Params);
+    JsonElement? Params);
 
 /// <summary>MCP JSON-RPC 2.0 响应模型</summary>
 public sealed record McpRpcResponse(
     string JsonRpc,
-    string? Id,
-    System.Text.Json.JsonElement? Result,
+    JsonRpcId? Id,
+    JsonElement? Result,
     McpRpcError? Error);
 
 /// <summary>MCP JSON-RPC 2.0 错误模型</summary>

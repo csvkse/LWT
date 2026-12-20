@@ -465,7 +465,7 @@ export default defineComponent({
         if (!ticketResponse.ok || !ticketResponse.data?.ticket) throw new Error(ticketResponse.message || '无法取得连接凭据');
         if (disposed || !tabRuntimes.has(tabId)) return;
         await new Promise(resolve => runtime.term.write('', resolve));
-        const wsUrl = API.terminal.ws(runtime.sessionId, ticketResponse.data.ticket, runtime.lastSequence, auth.token);
+        const wsUrl = API.terminal.ws(runtime.sessionId, ticketResponse.data.ticket, runtime.lastSequence);
 
         const ws = new WebSocket(wsUrl);
         runtime.ws = ws;

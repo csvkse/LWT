@@ -381,7 +381,7 @@ foreach ($c in $selectedCases) {
         }
         elseif ($c.runner -eq 'container-check') {
             foreach ($s in $c.steps) {
-                $cmdStr = ([string]$s.command).Replace('{{CONTAINER}}', $containerName)
+                $cmdStr = ([string]$s.command).Replace('{{CONTAINER}}', $containerName).Replace('{{PORT}}', $targetPort).Replace('{{BASE_URL}}', $baseUrl)
                 $deployModeArgs = if ($Target -eq 'ProdForDev') { @('-Mode', 'Official', '-ProdForDev') } else { @('-Mode', $Target) }
                 $rawOut = (& $deployShell -NoProfile -ExecutionPolicy Bypass -File $deployScript @deployModeArgs -EnvFile $EnvFile -RemoteExec $cmdStr 2>&1 | Out-String)
                 $exitCode = $LASTEXITCODE
@@ -480,7 +480,7 @@ $md = New-Object System.Text.StringBuilder
 [void]$md.AppendLine("# LinuxWebTool 真机/在线自动化验收报告")
 [void]$md.AppendLine("")
 [void]$md.AppendLine("- **时间**：$($reportObj.generatedAt)")
-[void]$md.AppendLine("- **目标**：$Target (`$containerName`) | **模式**：$Mode")
+[void]$md.AppendLine("- **目标**：$Target ($containerName) | **模式**：$Mode")
 [void]$md.AppendLine("- **汇总**：总计 $($results.Count) | 通过 **$passCount** | 失败 **$failCount** | 跳过 **$skipCount**")
 [void]$md.AppendLine("")
 if ($failCount -gt 0) {

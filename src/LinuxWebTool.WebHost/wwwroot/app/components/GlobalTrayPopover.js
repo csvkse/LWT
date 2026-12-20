@@ -73,7 +73,7 @@ export default defineComponent({
         return;
       }
       if (PluginUrlResolver.hasIndependentHttpGateway(p) && p.state === 2) {
-        PluginUrlResolver.openPluginGateway(p, auth.token, toast);
+        PluginUrlResolver.openPluginGateway(p, '', toast);
         return;
       }
       router.push('/plugins');

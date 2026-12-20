@@ -72,7 +72,7 @@ export default defineComponent({
     let closeTimer = null;
     // 视图保活：仅缓存 meta.keepAlive 路由；token 变更（登录/退出）时销毁缓存实例，防旧账号数据残留。
     const keepAliveEpoch = ref(0);
-    watch(() => auth.token, (next, prev) => { if (next !== prev) keepAliveEpoch.value += 1; });
+    watch(() => auth.authenticated, (next, prev) => { if (next !== prev) keepAliveEpoch.value += 1; });
     // 切换操作节点/切回本机时递增 epoch，销毁保活缓存并强制重建当前路由视图，确保目标节点数据立即重载。
     watch(() => activeNode.value?.id || '', (next, prev) => { if (next !== prev) keepAliveEpoch.value += 1; });
     watch(isPublic, (pub) => { if (!pub) scheduleRoutePreload(); }, { immediate: true });
@@ -110,7 +110,7 @@ export default defineComponent({
     }
 
     function openCredential() { showCredential.value = true; }
-    function handleLogout() { logout(); router.push('/login'); }
+    async function handleLogout() { await logout(); router.push('/login'); }
     function isActive(path) { return route.path === path; }
 
     // 主题：模板只读 getTheme()，切换后由 setup 内 ref 驱动重渲染

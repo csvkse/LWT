@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
@@ -40,8 +41,10 @@ public sealed partial class WebsiteProxyTransformProvider : ITransformProvider
                 try
                 {
                     var encoded = authHeader["Basic ".Length..].Trim();
-                    var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(encoded));
-                    if (string.Equals(decoded, entry.AuthSecret, StringComparison.Ordinal))
+                    var decodedBytes = Convert.FromBase64String(encoded);
+                    var secretBytes = Encoding.UTF8.GetBytes(entry.AuthSecret);
+                    if (decodedBytes.Length == secretBytes.Length &&
+                        CryptographicOperations.FixedTimeEquals(decodedBytes, secretBytes))
                     {
                         return true;
                     }
@@ -59,17 +62,11 @@ public sealed partial class WebsiteProxyTransformProvider : ITransformProvider
             string.Equals(entry.AuthType, "Jwt", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(entry.AuthType, "ApiKey", StringComparison.OrdinalIgnoreCase))
         {
-            // A. 管理员 JWT 登录
+            // A. 管理员 JWT / HttpOnly Cookie 登录（已由 UseAuthentication 完整验签并校验 SecurityStamp + 黑名单）
             var isAuthenticated = http.User?.Identity?.IsAuthenticated == true && http.User.FindFirst("TokenType")?.Value != "ApiKey";
 
             // B. API Key 认证（由 ApiKeyMiddleware 校验并拥有 AllowGateway 权限）
             if (!isAuthenticated && http.Items.TryGetValue("CurrentApiKey", out var keyObj) && keyObj is LinuxWebTool.Infrastructure.Shared.Persistence.Entities.ApiKeyEntity apiKey && apiKey.AllowGateway)
-            {
-                isAuthenticated = true;
-            }
-
-            // C. 检查 Web 会话 Cookie
-            if (!isAuthenticated && http.Request.Cookies.TryGetValue("lwt_token", out var cookieToken) && !string.IsNullOrWhiteSpace(cookieToken))
             {
                 isAuthenticated = true;
             }

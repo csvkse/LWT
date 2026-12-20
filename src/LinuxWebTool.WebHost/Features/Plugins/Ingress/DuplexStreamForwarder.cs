@@ -25,9 +25,16 @@ public sealed class DuplexStreamForwarder(ILogger<DuplexStreamForwarder> logger)
         catch (Exception ex)
         {
             logger.LogWarning(ex, "[DuplexForwarder] 无法连接微服务后端目标 {Host}:{Port}", host, port);
-            if (webSocket.State == WebSocketState.Open)
+            if (webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
-                await webSocket.CloseAsync(WebSocketCloseStatus.EndpointUnavailable, "Backend unavailable", CancellationToken.None);
+                try
+                {
+                    await webSocket.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, "Backend unavailable", CancellationToken.None);
+                }
+                catch (Exception closeEx) when (closeEx is WebSocketException or OperationCanceledException or ObjectDisposedException)
+                {
+                    logger.LogDebug(closeEx, "[DuplexForwarder] 后端不可达时客户端已提前断开 WebSocket {Host}:{Port}", host, port);
+                }
             }
             return;
         }

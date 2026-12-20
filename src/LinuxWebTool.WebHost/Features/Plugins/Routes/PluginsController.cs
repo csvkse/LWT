@@ -1,7 +1,12 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using LinuxWebTool.Application.Features.Security;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
+using LinuxWebTool.Contracts.Features.Security.Contracts;
 using LinuxWebTool.Contracts.Shared.Support;
 using LinuxWebTool.Infrastructure.Features.Plugins;
+using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
 using LinuxWebTool.WebHost.Composition;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -456,10 +461,31 @@ public partial class PluginsController(IPluginManager pluginManager) : MinimalAp
 
     private bool IsStorageAuthorized(string id)
     {
-        if (User.Identity?.IsAuthenticated == true) return true;
+        // 仅管理员会话 / AgentMaster 或插件自身内部密钥可读写私有 KV 与事件总线，禁止 API Key 跨插件访问
+        var caller = HttpContext?.Features.Get<CallerIdentity>();
+        if (caller is { Kind: CallerKind.AdminSession or CallerKind.AgentMaster })
+        {
+            return true;
+        }
+
+        if (caller is null &&
+            User.Identity?.IsAuthenticated == true &&
+            User.FindFirst("TokenType")?.Value != "ApiKey")
+        {
+            return true;
+        }
+
         var incomingSecret = Request.Headers["X-Lwt-Storage-Secret"].FirstOrDefault();
         var validSecret = pluginManager.GetInternalSecret(id);
-        return !string.IsNullOrEmpty(incomingSecret) && !string.IsNullOrEmpty(validSecret) && string.Equals(incomingSecret, validSecret, StringComparison.Ordinal);
+        if (string.IsNullOrEmpty(incomingSecret) || string.IsNullOrEmpty(validSecret))
+        {
+            return false;
+        }
+
+        var incomingBytes = Encoding.UTF8.GetBytes(incomingSecret);
+        var validBytes = Encoding.UTF8.GetBytes(validSecret);
+        return incomingBytes.Length == validBytes.Length &&
+               CryptographicOperations.FixedTimeEquals(incomingBytes, validBytes);
     }
 
     [HttpGet("{id}/Storage/Kv")]
@@ -557,9 +583,27 @@ public partial class PluginsController(IPluginManager pluginManager) : MinimalAp
         [FromBody] PluginInvokeRequest request,
         CancellationToken ct)
     {
-        // 双轨鉴权：平台会话（JWT / API Key）保持原有放行；无平台身份时仅接受有效插件内部密钥。
+        // 三轨鉴权：
+        // 1. 管理员会话 / AgentMaster：允许调用任意已注册插件服务；
+        // 2. API Key：校验 plugins:access 与目标插件路径白名单（AllowedPaths）；
+        // 3. 插件互调：通过 X-LWT-Internal-Secret 解析调用方插件并经 AllowedCallers 校验。
         if (User?.Identity?.IsAuthenticated == true)
         {
+            if (HttpContext?.Items["CurrentApiKey"] is ApiKeyEntity apiKey)
+            {
+                if (!apiKey.AllowPlugins)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse("该 API Key 未被授予访问插件服务的权限"));
+                }
+
+                var targetPath = $"/plugins/{request.PluginId?.Trim()}";
+                if (!string.IsNullOrWhiteSpace(apiKey.AllowedPaths) &&
+                    !ApiKeyPermissionMatrix.IsPathPermitted(apiKey.AllowedPaths, targetPath))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse($"该 API Key 无权调用目标插件 '{request.PluginId}'"));
+                }
+            }
+
             var platformResponse = await pluginManager.InvokeServiceAsync(request, ct);
             return Ok(platformResponse);
         }

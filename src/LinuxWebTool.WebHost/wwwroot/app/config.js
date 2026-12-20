@@ -1,7 +1,6 @@
 // 端点常量与本地存储键 —— API 路径字符串仅允许出现在本文件（前端架构门禁 rule FE-API-OWNERSHIP）
 export const API_BASE = `${typeof window !== 'undefined' ? window.location.origin : ''}/api`;
 export const LS_KEYS = {
-  token: 'lwt_token',
   user: 'lwt_user',
   activeNode: 'lwt_active_node',
 };
@@ -32,19 +31,20 @@ export const resolveRequestPath = (url, node) => {
   if (isLocalOnlyApiPath(original)) return original + query;
   return `/api/Nodes/${encodeURIComponent(node.id)}/proxy${original}${query}`;
 };
-export const buildActiveNodeWsUrl = (fullPath, token = '') => {
+export const buildActiveNodeWsUrl = (fullPath) => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const resolved = resolveRequestPath(fullPath, activeNodeRoute);
-  let target = resolved === null ? fullPath : resolved;
-  if (resolved !== null && activeNodeRoute && token && !/[?&]token=/.test(target)) target += (target.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+  const target = resolved === null ? fullPath : resolved;
   return protocol + '//' + window.location.host + target;
 };
 
 export const API = {
   auth: {
     login: '/Auth/Login',
+    logout: '/Auth/Logout',
     check: '/Auth/Check',
     renew: '/Auth/Renew',
+    ticket: '/Auth/Ticket',
     changeCredential: '/Auth/ChangeCredential',
   },
   commands: {
@@ -141,7 +141,7 @@ export const API = {
     session: (id) => '/Terminal/Sessions/' + encodeURIComponent(id),
     attachment: (id) => '/Terminal/Sessions/' + encodeURIComponent(id) + '/Attachment',
     changeDirectory: (id) => '/Terminal/Sessions/' + encodeURIComponent(id) + '/ChangeDirectory',
-    ws: (id, ticket, after = 0, token = '') => buildActiveNodeWsUrl(`/api/terminal/ws/${encodeURIComponent(id)}?v=2&ticket=${encodeURIComponent(ticket)}&after=${encodeURIComponent(after)}`, token),
+    ws: (id, ticket, after = 0) => buildActiveNodeWsUrl(`/api/terminal/ws/${encodeURIComponent(id)}?v=2&ticket=${encodeURIComponent(ticket)}&after=${encodeURIComponent(after)}`),
   },
   transcode: {
     jobs: '/Transcode/Jobs',
@@ -260,10 +260,7 @@ export const API = {
     fileAction: (id) => `/RemoteHosts/${id}/Files/Action`,
     fileUpload: (id, path) => `/RemoteHosts/${id}/Files/Upload?path=${encodeURIComponent(path || '/')}`,
     fileDownload: (id, path) => `/RemoteHosts/${id}/Files/Download?path=${encodeURIComponent(path)}`,
-    ws: (id, sessionId, token) => {
-      const query = token ? `?token=${encodeURIComponent(token)}` : '';
-      return buildActiveNodeWsUrl(`/api/remote-hosts/${encodeURIComponent(id)}/terminal/ws/${encodeURIComponent(sessionId)}${query}`);
-    },
+    ws: (id, sessionId) => buildActiveNodeWsUrl(`/api/remote-hosts/${encodeURIComponent(id)}/terminal/ws/${encodeURIComponent(sessionId)}`),
   },
   services: {
     environment: '/Services/Environment',

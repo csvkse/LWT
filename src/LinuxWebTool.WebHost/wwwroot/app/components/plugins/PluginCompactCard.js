@@ -44,7 +44,7 @@ export default defineComponent({
           emit('webview', props.plugin);
           return;
         }
-        PluginUrlResolver.openPluginGateway(props.plugin, auth.token, toast);
+        PluginUrlResolver.openPluginGateway(props.plugin, '', toast);
         return;
       }
       if (isServiceLike.value) {

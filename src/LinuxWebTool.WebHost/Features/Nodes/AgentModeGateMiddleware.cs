@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
+using LinuxWebTool.Contracts.Features.Security.Contracts;
 using LinuxWebTool.WebHost.Composition;
 using LinuxWebTool.WebHost.Shared.Routes;
 
@@ -153,6 +154,16 @@ public sealed class AgentModeGateMiddleware(RequestDelegate next)
         context.Request.Headers.Remove("Authorization");
         context.Items[InvokedItemKey] = true;
         context.User = CreateAgentPrincipal();
+        context.Features.Set(new CallerIdentity(
+            CallerKind.AgentMaster,
+            "agent-master",
+            "AgentMaster",
+            null,
+            null,
+            null,
+            false,
+            ApiScopes.KnownSet,
+            ResourceBoundary.Unrestricted));
 
         if (identity.MaintenancePaused && !IsMaintenanceExemptPath(targetPath))
         {

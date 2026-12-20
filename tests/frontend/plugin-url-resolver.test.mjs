@@ -79,25 +79,23 @@ test('PLUGIN-URL-02: hasIndependentHttpGateway 精准区分纯 SOCKS5 代理与�
   assert.equal(PluginUrlResolver.hasIndependentHttpGateway(reverseProxyPlugin), true);
 });
 
-test('PLUGIN-URL-03: getGatewayUrl 在 gatewayUrl 为 undefined 时成功兜底到 /plugins/{id}/', () => {
+test('PLUGIN-URL-03: getGatewayUrl 在 gatewayUrl 为 undefined 时成功兜底到 /plugins/{id}/ 且不向 URL 注入 token', () => {
   const pluginWithoutGatewayUrl = {
     id: 'my-service',
-    // gatewayUrl 未定义
   };
 
-  const url = PluginUrlResolver.getGatewayUrl(pluginWithoutGatewayUrl, 'test_token_123');
-  assert.equal(url, '/plugins/my-service/?token=test_token_123');
+  const url = PluginUrlResolver.getGatewayUrl(pluginWithoutGatewayUrl);
+  assert.equal(url, '/plugins/my-service/');
 
-  // 当显式提供 gatewayUrl 时，优先尊重指定 URL
   const pluginWithCustomGateway = {
     id: 'my-service',
     gatewayUrl: '/custom/gateway/path'
   };
-  const customUrl = PluginUrlResolver.getGatewayUrl(pluginWithCustomGateway, 'test_token_123');
-  assert.equal(customUrl, '/custom/gateway/path?token=test_token_123');
+  const customUrl = PluginUrlResolver.getGatewayUrl(pluginWithCustomGateway);
+  assert.equal(customUrl, '/custom/gateway/path');
 });
 
-test('PLUGIN-URL-04: getWebviewUrl 规范化生成静态资产地址并注入 Token', () => {
+test('PLUGIN-URL-04: getWebviewUrl 规范化生成静态资产地址且不向 URL 泄露 Token', () => {
   const plugin = {
     id: 'socks5-proxy',
     manifest: {
@@ -105,8 +103,9 @@ test('PLUGIN-URL-04: getWebviewUrl 规范化生成静态资产地址并注入 To
     }
   };
 
-  const url = PluginUrlResolver.getWebviewUrl(plugin, 'secret_token_abc');
-  assert.equal(url, '/api/Plugins/socks5-proxy/Assets/index.html?token=secret_token_abc');
+  const url = PluginUrlResolver.getWebviewUrl(plugin);
+  assert.equal(url, '/api/Plugins/socks5-proxy/Assets/index.html');
+  assert.doesNotMatch(url, /[?&]token=/);
 });
 
 test('PLUGIN-URL-05: openPluginGateway 错误拦截与降级行为', () => {

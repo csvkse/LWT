@@ -266,16 +266,12 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return await adapter!.DownloadAsync(normalized, HttpContext, inline: true, HttpContext.RequestAborted);
     }
 
-    private string? ExtractRequestAuthToken()
+    private string? ExtractResourceTicket()
     {
-        var q = HttpContext.Request.Query["token"].FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(q)) return q;
-        var auth = HttpContext.Request.Headers.Authorization.FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(auth) && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-        {
-            return auth["Bearer ".Length..].Trim();
-        }
-        return null;
+        var ticket = HttpContext.Request.Query["ticket"].FirstOrDefault();
+        return !string.IsNullOrWhiteSpace(ticket) && ticket.StartsWith("tkt_", StringComparison.Ordinal)
+            ? ticket.Trim()
+            : null;
     }
 
     /// <summary>启动或复用按需 HLS 流畅播放会话（支持输入端快跳 start 秒与自动无损 remux）。</summary>
@@ -294,7 +290,7 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
 
         var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
         var (response, error, statusCode) = await hls.StartOrReuseSessionAsync(
-            normalized, start, profile, replace, ExtractRequestAuthToken(), HttpContext.RequestAborted, allowRemux, allowTranscode);
+            normalized, start, profile, replace, ExtractResourceTicket(), HttpContext.RequestAborted, allowRemux, allowTranscode);
         if (response is null)
         {
             return Results.Json(new MessageResponse(error ?? "HLS 会话创建失败"), statusCode: statusCode);
@@ -310,7 +306,7 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
             ? "no-store"
             : "private, max-age=3600";
         var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
-        return hls.ServeSegment(session, file, ExtractRequestAuthToken());
+        return hls.ServeSegment(session, file, ExtractResourceTicket());
     }
 
     /// <summary>主动释放 HLS 切片会话并终止 ffmpeg 子进程。</summary>

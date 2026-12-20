@@ -2,7 +2,7 @@ import { defineComponent, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
-import { auth, logout } from '../store/auth.js';
+import { auth, clearLocalAuth } from '../store/auth.js';
 import { toast } from '../store/toast.js';
 
 /**
@@ -32,7 +32,7 @@ export default defineComponent({
     async function save() {
       if (!form.currentPassword) return toast.error('请输入当前密码');
       if (!form.newUserName && !form.newPassword) return toast.error('新用户名与新密码至少填写一项');
-      if (form.newPassword && form.newPassword.length < 6) return toast.error('新密码至少 6 位');
+      if (form.newPassword && form.newPassword.length < 12) return toast.error('新密码至少 12 位');
       if (form.newPassword && form.newPassword !== form.confirm) return toast.error('两次输入的新密码不一致');
       saving.value = true;
       try {
@@ -47,7 +47,7 @@ export default defineComponent({
         if (result.ok) {
           toast.success('凭据已更新，请使用新凭据重新登录');
           emit('close');
-          logout();
+          clearLocalAuth();
           router.push('/login');
         }
       } finally {
@@ -72,7 +72,7 @@ export default defineComponent({
             <input class="input" v-model="form.newUserName" autocomplete="off" />
           </label>
           <label class="block">
-            <span class="text-xs text-fg-muted mb-1 block">新密码（留空则不修改，至少 6 位）</span>
+            <span class="text-xs text-fg-muted mb-1 block">新密码（留空则不修改，至少 12 位）</span>
             <input class="input" type="password" v-model="form.newPassword" autocomplete="new-password" />
           </label>
           <label class="block">

@@ -497,8 +497,9 @@ public sealed class ApiIntegrationTests
             Assert.Contains(sessions.RootElement.EnumerateArray(), s => s.GetProperty("sessionId").GetString() == id);
             var server = _app!.GetTestServer();
             var socketClient = server.CreateWebSocketClient();
+            socketClient.ConfigureRequest = req => req.Headers["Cookie"] = $"lwt_token={_lastToken}";
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            var uri = new Uri(server.BaseAddress, $"/api/terminal/ws/{id}?token={_lastToken}");
+            var uri = new Uri(server.BaseAddress, $"/api/terminal/ws/{id}");
             using (var socket = await socketClient.ConnectAsync(uri, timeout.Token))
             {
                 var command = Encoding.UTF8.GetBytes(OperatingSystem.IsWindows() ? "Write-Output 'detached-check'\r" : "printf 'detached-check\\n'\r");
@@ -544,7 +545,8 @@ public sealed class ApiIntegrationTests
 
         var testServer = _app!.GetTestServer();
         var wsClient = testServer.CreateWebSocketClient();
-        var wsUri = new Uri(testServer.BaseAddress, $"/api/terminal/ws/{sessionId}?token={_lastToken}");
+        wsClient.ConfigureRequest = req => req.Headers["Cookie"] = $"lwt_token={_lastToken}";
+        var wsUri = new Uri(testServer.BaseAddress, $"/api/terminal/ws/{sessionId}");
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var ws = await wsClient.ConnectAsync(wsUri, cts.Token);
         Assert.Equal(System.Net.WebSockets.WebSocketState.Open, ws.State);

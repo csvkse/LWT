@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using LinuxWebTool.Contracts.Features.Security.Contracts;
 using LinuxWebTool.IntegrationTests.Support;
 using LinuxWebTool.WebHost.Composition;
 using Xunit;
@@ -23,17 +24,11 @@ public sealed class McpFunctionalTests
         var anonResp = await anonClient.PostAsync("/mcp", TestServerFixture.Json(JsonSerializer.Serialize(initPayload)));
         Assert.Equal(HttpStatusCode.Unauthorized, anonResp.StatusCode);
 
-        // 2. 具有 Api 权限但 AllowMcp = false 的 Key 必须返回 403 Forbidden
+        // 2. 具有 Api 权限但未授予 mcp:invoke 的 Key 必须返回 403 Forbidden
         var adminClient = await TestServerFixture.CreateAdminClientAsync();
         var noMcpReq = new CreateApiKeyRequest(
             Name: "No MCP Key",
-            AllowApi: true,
-            AllowMcp: false,
-            AllowTerminal: true,
-            AllowSchedules: true,
-            AllowFiles: true,
-            AllowTranscode: true,
-            AllowGateway: true);
+            Scopes: [ApiScopes.ApiAccess, ApiScopes.TerminalExec, ApiScopes.SchedulesManage, ApiScopes.FilesAccess, ApiScopes.TranscodeManage, ApiScopes.GatewayManage]);
 
         var noMcpJson = JsonSerializer.Serialize(noMcpReq, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var noMcpResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(noMcpJson));
@@ -269,23 +264,23 @@ public sealed class McpFunctionalTests
     }
 
     [Fact]
-    public async Task Mcp_Sse_Session_And_Message_Workflow()
+    public async Task Mcp_Sse_Session_And_Message_Workflow_And_Owner_Isolation()
     {
         var adminClient = await TestServerFixture.CreateAdminClientAsync();
         var keyReq = new CreateApiKeyRequest(
             Name: "SSE MCP Test Key",
-            AllowApi: true,
-            AllowMcp: true,
-            AllowTerminal: true,
-            AllowSchedules: true,
-            AllowFiles: true,
-            AllowTranscode: true,
-            AllowGateway: true);
+            Scopes: [ApiScopes.ApiAccess, ApiScopes.McpInvoke, ApiScopes.TerminalExec, ApiScopes.SchedulesManage, ApiScopes.FilesAccess, ApiScopes.TranscodeManage, ApiScopes.GatewayManage],
+            AllowedTools: ["*"]);
 
         var keyJson = JsonSerializer.Serialize(keyReq, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var keyResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(keyJson));
         using var keyDoc = JsonDocument.Parse(await keyResp.Content.ReadAsStringAsync());
         var rawKey = keyDoc.RootElement.GetProperty("rawKey").GetString()!;
+
+        // 创建另一把完全独立的 Key 用于验证跨 Key 劫持 /mcp/message 必须返回 403
+        var otherKeyResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(keyJson));
+        using var otherKeyDoc = JsonDocument.Parse(await otherKeyResp.Content.ReadAsStringAsync());
+        var otherRawKey = otherKeyDoc.RootElement.GetProperty("rawKey").GetString()!;
 
         // 1. 建立 SSE 长连接 GET /mcp/sse
         var sseClient = await TestServerFixture.CreateApiKeyClientAsync(rawKey);
@@ -299,7 +294,7 @@ public sealed class McpFunctionalTests
         await using var sseStream = await sseResponse.Content.ReadAsStreamAsync(sseCts.Token);
         using var reader = new StreamReader(sseStream);
 
-        // 2. 读取握手 endpoint 事件: "event: endpoint\r\ndata: /mcp/message?sessionId={sessionId}\r\n\r\n"
+        // 2. 读取握手 endpoint 事件
         var line1 = await reader.ReadLineAsync(sseCts.Token);
         Assert.Equal("event: endpoint", line1);
 
@@ -308,10 +303,8 @@ public sealed class McpFunctionalTests
         Assert.StartsWith("data: /mcp/message?sessionId=", line2);
 
         var endpointUrl = line2["data: ".Length..].Trim();
-        await reader.ReadLineAsync(sseCts.Token); // 消耗空行
+        await reader.ReadLineAsync(sseCts.Token);
 
-        // 3. 通过提取到的 endpoint POST 发送 tools/list
-        var postClient = await TestServerFixture.CreateApiKeyClientAsync(rawKey);
         var rpcReq = new
         {
             jsonrpc = "2.0",
@@ -320,6 +313,13 @@ public sealed class McpFunctionalTests
             @params = new { }
         };
 
+        // 2.5 另一把 API Key 尝试向当前会话注入消息必须返回 403 Forbidden
+        var hijackClient = await TestServerFixture.CreateApiKeyClientAsync(otherRawKey);
+        var hijackResp = await hijackClient.PostAsync(endpointUrl, TestServerFixture.Json(JsonSerializer.Serialize(rpcReq)));
+        Assert.Equal(HttpStatusCode.Forbidden, hijackResp.StatusCode);
+
+        // 3. 原所有者 POST 发送 tools/list -> 202
+        var postClient = await TestServerFixture.CreateApiKeyClientAsync(rawKey);
         var postResp = await postClient.PostAsync(endpointUrl, TestServerFixture.Json(JsonSerializer.Serialize(rpcReq)));
         Assert.Equal(HttpStatusCode.Accepted, postResp.StatusCode);
 
@@ -339,6 +339,15 @@ public sealed class McpFunctionalTests
         Assert.NotEmpty(tools);
     }
 
+    [Fact]
+    public async Task Mcp_Oversized_Body_Returns_413_PayloadTooLarge()
+    {
+        var mcpClient = await CreateMcpApiKeyClientAsync(allowTerminal: true, allowFiles: false, allowGateway: false);
+        var hugePayload = "{\"jsonrpc\":\"2.0\",\"id\":\"big\",\"method\":\"ping\",\"params\":{\"pad\":\"" + new string('A', 2 * 1024 * 1024 + 128) + "\"}}";
+        var resp = await mcpClient.PostAsync("/mcp", TestServerFixture.Json(hugePayload));
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, resp.StatusCode);
+    }
+
     private static async Task<HttpClient> CreateMcpApiKeyClientAsync(
         bool allowTerminal,
         bool allowFiles,
@@ -348,16 +357,18 @@ public sealed class McpFunctionalTests
         string? allowedPaths = null)
     {
         var adminClient = await TestServerFixture.CreateAdminClientAsync();
+        var scopes = new List<string> { ApiScopes.ApiAccess, ApiScopes.McpInvoke };
+        if (allowTerminal) scopes.Add(ApiScopes.TerminalExec);
+        if (allowSchedules) scopes.Add(ApiScopes.SchedulesManage);
+        if (allowFiles) scopes.Add(ApiScopes.FilesAccess);
+        if (allowTranscode) scopes.Add(ApiScopes.TranscodeManage);
+        if (allowGateway) scopes.Add(ApiScopes.GatewayManage);
+
         var keyReq = new CreateApiKeyRequest(
             Name: $"Mcp-Scoped-{Guid.NewGuid():N}",
-            AllowApi: true,
-            AllowMcp: true,
-            AllowTerminal: allowTerminal,
-            AllowSchedules: allowSchedules,
-            AllowFiles: allowFiles,
-            AllowTranscode: allowTranscode,
-            AllowGateway: allowGateway,
-            AllowedPaths: allowedPaths);
+            Scopes: scopes,
+            AllowedPaths: allowedPaths,
+            AllowedTools: ["*"]);
 
         var keyJson = JsonSerializer.Serialize(keyReq, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var keyResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(keyJson));

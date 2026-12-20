@@ -507,21 +507,17 @@ public sealed class GatewayFunctionalTests
         var createWebResp = await adminClient.PostAsync("/api/Gateway/Websites", TestServerFixture.Json(JsonSerializer.Serialize(createWebReq, AppJsonSerializerContext.Default.SaveGatewayWebsiteRequest)));
         Assert.Equal(HttpStatusCode.OK, createWebResp.StatusCode);
 
-        // 2. 创建一个带 AllowGateway = false 的 ApiKey
+        // 2. 创建一个不带 gateway:manage 的 ApiKey
         var noGwKeyReq = new LinuxWebTool.Contracts.Features.Security.Contracts.CreateApiKeyRequest(
             Name: "No Gateway Key",
-            AllowApi: true,
-            AllowMcp: false,
-            AllowGateway: false);
+            Scopes: [LinuxWebTool.Contracts.Features.Security.Contracts.ApiScopes.ApiAccess]);
         var noGwKeyResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(JsonSerializer.Serialize(noGwKeyReq, AppJsonSerializerContext.Default.CreateApiKeyRequest)));
         var noGwKeyObj = JsonSerializer.Deserialize<LinuxWebTool.Contracts.Features.Security.Contracts.ApiKeyCreatedResponse>(await noGwKeyResp.Content.ReadAsStringAsync(), AppJsonSerializerContext.Default.Options)!;
 
-        // 3. 创建一个带 AllowGateway = true 的 ApiKey
+        // 3. 创建一个带 gateway:manage 的 ApiKey
         var gwKeyReq = new LinuxWebTool.Contracts.Features.Security.Contracts.CreateApiKeyRequest(
             Name: "Gateway Allowed Key",
-            AllowApi: true,
-            AllowMcp: false,
-            AllowGateway: true);
+            Scopes: [LinuxWebTool.Contracts.Features.Security.Contracts.ApiScopes.ApiAccess, LinuxWebTool.Contracts.Features.Security.Contracts.ApiScopes.GatewayManage]);
         var gwKeyResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(JsonSerializer.Serialize(gwKeyReq, AppJsonSerializerContext.Default.CreateApiKeyRequest)));
         var gwKeyObj = JsonSerializer.Deserialize<LinuxWebTool.Contracts.Features.Security.Contracts.ApiKeyCreatedResponse>(await gwKeyResp.Content.ReadAsStringAsync(), AppJsonSerializerContext.Default.Options)!;
 
@@ -531,14 +527,21 @@ public sealed class GatewayFunctionalTests
             var anonResp = await anonClient.GetAsync("/s/gw-site/");
             Assert.Equal(HttpStatusCode.Unauthorized, anonResp.StatusCode);
 
-            // B. 携带无网关权限的 ApiKey：必须返回 403 Forbidden
-            var noGwResp = await anonClient.GetAsync($"/s/gw-site/?apiKey={noGwKeyObj.RawKey}");
+            // A2. 伪造任意 lwt_token Cookie（未验签）：必须返回 401 Unauthorized（根治原始 Cookie 存在性绕过）
+            var forgedCookieReq = new HttpRequestMessage(HttpMethod.Get, "/s/gw-site/");
+            forgedCookieReq.Headers.Add("Cookie", "lwt_token=forged_arbitrary_cookie_value");
+            var forgedCookieResp = await anonClient.SendAsync(forgedCookieReq);
+            Assert.Equal(HttpStatusCode.Unauthorized, forgedCookieResp.StatusCode);
+
+            // B. 通过请求头携带无网关权限的 ApiKey：必须返回 403 Forbidden
+            var noGwReq = new HttpRequestMessage(HttpMethod.Get, "/s/gw-site/");
+            noGwReq.Headers.Add("X-Api-Key", noGwKeyObj.RawKey);
+            var noGwResp = await anonClient.SendAsync(noGwReq);
             Assert.Equal(HttpStatusCode.Forbidden, noGwResp.StatusCode);
 
-            // C. 携带具备网关权限的 ApiKey (通过 URL query ?apiKey=)：鉴权放行（进入下游代理层，返回 502/503 非 401/403）
-            var okQueryResp = await anonClient.GetAsync($"/s/gw-site/json?apiKey={gwKeyObj.RawKey}");
-            Assert.NotEqual(HttpStatusCode.Unauthorized, okQueryResp.StatusCode);
-            Assert.NotEqual(HttpStatusCode.Forbidden, okQueryResp.StatusCode);
+            // C. 通过 URL query ?apiKey= 传参：严禁 URL 泄露密钥，必须返回 401 Unauthorized
+            var queryRejectResp = await anonClient.GetAsync($"/s/gw-site/json?apiKey={gwKeyObj.RawKey}");
+            Assert.Equal(HttpStatusCode.Unauthorized, queryRejectResp.StatusCode);
 
             // D. 携带具备网关权限的 ApiKey (通过请求头 X-Api-Key)：鉴权放行
             var headerReq = new HttpRequestMessage(HttpMethod.Get, "/s/gw-site/version");

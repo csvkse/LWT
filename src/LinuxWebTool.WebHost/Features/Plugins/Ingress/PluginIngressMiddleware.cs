@@ -163,14 +163,20 @@ public sealed partial class PluginIngressMiddleware(
                 return;
             }
 
+            // 匿名路由（auth: "none"）严禁注入内部密钥
+            var resolvedSecret = PluginOutboundHeaderPolicy.ResolveInternalSecretForIngress(
+                winningRoute.Security.Auth,
+                winningPlugin.InternalSecret);
+
             // 上游用一次性引导令牌保护首页时，裸访问挂载根必然 401。转换器在观察到该 401 后
             // 完成一次入口重定向，让浏览器持令牌进入，再由上游自己换成会话 Cookie 跳回干净地址。
             var bootstrapper = context.RequestServices.GetRequiredService<PluginEntryBootstrapper>();
-            Func<HttpContext, Task<bool>> onUnauthorized =
-                (ctx) => bootstrapper.TryBootstrapAsync(ctx, subpathPolicy, port, winningPlugin.InternalSecret, ct);
+            Func<HttpContext, Task<bool>>? onUnauthorized = resolvedSecret is not null
+                ? (ctx) => bootstrapper.TryBootstrapAsync(ctx, subpathPolicy, port, resolvedSecret, ct)
+                : null;
 
             var subpathForwarder = context.RequestServices.GetRequiredService<PluginSubpathForwarder>();
-            var result = await subpathForwarder.ForwardAsync(context, subpathPolicy, winningPlugin.InternalSecret, ct, onUnauthorized);
+            var result = await subpathForwarder.ForwardAsync(context, subpathPolicy, resolvedSecret, ct, onUnauthorized);
             if (!result.Forwarded && !context.Response.HasStarted)
             {
                 // 仅真正的转发失败才覆盖响应；上游自身的 502 及响应头保持原样。
@@ -235,33 +241,16 @@ public sealed partial class PluginIngressMiddleware(
         }
         else
         {
-            // http_reverse_proxy 或 sse：默认收敛到 YARP 统一转发器，原生获得 WebSocket 升级、
-            // 连接池复用与内部密钥透传；仅当显式 LWT_INGRESS_UNIFIED_YARP=false 时回退旧实现。
-            if (IsUnifiedYarpEnabled(context))
-            {
-                await ForwardHttpViaYarpAsync(context, winningPlugin, winningRoute, winner.MatchedPath, host, targetPort);
-                return;
-            }
-
-            await ForwardHttpRequestAsync(context, winningRoute, winner.MatchedPath, host, targetPort, httpClientFactory);
+            // http_reverse_proxy 或 sse：统一收敛到 YARP 转发器（原生支持 WebSocket、连接池与内部头策略）
+            await ForwardHttpViaYarpAsync(context, winningPlugin, winningRoute, winner.MatchedPath, host, targetPort);
             return;
         }
-    }
-
-    /// <summary>统一 YARP 转发开关：默认启用，仅 <c>LWT_INGRESS_UNIFIED_YARP=false</c> 时回退旧转发。</summary>
-    internal static bool IsUnifiedYarpEnabled(HttpContext context)
-    {
-        var raw = context.RequestServices.GetService(typeof(Microsoft.Extensions.Configuration.IConfiguration))
-            as Microsoft.Extensions.Configuration.IConfiguration;
-        var value = raw?["LWT_INGRESS_UNIFIED_YARP"]
-            ?? Environment.GetEnvironmentVariable("LWT_INGRESS_UNIFIED_YARP");
-        return !string.Equals(value?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
     /// 把 <c>http_reverse_proxy</c> / <c>sse</c> 路由收敛到 YARP 子路径转发器：
     /// 剥前缀基准遵循 <c>target.stripPrefix</c>（开=路由匹配路径，关=不剥），Host 与响应改写沿用清单，
-    /// 内部密钥由转换器剔除伪造值后统一注入。
+    /// 内部密钥由 PluginOutboundHeaderPolicy 按路由鉴权模式裁决（auth: "none" 严禁注入）。
     /// </summary>
     private async Task ForwardHttpViaYarpAsync(
         HttpContext context,
@@ -279,8 +268,12 @@ public sealed partial class PluginIngressMiddleware(
             target.UpstreamHost,
             route.Rewrite ?? new IngressRewriteConfig());
 
+        var resolvedSecret = PluginOutboundHeaderPolicy.ResolveInternalSecretForIngress(
+            route.Security.Auth,
+            plugin.InternalSecret);
+
         var forwarder = context.RequestServices.GetRequiredService<PluginSubpathForwarder>();
-        var result = await forwarder.ForwardAsync(context, policy, plugin.InternalSecret, context.RequestAborted);
+        var result = await forwarder.ForwardAsync(context, policy, resolvedSecret, context.RequestAborted);
         if (!result.Forwarded && !context.Response.HasStarted)
         {
             context.Response.StatusCode = StatusCodes.Status502BadGateway;
@@ -372,8 +365,12 @@ public sealed partial class PluginIngressMiddleware(
             "loopback",
             new IngressRewriteConfig());
 
+        var resolvedControlSecret = PluginOutboundHeaderPolicy.ResolveInternalSecretForIngress(
+            controlPlaneConfig.Auth,
+            plugin.InternalSecret);
+
         var forwarder = context.RequestServices.GetRequiredService<PluginSubpathForwarder>();
-        var result = await forwarder.ForwardAsync(context, policy, plugin.InternalSecret, ct);
+        var result = await forwarder.ForwardAsync(context, policy, resolvedControlSecret, ct);
         if (!result.Forwarded && !context.Response.HasStarted)
         {
             context.Response.StatusCode = StatusCodes.Status502BadGateway;

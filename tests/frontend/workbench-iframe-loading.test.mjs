@@ -131,7 +131,7 @@ async function bootWorkbench({
     '../api/client.js': clientModule,
     '../config.js': configModule,
     '../utils/pluginUrlResolver.js': resolverModule,
-    '../store/auth.js': syntheticModule('auth', { auth: { token: 'test-token' } }, context),
+    '../store/auth.js': syntheticModule('auth', { auth: { authenticated: true } }, context),
     '../store/toast.js': syntheticModule('toast', {
       toast: { warning() {}, error() {}, success() {}, info() {} },
     }, context),

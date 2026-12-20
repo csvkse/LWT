@@ -5,6 +5,7 @@ using LinuxWebTool.Contracts.Features.Mcp.Contracts;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
 using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
 using LinuxWebTool.Infrastructure.Shared.Support;
+using LinuxWebTool.WebHost.Features.Plugins.Gateway;
 using Microsoft.Extensions.Logging;
 
 namespace LinuxWebTool.WebHost.Features.Mcp.Engine.Providers;
@@ -117,6 +118,7 @@ public sealed partial class DynamicPluginMcpToolProvider : IDynamicMcpToolProvid
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
         req.Headers.TryAddWithoutValidation("X-LWT-Caller-Plugin", "mcp");
         req.Headers.TryAddWithoutValidation("Accept", "application/json, text/event-stream");
+        PluginOutboundHeaderPolicy.TryInjectInternalSecret(req, plugin.InternalSecret);
         req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
         try
@@ -151,6 +153,7 @@ public sealed partial class DynamicPluginMcpToolProvider : IDynamicMcpToolProvid
         var result = new Dictionary<string, ToolBinding>(StringComparer.OrdinalIgnoreCase);
         var plugins = await _pluginManager.GetAllAsync(ct: ct);
 
+        var eligible = new List<(PluginInstanceDto Plugin, PluginMcpSpec Mcp, string Endpoint)>();
         foreach (var plugin in plugins)
         {
             var mcp = plugin.Manifest.Interface?.Mcp;
@@ -170,8 +173,24 @@ public sealed partial class DynamicPluginMcpToolProvider : IDynamicMcpToolProvid
                 continue;
             }
 
-            var tools = await ResolvePluginToolsAsync(plugin, mcp, endpoint, ct);
-            foreach (var tool in tools)
+            eligible.Add((plugin, mcp, endpoint));
+        }
+
+        if (eligible.Count == 0)
+        {
+            return result;
+        }
+
+        // 并行探测各插件 MCP tools/list，彻底消除串行超时累加阻塞
+        var probeTasks = eligible
+            .Select(item => ResolvePluginToolsAsync(item.Plugin, item.Mcp, item.Endpoint, ct).AsTask())
+            .ToArray();
+        var allTools = await Task.WhenAll(probeTasks);
+
+        for (var i = 0; i < eligible.Count; i++)
+        {
+            var (plugin, mcp, endpoint) = eligible[i];
+            foreach (var tool in allTools[i])
             {
                 if (!MatchesPrefix(tool.Name, mcp.ToolPrefix))
                 {
@@ -182,7 +201,7 @@ public sealed partial class DynamicPluginMcpToolProvider : IDynamicMcpToolProvid
                 }
 
                 // 首个注册者优先，避免后加载插件劫持同名工具
-                result.TryAdd(tool.Name, new ToolBinding(plugin.Manifest.Id, plugin.AllocatedPort.Value, endpoint, tool));
+                result.TryAdd(tool.Name, new ToolBinding(plugin.Manifest.Id, plugin.AllocatedPort!.Value, endpoint, tool));
             }
         }
 
@@ -206,7 +225,8 @@ public sealed partial class DynamicPluginMcpToolProvider : IDynamicMcpToolProvid
             return cached.Tools;
         }
 
-        IReadOnlyList<McpToolDefinition>? discovered = await ProbeLiveToolsAsync(plugin.Manifest.Id, port, endpoint, ct);
+        IReadOnlyList<McpToolDefinition>? discovered = await ProbeLiveToolsAsync(
+            plugin.Manifest.Id, port, endpoint, plugin.InternalSecret, ct);
         var merged = discovered is { Count: > 0 } ? discovered : ConvertDeclaredTools(mcp.Tools);
         _cache[plugin.Manifest.Id] = new CachedPluginTools(port, endpoint, now.Add(CacheTtl), merged);
         return merged;

@@ -44,6 +44,10 @@ export default defineComponent({
       allowTranscode: false,
       allowGateway: false,
       allowRemoteHosts: false,
+      allowServices: false,
+      allowPlugins: false,
+      allowAuditRead: false,
+      allowedPaths: '',
       hostScopeMode: 'all', // 'all' | 'custom'
       selectedHostIds: [],
       commandScopeMode: 'all', // 'all' | 'custom'
@@ -53,6 +57,32 @@ export default defineComponent({
       policyTemplateIds: [], // string[] (安全策略模板 ID)
       expiresAt: '',
     });
+
+    const SCOPE_FLAG_MAP = [
+      ['api:access', 'allowApi'],
+      ['mcp:invoke', 'allowMcp'],
+      ['terminal:exec', 'allowTerminal'],
+      ['schedules:manage', 'allowSchedules'],
+      ['files:access', 'allowFiles'],
+      ['transcode:manage', 'allowTranscode'],
+      ['gateway:manage', 'allowGateway'],
+      ['remote_hosts:access', 'allowRemoteHosts'],
+      ['services:manage', 'allowServices'],
+      ['plugins:access', 'allowPlugins'],
+      ['audit:read', 'allowAuditRead'],
+    ];
+
+    function hasScope(key, scope) {
+      return Array.isArray(key?.scopes) && key.scopes.includes(scope);
+    }
+
+    function buildScopesFromForm() {
+      const scopes = [];
+      for (const [scope, flag] of SCOPE_FLAG_MAP) {
+        if (form[flag]) scopes.push(scope);
+      }
+      return scopes;
+    }
 
     const policyTemplates = ref([]);
 
@@ -188,6 +218,9 @@ export default defineComponent({
       if (code === 'transcode') return 'allowTranscode';
       if (code === 'gateway') return 'allowGateway';
       if (code === 'remote_hosts' || code === 'remote') return 'allowRemoteHosts';
+      if (code === 'services' || code === 'system' || code === 'docker') return 'allowServices';
+      if (code === 'plugins' || code === 'plugin') return 'allowPlugins';
+      if (code === 'audit' || code === 'logs' || code === 'history') return 'allowAuditRead';
       return null;
     }
 
@@ -330,6 +363,9 @@ export default defineComponent({
       form.allowTranscode = true;
       form.allowGateway = true;
       form.allowRemoteHosts = true;
+      form.allowServices = true;
+      form.allowPlugins = true;
+      form.allowAuditRead = true;
       form.allowedTools = getAllCatalogToolNames();
       form.mcpFilterMode = 'all';
       toast.success('已应用「全量允许」策略');
@@ -342,6 +378,9 @@ export default defineComponent({
       form.allowTranscode = true;
       form.allowGateway = true;
       form.allowRemoteHosts = true;
+      form.allowServices = true;
+      form.allowPlugins = true;
+      form.allowAuditRead = true;
       const names = [];
       for (const cat of mcpCatalog.value) {
         if (cat.tools) {
@@ -364,6 +403,9 @@ export default defineComponent({
       form.allowTranscode = true;
       form.allowGateway = true;
       form.allowRemoteHosts = true;
+      form.allowServices = false;
+      form.allowPlugins = false;
+      form.allowAuditRead = true;
       const names = [];
       for (const cat of mcpCatalog.value) {
         if (cat.tools) {
@@ -386,6 +428,9 @@ export default defineComponent({
       form.allowTranscode = false;
       form.allowGateway = false;
       form.allowRemoteHosts = false;
+      form.allowServices = false;
+      form.allowPlugins = false;
+      form.allowAuditRead = false;
       form.allowedTools = [];
       form.mcpFilterMode = 'custom';
       toast.info('已清空全部业务模块与工具选择');
@@ -441,6 +486,10 @@ export default defineComponent({
         allowTranscode: false,
         allowGateway: false,
         allowRemoteHosts: false,
+        allowServices: false,
+        allowPlugins: false,
+        allowAuditRead: false,
+        allowedPaths: '',
         hostScopeMode: 'all',
         selectedHostIds: [],
         commandScopeMode: 'all',
@@ -453,6 +502,36 @@ export default defineComponent({
       showModal.value = true;
     }
 
+    function applyKeyToForm(key, nameOverride = null) {
+      const hostIds = parseHostIds(key.allowedHostIds);
+      const cmdIds = parseCommandIds(key.allowedCommandIds);
+      const rawTools = Array.isArray(key.allowedTools) ? key.allowedTools : [];
+      const isWildcardTools = rawTools.includes('*');
+      Object.assign(form, {
+        name: nameOverride ?? key.name,
+        allowApi: hasScope(key, 'api:access'),
+        allowMcp: hasScope(key, 'mcp:invoke'),
+        allowTerminal: hasScope(key, 'terminal:exec'),
+        allowSchedules: hasScope(key, 'schedules:manage'),
+        allowFiles: hasScope(key, 'files:access'),
+        allowTranscode: hasScope(key, 'transcode:manage'),
+        allowGateway: hasScope(key, 'gateway:manage'),
+        allowRemoteHosts: hasScope(key, 'remote_hosts:access'),
+        allowServices: hasScope(key, 'services:manage'),
+        allowPlugins: hasScope(key, 'plugins:access'),
+        allowAuditRead: hasScope(key, 'audit:read'),
+        allowedPaths: key.allowedPaths || '',
+        hostScopeMode: (key.allowedHostIds && key.allowedHostIds !== '*') ? 'custom' : 'all',
+        selectedHostIds: hostIds,
+        commandScopeMode: (key.allowedCommandIds && key.allowedCommandIds !== '*') ? 'custom' : 'all',
+        selectedCommandIds: cmdIds,
+        mcpFilterMode: isWildcardTools ? 'all' : 'custom',
+        allowedTools: isWildcardTools ? getAllCatalogToolNames() : [...rawTools],
+        policyTemplateIds: Array.isArray(key.policyTemplateIds) ? [...key.policyTemplateIds] : [],
+        expiresAt: key.expiresAt ? key.expiresAt.slice(0, 16) : '',
+      });
+    }
+
     function openEdit(key) {
       isEdit.value = true;
       isClone.value = false;
@@ -462,28 +541,7 @@ export default defineComponent({
       scopeProtocolFilter.value = 'all';
       commandSearchKeyword.value = '';
       commandGroupFilter.value = 'all';
-      const hostIds = parseHostIds(key.allowedHostIds);
-      const cmdIds = parseCommandIds(key.allowedCommandIds);
-      const hasCustomTools = key.allowedTools && Array.isArray(key.allowedTools) && key.allowedTools.length > 0;
-      Object.assign(form, {
-        name: key.name,
-        allowApi: key.allowApi,
-        allowMcp: key.allowMcp,
-        allowTerminal: key.allowTerminal,
-        allowSchedules: key.allowSchedules,
-        allowFiles: key.allowFiles,
-        allowTranscode: key.allowTranscode,
-        allowGateway: key.allowGateway,
-        allowRemoteHosts: Boolean(key.allowRemoteHosts),
-        hostScopeMode: (key.allowedHostIds && key.allowedHostIds !== '*') ? 'custom' : 'all',
-        selectedHostIds: hostIds,
-        commandScopeMode: (key.allowedCommandIds && key.allowedCommandIds !== '*') ? 'custom' : 'all',
-        selectedCommandIds: cmdIds,
-        mcpFilterMode: hasCustomTools ? 'custom' : 'all',
-        allowedTools: hasCustomTools ? [...key.allowedTools] : getAllCatalogToolNames(),
-        policyTemplateIds: Array.isArray(key.policyTemplateIds) ? [...key.policyTemplateIds] : [],
-        expiresAt: key.expiresAt ? key.expiresAt.slice(0, 16) : '',
-      });
+      applyKeyToForm(key);
       showModal.value = true;
     }
 
@@ -496,28 +554,7 @@ export default defineComponent({
       scopeProtocolFilter.value = 'all';
       commandSearchKeyword.value = '';
       commandGroupFilter.value = 'all';
-      const hostIds = parseHostIds(key.allowedHostIds);
-      const cmdIds = parseCommandIds(key.allowedCommandIds);
-      const hasCustomTools = key.allowedTools && Array.isArray(key.allowedTools) && key.allowedTools.length > 0;
-      Object.assign(form, {
-        name: `${key.name} - 副本`,
-        allowApi: key.allowApi,
-        allowMcp: key.allowMcp,
-        allowTerminal: key.allowTerminal,
-        allowSchedules: key.allowSchedules,
-        allowFiles: key.allowFiles,
-        allowTranscode: key.allowTranscode,
-        allowGateway: key.allowGateway,
-        allowRemoteHosts: Boolean(key.allowRemoteHosts),
-        hostScopeMode: (key.allowedHostIds && key.allowedHostIds !== '*') ? 'custom' : 'all',
-        selectedHostIds: hostIds,
-        commandScopeMode: (key.allowedCommandIds && key.allowedCommandIds !== '*') ? 'custom' : 'all',
-        selectedCommandIds: cmdIds,
-        mcpFilterMode: hasCustomTools ? 'custom' : 'all',
-        allowedTools: hasCustomTools ? [...key.allowedTools] : getAllCatalogToolNames(),
-        policyTemplateIds: Array.isArray(key.policyTemplateIds) ? [...key.policyTemplateIds] : [],
-        expiresAt: key.expiresAt ? key.expiresAt.slice(0, 16) : '',
-      });
+      applyKeyToForm(key, `${key.name} - 副本`);
       showModal.value = true;
     }
 
@@ -548,28 +585,23 @@ export default defineComponent({
         }
       }
 
-      let allowedTools = null;
+      // Fail-Closed：允许全部 MCP 工具必须显式传递 ["*"]，空数组 [] 代表拒绝全部工具
+      let allowedTools = [];
       if (form.allowMcp) {
         if (form.mcpFilterMode === 'custom') {
           if (form.allowedTools.length === 0) {
             return toast.error('请至少勾选一个被授权的 MCP 工具，或应用全量允许策略');
           }
-          allowedTools = form.allowedTools;
+          allowedTools = [...form.allowedTools];
         } else {
-          allowedTools = null; // null 表示继承一级模块所有工具
+          allowedTools = ['*'];
         }
       }
 
       const payload = {
         name: form.name.trim(),
-        allowApi: form.allowApi,
-        allowMcp: form.allowMcp,
-        allowTerminal: form.allowTerminal,
-        allowSchedules: form.allowSchedules,
-        allowFiles: form.allowFiles,
-        allowTranscode: form.allowTranscode,
-        allowGateway: form.allowGateway,
-        allowRemoteHosts: form.allowRemoteHosts,
+        scopes: buildScopesFromForm(),
+        allowedPaths: form.allowedPaths.trim() || null,
         allowedHostIds: allowedHostIds,
         allowedCommandIds: allowedCommandIds,
         allowedTools: allowedTools,
@@ -887,14 +919,14 @@ export default defineComponent({
     }
 
     function getHostScopeLabel(key) {
-      if (!key.allowRemoteHosts) return '';
+      if (!hasScope(key, 'remote_hosts:access')) return '';
       if (!key.allowedHostIds || key.allowedHostIds === '*') return '全部主机';
       const ids = parseHostIds(key.allowedHostIds);
       return `指定${ids.length}台`;
     }
 
     function getCommandScopeLabel(key) {
-      if (!key.allowTerminal) return '';
+      if (!hasScope(key, 'terminal:exec')) return '';
       if (!key.allowedCommandIds || key.allowedCommandIds === '*') return '全部指令';
       const ids = parseCommandIds(key.allowedCommandIds);
       return `指定${ids.length}条`;
@@ -907,6 +939,7 @@ export default defineComponent({
     return {
       originUrl,
       keys,
+      hasScope,
       availableHosts,
       availableCommands,
       availableGroups,
@@ -1057,8 +1090,8 @@ export default defineComponent({
                 </td>
                 <td class="py-2.5 px-3">
                   <div class="flex items-center gap-1.5">
-                    <span v-if="k.allowApi" class="badge border-action/40 text-action-soft bg-action/15">API</span>
-                    <span v-if="k.allowMcp" class="badge border-accent/40 text-accent-soft bg-accent-surface30">MCP</span>
+                    <span v-if="hasScope(k, 'api:access')" class="badge border-action/40 text-action-soft bg-action/15">API</span>
+                    <span v-if="hasScope(k, 'mcp:invoke')" class="badge border-accent/40 text-accent-soft bg-accent-surface30">MCP</span>
                   </div>
                 </td>
                 <td class="py-2.5 px-3">
@@ -1073,24 +1106,30 @@ export default defineComponent({
                 </td>
                 <td class="py-2.5 px-3">
                   <div class="flex flex-wrap items-center gap-1">
-                    <span v-if="k.allowTerminal" class="badge border-success/40 text-success bg-success/10">
+                    <span v-if="hasScope(k, 'terminal:exec')" class="badge border-success/40 text-success bg-success/10">
                       指令 ({{ getCommandScopeLabel(k) }})
                     </span>
-                    <span v-if="k.allowSchedules" class="badge border-info/40 text-info bg-info/10">工作流/调度</span>
-                    <span v-if="k.allowFiles" class="badge border-warning/40 text-warning bg-warning/10">文件</span>
-                    <span v-if="k.allowTranscode" class="badge border-danger/40 text-danger bg-danger/10">转码</span>
-                    <span v-if="k.allowGateway" class="badge border-info/40 text-info bg-info/10">网关</span>
-                    <span v-if="k.allowRemoteHosts" class="badge border-action/40 text-action-soft bg-action/10">
+                    <span v-if="hasScope(k, 'schedules:manage')" class="badge border-info/40 text-info bg-info/10">工作流/调度</span>
+                    <span v-if="hasScope(k, 'files:access')" class="badge border-warning/40 text-warning bg-warning/10">文件</span>
+                    <span v-if="hasScope(k, 'transcode:manage')" class="badge border-danger/40 text-danger bg-danger/10">转码</span>
+                    <span v-if="hasScope(k, 'gateway:manage')" class="badge border-info/40 text-info bg-info/10">网关</span>
+                    <span v-if="hasScope(k, 'remote_hosts:access')" class="badge border-action/40 text-action-soft bg-action/10">
                       主机 ({{ getHostScopeLabel(k) }})
                     </span>
+                    <span v-if="hasScope(k, 'services:manage')" class="badge border-info/40 text-info bg-info/10">服务</span>
+                    <span v-if="hasScope(k, 'plugins:access')" class="badge border-accent/40 text-accent-soft bg-accent-surface30">插件</span>
+                    <span v-if="hasScope(k, 'audit:read')" class="badge border-line-strong text-fg-secondary bg-surface-2/60">审计只读</span>
                   </div>
                 </td>
                 <td class="py-2.5 px-3">
-                  <span v-if="k.allowMcp && k.allowedTools && k.allowedTools.length > 0" class="badge border-accent/40 text-accent-soft bg-accent-surface40 font-mono">
+                  <span v-if="hasScope(k, 'mcp:invoke') && k.allowedTools && k.allowedTools.includes('*')" class="text-fg-secondary text-xs">
+                    全部可用工具 (*)
+                  </span>
+                  <span v-else-if="hasScope(k, 'mcp:invoke') && k.allowedTools && k.allowedTools.length > 0" class="badge border-accent/40 text-accent-soft bg-accent-surface40 font-mono">
                     已勾选 {{ k.allowedTools.length }} 工具
                   </span>
-                  <span v-else-if="k.allowMcp" class="text-fg-secondary text-xs">
-                    全部可用工具
+                  <span v-else-if="hasScope(k, 'mcp:invoke')" class="text-warning text-xs">
+                    无工具 (Fail-Closed)
                   </span>
                   <span v-else class="text-fg-muted text-xs">
                     未开放
@@ -1133,14 +1172,17 @@ export default defineComponent({
               <span class="badge shrink-0" :class="k.isEnabled ? 'border-success/50 text-success' : 'border-line-strong/60 text-fg-muted'">{{ k.isEnabled ? '正常' : '已禁用' }}</span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 text-xs">
-              <span v-if="k.allowApi" class="badge border-action/40 text-action-soft bg-action/15">API</span>
-              <span v-if="k.allowMcp" class="badge border-accent/40 text-accent-soft bg-accent-surface30">MCP</span>
-              <span v-if="k.allowTerminal" class="badge border-success/40 text-success bg-success/10">指令 ({{ getCommandScopeLabel(k) }})</span>
-              <span v-if="k.allowSchedules" class="badge border-info/40 text-info bg-info/10">工作流/调度</span>
-              <span v-if="k.allowFiles" class="badge border-warning/40 text-warning bg-warning/10">文件</span>
-              <span v-if="k.allowTranscode" class="badge border-danger/40 text-danger bg-danger/10">转码</span>
-              <span v-if="k.allowGateway" class="badge border-info/40 text-info bg-info/10">网关</span>
-              <span v-if="k.allowRemoteHosts" class="badge border-action/40 text-action-soft bg-action/10">主机 ({{ getHostScopeLabel(k) }})</span>
+              <span v-if="hasScope(k, 'api:access')" class="badge border-action/40 text-action-soft bg-action/15">API</span>
+              <span v-if="hasScope(k, 'mcp:invoke')" class="badge border-accent/40 text-accent-soft bg-accent-surface30">MCP</span>
+              <span v-if="hasScope(k, 'terminal:exec')" class="badge border-success/40 text-success bg-success/10">指令 ({{ getCommandScopeLabel(k) }})</span>
+              <span v-if="hasScope(k, 'schedules:manage')" class="badge border-info/40 text-info bg-info/10">工作流/调度</span>
+              <span v-if="hasScope(k, 'files:access')" class="badge border-warning/40 text-warning bg-warning/10">文件</span>
+              <span v-if="hasScope(k, 'transcode:manage')" class="badge border-danger/40 text-danger bg-danger/10">转码</span>
+              <span v-if="hasScope(k, 'gateway:manage')" class="badge border-info/40 text-info bg-info/10">网关</span>
+              <span v-if="hasScope(k, 'remote_hosts:access')" class="badge border-action/40 text-action-soft bg-action/10">主机 ({{ getHostScopeLabel(k) }})</span>
+              <span v-if="hasScope(k, 'services:manage')" class="badge border-info/40 text-info bg-info/10">服务</span>
+              <span v-if="hasScope(k, 'plugins:access')" class="badge border-accent/40 text-accent-soft bg-accent-surface30">插件</span>
+              <span v-if="hasScope(k, 'audit:read')" class="badge border-line-strong text-fg-secondary bg-surface-2/60">审计只读</span>
             </div>
             <div class="text-xs text-fg-muted">最后使用 {{ k.lastUsedAt ? formatTime(k.lastUsedAt) : '从未使用' }} · 过期 {{ k.expiresAt ? formatTime(k.expiresAt) : '永久有效' }}</div>
             <div class="card-actions">
@@ -1192,24 +1234,49 @@ export default defineComponent({
               </div>
             </div>
 
-            <!-- 协议通道权限 -->
+            <!-- 协议通道与平台扩展权限 -->
             <div class="border-t border-line-subtle/80 pt-3">
-              <label class="block font-medium text-fg-secondary mb-2">协议通道权限 (Channel Scope)</label>
+              <label class="block font-medium text-fg-secondary mb-2">协议通道与平台权限 (Channel & Platform Scopes)</label>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <label class="flex items-start gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer min-w-0">
                   <input type="checkbox" v-model="form.allowApi" class="accent-action mt-0.5 shrink-0" />
                   <div class="min-w-0">
                     <span class="text-fg-primary font-medium">允许 REST API 访问</span>
-                    <span class="text-fg-muted text-xs block">标准 HTTP JSON API 接口调用</span>
+                    <span class="text-fg-muted text-xs block">标准 HTTP JSON API 接口调用 (api:access)</span>
                   </div>
                 </label>
                 <label class="flex items-start gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer min-w-0">
                   <input type="checkbox" v-model="form.allowMcp" class="accent-accent mt-0.5 shrink-0" />
                   <div class="min-w-0">
                     <span class="text-fg-primary font-medium">允许 MCP 协议访问</span>
-                    <span class="text-fg-muted text-xs block">用于 Claude / Cursor / AI Agent 工具调用</span>
+                    <span class="text-fg-muted text-xs block">用于 Claude / Cursor / AI Agent 工具调用 (mcp:invoke)</span>
                   </div>
                 </label>
+                <label class="flex items-start gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer min-w-0">
+                  <input type="checkbox" v-model="form.allowPlugins" class="accent-accent mt-0.5 shrink-0" />
+                  <div class="min-w-0">
+                    <span class="text-fg-primary font-medium">允许插件中心与反代</span>
+                    <span class="text-fg-muted text-xs block">访问 /api/Plugins 与 /plugins/* (plugins:access)</span>
+                  </div>
+                </label>
+                <label class="flex items-start gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer min-w-0">
+                  <input type="checkbox" v-model="form.allowServices" class="accent-info mt-0.5 shrink-0" />
+                  <div class="min-w-0">
+                    <span class="text-fg-primary font-medium">允许系统服务管理</span>
+                    <span class="text-fg-muted text-xs block">管理 systemd / Docker 等服务 (services:manage)</span>
+                  </div>
+                </label>
+                <label class="flex items-start gap-2 p-2 rounded bg-surface-1/60 border border-line-subtle cursor-pointer min-w-0">
+                  <input type="checkbox" v-model="form.allowAuditRead" class="accent-action mt-0.5 shrink-0" />
+                  <div class="min-w-0">
+                    <span class="text-fg-primary font-medium">允许只读审计与历史</span>
+                    <span class="text-fg-muted text-xs block">读取 /api/Logs 与 /api/History (audit:read)</span>
+                  </div>
+                </label>
+                <div class="p-2 rounded bg-surface-1/60 border border-line-subtle min-w-0">
+                  <label class="text-fg-primary font-medium block">插件路径白名单 (可选)</label>
+                  <input v-model="form.allowedPaths" class="input mt-1 font-mono" placeholder="例如 /plugins/remote-build/*,/api/Plugins/remote-build" />
+                </div>
               </div>
             </div>
 

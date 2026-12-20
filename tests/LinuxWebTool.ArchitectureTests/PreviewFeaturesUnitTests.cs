@@ -20,13 +20,8 @@ public sealed class PreviewFeaturesUnitTests
 
             var req = new CreateApiKeyRequest(
                 Name: "Test MCP Agent",
-                AllowApi: true,
-                AllowMcp: true,
-                AllowTerminal: true,
-                AllowSchedules: false,
-                AllowFiles: true,
-                AllowTranscode: false,
-                AllowGateway: false);
+                Scopes: [ApiScopes.ApiAccess, ApiScopes.McpInvoke, ApiScopes.TerminalExec, ApiScopes.FilesAccess],
+                AllowedTools: ["*"]);
 
             var (rawKey, entity) = await service.CreateAsync(req);
 

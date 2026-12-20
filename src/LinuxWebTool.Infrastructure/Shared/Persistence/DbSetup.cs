@@ -318,17 +318,8 @@ CREATE TABLE IF NOT EXISTS api_key (
   KeyPrefix TEXT NOT NULL,
   KeyHash TEXT NOT NULL UNIQUE,
   IsEnabled INTEGER NOT NULL DEFAULT 1,
-  AllowApi INTEGER NOT NULL DEFAULT 1,
-  AllowMcp INTEGER NOT NULL DEFAULT 1,
-  AllowTerminal INTEGER NOT NULL DEFAULT 0,
-  AllowSchedules INTEGER NOT NULL DEFAULT 0,
-  AllowFiles INTEGER NOT NULL DEFAULT 0,
-  AllowTranscode INTEGER NOT NULL DEFAULT 0,
-  AllowGateway INTEGER NOT NULL DEFAULT 0,
+  Scopes TEXT NOT NULL DEFAULT '[]',
   AllowedPaths TEXT,
-  AllowRemoteHosts INTEGER NOT NULL DEFAULT 0,
-  AllowServices INTEGER NOT NULL DEFAULT 0,
-  AllowWorkers INTEGER NOT NULL DEFAULT 0,
   AllowedHostIds TEXT,
   AllowedTools TEXT,
   AllowedCommandIds TEXT,
@@ -338,6 +329,11 @@ CREATE TABLE IF NOT EXISTS api_key (
   ExpiresAt TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_api_key_hash ON api_key(KeyHash);
+CREATE TABLE IF NOT EXISTS revoked_token (
+  Jti TEXT PRIMARY KEY,
+  ExpiresAtUtc INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_revoked_token_exp ON revoked_token(ExpiresAtUtc);
 CREATE TABLE IF NOT EXISTS security_policy_template (
   Id TEXT PRIMARY KEY COLLATE NOCASE,
   Name TEXT NOT NULL,
@@ -591,10 +587,8 @@ CREATE TABLE IF NOT EXISTS workspace_ui_pref (
         EnsureColumnExists(db, "gateway_website", "Alias", "TEXT");
         EnsureColumnExists(db, "gateway_website", "AuthType", "TEXT NOT NULL DEFAULT 'None'");
         EnsureColumnExists(db, "gateway_website", "AuthSecret", "TEXT");
+        EnsureColumnExists(db, "api_key", "Scopes", "TEXT NOT NULL DEFAULT '[]'");
         EnsureColumnExists(db, "api_key", "AllowedPaths", "TEXT");
-        EnsureColumnExists(db, "api_key", "AllowRemoteHosts", "INTEGER NOT NULL DEFAULT 0");
-        EnsureColumnExists(db, "api_key", "AllowServices", "INTEGER NOT NULL DEFAULT 0");
-        EnsureColumnExists(db, "api_key", "AllowWorkers", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(db, "api_key", "AllowedHostIds", "TEXT");
         EnsureColumnExists(db, "api_key", "AllowedTools", "TEXT");
         EnsureColumnExists(db, "api_key", "AllowedCommandIds", "TEXT");

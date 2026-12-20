@@ -118,7 +118,7 @@ export function useRemoteTerminalSession() {
 
       terminalSessionId.value = sessionRes.data.sessionId;
 
-      const wsUrl = API.remoteHosts.ws(terminalHost.value.id, terminalSessionId.value, auth.token);
+      const wsUrl = API.remoteHosts.ws(terminalHost.value.id, terminalSessionId.value);
       wsInstance = new WebSocket(wsUrl);
 
       wsInstance.onopen = () => {

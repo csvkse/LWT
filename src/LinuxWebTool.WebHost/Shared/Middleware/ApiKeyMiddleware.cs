@@ -1,12 +1,16 @@
-using LinuxWebTool.Application.Features.Security;
 using System.Security.Claims;
+using LinuxWebTool.Application.Features.Security;
+using LinuxWebTool.Contracts.Features.Security.Contracts;
+using LinuxWebTool.Infrastructure.Features.Security.Adapters;
+using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
 using LinuxWebTool.WebHost.Composition;
 using Microsoft.Extensions.Logging;
+
 namespace LinuxWebTool.WebHost.Shared.Middleware;
 
 /// <summary>
-/// API Key 认证与细粒度权限矩阵检查中间件
-/// 支持与既有管理员 JWT 协同工作（双轨认证模型）
+/// API Key 认证与细粒度权限矩阵检查中间件。
+/// 仅接受请求头凭据（X-Api-Key 或 Authorization: Bearer lwt_...），禁止 URL Query 传递密钥。
 /// </summary>
 public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddleware> logger)
 {
@@ -21,7 +25,7 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return;
         }
 
-        // 2. 若用户已通过管理员 JWT 登录，具备全量管理权限，直接放行
+        // 2. 若用户已通过管理员 JWT / Cookie 或 AgentMaster 认证，具备全量管理权限，直接放行
         if (context.User?.Identity?.IsAuthenticated == true
             && context.User.FindFirst("TokenType")?.Value != "ApiKey")
         {
@@ -29,10 +33,9 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return;
         }
 
-        // 3. 提取 API Key
-        var rawKey = ExtractKey(context);
+        // 3. 仅从请求头提取 API Key（严禁 Query ?apiKey= / ?key=）
+        var rawKey = ExtractKeyFromHeaders(context);
 
-        // 如果既非 API、非 MCP、非插件反代也非网站代理路由，放行给后续管线（如 SPA fallback）
         var isApi = path.StartsWith("/api", StringComparison.OrdinalIgnoreCase);
         var isMcp = path.StartsWith("/mcp", StringComparison.OrdinalIgnoreCase);
         var isProxy = path.StartsWith("/proxy", StringComparison.OrdinalIgnoreCase) ||
@@ -44,7 +47,7 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return;
         }
 
-        // 4. API / MCP / Proxy / Plugin 请求缺少凭据处理
+        // 4. 缺少凭据处理
         if (string.IsNullOrWhiteSpace(rawKey))
         {
             if (isMcp)
@@ -53,19 +56,18 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 context.Response.ContentType = "application/json; charset=utf-8";
                 await context.Response.WriteAsJsonAsync(
-                    new MessageResponse("需要身份认证：请提供有效的 API Key 或登录管理员"),
+                    new MessageResponse("需要身份认证：请通过请求头提供有效的 API Key 或登录管理员"),
                     AppJsonSerializerContext.Default.MessageResponse);
                 return;
             }
 
-            // 普通 API 请求、Proxy 请求或 Plugin 请求未携带 API Key 时放行给后续标准管线（由 [Authorize]、PluginAuthGatewayEvaluator 或 WebsiteProxyTransformProvider 处理）
             await next(context);
             return;
         }
 
-        // 5. 校验 Key 是否合法、启用且未过期
-        var entity = await keyService.ValidateAsync(rawKey);
-        if (entity is null)
+        // 5. 校验 Key 是否合法、启用且未过期（命中预解析资源边界缓存）
+        var validated = await keyService.ValidateWithBoundaryAsync(rawKey);
+        if (validated is null)
         {
             logger.LogWarning("无效或过期的 API Key，拒绝请求: {Path}", path);
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -76,7 +78,9 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return;
         }
 
-        // 6. 通道权限检查 (Channel Checking)
+        var (entity, boundary) = validated.Value;
+
+        // 6. 通道权限检查
         if (isMcp && !entity.AllowMcp)
         {
             logger.LogWarning("API Key '{Name}' 未启用 MCP 通道访问: {Path}", entity.Name, path);
@@ -99,7 +103,7 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return;
         }
 
-        // 7. 模块权限检查 (Module Scope Checking)
+        // 7. 模块权限检查
         if ((isApi || isProxy || isPlugin) && !CheckModulePermission(context, path, entity))
         {
             logger.LogWarning("API Key '{Name}' 无权访问模块: {Path}", entity.Name, path);
@@ -111,8 +115,19 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return;
         }
 
-        // 8. 注入身份上下文
+        // 8. 注入统一身份模型与 ClaimsPrincipal
         context.Items["CurrentApiKey"] = entity;
+        context.Features.Set(new CallerIdentity(
+            Kind: CallerKind.ApiKey,
+            SubjectId: entity.Id,
+            DisplayName: entity.Name,
+            SecurityStamp: null,
+            TokenJti: null,
+            ApiKeyId: entity.Id,
+            FromCookie: false,
+            Scopes: entity.ScopeSet,
+            Boundary: boundary));
+
         var claims = new[]
         {
             new Claim(ClaimTypes.NameIdentifier, entity.Id),
@@ -123,20 +138,20 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
 
         await next(context);
 
-        // 异步记录最后使用时间
         keyService.TouchLastUsed(entity.Id);
     }
 
     private static bool CheckModulePermission(HttpContext context, string path, ApiKeyEntity entity)
     {
-        // 1. 系统管理类专属接口：严禁普通 API Key 访问（需管理员会话）
+        // 1. 系统管理类专属接口：严禁 API Key 访问（需管理员会话）
         if (path.StartsWith("/api/Auth", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/ApiKeys", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/FrpTunnel", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/EasyTier", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/SecurityPolicies", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/SelfUpdate", StringComparison.OrdinalIgnoreCase) ||
-            path.StartsWith("/api/Nodes", StringComparison.OrdinalIgnoreCase))
+            path.StartsWith("/api/Nodes", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/api/NodeConfigSync", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -164,7 +179,7 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return entity.AllowServices || entity.AllowPlugins;
         }
 
-        // 2. 指令与终端模块（支持自定义指令白名单 Resource Scoping）
+        // 2. 指令与终端模块（BatchExecute 在 CommandsController 中逐条校验 AllowedCommandIds 与策略引擎）
         if (path.StartsWith("/api/Commands", StringComparison.OrdinalIgnoreCase))
         {
             if (!entity.AllowTerminal) return false;
@@ -173,7 +188,6 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             if (segments.Length >= 3)
             {
                 var candidate = segments[2];
-                // 如果是 QuickExecute（任意命令行快捷执行），但在非通配授权下，严禁越权执行未登记指令
                 if (string.Equals(candidate, "QuickExecute", StringComparison.OrdinalIgnoreCase))
                 {
                     return string.IsNullOrWhiteSpace(entity.AllowedCommandIds) || entity.AllowedCommandIds.Trim() == "*";
@@ -181,7 +195,6 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
 
                 if (!string.Equals(candidate, "BatchExecute", StringComparison.OrdinalIgnoreCase))
                 {
-                    // 若为针对特定指令 ID 的访问（如 /api/Commands/{id}/Execute 或 /api/Commands/{id}）
                     return ApiKeyPermissionMatrix.CanAccessCommand(entity.AllowTerminal, entity.AllowedCommandIds, candidate);
                 }
             }
@@ -202,12 +215,13 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return entity.AllowSchedules;
         }
 
-        // 4. 文件与挂载与备份模块
+        // 4. 文件、挂载与备份模块
         if (path.StartsWith("/api/Files", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/SmbMounts", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/WebDavMounts", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/RcloneMounts", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/MountTasks", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/api/Mounts", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/BackupSync", StringComparison.OrdinalIgnoreCase))
         {
             return entity.AllowFiles;
@@ -227,7 +241,7 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return entity.AllowGateway;
         }
 
-        // 7. 远程主机管理与控制模块（支持自定义主机白名单 Resource Scoping）
+        // 7. 远程主机管理与控制模块
         if (path.StartsWith("/api/RemoteHosts", StringComparison.OrdinalIgnoreCase))
         {
             if (!entity.AllowRemoteHosts) return false;
@@ -245,36 +259,38 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             return true;
         }
 
-        // 7. 审计历史清空操作（DELETE /api/History）严禁 API Key 调用
+        // 8. 审计历史清空操作（DELETE /api/History）严禁 API Key 调用
         if (path.StartsWith("/api/History", StringComparison.OrdinalIgnoreCase) &&
             HttpMethods.IsDelete(context.Request.Method))
         {
             return false;
         }
 
-        // 8. 监控与只读端点（Overview / SystemStatus / History GET / Logs GET）允许拥有基础 Api 权限的 Key 访问
-        if (path.StartsWith("/api/Overview", StringComparison.OrdinalIgnoreCase) ||
-            path.StartsWith("/api/SystemStatus", StringComparison.OrdinalIgnoreCase) ||
-            path.StartsWith("/api/History", StringComparison.OrdinalIgnoreCase) ||
+        // 9. 审计日志与执行历史只读访问必须显式授予 audit:read 权限
+        if (path.StartsWith("/api/History", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/Logs", StringComparison.OrdinalIgnoreCase))
+        {
+            return entity.AllowAuditRead;
+        }
+
+        // 10. 系统概览与运行态只读端点允许基础 api:access 访问
+        if (path.StartsWith("/api/Overview", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/api/SystemStatus", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        // 默认拒绝未知未分类路由，杜绝未来新增控制器产生权限漏洞
         return false;
     }
 
-    private static string? ExtractKey(HttpContext context)
+    internal static string? ExtractKeyFromHeaders(HttpContext context)
     {
-        // 1. Header: X-Api-Key
         if (context.Request.Headers.TryGetValue("X-Api-Key", out var headerKey)
             && !string.IsNullOrWhiteSpace(headerKey))
         {
             return headerKey.ToString().Trim();
         }
 
-        // 2. Header: Authorization: Bearer lwt_...
         if (context.Request.Headers.TryGetValue("Authorization", out var authHeader)
             && !string.IsNullOrWhiteSpace(authHeader))
         {
@@ -285,19 +301,6 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             }
         }
 
-        // 3. Query: ?apiKey= 或 ?key=
-        if (context.Request.Query.TryGetValue("apiKey", out var queryKey)
-            && !string.IsNullOrWhiteSpace(queryKey))
-        {
-            return queryKey.ToString().Trim();
-        }
-
-        if (context.Request.Query.TryGetValue("key", out var fallbackQueryKey)
-            && !string.IsNullOrWhiteSpace(fallbackQueryKey))
-        {
-            return fallbackQueryKey.ToString().Trim();
-        }
-
         return null;
     }
 
@@ -305,20 +308,17 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
     {
         if (path == "/" || path == "/health") return true;
         if (path.StartsWith("/app", StringComparison.OrdinalIgnoreCase)) return true;
-        if (path.Equals("/api/Auth/Login", StringComparison.OrdinalIgnoreCase) ||
-            path.Equals("/api/Auth/Check", StringComparison.OrdinalIgnoreCase))
+        if (path.Equals("/api/Auth/Login", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        // API 与 MCP 路由不受静态扩展名放行规则影响，必须经过严格认证判定
         if (path.StartsWith("/api", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/mcp", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        // 静态文件扩展名放行
         var staticExtensions = new[] { ".html", ".js", ".css", ".ico", ".svg", ".png", ".woff", ".woff2", ".map" };
         foreach (var ext in staticExtensions)
         {

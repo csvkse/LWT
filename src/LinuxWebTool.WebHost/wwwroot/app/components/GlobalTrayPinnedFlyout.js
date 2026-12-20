@@ -16,7 +16,7 @@ export const quickPluginsLoaded = ref(false);
 let inFlightLoad = null;
 
 export async function loadQuickTools() {
-  if (!auth.token) return quickPlugins.value;
+  if (!auth.authenticated) return quickPlugins.value;
   if (inFlightLoad) return inFlightLoad;
   inFlightLoad = (async () => {
     try {

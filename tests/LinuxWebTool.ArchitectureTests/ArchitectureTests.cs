@@ -2028,7 +2028,7 @@ public class ArchitectureTests
         Assert.True(File.Exists(evalFile), "PluginAuthGatewayEvaluator.cs 必须存在");
         var evalContent = File.ReadAllText(evalFile);
         Assert.Contains("context.Request.Cookies[\"lwt_token\"]", evalContent);
-        Assert.Contains("context.Request.Query[\"token\"]", evalContent);
+        Assert.DoesNotContain("context.Request.Query[\"token\"]", evalContent);
 
         // 3. 插件状态机 pluginStateMachine.js canStop 必须允许降级、崩溃、退避状态手动停止
         var fsmFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "wwwroot", "app", "utils", "pluginStateMachine.js");

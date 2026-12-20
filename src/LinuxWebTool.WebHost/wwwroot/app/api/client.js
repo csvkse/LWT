@@ -1,43 +1,25 @@
-// 唯一请求层：统一 { ok, data, status, message } 返回结构 + Bearer 头 + 自动错误提示。
-// localStorage 仅本文件与 store/auth.js 允许访问（前端架构门禁 rule FE-STORAGE）。
+// 唯一请求层：统一 { ok, data, status, message } 返回结构 + 同源 HttpOnly Cookie + 自动错误提示。
+// localStorage 仅本文件与 store/auth.js 允许访问（前端架构门禁 rule FE-STORAGE / FE-AUTH-01）。
 import { LS_KEYS, getActiveNodeRoute } from '../config.js';
 import { toast } from '../store/toast.js';
-import { auth } from '../store/auth.js';
 import { describeApiError, describeRemoteProxyFailure, isNodeMissingResponse, localizeErrorPayload } from './requestErrors.js';
 import { buildUrl, isProxiedRequest } from './requestUrl.js';
 import { normalizeTerminalTarget, sanitizeRestoredTerminalDirectory } from '../utils/terminalLocation.js';
 export { describeApiError } from './requestErrors.js';
 
 export function readUiStorage(key, fallback = null) {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return fallback;
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
+  try { const raw = localStorage.getItem(key); return raw === null ? fallback : JSON.parse(raw); } catch { return fallback; }
 }
-
 export function writeUiStorage(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-    return true;
-  } catch {
-    return false;
-  }
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
 }
-
 export function removeUiStorage(key) {
-  try {
-    localStorage.removeItem(key);
-    return true;
-  } catch {
-    return false;
-  }
+  try { localStorage.removeItem(key); return true; } catch { return false; }
 }
 
+// 同源资源（<img>/<video>/<audio>/<iframe>/HLS）由浏览器自动携带 HttpOnly Cookie，不再向 URL 拼接 ?token=。
 export function buildAuthorizedUrl(apiPath, params = {}) {
-  return buildUrl(apiPath, { ...(params || {}), token: auth.token || undefined });
+  return buildUrl(apiPath, { ...(params || {}) });
 }
 
 export function readTerminalTabs() {
@@ -65,36 +47,34 @@ export function saveTerminalTabs(tabs) {
   } catch { /* Session storage can be disabled by the browser. */ }
 }
 
-let tokenRenewedListener = null;
+let sessionExpiredListener = null;
 
-export function onTokenRenewed(listener) {
-  tokenRenewedListener = listener;
-}
-
-function inspectRenewedToken(response) {
-  if (!response || !response.headers || response.status === 401) return;
-  const renewed = response.headers.get('x-renewed-token');
-  if (renewed) {
-    localStorage.setItem(LS_KEYS.token, renewed);
-    if (typeof tokenRenewedListener === 'function') {
-      try {
-        tokenRenewedListener(renewed);
-      } catch { /* ignore */ }
-    }
-  }
+export function onSessionExpired(listener) {
+  sessionExpiredListener = listener;
 }
 
 function clearSession() {
-  localStorage.removeItem(LS_KEYS.token);
-  localStorage.removeItem(LS_KEYS.user);
+  try {
+    localStorage.removeItem(LS_KEYS.user);
+  } catch { /* ignore */ }
+  if (typeof sessionExpiredListener === 'function') {
+    try {
+      sessionExpiredListener();
+    } catch { /* ignore */ }
+  }
 }
 
-export async function http(url, { method = 'GET', params, body, timeoutMs = 0, suppressErrorToast = false } = {}) {
+export async function http(url, {
+  method = 'GET',
+  params,
+  body,
+  timeoutMs = 0,
+  suppressErrorToast = false,
+  skipUnauthorizedRedirect = false,
+} = {}) {
   const headers = { Accept: 'application/json' };
-  const token = localStorage.getItem(LS_KEYS.token);
   const activeNode = getActiveNodeRoute();
   const proxied = isProxiedRequest(url, activeNode);
-  if (token) headers.Authorization = `Bearer ${token}`;
 
   let payload;
   if (body !== undefined) {
@@ -107,14 +87,14 @@ export async function http(url, { method = 'GET', params, body, timeoutMs = 0, s
   let response;
   let text;
   try {
-      response = await fetch(buildUrl(url, params, activeNode), {
-        method,
-        headers,
-        body: payload,
-        ...(controller ? { signal: controller.signal } : {}),
-        ...(method === 'GET' ? { cache: 'no-store' } : {}),
-      });
-    // Keep the deadline active while consuming the body as well as waiting for headers.
+    response = await fetch(buildUrl(url, params, activeNode), {
+      method,
+      headers,
+      body: payload,
+      credentials: 'same-origin',
+      ...(controller ? { signal: controller.signal } : {}),
+      ...(method === 'GET' ? { cache: 'no-store' } : {}),
+    });
     text = await response.text();
   } catch {
     const message = controller?.signal.aborted
@@ -125,8 +105,6 @@ export async function http(url, { method = 'GET', params, body, timeoutMs = 0, s
   } finally {
     if (timeout !== null) clearTimeout(timeout);
   }
-
-  inspectRenewedToken(response);
 
   const contentType = response.headers.get('content-type') || '';
   let data = null;
@@ -140,11 +118,14 @@ export async function http(url, { method = 'GET', params, body, timeoutMs = 0, s
 
   if (response.status === 401) {
     clearSession();
-    if (!window.location.hash.startsWith('#/login')) {
-      window.location.hash = '#/login';
+    if (!skipUnauthorizedRedirect) {
+      if (typeof window !== 'undefined' && !window.location.hash.startsWith('#/login')) {
+        window.location.hash = '#/login';
+      }
+      if (!suppressErrorToast) toast.error('登录已失效，请重新登录');
     }
-    toast.error('登录已失效，请重新登录');
-    return { ok: false, status: 401, data, message: '未授权' };
+    const msg = (data && (data.message || data.Message)) || '未授权';
+    return { ok: false, status: 401, data, message: msg };
   }
 
   if (!response.ok) {
@@ -179,19 +160,23 @@ export async function httpPost(url, body = undefined, options = {}) {
 
 export async function streamPost(url, body, { onEvent = () => {}, signal } = {}) {
   const headers = { Accept: 'text/event-stream', 'Content-Type': 'application/json; charset=utf-8' };
-  const token = localStorage.getItem(LS_KEYS.token);
-  if (token) headers.Authorization = `Bearer ${token}`;
   let response;
   try {
-    response = await fetch(buildUrl(url, null, null), { method: 'POST', headers, body: JSON.stringify(body ?? {}), signal, cache: 'no-store' });
+    response = await fetch(buildUrl(url, null, null), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body ?? {}),
+      credentials: 'same-origin',
+      signal,
+      cache: 'no-store',
+    });
   } catch (error) {
     if (signal?.aborted || error?.name === 'AbortError') return { ok: false, aborted: true, status: 0 };
     return { ok: false, status: 0, message: '网络请求失败，请检查服务是否可达' };
   }
-  inspectRenewedToken(response);
   if (response.status === 401) {
     clearSession();
-    if (!window.location.hash.startsWith('#/login')) window.location.hash = '#/login';
+    if (typeof window !== 'undefined' && !window.location.hash.startsWith('#/login')) window.location.hash = '#/login';
     return { ok: false, status: 401, message: '未授权' };
   }
   if (!response.ok || !response.body) {
@@ -244,8 +229,6 @@ export async function streamPost(url, body, { onEvent = () => {}, signal } = {})
 /// 上传文件（multipart/form-data）。路径经 params 传入；文件走 form，不在 headers。返回与 http 一致的 { ok, data, status, message }。
 export async function httpUpload(url, { params, file } = {}) {
   const headers = { Accept: 'application/json' };
-  const token = localStorage.getItem(LS_KEYS.token);
-  if (token) headers.Authorization = `Bearer ${token}`;
   const activeNode = getActiveNodeRoute();
   const proxied = isProxiedRequest(url, activeNode);
 
@@ -254,13 +237,16 @@ export async function httpUpload(url, { params, file } = {}) {
 
   let response;
   try {
-    response = await fetch(buildUrl(url, params, activeNode), { method: 'POST', headers, body: form });
+    response = await fetch(buildUrl(url, params, activeNode), {
+      method: 'POST',
+      headers,
+      body: form,
+      credentials: 'same-origin',
+    });
   } catch {
     toast.error('网络请求失败，请检查服务是否可达');
     return { ok: false, status: 0, data: null, message: '网络请求失败' };
   }
-
-  inspectRenewedToken(response);
 
   let data = null;
   try {
@@ -271,7 +257,7 @@ export async function httpUpload(url, { params, file } = {}) {
 
   if (response.status === 401) {
     clearSession();
-    if (!window.location.hash.startsWith('#/login')) {
+    if (typeof window !== 'undefined' && !window.location.hash.startsWith('#/login')) {
       window.location.hash = '#/login';
     }
     toast.error('登录已失效，请重新登录');
@@ -292,24 +278,23 @@ export async function httpUpload(url, { params, file } = {}) {
 /// 下载文件（Blob）。从 Content-Disposition 解析文件名并触发浏览器下载。返回 { ok, blob, filename, data }；失败 { ok:false }。
 export async function httpDownload(url, { params } = {}) {
   const headers = { Accept: 'application/json' };
-  const token = localStorage.getItem(LS_KEYS.token);
-  if (token) headers.Authorization = `Bearer ${token}`;
   const activeNode = getActiveNodeRoute();
   const proxied = isProxiedRequest(url, activeNode);
 
   let response;
   try {
-    response = await fetch(buildUrl(url, params, activeNode), { headers });
+    response = await fetch(buildUrl(url, params, activeNode), {
+      headers,
+      credentials: 'same-origin',
+    });
   } catch {
     toast.error('网络请求失败，请检查服务是否可达');
     return { ok: false, status: 0, blob: null, filename: '', data: null, message: '网络请求失败' };
   }
 
-  inspectRenewedToken(response);
-
   if (response.status === 401) {
     clearSession();
-    if (!window.location.hash.startsWith('#/login')) {
+    if (typeof window !== 'undefined' && !window.location.hash.startsWith('#/login')) {
       window.location.hash = '#/login';
     }
     toast.error('登录已失效，请重新登录');
@@ -358,33 +343,16 @@ export function downloadBlob(blob, filename = 'download') {
   return { ok: true, blob, filename };
 }
 
-/// 工作台增强偏好读写垫片（localStorage 白名单集中在本文件，供 utils/workbenchEnhancer.js 调用）。
 export function readEnhancerPrefs(key) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
+  try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
-
 export function writeEnhancerPrefs(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-    return true;
-  } catch {
-    return false;
-  }
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
 }
-
-/// 轻量静态文本资产读取（自定义 CSS/JS 等）；失败或空响应一律返回空串，由调用方静默降级。
 export async function fetchTextAsset(url) {
   if (!url) return '';
   try {
-    const response = await fetch(buildUrl(url), { credentials: 'include' });
-    if (!response.ok) return '';
-    return await response.text();
-  } catch {
-    return '';
-  }
+    const response = await fetch(buildUrl(url), { credentials: 'same-origin' });
+    return response.ok ? await response.text() : '';
+  } catch { return ''; }
 }

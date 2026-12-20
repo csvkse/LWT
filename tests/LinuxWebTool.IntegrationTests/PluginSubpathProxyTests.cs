@@ -149,16 +149,24 @@ public sealed class PluginSubpathProxyTests : IClassFixture<PluginSubpathProxyTe
     }
 
     [Fact]
-    public async Task HttpReverseProxy_IsCollapsedIntoYarp_AndInjectsInternalSecret()
+    public async Task HttpReverseProxy_IsCollapsedIntoYarp_StripsPrefix_AndIsolatesSecretByAuthMode()
     {
         using var timeout = new CancellationTokenSource(NetworkTimeout);
 
-        // http_reverse_proxy 旧路径从不注入内部密钥；统一 YARP 后必须注入，并完成剥前缀。
+        // 1. 匿名路由 (auth: "none")：完成剥前缀，但严禁注入 X-LWT-Internal-Secret，杜绝匿名访客冒充可信平台来源。
         var body = await _fixture.Harness.Client.GetStringAsync("/plugins/legacy/api/echo", timeout.Token);
         using var doc = JsonDocument.Parse(body);
 
         Assert.Equal("/api/echo", doc.RootElement.GetProperty("path").GetString());
-        Assert.Equal("test-internal-secret", doc.RootElement.GetProperty("secret").GetString());
+        Assert.Equal(string.Empty, doc.RootElement.GetProperty("secret").GetString());
+
+        // 2. 受保护路由 (auth: "platform_session") 经有效平台会话鉴权后，正确注入 X-LWT-Internal-Secret。
+        using var authedReq = new HttpRequestMessage(HttpMethod.Get, "/plugins/secured/api/echo");
+        authedReq.Headers.TryAddWithoutValidation("X-Test-Authenticated", "true");
+        using var authedRes = await _fixture.Harness.Client.SendAsync(authedReq, timeout.Token);
+        Assert.Equal(HttpStatusCode.OK, authedRes.StatusCode);
+        using var authedDoc = JsonDocument.Parse(await authedRes.Content.ReadAsStringAsync(timeout.Token));
+        Assert.Equal("test-internal-secret", authedDoc.RootElement.GetProperty("secret").GetString());
     }
 
     [Fact]

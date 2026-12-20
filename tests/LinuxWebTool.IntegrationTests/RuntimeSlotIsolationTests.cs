@@ -95,13 +95,8 @@ public sealed class RuntimeSlotIsolationTests
             // 3. MCP terminal_create_session 不传 working_directory 时也不得落入槽位 bin 目录
             var keyReq = new CreateApiKeyRequest(
                 Name: "Slot Isolation MCP Key",
-                AllowApi: false,
-                AllowMcp: true,
-                AllowTerminal: true,
-                AllowSchedules: false,
-                AllowFiles: false,
-                AllowTranscode: false,
-                AllowGateway: false);
+                Scopes: [ApiScopes.McpInvoke, ApiScopes.TerminalExec],
+                AllowedTools: ["*"]);
             var keyResp = await client.PostAsync(
                 "/api/ApiKeys",
                 new StringContent(JsonSerializer.Serialize(keyReq, AppJsonSerializerContext.Default.CreateApiKeyRequest), Encoding.UTF8, "application/json"));

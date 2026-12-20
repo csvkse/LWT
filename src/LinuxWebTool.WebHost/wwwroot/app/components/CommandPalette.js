@@ -37,7 +37,7 @@ export default defineComponent({
     const showWebview = ref(false);
 
     async function loadSources() {
-      if (!auth.token) return;
+      if (!auth.authenticated) return;
       const isColdLoad = plugins.value.length === 0;
       if (isColdLoad) loading.value = true;
       try {
@@ -168,7 +168,7 @@ export default defineComponent({
         list.push({ id: 'act:webview', icon: 'layers', title: '打开 Webview 扩展视图', subtitle: '在当前窗口直接加载插件界面', run: () => openPluginWebview(p) });
       }
       if (item.hasHttp && item.isRunning) {
-        list.push({ id: 'act:gateway', icon: 'globe', title: '打开独立 HTTP 网关', subtitle: `访问 :${p.allocatedPort || p.port || ''}`, run: () => { trackPluginUsage(p.id); PluginUrlResolver.openPluginGateway(p, auth.token, toast); emit('close'); } });
+        list.push({ id: 'act:gateway', icon: 'globe', title: '打开独立 HTTP 网关', subtitle: `访问 :${p.allocatedPort || p.port || ''}`, run: () => { trackPluginUsage(p.id); PluginUrlResolver.openPluginGateway(p, '', toast); emit('close'); } });
       }
       if (PluginStateMachine.canStart(p)) {
         list.push({ id: 'act:start', icon: 'play', title: p.profile === 0 || p.profile === 2 ? '启动微服务' : '执行一次', subtitle: p.id, run: () => triggerLifecycle(p, 'start') });
@@ -270,7 +270,7 @@ export default defineComponent({
           openPluginWebview(p);
         } else if (item.hasHttp && item.isRunning) {
           trackPluginUsage(p.id);
-          PluginUrlResolver.openPluginGateway(p, auth.token, toast);
+          PluginUrlResolver.openPluginGateway(p, '', toast);
           emit('close');
         } else {
           enterSubActions(item);
@@ -320,7 +320,7 @@ export default defineComponent({
       }
     }
 
-    onMounted(() => { window.addEventListener('keydown', onKeyDown); if (auth.token) loadSources(); });
+    onMounted(() => { window.addEventListener('keydown', onKeyDown); if (auth.authenticated) loadSources(); });
     onUnmounted(() => window.removeEventListener('keydown', onKeyDown));
     const paletteHint = computed(() => getShortcutHint('palette') || '未绑定');
     return { inputRef, query, scope, selectedIndex, loading, fsmState, selectedPluginItem, visibleItems, webviewPlugin, showWebview, executeItem, enterSubActions, emit, paletteHint };

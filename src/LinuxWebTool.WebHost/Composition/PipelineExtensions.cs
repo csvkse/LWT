@@ -1,4 +1,5 @@
 using LinuxWebTool.WebHost.Features.Nodes;
+using LinuxWebTool.WebHost.Features.Plugins.Gateway;
 using LinuxWebTool.WebHost.MinimalApi;
 using LinuxWebTool.WebHost.Features.RemoteHost.Endpoints;
 using Microsoft.Extensions.FileProviders;
@@ -9,15 +10,17 @@ namespace LinuxWebTool.WebHost.Composition;
 
 public static class PipelineExtensions
 {
-    /// <summary>中间件管线：追踪/度量 → 异常 → 静态前端 → 认证 → APIKey → 授权 → API / 终端 / MCP / 网关 → SPA 回退。</summary>
+    /// <summary>中间件管线：反代头 → 追踪/度量 → 异常 → 路由/限流 → 静态前端 → 认证 → APIKey → CSRF → 授权 → API / 终端 / MCP / 网关 → SPA 回退。</summary>
     public static WebApplication UseApplicationPipeline(this WebApplication app)
     {
+        app.UseForwardedHeaders();
         app.UseMiddleware<TraceContextMiddleware>();
         app.UseMiddleware<ExceptionHandlingMiddleware>();
         // 代理节点门禁：位于健康检查、静态文件与全部业务路由之前；显式路由放在门禁之后，
         // 确保 /_agent/invoke 重写目标路径后再执行端点匹配。
         app.UseMiddleware<AgentModeGateMiddleware>();
         app.UseRouting();
+        app.UseRateLimiter();
 
         // 活动 HTTP 请求计数（排除健康检查、指标与自身更新查询接口，供 L3 空闲窗口判定）
         app.UseMiddleware<LinuxWebTool.WebHost.Shared.Middleware.ActiveRequestCounterMiddleware>();
@@ -101,6 +104,8 @@ public static class PipelineExtensions
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
         app.UseAuthentication();
         app.UseMiddleware<ApiKeyMiddleware>();
+        app.UseMiddleware<ResourceTicketMiddleware>();
+        app.UseMiddleware<CsrfOriginGuardMiddleware>();
         app.UseAuthorization();
         app.UseMiddleware<JwtRenewalMiddleware>();
         app.UseAntiforgery();
@@ -209,10 +214,11 @@ public static class PipelineExtensions
             reqMsg.Headers.TryAddWithoutValidation("X-LWT-Auth-User", authDecision.IdentityName ?? "anonymous");
             reqMsg.Headers.TryAddWithoutValidation("X-LWT-Auth-Type", authDecision.AuthType ?? "Anonymous");
 
-            if (!string.IsNullOrEmpty(plugin.InternalSecret))
-            {
-                reqMsg.Headers.TryAddWithoutValidation("X-LWT-Internal-Secret", plugin.InternalSecret);
-            }
+            // 匿名或公开路径严禁注入平台内部密钥
+            var resolvedSecret = PluginOutboundHeaderPolicy.ResolveInternalSecretForGateway(
+                authDecision.AuthType,
+                plugin.InternalSecret);
+            PluginOutboundHeaderPolicy.TryInjectInternalSecret(reqMsg, resolvedSecret);
 
             if (HttpMethods.IsPost(context.Request.Method) ||
                 HttpMethods.IsPut(context.Request.Method) ||
@@ -291,12 +297,7 @@ public static class PipelineExtensions
     /// </summary>
     public static void CopyInboundPluginProxyHeaders(HttpRequest request, HttpRequestMessage reqMsg)
     {
-        foreach (var h in request.Headers)
-        {
-            if (h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)) continue;
-            if (h.Key.StartsWith("X-LWT-", StringComparison.OrdinalIgnoreCase)) continue;
-            reqMsg.Headers.TryAddWithoutValidation(h.Key, h.Value.ToArray());
-        }
+        PluginOutboundHeaderPolicy.CopySafeInboundHeaders(request, reqMsg);
     }
 
     private static bool IsHopByHopHeader(string header) =>

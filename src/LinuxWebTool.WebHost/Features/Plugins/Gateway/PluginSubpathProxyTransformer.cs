@@ -32,10 +32,6 @@ public sealed record PluginProxyPolicy(
 /// </summary>
 public sealed partial class PluginSubpathProxyTransformer : HttpTransformer
 {
-    private const string InternalSecretHeader = "X-LWT-Internal-Secret";
-    private const string InternalHeaderPrefix = "X-LWT-";
-    private const string TokenQueryName = "token";
-
     private readonly PluginProxyPolicy _policy;
     private readonly string? _internalSecret;
     private readonly string? _destinationAuthority;
@@ -78,18 +74,8 @@ public sealed partial class PluginSubpathProxyTransformer : HttpTransformer
             httpContext.Request.QueryString);
 
         // 内部头不得外泄：无条件剔除客户端伪造值，再只注入平台算出的可信密钥。
-        foreach (var name in httpContext.Request.Headers.Keys)
-        {
-            if (name.StartsWith(InternalHeaderPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                proxyRequest.Headers.Remove(name);
-            }
-        }
-
-        if (_internalSecret is not null)
-        {
-            proxyRequest.Headers.TryAddWithoutValidation(InternalSecretHeader, _internalSecret);
-        }
+        PluginOutboundHeaderPolicy.StripInboundInternalHeaders(httpContext.Request, proxyRequest);
+        PluginOutboundHeaderPolicy.TryInjectInternalSecret(proxyRequest, _internalSecret);
 
         if (!string.Equals(_policy.UpstreamHost, "preserve", StringComparison.OrdinalIgnoreCase) &&
             _destinationAuthority is not null)

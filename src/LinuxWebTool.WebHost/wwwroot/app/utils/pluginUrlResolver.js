@@ -67,52 +67,38 @@ export const PluginUrlResolver = {
   },
 
   /**
-   * 获取插件 Webview 静态资产 URL
+   * 获取插件 Webview 静态资产 URL（同源由 HttpOnly Cookie 自动鉴权，禁止拼接 ?token=）
    * @param {Object} plugin
-   * @param {string} [token]
    * @returns {string}
    */
-  getWebviewUrl(plugin, token = '') {
+  getWebviewUrl(plugin) {
     if (!plugin || !plugin.id) return '';
-    let url = '';
     const rawEntry = plugin.manifest?.ui?.entry || plugin.manifest?.ui?.entryFile;
 
     if (rawEntry && rawEntry !== 'web') {
       const cleanEntry = rawEntry.replace(/^\/+/, '').replace(/^ui\//, '');
-      url = API.plugins.asset(plugin.id, cleanEntry);
-    } else if (rawEntry === 'web' || plugin.gatewayUrl || plugin.manifest?.network?.mode === 'path' || plugin.manifest?.network?.supportHttp) {
-      url = this.getGatewayUrl(plugin);
-    } else {
-      url = API.plugins.asset(plugin.id, 'index.html');
+      return API.plugins.asset(plugin.id, cleanEntry);
     }
-
-    if (url && token) {
-      const sep = url.includes('?') ? '&' : '?';
-      return `${url}${sep}token=${encodeURIComponent(token)}`;
+    if (rawEntry === 'web' || plugin.gatewayUrl || plugin.manifest?.network?.mode === 'path' || plugin.manifest?.network?.supportHttp) {
+      return this.getGatewayUrl(plugin);
     }
-    return url;
+    return API.plugins.asset(plugin.id, 'index.html');
   },
 
   /**
-   * 获取插件独立 HTTP 网关直达 URL
+   * 获取插件独立 HTTP 网关直达 URL（同源由 HttpOnly Cookie 自动鉴权，禁止拼接 ?token=）
    * 自动降级回退至 /plugins/{id}/，杜绝 gatewayUrl 为空时的静默失败
    * @param {Object} plugin
-   * @param {string} [token]
    * @returns {string}
    */
-  getGatewayUrl(plugin, token = '') {
+  getGatewayUrl(plugin) {
     if (!plugin || !plugin.id) return '';
 
-    // 优先读取下发的 gatewayUrl，若无或为 localhost/127.0.0.1 则自动转换为宿主反代网关 API.plugins.gatewayUrl(id) 兜底
     let url = plugin.gatewayUrl || API.plugins.gatewayUrl(plugin.id);
     if (url.startsWith('http://localhost') || url.startsWith('http://127.0.0.1') || url.startsWith('https://localhost') || url.startsWith('https://127.0.0.1')) {
       url = API.plugins.gatewayUrl(plugin.id);
     }
 
-    if (url && token) {
-      const sep = url.includes('?') ? '&' : '?';
-      return `${url}${sep}token=${encodeURIComponent(token)}`;
-    }
     return url;
   },
 
@@ -164,14 +150,17 @@ export const PluginUrlResolver = {
    * @param {Object} [toast]
    * @returns {boolean} 是否成功打开
    */
-  openPluginGateway(plugin, token = '', toast = null) {
+  openPluginGateway(plugin, _unusedToken = '', toast = null) {
     if (!plugin) return false;
+    const toastRef = (toast && typeof toast.warning === 'function')
+      ? toast
+      : (_unusedToken && typeof _unusedToken === 'object' && typeof _unusedToken.warning === 'function' ? _unusedToken : null);
 
     let targetUrl = '';
     if (this.hasIndependentHttpGateway(plugin)) {
-      targetUrl = this.getGatewayUrl(plugin, token);
+      targetUrl = this.getGatewayUrl(plugin);
     } else if (this.hasWebview(plugin)) {
-      targetUrl = this.getWebviewUrl(plugin, token);
+      targetUrl = this.getWebviewUrl(plugin);
     }
 
     if (targetUrl) {
@@ -179,8 +168,8 @@ export const PluginUrlResolver = {
       return true;
     }
 
-    if (toast && typeof toast.warning === 'function') {
-      toast.warning(`微服务 [${plugin.name || plugin.id}] 未提供可直接访问的 Web 页面接口`);
+    if (toastRef) {
+      toastRef.warning(`微服务 [${plugin.name || plugin.id}] 未提供可直接访问的 Web 页面接口`);
     } else {
       console.warn(`[PluginUrlResolver] Plugin ${plugin.id} has no accessible web endpoint.`);
     }

@@ -67,6 +67,13 @@ function parseArgs(argv) {
   return opts;
 }
 
+function stripTerminalNoise(text) {
+  return String(text || '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\r/g, '');
+}
+
 async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
   const envRel = opts.envFile || resolveTargetEnvFile(opts.target);
   if (!envRel) throw new Error('远端模式必须指定 --target pfd70|pfd71|dev|prod 或 --env <path>');
@@ -122,10 +129,14 @@ async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
       if (r.error || r.status !== 0) {
         throw new Error(`SSH 热更命令失败 (${r.status}): ${r.stderr || r.stdout || r.error?.message || ''}`);
       }
-      return r.stdout || '';
+      return stripTerminalNoise(r.stdout || '');
     };
 
-    const readRemotePid = () => sshRun(`docker exec ${containerName} sh -c 'cat ${pidFile} 2>/dev/null || true'`).replace(/\D+/g, '');
+    const readRemotePid = () => {
+      const out = sshRun(`docker exec ${containerName} sh -c 'head -n 1 ${pidFile} 2>/dev/null || true'`);
+      const m = out.match(/(\d+)/);
+      return m ? m[1] : '';
+    };
     const prevPid = readRemotePid();
     console.log(`==> 远端热更新 ${containerName}:${pluginDir} (oldPid=${prevPid || '未运行'})`);
 
@@ -184,7 +195,8 @@ async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
     const probePort = manifest?.network?.port;
     const probePath = manifest?.probes?.liveness?.path || '/health';
     if (probePort) {
-      healthCode = sshRun(`docker exec ${containerName} curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${Number(probePort)}${probePath} 2>/dev/null || true`).replace(/\D+/g, '');
+      const rawHealth = sshRun(`docker exec ${containerName} curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${Number(probePort)}${probePath} 2>/dev/null || true`);
+      healthCode = (rawHealth.trim().match(/(\d{3})\s*$/) || [''])[1] || '';
     }
 
     return { oldPid: prevPid, newPid: switchedPid, remoteHash: actualHash, probeStatus: healthCode, endpoint: action };

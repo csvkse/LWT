@@ -1,8 +1,9 @@
 using LinuxWebTool.Contracts.Features.Security.Contracts;
-using LinuxWebTool.WebHost.Composition;
+using LinuxWebTool.WebHost.Features.Mcp.Endpoints;
+
 namespace LinuxWebTool.WebHost.Features.Security.Routes;
 
-/// <summary>API Key 密钥管理控制器</summary>
+/// <summary>API Key 密钥管理控制器（统一 Scopes 模型，禁用/删除联动断开活跃 MCP SSE）。</summary>
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
@@ -15,35 +16,41 @@ public class ApiKeysController(
     private static bool HasConflictingUnrestrictedPolicy(IReadOnlyList<string>? policyTemplateIds)
         => policyTemplateIds is { Count: > 1 } ids &&
            ids.Any(id => string.Equals(id, SecurityPolicyConstants.UnrestrictedTemplateId, StringComparison.OrdinalIgnoreCase));
+
+    private static ApiKeyItemResponse ToItemResponse(ApiKeyEntity k) => new(
+        k.Id,
+        k.Name,
+        k.KeyPrefix,
+        k.IsEnabled,
+        ApiKeyService.ParseScopes(k.Scopes),
+        k.AllowedPaths,
+        k.AllowedHostIds,
+        k.CreatedAt,
+        k.LastUsedAt,
+        k.ExpiresAt,
+        ApiKeyService.ParseToolsList(k.AllowedTools),
+        k.AllowedCommandIds,
+        ApiKeyService.ParsePolicyTemplateIds(k.PolicyTemplateIds));
+
+    private static ApiKeyCreatedResponse ToCreatedResponse(ApiKeyEntity entity, string rawKey) => new(
+        entity.Id,
+        entity.Name,
+        rawKey,
+        entity.KeyPrefix,
+        ApiKeyService.ParseScopes(entity.Scopes),
+        entity.AllowedPaths,
+        entity.AllowedHostIds,
+        entity.CreatedAt,
+        entity.ExpiresAt,
+        ApiKeyService.ParseToolsList(entity.AllowedTools),
+        entity.AllowedCommandIds,
+        ApiKeyService.ParsePolicyTemplateIds(entity.PolicyTemplateIds));
+
     [HttpGet]
     public async Task<IResult> GetAll()
     {
         var list = await store.GetAllAsync();
-        var dtos = list.Select(k => new ApiKeyItemResponse(
-            k.Id,
-            k.Name,
-            k.KeyPrefix,
-            k.IsEnabled,
-            k.AllowApi,
-            k.AllowMcp,
-            k.AllowTerminal,
-            k.AllowSchedules,
-            k.AllowFiles,
-            k.AllowTranscode,
-            k.AllowGateway,
-            k.AllowRemoteHosts,
-            k.AllowServices,
-            k.AllowWorkers,
-            k.AllowedPaths,
-            k.AllowedHostIds,
-            k.CreatedAt,
-            k.LastUsedAt,
-            k.ExpiresAt,
-            ApiKeyService.ParseToolsList(k.AllowedTools),
-            k.AllowedCommandIds,
-            ApiKeyService.ParsePolicyTemplateIds(k.PolicyTemplateIds)
-        )).ToList();
-        return Ok(dtos);
+        return Ok(list.Select(ToItemResponse).ToList());
     }
 
     [HttpPost]
@@ -61,31 +68,7 @@ public class ApiKeysController(
 
         var (rawKey, entity) = await service.CreateAsync(request);
         await operationLogger.LogAsync("新建 API Key", "安全凭据", entity.Name, entity.KeyPrefix, clientIp: HttpContext.GetClientIp());
-
-        var response = new ApiKeyCreatedResponse(
-            entity.Id,
-            entity.Name,
-            rawKey,
-            entity.KeyPrefix,
-            entity.AllowApi,
-            entity.AllowMcp,
-            entity.AllowTerminal,
-            entity.AllowSchedules,
-            entity.AllowFiles,
-            entity.AllowTranscode,
-            entity.AllowGateway,
-            entity.AllowRemoteHosts,
-            entity.AllowServices,
-            entity.AllowWorkers,
-            entity.AllowedPaths,
-            entity.AllowedHostIds,
-            entity.CreatedAt,
-            entity.ExpiresAt,
-            ApiKeyService.ParseToolsList(entity.AllowedTools),
-            entity.AllowedCommandIds,
-            ApiKeyService.ParsePolicyTemplateIds(entity.PolicyTemplateIds));
-
-        return Ok(response);
+        return Ok(ToCreatedResponse(entity, rawKey));
     }
 
     [HttpPut("{id}")]
@@ -104,28 +87,23 @@ public class ApiKeysController(
 
         entity.Name = string.IsNullOrWhiteSpace(request.Name) ? entity.Name : request.Name.Trim();
         entity.IsEnabled = request.IsEnabled;
-        entity.AllowApi = request.AllowApi;
-        entity.AllowMcp = request.AllowMcp;
-        entity.AllowTerminal = request.AllowTerminal;
-        entity.AllowSchedules = request.AllowSchedules;
-        entity.AllowFiles = request.AllowFiles;
-        entity.AllowTranscode = request.AllowTranscode;
-        entity.AllowGateway = request.AllowGateway;
-        entity.AllowRemoteHosts = request.AllowRemoteHosts;
-        entity.AllowServices = request.AllowServices;
-        entity.AllowWorkers = request.AllowWorkers;
+        entity.Scopes = ApiKeyService.SerializeScopes(request.Scopes);
         entity.AllowedPaths = string.IsNullOrWhiteSpace(request.AllowedPaths) ? null : request.AllowedPaths.Trim();
         entity.AllowedHostIds = string.IsNullOrWhiteSpace(request.AllowedHostIds) ? null : request.AllowedHostIds.Trim();
-        entity.AllowedTools = request.AllowedTools != null && request.AllowedTools.Count > 0 ? string.Join(",", request.AllowedTools) : null;
+        entity.AllowedTools = ApiKeyService.SerializeAllowedTools(request.AllowedTools);
         entity.AllowedCommandIds = string.IsNullOrWhiteSpace(request.AllowedCommandIds) ? null : request.AllowedCommandIds.Trim();
         entity.PolicyTemplateIds = ApiKeyService.SerializePolicyTemplateIds(request.PolicyTemplateIds);
         entity.ExpiresAt = request.ExpiresAt;
 
         await store.UpdateAsync(entity);
-        service.InvalidateCache(entity.KeyHash);
+        service.InvalidateCache(entity.KeyHash, entity.Id);
         policyEngine.InvalidateCache(entity.Id);
-        await operationLogger.LogAsync("修改 API Key", "安全凭据", entity.Name, $"启用={entity.IsEnabled}", clientIp: HttpContext.GetClientIp());
+        if (!entity.IsEnabled)
+        {
+            McpEndpoints.DisconnectByOwner(CallerKind.ApiKey, entity.Id);
+        }
 
+        await operationLogger.LogAsync("修改 API Key", "安全凭据", entity.Name, $"启用={entity.IsEnabled}", clientIp: HttpContext.GetClientIp());
         return Ok(new MessageResponse("更新成功"));
     }
 
@@ -139,10 +117,11 @@ public class ApiKeysController(
         }
 
         await store.DeleteAsync(id);
-        service.InvalidateCache(entity.KeyHash);
+        service.InvalidateCache(entity.KeyHash, entity.Id);
         policyEngine.InvalidateCache(entity.Id);
-        await operationLogger.LogAsync("删除 API Key", "安全凭据", entity.Name, entity.KeyPrefix, clientIp: HttpContext.GetClientIp());
+        McpEndpoints.DisconnectByOwner(CallerKind.ApiKey, entity.Id);
 
+        await operationLogger.LogAsync("删除 API Key", "安全凭据", entity.Name, entity.KeyPrefix, clientIp: HttpContext.GetClientIp());
         return Ok(new MessageResponse("删除成功"));
     }
 
@@ -157,10 +136,14 @@ public class ApiKeysController(
 
         entity.IsEnabled = !entity.IsEnabled;
         await store.UpdateAsync(entity);
-        service.InvalidateCache(entity.KeyHash);
+        service.InvalidateCache(entity.KeyHash, entity.Id);
         policyEngine.InvalidateCache(entity.Id);
-        await operationLogger.LogAsync("切换 API Key 状态", "安全凭据", entity.Name, $"状态={entity.IsEnabled}", clientIp: HttpContext.GetClientIp());
+        if (!entity.IsEnabled)
+        {
+            McpEndpoints.DisconnectByOwner(CallerKind.ApiKey, entity.Id);
+        }
 
+        await operationLogger.LogAsync("切换 API Key 状态", "安全凭据", entity.Name, $"状态={entity.IsEnabled}", clientIp: HttpContext.GetClientIp());
         return Ok(new MessageResponse(entity.IsEnabled ? "已启用" : "已禁用"));
     }
 
@@ -179,16 +162,7 @@ public class ApiKeysController(
 
         var createReq = new CreateApiKeyRequest(
             newName,
-            source.AllowApi,
-            source.AllowMcp,
-            source.AllowTerminal,
-            source.AllowSchedules,
-            source.AllowFiles,
-            source.AllowTranscode,
-            source.AllowGateway,
-            source.AllowRemoteHosts,
-            source.AllowServices,
-            source.AllowWorkers,
+            ApiKeyService.ParseScopes(source.Scopes),
             source.AllowedPaths,
             source.AllowedHostIds,
             request?.ExpiresAt ?? source.ExpiresAt,
@@ -198,31 +172,7 @@ public class ApiKeysController(
 
         var (rawKey, entity) = await service.CreateAsync(createReq);
         await operationLogger.LogAsync("克隆 API Key", "安全凭据", entity.Name, $"克隆自={source.Name}, 前缀={entity.KeyPrefix}", clientIp: HttpContext.GetClientIp());
-
-        var response = new ApiKeyCreatedResponse(
-            entity.Id,
-            entity.Name,
-            rawKey,
-            entity.KeyPrefix,
-            entity.AllowApi,
-            entity.AllowMcp,
-            entity.AllowTerminal,
-            entity.AllowSchedules,
-            entity.AllowFiles,
-            entity.AllowTranscode,
-            entity.AllowGateway,
-            entity.AllowRemoteHosts,
-            entity.AllowServices,
-            entity.AllowWorkers,
-            entity.AllowedPaths,
-            entity.AllowedHostIds,
-            entity.CreatedAt,
-            entity.ExpiresAt,
-            ApiKeyService.ParseToolsList(entity.AllowedTools),
-            entity.AllowedCommandIds,
-            ApiKeyService.ParsePolicyTemplateIds(entity.PolicyTemplateIds));
-
-        return Ok(response);
+        return Ok(ToCreatedResponse(entity, rawKey));
     }
 
     [HttpGet("McpCatalog")]

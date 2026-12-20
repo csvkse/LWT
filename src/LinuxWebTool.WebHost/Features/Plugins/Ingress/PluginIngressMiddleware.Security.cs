@@ -1,12 +1,10 @@
 using System.Net;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
-using LinuxWebTool.Contracts.Features.Services.Contracts;
-using LinuxWebTool.WebHost.Composition;
 
 namespace LinuxWebTool.WebHost.Features.Plugins.Ingress;
 
 /// <summary>
-/// Ingress 安全守卫与遗留 HTTP 反代转发实现（49x 拆分自主中间件，纯静态无状态职责）。
+/// Ingress 安全守卫实现（纯静态无状态职责：CIDR 网段过滤 + 策略注册表鉴权）。
 /// </summary>
 public sealed partial class PluginIngressMiddleware
 {
@@ -56,83 +54,5 @@ public sealed partial class PluginIngressMiddleware
             }
         }
         return false;
-    }
-
-    private static async Task ForwardHttpRequestAsync(
-        HttpContext context,
-        PluginIngressRoute route,
-        string matchedPrefix,
-        string host,
-        int port,
-        IHttpClientFactory httpClientFactory)
-    {
-        var client = httpClientFactory.CreateClient();
-        var path = context.Request.Path.Value ?? "/";
-
-        if (route.Target.StripPrefix && path.StartsWith(matchedPrefix, StringComparison.OrdinalIgnoreCase))
-        {
-            path = path[matchedPrefix.Length..];
-            if (!path.StartsWith('/')) path = "/" + path;
-        }
-
-        var queryString = context.Request.QueryString.Value ?? "";
-        var targetUri = $"http://{host}:{port}{path}{queryString}";
-
-        using var reqMsg = new HttpRequestMessage(new HttpMethod(context.Request.Method), targetUri);
-
-        foreach (var h in context.Request.Headers)
-        {
-            if (h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)) continue;
-            if (h.Key.StartsWith("X-LWT-Internal-", StringComparison.OrdinalIgnoreCase)) continue;
-            reqMsg.Headers.TryAddWithoutValidation(h.Key, h.Value.ToArray());
-        }
-
-        reqMsg.Headers.TryAddWithoutValidation("X-Forwarded-For", context.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1");
-        reqMsg.Headers.TryAddWithoutValidation("X-Forwarded-Host", context.Request.Host.Value);
-        reqMsg.Headers.TryAddWithoutValidation("X-Forwarded-Prefix", matchedPrefix);
-
-        if (HttpMethods.IsPost(context.Request.Method) ||
-            HttpMethods.IsPut(context.Request.Method) ||
-            HttpMethods.IsPatch(context.Request.Method))
-        {
-            reqMsg.Content = new StreamContent(context.Request.Body);
-            if (context.Request.ContentType != null)
-            {
-                reqMsg.Content.Headers.TryAddWithoutValidation("Content-Type", context.Request.ContentType);
-            }
-        }
-
-        try
-        {
-            using var respMsg = await client.SendAsync(reqMsg, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
-            context.Response.StatusCode = (int)respMsg.StatusCode;
-            foreach (var h in respMsg.Headers)
-            {
-                if (IsHopByHopHeader(h.Key)) continue;
-                context.Response.Headers[h.Key] = h.Value.ToArray();
-            }
-            foreach (var h in respMsg.Content.Headers)
-            {
-                if (IsHopByHopHeader(h.Key)) continue;
-                context.Response.Headers[h.Key] = h.Value.ToArray();
-            }
-            await respMsg.Content.CopyToAsync(context.Response.Body, context.RequestAborted);
-        }
-        catch (Exception ex)
-        {
-            context.Response.StatusCode = StatusCodes.Status502BadGateway;
-            context.Response.ContentType = "application/json; charset=utf-8";
-            await context.Response.WriteAsJsonAsync(
-                new MessageResponse($"微服务代理访问失败: {ex.Message}"),
-                AppJsonSerializerContext.Default.MessageResponse);
-        }
-    }
-
-    private static bool IsHopByHopHeader(string header)
-    {
-        return header.Equals("Connection", StringComparison.OrdinalIgnoreCase)
-            || header.Equals("Keep-Alive", StringComparison.OrdinalIgnoreCase)
-            || header.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
-            || header.Equals("Upgrade", StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -268,11 +268,11 @@ export default defineComponent({
       }
       const activePane = current.activePane === pane;
       if (activePane) {
-        postPluginEnvToFrame(frame, current.plugin, auth.token || '');
+        postPluginEnvToFrame(frame, current.plugin, '');
       } else {
         try {
           frame.contentWindow?.postMessage(
-            { type: 'lwt:env', token: auth.token || '', pluginId: (current.plugin && current.plugin.id) || pluginId },
+            { type: 'lwt:env', token: '', pluginId: (current.plugin && current.plugin.id) || pluginId },
             window.location.origin,
           );
         } catch { /* ignore */ }
@@ -312,7 +312,7 @@ export default defineComponent({
       clearOnAuthChange();
     }
 
-    watch(() => auth.token, (next, prev) => {
+    watch(() => auth.authenticated, (next, prev) => {
       if (next === prev) return;
       clearWorkbenchFrames();
     });

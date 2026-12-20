@@ -231,7 +231,7 @@ export function getPluginPref(pluginId) {
 }
 
 export async function loadPluginPreferences(force = false) {
-  if (!auth.token) return;
+  if (!auth.authenticated) return;
   if (pluginPrefsStore.loading) {
     if (force) pendingForce = true;
     return;

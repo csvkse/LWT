@@ -36,7 +36,7 @@ export default defineComponent({
     }
 
     async function refresh() {
-      if (!auth.token) return;
+      if (!auth.authenticated) return;
       const isCold = plugins.value.length === 0;
       if (isCold) loading.value = true;
       try {
@@ -51,15 +51,15 @@ export default defineComponent({
     }
 
     onMounted(() => {
-      if (auth.token) {
+      if (auth.authenticated) {
         refresh();
       }
       window.addEventListener('click', handleOutsideClick, true);
       window.addEventListener('keydown', handleEsc);
     });
 
-    watch(() => auth.token, (token) => {
-      if (token && plugins.value.length === 0) {
+    watch(() => auth.authenticated, (authenticated) => {
+      if (authenticated && plugins.value.length === 0) {
         refresh();
       }
     });
@@ -98,7 +98,7 @@ export default defineComponent({
         showWebview.value = true;
         return;
       }
-      if (PluginUrlResolver.hasIndependentHttpGateway(p) && p.state === 2) { PluginUrlResolver.openPluginGateway(p, auth.token, toast);
+      if (PluginUrlResolver.hasIndependentHttpGateway(p) && p.state === 2) { PluginUrlResolver.openPluginGateway(p, '', toast);
         return;
       }
       router.push('/plugins');

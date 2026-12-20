@@ -21,8 +21,9 @@ async function loadClient(fetchImpl, notices = []) {
   await client.link((specifier) => {
     if (specifier.endsWith('config.js')) {
       return syntheticModule('config', {
+        API: config.API,
         API_BASE: '',
-        LS_KEYS: { token: 'token', user: 'user', activeNode: 'lwt_active_node' },
+        LS_KEYS: { user: 'user', activeNode: 'lwt_active_node' },
         getActiveNodeRoute: () => config.getActiveNodeRoute(),
         resolveRequestPath: (url, node) => config.resolveRequestPath(url, node),
       }, context);
@@ -82,26 +83,26 @@ test('NODES-PATH-01: 远程节点路径重写、Local-Only 白名单与防二次
   }
 });
 
-test('NODES-WS-01: 终端与远程主机 WebSocket URL 随当前节点透明经代理转发并仅在远程模式补齐主控 token', () => {
+test('NODES-WS-01: 终端与远程主机 WebSocket URL 随当前节点透明经代理转发且不拼接明文 token', () => {
   const prevWindow = globalThis.window;
   try {
     globalThis.window = { location: { protocol: 'http:', host: 'lwt.example.com' } };
     config.setActiveNodeRoute(null);
     assert.equal(
-      config.buildActiveNodeWsUrl('/api/terminal/ws/s1?v=2&ticket=t', 'jwt-hub-123'),
+      config.buildActiveNodeWsUrl('/api/terminal/ws/s1?v=2&ticket=t'),
       'ws://lwt.example.com/api/terminal/ws/s1?v=2&ticket=t',
       '本机直连不得把 JWT 写入 WebSocket URL',
     );
     config.setActiveNodeRoute({ id: 'node-1', name: 'Edge', endpoint: 'http://edge:5271' });
     assert.equal(
-      config.buildActiveNodeWsUrl('/api/terminal/ws/s1?v=2&ticket=t', 'jwt-hub-123'),
-      'ws://lwt.example.com/api/Nodes/node-1/proxy/api/terminal/ws/s1?v=2&ticket=t&token=jwt-hub-123',
-      '远程代理 WS 握手缺 token 时必须自动补齐主控 JWT，避免 401 断开',
+      config.buildActiveNodeWsUrl('/api/terminal/ws/s1?v=2&ticket=t'),
+      'ws://lwt.example.com/api/Nodes/node-1/proxy/api/terminal/ws/s1?v=2&ticket=t',
+      '远程代理 WS 握手由同源 HttpOnly Cookie 认证，不得向 URL 拼接明文 token',
     );
     assert.equal(
-      config.buildActiveNodeWsUrl('/api/remote-hosts/h1/terminal/ws/s2?token=abc', 'jwt-hub-123'),
-      'ws://lwt.example.com/api/Nodes/node-1/proxy/api/remote-hosts/h1/terminal/ws/s2?token=abc',
-      '已带 token 的 WS URL 不得重复拼接',
+      config.buildActiveNodeWsUrl('/api/remote-hosts/h1/terminal/ws/s2'),
+      'ws://lwt.example.com/api/Nodes/node-1/proxy/api/remote-hosts/h1/terminal/ws/s2',
+      '远程主机 WS 同样保持干净 URL',
     );
   } finally {
     globalThis.window = prevWindow;

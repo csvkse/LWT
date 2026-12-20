@@ -66,10 +66,17 @@ export function withSshKey(env, fn) {
   if (!env?._PRIVATE_KEY) throw new Error('环境文件缺少 SSH 私钥');
   const keyPath = path.join(os.tmpdir(), `lwt-ssh-${process.pid}-${Date.now()}`);
   fs.writeFileSync(keyPath, env._PRIVATE_KEY, { mode: 0o600 });
+  const cleanup = () => fs.rmSync(keyPath, { force: true });
   try {
-    return fn(keyPath);
-  } finally {
-    fs.rmSync(keyPath, { force: true });
+    const result = fn(keyPath);
+    if (result && typeof result.finally === 'function') {
+      return result.finally(cleanup);
+    }
+    cleanup();
+    return result;
+  } catch (err) {
+    cleanup();
+    throw err;
   }
 }
 

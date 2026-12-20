@@ -38,7 +38,7 @@ export default defineComponent({
       : 'bg-surface-2/80 text-fg-secondary border border-line-subtle/60 hover:bg-surface-3/70 hover:text-fg-primary hover:border-line-control/70'));
     const customActions = computed(() => props.plugin.manifest?.customActions || []);
 
-    function openGateway() { PluginUrlResolver.openPluginGateway(props.plugin, auth.token, toast); }
+    function openGateway() { PluginUrlResolver.openPluginGateway(props.plugin, '', toast); }
 
     function handlePrimary() {
       if (canOpen.value) {

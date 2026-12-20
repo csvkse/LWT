@@ -2,14 +2,13 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using LinuxWebTool.WebHost.Composition;
-using Microsoft.IdentityModel.JsonWebTokens;
 namespace LinuxWebTool.WebHost.Features.Terminal.Endpoints;
 
 public static class TerminalEndpoints
 {
     public static IEndpointRouteBuilder MapTerminalEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/terminal/ws/{sessionId}", async (string sessionId, HttpContext context, IPtySessionManager pty, JwtIssuer jwtIssuer, AdminCredentialService adminCred) =>
+        app.MapGet("/api/terminal/ws/{sessionId}", async (string sessionId, HttpContext context, IPtySessionManager pty) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)
             {
@@ -17,32 +16,13 @@ public static class TerminalEndpoints
                 return;
             }
 
-            // WebSocket 握手鉴权：优先检查已认证的用户，其次检查一次性 Ticket，最后检查 Query Token
+            // WebSocket 握手鉴权：统一信任 UseAuthentication（HttpOnly Cookie / Bearer）、
+            // ResourceTicketMiddleware（?ticket=tkt_*）以及 PTY 一次性附着票据；彻底废除 ?token= JWT。
             var isAuthenticated = context.User?.Identity?.IsAuthenticated == true;
             var ticket = context.Request.Query["ticket"].ToString();
-            if (!string.IsNullOrEmpty(ticket)) isAuthenticated = pty.ConsumeAttachmentTicket(sessionId, ticket);
-            if (!isAuthenticated && string.IsNullOrEmpty(ticket))
+            if (!string.IsNullOrEmpty(ticket) && !ticket.StartsWith("tkt_", StringComparison.Ordinal))
             {
-                var tokenQuery = context.Request.Query["token"].ToString();
-                if (!string.IsNullOrWhiteSpace(tokenQuery))
-                {
-                    try
-                    {
-                        var result = await JwtIssuer.TokenHandler.ValidateTokenAsync(tokenQuery, jwtIssuer.BuildValidationParameters()).ConfigureAwait(false);
-                        if (result.IsValid && result.ClaimsIdentity is not null)
-                        {
-                            var userName = result.ClaimsIdentity.FindFirst("sub")?.Value;
-                            var stamp = result.ClaimsIdentity.FindFirst("stamp")?.Value;
-                            isAuthenticated = !string.IsNullOrEmpty(userName)
-                                && string.Equals(userName, adminCred.Account.UserName, StringComparison.Ordinal)
-                                && adminCred.ValidateSecurityStamp(stamp);
-                        }
-                    }
-                    catch
-                    {
-                        isAuthenticated = false;
-                    }
-                }
+                isAuthenticated = pty.ConsumeAttachmentTicket(sessionId, ticket);
             }
 
             if (!isAuthenticated)

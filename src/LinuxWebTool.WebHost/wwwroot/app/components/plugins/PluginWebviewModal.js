@@ -41,7 +41,7 @@ export default defineComponent({
     let enhanceCleanup = null;
 
     const assetUrl = computed(() => (props.plugin
-      ? PluginUrlResolver.getWebviewUrl(props.plugin, auth.token)
+      ? PluginUrlResolver.getWebviewUrl(props.plugin)
       : ''));
 
     const activeUrl = computed(() => overrideUrl.value || assetUrl.value);
@@ -162,7 +162,7 @@ export default defineComponent({
     }
 
     function handleIframeLoad() {
-      postPluginEnv(auth.token || '');
+      postPluginEnv('');
       applyEnhance();
     }
 

@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using LinuxWebTool.Contracts.Features.Mcp.Contracts;
 using LinuxWebTool.Contracts.Features.Plugins.Contracts;
+using LinuxWebTool.WebHost.Features.Plugins.Gateway;
 using Microsoft.Extensions.Logging;
 
 namespace LinuxWebTool.WebHost.Features.Mcp.Engine.Providers;
@@ -12,6 +13,7 @@ public sealed partial class DynamicPluginMcpToolProvider
         string pluginId,
         int port,
         string endpoint,
+        string? internalSecret,
         CancellationToken ct)
     {
         try
@@ -23,6 +25,7 @@ public sealed partial class DynamicPluginMcpToolProvider
             using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}{endpoint}");
             req.Headers.TryAddWithoutValidation("X-LWT-Caller-Plugin", "mcp");
             req.Headers.TryAddWithoutValidation("Accept", "application/json, text/event-stream");
+            PluginOutboundHeaderPolicy.TryInjectInternalSecret(req, internalSecret);
             req.Content = new StringContent(
                 """{"jsonrpc":"2.0","id":"lwt-discover","method":"tools/list","params":{}}""",
                 Encoding.UTF8,

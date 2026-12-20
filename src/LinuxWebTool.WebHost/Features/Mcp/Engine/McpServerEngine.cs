@@ -70,7 +70,7 @@ public sealed class McpServerEngine
                 "initialize" => new McpRpcResponse("2.0", request.Id, InitializeElement, null),
                 "notifications/initialized" => new McpRpcResponse("2.0", request.Id, EmptyElement, null),
                 "ping" => new McpRpcResponse("2.0", request.Id, EmptyElement, null),
-                "tools/list" => await HandleToolsListAsync(request, callerKey, httpContext.RequestAborted),
+                "tools/list" => await HandleToolsListAsync(request, callerKey, httpContext),
                 "tools/call" => await HandleToolCallAsync(request, callerKey, httpContext),
                 _ => new McpRpcResponse("2.0", request.Id, null, new McpRpcError(-32601, $"Method not found: {request.Method}"))
             };
@@ -82,11 +82,37 @@ public sealed class McpServerEngine
         }
     }
 
-    private async Task<McpRpcResponse> HandleToolsListAsync(McpRpcRequest request, ApiKeyEntity? callerKey, CancellationToken ct)
+    private async Task<McpRpcResponse> HandleToolsListAsync(McpRpcRequest request, ApiKeyEntity? callerKey, HttpContext httpContext)
     {
+        var ct = httpContext.RequestAborted;
         var tools = new List<McpToolDefinition>();
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var allowedSet = callerKey != null ? Application.Features.Security.ApiKeyPermissionMatrix.ParseAllowedTools(callerKey.AllowedTools) : null;
+
+        // Fail-Closed 工具白名单判定：优先使用请求预解析边界，否则按严格 JSON 解析
+        bool allowAllTools = callerKey is null;
+        IReadOnlySet<string>? explicitAllowedTools = null;
+
+        if (callerKey is not null)
+        {
+            var boundary = httpContext.Features.Get<LinuxWebTool.Contracts.Features.Security.Contracts.CallerIdentity>()?.Boundary;
+            if (boundary is not null)
+            {
+                allowAllTools = boundary.AllowAllMcpTools;
+                explicitAllowedTools = boundary.AllowedMcpTools;
+            }
+            else
+            {
+                var parsed = Application.Features.Security.ApiKeyPermissionMatrix.ParseAllowedToolsStrict(callerKey.AllowedTools);
+                allowAllTools = parsed.AllowAll;
+                explicitAllowedTools = parsed.ToolSet;
+            }
+
+            if (!allowAllTools && (explicitAllowedTools is null || explicitAllowedTools.Count == 0))
+            {
+                var emptyEl = JsonSerializer.SerializeToElement(new McpToolsListResult(tools), AppJsonSerializerContext.Default.McpToolsListResult);
+                return new McpRpcResponse("2.0", request.Id, emptyEl, null);
+            }
+        }
 
         foreach (var provider in _providers)
         {
@@ -106,7 +132,7 @@ public sealed class McpServerEngine
                     continue;
                 }
 
-                if (allowedSet == null || Application.Features.Security.ApiKeyPermissionMatrix.IsToolAllowed(allowedSet, tool.Name))
+                if (allowAllTools || (explicitAllowedTools != null && explicitAllowedTools.Contains(tool.Name)))
                 {
                     tools.Add(tool);
                 }
@@ -185,14 +211,14 @@ public sealed class McpServerEngine
         }
     }
 
-    private static McpRpcResponse ToolSuccessResponse(string? id, string text)
+    private static McpRpcResponse ToolSuccessResponse(JsonRpcId? id, string text)
     {
         var result = new McpCallToolResult([new McpToolContent("text", text)], false);
         var element = JsonSerializer.SerializeToElement(result, AppJsonSerializerContext.Default.McpCallToolResult);
         return new McpRpcResponse("2.0", id, element, null);
     }
 
-    private static McpRpcResponse ToolErrorResponse(string? id, string errorMessage)
+    private static McpRpcResponse ToolErrorResponse(JsonRpcId? id, string errorMessage)
     {
         var result = new McpCallToolResult([new McpToolContent("text", errorMessage)], true);
         var element = JsonSerializer.SerializeToElement(result, AppJsonSerializerContext.Default.McpCallToolResult);

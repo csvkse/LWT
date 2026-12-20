@@ -12,7 +12,13 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.OpenApi;
+using System.Collections.Frozen;
 using System.IO.Compression;
+using System.Net;
+using System.Threading.RateLimiting;
+using LinuxWebTool.Contracts.Features.Security.Contracts;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace LinuxWebTool.WebHost.Composition;
 
@@ -297,7 +303,61 @@ public static class ServiceCollectionExtensions
         var jwtIssuer = new JwtIssuer(configuration, dataPaths);
         builder.Services.AddSingleton(jwtIssuer);
         builder.Services.AddSingleton<AdminCredentialService>();
+        builder.Services.AddSingleton<TokenRevocationService>();
+        builder.Services.AddSingleton<ResourceTicketService>();
         builder.Services.AddHostedService<StartupInitializerService>();
+
+        // 受信任反向代理头解析：默认仅信任回环地址，防止公网直连伪造 X-Forwarded-For / X-Forwarded-Proto
+        builder.Services.Configure<ForwardedHeadersOptions>(options =>
+        {
+            options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+            options.ForwardLimit = 2;
+            var trustedCidrs = configuration["ReverseProxy:TrustedCidrs"];
+            if (!string.IsNullOrWhiteSpace(trustedCidrs))
+            {
+                foreach (var entry in trustedCidrs.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (System.Net.IPNetwork.TryParse(entry, out var net))
+                    {
+                        options.KnownIPNetworks.Add(net);
+                    }
+                    else if (IPAddress.TryParse(entry, out var ip))
+                    {
+                        options.KnownProxies.Add(ip);
+                    }
+                }
+            }
+        });
+
+        // 内置限流策略：保护登录与改密端点免受高频并发爆破
+        builder.Services.AddRateLimiter(options =>
+        {
+            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            options.OnRejected = async (ctx, ct) =>
+            {
+                ctx.HttpContext.Response.ContentType = "application/json; charset=utf-8";
+                await ctx.HttpContext.Response.WriteAsJsonAsync(
+                    new MessageResponse("请求过于频繁，请稍后再试"),
+                    AppJsonSerializerContext.Default.MessageResponse,
+                    contentType: null,
+                    cancellationToken: ct);
+            };
+            options.AddPolicy("auth-strict", httpContext =>
+            {
+                var ip = httpContext.GetClientIp();
+                return RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: string.IsNullOrWhiteSpace(ip) ? "unknown" : ip,
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 60,
+                        Window = TimeSpan.FromMinutes(5),
+                        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                        QueueLimit = 0,
+                        AutoReplenishment = true,
+                    });
+            });
+        });
+
         builder.Services
             .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>
@@ -308,52 +368,71 @@ public static class ServiceCollectionExtensions
                 {
                     OnMessageReceived = context =>
                     {
-                        if (string.IsNullOrEmpty(context.Token))
+                        // 1. AgentMaster 身份已由前置 AgentModeGateMiddleware 建立，跳过 JWT 解析
+                        if (context.HttpContext.Items.ContainsKey(AgentModeGateMiddleware.InvokedItemKey))
                         {
-                            if (context.Request.Path.StartsWithSegments("/plugins"))
-                            {
-                                // 插件路径下 Authorization 头与 ?token= 均可能是上游第三方应用自身的业务令牌
-                                // （如 CloudCLI / OpenWebUI 的 Bearer JWT 或 dsh 的一次性引导令牌），
-                                // 优先使用平台专属的 lwt_token 参数或会话 Cookie；未提供时再回退读取 Authorization 头。
-                                var pluginToken = context.Request.Query["lwt_token"].ToString();
-                                if (string.IsNullOrEmpty(pluginToken))
-                                {
-                                    pluginToken = context.Request.Cookies["lwt_token"] ?? "";
-                                }
-                                if (!string.IsNullOrEmpty(pluginToken))
-                                {
-                                    context.Token = pluginToken;
-                                    return Task.CompletedTask;
-                                }
-                            }
-
-                            if (!context.Request.Headers.ContainsKey("Authorization"))
-                            {
-                                var token = context.Request.Query["token"].ToString();
-                                if (string.IsNullOrEmpty(token))
-                                {
-                                    token = context.Request.Query["access_token"].ToString();
-                                }
-                                if (!string.IsNullOrEmpty(token))
-                                {
-                                    context.Token = token;
-                                }
-                            }
+                            context.NoResult();
+                            return Task.CompletedTask;
                         }
+
+                        var authHeader = context.Request.Headers.Authorization.ToString().Trim();
+                        var hasBearer = authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase);
+
+                        // 2. Bearer lwt_live_... 为 API Key，跳过 JWT 验签避免无谓异常与日志开销
+                        if (hasBearer && authHeader["Bearer ".Length..].TrimStart().StartsWith("lwt_", StringComparison.OrdinalIgnoreCase))
+                        {
+                            context.NoResult();
+                            return Task.CompletedTask;
+                        }
+
+                        // 3. /plugins/* 路径下 Authorization 可能是上游第三方应用自身令牌（如 CloudCLI / OpenWebUI），
+                        // 优先采用平台 HttpOnly Cookie lwt_token；未提供时再回退读取 Authorization。
+                        var cookieToken = context.Request.Cookies["lwt_token"];
+                        if (context.Request.Path.StartsWithSegments("/plugins") && !string.IsNullOrWhiteSpace(cookieToken))
+                        {
+                            context.Token = cookieToken.Trim();
+                            context.HttpContext.Items["LwtAuthFromCookie"] = true;
+                            return Task.CompletedTask;
+                        }
+
+                        // 4. 全站（含 /api/*、WebSocket 终端、HLS 切片）无 Bearer 头时统一回退读取 HttpOnly Cookie，
+                        // 彻底废除 URL Query (?token= / ?access_token= / ?lwt_token=) 长效 JWT 传参。
+                        if (!hasBearer && !string.IsNullOrWhiteSpace(cookieToken))
+                        {
+                            context.Token = cookieToken.Trim();
+                            context.HttpContext.Items["LwtAuthFromCookie"] = true;
+                        }
+
                         return Task.CompletedTask;
                     },
                     OnTokenValidated = context =>
                     {
                         var adminCred = context.HttpContext.RequestServices.GetRequiredService<AdminCredentialService>();
+                        var revocation = context.HttpContext.RequestServices.GetRequiredService<TokenRevocationService>();
                         var userName = context.Principal?.FindFirst("sub")?.Value;
                         var stamp = context.Principal?.FindFirst("stamp")?.Value;
+                        var jti = context.Principal?.FindFirst("jti")?.Value;
 
                         if (string.IsNullOrEmpty(userName) ||
                             !string.Equals(userName, adminCred.Account.UserName, StringComparison.Ordinal) ||
-                            !adminCred.ValidateSecurityStamp(stamp))
+                            !adminCred.ValidateSecurityStamp(stamp) ||
+                            revocation.IsRevoked(jti))
                         {
-                            context.Fail("Token 凭据已失效或已变更");
+                            context.Fail("Token 凭据已失效、已退出或已变更");
+                            return Task.CompletedTask;
                         }
+
+                        var fromCookie = context.HttpContext.Items.TryGetValue("LwtAuthFromCookie", out var fc) && fc is true;
+                        context.HttpContext.Features.Set(new CallerIdentity(
+                            CallerKind.AdminSession,
+                            userName,
+                            userName,
+                            stamp,
+                            jti,
+                            null,
+                            fromCookie,
+                            ApiScopes.KnownSet,
+                            ResourceBoundary.Unrestricted));
                         return Task.CompletedTask;
                     }
                 };

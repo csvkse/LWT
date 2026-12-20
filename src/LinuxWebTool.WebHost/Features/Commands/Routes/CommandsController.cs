@@ -1,3 +1,4 @@
+using LinuxWebTool.Application.Features.Security;
 using LinuxWebTool.Application.Features.Security.Policies;
 using LinuxWebTool.Contracts.Features.Commands.Contracts;
 using LinuxWebTool.Contracts.Features.Security.Contracts;
@@ -272,18 +273,114 @@ public class CommandsController(
     [HttpPost("BatchExecute")]
     public async Task<IResult> BatchExecute([FromBody] BatchExecutionRequest request)
     {
-        if (request.Commands is null || request.Commands.Count == 0)
+        var hasCommandIds = request.CommandIds is { Count: > 0 };
+        var hasCommands = request.Commands is { Count: > 0 };
+        if (!hasCommandIds && !hasCommands)
         {
             return BadRequest(new MessageResponse("执行命令列表不能为空"));
+        }
+
+        if (CurrentApiKey is { } apiKey)
+        {
+            if (!string.IsNullOrWhiteSpace(request.TargetHostId) &&
+                !ApiKeyPermissionMatrix.CanAccessRemoteHost(apiKey.AllowRemoteHosts, apiKey.AllowedHostIds, request.TargetHostId))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse($"该 API Key 无权在远程主机 '{request.TargetHostId}' 上批量执行指令"));
+            }
+
+            if (hasCommandIds)
+            {
+                foreach (var cmdId in request.CommandIds)
+                {
+                    if (!ApiKeyPermissionMatrix.CanAccessCommand(apiKey.AllowTerminal, apiKey.AllowedCommandIds, cmdId.ToString()))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse($"该 API Key 无权批量执行指令 '{cmdId}'"));
+                    }
+
+                    var stored = await commandStore.GetByIdAsync(cmdId);
+                    if (stored is not null)
+                    {
+                        var effectiveHost = request.RespectIndividualHost && !string.IsNullOrWhiteSpace(stored.DefaultTargetHostId)
+                            ? stored.DefaultTargetHostId
+                            : request.TargetHostId;
+                        if (!string.IsNullOrWhiteSpace(effectiveHost) &&
+                            !ApiKeyPermissionMatrix.CanAccessRemoteHost(apiKey.AllowRemoteHosts, apiKey.AllowedHostIds, effectiveHost))
+                        {
+                            return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse($"该 API Key 无权访问指令目标主机 '{effectiveHost}'"));
+                        }
+
+                        var domain = !string.IsNullOrWhiteSpace(effectiveHost)
+                            ? SecurityTargetDomain.RemoteCommand
+                            : SecurityTargetDomain.LocalCommand;
+                        var decision = await policyEngine.EvaluateAsync(new SecurityEvaluationContext(
+                            ApiKeyId: apiKey.Id,
+                            ApiKeyName: apiKey.Name,
+                            Domain: domain,
+                            ActionVerb: "Execute",
+                            TargetResource: effectiveHost ?? "localhost",
+                            RawCommandOrPath: stored.CommandText,
+                            ClientIp: HttpContext.GetClientIp()));
+                        if (!decision.IsAllowed)
+                        {
+                            return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse(decision.DeniedReason ?? "安全策略拦截批量指令执行"));
+                        }
+                    }
+                }
+            }
+
+            if (hasCommands)
+            {
+                var allowWildcard = string.IsNullOrWhiteSpace(apiKey.AllowedCommandIds) || apiKey.AllowedCommandIds.Trim() == "*";
+                foreach (var item in request.Commands)
+                {
+                    if (item.CommandId.HasValue)
+                    {
+                        if (!ApiKeyPermissionMatrix.CanAccessCommand(apiKey.AllowTerminal, apiKey.AllowedCommandIds, item.CommandId.Value.ToString()))
+                        {
+                            return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse($"该 API Key 无权批量执行指令 '{item.CommandId.Value}'"));
+                        }
+                    }
+                    else if (!allowWildcard)
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse("受限指令白名单的 API Key 禁止批量执行未登记的临时命令"));
+                    }
+
+                    var effectiveHost = !string.IsNullOrWhiteSpace(item.TargetHostId)
+                        ? item.TargetHostId
+                        : request.TargetHostId;
+                    if (!string.IsNullOrWhiteSpace(effectiveHost) &&
+                        !ApiKeyPermissionMatrix.CanAccessRemoteHost(apiKey.AllowRemoteHosts, apiKey.AllowedHostIds, effectiveHost))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse($"该 API Key 无权在远程主机 '{effectiveHost}' 上批量执行指令"));
+                    }
+
+                    var domain = !string.IsNullOrWhiteSpace(effectiveHost)
+                        ? SecurityTargetDomain.RemoteCommand
+                        : SecurityTargetDomain.LocalCommand;
+                    var decision = await policyEngine.EvaluateAsync(new SecurityEvaluationContext(
+                        ApiKeyId: apiKey.Id,
+                        ApiKeyName: apiKey.Name,
+                        Domain: domain,
+                        ActionVerb: "Execute",
+                        TargetResource: effectiveHost ?? "localhost",
+                        RawCommandOrPath: item.CommandText ?? string.Empty,
+                        ClientIp: HttpContext.GetClientIp()));
+                    if (!decision.IsAllowed)
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse(decision.DeniedReason ?? "安全策略拦截批量指令执行"));
+                    }
+                }
+            }
         }
 
         var triggerBy = User.Identity?.Name ?? "admin";
         var batchResponse = await executionEngine.ExecuteBatchAsync(request, triggerBy, HttpContext.RequestAborted);
 
+        var totalCount = (request.Commands?.Count ?? 0) + (request.CommandIds?.Count ?? 0);
         await operationLogger.LogAsync(
             "批量执行指令",
             "指令",
-            $"批量任务 ({request.Commands.Count} 条命令)",
+            $"批量任务 ({totalCount} 条命令)",
             $"模式: {request.ExecutionMode}, 状态: {batchResponse.OverallStatus}, 耗时: {batchResponse.DurationMs}ms",
             success: batchResponse.OverallStatus == ExecutionStatus.Success,
             clientIp: HttpContext.GetClientIp());

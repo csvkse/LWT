@@ -15,7 +15,7 @@ async function loadShortcuts({ token = 'tok-1', initialUiPrefs = {}, putImpl = n
   const requests = [];
   const syncEvents = [];
   const syncHandlers = new Map();
-  const auth = { token };
+  const auth = { authenticated: Boolean(token) };
   const source = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/store/shortcuts.js', import.meta.url), 'utf8');
   const keysSource = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/utils/shortcutKeys.js', import.meta.url), 'utf8');
   const context = vm.createContext({ window: {}, navigator: { platform: 'Win32' }, Date });

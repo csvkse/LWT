@@ -350,6 +350,12 @@ for (const file of files) {
     if (!['client.js', 'auth.js', 'theme.js'].includes(path.basename(rel)) && /\blocalStorage\b|\bsessionStorage\b/.test(content)) {
       add('FE-STORAGE', file, 'Web Storage 只允许在 api/client.js、store/auth.js 与 store/theme.js 中访问');
     }
+    // FE-AUTH-01: 严禁前端将管理员令牌写入 localStorage/sessionStorage/document.cookie，或访问已废弃的 auth.token / LS_KEYS.token
+    if (/\b(?:localStorage|sessionStorage)\.(?:setItem|getItem)\s*\(\s*['"]lwt_token['"]/.test(content) ||
+        /\bdocument\.cookie\s*=[\s\S]{0,60}lwt_token\s*=/.test(content) ||
+        /\bLS_KEYS\.token\b/.test(content)) {
+      add('FE-AUTH-01', file, '禁止在前端脚本中读写 lwt_token 存储或镜像 Cookie（管理员会话已统一收口至服务端 HttpOnly Cookie）');
+    }
     // FE-WEBVIEW-SANDBOX-MODALS: PluginWebview 弹窗的 iframe sandbox 必须显式声明 allow-modals 权限
     if (rel.includes('PluginWebviewModal.js') && content.includes('<iframe')) {
       if (!content.includes('allow-modals')) {
@@ -1298,27 +1304,24 @@ if (flickerGuardResult.error || flickerGuardResult.status !== 0) {
 }
 console.log('✅ FE-FLICKER-GUARD：图片切图双缓冲、延迟加载提示与列表刷新防抖动门禁通过');
 
-// FE-WS-REMOTE-AUTH：防止新增/修改 WebSocket 入口漏传远程代理鉴权 token（导致远程节点模式 401）
+// FE-WS-REMOTE-AUTH：WebSocket 必须经由 buildActiveNodeWsUrl 透明代理且严禁向 URL 拼接明文 token（由同源 HttpOnly Cookie 承载鉴权）
 const gateAppRoot = path.join(__dirname, 'app');
 const configSource = fs.readFileSync(path.join(gateAppRoot, 'config.js'), 'utf8');
 const wsHelperMatch = configSource.match(/export const buildActiveNodeWsUrl\s*=\s*\(([^)]*)\)/);
-if (!wsHelperMatch || !/\btoken\b/.test(wsHelperMatch[1])) {
-  console.error('[FE-WS-REMOTE-AUTH] config.js buildActiveNodeWsUrl 必须支持 token 参数以通过远程代理鉴权');
+if (!wsHelperMatch) {
+  console.error('[FE-WS-REMOTE-AUTH] config.js 必须导出 buildActiveNodeWsUrl 以支持远程节点代理');
   process.exit(1);
 }
-const wsDefMatches = [...configSource.matchAll(/\bws:\s*\(([^)]*)\)\s*=>([^\n]*buildActiveNodeWsUrl\([^\n]*)/g)];
-for (const m of wsDefMatches) {
-  if (!/\btoken\b/.test(m[1]) || !(/token/.test(m[2]))) {
-    console.error(`[FE-WS-REMOTE-AUTH] WS URL 构造器缺少 token 透传: ${m[0].slice(0, 120)}`);
-    process.exit(1);
-  }
+if (/[?&]token=/.test(configSource)) {
+  console.error('[FE-WS-REMOTE-AUTH] config.js 严禁向 WebSocket URL 拼接明文 ?token=（已收口至同源 HttpOnly Cookie）');
+  process.exit(1);
 }
 const terminalViewSource = fs.readFileSync(path.join(gateAppRoot, 'views/TerminalView.js'), 'utf8');
-if (!/API\.terminal\.ws\([^)]*auth\.token/.test(terminalViewSource)) {
-  console.error('[FE-WS-REMOTE-AUTH] TerminalView.js 调用 API.terminal.ws 必须传入 auth.token');
+if (/API\.terminal\.ws\([^)]*auth\.token/.test(terminalViewSource)) {
+  console.error('[FE-WS-REMOTE-AUTH] TerminalView.js 调用 API.terminal.ws 严禁传入明文 auth.token');
   process.exit(1);
 }
-console.log('✅ FE-WS-REMOTE-AUTH：远程代理 WebSocket 鉴权 token 透传门禁通过');
+console.log('✅ FE-WS-REMOTE-AUTH：远程代理 WebSocket 同源 HttpOnly Cookie 与零明文 token 门禁通过');
 
 // FE-DRAWER-SHRINK-GUARD：防止受限高度 Flex 抽屉内横滚工具条缺 shrink-0 被压扁裁切边框
 const appLayoutSource = fs.readFileSync(path.join(gateAppRoot, 'components/AppLayout.js'), 'utf8');

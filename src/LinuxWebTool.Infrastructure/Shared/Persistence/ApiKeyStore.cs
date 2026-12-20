@@ -1,7 +1,8 @@
 using Dapper;
+
 namespace LinuxWebTool.Infrastructure.Shared.Persistence;
 
-/// <summary>API Key 持久化仓储</summary>
+/// <summary>API Key 持久化仓储（统一 Scopes JSON 列）。</summary>
 [DapperAot]
 public partial class ApiKeyStore(DbConnectionFactory factory)
 {
@@ -27,8 +28,8 @@ public partial class ApiKeyStore(DbConnectionFactory factory)
     {
         using var db = factory.CreateConnection();
         const string sql = @"
-            INSERT INTO api_key (Id, Name, KeyPrefix, KeyHash, IsEnabled, AllowApi, AllowMcp, AllowTerminal, AllowSchedules, AllowFiles, AllowTranscode, AllowGateway, AllowRemoteHosts, AllowServices, AllowWorkers, AllowedPaths, AllowedHostIds, AllowedTools, AllowedCommandIds, PolicyTemplateIds, CreatedAt, LastUsedAt, ExpiresAt)
-            VALUES (@Id, @Name, @KeyPrefix, @KeyHash, @IsEnabled, @AllowApi, @AllowMcp, @AllowTerminal, @AllowSchedules, @AllowFiles, @AllowTranscode, @AllowGateway, @AllowRemoteHosts, @AllowServices, @AllowWorkers, @AllowedPaths, @AllowedHostIds, @AllowedTools, @AllowedCommandIds, @PolicyTemplateIds, @CreatedAt, @LastUsedAt, @ExpiresAt)";
+            INSERT INTO api_key (Id, Name, KeyPrefix, KeyHash, IsEnabled, Scopes, AllowedPaths, AllowedHostIds, AllowedTools, AllowedCommandIds, PolicyTemplateIds, CreatedAt, LastUsedAt, ExpiresAt)
+            VALUES (@Id, @Name, @KeyPrefix, @KeyHash, @IsEnabled, @Scopes, @AllowedPaths, @AllowedHostIds, @AllowedTools, @AllowedCommandIds, @PolicyTemplateIds, @CreatedAt, @LastUsedAt, @ExpiresAt)";
         await db.ExecuteAsync(sql, entity);
     }
 
@@ -37,10 +38,7 @@ public partial class ApiKeyStore(DbConnectionFactory factory)
         using var db = factory.CreateConnection();
         const string sql = @"
             UPDATE api_key
-            SET Name = @Name, IsEnabled = @IsEnabled, AllowApi = @AllowApi, AllowMcp = @AllowMcp,
-                AllowTerminal = @AllowTerminal, AllowSchedules = @AllowSchedules, AllowFiles = @AllowFiles,
-                AllowTranscode = @AllowTranscode, AllowGateway = @AllowGateway, AllowRemoteHosts = @AllowRemoteHosts,
-                AllowServices = @AllowServices, AllowWorkers = @AllowWorkers,
+            SET Name = @Name, IsEnabled = @IsEnabled, Scopes = @Scopes,
                 AllowedPaths = @AllowedPaths, AllowedHostIds = @AllowedHostIds, AllowedTools = @AllowedTools,
                 AllowedCommandIds = @AllowedCommandIds, PolicyTemplateIds = @PolicyTemplateIds, ExpiresAt = @ExpiresAt
             WHERE Id = @Id COLLATE NOCASE";

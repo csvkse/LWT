@@ -1,6 +1,4 @@
-using System.Text.Json;
 using LinuxWebTool.Contracts.Features.Security.Contracts;
-using LinuxWebTool.Infrastructure.Features.Security.Policies;
 using Microsoft.Data.Sqlite;
 
 namespace LinuxWebTool.Infrastructure.Shared.Persistence;
@@ -9,7 +7,7 @@ public static partial class DbSetup
 {
     private static void MigrateAndSeedSecurityPolicies(SqliteConnection db)
     {
-        var now = System.DateTime.UtcNow.ToString("O");
+        var now = DateTime.UtcNow.ToString("O");
         const string dockerRules = """[{"RuleId":"r_docker_allow","Name":"Docker 常用运维动词白名单","Domain":3,"Effect":1,"CommandPatterns":"docker ps, docker logs, docker stats, docker restart, docker top, docker compose ps, docker compose logs","PathPatterns":null,"DisallowSubshells":true,"DisallowCommandChaining":true,"BlockHighRiskFlags":true,"ReadOnlyOnly":false}]""";
         const string workspaceRules = """[{"RuleId":"r_workspace_allow","Name":"专属工作区目录限定","Domain":12,"Effect":1,"CommandPatterns":null,"PathPatterns":"/home;/data/projects","DisallowSubshells":false,"DisallowCommandChaining":false,"BlockHighRiskFlags":false,"ReadOnlyOnly":false}]""";
         const string readonlyRules = """[{"RuleId":"r_readonly_fs","Name":"文件系统强制只读","Domain":12,"Effect":1,"CommandPatterns":null,"PathPatterns":"*","DisallowSubshells":false,"DisallowCommandChaining":false,"BlockHighRiskFlags":false,"ReadOnlyOnly":true},{"RuleId":"r_readonly_cmd","Name":"只读状态探针指令","Domain":3,"Effect":1,"CommandPatterns":"uptime, df, free, uname, top -b -n 1, ps aux, systemctl status *","PathPatterns":null,"DisallowSubshells":true,"DisallowCommandChaining":true,"BlockHighRiskFlags":true,"ReadOnlyOnly":false}]""";
@@ -19,67 +17,55 @@ public static partial class DbSetup
         UpsertBuiltinTemplate(db, "tpl_workspace_only", "📁 专属工作区目录限制 (内置)", "严格限定文件访问与工作目录在 /home 与 /data/projects，阻断全盘穿透", workspaceRules, now);
         UpsertBuiltinTemplate(db, "tpl_readonly_safe", "🔒 生产环境只读防护 (内置)", "严格禁止文件写入、删除与覆盖，终端仅放行无副作用的探针巡检指令", readonlyRules, now);
 
-        try
+        // 零历史兼容：若现有 api_key 表仍是旧版平铺布尔列结构（缺少 Scopes 列），重建为统一 Scopes 表结构；
+        // 严禁再将 HTTP 路由白名单 AllowedPaths 误迁为文件策略并置 NULL（根治 AUTH-00）。
+        EnsureApiKeyScopesSchema(db);
+    }
+
+    private static void EnsureApiKeyScopesSchema(SqliteConnection db)
+    {
+        var hasScopes = false;
+        using (var pragma = db.CreateCommand())
         {
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = "SELECT Id, Name, AllowedPaths, PolicyTemplateIds FROM api_key WHERE AllowedPaths IS NOT NULL AND trim(AllowedPaths) != ''";
-            using var reader = cmd.ExecuteReader();
-            var toMigrate = new System.Collections.Generic.List<(string Id, string Name, string Paths)>();
+            pragma.CommandText = "PRAGMA table_info(api_key)";
+            using var reader = pragma.ExecuteReader();
             while (reader.Read())
             {
-                var id = reader.GetString(0);
-                var name = reader.GetString(1);
-                var paths = reader.GetString(2);
-                var pIds = reader.IsDBNull(3) ? null : reader.GetString(3);
-                if (string.IsNullOrWhiteSpace(pIds))
+                if (string.Equals(reader.GetString(1), "Scopes", StringComparison.OrdinalIgnoreCase))
                 {
-                    toMigrate.Add((id, name, paths));
-                }
-            }
-            reader.Close();
-
-            foreach (var item in toMigrate)
-            {
-                var tplId = $"tpl_migrated_{item.Id[..Math.Min(8, item.Id.Length)]}";
-                var rulesJson = JsonSerializer.Serialize(new List<SecurityPolicyRule>
-                {
-                    new(
-                        RuleId: "r_migrated_path",
-                        Name: $"{item.Name} 原有路径防护",
-                        Domain: SecurityTargetDomain.LocalFile | SecurityTargetDomain.RemoteFile,
-                        Effect: PolicyEffect.Allow,
-                        CommandPatterns: null,
-                        PathPatterns: item.Paths,
-                        DisallowSubshells: false,
-                        DisallowCommandChaining: false,
-                        BlockHighRiskFlags: false,
-                        ReadOnlyOnly: false
-                    )
-                }, SecurityJsonContext.Default.ListSecurityPolicyRule);
-
-                using (var insertCmd = db.CreateCommand())
-                {
-                    insertCmd.CommandText = @"
-                        INSERT OR IGNORE INTO security_policy_template (Id, Name, Description, IsBuiltin, RulesJson, CreatedAt, UpdatedAt)
-                        VALUES (@Id, @Name, @Desc, 0, @Rules, @Now, @Now)";
-                    insertCmd.Parameters.AddWithValue("@Id", tplId);
-                    insertCmd.Parameters.AddWithValue("@Name", $"{item.Name}-路径策略");
-                    insertCmd.Parameters.AddWithValue("@Desc", "系统自动合并迁移生成的路径策略");
-                    insertCmd.Parameters.AddWithValue("@Rules", rulesJson);
-                    insertCmd.Parameters.AddWithValue("@Now", now);
-                    insertCmd.ExecuteNonQuery();
-                }
-
-                using (var updateCmd = db.CreateCommand())
-                {
-                    updateCmd.CommandText = "UPDATE api_key SET PolicyTemplateIds = @Pids, AllowedPaths = NULL WHERE Id = @Id";
-                    updateCmd.Parameters.AddWithValue("@Pids", $"[\"{tplId}\"]");
-                    updateCmd.Parameters.AddWithValue("@Id", item.Id);
-                    updateCmd.ExecuteNonQuery();
+                    hasScopes = true;
+                    break;
                 }
             }
         }
-        catch { }
+
+        if (hasScopes)
+        {
+            return;
+        }
+
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            DROP TABLE IF EXISTS api_key;
+            CREATE TABLE api_key (
+              Id TEXT PRIMARY KEY COLLATE NOCASE,
+              Name TEXT NOT NULL,
+              KeyPrefix TEXT NOT NULL,
+              KeyHash TEXT NOT NULL UNIQUE,
+              IsEnabled INTEGER NOT NULL DEFAULT 1,
+              Scopes TEXT NOT NULL DEFAULT '[]',
+              AllowedPaths TEXT,
+              AllowedHostIds TEXT,
+              AllowedTools TEXT,
+              AllowedCommandIds TEXT,
+              PolicyTemplateIds TEXT,
+              CreatedAt TEXT NOT NULL,
+              LastUsedAt TEXT,
+              ExpiresAt TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_api_key_hash ON api_key(KeyHash);
+            """;
+        cmd.ExecuteNonQuery();
     }
 
     private static void UpsertBuiltinTemplate(SqliteConnection db, string id, string name, string desc, string rulesJson, string now)

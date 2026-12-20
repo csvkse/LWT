@@ -242,11 +242,11 @@ public sealed class VideoHlsStreamService : IDisposable
         return true;
     }
 
-    public static string RewritePlaylist(string content, string sessionId, string? authToken)
+    public static string RewritePlaylist(string content, string sessionId, string? resourceTicket)
     {
-        var tokenSuffix = string.IsNullOrWhiteSpace(authToken)
+        var ticketSuffix = string.IsNullOrWhiteSpace(resourceTicket)
             ? string.Empty
-            : $"&token={Uri.EscapeDataString(authToken)}";
+            : $"&ticket={Uri.EscapeDataString(resourceTicket)}";
         var sb = new StringBuilder(content.Length + 256);
         foreach (var rawLine in content.Split('\n'))
         {
@@ -257,7 +257,7 @@ public sealed class VideoHlsStreamService : IDisposable
                   .Append(sessionId)
                   .Append("&file=")
                   .Append(Uri.EscapeDataString(line))
-                  .Append(tokenSuffix)
+                  .Append(ticketSuffix)
                   .Append('\n');
             }
             else
@@ -281,12 +281,12 @@ public sealed class VideoHlsStreamService : IDisposable
     public static bool ShouldRemux(MediaProbeInfo probe, string profile)
         => ResolveMode(probe, profile) == "remux";
 
-    private HlsSessionResponse BuildResponse(HlsSession session, string? authToken)
+    private HlsSessionResponse BuildResponse(HlsSession session, string? resourceTicket)
     {
-        var tokenSuffix = string.IsNullOrWhiteSpace(authToken)
+        var ticketSuffix = string.IsNullOrWhiteSpace(resourceTicket)
             ? string.Empty
-            : $"&token={Uri.EscapeDataString(authToken)}";
-        var url = $"/api/Files/Hls/Stream?session={session.Id}&file=index.m3u8{tokenSuffix}";
+            : $"&ticket={Uri.EscapeDataString(resourceTicket)}";
+        var url = $"/api/Files/Hls/Stream?session={session.Id}&file=index.m3u8{ticketSuffix}";
         var message = session.Mode switch
         {
             "remux" => "秒级无损重封装流畅流",

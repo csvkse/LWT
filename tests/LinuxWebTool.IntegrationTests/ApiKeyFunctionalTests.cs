@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using LinuxWebTool.Contracts.Features.Security.Contracts;
 using LinuxWebTool.IntegrationTests.Support;
 using LinuxWebTool.WebHost.Composition;
 using Xunit;
@@ -13,16 +14,11 @@ public sealed class ApiKeyFunctionalTests
     {
         var adminClient = await TestServerFixture.CreateAdminClientAsync();
 
-        // 1. 创建 API Key
+        // 1. 创建 API Key（统一 Scopes 数组模型）
         var createPayload = new CreateApiKeyRequest(
             Name: "Integration Test Key",
-            AllowApi: true,
-            AllowMcp: true,
-            AllowTerminal: true,
-            AllowSchedules: false,
-            AllowFiles: true,
-            AllowTranscode: false,
-            AllowGateway: true);
+            Scopes: [ApiScopes.ApiAccess, ApiScopes.McpInvoke, ApiScopes.TerminalExec, ApiScopes.FilesAccess, ApiScopes.GatewayManage],
+            AllowedTools: ["*"]);
 
         var createJson = JsonSerializer.Serialize(createPayload, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var createResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(createJson));
@@ -49,13 +45,7 @@ public sealed class ApiKeyFunctionalTests
         var updatePayload = new UpdateApiKeyRequest(
             Name: "Integration Test Key (Disabled)",
             IsEnabled: false,
-            AllowApi: true,
-            AllowMcp: false,
-            AllowTerminal: false,
-            AllowSchedules: false,
-            AllowFiles: false,
-            AllowTranscode: false,
-            AllowGateway: false,
+            Scopes: [ApiScopes.ApiAccess],
             ExpiresAt: null);
 
         var updateJson = JsonSerializer.Serialize(updatePayload, AppJsonSerializerContext.Default.UpdateApiKeyRequest);
@@ -72,20 +62,13 @@ public sealed class ApiKeyFunctionalTests
     }
 
     [Fact]
-    public async Task ApiKey_Authentication_Accepts_XApiKey_Bearer_And_Query()
+    public async Task ApiKey_Authentication_Accepts_Headers_And_Rejects_Query_Params()
     {
         var adminClient = await TestServerFixture.CreateAdminClientAsync();
 
-        // 创建仅授予 Files 权限的测试 Key
         var createPayload = new CreateApiKeyRequest(
             Name: "Header Auth Test Key",
-            AllowApi: true,
-            AllowMcp: false,
-            AllowTerminal: false,
-            AllowSchedules: false,
-            AllowFiles: true,
-            AllowTranscode: false,
-            AllowGateway: false);
+            Scopes: [ApiScopes.ApiAccess, ApiScopes.FilesAccess]);
 
         var createJson = JsonSerializer.Serialize(createPayload, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var createResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(createJson));
@@ -99,24 +82,24 @@ public sealed class ApiKeyFunctionalTests
         {
             var testPath = Uri.EscapeDataString(tempDir);
 
-            // 1. 通过 X-Api-Key 标头访问
+            // 1. 通过 X-Api-Key 标头访问 -> 200
             var xKeyClient = await TestServerFixture.CreateApiKeyClientAsync(rawKey, useAuthorizationBearer: false);
             var resp1 = await xKeyClient.GetAsync($"/api/Files?path={testPath}");
             Assert.Equal(HttpStatusCode.OK, resp1.StatusCode);
 
-            // 2. 通过 Authorization: Bearer lwt_... 标头访问
+            // 2. 通过 Authorization: Bearer lwt_... 标头访问 -> 200
             var bearerClient = await TestServerFixture.CreateApiKeyClientAsync(rawKey, useAuthorizationBearer: true);
             var resp2 = await bearerClient.GetAsync($"/api/Files?path={testPath}");
             Assert.Equal(HttpStatusCode.OK, resp2.StatusCode);
 
-            // 3. 通过 query 参数 ?apiKey= 访问
+            // 3. 通过 query 参数 ?apiKey= 访问 -> 严禁 URL 泄露凭据，必须 401
             var anonClient = await TestServerFixture.CreateAnonymousClientAsync();
             var resp3 = await anonClient.GetAsync($"/api/Files?path={testPath}&apiKey={rawKey}");
-            Assert.Equal(HttpStatusCode.OK, resp3.StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, resp3.StatusCode);
 
-            // 4. 通过 fallback query 参数 ?key= 访问
+            // 4. 通过 fallback query 参数 ?key= 访问 -> 必须 401
             var resp4 = await anonClient.GetAsync($"/api/Files?path={testPath}&key={rawKey}");
-            Assert.Equal(HttpStatusCode.OK, resp4.StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, resp4.StatusCode);
 
             // 5. 错误 API Key 必须被拒绝 401
             var badKeyClient = await TestServerFixture.CreateApiKeyClientAsync("lwt_live_nonexistent_key_99999");
@@ -136,16 +119,10 @@ public sealed class ApiKeyFunctionalTests
     {
         var adminClient = await TestServerFixture.CreateAdminClientAsync();
 
-        // 创建 AllowApi = false（仅 MCP 允许）的 Key
         var createPayload = new CreateApiKeyRequest(
             Name: "Mcp-Only Key",
-            AllowApi: false,
-            AllowMcp: true,
-            AllowTerminal: true,
-            AllowSchedules: true,
-            AllowFiles: true,
-            AllowTranscode: true,
-            AllowGateway: true);
+            Scopes: [ApiScopes.McpInvoke, ApiScopes.TerminalExec, ApiScopes.FilesAccess],
+            AllowedTools: ["*"]);
 
         var createJson = JsonSerializer.Serialize(createPayload, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var createResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(createJson));
@@ -154,7 +131,6 @@ public sealed class ApiKeyFunctionalTests
 
         var client = await TestServerFixture.CreateApiKeyClientAsync(rawKey);
 
-        // 尝试访问任意常规 REST API，期望 403 Forbidden 且提示通道未开启
         var resp = await client.GetAsync("/api/Commands");
         Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
         using var bodyDoc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
@@ -166,16 +142,10 @@ public sealed class ApiKeyFunctionalTests
     {
         var adminClient = await TestServerFixture.CreateAdminClientAsync();
 
-        // 场景 A: 仅授权 Files，拒绝 Terminal 与 Gateway
+        // 场景 A: 仅授权 Files，拒绝 Terminal / Gateway / Schedules / Audit
         var fileOnlyReq = new CreateApiKeyRequest(
             Name: "Files Only Key",
-            AllowApi: true,
-            AllowMcp: false,
-            AllowTerminal: false,
-            AllowSchedules: false,
-            AllowFiles: true,
-            AllowTranscode: false,
-            AllowGateway: false);
+            Scopes: [ApiScopes.ApiAccess, ApiScopes.FilesAccess]);
 
         var fileOnlyJson = JsonSerializer.Serialize(fileOnlyReq, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var fileOnlyResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(fileOnlyJson));
@@ -184,7 +154,6 @@ public sealed class ApiKeyFunctionalTests
 
         var fileClient = await TestServerFixture.CreateApiKeyClientAsync(fileKey);
 
-        // Files 允许 (200 OK)
         var tempDir = Path.Combine(Path.GetTempPath(), $"lwt_mod_test_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
@@ -197,34 +166,17 @@ public sealed class ApiKeyFunctionalTests
             try { Directory.Delete(tempDir, true); } catch { }
         }
 
-        // Terminal 拒绝 (403 Forbidden)
-        var termResp = await fileClient.GetAsync("/api/Terminal/Support");
-        Assert.Equal(HttpStatusCode.Forbidden, termResp.StatusCode);
-        using var termErrDoc = JsonDocument.Parse(await termResp.Content.ReadAsStringAsync());
-        Assert.Contains("无权访问", termErrDoc.RootElement.GetProperty("message").GetString()!);
-
-        // Gateway 拒绝 (403 Forbidden)
-        var gwResp = await fileClient.GetAsync("/api/Gateway/Routes");
-        Assert.Equal(HttpStatusCode.Forbidden, gwResp.StatusCode);
-        using var gwDoc = JsonDocument.Parse(await gwResp.Content.ReadAsStringAsync());
-        Assert.Contains("无权访问", gwDoc.RootElement.GetProperty("message").GetString()!);
-
-        // Schedules 拒绝 (403 Forbidden)
-        var schResp = await fileClient.GetAsync("/api/Schedules");
-        Assert.Equal(HttpStatusCode.Forbidden, schResp.StatusCode);
-        using var schDoc = JsonDocument.Parse(await schResp.Content.ReadAsStringAsync());
-        Assert.Contains("无权访问", schDoc.RootElement.GetProperty("message").GetString()!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fileClient.GetAsync("/api/Terminal/Support")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fileClient.GetAsync("/api/Gateway/Routes")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fileClient.GetAsync("/api/Schedules")).StatusCode);
+        // 未授予 audit:read 时，禁止读取审计历史与日志
+        Assert.Equal(HttpStatusCode.Forbidden, (await fileClient.GetAsync("/api/History")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fileClient.GetAsync("/api/Logs/Operations")).StatusCode);
 
         // 场景 B: 仅授权 Terminal，拒绝 Files
         var termOnlyReq = new CreateApiKeyRequest(
             Name: "Terminal Only Key",
-            AllowApi: true,
-            AllowMcp: false,
-            AllowTerminal: true,
-            AllowSchedules: false,
-            AllowFiles: false,
-            AllowTranscode: false,
-            AllowGateway: false);
+            Scopes: [ApiScopes.ApiAccess, ApiScopes.TerminalExec]);
 
         var termOnlyJson = JsonSerializer.Serialize(termOnlyReq, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var termOnlyResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(termOnlyJson));
@@ -233,30 +185,19 @@ public sealed class ApiKeyFunctionalTests
 
         var termClient = await TestServerFixture.CreateApiKeyClientAsync(termKey);
 
-        // Terminal 允许 (200 OK)
-        var termOkResp = await termClient.GetAsync("/api/Terminal/Support");
-        Assert.Equal(HttpStatusCode.OK, termOkResp.StatusCode);
-
-        // Files 拒绝 (403 Forbidden)
-        var filesForbiddenResp = await termClient.GetAsync("/api/Files?path=%2F");
-        Assert.Equal(HttpStatusCode.Forbidden, filesForbiddenResp.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await termClient.GetAsync("/api/Terminal/Support")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await termClient.GetAsync("/api/Files?path=%2F")).StatusCode);
     }
 
     [Fact]
-    public async Task ApiKey_Blocked_From_Administrative_Routes()
+    public async Task ApiKey_Blocked_From_Administrative_Routes_And_Plugin_Private_Storage()
     {
         var adminClient = await TestServerFixture.CreateAdminClientAsync();
 
-        // 即使全部权限都开启的 API Key，也严禁访问管理专属接口
         var allReq = new CreateApiKeyRequest(
             Name: "Full Scoped Key",
-            AllowApi: true,
-            AllowMcp: true,
-            AllowTerminal: true,
-            AllowSchedules: true,
-            AllowFiles: true,
-            AllowTranscode: true,
-            AllowGateway: true);
+            Scopes: ApiScopes.All,
+            AllowedTools: ["*"]);
 
         var allJson = JsonSerializer.Serialize(allReq, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var allResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(allJson));
@@ -265,29 +206,18 @@ public sealed class ApiKeyFunctionalTests
 
         var fullKeyClient = await TestServerFixture.CreateApiKeyClientAsync(fullKey);
 
-        // 1. 管理 API Keys 自身禁止被普通 API Key 访问
-        var keysResp = await fullKeyClient.GetAsync("/api/ApiKeys");
-        Assert.Equal(HttpStatusCode.Forbidden, keysResp.StatusCode);
+        // 1. 管理接口严禁 API Key 访问
+        Assert.Equal(HttpStatusCode.Forbidden, (await fullKeyClient.GetAsync("/api/ApiKeys")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fullKeyClient.GetAsync("/api/FrpTunnel/Lines")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fullKeyClient.PostAsync("/api/Auth/ChangeCredential", TestServerFixture.Json("{}"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fullKeyClient.GetAsync("/api/EasyTier/Networks")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fullKeyClient.DeleteAsync("/api/History")).StatusCode);
 
-        // 2. FRP 穿透管理配置禁止被普通 API Key 访问
-        var frpResp = await fullKeyClient.GetAsync("/api/FrpTunnel/Lines");
-        Assert.Equal(HttpStatusCode.Forbidden, frpResp.StatusCode);
+        // 2. 插件私有 KV 存储禁止普通 API Key 访问（必须返回 401）
+        Assert.Equal(HttpStatusCode.Unauthorized, (await fullKeyClient.GetAsync("/api/Plugins/remote-build/Storage/Kv")).StatusCode);
 
-        // 3. 修改管理员账号凭据禁止被普通 API Key 访问
-        var pwdResp = await fullKeyClient.PostAsync("/api/Auth/ChangeCredential", TestServerFixture.Json("{}"));
-        Assert.Equal(HttpStatusCode.Forbidden, pwdResp.StatusCode);
-
-        // 4. EasyTier 虚拟网卡与网络配置禁止被普通 API Key 访问
-        var easyTierResp = await fullKeyClient.GetAsync("/api/EasyTier/Networks");
-        Assert.Equal(HttpStatusCode.Forbidden, easyTierResp.StatusCode);
-
-        // 5. 审计历史清空危险操作禁止被普通 API Key 访问
-        var deleteHistResp = await fullKeyClient.DeleteAsync("/api/History");
-        Assert.Equal(HttpStatusCode.Forbidden, deleteHistResp.StatusCode);
-
-        // 6. 审计历史基础只读查询允许 API Key 访问
-        var getHistResp = await fullKeyClient.GetAsync("/api/History");
-        Assert.Equal(HttpStatusCode.OK, getHistResp.StatusCode);
+        // 3. 拥有 audit:read 的 API Key 允许只读查询审计历史
+        Assert.Equal(HttpStatusCode.OK, (await fullKeyClient.GetAsync("/api/History")).StatusCode);
     }
 
     [Fact]
@@ -297,13 +227,8 @@ public sealed class ApiKeyFunctionalTests
 
         var req = new CreateApiKeyRequest(
             Name: "Key to Disable",
-            AllowApi: true,
-            AllowMcp: true,
-            AllowTerminal: true,
-            AllowSchedules: true,
-            AllowFiles: true,
-            AllowTranscode: true,
-            AllowGateway: true);
+            Scopes: ApiScopes.All,
+            AllowedTools: ["*"]);
 
         var json = JsonSerializer.Serialize(req, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var resp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(json));
@@ -312,31 +237,19 @@ public sealed class ApiKeyFunctionalTests
         var rawKey = doc.RootElement.GetProperty("rawKey").GetString()!;
 
         var keyClient = await TestServerFixture.CreateApiKeyClientAsync(rawKey);
+        Assert.Equal(HttpStatusCode.OK, (await keyClient.GetAsync("/api/Terminal/Support")).StatusCode);
 
-        // 启用状态下正常可用
-        var okResp = await keyClient.GetAsync("/api/Terminal/Support");
-        Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
-
-        // 管理员将其禁用
         var updatePayload = new UpdateApiKeyRequest(
             Name: "Key to Disable",
             IsEnabled: false,
-            AllowApi: true,
-            AllowMcp: true,
-            AllowTerminal: true,
-            AllowSchedules: true,
-            AllowFiles: true,
-            AllowTranscode: true,
-            AllowGateway: true,
+            Scopes: ApiScopes.All,
             ExpiresAt: null);
 
         var updateJson = JsonSerializer.Serialize(updatePayload, AppJsonSerializerContext.Default.UpdateApiKeyRequest);
         var updateResp = await adminClient.PutAsync($"/api/ApiKeys/{keyId}", TestServerFixture.Json(updateJson));
         Assert.Equal(HttpStatusCode.OK, updateResp.StatusCode);
 
-        // 禁用后应立即拒绝访问 401
-        var disabledResp = await keyClient.GetAsync("/api/Terminal/Support");
-        Assert.Equal(HttpStatusCode.Unauthorized, disabledResp.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await keyClient.GetAsync("/api/Terminal/Support")).StatusCode);
     }
 
     [Fact]
@@ -344,14 +257,55 @@ public sealed class ApiKeyFunctionalTests
     {
         var anonymousClient = await TestServerFixture.CreateAnonymousClientAsync();
 
-        // 尝试用伪装成静态资源的 URL 访问 MCP 路由，必须被 ApiKeyMiddleware 拦截返回 401
         var mcpResp = await anonymousClient.GetAsync("/mcp/v1/tools.js");
         Assert.Equal(HttpStatusCode.Unauthorized, mcpResp.StatusCode);
 
-        // 使用无效 Key 访问带 .js 后缀的 API 路由，必须执行 Key 校验并返回 401（不能因 .js 后缀跳过校验）
         var invalidKeyClient = await TestServerFixture.CreateApiKeyClientAsync("lwt_live_invalid_key_123");
         var apiResp = await invalidKeyClient.GetAsync("/api/Terminal/Support.js");
         Assert.Equal(HttpStatusCode.Unauthorized, apiResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task ApiKey_BatchExecute_Enforces_AllowedCommandIds()
+    {
+        var adminClient = await TestServerFixture.CreateAdminClientAsync();
+        var allowedCmdId = Guid.NewGuid();
+        var forbiddenCmdId = Guid.NewGuid();
+
+        var req = new CreateApiKeyRequest(
+            Name: "Restricted Command Key",
+            Scopes: [ApiScopes.ApiAccess, ApiScopes.TerminalExec],
+            AllowedCommandIds: $"[\"{allowedCmdId}\"]");
+
+        var createResp = await adminClient.PostAsync(
+            "/api/ApiKeys",
+            TestServerFixture.Json(JsonSerializer.Serialize(req, AppJsonSerializerContext.Default.CreateApiKeyRequest)));
+        using var doc = JsonDocument.Parse(await createResp.Content.ReadAsStringAsync());
+        var rawKey = doc.RootElement.GetProperty("rawKey").GetString()!;
+
+        var keyClient = await TestServerFixture.CreateApiKeyClientAsync(rawKey);
+
+        // 1. 尝试通过 BatchExecute 传入未授权 CommandId -> 必须 403
+        var batchForbidden = new
+        {
+            commands = new[]
+            {
+                new { commandId = forbiddenCmdId, commandText = "echo pwned", scriptType = 0, timeoutSeconds = 10 }
+            }
+        };
+        var resp1 = await keyClient.PostAsync("/api/Commands/BatchExecute", TestServerFixture.Json(JsonSerializer.Serialize(batchForbidden)));
+        Assert.Equal(HttpStatusCode.Forbidden, resp1.StatusCode);
+
+        // 2. 尝试通过 BatchExecute 传入无 CommandId 的任意命令 -> 受限白名单 Key 必须 403
+        var batchAdhoc = new
+        {
+            commands = new[]
+            {
+                new { commandId = (Guid?)null, commandText = "echo adhoc", scriptType = 0, timeoutSeconds = 10 }
+            }
+        };
+        var resp2 = await keyClient.PostAsync("/api/Commands/BatchExecute", TestServerFixture.Json(JsonSerializer.Serialize(batchAdhoc)));
+        Assert.Equal(HttpStatusCode.Forbidden, resp2.StatusCode);
     }
 
     [Fact]
@@ -368,17 +322,11 @@ public sealed class ApiKeyFunctionalTests
 
         try
         {
-            // 1. 创建限定路径范围的 API Key
             var createReq = new CreateApiKeyRequest(
                 Name: "Scoped Path Key",
-                AllowApi: true,
-                AllowMcp: true,
-                AllowTerminal: true,
-                AllowSchedules: false,
-                AllowFiles: true,
-                AllowTranscode: false,
-                AllowGateway: false,
-                AllowedPaths: scopeDir);
+                Scopes: [ApiScopes.ApiAccess, ApiScopes.McpInvoke, ApiScopes.TerminalExec, ApiScopes.FilesAccess],
+                AllowedPaths: scopeDir,
+                AllowedTools: ["*"]);
 
             var createJson = JsonSerializer.Serialize(createReq, AppJsonSerializerContext.Default.CreateApiKeyRequest);
             var createResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(createJson));
@@ -388,47 +336,24 @@ public sealed class ApiKeyFunctionalTests
             var rawKey = doc.RootElement.GetProperty("rawKey").GetString()!;
             var scopedClient = await TestServerFixture.CreateApiKeyClientAsync(rawKey);
 
-            // 2. 文件列表测试：访问授权工作区允许 (200)，访问范围外部拒绝 (403)
-            var okListResp = await scopedClient.GetAsync($"/api/Files?path={Uri.EscapeDataString(scopeDir)}");
-            Assert.Equal(HttpStatusCode.OK, okListResp.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await scopedClient.GetAsync($"/api/Files?path={Uri.EscapeDataString(scopeDir)}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await scopedClient.GetAsync($"/api/Files?path={Uri.EscapeDataString(outsideDir)}")).StatusCode);
 
-            var forbiddenListResp = await scopedClient.GetAsync($"/api/Files?path={Uri.EscapeDataString(outsideDir)}");
-            Assert.Equal(HttpStatusCode.Forbidden, forbiddenListResp.StatusCode);
+            var writeOkReq = new { Path = $"{scopeDir}/test.txt", Content = "authorized test file content" };
+            Assert.Equal(HttpStatusCode.OK, (await scopedClient.PostAsync("/api/Files/Content", TestServerFixture.Json(JsonSerializer.Serialize(writeOkReq)))).StatusCode);
 
-            // 3. 文件读写测试：写入工作区允许，写入范围外部拒绝
-            var writeOkReq = new
-            {
-                Path = $"{scopeDir}/test.txt",
-                Content = "authorized test file content"
-            };
-            var writeOkResp = await scopedClient.PostAsync("/api/Files/Content", TestServerFixture.Json(JsonSerializer.Serialize(writeOkReq)));
-            Assert.Equal(HttpStatusCode.OK, writeOkResp.StatusCode);
+            var writeForbiddenReq = new { Path = $"{outsideDir}/hack.txt", Content = "malicious attempt" };
+            Assert.Equal(HttpStatusCode.Forbidden, (await scopedClient.PostAsync("/api/Files/Content", TestServerFixture.Json(JsonSerializer.Serialize(writeForbiddenReq)))).StatusCode);
 
-            var writeForbiddenReq = new
-            {
-                Path = $"{outsideDir}/hack.txt",
-                Content = "malicious attempt"
-            };
-            var writeForbiddenResp = await scopedClient.PostAsync("/api/Files/Content", TestServerFixture.Json(JsonSerializer.Serialize(writeForbiddenReq)));
-            Assert.Equal(HttpStatusCode.Forbidden, writeForbiddenResp.StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await scopedClient.GetAsync($"/api/Files/Content?path={Uri.EscapeDataString(outsideDir + "/secret.txt")}")).StatusCode);
 
-            // 4. 读取外部文件拒绝 (403)
-            var readForbiddenResp = await scopedClient.GetAsync($"/api/Files/Content?path={Uri.EscapeDataString(outsideDir + "/secret.txt")}");
-            Assert.Equal(HttpStatusCode.Forbidden, readForbiddenResp.StatusCode);
-
-            // 5. 终端会话创建：指定外部路径拒绝 (403)
-            var termOutsideReq = new LinuxWebTool.Contracts.Features.Terminal.Contracts.TerminalSessionCreateRequest(
-                WorkingDirectory: outsideDir);
+            var termOutsideReq = new LinuxWebTool.Contracts.Features.Terminal.Contracts.TerminalSessionCreateRequest(WorkingDirectory: outsideDir);
             var termOutsideJson = JsonSerializer.Serialize(termOutsideReq, AppJsonSerializerContext.Default.TerminalSessionCreateRequest);
-            var termOutsideResp = await scopedClient.PostAsync("/api/Terminal/Sessions", TestServerFixture.Json(termOutsideJson));
-            Assert.Equal(HttpStatusCode.Forbidden, termOutsideResp.StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await scopedClient.PostAsync("/api/Terminal/Sessions", TestServerFixture.Json(termOutsideJson))).StatusCode);
 
-            // 6. 终端会话创建：指定工作区路径允许
-            var termInsideReq = new LinuxWebTool.Contracts.Features.Terminal.Contracts.TerminalSessionCreateRequest(
-                WorkingDirectory: scopeDir);
+            var termInsideReq = new LinuxWebTool.Contracts.Features.Terminal.Contracts.TerminalSessionCreateRequest(WorkingDirectory: scopeDir);
             var termInsideJson = JsonSerializer.Serialize(termInsideReq, AppJsonSerializerContext.Default.TerminalSessionCreateRequest);
-            var termInsideResp = await scopedClient.PostAsync("/api/Terminal/Sessions", TestServerFixture.Json(termInsideJson));
-            Assert.Equal(HttpStatusCode.OK, termInsideResp.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await scopedClient.PostAsync("/api/Terminal/Sessions", TestServerFixture.Json(termInsideJson))).StatusCode);
         }
         finally
         {
@@ -442,18 +367,11 @@ public sealed class ApiKeyFunctionalTests
     {
         var adminClient = await TestServerFixture.CreateAdminClientAsync();
 
-        // 1. 创建源 Key，配置自定义权限和主机范围
         var sourcePayload = new CreateApiKeyRequest(
             Name: "Master Agent Key",
-            AllowApi: true,
-            AllowMcp: true,
-            AllowTerminal: true,
-            AllowSchedules: true,
-            AllowFiles: true,
-            AllowTranscode: false,
-            AllowGateway: false,
-            AllowRemoteHosts: true,
-            AllowedHostIds: "[\"host-1\",\"host-2\"]");
+            Scopes: [ApiScopes.ApiAccess, ApiScopes.McpInvoke, ApiScopes.TerminalExec, ApiScopes.SchedulesManage, ApiScopes.FilesAccess, ApiScopes.RemoteHostsAccess],
+            AllowedHostIds: "[\"host-1\",\"host-2\"]",
+            AllowedTools: ["*"]);
 
         var sourceJson = JsonSerializer.Serialize(sourcePayload, AppJsonSerializerContext.Default.CreateApiKeyRequest);
         var sourceResp = await adminClient.PostAsync("/api/ApiKeys", TestServerFixture.Json(sourceJson));
@@ -463,7 +381,6 @@ public sealed class ApiKeyFunctionalTests
         var sourceId = sourceDoc.RootElement.GetProperty("id").GetString()!;
         var sourcePrefix = sourceDoc.RootElement.GetProperty("keyPrefix").GetString()!;
 
-        // 2. 调用克隆接口（无 Body 默认克隆为 副本）
         var cloneResp = await adminClient.PostAsync($"/api/ApiKeys/{sourceId}/Clone", null);
         Assert.Equal(HttpStatusCode.OK, cloneResp.StatusCode);
 
@@ -472,19 +389,18 @@ public sealed class ApiKeyFunctionalTests
         var cloneName = cloneDoc.RootElement.GetProperty("name").GetString()!;
         var cloneRawKey = cloneDoc.RootElement.GetProperty("rawKey").GetString()!;
         var clonePrefix = cloneDoc.RootElement.GetProperty("keyPrefix").GetString()!;
+        var clonedScopes = cloneDoc.RootElement.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()!).ToList();
 
-        // 3. 验证克隆生成的属性
         Assert.NotEqual(sourceId, cloneId);
         Assert.NotEqual(sourcePrefix, clonePrefix);
         Assert.Equal("Master Agent Key - 副本", cloneName);
         Assert.StartsWith("lwt_live_", cloneRawKey);
-        Assert.True(cloneDoc.RootElement.GetProperty("allowApi").GetBoolean());
-        Assert.True(cloneDoc.RootElement.GetProperty("allowMcp").GetBoolean());
-        Assert.True(cloneDoc.RootElement.GetProperty("allowTerminal").GetBoolean());
-        Assert.True(cloneDoc.RootElement.GetProperty("allowRemoteHosts").GetBoolean());
+        Assert.Contains(ApiScopes.ApiAccess, clonedScopes);
+        Assert.Contains(ApiScopes.McpInvoke, clonedScopes);
+        Assert.Contains(ApiScopes.TerminalExec, clonedScopes);
+        Assert.Contains(ApiScopes.RemoteHostsAccess, clonedScopes);
         Assert.Equal("[\"host-1\",\"host-2\"]", cloneDoc.RootElement.GetProperty("allowedHostIds").GetString());
 
-        // 4. 调用克隆接口（带自定义名称 Body）
         var customClonePayload = new CloneApiKeyRequest("Cloned Custom Worker");
         var customCloneJson = JsonSerializer.Serialize(customClonePayload, AppJsonSerializerContext.Default.CloneApiKeyRequest);
         var customResp = await adminClient.PostAsync($"/api/ApiKeys/{sourceId}/Clone", TestServerFixture.Json(customCloneJson));
@@ -492,9 +408,9 @@ public sealed class ApiKeyFunctionalTests
 
         using var customDoc = JsonDocument.Parse(await customResp.Content.ReadAsStringAsync());
         Assert.Equal("Cloned Custom Worker", customDoc.RootElement.GetProperty("name").GetString());
-        Assert.True(customDoc.RootElement.GetProperty("allowRemoteHosts").GetBoolean());
+        var customScopes = customDoc.RootElement.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()!).ToList();
+        Assert.Contains(ApiScopes.RemoteHostsAccess, customScopes);
 
-        // 5. 清理测试产生的密钥
         await adminClient.DeleteAsync($"/api/ApiKeys/{sourceId}");
         await adminClient.DeleteAsync($"/api/ApiKeys/{cloneId}");
         await adminClient.DeleteAsync($"/api/ApiKeys/{customDoc.RootElement.GetProperty("id").GetString()}");

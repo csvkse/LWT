@@ -114,8 +114,7 @@ public sealed class McpTwoLevelTreeAndDispatchUnitTests : IDisposable
         {
             Id = "key-1",
             Name = "Granular Key",
-            AllowMcp = true,
-            AllowTerminal = true,
+            Scopes = "[\"mcp:invoke\",\"terminal:exec\"]",
             AllowedTools = "[\"command_run\"]"
         };
         var respGranular = await engine.HandleRequestAsync(listReq, callerKey: granularKey, httpContext);
@@ -129,14 +128,25 @@ public sealed class McpTwoLevelTreeAndDispatchUnitTests : IDisposable
         {
             Id = "key-2",
             Name = "Disabled Key",
-            AllowMcp = true,
-            AllowTerminal = false,
+            Scopes = "[\"mcp:invoke\"]",
             AllowedTools = "[\"command_run\"]"
         };
         var respDisabled = await engine.HandleRequestAsync(listReq, callerKey: disabledKey, httpContext);
         Assert.Null(respDisabled.Error);
         var emptyTools = respDisabled.Result!.Value.GetProperty("tools");
         Assert.Equal(0, emptyTools.GetArrayLength());
+
+        // 4. Fail-Closed 校验：AllowedTools = [] 时必须返回 0 个工具
+        var failClosedKey = new ApiKeyEntity
+        {
+            Id = "key-3",
+            Name = "FailClosed Key",
+            Scopes = "[\"mcp:invoke\",\"terminal:exec\"]",
+            AllowedTools = "[]"
+        };
+        var respFailClosed = await engine.HandleRequestAsync(listReq, callerKey: failClosedKey, httpContext);
+        Assert.Null(respFailClosed.Error);
+        Assert.Equal(0, respFailClosed.Result!.Value.GetProperty("tools").GetArrayLength());
     }
 
     [Fact]
@@ -153,8 +163,7 @@ public sealed class McpTwoLevelTreeAndDispatchUnitTests : IDisposable
         {
             Id = "key-1",
             Name = "Runner Only",
-            AllowMcp = true,
-            AllowTerminal = true,
+            Scopes = "[\"mcp:invoke\",\"terminal:exec\"]",
             AllowedTools = "[\"command_run\"]"
         };
 
@@ -257,6 +266,36 @@ public sealed class McpTwoLevelTreeAndDispatchUnitTests : IDisposable
         Assert.Equal("MCP定时清理任务", getJson.GetProperty("name").GetString());
         Assert.Equal("0 0 * * *", getJson.GetProperty("cron").GetString());
         Assert.True(getJson.GetProperty("enabled").GetBoolean());
+    }
+
+    [Fact]
+    public void McpRpcRequest_Id_SupportsNumberStringNull_AndPreservesType()
+    {
+        var opts = LinuxWebTool.WebHost.Composition.AppJsonSerializerContext.Default.Options;
+
+        var numReq = JsonSerializer.Deserialize<McpRpcRequest>("""{"jsonrpc":"2.0","id":42,"method":"ping"}""", opts);
+        Assert.NotNull(numReq);
+        Assert.Equal("42", numReq.Id?.RawNumber);
+        Assert.Null(numReq.Id?.StringValue);
+        var numRespJson = JsonSerializer.Serialize(new McpRpcResponse("2.0", numReq.Id, null, null), opts);
+        Assert.Contains("\"id\":42", numRespJson);
+
+        var strReq = JsonSerializer.Deserialize<McpRpcRequest>("""{"jsonrpc":"2.0","id":"abc-1","method":"ping"}""", opts);
+        Assert.NotNull(strReq);
+        Assert.Equal("abc-1", strReq.Id?.StringValue);
+        var strRespJson = JsonSerializer.Serialize(new McpRpcResponse("2.0", strReq.Id, null, null), opts);
+        Assert.Contains("\"id\":\"abc-1\"", strRespJson);
+
+        var nullReq = JsonSerializer.Deserialize<McpRpcRequest>("""{"jsonrpc":"2.0","id":null,"method":"ping"}""", opts);
+        Assert.NotNull(nullReq);
+        Assert.True(nullReq.Id is null || nullReq.Id.Value.IsNull);
+
+        var omittedReq = JsonSerializer.Deserialize<McpRpcRequest>("""{"jsonrpc":"2.0","method":"notifications/initialized"}""", opts);
+        Assert.NotNull(omittedReq);
+        Assert.Null(omittedReq.Id);
+
+        Assert.Throws<JsonException>(() =>
+            JsonSerializer.Deserialize<McpRpcRequest>("""{"jsonrpc":"2.0","id":true,"method":"ping"}""", opts));
     }
 
     private sealed class DummyScheduleManager : IScheduleManager

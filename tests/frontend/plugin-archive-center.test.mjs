@@ -187,7 +187,7 @@ async function loadPrefsStore({ initialStorage = {}, server, broadcastHub = null
         },
       },
     },
-    './auth.js': { auth: { token: 'test-token' } },
+    './auth.js': { auth: { authenticated: true } },
     './shortcuts.js': { applyShortcutsFromUiPrefs: () => false },
     '../utils/syncBridge.js': bridgeModule,
   };

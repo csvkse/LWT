@@ -242,8 +242,8 @@ test('WT-06: persistent iframe host is mounted outside RouterView/KeepAlive and 
   assert.match(hostSource, /data-assistant-fab="true"/);
   assert.match(hostSource, /postPluginEnvToFrame|usePluginIframeBridge/);
   assert.doesNotMatch(hostSource, /window\.addEventListener\s*\(\s*['"]message['"]/);
-  assert.match(hostSource, /clearOnAuthChange\(/, 'token change must clear kept-alive entries');
-  assert.match(hostSource, /watch\(\(\) => auth\.token/);
+  assert.match(hostSource, /clearOnAuthChange\(/, 'auth state change must clear kept-alive entries');
+  assert.match(hostSource, /watch\(\(\) => auth\.authenticated/);
 
   const css = await readFile(new URL('design-system/components.css', appRoot), 'utf8');
   const frameCss = css.slice(css.indexOf('.workbench-frame-host'), css.indexOf('.workspace-tray-overlay'));
