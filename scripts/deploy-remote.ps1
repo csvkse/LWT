@@ -309,7 +309,11 @@ $tempKeyPath = [System.IO.Path]::GetTempFileName()
 try {
     $cleanKey = $sshKeyContent.Replace("\n", "`n").Trim()
     [System.IO.File]::WriteAllText($tempKeyPath, ($cleanKey + "`n"), [System.Text.Encoding]::ASCII)
-    & icacls.exe $tempKeyPath /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+        & icacls.exe $tempKeyPath /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+    } else {
+        & chmod 600 $tempKeyPath
+    }
 
     function Clean-SshOutput($val) {
         if ($null -eq $val) { return "" }

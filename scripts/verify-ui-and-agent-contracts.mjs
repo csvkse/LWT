@@ -894,6 +894,20 @@ function verifyRepoWidePluginGates() {
     !acceptCasesTxt.includes('/app/data/plugins/agents-hub/state'),
     'acceptance-cases.json 仍包含错误路径 /app/data/plugins/agents-hub/state（应为 /app/data/plugins_data/volumes/agents-hub/state）',
   );
+
+  // G12: Guard against duplicate case IDs in acceptance-cases.json (breaks accept-live.ps1).
+  const parsedCases = JSON.parse(acceptCasesTxt).cases || [];
+  const seenIds = new Set();
+  const dupIds = [];
+  for (const c of parsedCases) {
+    if (seenIds.has(c.id)) dupIds.push(c.id);
+    else seenIds.add(c.id);
+  }
+  check(
+    'G12 acceptance-cases.json 所有用例 ID 唯一（防 accept-live.ps1 启动失败）',
+    dupIds.length === 0,
+    `acceptance-cases.json 存在重复用例 ID: ${dupIds.join(', ')}`,
+  );
 }
 
 verifyPopoverPersistence();

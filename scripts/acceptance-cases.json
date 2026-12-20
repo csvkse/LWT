@@ -650,7 +650,7 @@
       "cleanup": []
     },
     {
-      "id": "ACC-05",
+      "id": "ACC-REC-01",
       "module": "plugins.agents-hub.reconcile",
       "title": "agents-hub 多 Agent 镜像对账接口幂等返回 ok=true",
       "runner": "http-probe",
@@ -660,6 +660,7 @@
           "name": "调用 POST /plugins/agents-hub/providers/reconcile",
           "method": "POST",
           "path": "/plugins/agents-hub/providers/reconcile",
+          "auth": true,
           "expectStatus": 200,
           "expectJsonContains": {
             "ok": true
@@ -669,7 +670,7 @@
       "cleanup": []
     },
     {
-      "id": "ACC-06",
+      "id": "ACC-ENV-01",
       "module": "plugins.agents-env-drift",
       "title": "运行中 Orca/Paseo 及子 daemon 环境变量一致且线上配置无测试夹具残留",
       "runner": "container-check",
@@ -737,6 +738,82 @@
         "备份 agents-hub 状态目录与受影响规范配置（目录 700 / 文件 600，不放入共享工作区或仓库），确认无 pending 记录后在 ProdForDev 节点 70 执行插件热更新脚本（deploy-remote.ps1 -Mode Official -ProdForDev -Node 70 -HotUpdatePlugin agents-hub），确认容器无重启且账号区可用。",
         "演练回退到上一稳定版本插件或镜像：确认旧版本忽略 accounts.json/account-snapshots 且原 CLI 官方登录态正常；重新回到新版本后账号列表与快照状态一致、Providers 激活/停用与漂移保护回归通过。",
         "全程不修改生产 5270，报告仅记录脱敏结果，不保存真实凭据、账号邮箱、令牌或完整配置文件。"
+      ]
+    },
+    {
+      "id": "NTF-01",
+      "module": "plugins.notify-center.e2ee",
+      "title": "notify-center 仅暴露标准 RFC 7516 JWE 方案（p2c=100,000）且线上前端资源不含历史兼容代码",
+      "runner": "http-probe",
+      "requiresPlugin": "notify-center",
+      "steps": [
+        {
+          "name": "负例：未认证访问 /plugins/notify-center/api/v1/e2ee/schemes 返回 401",
+          "method": "GET",
+          "path": "/plugins/notify-center/api/v1/e2ee/schemes",
+          "auth": false,
+          "expectStatus": 401
+        },
+        {
+          "name": "GET /plugins/notify-center/api/v1/e2ee/schemes 仅返回 3 个标准 JWE 方案",
+          "method": "GET",
+          "path": "/plugins/notify-center/api/v1/e2ee/schemes",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "jwe-ecdh-p256",
+            "jwe-pbes2",
+            "jwe-a256kw",
+            "p2c=100,000"
+          ],
+          "expectNotContains": "aes-256-gcm-v1"
+        },
+        {
+          "name": "GET /plugins/notify-center/notifyE2ee.js 包含 p2c=100_000/120_000 与 setKeyManagementParameters",
+          "method": "GET",
+          "path": "/plugins/notify-center/notifyE2ee.js",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "DEFAULT_PBES2_ITERATIONS = 100_000",
+            "MAX_PBES2_ITERATIONS = 120_000",
+            "setKeyManagementParameters"
+          ],
+          "expectNotContains": "mte2ee_scope"
+        },
+        {
+          "name": "GET /plugins/notify-center/ 嵌入 UI 页面返回 200 且下拉选项为 p2c=100,000",
+          "method": "GET",
+          "path": "/plugins/notify-center/",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "jwe-ecdh-p256",
+            "jwe-pbes2",
+            "jwe-a256kw",
+            "p2c=100,000"
+          ],
+          "expectNotContains": "600,000"
+        },
+        {
+          "name": "GET /plugins/notify-center/api/v1/channels 返回 200",
+          "method": "GET",
+          "path": "/plugins/notify-center/api/v1/channels",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContains": "items"
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "NTF-02",
+      "module": "ui.notify-center-e2ee",
+      "title": "notify-center 端到端加密下拉项与跨端 JWE 解密真机交互验收",
+      "runner": "ui-guided",
+      "instructions": [
+        "打开 /plugins/notify-center/，确认渠道配置与发送测试中的加密方案下拉仅包含 jwe-ecdh-p256 / jwe-pbes2 (p2c=100,000) / jwe-a256kw，不含任何 aes-256-gcm-v1 / 600,000 文案。",
+        "使用测试口令导入一条来自 MobileTool 或自选DNS 的 jwe-pbes2 (p2c=100,000, jwe_scope=both) 密文通知，确认本地解密标题与正文一致且 Console 无未捕获错误。"
       ]
     },
     {

@@ -140,7 +140,11 @@ function New-TempSshKey([string]$content) {
     $p = [System.IO.Path]::GetTempFileName()
     $cleanKey = $content.Replace("\n", "`n").Trim()
     [System.IO.File]::WriteAllText($p, ($cleanKey + "`n"), [System.Text.Encoding]::ASCII)
-    & icacls.exe $p /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+        & icacls.exe $p /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+    } else {
+        & chmod 600 $p
+    }
     return $p
 }
 
