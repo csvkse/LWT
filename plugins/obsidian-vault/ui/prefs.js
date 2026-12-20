@@ -1,3 +1,5 @@
+import { apiUrl, withAuthQuery } from './runtime.js';
+
 // 后端 preferences.json 持久化客户端：localStorage 乐观缓存 + 防抖深度 PATCH 合并 + 安全默认值归一化。
 
 const LS_KEY = 'obs_vault_prefs_v1';
@@ -113,7 +115,7 @@ export function createPrefsStore({ api }) {
   window.addEventListener('beforeunload', () => {
     if (Object.keys(pendingPatch).length && navigator.sendBeacon) {
       const blob = new Blob([JSON.stringify(pendingPatch)], { type: 'application/json' });
-      navigator.sendBeacon('./api/v1/preferences', blob);
+      navigator.sendBeacon(withAuthQuery(apiUrl('preferences')), blob);
     }
   });
 

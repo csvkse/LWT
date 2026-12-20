@@ -11,6 +11,7 @@ import { createFindbarController } from './findbar.js';
 import { showContextMenu } from './contextMenu.js';
 import { createViewportController } from './viewport.js';
 import { createDrawerController } from './drawer.js';
+import { AUTH_TOKEN, apiUrl, mcpUrl, rewriteAssetUrl, withAuthQuery } from './runtime.js';
 
 const ICO = {
   folder: '<svg class="tree-ico folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
@@ -20,12 +21,12 @@ const ICO = {
 };
 
 const $ = (id) => document.getElementById(id);
-const apiUrl = (p) => `./api/v1/${p.replace(/^\//, '')}`;
 
 async function api(path, opts = {}) {
+  const authHeader = AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {};
   const res = await fetch(apiUrl(path), {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    headers: { 'Content-Type': 'application/json', ...authHeader, ...(opts.headers || {}) },
     ...opts,
   });
   if (res.status === 409) {
@@ -35,8 +36,13 @@ async function api(path, opts = {}) {
     err.conflict = data;
     throw err;
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { /* non-JSON body */ }
+  if (!res.ok) {
+    const detail = data.error || data.message || (text && text.length < 180 ? text.trim() : '');
+    throw new Error(detail ? `${detail} (HTTP ${res.status})` : `请求失败 (HTTP ${res.status})`);
+  }
   return data;
 }
 
@@ -80,6 +86,8 @@ let splitters = null;
 let viewportCtrl = null;
 let drawerCtrl = null;
 let pendingFindQuery = '';
+let indexPollTimer = null;
+let refreshAfterIndexInFlight = false;
 let outlineCtrl = null;
 let tabsCtrl = null;
 let findbar = null;
@@ -175,9 +183,102 @@ function setRightTab(tab, allowCollapse = false) {
   applySidebars();
 }
 
+function describeIndexing(v) {
+  if (!v?.indexing) return '';
+  if (v.indexPhase === 'parsing' && v.indexTotal > 0) {
+    return `正在解析 ${v.indexScanned || 0} / ${v.indexTotal} 篇`;
+  }
+  if (v.indexPhase === 'linking') return '正在构建双链与标签索引…';
+  if (v.indexTotal > 0) return `正在扫描目录（已发现 ${v.indexTotal} 篇）`;
+  return '正在扫描目录结构…';
+}
+
 function formatVaultLabel(v) {
   const ro = v.readOnly && !/(只读|readonly)/i.test(v.name || '') ? ' [只读]' : '';
-  return `${v.name} (${v.indexing ? '索引中…' : v.noteCount})${ro}`;
+  if (v.indexing) {
+    const prog = v.indexPhase === 'parsing' && v.indexTotal > 0 ? `${v.indexScanned || 0}/${v.indexTotal}` : '索引中…';
+    return `${v.name} (${prog})${ro}`;
+  }
+  return `${v.name} (${v.noteCount})${ro}`;
+}
+
+function syncVaultSelectLabels() {
+  for (const s of [$('vault-select'), $('mobile-vault-select')]) {
+    if (!s) continue;
+    for (const opt of s.options) {
+      const v = state.vaults.find((x) => x.id === opt.value);
+      if (v) opt.textContent = formatVaultLabel(v);
+    }
+  }
+}
+
+function stopIndexingPoll() {
+  if (indexPollTimer) {
+    clearTimeout(indexPollTimer);
+    indexPollTimer = null;
+  }
+}
+
+async function refreshVaultDataAfterIndex(notify = true) {
+  if (refreshAfterIndexInFlight || !state.activeVaultId) return;
+  refreshAfterIndexInFlight = true;
+  try {
+    const data = await api('vaults');
+    state.vaults = data.vaults || [];
+    syncVaultSelectLabels();
+    const cur = state.vaults.find((x) => x.id === state.activeVaultId);
+    if (cur?.indexing) {
+      renderTree();
+      scheduleIndexingPoll();
+      return;
+    }
+    stopIndexingPoll();
+    await Promise.all([loadTree(), loadTags(), loadBookmarks(), loadWikilinks()]);
+    const curTab = tabsCtrl.getActive();
+    if (curTab?.type === 'folder') {
+      await renderFolderView(curTab.path, $('folder-view').scrollTop);
+    } else if (curTab?.type === 'note' && state.activeNote) {
+      await renderNoteView(state.activeNote.path, curTab);
+    }
+    setStatus('索引就绪', 'saved');
+    if (notify && cur) toast(`索引完成（共 ${cur.noteCount} 篇笔记）`);
+  } catch {
+    scheduleIndexingPoll();
+  } finally {
+    refreshAfterIndexInFlight = false;
+  }
+}
+
+function scheduleIndexingPoll() {
+  stopIndexingPoll();
+  if (!state.activeVaultId) return;
+  const activeV = state.vaults.find((x) => x.id === state.activeVaultId);
+  if (!activeV?.indexing) return;
+  indexPollTimer = setTimeout(async () => {
+    try {
+      const data = await api('vaults');
+      state.vaults = data.vaults || [];
+      syncVaultSelectLabels();
+      const cur = state.vaults.find((x) => x.id === state.activeVaultId);
+      if (cur?.indexing) {
+        updateIndexingBanner(cur);
+        if (!state.tree.length) renderTree();
+        scheduleIndexingPoll();
+      } else {
+        await refreshVaultDataAfterIndex(true);
+      }
+    } catch {
+      scheduleIndexingPoll();
+    }
+  }, 1200);
+}
+
+function updateIndexingBanner(v) {
+  const banner = document.getElementById('folder-indexing-banner');
+  if (!banner) return;
+  if (!v?.indexing) { banner.remove(); return; }
+  const pct = v.indexTotal > 0 ? Math.min(100, Math.round(((v.indexScanned || 0) / v.indexTotal) * 100)) : 0;
+  banner.innerHTML = `<span class="obs-spinner"></span><div class="flex-1 min-w-0"><div>${escapeHtml(describeIndexing(v))}</div>${v.indexTotal > 0 ? `<div class="indexing-bar mt-1"><span style="width:${pct}%"></span></div>` : ''}</div><span class="muted text-xs">完成后自动刷新</span>`;
 }
 
 function syncMobileHeader() {
@@ -356,7 +457,7 @@ async function init() {
 
   try { state.settings = await api('settings'); } catch { /* ignore */ }
   await refreshVaults();
-  $('mcp-endpoint-url').textContent = new URL('./mcp', window.location.href).href;
+  $('mcp-endpoint-url').textContent = mcpUrl();
 }
 
 async function copyText(text) {
@@ -422,6 +523,8 @@ async function activateVault(id) {
 
   connectSSE(id);
   await Promise.all([loadTree(), loadTags(), loadBookmarks(), loadWikilinks()]);
+  if (v?.indexing) scheduleIndexingPoll();
+  else stopIndexingPoll();
 
   const restoredTab = tabsCtrl.restore(vp);
   if (restoredTab) {
@@ -436,23 +539,13 @@ function connectSSE(vaultId) {
   if (state.sse) { state.sse.close(); state.sse = null; }
   if (!vaultId) return;
   try {
-    const es = new EventSource(apiUrl(`events?vault=${encodeURIComponent(vaultId)}`));
+    const es = new EventSource(withAuthQuery(apiUrl(`events?vault=${encodeURIComponent(vaultId)}`)));
     es.addEventListener('vault', async (e) => {
       try {
         const ev = JSON.parse(e.data);
         if (ev.type === 'reindexed') {
-          const data = await api('vaults');
-          state.vaults = data.vaults || [];
-          const sel = $('vault-select');
-          const mSel = $('mobile-vault-select');
-          for (const s of [sel, mSel]) {
-            if (!s) continue;
-            for (const opt of s.options) {
-              const v = state.vaults.find((x) => x.id === opt.value);
-              if (v) opt.textContent = formatVaultLabel(v);
-            }
-          }
-          setStatus('索引就绪', 'saved');
+          await refreshVaultDataAfterIndex(true);
+          return;
         }
         await Promise.all([loadTree(), loadTags(), loadWikilinks()]);
         const curTab = tabsCtrl.getActive();
@@ -464,6 +557,10 @@ function connectSSE(vaultId) {
         }
       } catch { /* ignore */ }
     });
+    es.onerror = () => {
+      const cur = state.vaults.find((x) => x.id === state.activeVaultId);
+      if (cur?.indexing) scheduleIndexingPoll();
+    };
     state.sse = es;
   } catch { /* ignore */ }
 }
@@ -577,6 +674,12 @@ function renderTree() {
   const desc = layout().treeSort === 'name-desc';
   const vault = state.vaults.find((v) => v.id === state.activeVaultId);
   const ro = Boolean(vault?.readOnly);
+
+  if ((!state.tree || !state.tree.length) && vault?.indexing) {
+    const pct = vault.indexTotal > 0 ? Math.min(100, Math.round(((vault.indexScanned || 0) / vault.indexTotal) * 100)) : 0;
+    host.innerHTML = `<div class="indexing-card"><div class="indexing-card-head"><span class="obs-spinner"></span><span>正在后台索引笔记库</span></div><div class="muted">${escapeHtml(describeIndexing(vault))}</div>${vault.indexTotal > 0 ? `<div class="indexing-bar"><span style="width:${pct}%"></span></div>` : ''}</div>`;
+    return;
+  }
 
   const sortKids = (arr) => [...(arr || [])].sort((a, b) => {
     if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
@@ -754,6 +857,17 @@ async function renderFolderView(folderRel, restoreScroll = 0) {
       fnSec.classList.add('hidden');
     }
 
+    const activeV = state.vaults.find((x) => x.id === state.activeVaultId);
+    const oldBanner = document.getElementById('folder-indexing-banner');
+    if (oldBanner) oldBanner.remove();
+    if (activeV?.indexing && ov.totalNotes === 0) {
+      const b = document.createElement('div');
+      b.id = 'folder-indexing-banner';
+      b.className = 'indexing-banner';
+      $('folder-view').prepend(b);
+      updateIndexingBanner(activeV);
+    }
+
     const visibleSubfolders = layout().hideDotDirs
       ? ov.subfolders.filter((s) => !s.name.startsWith('.'))
       : ov.subfolders;
@@ -763,9 +877,11 @@ async function renderFolderView(folderRel, restoreScroll = 0) {
     for (const s of visibleSubfolders) {
       const card = document.createElement('div');
       card.className = 'item-card';
+      const countText = activeV?.indexing && s.noteCount === 0 ? '索引中…' : `${s.noteCount} 篇笔记`;
+      const timeText = formatTime(s.modifiedAt);
       card.innerHTML = `<div class="item-card-title">${ICO.folder} ${escapeHtml(s.name)}${s.folderNotePath ? ' <span class="tree-badge">FN</span>' : ''}</div>`
         + (s.excerpt ? `<div class="item-card-excerpt">${escapeHtml(s.excerpt)}</div>` : '')
-        + `<div class="item-card-meta"><span>${s.noteCount} 篇笔记</span><span>${formatTime(s.modifiedAt)}</span></div>`;
+        + `<div class="item-card-meta"><span>${countText}</span><span>${timeText}</span></div>`;
       card.addEventListener('click', (e) => {
         state.expanded.add(s.path);
         persistExpanded();
@@ -901,7 +1017,7 @@ function ensureEditor(note, docText) {
       },
       onSave: () => saveCurrentNote(),
       onOpenLink: (target) => navigateWikilink(target),
-      resolveAssetUrl: (target) => `./api/v1/asset?vault=${encodeURIComponent(state.activeVaultId)}&path=${encodeURIComponent(target)}&resolve=1&source=${encodeURIComponent(state.activeNote?.path || '')}`,
+      resolveAssetUrl: (target) => withAuthQuery(apiUrl(`asset?vault=${encodeURIComponent(state.activeVaultId)}&path=${encodeURIComponent(target)}&resolve=1&source=${encodeURIComponent(state.activeNote?.path || '')}`)),
       getWikilinkCandidates: () => state.wikilinks,
     });
   } else {
@@ -1048,6 +1164,9 @@ function jumpToHeading(h) {
 
 function bindMarkdownLinks(container) {
   container.querySelectorAll('img').forEach((img) => {
+    const rawSrc = img.getAttribute('src') || '';
+    const nextSrc = rewriteAssetUrl(rawSrc);
+    if (nextSrc && nextSrc !== rawSrc) img.setAttribute('src', nextSrc);
     img.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1067,7 +1186,7 @@ function bindMarkdownLinks(container) {
 }
 
 function openMediaByTarget(clean) {
-  const src = `./api/v1/asset?vault=${encodeURIComponent(state.activeVaultId)}&path=${encodeURIComponent(clean)}&resolve=1&source=${encodeURIComponent(state.activeNote?.path || '')}`;
+  const src = withAuthQuery(apiUrl(`asset?vault=${encodeURIComponent(state.activeVaultId)}&path=${encodeURIComponent(clean)}&resolve=1&source=${encodeURIComponent(state.activeNote?.path || '')}`));
   openMediaModal({ modal: $('modal-media'), body: $('media-body'), titleEl: $('media-title'), downloadEl: $('media-download'), src, name: clean.split('/').pop() });
 }
 
@@ -1285,6 +1404,7 @@ function renderQuickSwitcher() {
 
 async function openBrowseModal() { openModal('modal-add-vault'); await browseDir(''); }
 async function browseDir(path) {
+  const list = $('browse-list');
   try {
     const data = await api(`fs/browse?path=${encodeURIComponent(path)}`);
     state.browseCurrent = data.current;
@@ -1299,16 +1419,31 @@ async function browseDir(path) {
       btn.addEventListener('click', () => browseDir(r.path));
       qr.appendChild(btn);
     }
-    const list = $('browse-list');
     list.innerHTML = '';
-    for (const e of data.entries || []) {
+    const entries = data.entries || [];
+    if (!entries.length) {
+      list.innerHTML = '<div class="muted text-xs" style="padding:16px;text-align:center">该目录下无子文件夹（仍可直接点击「添加此目录」挂载当前路径）</div>';
+      return;
+    }
+    for (const e of entries) {
       const row = document.createElement('div');
       row.className = `browse-row ${e.isRestricted ? 'restricted' : ''}`;
-      row.innerHTML = `<span class="row gap-1">${e.hasObsidian ? ICO.vault : ICO.folder} ${escapeHtml(e.name)}</span><span>${e.hasObsidian ? '<span class="badge">Obsidian Vault</span>' : ''}${e.isRestricted ? ' <span class="muted text-xs">受保护</span>' : ''}</span>`;
+      const badges = [
+        e.hasObsidian ? '<span class="badge">Obsidian Vault</span>' : '',
+        e.readOnly ? '<span class="chip-btn" style="color:var(--warn);border-color:rgba(251,191,36,0.4)">只读</span>' : '',
+        e.isRestricted ? '<span class="muted text-xs">受保护</span>' : '',
+      ].filter(Boolean).join(' ');
+      row.innerHTML = `<span class="row gap-1">${e.hasObsidian ? ICO.vault : ICO.folder} ${escapeHtml(e.name)}</span><span class="row gap-1">${badges}</span>`;
       row.addEventListener('click', () => browseDir(e.path));
       list.appendChild(row);
     }
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    if (list) {
+      list.innerHTML = `<div style="padding:16px;color:#fecaca;font-size:12px;line-height:1.6"><div><strong>无法浏览目录</strong></div><div class="muted mt-1">${escapeHtml(e.message)}</div><button type="button" class="btn btn-sm mt-2" id="btn-browse-retry">重试</button></div>`;
+      list.querySelector('#btn-browse-retry')?.addEventListener('click', () => browseDir(path));
+    }
+    toast(e.message, true);
+  }
 }
 
 async function openTrashModal() {
@@ -1417,6 +1552,10 @@ function bindEvents() {
   $('btn-reindex').addEventListener('click', async () => {
     if (!state.activeVaultId) return;
     await api(`vaults/${encodeURIComponent(state.activeVaultId)}/reindex`, { method: 'POST' });
+    const v = state.vaults.find((x) => x.id === state.activeVaultId);
+    if (v) { v.indexing = true; v.indexPhase = 'scanning'; v.indexScanned = 0; v.indexTotal = 0; }
+    syncVaultSelectLabels();
+    scheduleIndexingPoll();
     toast('已启动后台索引刷新');
   });
   $('btn-trash').addEventListener('click', openTrashModal);
@@ -1527,6 +1666,7 @@ function bindEvents() {
   $('task-filter-input').addEventListener('input', () => { clearTimeout(taskTimer); taskTimer = setTimeout(refreshTasks, 160); });
 
   $('btn-browse-go').addEventListener('click', () => browseDir($('browse-path-input').value));
+  $('browse-path-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); browseDir($('browse-path-input').value); } });
   $('btn-browse-up').addEventListener('click', () => { if (state.browseParent) browseDir(state.browseParent); });
   $('btn-confirm-add-vault').addEventListener('click', async () => {
     try {
@@ -1726,9 +1866,9 @@ function escapeHtml(s) {
 }
 
 function formatTime(iso) {
-  if (!iso) return '';
+  if (!iso || String(iso).startsWith('0001-')) return '';
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
+  if (Number.isNaN(d.getTime()) || d.getUTCFullYear() < 1971) return '';
   return `${d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })} ${d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
 }
 

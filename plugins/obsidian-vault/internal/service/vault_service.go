@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -107,6 +108,9 @@ type vaultIndex struct {
 	assetByName  map[string][]string // lowercase filename -> []relPath
 	lastIndexed  time.Time
 	indexing     bool
+	indexPhase   string
+	indexScanned atomic.Int64
+	indexTotal   atomic.Int64
 	indexMu      sync.Mutex
 	watcher      *fsnotify.Watcher
 	stopWatch    chan struct{}
@@ -313,6 +317,11 @@ func (s *VaultService) ListVaults() []model.Vault {
 			copyV.FolderCount = countUniqueFolders(idx.notes)
 			copyV.LastIndexedAt = idx.lastIndexed
 			copyV.Indexing = idx.indexing
+			if idx.indexing {
+				copyV.IndexPhase = idx.indexPhase
+				copyV.IndexScanned = int(idx.indexScanned.Load())
+				copyV.IndexTotal = int(idx.indexTotal.Load())
+			}
 			idx.mu.RUnlock()
 			out = append(out, copyV)
 		} else {
@@ -460,7 +469,10 @@ func (s *VaultService) buildIndex(idx *vaultIndex) error {
 
 	idx.mu.Lock()
 	idx.indexing = true
+	idx.indexPhase = "scanning"
 	idx.vault.Indexing = true
+	idx.indexScanned.Store(0)
+	idx.indexTotal.Store(0)
 	rootPath := idx.vault.RootPath
 	vaultOrder := idx.vault.FolderNoteOrder
 	idx.mu.Unlock()
@@ -468,6 +480,7 @@ func (s *VaultService) buildIndex(idx *vaultIndex) error {
 	defer func() {
 		idx.mu.Lock()
 		idx.indexing = false
+		idx.indexPhase = ""
 		idx.vault.Indexing = false
 		idx.mu.Unlock()
 	}()
@@ -499,11 +512,13 @@ func (s *VaultService) buildIndex(idx *vaultIndex) error {
 		realRoot = rootPath
 	}
 
-	// 第 1 步：遍历收集目录与待读取的 Markdown 任务
+	// 第 1 步：遍历收集目录与待读取的 Markdown 任务（复用 DirEntry.Info，消除 SMB/CIFS 重复 Stat 往返）
 	type mdJob struct {
-		full string
-		rel  string
-		name string
+		full    string
+		rel     string
+		name    string
+		size    int64
+		modTime time.Time
 	}
 	var jobs []mdJob
 
@@ -538,12 +553,27 @@ func (s *VaultService) buildIndex(idx *vaultIndex) error {
 			return nil
 		}
 
-		jobs = append(jobs, mdJob{full: full, rel: rel, name: name})
+		var size int64
+		var modTime time.Time
+		if info, err := d.Info(); err == nil {
+			if info.Size() > 10*1024*1024 {
+				return nil
+			}
+			size = info.Size()
+			modTime = info.ModTime().UTC()
+		}
+		jobs = append(jobs, mdJob{full: full, rel: rel, name: name, size: size, modTime: modTime})
+		idx.indexTotal.Store(int64(len(jobs)))
 		return nil
 	})
 
+	idx.mu.Lock()
+	idx.indexPhase = "parsing"
+	idx.mu.Unlock()
+	idx.indexTotal.Store(int64(len(jobs)))
+
 	// 第 2 步：有界并发读取与解析（显著加速 SMB/CIFS 等网络挂载）
-	const workers = 8
+	const workers = 16
 	jobCh := make(chan mdJob, len(jobs))
 	for _, j := range jobs {
 		jobCh <- j
@@ -561,13 +591,18 @@ func (s *VaultService) buildIndex(idx *vaultIndex) error {
 		go func() {
 			defer wg.Done()
 			for j := range jobCh {
-				info, err := os.Stat(j.full)
-				if err != nil || info.Size() > 10*1024*1024 {
-					continue
-				}
 				rawBytes, err := os.ReadFile(j.full)
 				if err != nil {
+					idx.indexScanned.Add(1)
 					continue
+				}
+				size := j.size
+				modTime := j.modTime
+				if size == 0 || modTime.IsZero() {
+					if info, sErr := os.Stat(j.full); sErr == nil {
+						size = info.Size()
+						modTime = info.ModTime().UTC()
+					}
 				}
 				raw := string(rawBytes)
 				stem := strings.TrimSuffix(j.name, filepath.Ext(j.name))
@@ -591,18 +626,23 @@ func (s *VaultService) buildIndex(idx *vaultIndex) error {
 							Tags:         parsed.Tags,
 							Aliases:      parsed.Aliases,
 							WordCount:    parsed.WordCount,
-							SizeBytes:    info.Size(),
-							ModifiedAt:   info.ModTime().UTC(),
+							SizeBytes:    size,
+							ModifiedAt:   modTime,
 							ETag:         etag,
 							OutlinkCount: len(parsed.Links),
 						},
 					},
 				}
+				idx.indexScanned.Add(1)
 			}
 		}()
 	}
 	wg.Wait()
 	close(resCh)
+
+	idx.mu.Lock()
+	idx.indexPhase = "linking"
+	idx.mu.Unlock()
 
 	for item := range resCh {
 		item.rec.fillSearchFields()
@@ -1975,6 +2015,11 @@ func (s *VaultService) getVaultSnapshot(vaultID string) (model.Vault, error) {
 	copyV.FolderCount = len(idx.folders)
 	copyV.LastIndexedAt = idx.lastIndexed
 	copyV.Indexing = idx.indexing
+	if idx.indexing {
+		copyV.IndexPhase = idx.indexPhase
+		copyV.IndexScanned = int(idx.indexScanned.Load())
+		copyV.IndexTotal = int(idx.indexTotal.Load())
+	}
 	return copyV, nil
 }
 

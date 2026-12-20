@@ -40,6 +40,9 @@ type Vault struct {
 	NoteCount       int            `json:"noteCount"`
 	FolderCount     int            `json:"folderCount"`
 	Indexing        bool           `json:"indexing,omitempty"`
+	IndexPhase      string         `json:"indexPhase,omitempty"` // scanning | parsing | linking
+	IndexScanned    int            `json:"indexScanned,omitempty"`
+	IndexTotal      int            `json:"indexTotal,omitempty"`
 	ObsidianConfig  ObsidianConfig `json:"obsidianConfig"`
 	Available       bool           `json:"available"`
 	Error           string         `json:"error,omitempty"`

@@ -59,6 +59,80 @@ function ensureKatex() {
   return katexReady;
 }
 
+function copyCodeText(text) {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+  }
+  return Promise.resolve(fallbackCopy(text));
+}
+
+function fallbackCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch { /* ignore */ }
+  ta.remove();
+}
+
+function enhanceCodeBlocks(container) {
+  const blocks = Array.from(container.querySelectorAll('pre > code'));
+  const isNarrow = typeof window !== 'undefined' && window.innerWidth < 768;
+  for (const codeEl of blocks) {
+    const pre = codeEl.parentElement;
+    if (!pre || pre.parentElement?.classList.contains('obs-code-card')) continue;
+    if (codeEl.classList.contains('language-mermaid')) continue;
+    const cls = Array.from(codeEl.classList).find((c) => c.startsWith('language-')) || '';
+    const lang = cls ? decodeURIComponent(cls.slice('language-'.length)) : 'text';
+
+    const card = document.createElement('div');
+    card.className = `obs-code-card${isNarrow ? ' is-wrap' : ''}`;
+    card.setAttribute('data-no-drawer-swipe', '1');
+
+    const head = document.createElement('div');
+    head.className = 'obs-code-head';
+    const badge = document.createElement('span');
+    badge.className = 'obs-code-lang';
+    badge.textContent = lang.toUpperCase();
+
+    const actions = document.createElement('div');
+    actions.className = 'obs-code-actions';
+
+    const wrapBtn = document.createElement('button');
+    wrapBtn.type = 'button';
+    wrapBtn.className = `obs-code-copy${isNarrow ? ' active' : ''}`;
+    wrapBtn.textContent = isNarrow ? '换行' : '横滑';
+    wrapBtn.title = '切换代码块自动换行 / 横向滚动';
+    wrapBtn.addEventListener('click', () => {
+      const wrapped = card.classList.toggle('is-wrap');
+      wrapBtn.textContent = wrapped ? '换行' : '横滑';
+      wrapBtn.classList.toggle('active', wrapped);
+    });
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'obs-code-copy';
+    copyBtn.textContent = '复制';
+    copyBtn.addEventListener('click', async () => {
+      await copyCodeText(codeEl.textContent || '');
+      copyBtn.textContent = '已复制';
+      copyBtn.classList.add('copied');
+      setTimeout(() => { copyBtn.textContent = '复制'; copyBtn.classList.remove('copied'); }, 1500);
+    });
+
+    actions.appendChild(wrapBtn);
+    actions.appendChild(copyBtn);
+    head.appendChild(badge);
+    head.appendChild(actions);
+
+    pre.replaceWith(card);
+    card.appendChild(head);
+    card.appendChild(pre);
+  }
+}
+
 let mermaidSeq = 0;
 export async function enhanceRichContent(container) {
   if (!container) return;
@@ -90,6 +164,9 @@ export async function enhanceRichContent(container) {
       }
     } catch { /* keep raw code block */ }
   }
+
+  // 1b. 普通代码块增强：语言徽章 + 一键复制（兼容 HTTP 局域网无 clipboard API 环境）+ 移动端防误触抽屉
+  enhanceCodeBlocks(container);
 
   // 2. 渲染块级 $$...$$ 与行内 $...$ KaTeX 公式（跳过 pre / code 节点）
   const textSample = container.textContent || '';

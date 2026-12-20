@@ -97,3 +97,85 @@ func TestExtractFrontmatterStripsDoubleUtf8Bom(t *testing.T) {
 		t.Fatalf("expected heading lines 6 and 8, got %+v", parsed.Headings)
 	}
 }
+
+func TestCodeBlockEdgeCases(t *testing.T) {
+	raw := strings.Join([]string{
+		"# 代码块回归测试",
+		"",
+		"行内多反引号: ``` ``**MLContext** `DbContext` #inlineFakeTag [[inlineFakeLink]]`` ``` 以及 #真实标签。",
+		"",
+		"嵌套四反引号:",
+		"````markdown",
+		"```python",
+		"#nestedTag",
+		"[[nestedLink]]",
+		"printf(\"%%s\\n\")",
+		"```",
+		"```js",
+		"#stillNested",
+		"````",
+		"",
+		"波浪号围栏:",
+		"~~~bash",
+		"```",
+		"#tildeTag",
+		"echo \"%%VAR%%\"",
+		"~~~",
+		"",
+		"Obsidian 嵌入示例:",
+		"```C#",
+		"![[my_amazing_image.png|Look at my caption!]]",
+		"```",
+		"",
+		"> [!NOTE] 引用内代码",
+		"> ```sql",
+		"> SELECT * FROM t WHERE name LIKE '%%foo%%'; -- #calloutCodeTag",
+		"> ```",
+		"",
+		"    #indentedCodeTag",
+		"    [[indentedCodeLink]]",
+		"",
+		"%%顶部应该被删掉的注释%%",
+	}, "\n")
+
+	parsed := Parse(raw, "fallback")
+	tags := map[string]bool{}
+	for _, tg := range parsed.Tags {
+		tags[tg] = true
+	}
+	if !tags["真实标签"] {
+		t.Fatalf("missing real tag, got %v", parsed.Tags)
+	}
+	for _, bad := range []string{"inlineFakeTag", "nestedTag", "stillNested", "tildeTag", "calloutCodeTag", "indentedCodeTag"} {
+		if tags[bad] {
+			t.Fatalf("fake tag %q leaked from code into tags: %v", bad, parsed.Tags)
+		}
+	}
+	if len(parsed.Links) != 0 {
+		t.Fatalf("expected 0 links (all inside code), got %+v", parsed.Links)
+	}
+
+	out := RenderHTML(raw, RenderOptions{
+		ResolveAsset: func(target string) (string, bool) {
+			return "./api/v1/asset?path=" + target, true
+		},
+	})
+	if strings.Contains(out, "顶部应该被删掉的注释") {
+		t.Fatalf("outside comment leaked: %s", out)
+	}
+	if !strings.Contains(out, "%%s\\n") {
+		t.Fatalf("%% inside fenced code was stripped: %s", out)
+	}
+	if !strings.Contains(out, "%%VAR%%") {
+		t.Fatalf("%% inside tilde fence was stripped: %s", out)
+	}
+	if !strings.Contains(out, "%%foo%%") {
+		t.Fatalf("%% inside callout fence was stripped: %s", out)
+	}
+	if !strings.Contains(out, "![[my_amazing_image.png|Look at my caption!]]") {
+		t.Fatalf("![[embed]] inside code block was rewritten: %s", out)
+	}
+	if !strings.Contains(out, `language-C#`) {
+		t.Fatalf("C# language class missing: %s", out)
+	}
+}

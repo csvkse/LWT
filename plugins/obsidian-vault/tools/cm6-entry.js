@@ -26,6 +26,7 @@ import {
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
   syntaxHighlighting,
+  syntaxTree,
   HighlightStyle,
   indentOnInput,
   bracketMatching,
@@ -162,7 +163,6 @@ function buildLivePreviewDecorations(view, opts) {
     if (from <= to && from >= 0 && to <= doc.length) items.push({ from, to, deco });
   };
 
-  let inFence = false;
   let fmEndLine = 0;
 
   // Frontmatter 检测（兼容 UTF-8 BOM + 仅文档首行 --- 开始）
@@ -194,6 +194,63 @@ function buildLivePreviewDecorations(view, opts) {
     }
   }
 
+  // 使用 CM6 Lezer 语法树精准提取代码块与行内代码范围（100% CommonMark，彻底消灭视口滚动失步、嵌套围栏与多反引号误判）
+  const tree = syntaxTree(view.state);
+  const codeBlockRanges = [];
+  const inlineCodeRanges = [];
+  const codeMarkRanges = [];
+
+  for (const { from, to } of view.visibleRanges) {
+    tree.iterate({
+      from,
+      to,
+      enter(node) {
+        if (node.name === 'FencedCode') {
+          codeBlockRanges.push({ from: node.from, to: node.to, fenced: true });
+          const startLine = doc.lineAt(node.from).number;
+          const endLine = doc.lineAt(Math.max(node.from, node.to)).number;
+          for (let ln = startLine; ln <= endLine; ln++) {
+            const line = doc.line(ln);
+            if (fmEndLine > 0 && ln <= fmEndLine) continue;
+            const isFenceLine = (ln === startLine || ln === endLine) && /^\s*(?:>\s*)*(?:`{3,}|~{3,})/.test(line.text);
+            push(line.from, line.from, Decoration.line({ class: isFenceLine ? 'cm-obs-code-fence' : 'cm-obs-code-line' }));
+          }
+          return false;
+        }
+        if (node.name === 'CodeBlock') {
+          codeBlockRanges.push({ from: node.from, to: node.to, fenced: false });
+          const startLine = doc.lineAt(node.from).number;
+          const endLine = doc.lineAt(Math.max(node.from, node.to)).number;
+          for (let ln = startLine; ln <= endLine; ln++) {
+            const line = doc.line(ln);
+            if (fmEndLine > 0 && ln <= fmEndLine) continue;
+            push(line.from, line.from, Decoration.line({ class: 'cm-obs-code-line' }));
+          }
+          return false;
+        }
+        if (node.name === 'InlineCode') {
+          inlineCodeRanges.push([node.from, node.to]);
+          push(node.from, node.to, Decoration.mark({ class: 'cm-obs-inline-code' }));
+          if (!isSelectionInRange(view.state, node.from, node.to)) {
+            let child = node.node.firstChild;
+            while (child) {
+              if (child.name === 'CodeMark') {
+                codeMarkRanges.push([child.from, child.to]);
+              }
+              child = child.nextSibling;
+            }
+          }
+          return false;
+        }
+      },
+    });
+  }
+  for (const [mf, mt] of codeMarkRanges) {
+    push(mf, mt, Decoration.replace({}));
+  }
+
+  const inCodeBlockLine = (line) => codeBlockRanges.some((r) => line.from >= r.from && line.from <= r.to);
+
   for (const { from, to } of view.visibleRanges) {
     let pos = from;
     while (pos <= to) {
@@ -202,20 +259,10 @@ function buildLivePreviewDecorations(view, opts) {
       pos = line.to + 1;
 
       if (fmEndLine > 0 && ln <= fmEndLine) continue;
+      if (inCodeBlockLine(line)) continue;
+
       const text = line.text;
       const trimmed = text.trim();
-
-      // 围栏代码块
-      if (/^```|^~~~/.test(trimmed)) {
-        inFence = !inFence;
-        push(line.from, line.from, Decoration.line({ class: 'cm-obs-code-fence' }));
-        continue;
-      }
-      if (inFence) {
-        push(line.from, line.from, Decoration.line({ class: 'cm-obs-code-line' }));
-        continue;
-      }
-
       const isActive = activeLines.has(ln);
 
       // 标题 (# ~ ######)
@@ -263,18 +310,17 @@ function buildLivePreviewDecorations(view, opts) {
         }
       }
 
-      // 行内元素（光标行保留原始语法，仅加着色）
+      // 行内元素（自动跳过 Lezer InlineCode 范围，彻底避免行内代码里的 #tag / [[link]] / **bold** 被误渲染）
       const inlinePatterns = [
         { re: /!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, type: 'embed' },
         { re: /\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, type: 'wikilink' },
-        { re: /`([^`\n]+)`/g, type: 'code' },
         { re: /==([^=\n]+)==/g, type: 'highlight' },
         { re: /\*\*([^*\n]+)\*\*/g, type: 'bold' },
         { re: /~~([^~\n]+)~~/g, type: 'strike' },
         { re: /(?:^|[\s(])(#[A-Za-z\u4e00-\u9fa5][A-Za-z0-9_\-/\u4e00-\u9fa5]*)/g, type: 'tag' },
       ];
 
-      const consumed = [];
+      const consumed = inlineCodeRanges.filter(([s, e]) => s < line.to && e > line.from);
       const overlaps = (a, b) => consumed.some(([s, e]) => a < e && b > s);
 
       for (const pat of inlinePatterns) {

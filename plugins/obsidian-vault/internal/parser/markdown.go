@@ -10,6 +10,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	gmhtml "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
@@ -87,7 +88,9 @@ func Parse(raw string, fallbackTitle string) ParsedNote {
 	if len(body) < len(normRaw) {
 		fmLines = strings.Count(normRaw[:len(normRaw)-len(body)], "\n")
 	}
-	cleanBody := reComment.ReplaceAllString(body, "")
+	cleanBody := transformOutsideCodeMD(body, func(seg string) string {
+		return reComment.ReplaceAllString(seg, "")
+	})
 
 	title := fallbackTitle
 	if fm != nil {
@@ -121,9 +124,14 @@ func Parse(raw string, fallbackTitle string) ParsedNote {
 		}
 	}
 
-	// 从正文剥离代码块后再提取标签与双链，避免把代码内容误当成链接/标签
-	stripped := stripCodeBlocks(cleanBody)
-	for _, m := range reTag.FindAllStringSubmatch(stripped, -1) {
+	// 使用 Goldmark AST 提取标题大纲与非代码正文（100% 遵循 CommonMark，规避嵌套围栏/行内多反引号/缩进代码块误判）
+	md := goldmark.New(goldmark.WithExtensions(extension.GFM))
+	bodyBytes := []byte(cleanBody)
+	reader := text.NewReader(bodyBytes)
+	doc := md.Parser().Parse(reader)
+
+	proseText := extractProseTextFromAST(doc, bodyBytes)
+	for _, m := range reTag.FindAllStringSubmatch(proseText, -1) {
 		addTag(m[1])
 	}
 
@@ -145,19 +153,14 @@ func Parse(raw string, fallbackTitle string) ParsedNote {
 			IsEmbed:   isEmbed,
 		})
 	}
-	for _, m := range reWikiEmbed.FindAllStringSubmatch(stripped, -1) {
+	for _, m := range reWikiEmbed.FindAllStringSubmatch(proseText, -1) {
 		addLink(m[1], m[2], true)
 	}
-	noEmbeds := reWikiEmbed.ReplaceAllString(stripped, "")
+	noEmbeds := reWikiEmbed.ReplaceAllString(proseText, "")
 	for _, m := range reWikiLink.FindAllStringSubmatch(noEmbeds, -1) {
 		addLink(m[1], m[2], false)
 	}
 
-	// 使用 Goldmark AST 提取标题大纲（含原始 1-indexed 行号，供 CM6 精确跳转）
-	md := goldmark.New(goldmark.WithExtensions(extension.GFM))
-	bodyBytes := []byte(cleanBody)
-	reader := text.NewReader(bodyBytes)
-	doc := md.Parser().Parse(reader)
 	var headings []model.Heading
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering && n.Kind() == ast.KindHeading {
@@ -185,8 +188,8 @@ func Parse(raw string, fallbackTitle string) ParsedNote {
 		return ast.WalkContinue, nil
 	})
 
-	excerpt := buildExcerpt(cleanBody)
-	wordCount := countWords(cleanBody)
+	excerpt := buildExcerptFromProse(proseText)
+	wordCount := countWordsFromProse(proseText)
 
 	return ParsedNote{
 		Frontmatter: fm,
@@ -207,28 +210,29 @@ type RenderOptions struct {
 	ResolveAsset func(rawTarget string) (src string, exists bool)
 }
 
-// RenderHTML 将 Obsidian Markdown 渲染为安全 HTML（剥离原始 HTML 与危险协议）。
+// RenderHTML 将 Obsidian Markdown 渲染为安全 HTML（剥离原始 HTML 与危险协议，严格保护围栏与行内代码）。
 func RenderHTML(raw string, opts RenderOptions) string {
 	_, body := ExtractFrontmatter(raw)
-	clean := reComment.ReplaceAllString(body, "")
-
-	// 预处理：把 ![[img.png]] 转为安全 Markdown 图片或占位；保留 [[...]] 交由 wikilink 扩展或后处理
-	clean = reWikiEmbed.ReplaceAllStringFunc(clean, func(full string) string {
-		m := reWikiEmbed.FindStringSubmatch(full)
-		if len(m) < 2 {
-			return full
-		}
-		target := strings.TrimSpace(m[1])
-		alt := strings.TrimSpace(m[2])
-		if alt == "" {
-			alt = target
-		}
-		if opts.ResolveAsset != nil && isImageExt(target) {
-			if src, ok := opts.ResolveAsset(target); ok && src != "" {
-				return fmt.Sprintf("![%s](%s)", escapeMDAlt(alt), src)
+	// 仅在代码块与行内代码之外剥离 %%注释%% 与转换 ![[嵌入]]，避免破坏教程/BAT/SQL 中的示例代码
+	clean := transformOutsideCodeMD(body, func(seg string) string {
+		seg = reComment.ReplaceAllString(seg, "")
+		return reWikiEmbed.ReplaceAllStringFunc(seg, func(full string) string {
+			m := reWikiEmbed.FindStringSubmatch(full)
+			if len(m) < 2 {
+				return full
 			}
-		}
-		return fmt.Sprintf("[[%s|%s]]", target, alt)
+			target := strings.TrimSpace(m[1])
+			alt := strings.TrimSpace(m[2])
+			if alt == "" {
+				alt = target
+			}
+			if opts.ResolveAsset != nil && isImageExt(target) {
+				if src, ok := opts.ResolveAsset(target); ok && src != "" {
+					return fmt.Sprintf("![%s](%s)", escapeMDAlt(alt), src)
+				}
+			}
+			return fmt.Sprintf("[[%s|%s]]", target, alt)
+		})
 	})
 
 	resolver := &customWikiResolver{resolve: opts.ResolveLink}
@@ -368,35 +372,178 @@ func extractStringList(v any) []string {
 	}
 }
 
-func stripCodeBlocks(s string) string {
+// extractProseTextFromAST 基于 Goldmark AST 提取排除围栏代码块、缩进代码块与行内代码后的正文文本。
+func extractProseTextFromAST(doc ast.Node, src []byte) string {
+	var b strings.Builder
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		switch n.Kind() {
+		case ast.KindFencedCodeBlock, ast.KindCodeBlock, ast.KindCodeSpan, ast.KindHTMLBlock, ast.KindRawHTML:
+			return ast.WalkSkipChildren, nil
+		case ast.KindText:
+			if entering {
+				tn := n.(*ast.Text)
+				b.Write(tn.Segment.Value(src))
+				if tn.SoftLineBreak() || tn.HardLineBreak() {
+					b.WriteByte('\n')
+				}
+			}
+		case ast.KindParagraph, ast.KindHeading, ast.KindListItem, ast.KindBlockquote, extast.KindTableCell:
+			if !entering {
+				b.WriteByte('\n')
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return b.String()
+}
+
+// transformOutsideCodeMD 按 CommonMark 规则仅对围栏代码块（含引用块内嵌围栏、波浪号与任意长度嵌套围栏）
+// 以及多反引号行内代码之外的片段执行 fn，避免破坏代码内的 %% 或 ![[...]]。
+func transformOutsideCodeMD(s string, fn func(string) string) string {
 	lines := strings.Split(s, "\n")
 	var out []string
-	inFence := false
+	var proseBuf []string
+	flushProse := func() {
+		if len(proseBuf) == 0 {
+			return
+		}
+		transformed := transformOutsideInlineCode(strings.Join(proseBuf, "\n"), fn)
+		out = append(out, transformed)
+		proseBuf = proseBuf[:0]
+	}
+
+	var fenceChar byte
+	fenceLen := 0
+	fenceQuoteDepth := 0
+
 	for _, line := range lines {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			inFence = !inFence
+		quoteDepth, rest := stripBlockquotePrefix(line)
+		markerChar, markerLen, info := parseFenceMarker(rest)
+
+		if fenceChar == 0 {
+			if markerLen >= 3 && (markerChar != '`' || !strings.ContainsRune(info, '`')) {
+				flushProse()
+				fenceChar = markerChar
+				fenceLen = markerLen
+				fenceQuoteDepth = quoteDepth
+				out = append(out, line)
+				continue
+			}
+			proseBuf = append(proseBuf, line)
 			continue
 		}
-		if !inFence {
-			out = append(out, line)
+
+		// 处于围栏内部：只有 quoteDepth 匹配（或未嵌套）、同种字符、长度 >= 开启长度且后随纯空白才闭合
+		out = append(out, line)
+		if quoteDepth >= fenceQuoteDepth && markerChar == fenceChar && markerLen >= fenceLen && strings.TrimSpace(info) == "" {
+			fenceChar = 0
+			fenceLen = 0
+			fenceQuoteDepth = 0
 		}
 	}
+	flushProse()
 	return strings.Join(out, "\n")
 }
 
-func buildExcerpt(body string) string {
-	lines := strings.Split(stripCodeBlocks(body), "\n")
+func stripBlockquotePrefix(line string) (int, string) {
+	depth := 0
+	rest := line
+	for {
+		trimmed := strings.TrimLeft(rest, " \t")
+		if len(trimmed) > 0 && trimmed[0] == '>' {
+			depth++
+			rest = trimmed[1:]
+			if len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t') {
+				rest = rest[1:]
+			}
+			continue
+		}
+		return depth, rest
+	}
+}
+
+func parseFenceMarker(s string) (byte, int, string) {
+	// CommonMark 允许最多 3 个前导空格
+	spaces := 0
+	i := 0
+	for i < len(s) && s[i] == ' ' && spaces < 4 {
+		spaces++
+		i++
+	}
+	if spaces >= 4 || i >= len(s) {
+		return 0, 0, ""
+	}
+	ch := s[i]
+	if ch != '`' && ch != '~' {
+		return 0, 0, ""
+	}
+	start := i
+	for i < len(s) && s[i] == ch {
+		i++
+	}
+	count := i - start
+	if count < 3 {
+		return 0, 0, ""
+	}
+	return ch, count, s[i:]
+}
+
+func transformOutsideInlineCode(s string, fn func(string) string) string {
+	var b strings.Builder
+	i := 0
+	segStart := 0
+	n := len(s)
+	for i < n {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		runStart := i
+		for i < n && s[i] == '`' {
+			i++
+		}
+		runLen := i - runStart
+		// 查找同长度闭合反引号串（CommonMark exact run-length match）
+		closePos := -1
+		j := i
+		for j < n {
+			if s[j] != '`' {
+				j++
+				continue
+			}
+			cStart := j
+			for j < n && s[j] == '`' {
+				j++
+			}
+			if j-cStart == runLen {
+				closePos = j
+				break
+			}
+		}
+		if closePos >= 0 {
+			if runStart > segStart {
+				b.WriteString(fn(s[segStart:runStart]))
+			}
+			b.WriteString(s[runStart:closePos])
+			i = closePos
+			segStart = closePos
+		}
+	}
+	if segStart < n {
+		b.WriteString(fn(s[segStart:]))
+	}
+	return b.String()
+}
+
+func buildExcerptFromProse(prose string) string {
+	lines := strings.Split(prose, "\n")
 	var parts []string
 	total := 0
 	for _, line := range lines {
 		t := strings.TrimSpace(line)
-		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "<!--") || t == "---" {
+		if t == "" || strings.HasPrefix(t, "<!--") || t == "---" {
 			continue
 		}
-		t = strings.TrimPrefix(t, "> ")
-		t = strings.TrimPrefix(t, "- ")
-		t = strings.ReplaceAll(t, "**", "")
 		t = strings.ReplaceAll(t, "==", "")
 		parts = append(parts, t)
 		total += len([]rune(t))
@@ -412,8 +559,8 @@ func buildExcerpt(body string) string {
 	return joined
 }
 
-func countWords(body string) int {
-	text := stripCodeBlocks(body)
+func countWordsFromProse(prose string) int {
+	text := prose
 	// 中文按字计数 + 英文按词计数
 	han := 0
 	for _, r := range text {
