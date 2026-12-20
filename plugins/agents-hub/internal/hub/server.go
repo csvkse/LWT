@@ -31,11 +31,12 @@ import (
 
 // Config is the process-level wiring, resolved from the environment.
 type Config struct {
-	Root       string
-	VolumeDir  string
-	BridgeTok  string
-	ListenAddr string
-	Version    string
+	Root           string
+	VolumeDir      string
+	BridgeTok      string
+	InternalSecret string
+	ListenAddr     string
+	Version        string
 }
 
 // Server owns the store, settings and job registry.
@@ -205,20 +206,26 @@ func writeErr(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": message})
 }
 
-// auth accepts the bridge token or a platform JWT. The platform ingress already
-// authenticates users, so a structurally valid JWT is enough here; the token
-// exists to keep a raw port scan from reaching the API.
+// auth verifies the platform-injected X-LWT-Internal-Secret or the plugin's
+// own bridge token using constant-time comparison. Structural-only JWT checks
+// are intentionally disallowed.
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.authorized(r) {
 			next(w, r)
 			return
 		}
-		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "bridge token or platform session required")
+		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "bridge token or platform internal secret required")
 	}
 }
 
 func (s *Server) authorized(r *http.Request) bool {
+	if s.cfg.InternalSecret != "" {
+		provided := strings.TrimSpace(r.Header.Get("X-LWT-Internal-Secret"))
+		if provided != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(s.cfg.InternalSecret)) == 1 {
+			return true
+		}
+	}
 	if s.cfg.BridgeTok != "" {
 		provided := r.Header.Get("X-CloudCLI-Bridge-Token")
 		if provided == "" {
@@ -228,28 +235,7 @@ func (s *Server) authorized(r *http.Request) bool {
 			return true
 		}
 	}
-	for _, candidate := range []string{
-		strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")),
-		r.Header.Get("X-LWT-Token"),
-		cookieValue(r, "lwt_token"),
-	} {
-		if isJWT(candidate) {
-			return true
-		}
-	}
 	return false
-}
-
-func cookieValue(r *http.Request, name string) string {
-	cookie, err := r.Cookie(name)
-	if err != nil {
-		return ""
-	}
-	return cookie.Value
-}
-
-func isJWT(value string) bool {
-	return strings.Count(value, ".") == 2 && len(value) > 40
 }
 
 func decodeBody(r *http.Request, target any) error {

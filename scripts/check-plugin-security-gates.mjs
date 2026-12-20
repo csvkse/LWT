@@ -74,6 +74,11 @@ export function scanGoPluginSource(relPath, content) {
     }
   }
 
+  // PLG-GATE-06: structural-only unverified JWT check (e.g. strings.Count(v, ".") == 2 && len(v) > 40)
+  if (/func\s+isJWT\s*\(/.test(content) || /strings\.Count\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*"\."\s*\)\s*==\s*2\s*&&\s*len\(/.test(content)) {
+    issues.push({ rule: 'PLG-GATE-06', file: norm, message: '禁止仅凭格式长度做未验签 JWT 鉴权放行；请改用恒定时间校验 X-LWT-Internal-Secret' });
+  }
+
   return issues;
 }
 

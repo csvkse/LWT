@@ -12,7 +12,6 @@ namespace LinuxWebTool.WebHost.Features.Mcp.Engine.Providers;
 /// </summary>
 public sealed partial class PluginsMcpToolProvider(
     IPluginManager pluginManager,
-    IHttpClientFactory httpClientFactory,
     IOperationLogger operationLogger,
     ISecretScrubber? secretScrubber = null) : IMcpToolProvider
 {
@@ -217,25 +216,22 @@ public sealed partial class PluginsMcpToolProvider(
         var method = args.TryGetProperty("method", out var mProp) ? mProp.GetString()?.ToUpperInvariant() ?? "GET" : "GET";
         var body = args.TryGetProperty("body", out var bProp) ? bProp.GetString() : null;
 
-        var client = httpClientFactory.CreateClient();
-        var uri = $"http://127.0.0.1:{plugin.AllocatedPort.Value}/{subPath}";
-        using var req = new HttpRequestMessage(new HttpMethod(method), uri);
+        var resp = await pluginManager.InvokeServiceAsync(new PluginInvokeRequest
+        {
+            PluginId = pluginId,
+            ActionOrPath = subPath,
+            Method = method,
+            Payload = body,
+            ContentType = "application/json",
+            CallerAuth = "mcp",
+        }, context.CancellationToken);
 
-        if (!string.IsNullOrWhiteSpace(body) && (method is "POST" or "PUT" or "PATCH"))
+        var content = Scrub(resp.Output);
+        if (resp.StatusCode is 502 or 503 or 504 && !resp.Success)
         {
-            req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+            return McpToolExecutionResult.Error($"调用插件端点失败 ({resp.StatusCode}): {content}");
         }
-
-        try
-        {
-            var resp = await client.SendAsync(req);
-            var content = Scrub(await resp.Content.ReadAsStringAsync());
-            return McpToolExecutionResult.Success($"[HTTP {(int)resp.StatusCode} {resp.StatusCode}]\n{content}");
-        }
-        catch (Exception ex)
-        {
-            return McpToolExecutionResult.Error($"调用插件端点失败: {Scrub(ex.Message)}");
-        }
+        return McpToolExecutionResult.Success($"[HTTP {resp.StatusCode}]\n{content}");
     }
 
     private async Task<McpToolExecutionResult> HandlePluginActionAsync(JsonElement args, McpRequestContext context)

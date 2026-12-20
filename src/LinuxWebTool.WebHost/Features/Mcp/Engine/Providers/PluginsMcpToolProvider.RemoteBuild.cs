@@ -21,27 +21,20 @@ public sealed partial class PluginsMcpToolProvider
                 $"插件 '{RemoteBuildPluginId}' 未运行或未分配端口（当前状态: {plugin?.State.ToString() ?? "未安装"}）");
         }
 
-        var client = httpClientFactory.CreateClient();
-        var uri = $"http://127.0.0.1:{plugin.AllocatedPort.Value}/{pathAndQuery.TrimStart('/')}";
-        using var req = new HttpRequestMessage(method, uri);
-        req.Headers.TryAddWithoutValidation("X-LWT-Caller-Plugin", "mcp");
-        if (!string.IsNullOrEmpty(jsonBody))
+        var resp = await pluginManager.InvokeServiceAsync(new PluginInvokeRequest
         {
-            req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
-        }
+            PluginId = RemoteBuildPluginId,
+            ActionOrPath = pathAndQuery.TrimStart('/'),
+            Method = method.Method,
+            Payload = jsonBody,
+            ContentType = "application/json",
+            CallerAuth = "mcp",
+        });
 
-        try
-        {
-            using var resp = await client.SendAsync(req);
-            var text = Scrub(await resp.Content.ReadAsStringAsync());
-            return resp.IsSuccessStatusCode
-                ? McpToolExecutionResult.Success(text)
-                : McpToolExecutionResult.Error($"[HTTP {(int)resp.StatusCode}] {text}");
-        }
-        catch (Exception ex)
-        {
-            return McpToolExecutionResult.Error($"调用 remote-build 失败: {Scrub(ex.Message)}");
-        }
+        var text = Scrub(resp.Output);
+        return resp.Success
+            ? McpToolExecutionResult.Success(text)
+            : McpToolExecutionResult.Error($"[HTTP {resp.StatusCode}] {text}");
     }
 
     private Task<McpToolExecutionResult> HandleRemoteBuildListProjectsAsync() =>

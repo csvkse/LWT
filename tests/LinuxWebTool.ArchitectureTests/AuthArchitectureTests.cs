@@ -145,10 +145,20 @@ public sealed class AuthArchitectureTests
     [Fact]
     public void ARCH_SCHED_PLUGIN_01_WorkflowActivitiesMustUsePluginBroker()
     {
-        var path = Path.Combine(RepoRoot, "src/LinuxWebTool.Infrastructure/Features/Workflows/Adapters/WorkflowServiceActivities.cs");
-        var text = File.ReadAllText(path);
-        Assert.DoesNotContain("new HttpClient", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("http://127.0.0.1:", text, StringComparison.Ordinal);
+        var guardedFiles = new[]
+        {
+            "src/LinuxWebTool.Infrastructure/Features/Workflows/Adapters/WorkflowServiceActivities.cs",
+            "src/LinuxWebTool.WebHost/Features/Mcp/Engine/Providers/PluginsMcpToolProvider.cs",
+            "src/LinuxWebTool.WebHost/Features/Mcp/Engine/Providers/PluginsMcpToolProvider.Notify.cs",
+            "src/LinuxWebTool.WebHost/Features/Mcp/Engine/Providers/PluginsMcpToolProvider.RemoteBuild.cs",
+        };
+        foreach (var rel in guardedFiles)
+        {
+            var text = File.ReadAllText(Path.Combine(RepoRoot, rel));
+            Assert.DoesNotContain("new HttpClient", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("httpClientFactory.CreateClient", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("http://127.0.0.1:", text, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

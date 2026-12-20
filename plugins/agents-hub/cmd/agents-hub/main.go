@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -47,11 +48,12 @@ func main() {
 
 	volumeDir := resolve(*volume, "LWT_VOLUME_DIR", "./volume")
 	cfg := hub.Config{
-		Root:       resolve(*root, "LWT_ROOT", defaultRoot()),
-		VolumeDir:  volumeDir,
-		BridgeTok:  resolveToken(*tokenFile, volumeDir),
-		ListenAddr: resolve(*listen, "AGENTS_HUB_LISTEN", defaultListen()),
-		Version:    version,
+		Root:           resolve(*root, "LWT_ROOT", defaultRoot()),
+		VolumeDir:      volumeDir,
+		BridgeTok:      resolveToken(*tokenFile, volumeDir),
+		InternalSecret: strings.TrimSpace(os.Getenv("LWT_INTERNAL_SECRET")),
+		ListenAddr:     resolve(*listen, "AGENTS_HUB_LISTEN", defaultListen()),
+		Version:        version,
 	}
 
 	srv, err := hub.New(cfg)
