@@ -518,10 +518,268 @@ if (require.main === module) {
   launch(native, authFile, args);
 }
 
+const CLAUDE_MANAGED_ENV_KEYS = [
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL',
+  'CLAUDE_CODE_SUBAGENT_MODEL',
+  'CLAUDE_CODE_CONTEXT_WINDOW'
+];
+
+// Link shared skills and CLAUDE.md into a secondary CLAUDE_CONFIG_DIR when
+// missing. Existing files or symlinks are never replaced. Returns
+// { skills, prompt } and never throws.
+function ensureClaudeSharedLinks(claudeConfigDir, options = {}) {
+  const operatorHome = options.operatorHome || '/root';
+  const result = { skills: { linked: false }, prompt: { linked: false } };
+  try {
+    if (!claudeConfigDir || !isDirectory(claudeConfigDir)) return result;
+    const primaryDir = path.resolve(operatorHome, '.claude');
+    const targetDir = path.resolve(claudeConfigDir);
+    if (targetDir === primaryDir) return result;
+
+    const tryLink = (src, dst, type) => {
+      if (!src) return { linked: false, reason: 'source-missing' };
+      try {
+        const stat = fs.lstatSync(dst);
+        if (!stat.isSymbolicLink()) return { linked: false, reason: 'target-exists' };
+        let resolvedDst = '';
+        try { resolvedDst = fs.realpathSync(dst); } catch {
+          resolvedDst = path.resolve(path.dirname(dst), fs.readlinkSync(dst));
+        }
+        const resolvedSrc = (() => {
+          try { return fs.realpathSync(src); } catch { return path.resolve(src); }
+        })();
+        if (resolvedDst === resolvedSrc) return { linked: true, target: src, existing: true };
+        return { linked: false, reason: 'target-exists' };
+      } catch (error) {
+        if (error && error.code !== 'ENOENT') return { linked: false, reason: error.code || 'error' };
+      }
+      try {
+        fs.symlinkSync(src, dst, type);
+        return { linked: true, target: src };
+      } catch (error) {
+        return { linked: false, reason: (error && error.code) || 'error' };
+      }
+    };
+
+    const skillsRoot = resolveAgentsSkillsRoot(options);
+    const opSkills = path.join(primaryDir, 'skills');
+    const skillsSrc = skillsRoot || (fs.existsSync(opSkills) ? opSkills : '');
+    const dstSkills = path.join(targetDir, 'skills');
+    result.skills = tryLink(skillsSrc, dstSkills, 'dir');
+    // When target already has a real skills directory (e.g. Orca pre-seeds
+    // skills/orchestration), link missing skills individually without touching
+    // pre-existing entries.
+    if (!result.skills.linked && result.skills.reason === 'target-exists' && skillsSrc) {
+      try {
+        const st = fs.lstatSync(dstSkills);
+        if (st.isDirectory() && !st.isSymbolicLink()) {
+          let linkedCount = 0;
+          for (const entry of fs.readdirSync(skillsSrc)) {
+            if (entry.startsWith('.')) continue;
+            const dstEntry = path.join(dstSkills, entry);
+            try { fs.lstatSync(dstEntry); } catch (error) {
+              if (error && error.code === 'ENOENT') {
+                fs.symlinkSync(path.join(skillsSrc, entry), dstEntry);
+                linkedCount++;
+              }
+            }
+          }
+          if (linkedCount > 0) result.skills = { linked: true, linkedCount };
+        }
+      } catch { /* non-fatal */ }
+    }
+
+    const opPrompt = path.join(primaryDir, 'CLAUDE.md');
+    let hasOpPrompt = false;
+    try { hasOpPrompt = fs.statSync(opPrompt).isFile(); } catch { hasOpPrompt = false; }
+    result.prompt = tryLink(hasOpPrompt ? opPrompt : '', path.join(targetDir, 'CLAUDE.md'), 'file');
+  } catch (error) {
+    result.error = (error && error.code) || 'error';
+  }
+  return result;
+}
+
+// Non-destructively mirror managed Claude env keys from the operator's
+// ~/.claude/settings.json into a secondary CLAUDE_CONFIG_DIR/settings.json.
+// Preserves all unmanaged fields (hooks, statusLine, theme, permissions, and
+// custom env vars). Never throws and writes zero bytes when already aligned or
+// when the operator settings carry no active gateway env.
+function syncClaudeManagedEnv(claudeConfigDir, options = {}) {
+  try {
+    if (!claudeConfigDir) return { synced: false, reason: 'invalid-target' };
+    const operatorHome = options.operatorHome || '/root';
+    const srcPath = path.resolve(operatorHome, '.claude', 'settings.json');
+    const dstDir = path.resolve(claudeConfigDir);
+    const dstPath = path.join(dstDir, 'settings.json');
+    if (srcPath === dstPath) return { synced: false, reason: 'same-path' };
+
+    let srcStat;
+    try { srcStat = fs.lstatSync(srcPath); } catch (error) {
+      if (error && error.code === 'ENOENT') return { synced: false, reason: 'source-missing' };
+      return { synced: false, reason: (error && error.code) || 'source-error' };
+    }
+    if (!srcStat.isFile()) return { synced: false, reason: 'source-invalid' };
+
+    let srcRoot;
+    try {
+      srcRoot = JSON.parse(fs.readFileSync(srcPath, 'utf8'));
+      if (!srcRoot || typeof srcRoot !== 'object' || Array.isArray(srcRoot)) {
+        return { synced: false, reason: 'source-invalid' };
+      }
+    } catch {
+      return { synced: false, reason: 'source-invalid' };
+    }
+    const srcEnv = srcRoot.env && typeof srcRoot.env === 'object' && !Array.isArray(srcRoot.env)
+      ? srcRoot.env
+      : null;
+    if (!srcEnv || (!srcEnv.ANTHROPIC_BASE_URL && !srcEnv.ANTHROPIC_AUTH_TOKEN)) {
+      return { synced: false, reason: 'source-empty' };
+    }
+
+    if (!isDirectory(dstDir)) return { synced: false, reason: 'target-dir-missing' };
+    let dstRoot = {};
+    let dstExisted = false;
+    try {
+      const dstStat = fs.lstatSync(dstPath);
+      if (dstStat.isSymbolicLink() || !dstStat.isFile()) {
+        return { synced: false, reason: 'target-invalid' };
+      }
+      dstExisted = true;
+      const parsed = JSON.parse(fs.readFileSync(dstPath, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { synced: false, reason: 'target-invalid' };
+      }
+      dstRoot = parsed;
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') {
+        return { synced: false, reason: (error && error.code) || 'target-invalid' };
+      }
+    }
+
+    const nextEnv = dstRoot.env && typeof dstRoot.env === 'object' && !Array.isArray(dstRoot.env)
+      ? { ...dstRoot.env }
+      : {};
+    let changed = !dstExisted;
+    for (const key of CLAUDE_MANAGED_ENV_KEYS) {
+      const hasSrc = Object.prototype.hasOwnProperty.call(srcEnv, key);
+      if (hasSrc) {
+        if (String(nextEnv[key]) !== String(srcEnv[key]) || !Object.prototype.hasOwnProperty.call(nextEnv, key)) {
+          nextEnv[key] = srcEnv[key];
+          changed = true;
+        }
+      } else if (key === 'ANTHROPIC_API_KEY' && srcEnv.ANTHROPIC_AUTH_TOKEN && Object.prototype.hasOwnProperty.call(nextEnv, key)) {
+        delete nextEnv[key];
+        changed = true;
+      }
+    }
+    if (!changed) return { synced: false, reason: 'aligned' };
+
+    const nextRoot = { ...dstRoot, env: nextEnv };
+    const tmpFile = path.join(dstDir, `.settings.json.${process.pid}.${Date.now()}.tmp`);
+    try {
+      fs.writeFileSync(tmpFile, `${JSON.stringify(nextRoot, null, 2)}\n`, { mode: 0o600 });
+      fs.chmodSync(tmpFile, 0o600);
+      fs.renameSync(tmpFile, dstPath);
+      return { synced: true, target: dstPath };
+    } catch (error) {
+      try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+      return { synced: false, reason: (error && error.code) || 'write-error' };
+    }
+  } catch (error) {
+    return { synced: false, reason: (error && error.code) || 'error' };
+  }
+}
+
+// Link shared AGENTS.md and per-skill entries into a secondary CODEX_HOME.
+// Preserves Codex's own .system directory and never replaces existing entries.
+function ensureCodexSharedLinks(codexHome, options = {}) {
+  const operatorHome = options.operatorHome || '/root';
+  const result = { prompt: { linked: false }, skills: { linkedCount: 0 } };
+  try {
+    if (!codexHome || !isDirectory(codexHome)) return result;
+    const primaryDir = path.resolve(operatorHome, '.codex');
+    const targetDir = path.resolve(codexHome);
+    if (targetDir === primaryDir) return result;
+
+    const opPrompt = path.join(primaryDir, 'AGENTS.md');
+    const dstPrompt = path.join(targetDir, 'AGENTS.md');
+    try {
+      fs.lstatSync(dstPrompt);
+    } catch (error) {
+      if (error && error.code === 'ENOENT' && fs.existsSync(opPrompt)) {
+        fs.symlinkSync(opPrompt, dstPrompt, 'file');
+        result.prompt = { linked: true, target: opPrompt };
+      }
+    }
+
+    const skillsRoot = resolveAgentsSkillsRoot(options);
+    const dstSkills = path.join(targetDir, 'skills');
+    if (skillsRoot) {
+      try {
+        const st = fs.lstatSync(dstSkills);
+        if (st.isDirectory() && !st.isSymbolicLink()) {
+          for (const entry of fs.readdirSync(skillsRoot)) {
+            if (entry.startsWith('.')) continue;
+            const dstEntry = path.join(dstSkills, entry);
+            try { fs.lstatSync(dstEntry); } catch (error) {
+              if (error && error.code === 'ENOENT') {
+                fs.symlinkSync(path.join(skillsRoot, entry), dstEntry);
+                result.skills.linkedCount++;
+              }
+            }
+          }
+        }
+      } catch (error) {
+        if (error && error.code === 'ENOENT') {
+          fs.symlinkSync(skillsRoot, dstSkills, 'dir');
+          result.skills = { linked: true, target: skillsRoot };
+        }
+      }
+    }
+  } catch (error) {
+    result.error = (error && error.code) || 'error';
+  }
+  return result;
+}
+
+// Link shared skills into a secondary OPENCODE_CONFIG_DIR when missing.
+function ensureOpenCodeSharedLinks(opencodeConfigDir, options = {}) {
+  const operatorHome = options.operatorHome || '/root';
+  const result = { skills: { linked: false } };
+  try {
+    if (!opencodeConfigDir || !isDirectory(opencodeConfigDir)) return result;
+    const primaryDir = path.resolve(operatorHome, '.config', 'opencode');
+    const targetDir = path.resolve(opencodeConfigDir);
+    if (targetDir === primaryDir) return result;
+    const skillsRoot = resolveAgentsSkillsRoot(options);
+    if (!skillsRoot) return result;
+    const dstSkills = path.join(targetDir, 'skills');
+    try {
+      fs.lstatSync(dstSkills);
+      return result;
+    } catch (error) {
+      if (error && error.code !== 'ENOENT') return result;
+    }
+    fs.symlinkSync(skillsRoot, dstSkills, 'dir');
+    result.skills = { linked: true, target: skillsRoot };
+  } catch (error) {
+    result.error = (error && error.code) || 'error';
+  }
+  return result;
+}
+
 // Idempotent reconciliation helper for plugin runtimes (e.g. Paseo after a
 // container restart). Keeps shared skills, fresher agy OAuth credentials,
-// Command Code config links, and Claude onboarding state aligned without
-// ever clobbering a newer refreshed token or replacing regular config files.
+// Command Code config links, Claude/Codex/OpenCode shared links, and optionally
+// Claude managed env aligned without ever clobbering a newer refreshed token,
+// replacing regular config files, or dropping external hooks.
 function syncSharedAgentState(home, options = {}) {
   const operatorHome = options.operatorHome || '/root';
   const preferNewer = options.preferNewer !== false;
@@ -530,7 +788,11 @@ function syncSharedAgentState(home, options = {}) {
     skills: { linked: false },
     agyAuth: { synced: false },
     cmdcLinks: null,
-    claudeState: null
+    claudeState: null,
+    claudeLinks: null,
+    claudeEnv: null,
+    codexLinks: null,
+    opencodeLinks: null
   };
   try {
     if (home) {
@@ -549,6 +811,25 @@ function syncSharedAgentState(home, options = {}) {
     }
     if (options.claudeConfigDir) {
       summary.claudeState = ensureClaudeStateLink(options.claudeConfigDir, operatorHome);
+      summary.claudeLinks = ensureClaudeSharedLinks(options.claudeConfigDir, {
+        operatorHome,
+        agentsSkillsRoot: options.agentsSkillsRoot
+      });
+      if (options.syncClaudeEnv === true) {
+        summary.claudeEnv = syncClaudeManagedEnv(options.claudeConfigDir, { operatorHome });
+      }
+    }
+    if (options.codexHome) {
+      summary.codexLinks = ensureCodexSharedLinks(options.codexHome, {
+        operatorHome,
+        agentsSkillsRoot: options.agentsSkillsRoot
+      });
+    }
+    if (options.opencodeConfigDir) {
+      summary.opencodeLinks = ensureOpenCodeSharedLinks(options.opencodeConfigDir, {
+        operatorHome,
+        agentsSkillsRoot: options.agentsSkillsRoot
+      });
     }
   } catch (error) {
     summary.error = (error && error.message) || 'reconcile-failed';
@@ -559,10 +840,14 @@ function syncSharedAgentState(home, options = {}) {
 module.exports = {
   attachCmdcAuth,
   attachSharedAgentEnv,
+  ensureClaudeSharedLinks,
   ensureClaudeStateLink,
+  ensureCodexSharedLinks,
   ensureGeminiSkillsLink,
+  ensureOpenCodeSharedLinks,
   linkUsageAuth,
   syncAgyAuth,
+  syncClaudeManagedEnv,
   syncSharedAgentState,
   buildCmdcLaunchEnv
 };

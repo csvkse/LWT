@@ -320,7 +320,10 @@ func (s *Server) accountPaseoMirrorHome() string {
 		explicitRoot = true
 	}
 	if s != nil && s.cfg.VolumeDir != "" {
-		volumes = append(volumes, filepath.Join(filepath.Dir(s.cfg.VolumeDir), "paseo"))
+		volumes = append(volumes,
+			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "paseo"),
+			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "paseo"),
+		)
 	}
 	if !explicitRoot {
 		volumes = append(volumes, "/app/data/plugins_data/volumes/paseo")
@@ -348,7 +351,10 @@ func (s *Server) accountOrcaMirrorHome() string {
 		explicitRoot = true
 	}
 	if s != nil && s.cfg.VolumeDir != "" {
-		volumes = append(volumes, filepath.Join(filepath.Dir(s.cfg.VolumeDir), "orca"))
+		volumes = append(volumes,
+			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "orca"),
+			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "orca"),
+		)
 	}
 	if !explicitRoot {
 		volumes = append(volumes, "/app/data/plugins_data/volumes/orca")
@@ -358,6 +364,20 @@ func (s *Server) accountOrcaMirrorHome() string {
 		if info, err := os.Stat(home); err == nil && info.IsDir() {
 			return home
 		}
+	}
+	return ""
+}
+
+// accountOrcaCodexRuntimeHome resolves Orca's internal per-terminal CODEX_HOME
+// (<orcaVolume>/data/codex-runtime-home/home) when present.
+func (s *Server) accountOrcaCodexRuntimeHome() string {
+	orcaHome := s.accountOrcaMirrorHome()
+	if orcaHome == "" {
+		return ""
+	}
+	candidate := filepath.Join(filepath.Dir(orcaHome), "data", "codex-runtime-home", "home")
+	if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+		return candidate
 	}
 	return ""
 }
@@ -449,6 +469,14 @@ func (s *Server) accountTargetPaths(agent string, names []string) ([]accountTarg
 			}
 			mirrors = append(mirrors, accountTargetFile{Path: mirrorPath, Name: file.Name, Mirror: true})
 		}
+		if agent == provider.AgentCodex && file.Name == "auth.json" {
+			if orcaCodexHome := s.accountOrcaCodexRuntimeHome(); orcaCodexHome != "" {
+				orcaAuth := filepath.Join(orcaCodexHome, "auth.json")
+				if filepath.Clean(orcaAuth) != filepath.Clean(primaryPath) {
+					mirrors = append(mirrors, accountTargetFile{Path: orcaAuth, Name: file.Name, Mirror: true})
+				}
+			}
+		}
 	}
 	return append(primary, mirrors...), nil
 }
@@ -479,6 +507,137 @@ func isStructuredAgyCredential(data []byte) bool {
 	}
 	tok, ok := parsed["token"].(map[string]any)
 	return ok && len(tok) > 0
+}
+
+// isStructuredCodexCredential reports whether a codex auth.json carries real
+// ChatGPT OAuth tokens rather than a standalone API key.
+func isStructuredCodexCredential(data []byte) bool {
+	var parsed map[string]any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return false
+	}
+	if mode, _ := parsed["auth_mode"].(string); mode != "chatgpt" {
+		return false
+	}
+	tokens, ok := parsed["tokens"].(map[string]any)
+	if !ok || len(tokens) == 0 {
+		return false
+	}
+	access, _ := tokens["access_token"].(string)
+	refresh, _ := tokens["refresh_token"].(string)
+	return strings.TrimSpace(access) != "" || strings.TrimSpace(refresh) != ""
+}
+
+// isStructuredClaudeCredential reports whether a Claude .credentials.json
+// holds a real claudeAiOauth object with an access or refresh token.
+func isStructuredClaudeCredential(data []byte) bool {
+	var parsed map[string]any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return false
+	}
+	oauth, ok := parsed["claudeAiOauth"].(map[string]any)
+	if !ok || len(oauth) == 0 {
+		return false
+	}
+	access, _ := oauth["accessToken"].(string)
+	refresh, _ := oauth["refreshToken"].(string)
+	return strings.TrimSpace(access) != "" || strings.TrimSpace(refresh) != ""
+}
+
+// isStructuredAccountFile assigns the higher quality tier to full OAuth
+// credential shapes over bare API-key/stub files.
+func isStructuredAccountFile(agent, name string, data []byte) bool {
+	switch agent {
+	case provider.AgentClaude:
+		return name == ".credentials.json" && isStructuredClaudeCredential(data)
+	case provider.AgentAgy:
+		return name == agyCredentialFilename && isStructuredAgyCredential(data)
+	case provider.AgentCodex:
+		return name == "auth.json" && isStructuredCodexCredential(data)
+	default:
+		return false
+	}
+}
+
+// credentialEmbeddedTime extracts a refresh/expiry timestamp embedded
+// inside an OAuth credential payload when present.
+func credentialEmbeddedTime(agent, name string, data []byte) time.Time {
+	var parsed map[string]any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return time.Time{}
+	}
+	parse := func(v any) time.Time {
+		switch x := v.(type) {
+		case string:
+			s := strings.TrimSpace(x)
+			if s == "" {
+				return time.Time{}
+			}
+			if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+				return t
+			}
+			if t, err := time.Parse(time.RFC3339, s); err == nil {
+				return t
+			}
+		case float64:
+			if x <= 0 {
+				return time.Time{}
+			}
+			// Claude expiresAt uses Unix epoch milliseconds; treat >= 1e12 as ms.
+			if x >= 1e12 {
+				return time.UnixMilli(int64(x))
+			}
+			return time.Unix(int64(x), 0)
+		}
+		return time.Time{}
+	}
+	switch agent {
+	case provider.AgentClaude:
+		if name != ".credentials.json" {
+			return time.Time{}
+		}
+		if oauth, ok := parsed["claudeAiOauth"].(map[string]any); ok {
+			return parse(oauth["expiresAt"])
+		}
+	case provider.AgentAgy:
+		if name != agyCredentialFilename {
+			return time.Time{}
+		}
+		if t := parse(parsed["expiry"]); !t.IsZero() {
+			return t
+		}
+		if tok, ok := parsed["token"].(map[string]any); ok {
+			return parse(tok["expiry"])
+		}
+	case provider.AgentCodex:
+		if name == "auth.json" {
+			return parse(parsed["last_refresh"])
+		}
+	}
+	return time.Time{}
+}
+
+// isBetterAccountCandidate chooses between two valid credential payloads:
+// structured OAuth always beats stubs/bare keys; within the same tier,
+// embedded expiry/last_refresh wins before falling back to file ModTime.
+func isBetterAccountCandidate(agent, name string, candData []byte, candMod time.Time, curData []byte, curMod time.Time) bool {
+	if len(curData) == 0 {
+		return len(candData) > 0
+	}
+	candStruct := isStructuredAccountFile(agent, name, candData)
+	curStruct := isStructuredAccountFile(agent, name, curData)
+	if candStruct != curStruct {
+		return candStruct
+	}
+	candEmb := credentialEmbeddedTime(agent, name, candData)
+	curEmb := credentialEmbeddedTime(agent, name, curData)
+	if !candEmb.IsZero() && !curEmb.IsZero() && !candEmb.Equal(curEmb) {
+		return candEmb.After(curEmb)
+	}
+	if !candMod.IsZero() && !curMod.IsZero() && !candMod.Equal(curMod) {
+		return candMod.After(curMod)
+	}
+	return false
 }
 
 // readSourceCredential reads a whitelisted credential source file. It returns
@@ -843,11 +1002,13 @@ func (s *Server) accountOutOfSyncPathsLocked(state store.AccountsState, agent st
 	return out
 }
 
-// ReconcileActiveAccountMirrors repairs missing, empty, or stale mirror
-// credential files for every active account snapshot at startup. It never
-// overwrites a valid target whose modification time is strictly newer than the
-// saved snapshot manifest, so refreshed OAuth tokens rotated inside Paseo or
-// CloudCLI are preserved across container restarts.
+// ReconcileActiveAccountMirrors converges credential files across the active
+// snapshot and every canonical home (operator, CloudCLI, Paseo, Orca).
+// Among valid regular files, the highest-quality (structured OAuth over bare
+// key/stub) and freshest (embedded expiry/last_refresh, then ModTime) copy wins
+// and propagates to stale/missing/corrupt mirrors. When a live rotated token
+// beats the stored snapshot, the snapshot is updated atomically so future
+// restarts never regress to an expired token.
 func (s *Server) ReconcileActiveAccountMirrors() {
 	s.providerMu.Lock()
 	defer s.providerMu.Unlock()
@@ -864,9 +1025,15 @@ func (s *Server) ReconcileActiveAccountMirrors() {
 	if err != nil {
 		return
 	}
+	cfg := s.Settings()
 	for _, agent := range accountAgents {
 		activeID := strings.TrimSpace(state.ActiveByAgent[agent])
 		if activeID == "" || accountRecovery[agent].Pending || providerRecovery[agent].Pending {
+			continue
+		}
+		// Never overwrite a custom API-key provider configuration with an old
+		// subscription snapshot for codex.
+		if agent == provider.AgentCodex && strings.TrimSpace(cfg.ActiveByAgent[agent]) != "" {
 			continue
 		}
 		files, names, err := s.loadAccountSnapshot(agent, activeID)
@@ -884,36 +1051,95 @@ func (s *Server) ReconcileActiveAccountMirrors() {
 			continue
 		}
 		allowed := accountAllowedNames(agent)
+
+		byName := map[string][]accountTargetFile{}
 		for _, target := range targets {
-			content, ok := files[target.Name]
-			if !ok {
+			byName[target.Name] = append(byName[target.Name], target)
+		}
+
+		snapshotUpdated := false
+		updatedFiles := make(map[string][]byte, len(files))
+		for k, v := range files {
+			updatedFiles[k] = v
+		}
+
+		for _, name := range names {
+			snapData := files[name]
+			if len(snapData) == 0 {
 				continue
 			}
-			if err := checkAccountNoSymlink(target.Path); err != nil {
-				continue
-			}
-			shouldWrite := false
-			info, statErr := os.Lstat(target.Path)
-			if os.IsNotExist(statErr) {
-				shouldWrite = true
-			} else if statErr == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			winnerData := snapData
+			winnerMod := snapshotMtime
+			winnerFromLive := false
+			group := byName[name]
+			existingByPath := make(map[string][]byte, len(group))
+			modByPath := make(map[string]time.Time, len(group))
+			validByPath := make(map[string]bool, len(group))
+
+			for _, target := range group {
+				if err := checkAccountNoSymlink(target.Path); err != nil {
+					continue
+				}
+				info, statErr := os.Lstat(target.Path)
+				if statErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+					continue
+				}
 				existing, readErr := os.ReadFile(target.Path)
 				if readErr != nil || len(existing) == 0 || validateCredentialBytes(existing) != nil {
-					shouldWrite = true
-				} else if sha256Hex(existing) == sha256Hex(content) {
-					if filepath.Base(target.Path) == agyCredentialFilename {
-						ensureAgySessionMarker(target.Path)
-					}
-				} else if filepath.Base(target.Path) == agyCredentialFilename && isStructuredAgyCredential(content) && !isStructuredAgyCredential(existing) {
-					// Never let a newer degenerate/stub token block healing from a real structured OAuth snapshot.
-					shouldWrite = true
-				} else if !snapshotMtime.IsZero() && snapshotMtime.After(info.ModTime()) {
-					shouldWrite = true
+					continue
+				}
+				existingByPath[target.Path] = existing
+				modByPath[target.Path] = info.ModTime()
+				validByPath[target.Path] = true
+				// Only promote a live copy to cross-home winner / snapshot when
+				// it is a full structured OAuth payload (e.g. rotated agy token
+				// or codex chatgpt tokens). Unstructured mirrors stay local when
+				// newer so a single test/local override never contaminates peers.
+				if isStructuredAccountFile(agent, name, existing) &&
+					isBetterAccountCandidate(agent, name, existing, info.ModTime(), winnerData, winnerMod) {
+					winnerData = existing
+					winnerMod = info.ModTime()
+					winnerFromLive = true
 				}
 			}
-			if shouldWrite {
-				_ = writeAccountTargetAtomic(target.Path, content, allowed)
+
+			winnerHash := sha256Hex(winnerData)
+			winnerIsStruct := isStructuredAccountFile(agent, name, winnerData)
+			for _, target := range group {
+				if err := checkAccountNoSymlink(target.Path); err != nil {
+					continue
+				}
+				if validByPath[target.Path] {
+					existing := existingByPath[target.Path]
+					if sha256Hex(existing) == winnerHash {
+						if filepath.Base(target.Path) == agyCredentialFilename {
+							ensureAgySessionMarker(target.Path)
+						}
+						continue
+					}
+					existingIsStruct := isStructuredAccountFile(agent, name, existing)
+					// Preserve a valid non-structured mirror whose ModTime is
+					// strictly newer than the snapshot (unless winner is a
+					// structured OAuth payload that supersedes a stub/bare key).
+					if !winnerIsStruct && !existingIsStruct && !snapshotMtime.IsZero() && !snapshotMtime.After(modByPath[target.Path]) {
+						continue
+					}
+				}
+				info, statErr := os.Lstat(target.Path)
+				if statErr == nil && (!info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
+					continue
+				}
+				_ = writeAccountTargetAtomic(target.Path, winnerData, allowed)
 			}
+
+			if winnerFromLive && sha256Hex(snapData) != winnerHash {
+				updatedFiles[name] = winnerData
+				snapshotUpdated = true
+			}
+		}
+
+		if snapshotUpdated {
+			_ = s.writeAccountSnapshot(agent, activeID, "reconcile", updatedFiles)
 		}
 	}
 }
@@ -985,6 +1211,8 @@ func (s *Server) captureCredentialsFromActive(agent string) (map[string][]byte, 
 	}
 	captured := map[string][]byte{}
 	for _, file := range files {
+		var bestData []byte
+		var bestMod time.Time
 		found := false
 		for _, target := range targets {
 			if target.Name != file.Name {
@@ -997,9 +1225,15 @@ func (s *Server) captureCredentialsFromActive(agent string) (map[string][]byte, 
 			if !exists {
 				continue
 			}
-			captured[file.Name] = data
-			found = true
-			break
+			var mod time.Time
+			if info, statErr := os.Lstat(target.Path); statErr == nil {
+				mod = info.ModTime()
+			}
+			if !found || isBetterAccountCandidate(agent, file.Name, data, mod, bestData, bestMod) {
+				bestData = data
+				bestMod = mod
+				found = true
+			}
 		}
 		if !found {
 			if agent == provider.AgentAgy {
@@ -1009,6 +1243,7 @@ func (s *Server) captureCredentialsFromActive(agent string) (map[string][]byte, 
 			return nil, accountErr(http.StatusConflict, "ACCOUNT_NO_CREDENTIALS",
 				"no active credential file found at "+path, nil)
 		}
+		captured[file.Name] = bestData
 	}
 	if len(captured) == 0 {
 		if agent == provider.AgentAgy {

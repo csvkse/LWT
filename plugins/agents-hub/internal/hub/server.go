@@ -68,6 +68,11 @@ type Server struct {
 
 	// mcpCacheMu serializes read-modify-write updates to mcp_tools_cache.json.
 	mcpCacheMu sync.Mutex
+
+	// Background mirror reconciler lifecycle (started explicitly by main.go).
+	reconcileOnce sync.Once
+	reconcileStop chan struct{}
+	reconcileDone chan struct{}
 }
 
 // New builds a server and loads settings.
@@ -90,7 +95,19 @@ func New(cfg Config) (*Server, error) {
 }
 
 // Close releases resources.
-func (s *Server) Close() error { return s.store.Close() }
+func (s *Server) Close() error {
+	if s.reconcileStop != nil {
+		select {
+		case <-s.reconcileStop:
+		default:
+			close(s.reconcileStop)
+		}
+		if s.reconcileDone != nil {
+			<-s.reconcileDone
+		}
+	}
+	return s.store.Close()
+}
 
 // Settings returns a copy of the current settings.
 func (s *Server) Settings() store.Settings {
@@ -137,6 +154,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agents/{id}/uninstall", s.auth(s.handleAgentUninstall))
 
 	mux.HandleFunc("GET /providers", s.auth(s.handleProviders))
+	mux.HandleFunc("POST /providers/reconcile", s.auth(s.handleProvidersReconcile))
 	mux.HandleFunc("PUT /providers/{id}", s.auth(s.handlePutProvider))
 	mux.HandleFunc("DELETE /providers/{id}", s.auth(s.handleDeleteProvider))
 	mux.HandleFunc("POST /providers/{id}/preview", s.auth(s.handleProviderPreview))

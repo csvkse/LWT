@@ -896,6 +896,135 @@ func TestAccountReconcileActiveAccountMirrors(t *testing.T) {
 	}
 }
 
+func TestAccountReconcileConvergesCodexAndAgyAcrossHomesAndUpdatesSnapshot(t *testing.T) {
+	srv, home := newAccountTestServer(t)
+	cloudVol := t.TempDir()
+	paseoVol := t.TempDir()
+	orcaVol := t.TempDir()
+	for _, v := range []string{cloudVol, paseoVol, orcaVol} {
+		if err := os.MkdirAll(filepath.Join(v, "home"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("LWT_VOLUME_CLOUDCLI", cloudVol)
+	t.Setenv("LWT_VOLUME_PASEO", paseoVol)
+	t.Setenv("LWT_VOLUME_ORCA", orcaVol)
+	if code, body := do(t, srv, http.MethodPut, "/config", map[string]any{
+		"cloudcliVolume": cloudVol, "allowWrites": true, "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("config = %d: %v", code, body)
+	}
+
+	// 1. Codex: primary home & snapshot hold bare OPENAI_API_KEY, cloudcli holds real ChatGPT OAuth.
+	bareKey := `{"OPENAI_API_KEY":"sk-bare-legacy"}`
+	chatgptOAuth := `{"auth_mode":"chatgpt","last_refresh":"2026-12-19T16:03:00Z","tokens":{"access_token":"tok-a","refresh_token":"tok-r"}}`
+	rootCodex := filepath.Join(home, ".codex", "auth.json")
+	cloudCodex := filepath.Join(cloudVol, "home", ".codex", "auth.json")
+	writeCredentialFile(t, rootCodex, bareKey)
+	if code, body := do(t, srv, http.MethodPut, "/accounts/codex-sub", map[string]any{"agent": "codex", "label": "Sub", "confirm": true}); code != http.StatusOK {
+		t.Fatalf("create codex = %d: %v", code, body)
+	}
+	if code, body := do(t, srv, http.MethodPost, "/accounts/codex-sub/capture", map[string]any{"confirm": true, "source": "active"}); code != http.StatusOK {
+		t.Fatalf("capture codex = %d: %v", code, body)
+	}
+	if code, body, _ := mustSwitch(t, srv, "codex-sub", false); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("switch codex = %d: %v", code, body)
+	}
+	writeCredentialFile(t, cloudCodex, chatgptOAuth)
+	srv.ReconcileActiveAccountMirrors()
+	if got, _ := os.ReadFile(rootCodex); string(got) != chatgptOAuth {
+		t.Fatalf("root codex auth not healed from cloudcli chatgpt OAuth: %s", got)
+	}
+	snapCodex, _, err := srv.loadAccountSnapshot("codex", "codex-sub")
+	if err != nil || string(snapCodex["auth.json"]) != chatgptOAuth {
+		t.Fatalf("codex snapshot not updated to chatgpt OAuth: %v %s", err, snapCodex["auth.json"])
+	}
+
+	// Capture must prefer structured chatgpt OAuth over bare primary key.
+	writeCredentialFile(t, rootCodex, bareKey)
+	captured, capErr := srv.captureCredentialsFromActive("codex")
+	if capErr != nil || string(captured["auth.json"]) != chatgptOAuth {
+		t.Fatalf("captureCredentialsFromActive should prefer structured OAuth: %v %s", capErr, captured["auth.json"])
+	}
+
+	// 2. Agy: snapshot & cloudcli hold expired token, paseo holds fresher rotated token.
+	staleAgy := `{"token":{"access_token":"old","expiry":"2026-12-19T07:00:00Z"},"unified":true,"auth_method":"consumer"}`
+	freshAgy := `{"token":{"access_token":"fresh","expiry":"2026-12-20T09:00:00Z"},"unified":true,"auth_method":"consumer"}`
+	rootAgy := filepath.Join(home, ".gemini", "antigravity-cli", agyCredentialFilename)
+	cloudAgy := filepath.Join(cloudVol, "home", ".gemini", "antigravity-cli", agyCredentialFilename)
+	paseoAgy := filepath.Join(paseoVol, "home", ".gemini", "antigravity-cli", agyCredentialFilename)
+	orcaAgy := filepath.Join(orcaVol, "home", ".gemini", "antigravity-cli", agyCredentialFilename)
+	writeCredentialFile(t, rootAgy, staleAgy)
+	if code, body := do(t, srv, http.MethodPut, "/accounts/agy-sub", map[string]any{"agent": "agy", "label": "Agy", "confirm": true}); code != http.StatusOK {
+		t.Fatalf("create agy = %d: %v", code, body)
+	}
+	if code, body := do(t, srv, http.MethodPost, "/accounts/agy-sub/capture", map[string]any{"confirm": true, "source": "active"}); code != http.StatusOK {
+		t.Fatalf("capture agy = %d: %v", code, body)
+	}
+	if code, body, _ := mustSwitch(t, srv, "agy-sub", false); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("switch agy = %d: %v", code, body)
+	}
+	writeCredentialFile(t, paseoAgy, freshAgy)
+	srv.ReconcileActiveAccountMirrors()
+	for _, dst := range []string{rootAgy, cloudAgy, orcaAgy, paseoAgy} {
+		if got, err := os.ReadFile(dst); err != nil || string(got) != freshAgy {
+			t.Fatalf("agy mirror %s not converged to fresh token: err=%v got=%s", dst, err, got)
+		}
+	}
+	snapAgy, _, err := srv.loadAccountSnapshot("agy", "agy-sub")
+	if err != nil || string(snapAgy[agyCredentialFilename]) != freshAgy {
+		t.Fatalf("agy snapshot not updated to fresh token: %v %s", err, snapAgy[agyCredentialFilename])
+	}
+
+	// 3. Claude: claudeAiOauth with newer epoch-ms expiresAt converges across homes and updates snapshot.
+	staleClaude := `{"claudeAiOauth":{"accessToken":"old-at","refreshToken":"old-rt","expiresAt":1766100000000}}`
+	freshClaude := `{"claudeAiOauth":{"accessToken":"new-at","refreshToken":"new-rt","expiresAt":1766200000000}}`
+	rootClaude := filepath.Join(home, ".claude", ".credentials.json")
+	cloudClaude := filepath.Join(cloudVol, "home", ".claude", ".credentials.json")
+	writeCredentialFile(t, rootClaude, staleClaude)
+	if code, body := do(t, srv, http.MethodPut, "/accounts/claude-sub", map[string]any{"agent": "claude", "label": "Claude", "confirm": true}); code != http.StatusOK {
+		t.Fatalf("create claude = %d: %v", code, body)
+	}
+	if code, body := do(t, srv, http.MethodPost, "/accounts/claude-sub/capture", map[string]any{"confirm": true, "source": "active"}); code != http.StatusOK {
+		t.Fatalf("capture claude = %d: %v", code, body)
+	}
+	if code, body, _ := mustSwitch(t, srv, "claude-sub", false); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("switch claude = %d: %v", code, body)
+	}
+	writeCredentialFile(t, cloudClaude, freshClaude)
+	srv.ReconcileActiveAccountMirrors()
+	if got, err := os.ReadFile(rootClaude); err != nil || string(got) != freshClaude {
+		t.Fatalf("root claude .credentials.json not converged: err=%v got=%s", err, got)
+	}
+	snapClaude, _, err := srv.loadAccountSnapshot("claude", "claude-sub")
+	if err != nil || string(snapClaude[".credentials.json"]) != freshClaude {
+		t.Fatalf("claude snapshot not updated to fresh expiresAt token: %v %s", err, snapClaude[".credentials.json"])
+	}
+
+	// 4. Orca's internal codex-runtime-home receives active codex OAuth and MCP targets.
+	orcaCodexHome := filepath.Join(orcaVol, "data", "codex-runtime-home", "home")
+	if err := os.MkdirAll(filepath.Join(orcaCodexHome, "skills", ".system"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv.ReconcileActiveAccountMirrors()
+	if got, err := os.ReadFile(filepath.Join(orcaCodexHome, "auth.json")); err != nil || string(got) != chatgptOAuth {
+		t.Fatalf("orca codex-runtime-home auth.json not converged: err=%v got=%s", err, got)
+	}
+	foundMcp := false
+	for _, tgt := range srv.mcpTargets() {
+		if tgt.ID == "codex" {
+			for _, extra := range tgt.ExtraPaths {
+				if extra == filepath.Join(orcaCodexHome, "config.toml") {
+					foundMcp = true
+				}
+			}
+		}
+	}
+	if !foundMcp {
+		t.Fatalf("mcpTargets missing orca codex-runtime-home config.toml")
+	}
+}
+
 func TestAccountAgyMissingCredentialAndAPIKeyMode(t *testing.T) {
 	srv, home := newAccountTestServer(t)
 	t.Setenv("LWT_VOLUME_PASEO", "")

@@ -370,4 +370,6 @@ test('PASEO-06: PaseoSupervisor reconcile 定时器可安全启停清理且不�
   await sup.stop();
   assert.equal(sup._reconcileTimers.length, 0);
   assert.equal(sup._reconcileInterval, null);
+  const paseoSrc = fs.readFileSync(path.join(PLUGIN_DIR, 'lib', 'paseo.js'), 'utf8');
+  assert.match(paseoSrc, /syncClaudeEnv:\s*true/);
 });

@@ -1391,3 +1391,360 @@ func TestClaudeLegacyDeactivateCleansManagedSettings(t *testing.T) {
 		t.Fatalf("user fields lost: %s", raw)
 	}
 }
+
+func TestReconcileActiveProviderMirrorsClaudePreservesHooksAndHealsEnv(t *testing.T) {
+	home := t.TempDir()
+	volume := t.TempDir()
+	cloudClaude := filepath.Join(volume, "home", ".claude")
+	opClaude := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(cloudClaude, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(opClaude, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("LWT_VOLUME_CLOUDCLI", volume)
+	if err := os.WriteFile(filepath.Join(opClaude, "CLAUDE.md"), []byte("# op prompt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opClaude, "settings.json"), []byte(`{"theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, _ := newTestServer(t)
+	if code, body := do(t, srv, http.MethodPut, "/config", map[string]any{
+		"cloudcliVolume": volume, "allowWrites": true, "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("config = %d: %v", code, body)
+	}
+	if code, body := do(t, srv, http.MethodPut, "/providers/gw-claude", map[string]any{
+		"id": "gw-claude", "kind": "anthropic", "baseUrl": "http://127.0.0.1:18096/v1",
+		"model": "stable-code-latest", "agents": []string{"claude"},
+		"apiKey": "synthetic-reconcile-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save provider = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "gw-claude", "claude", ""); err != nil {
+		t.Fatalf("activate = %v", err)
+	}
+
+	// Simulate an external hook installer rewriting cloudcli settings.json and dropping env.
+	cloudSettings := filepath.Join(cloudClaude, "settings.json")
+	hooksOnly := []byte(`{
+  "hooks": {
+    "Notification": [{"matcher":"","hooks":[{"type":"command","command":"paseo hooks claude Notification","timeout":10}]}],
+    "SessionStart": [{"hooks":[{"type":"command","command":"ORCA_HOOK=1 true"}]}]
+  }
+}
+`)
+	if err := os.WriteFile(cloudSettings, hooksOnly, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recBefore, err := srv.store.LoadProviderRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origBefore := string(recBefore["claude"].Files[cloudSettings].Original)
+
+	// Reconcile via HTTP endpoint.
+	code, body := do(t, srv, http.MethodPost, "/providers/reconcile", nil)
+	if code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("reconcile = %d: %v", code, body)
+	}
+
+	repairedRaw, err := os.ReadFile(cloudSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(repairedRaw, &doc); err != nil {
+		t.Fatalf("repaired JSON invalid: %v", err)
+	}
+	envMap, _ := doc["env"].(map[string]any)
+	if envMap["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:18096" {
+		t.Fatalf("base URL not restored: %v", envMap)
+	}
+	if envMap["ANTHROPIC_MODEL"] != "stable-code-latest" {
+		t.Fatalf("model not restored: %v", envMap)
+	}
+	if envMap["ANTHROPIC_AUTH_TOKEN"] != "synthetic-reconcile-key" {
+		t.Fatalf("auth token not restored")
+	}
+	if !strings.Contains(string(repairedRaw), "paseo hooks claude Notification") || !strings.Contains(string(repairedRaw), "ORCA_HOOK=1 true") {
+		t.Fatalf("existing hooks were dropped: %s", repairedRaw)
+	}
+	if _, err := os.Lstat(filepath.Join(cloudClaude, "CLAUDE.md")); err != nil {
+		t.Fatalf("expected CLAUDE.md link in mirror dir: %v", err)
+	}
+	recAfter, err := srv.store.LoadProviderRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(recAfter["claude"].Files[cloudSettings].Original) != origBefore {
+		t.Fatalf("reconcile mutated Original recovery snapshot")
+	}
+	if recAfter["claude"].Files[cloudSettings].Applied != providerFingerprint(repairedRaw) {
+		t.Fatalf("reconcile did not update Applied fingerprint")
+	}
+
+	// Second reconcile must be a zero-write no-op.
+	second := srv.ReconcileActiveProviderMirrors()
+	if len(second.Repaired) != 0 || len(second.Errors) != 0 {
+		t.Fatalf("expected idempotent no-op, got %+v", second)
+	}
+
+	// Corrupt JSON must not be blindly overwritten.
+	if err := os.WriteFile(cloudSettings, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	corruptRes := srv.ReconcileActiveProviderMirrors()
+	if len(corruptRes.Errors) == 0 {
+		t.Fatalf("expected error on corrupt settings.json, got %+v", corruptRes)
+	}
+	if got, _ := os.ReadFile(cloudSettings); string(got) != "{corrupt" {
+		t.Fatalf("corrupt settings.json was overwritten: %s", got)
+	}
+
+	// Pending recovery must skip repair.
+	if err := os.WriteFile(cloudSettings, hooksOnly, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pendingRec := recAfter["claude"]
+	pendingRec.Pending = true
+	recAfter["claude"] = pendingRec
+	if err := srv.store.SaveProviderRecovery(recAfter); err != nil {
+		t.Fatal(err)
+	}
+	pendingRes := srv.ReconcileActiveProviderMirrors()
+	if len(pendingRes.Repaired) != 0 || len(pendingRes.Skipped) == 0 {
+		t.Fatalf("expected pending recovery to be skipped, got %+v", pendingRes)
+	}
+}
+
+func TestSyncCloudcliMirrorsAutoDetectsVolume(t *testing.T) {
+	volume := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(volume, "home", ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	t.Setenv("LWT_VOLUME_CLOUDCLI", volume)
+	res, err := srv.syncCloudcliMirrors(t.Context(), func(int, string) {})
+	if err != nil {
+		t.Fatalf("syncCloudcliMirrors should auto-detect LWT_VOLUME_CLOUDCLI, got err=%v", err)
+	}
+	if _, ok := res.(map[string]any); !ok {
+		t.Fatalf("unexpected result: %#v", res)
+	}
+}
+
+func TestReconcileActiveProviderMirrorsOpenCodeCodexAndLinks(t *testing.T) {
+	home := t.TempDir()
+	volume := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("LWT_VOLUME_CLOUDCLI", volume)
+
+	opCodex := filepath.Join(home, ".codex")
+	cloudCodex := filepath.Join(volume, "home", ".codex")
+	cloudCodexSys := filepath.Join(cloudCodex, "skills", ".system")
+	cloudOpencode := filepath.Join(volume, "home", ".config", "opencode")
+	for _, dir := range []string{opCodex, cloudCodexSys, cloudOpencode} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(opCodex, "AGENTS.md"), []byte("# agents\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, root := newTestServer(t)
+	t.Setenv("LWT_VOLUME_CLOUDCLI", volume)
+	skillDir := filepath.Join(root, "skills", "demo-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := do(t, srv, http.MethodPut, "/config", map[string]any{
+		"cloudcliVolume": volume, "allowWrites": true, "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("config = %d: %v", code, body)
+	}
+
+	// OpenCode profile drift repair must preserve unmanaged providers.
+	if code, body := do(t, srv, http.MethodPut, "/providers/oc-gw", map[string]any{
+		"id": "oc-gw", "kind": "openai", "baseUrl": "http://127.0.0.1:18096/v1",
+		"model": "m-new", "agents": []string{"opencode"}, "apiKey": "synthetic-oc-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save opencode = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "oc-gw", "opencode", ""); err != nil {
+		t.Fatalf("apply opencode = %v", err)
+	}
+	cloudOcPath := filepath.Join(cloudOpencode, "opencode.json")
+	driftedOc := []byte(`{"provider":{"keep-me":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://keep.example/v1"}}}}`)
+	if err := os.WriteFile(cloudOcPath, driftedOc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Codex profile drift repair must preserve MCP sections.
+	if code, body := do(t, srv, http.MethodPut, "/providers/cx-gw", map[string]any{
+		"id": "cx-gw", "kind": "openai", "baseUrl": "http://127.0.0.1:18096/v1",
+		"model": "m-codex", "agents": []string{"codex"}, "apiKey": "synthetic-cx-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save codex = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "cx-gw", "codex", ""); err != nil {
+		t.Fatalf("apply codex = %v", err)
+	}
+	cloudCxPath := filepath.Join(cloudCodex, "config.toml")
+	driftedCx := []byte("[mcp_servers.demo]\ncommand = \"echo\"\n")
+	if err := os.WriteFile(cloudCxPath, driftedCx, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := srv.ReconcileActiveProviderMirrors()
+	if len(res.Errors) != 0 {
+		t.Fatalf("unexpected reconcile errors: %+v", res)
+	}
+	ocRaw, _ := os.ReadFile(cloudOcPath)
+	if !strings.Contains(string(ocRaw), `"oc-gw"`) || !strings.Contains(string(ocRaw), `"keep-me"`) {
+		t.Fatalf("opencode reconcile failed or dropped user provider: %s", ocRaw)
+	}
+	cxRaw, _ := os.ReadFile(cloudCxPath)
+	if !strings.Contains(string(cxRaw), `[model_providers.cx-gw]`) || !strings.Contains(string(cxRaw), `[mcp_servers.demo]`) {
+		t.Fatalf("codex reconcile failed or dropped MCP section: %s", cxRaw)
+	}
+	if _, err := os.Lstat(filepath.Join(cloudCodex, "AGENTS.md")); err != nil {
+		t.Fatalf("codex AGENTS.md link missing: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cloudOpencode, "skills")); err != nil {
+		t.Fatalf("opencode skills link missing: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cloudCodex, "skills", "demo-skill")); err != nil {
+		t.Fatalf("codex per-skill link missing: %v", err)
+	}
+	if _, err := os.Stat(cloudCodexSys); err != nil {
+		t.Fatalf("codex .system dir must be preserved: %v", err)
+	}
+	// Idempotent no-op check.
+	second := srv.ReconcileActiveProviderMirrors()
+	if len(second.Repaired) != 0 || len(second.Linked) != 0 || len(second.Errors) != 0 {
+		t.Fatalf("second reconcile not idempotent: %+v", second)
+	}
+}
+
+func TestReconcileActiveProviderMirrorsAllRemainingAgentsAndSecrets(t *testing.T) {
+	home := t.TempDir()
+	dshVol := t.TempDir()
+	cloudVol := t.TempDir()
+	t.Setenv("HOME", home)
+	srv, _ := newTestServer(t)
+	t.Setenv("LWT_VOLUME_DSH", dshVol)
+	t.Setenv("LWT_VOLUME_CLOUDCLI", cloudVol)
+	if err := os.MkdirAll(filepath.Join(cloudVol, "home"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := do(t, srv, http.MethodPut, "/config", map[string]any{
+		"cloudcliVolume": cloudVol, "allowWrites": true, "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("config = %d: %v", code, body)
+	}
+
+	// 1. agy custom mode: settings.json preserves user prefs + env.sh healed.
+	if code, body := do(t, srv, http.MethodPut, "/providers/agy-gw", map[string]any{
+		"id": "agy-gw", "label": "AGY GW", "kind": "openai", "type": "custom",
+		"baseUrl": "http://127.0.0.1:18096/v1", "model": "stable-code-latest",
+		"agents": []string{"agy"}, "apiKey": "synthetic-agy-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save agy = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "agy-gw", "agy", ""); err != nil {
+		t.Fatalf("apply agy = %v", err)
+	}
+	agySettings := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	agyEnv := filepath.Join(home, ".gemini", "antigravity-cli", "env.sh")
+	if err := os.WriteFile(agySettings, []byte(`{"permissions":{"allow":["read"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(agyEnv)
+
+	// 2. cmdc official auth.json drift healed.
+	if code, body := do(t, srv, http.MethodPut, "/providers/cmdc-off", map[string]any{
+		"id": "cmdc-off", "type": "official_api_key", "kind": "anthropic",
+		"agents": []string{"cmdc"}, "apiKey": "synthetic-cmdc-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save cmdc = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "cmdc-off", "cmdc", ""); err != nil {
+		t.Fatalf("apply cmdc = %v", err)
+	}
+	if err := os.WriteFile(cmdcAuthPath(), []byte(`{"apiKey":"stale"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. dsh config.json + secrets.json (preserving bridgeToken) healed.
+	if code, body := do(t, srv, http.MethodPut, "/providers/dsh-gw", map[string]any{
+		"id": "dsh-gw", "kind": "openai", "baseUrl": "http://127.0.0.1:18096/v1",
+		"model": "stable-code-latest", "agents": []string{"dsh"},
+		"apiKey": "synthetic-dsh-key", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save dsh = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "dsh-gw", "dsh", ""); err != nil {
+		t.Fatalf("apply dsh = %v", err)
+	}
+	dshCfg := filepath.Join(dshVol, "config.json")
+	dshSec := filepath.Join(dshVol, "secrets.json")
+	if err := os.WriteFile(dshCfg, []byte(`{"deepseekBaseUrl":"http://wrong","defaultModel":"x","modelProtocol":"anthropic"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dshSec, []byte(`{"bridgeToken":"keep-bridge","deepseekApiKey":"wrong"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. codex custom companion auth.json healed.
+	if code, body := do(t, srv, http.MethodPut, "/providers/cx-k", map[string]any{
+		"id": "cx-k", "kind": "openai", "baseUrl": "http://127.0.0.1:18096/v1",
+		"model": "m-codex", "agents": []string{"codex"},
+		"apiKey": "synthetic-cx-secret", "confirm": true,
+	}); code != http.StatusOK {
+		t.Fatalf("save codex = %d: %v", code, body)
+	}
+	if _, err := srv.applyProvider(t.Context(), "cx-k", "codex", ""); err != nil {
+		t.Fatalf("apply codex = %v", err)
+	}
+	rootCodexAuth := filepath.Join(home, ".codex", "auth.json")
+	if err := os.WriteFile(rootCodexAuth, []byte(`{"OPENAI_API_KEY":"stale"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := srv.ReconcileActiveProviderMirrors()
+	if len(res.Errors) != 0 {
+		t.Fatalf("unexpected reconcile errors: %+v", res)
+	}
+	agyRaw, _ := os.ReadFile(agySettings)
+	if !strings.Contains(string(agyRaw), `"modelProvider": "gemini"`) || !strings.Contains(string(agyRaw), `"allow"`) {
+		t.Fatalf("agy settings not healed or lost permissions: %s", agyRaw)
+	}
+	agyEnvRaw, err := os.ReadFile(agyEnv)
+	if err != nil || !strings.Contains(string(agyEnvRaw), "GEMINI_API_KEY='synthetic-agy-key'") {
+		t.Fatalf("agy env.sh not healed: err=%v raw=%s", err, agyEnvRaw)
+	}
+	cmdcRaw, _ := os.ReadFile(cmdcAuthPath())
+	if !strings.Contains(string(cmdcRaw), "synthetic-cmdc-key") {
+		t.Fatalf("cmdc auth.json not healed: %s", cmdcRaw)
+	}
+	dshCfgRaw, _ := os.ReadFile(dshCfg)
+	dshSecRaw, _ := os.ReadFile(dshSec)
+	if !strings.Contains(string(dshCfgRaw), "http://127.0.0.1:18096/v1") || !strings.Contains(string(dshSecRaw), "synthetic-dsh-key") || !strings.Contains(string(dshSecRaw), "keep-bridge") {
+		t.Fatalf("dsh not healed cleanly: cfg=%s sec=%s", dshCfgRaw, dshSecRaw)
+	}
+	cxAuthRaw, _ := os.ReadFile(rootCodexAuth)
+	if !strings.Contains(string(cxAuthRaw), "synthetic-cx-secret") {
+		t.Fatalf("codex custom auth.json not healed: %s", cxAuthRaw)
+	}
+
+	second := srv.ReconcileActiveProviderMirrors()
+	if len(second.Repaired) != 0 || len(second.Errors) != 0 {
+		t.Fatalf("expected idempotent second run, got %+v", second)
+	}
+}

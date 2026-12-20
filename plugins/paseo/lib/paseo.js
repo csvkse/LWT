@@ -110,10 +110,16 @@ class PaseoSupervisor {
     const summary = syncSharedAgentState(targetHome, {
       operatorHome,
       claudeConfigDir: env && env.CLAUDE_CONFIG_DIR,
-      preferNewer: true
+      codexHome: env && env.CODEX_HOME,
+      opencodeConfigDir: env && env.OPENCODE_CONFIG_DIR,
+      preferNewer: true,
+      syncClaudeEnv: true
     });
     if (summary && summary.agyAuth && summary.agyAuth.synced && !summary.agyAuth.existing) {
       this.log('[sync] refreshed agy OAuth token into Paseo home');
+    }
+    if (summary && summary.claudeEnv && summary.claudeEnv.synced) {
+      this.log('[sync] repaired managed claude env in CLAUDE_CONFIG_DIR/settings.json');
     }
     return summary;
   }

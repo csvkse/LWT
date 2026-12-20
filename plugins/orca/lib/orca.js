@@ -30,6 +30,75 @@ const RECONCILE_DELAYS_MS = [8000, 30000];
 const RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
 const PATH_CANDIDATES = ['/usr/local/sbin', '/usr/local/bin'];
 
+const SHARED_DAEMON_ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENCODE_CONFIG_DIR', 'IS_SANDBOX'];
+
+function readProcEnv(pid) {
+  if (process.platform !== 'linux') return null;
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/environ`);
+    const out = {};
+    for (const part of raw.toString('utf8').split('\0')) {
+      const idx = part.indexOf('=');
+      if (idx > 0) out[part.slice(0, idx)] = part.slice(idx + 1);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function readProcCmdline(pid) {
+  if (process.platform !== 'linux') return '';
+  try {
+    return fs.readFileSync(`/proc/${pid}/cmdline`).toString('utf8').replace(/\0/g, ' ');
+  } catch {
+    return '';
+  }
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function daemonEnvDrifted(procEnv, expectedEnv) {
+  if (!procEnv || !expectedEnv) return false;
+  for (const key of SHARED_DAEMON_ENV_KEYS) {
+    const want = expectedEnv[key];
+    if (want && procEnv[key] !== want) return true;
+  }
+  return false;
+}
+
+function listOrcaDaemonRecords(dataDir) {
+  const daemonDir = path.join(dataDir, 'daemon');
+  const records = [];
+  let entries = [];
+  try { entries = fs.readdirSync(daemonDir); } catch { return records; }
+  for (const name of entries) {
+    if (!/^(daemon-v\d+|pty-host-v\d+)\.pid$/.test(name)) continue;
+    const pidFile = path.join(daemonDir, name);
+    try {
+      const rec = JSON.parse(fs.readFileSync(pidFile, 'utf8'));
+      const pid = Number.parseInt(rec && rec.pid, 10);
+      if (!Number.isInteger(pid) || pid <= 1) continue;
+      records.push({
+        name,
+        pidFile,
+        sockFile: pidFile.replace(/\.pid$/, '.sock'),
+        pid,
+        expectedNeedle: name.startsWith('daemon-') ? 'daemon-entry.js' : 'orca-terminal-host'
+      });
+    } catch { /* ignore invalid record */ }
+  }
+  return records;
+}
+
 function detectCloudcliVolume() {
   if (process.env.LWT_VOLUME_CLOUDCLI && fs.existsSync(process.env.LWT_VOLUME_CLOUDCLI)) {
     return process.env.LWT_VOLUME_CLOUDCLI;
@@ -168,8 +237,25 @@ class OrcaSupervisor {
     const summary = syncSharedAgentState(targetHome, {
       operatorHome,
       claudeConfigDir: env && env.CLAUDE_CONFIG_DIR,
-      preferNewer: true
+      codexHome: env && env.CODEX_HOME,
+      opencodeConfigDir: env && env.OPENCODE_CONFIG_DIR,
+      preferNewer: true,
+      syncClaudeEnv: true
     });
+    // Also align Orca's internal codex-runtime-home if present so Orca
+    // terminals see AGENTS.md and shared skills while keeping hooks.json.
+    const orcaCodexHome = path.join(runtime.orcaDataDir(), 'codex-runtime-home', 'home');
+    if (fs.existsSync(orcaCodexHome) && typeof resolveLib === 'function') {
+      try {
+        const authLib = resolveLib('cmdc-auth');
+        if (authLib && typeof authLib.ensureCodexSharedLinks === 'function') {
+          authLib.ensureCodexSharedLinks(orcaCodexHome, { operatorHome });
+        }
+      } catch { /* non-fatal */ }
+    }
+    if (summary && summary.claudeEnv && summary.claudeEnv.synced) {
+      this.log('[sync] repaired managed claude env in CLAUDE_CONFIG_DIR/settings.json');
+    }
     this.lastReconcileAt = new Date().toISOString();
     this.lastReconcileSummary = summary ? {
       agyAction: summary.agyAuth && summary.agyAuth.action ? summary.agyAuth.action : (summary.agyAuth && summary.agyAuth.reason) || 'checked'
@@ -209,6 +295,7 @@ class OrcaSupervisor {
     env.XDG_CONFIG_HOME = cfg;
     env.XDG_CACHE_HOME = cache;
     env.XDG_DATA_HOME = path.join(home, '.local', 'share');
+    if (!env.IS_SANDBOX) env.IS_SANDBOX = '1';
 
     const pathParts = (env.PATH || '').split(path.delimiter).filter(Boolean);
     for (const extra of PATH_CANDIDATES) {
@@ -270,6 +357,47 @@ class OrcaSupervisor {
       await new Promise((r) => setTimeout(r, 500));
     }
     return false;
+  }
+
+  async reapDriftedOrcaDaemon(expectedEnv) {
+    if (process.platform !== 'linux') return { reaped: false, reason: 'non-linux' };
+    const records = listOrcaDaemonRecords(runtime.orcaDataDir());
+    if (records.length === 0) return { reaped: false, reason: 'no-records' };
+
+    const matching = [];
+    let drifted = false;
+    for (const rec of records) {
+      if (!isProcessAlive(rec.pid)) continue;
+      const cmdline = readProcCmdline(rec.pid);
+      if (!cmdline || !cmdline.includes(rec.expectedNeedle)) continue;
+      matching.push(rec);
+      const procEnv = readProcEnv(rec.pid);
+      if (daemonEnvDrifted(procEnv, expectedEnv)) drifted = true;
+    }
+    if (!drifted) return { reaped: false, reason: 'aligned' };
+
+    this.log(`[reap] detected drifted Orca daemon env (${matching.map((r) => `${r.expectedNeedle}:${r.pid}`).join(', ')}); stopping so terminals inherit shared agent dirs`);
+    // Stop pty-host first, then daemon-entry.js.
+    const ordered = [...matching].sort((a, b) => (a.expectedNeedle === 'orca-terminal-host' ? -1 : 1) - (b.expectedNeedle === 'orca-terminal-host' ? -1 : 1));
+    for (const rec of ordered) {
+      try { process.kill(rec.pid, 'SIGTERM'); } catch { /* ignore */ }
+    }
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && ordered.some((r) => isProcessAlive(r.pid))) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    for (const rec of ordered) {
+      if (isProcessAlive(rec.pid)) {
+        try { process.kill(rec.pid, 'SIGKILL'); } catch { /* ignore */ }
+      }
+    }
+    for (const rec of ordered) {
+      if (!isProcessAlive(rec.pid)) {
+        try { fs.unlinkSync(rec.pidFile); } catch { /* ignore */ }
+        try { fs.unlinkSync(rec.sockFile); } catch { /* ignore */ }
+      }
+    }
+    return { reaped: true, pids: ordered.map((r) => r.pid) };
   }
 
   reclaimStaleLockIfNeeded(env) {
@@ -348,6 +476,9 @@ class OrcaSupervisor {
     const env = this.buildEnv(config);
     try { this.reconcileSharedState(env); } catch (err) {
       this.log(`[warn] initial reconcile failed: ${err && err.message}`);
+    }
+    try { await this.reapDriftedOrcaDaemon(env); } catch (err) {
+      this.log(`[warn] drifted daemon check failed: ${err && err.message}`);
     }
     this.reclaimStaleLockIfNeeded(env);
     const args = this.buildArgs(config);

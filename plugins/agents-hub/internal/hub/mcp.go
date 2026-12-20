@@ -77,6 +77,12 @@ func (s *Server) mcpTargets() []mcp.AgentTarget {
 					if cloudCodex != targets[i].ConfigPath {
 						targets[i].ExtraPaths = append(targets[i].ExtraPaths, cloudCodex)
 					}
+					if orcaCodexHome := s.accountOrcaCodexRuntimeHome(); orcaCodexHome != "" {
+						orcaCodexCfg := filepath.Join(orcaCodexHome, "config.toml")
+						if orcaCodexCfg != targets[i].ConfigPath && orcaCodexCfg != cloudCodex {
+							targets[i].ExtraPaths = append(targets[i].ExtraPaths, orcaCodexCfg)
+						}
+					}
 				case "opencode":
 					cloudOpencode := filepath.Join(cloudHome, ".config", "opencode", "opencode.json")
 					if cloudOpencode != targets[i].ConfigPath {

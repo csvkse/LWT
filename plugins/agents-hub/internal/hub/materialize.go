@@ -283,7 +283,7 @@ func versionOfWithin(path string, timeout time.Duration) (string, string) {
 // UI lists the same library the terminal sees.
 func (s *Server) syncCloudcliMirrors(ctx context.Context, report func(int, string)) (any, error) {
 	cfg := s.Settings()
-	volume := strings.TrimSpace(cfg.CloudcliVolume)
+	volume := strings.TrimSpace(s.resolveCloudcliVolume(cfg))
 	if volume == "" {
 		return nil, errors.New("cloudcliVolume is not configured")
 	}

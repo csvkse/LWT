@@ -327,4 +327,14 @@ test('ORCA-10: orca.js invokes attachSharedAgentEnv with options object and retu
   assert.ok(orcaSrc.includes('detectCloudcliVolume'), 'orca.js must detect sibling cloudcli volume');
   assert.match(orcaSrc, /sharedEnv\s*=\s*attachSharedAgentEnv\(\s*env\s*,\s*\{/, 'orca.js must pass options object as 2nd arg and capture returned sharedEnv');
   assert.ok(orcaSrc.includes('return sharedEnv;'), 'orca.js buildEnv must return sharedEnv');
+  assert.match(orcaSrc, /syncClaudeEnv:\s*true/, 'orca.js must enable managed claude env drift healing');
+});
+
+test('ORCA-11: orca.js guards against drifted orphan daemons, sets IS_SANDBOX=1, and aligns codex-runtime-home', () => {
+  const orcaSrc = fs.readFileSync(path.join(PLUGIN_DIR, 'lib', 'orca.js'), 'utf8');
+  assert.ok(orcaSrc.includes('reapDriftedOrcaDaemon'), 'orca.js must detect and reap drifted orphan daemons');
+  assert.ok(orcaSrc.includes('SHARED_DAEMON_ENV_KEYS'), 'orca.js must check shared env keys on orphan daemons');
+  assert.ok(orcaSrc.includes("if (!env.IS_SANDBOX) env.IS_SANDBOX = '1';"), 'orca.js must default IS_SANDBOX=1 like Paseo');
+  assert.ok(orcaSrc.includes("path.join(runtime.orcaDataDir(), 'codex-runtime-home', 'home')"), 'orca.js must align codex-runtime-home links');
+  assert.ok(orcaSrc.includes('await this.reapDriftedOrcaDaemon(env)'), 'orca.js must reap drifted daemons before starting orcad');
 });

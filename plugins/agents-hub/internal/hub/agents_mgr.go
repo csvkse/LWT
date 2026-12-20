@@ -188,7 +188,10 @@ func (s *Server) resolveCloudcliVolume(cfg store.Settings) string {
 		explicitRoot = true
 	}
 	if s != nil && s.cfg.VolumeDir != "" {
-		candidates = append(candidates, filepath.Join(filepath.Dir(s.cfg.VolumeDir), "cloudcli"))
+		candidates = append(candidates,
+			filepath.Join(filepath.Dir(s.cfg.VolumeDir), "cloudcli"),
+			filepath.Join(filepath.Dir(filepath.Dir(s.cfg.VolumeDir)), "cloudcli"),
+		)
 	}
 	if !explicitRoot {
 		candidates = append(candidates, "/app/data/plugins_data/volumes/cloudcli")

@@ -342,6 +342,16 @@ func HasCmdcProvider(content []byte, id string) bool {
 	return exists
 }
 
+// ClaudeManagedEnvKeys lists the env keys managed by renderClaude and
+// RevertManaged. Kept as a single source of truth so reconciliation and
+// deactivation never drift.
+var ClaudeManagedEnvKeys = []string{
+	"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+	"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+	"ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+	"CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_CONTEXT_WINDOW",
+}
+
 // renderClaude merges into settings.json's env block.
 func renderClaude(p Profile, apiKey string, existing []byte) ([]byte, error) {
 	root := map[string]any{}
@@ -449,7 +459,23 @@ func EnsureCodexAuthFile(path, apiKey string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, out, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".codex-auth-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(out); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }
 
 // normalizeCodexBaseURL prepares a profile base URL for Codex. Codex appends
@@ -557,6 +583,171 @@ func renderOpenCode(p Profile, apiKey string, existing []byte) ([]byte, error) {
 		root["$schema"] = "https://opencode.ai/config.json"
 	}
 	return marshalIndent(root)
+}
+
+// OpenCodeEntryAligned reports whether existing opencode.json already contains
+// the exact provider.<profileID> fields rendered into desired. Other providers
+// and user comments/fields are ignored so reconciliation performs zero writes
+// when aligned.
+func OpenCodeEntryAligned(existing, desired []byte, profileID string) (bool, error) {
+	if len(strings.TrimSpace(string(existing))) == 0 {
+		return false, nil
+	}
+	curRoot, _, err := parseJSONObject(existing, true)
+	if err != nil {
+		return false, fmt.Errorf("existing opencode.json is not valid JSON: %w", err)
+	}
+	wantRoot, _, err := parseJSONObject(desired, true)
+	if err != nil {
+		return false, fmt.Errorf("rendered opencode.json is not valid JSON: %w", err)
+	}
+	curProv, _ := curRoot["provider"].(map[string]any)
+	wantProv, _ := wantRoot["provider"].(map[string]any)
+	curRaw, _ := json.Marshal(curProv[profileID])
+	wantRaw, _ := json.Marshal(wantProv[profileID])
+	return string(curRaw) == string(wantRaw), nil
+}
+
+// CodexProfileAligned reports whether existing config.toml already carries the
+// managed [model_providers.<profileID>] table and matching top-level
+// model_provider line rendered into desired.
+func CodexProfileAligned(existing, desired []byte, profileID string) bool {
+	if len(strings.TrimSpace(string(existing))) == 0 {
+		return false
+	}
+	header := fmt.Sprintf("[model_providers.%s]", profileID)
+	curText := strings.ReplaceAll(string(existing), "\r\n", "\n")
+	wantText := strings.ReplaceAll(string(desired), "\r\n", "\n")
+	extract := func(text string) (string, bool) {
+		lines := strings.Split(text, "\n")
+		start := -1
+		for i, line := range lines {
+			if strings.TrimSpace(line) == header {
+				start = i
+				break
+			}
+		}
+		if start < 0 {
+			return "", false
+		}
+		end := len(lines)
+		for i := start + 1; i < len(lines); i++ {
+			if strings.HasPrefix(strings.TrimSpace(lines[i]), "[") {
+				end = i
+				break
+			}
+		}
+		return strings.TrimSpace(strings.Join(lines[start:end], "\n")), true
+	}
+	curBlock, curOK := extract(curText)
+	wantBlock, wantOK := extract(wantText)
+	if !curOK || !wantOK || curBlock != wantBlock {
+		return false
+	}
+	wantProviderLine := fmt.Sprintf("model_provider = %q", profileID)
+	for _, line := range strings.Split(curText, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") {
+			break
+		}
+		if trimmed == wantProviderLine {
+			return true
+		}
+	}
+	return false
+}
+
+// DshConfigAligned reports whether existing dsh config.json matches the three
+// managed endpoint keys rendered into desired.
+func DshConfigAligned(existing, desired []byte) (bool, error) {
+	if len(strings.TrimSpace(string(existing))) == 0 {
+		return false, nil
+	}
+	curRoot, _, err := parseJSONObject(existing, false)
+	if err != nil {
+		return false, fmt.Errorf("existing dsh config.json is not valid JSON: %w", err)
+	}
+	wantRoot, _, err := parseJSONObject(desired, false)
+	if err != nil {
+		return false, fmt.Errorf("rendered dsh config.json is not valid JSON: %w", err)
+	}
+	for _, key := range []string{"deepseekBaseUrl", "defaultModel", "modelProtocol"} {
+		if fmt.Sprint(curRoot[key]) != fmt.Sprint(wantRoot[key]) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// CmdcEntryAligned reports whether existing cmdc providers.json already carries
+// the exact provider.<profileID> entry rendered into desired.
+func CmdcEntryAligned(existing, desired []byte, profileID string) (bool, error) {
+	if len(strings.TrimSpace(string(existing))) == 0 {
+		return false, nil
+	}
+	curRoot, _, err := parseJSONObject(existing, false)
+	if err != nil {
+		return false, fmt.Errorf("existing providers.json is not valid JSON: %w", err)
+	}
+	wantRoot, _, err := parseJSONObject(desired, false)
+	if err != nil {
+		return false, fmt.Errorf("rendered providers.json is not valid JSON: %w", err)
+	}
+	curProv, _ := curRoot["provider"].(map[string]any)
+	wantProv, _ := wantRoot["provider"].(map[string]any)
+	curRaw, _ := json.Marshal(curProv[profileID])
+	wantRaw, _ := json.Marshal(wantProv[profileID])
+	return string(curRaw) == string(wantRaw), nil
+}
+
+// AgySettingsAligned reports whether existing antigravity-cli settings.json
+// matches the provider-owned model fields rendered into desired while ignoring
+// user preferences such as permissions, statusLine, and trustedWorkspaces.
+func AgySettingsAligned(existing, desired []byte, p Profile) (bool, error) {
+	if len(strings.TrimSpace(string(existing))) == 0 {
+		return false, nil
+	}
+	curRoot, _, err := parseJSONObject(existing, false)
+	if err != nil {
+		return false, fmt.Errorf("existing antigravity-cli settings.json is not valid JSON: %w", err)
+	}
+	wantRoot, _, err := parseJSONObject(desired, false)
+	if err != nil {
+		return false, fmt.Errorf("rendered antigravity-cli settings.json is not valid JSON: %w", err)
+	}
+	for _, key := range []string{"modelProvider", "model"} {
+		curVal, curOK := curRoot[key]
+		wantVal, wantOK := wantRoot[key]
+		if curOK != wantOK {
+			return false, nil
+		}
+		if curOK && fmt.Sprint(curVal) != fmt.Sprint(wantVal) {
+			return false, nil
+		}
+	}
+	if p.Type == "custom" {
+		label := p.Label
+		if label == "" {
+			label = p.Model
+		}
+		wantModelName := fmt.Sprintf("gemini-api://%s/models/%s", normalizeAgyBaseURL(p.BaseURL), p.Model)
+		curCfg, _ := curRoot["customModelsConfig"].(map[string]any)
+		found := false
+		for _, entry := range toAnySlice(curCfg["customModels"]) {
+			item, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			if item["label"] == label && item["modelName"] == wantModelName {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // renderDsh merges the provider endpoint into dsh's config.json.
@@ -903,12 +1094,7 @@ func RevertManaged(agent string, p Profile, original, current []byte) ([]byte, e
 			env = map[string]any{}
 		}
 		origEnv, _ := origRoot["env"].(map[string]any)
-		for _, key := range []string{
-			"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
-			"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-			"ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
-			"CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_CONTEXT_WINDOW",
-		} {
+		for _, key := range ClaudeManagedEnvKeys {
 			restoreJSONKey(env, origEnv, key)
 		}
 		if _, origHad := origRoot["env"]; origHad || len(env) > 0 {

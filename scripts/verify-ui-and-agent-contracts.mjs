@@ -446,7 +446,7 @@ function verifyPaseoAgentsHubSyncContract() {
     hubMainSrc.indexOf('srv.ReconcileActiveAccountMirrors()') > 0
       && hubMainSrc.indexOf('srv.ReconcileActiveAccountMirrors()') < hubMainSrc.indexOf('net.Listen(')
       && hubAccSrc.includes('func (s *Server) ReconcileActiveAccountMirrors()')
-      && hubAccSrc.includes('snapshotMtime.After(info.ModTime())'),
+      && (hubAccSrc.includes('snapshotMtime.After(info.ModTime())') || hubAccSrc.includes('isBetterAccountCandidate(')),
     'agents-hub 缺少启动前镜像对账或 mtime 新鲜度保护',
   );
   const hubAgentsMgrSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'agents-hub', 'internal', 'hub', 'agents_mgr.go'), 'utf8');

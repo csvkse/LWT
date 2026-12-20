@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"os"
@@ -1468,6 +1469,434 @@ func (s *Server) claudeStateFiles() []string {
 		filepath.Join(cloudHome, ".claude", ".claude.json"),
 	)
 	return out
+}
+
+// ProviderReconcileSummary reports what ReconcileActiveProviderMirrors checked
+// and repaired without ever containing credential values.
+type ProviderReconcileSummary struct {
+	Checked  int      `json:"checked"`
+	Repaired []string `json:"repaired"`
+	Linked   []string `json:"linked,omitempty"`
+	Skipped  []string `json:"skipped,omitempty"`
+	Errors   []string `json:"errors,omitempty"`
+}
+
+// claudeManagedEnvAligned reports whether existing settings.json already carries
+// the exact managed env keys rendered into desired. Unmanaged keys (hooks,
+// statusLine, theme, permissions, custom env vars) are ignored so external
+// writers like Paseo/Orca never trigger unnecessary rewrites.
+func claudeManagedEnvAligned(existing, desired []byte) (bool, error) {
+	if len(strings.TrimSpace(string(existing))) == 0 {
+		return false, nil
+	}
+	var curRoot map[string]any
+	if err := json.Unmarshal(existing, &curRoot); err != nil || curRoot == nil {
+		return false, fmt.Errorf("existing settings.json is not a valid JSON object")
+	}
+	var wantRoot map[string]any
+	if err := json.Unmarshal(desired, &wantRoot); err != nil || wantRoot == nil {
+		return false, fmt.Errorf("rendered settings.json is not a valid JSON object")
+	}
+	curEnv, _ := curRoot["env"].(map[string]any)
+	wantEnv, _ := wantRoot["env"].(map[string]any)
+	for _, key := range provider.ClaudeManagedEnvKeys {
+		curVal, curOK := curEnv[key]
+		wantVal, wantOK := wantEnv[key]
+		if curOK != wantOK {
+			return false, nil
+		}
+		if curOK && fmt.Sprint(curVal) != fmt.Sprint(wantVal) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// ensureAgentMirrorLinks links shared prompt and skills entries into secondary
+// CloudCLI agent directories when missing. Existing files or symlinks are never
+// replaced. For codex/skills (which holds a CLI-managed .system directory),
+// individual skill directories are symlinked cleanly without touching .system.
+func (s *Server) ensureAgentMirrorLinks(cfg store.Settings, agent, mirrorSettingsPath string) []string {
+	home := agentHomeDir()
+	if home == "" {
+		home = "/root"
+	}
+	mirrorDir := filepath.Dir(mirrorSettingsPath)
+	primaryDir := filepath.Dir(homeTarget(agent, home))
+	if sameProviderPath(mirrorDir, primaryDir) {
+		return nil
+	}
+	if info, err := os.Stat(mirrorDir); err != nil || !info.IsDir() {
+		return nil
+	}
+	var linked []string
+	tryLink := func(src, dst string) {
+		if src == "" {
+			return
+		}
+		if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+			return
+		}
+		if _, err := os.Stat(src); err != nil {
+			return
+		}
+		if err := os.Symlink(src, dst); err == nil {
+			linked = append(linked, dst)
+		}
+	}
+	skillsSrc := ""
+	if root := strings.TrimSpace(cfg.Root); root != "" {
+		cand := filepath.Join(root, "skills")
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			skillsSrc = cand
+		}
+	}
+	if skillsSrc == "" {
+		cand := filepath.Join(primaryDir, "skills")
+		if _, err := os.Stat(cand); err == nil {
+			skillsSrc = cand
+		}
+	}
+	switch agent {
+	case provider.AgentClaude:
+		tryLink(skillsSrc, filepath.Join(mirrorDir, "skills"))
+		tryLink(filepath.Join(primaryDir, "CLAUDE.md"), filepath.Join(mirrorDir, "CLAUDE.md"))
+	case provider.AgentCodex:
+		tryLink(filepath.Join(primaryDir, "AGENTS.md"), filepath.Join(mirrorDir, "AGENTS.md"))
+		dstSkills := filepath.Join(mirrorDir, "skills")
+		if info, err := os.Lstat(dstSkills); os.IsNotExist(err) {
+			tryLink(skillsSrc, dstSkills)
+		} else if err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 && skillsSrc != "" {
+			if entries, readErr := os.ReadDir(skillsSrc); readErr == nil {
+				for _, entry := range entries {
+					name := entry.Name()
+					if strings.HasPrefix(name, ".") {
+						continue
+					}
+					tryLink(filepath.Join(skillsSrc, name), filepath.Join(dstSkills, name))
+				}
+			}
+		}
+	case provider.AgentOpencode:
+		tryLink(skillsSrc, filepath.Join(mirrorDir, "skills"))
+	}
+	return linked
+}
+
+// ReconcileActiveProviderMirrors repairs missing or drifted managed provider
+// fields across mirror config files for claude, opencode, codex, and dsh without
+// touching unmanaged fields (hooks, statusLine, permissions, custom env/providers,
+// or MCP sections). It also reconciles shared prompt/skills links for all mirror
+// homes even when no custom provider is active.
+func (s *Server) ReconcileActiveProviderMirrors() ProviderReconcileSummary {
+	s.providerMu.Lock()
+	defer s.providerMu.Unlock()
+
+	summary := ProviderReconcileSummary{Repaired: []string{}}
+	cfg := s.Settings()
+	if !cfg.AllowWrites {
+		return summary
+	}
+
+	// Ensure shared prompt/skills links exist on mirror homes (including
+	// Orca's internal codex-runtime-home) regardless of active providers.
+	for _, agent := range []string{provider.AgentClaude, provider.AgentCodex, provider.AgentOpencode} {
+		for _, path := range s.agentMirrorTargets(agent) {
+			if links := s.ensureAgentMirrorLinks(cfg, agent, path); len(links) > 0 {
+				summary.Linked = append(summary.Linked, links...)
+			}
+		}
+	}
+	if orcaCodexHome := s.accountOrcaCodexRuntimeHome(); orcaCodexHome != "" {
+		if links := s.ensureAgentMirrorLinks(cfg, provider.AgentCodex, filepath.Join(orcaCodexHome, "config.toml")); len(links) > 0 {
+			summary.Linked = append(summary.Linked, links...)
+		}
+	}
+
+	if len(cfg.ActiveByAgent) == 0 {
+		if len(summary.Linked) > 0 {
+			s.audit("provider-reconcile", "mirrors", fmt.Sprintf("repaired=0 linked=%d errors=0", len(summary.Linked)), true)
+		}
+		return summary
+	}
+	accountRecovery, err := s.store.LoadAccountRecovery()
+	if err != nil {
+		summary.Errors = append(summary.Errors, "load account recovery: "+err.Error())
+		return summary
+	}
+	providerRecovery, err := s.store.LoadProviderRecovery()
+	if err != nil {
+		summary.Errors = append(summary.Errors, "load provider recovery: "+err.Error())
+		return summary
+	}
+	keys, err := s.store.LoadProviderSecrets()
+	if err != nil {
+		summary.Errors = append(summary.Errors, "load provider secrets: "+err.Error())
+		return summary
+	}
+
+	recoveryDirty := false
+	for _, agent := range []string{provider.AgentClaude, provider.AgentCodex, provider.AgentOpencode, provider.AgentCmdc, provider.AgentAgy, provider.AgentDsh} {
+		activeID := strings.TrimSpace(cfg.ActiveByAgent[agent])
+		if activeID == "" {
+			continue
+		}
+		if accountRecovery[agent].Pending || providerRecovery[agent].Pending {
+			summary.Skipped = append(summary.Skipped, agent+": recovery pending")
+			continue
+		}
+		profile, ok := findProfile(cfg, activeID)
+		if !ok || len(profile.Agents) != 1 || profile.Agents[0] != agent {
+			continue
+		}
+		official := profile.Type == "official_api_key"
+		if official && agent != provider.AgentCmdc && agent != provider.AgentAgy {
+			continue
+		}
+		apiKey := keys[activeID]
+		mainPaths := s.agentMirrorTargets(agent)
+		record := providerRecovery[agent]
+		if record.Files == nil {
+			record.Files = map[string]store.ProviderFileRecovery{}
+		}
+
+		// Reconcile cmdc official API key auth.json when missing or drifted.
+		if official && agent == provider.AgentCmdc {
+			if apiKey == "" {
+				continue
+			}
+			authPath := cmdcAuthPath()
+			summary.Checked++
+			if err := checkProviderFilePath(authPath, true); err != nil {
+				summary.Errors = append(summary.Errors, authPath+": "+err.Error())
+				continue
+			}
+			existing, readErr := readProviderFile(authPath)
+			if readErr != nil {
+				summary.Errors = append(summary.Errors, authPath+": "+readErr.Error())
+				continue
+			}
+			aligned := false
+			if len(existing) > 0 {
+				var doc map[string]any
+				if json.Unmarshal(existing, &doc) == nil {
+					if got, _ := doc["apiKey"].(string); got == apiKey {
+						aligned = true
+					}
+				}
+			}
+			if !aligned {
+				rendered, err := provider.RenderCmdcAuth(apiKey)
+				if err != nil {
+					summary.Errors = append(summary.Errors, authPath+": "+err.Error())
+					continue
+				}
+				if err := restoreProviderTarget(provider.TargetSet{"secret": authPath}, "secret", rendered); err != nil {
+					summary.Errors = append(summary.Errors, authPath+": "+err.Error())
+					continue
+				}
+				snap, existed := record.Files[authPath]
+				if !existed {
+					snap.Original = existing
+				}
+				snap.Applied = providerFingerprint(rendered)
+				record.Files[authPath] = snap
+				providerRecovery[agent] = record
+				recoveryDirty = true
+				summary.Repaired = append(summary.Repaired, authPath)
+				log.Printf("[agents-hub] reconciled cmdc official auth.json (profile=%s)", activeID)
+			}
+			continue
+		}
+
+		for _, path := range mainPaths {
+			summary.Checked++
+			if err := validateProviderPath(path); err != nil {
+				summary.Errors = append(summary.Errors, path+": "+err.Error())
+				continue
+			}
+			existing, readErr := readProviderFile(path)
+			if readErr != nil {
+				summary.Errors = append(summary.Errors, path+": "+readErr.Error())
+				continue
+			}
+			merged, renderErr := provider.Render(agent, toProviderProfile(profile), apiKey, existing)
+			if renderErr != nil {
+				summary.Errors = append(summary.Errors, path+": "+renderErr.Error())
+				continue
+			}
+
+			var aligned bool
+			var alignErr error
+			switch agent {
+			case provider.AgentClaude:
+				aligned, alignErr = claudeManagedEnvAligned(existing, merged)
+			case provider.AgentOpencode:
+				aligned, alignErr = provider.OpenCodeEntryAligned(existing, merged, profile.ID)
+			case provider.AgentCodex:
+				aligned = provider.CodexProfileAligned(existing, merged, profile.ID)
+			case provider.AgentCmdc:
+				aligned, alignErr = provider.CmdcEntryAligned(existing, merged, profile.ID)
+			case provider.AgentAgy:
+				aligned, alignErr = provider.AgySettingsAligned(existing, merged, toProviderProfile(profile))
+			case provider.AgentDsh:
+				aligned, alignErr = provider.DshConfigAligned(existing, merged)
+			}
+			if alignErr != nil {
+				summary.Errors = append(summary.Errors, path+": "+alignErr.Error())
+				continue
+			}
+			if aligned {
+				continue
+			}
+			if _, writeErr := provider.WriteTarget(provider.TargetSet{agent: path}, agent, merged); writeErr != nil {
+				summary.Errors = append(summary.Errors, path+": "+writeErr.Error())
+				continue
+			}
+			snap, existed := record.Files[path]
+			if !existed {
+				snap.Original = existing
+			}
+			snap.Applied = providerFingerprint(merged)
+			record.Files[path] = snap
+			providerRecovery[agent] = record
+			recoveryDirty = true
+			summary.Repaired = append(summary.Repaired, path)
+			log.Printf("[agents-hub] reconciled managed %s config in %s (profile=%s)", agent, path, activeID)
+		}
+
+		// Reconcile companion secret/env files for dsh, codex (custom), and agy.
+		if agent == provider.AgentDsh && apiKey != "" && len(mainPaths) > 0 {
+			secretPath := filepath.Join(filepath.Dir(mainPaths[0]), "secrets.json")
+			raw, readErr := readProviderFile(secretPath)
+			if readErr == nil {
+				aligned := false
+				if len(raw) > 0 {
+					var doc map[string]any
+					if json.Unmarshal(raw, &doc) == nil {
+						if got, _ := doc["deepseekApiKey"].(string); got == apiKey {
+							aligned = true
+						}
+					}
+				}
+				if !aligned {
+					if err := provider.WriteDshSecret(mainPaths[0], apiKey); err != nil {
+						summary.Errors = append(summary.Errors, secretPath+": "+err.Error())
+					} else {
+						summary.Repaired = append(summary.Repaired, secretPath)
+						log.Printf("[agents-hub] reconciled dsh deepseekApiKey (profile=%s)", activeID)
+					}
+				}
+			}
+		}
+		if agent == provider.AgentCodex && apiKey != "" {
+			for _, cfgPath := range mainPaths {
+				authPath := filepath.Join(filepath.Dir(cfgPath), "auth.json")
+				raw, readErr := readProviderFile(authPath)
+				if readErr != nil {
+					continue
+				}
+				aligned := false
+				if len(raw) > 0 {
+					var doc map[string]any
+					if json.Unmarshal(raw, &doc) == nil {
+						if got, _ := doc["OPENAI_API_KEY"].(string); got == apiKey {
+							aligned = true
+						}
+					}
+				}
+				if !aligned {
+					if err := provider.EnsureCodexAuthFile(authPath, apiKey); err != nil {
+						summary.Errors = append(summary.Errors, authPath+": "+err.Error())
+					} else {
+						summary.Repaired = append(summary.Repaired, authPath)
+						log.Printf("[agents-hub] reconciled codex custom auth.json in %s (profile=%s)", authPath, activeID)
+					}
+				}
+			}
+		}
+		if agent == provider.AgentAgy && len(mainPaths) > 0 {
+			envPath := filepath.Join(filepath.Dir(mainPaths[0]), "env.sh")
+			if apiKey == "" {
+				if _, statErr := os.Stat(envPath); statErr == nil {
+					if err := applyAgyEnv(mainPaths, profile, ""); err != nil {
+						summary.Errors = append(summary.Errors, envPath+": "+err.Error())
+					} else {
+						summary.Repaired = append(summary.Repaired, envPath)
+					}
+				}
+			} else {
+				var expected strings.Builder
+				expected.WriteString("export GEMINI_API_KEY=")
+				expected.WriteString(shellQuoteSingle(apiKey))
+				expected.WriteString("\n")
+				if profile.Type == "custom" && strings.TrimSpace(profile.BaseURL) != "" {
+					expected.WriteString("export GOOGLE_GEMINI_BASE_URL=" + shellQuoteSingle(provider.AgyGatewayRoot(profile.BaseURL)) + "\n")
+				}
+				raw, readErr := os.ReadFile(envPath)
+				if readErr != nil || string(raw) != expected.String() {
+					if err := applyAgyEnv(mainPaths, profile, apiKey); err != nil {
+						summary.Errors = append(summary.Errors, envPath+": "+err.Error())
+					} else {
+						summary.Repaired = append(summary.Repaired, envPath)
+						log.Printf("[agents-hub] reconciled agy env.sh (profile=%s)", activeID)
+					}
+				}
+			}
+		}
+
+		if agent == provider.AgentClaude && apiKey != "" {
+			for _, statePath := range s.claudeStateFiles() {
+				_ = provider.EnsureClaudeOnboardingFile(statePath)
+			}
+		}
+	}
+
+	if recoveryDirty {
+		if err := s.store.SaveProviderRecovery(providerRecovery); err != nil {
+			summary.Errors = append(summary.Errors, "save provider recovery: "+err.Error())
+		}
+	}
+	if len(summary.Repaired) > 0 || len(summary.Linked) > 0 {
+		s.audit("provider-reconcile", "mirrors",
+			fmt.Sprintf("repaired=%d linked=%d errors=%d", len(summary.Repaired), len(summary.Linked), len(summary.Errors)),
+			len(summary.Errors) == 0)
+	}
+	return summary
+}
+
+// handleProvidersReconcile triggers an idempotent non-destructive account and
+// provider mirror reconciliation pass.
+func (s *Server) handleProvidersReconcile(w http.ResponseWriter, _ *http.Request) {
+	s.ReconcileActiveAccountMirrors()
+	summary := s.ReconcileActiveProviderMirrors()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": len(summary.Errors) == 0, "summary": summary})
+}
+
+// StartMirrorReconciler launches a lightweight periodic drift repair loop.
+// It is called explicitly from main.go so unit tests stay deterministic.
+func (s *Server) StartMirrorReconciler(interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	s.reconcileOnce.Do(func() {
+		s.reconcileStop = make(chan struct{})
+		s.reconcileDone = make(chan struct{})
+		go func() {
+			defer close(s.reconcileDone)
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-s.reconcileStop:
+					return
+				case <-ticker.C:
+					s.ReconcileActiveAccountMirrors()
+					s.ReconcileActiveProviderMirrors()
+				}
+			}
+		}()
+	})
 }
 
 // handleProviderTest probes a saved provider endpoint with an 8s timeout without echoing any secret.

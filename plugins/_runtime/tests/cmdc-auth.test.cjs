@@ -150,3 +150,107 @@ test('syncAgyAuth preferNewer preserves newer refreshed token and repairs stale/
   assert.equal(repaired.synced, true);
   assert.equal(fs.readFileSync(dstFile, 'utf8'), structuredOp);
 });
+
+test('ensureClaudeSharedLinks and syncClaudeManagedEnv heal drifted env while preserving hooks', (t) => {
+  const { ensureClaudeSharedLinks, syncClaudeManagedEnv } = require(launcher);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lwt-claude-sync-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+
+  const opHome = path.join(root, 'op');
+  const opClaude = path.join(opHome, '.claude');
+  const cloudClaude = path.join(root, 'cloudcli', 'home', '.claude');
+  const skillsRoot = path.join(root, 'agents', 'skills');
+  fs.mkdirSync(opClaude, { recursive: true });
+  fs.mkdirSync(cloudClaude, { recursive: true });
+  fs.mkdirSync(skillsRoot, { recursive: true });
+
+  fs.writeFileSync(path.join(opClaude, 'CLAUDE.md'), '# master\n');
+  fs.writeFileSync(path.join(opClaude, 'settings.json'), JSON.stringify({
+    env: {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:18096',
+      ANTHROPIC_AUTH_TOKEN: 'mock-gw-token',
+      ANTHROPIC_MODEL: 'stable-code-latest',
+      CLAUDE_CODE_SUBAGENT_MODEL: 'stable-code-latest'
+    },
+    theme: 'dark'
+  }), { mode: 0o600 });
+
+  // Links are created cleanly without clobbering existing files.
+  const links = ensureClaudeSharedLinks(cloudClaude, { operatorHome: opHome, agentsSkillsRoot: skillsRoot });
+  assert.equal(links.skills.linked, true);
+  assert.equal(links.prompt.linked, true);
+  assert.equal(fs.realpathSync(path.join(cloudClaude, 'skills')), fs.realpathSync(skillsRoot));
+  assert.equal(fs.realpathSync(path.join(cloudClaude, 'CLAUDE.md')), fs.realpathSync(path.join(opClaude, 'CLAUDE.md')));
+
+  // Existing hooks + custom env survive managed env repair; stale ANTHROPIC_API_KEY is removed.
+  const dstSettings = path.join(cloudClaude, 'settings.json');
+  fs.writeFileSync(dstSettings, JSON.stringify({
+    env: { CUSTOM_FLAG: 'keep', ANTHROPIC_API_KEY: 'stale-key' },
+    hooks: { Notification: [{ matcher: '', hooks: [{ type: 'command', command: 'paseo hooks claude Notification' }] }] }
+  }), { mode: 0o600 });
+
+  const healed = syncClaudeManagedEnv(cloudClaude, { operatorHome: opHome });
+  assert.equal(healed.synced, true);
+  const parsed = JSON.parse(fs.readFileSync(dstSettings, 'utf8'));
+  assert.equal(parsed.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:18096');
+  assert.equal(parsed.env.ANTHROPIC_MODEL, 'stable-code-latest');
+  assert.equal(parsed.env.ANTHROPIC_AUTH_TOKEN, 'mock-gw-token');
+  assert.equal(parsed.env.CUSTOM_FLAG, 'keep');
+  assert.equal('ANTHROPIC_API_KEY' in parsed.env, false);
+  assert.equal(parsed.hooks.Notification[0].hooks[0].command, 'paseo hooks claude Notification');
+
+  // Re-running when aligned writes zero bytes.
+  const aligned = syncClaudeManagedEnv(cloudClaude, { operatorHome: opHome });
+  assert.equal(aligned.synced, false);
+  assert.equal(aligned.reason, 'aligned');
+
+  // Corrupt target JSON must not be overwritten.
+  fs.writeFileSync(dstSettings, '{broken', { mode: 0o600 });
+  const corrupt = syncClaudeManagedEnv(cloudClaude, { operatorHome: opHome });
+  assert.equal(corrupt.synced, false);
+  assert.equal(corrupt.reason, 'target-invalid');
+  assert.equal(fs.readFileSync(dstSettings, 'utf8'), '{broken');
+
+  // Empty operator settings must not touch target.
+  fs.writeFileSync(path.join(opClaude, 'settings.json'), JSON.stringify({ theme: 'dark' }), { mode: 0o600 });
+  fs.writeFileSync(dstSettings, JSON.stringify({ hooks: {} }), { mode: 0o600 });
+  const emptySrc = syncClaudeManagedEnv(cloudClaude, { operatorHome: opHome });
+  assert.equal(emptySrc.synced, false);
+  assert.equal(emptySrc.reason, 'source-empty');
+});
+
+test('ensureCodexSharedLinks and ensureOpenCodeSharedLinks preserve .system and link missing assets', (t) => {
+  const { ensureCodexSharedLinks, ensureOpenCodeSharedLinks } = require(launcher);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lwt-cx-oc-links-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+
+  const opHome = path.join(root, 'op');
+  const opCodex = path.join(opHome, '.codex');
+  const cloudCodex = path.join(root, 'cloud', 'home', '.codex');
+  const cloudOpencode = path.join(root, 'cloud', 'home', '.config', 'opencode');
+  const skillsRoot = path.join(root, 'agents', 'skills');
+  fs.mkdirSync(opCodex, { recursive: true });
+  fs.mkdirSync(path.join(cloudCodex, 'skills', '.system'), { recursive: true });
+  fs.mkdirSync(cloudOpencode, { recursive: true });
+  fs.mkdirSync(path.join(skillsRoot, 'my-skill'), { recursive: true });
+  fs.writeFileSync(path.join(opCodex, 'AGENTS.md'), '# agents\n');
+
+  const cx = ensureCodexSharedLinks(cloudCodex, { operatorHome: opHome, agentsSkillsRoot: skillsRoot });
+  assert.equal(cx.prompt.linked, true);
+  assert.equal(cx.skills.linkedCount, 1);
+  assert.equal(fs.existsSync(path.join(cloudCodex, 'skills', '.system')), true);
+  assert.equal(fs.realpathSync(path.join(cloudCodex, 'skills', 'my-skill')), fs.realpathSync(path.join(skillsRoot, 'my-skill')));
+
+  const oc = ensureOpenCodeSharedLinks(cloudOpencode, { operatorHome: opHome, agentsSkillsRoot: skillsRoot });
+  assert.equal(oc.skills.linked, true);
+  assert.equal(fs.realpathSync(path.join(cloudOpencode, 'skills')), fs.realpathSync(skillsRoot));
+
+  // Existing claude skills directory (e.g. Orca pre-seeded orchestration) gets missing skills linked without removing old entries.
+  const { ensureClaudeSharedLinks } = require(launcher);
+  const orcaClaude = path.join(root, 'orca', 'home', '.claude');
+  fs.mkdirSync(path.join(orcaClaude, 'skills', 'orchestration'), { recursive: true });
+  const res = ensureClaudeSharedLinks(orcaClaude, { operatorHome: opHome, agentsSkillsRoot: skillsRoot });
+  assert.equal(res.skills.linked, true);
+  assert.equal(fs.existsSync(path.join(orcaClaude, 'skills', 'orchestration')), true);
+  assert.equal(fs.realpathSync(path.join(orcaClaude, 'skills', 'my-skill')), fs.realpathSync(path.join(skillsRoot, 'my-skill')));
+});
