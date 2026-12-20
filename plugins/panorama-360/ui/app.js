@@ -810,7 +810,10 @@ async function refreshShareList() {
       const metaEl = document.createElement('div');
       metaEl.className = 'share-item-meta';
       const statusText = sh.revoked ? '已撤销' : (sh.expired ? '已过期' : '有效');
-      const expText = sh.expiresAt ? `到期: ${new Date(sh.expiresAt).toLocaleString()}` : '永不过期';
+      const expDate = sh.expiresAt && !/^\s*0{4}-/.test(String(sh.expiresAt)) ? new Date(sh.expiresAt) : null;
+      const expText = expDate && !Number.isNaN(expDate.getTime()) && expDate.getFullYear() > 1970
+        ? `到期: ${expDate.getFullYear()}-${String(expDate.getMonth() + 1).padStart(2, '0')}-${String(expDate.getDate()).padStart(2, '0')} ${String(expDate.getHours()).padStart(2, '0')}:${String(expDate.getMinutes()).padStart(2, '0')}:${String(expDate.getSeconds()).padStart(2, '0')}`
+        : '永不过期';
       const pwdText = sh.hasPassword ? '🔒 密码保护' : '🔓 公开访问';
       metaEl.textContent = `${statusText} · ${pwdText} · ${expText} · 访问 ${sh.accessCount || 0} 次`;
 

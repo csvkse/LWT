@@ -125,8 +125,9 @@ type Notification struct {
 	E2eeKid        string         `json:"e2eeKid,omitempty"`
 	IsRead         bool           `json:"isRead"`
 	IsArchived     bool           `json:"isArchived"`
-	CreatedAtUTC   time.Time      `json:"createdAtUtc"`
-	AckedAtUTC     *time.Time     `json:"ackedAtUtc,omitempty"`
+	CreatedAtUTC       time.Time      `json:"createdAtUtc"`
+	SourceCreatedAtUTC *time.Time     `json:"sourceCreatedAtUtc,omitempty"`
+	AckedAtUTC         *time.Time     `json:"ackedAtUtc,omitempty"`
 }
 
 type E2eeScheme struct {

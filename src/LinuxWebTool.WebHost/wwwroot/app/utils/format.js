@@ -1,8 +1,9 @@
 // 展示格式化工具
 export function formatTime(value) {
   if (!value) return '—';
+  if (typeof value === 'string' && /^\s*0{4}-/.test(value)) return '—';
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
+  if (Number.isNaN(date.getTime()) || date.getFullYear() <= 1970) return '—';
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }

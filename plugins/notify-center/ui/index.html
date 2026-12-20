@@ -55,6 +55,8 @@
     .modal-box { width: 100%; max-width: 720px; max-height: 86vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
     .kv { display: grid; grid-template-columns: 120px 1fr; gap: 6px 10px; font-size: 12px; margin-top: 8px; }
     .kv .k { color: var(--muted); }
+    .lwt-time { font-variant-numeric: tabular-nums; cursor: help; }
+    .time-skew { margin-left: 4px; color: var(--warn); }
   </style>
 </head>
 <body>
@@ -713,7 +715,26 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
     let rtMode = 'init';
     let wsPendingReqs = new Map();
     let wsSeq = 0;
-    const fmtTime = (t) => t ? String(t).replace('T', ' ').replace(/\.\d+Z$/, 'Z') : '-';
+    const fmtTime = (t) => {
+      if (window.TimeFormat) return window.TimeFormat.formatLocalExact(t);
+      if (!t || /^0{4}-/.test(String(t))) return '-';
+      const d = new Date(t);
+      if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1970) return '-';
+      const p = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    };
+    const renderTime = (t, opts = {}) => {
+      if (window.TimeFormat) return window.TimeFormat.renderTimeTag(t, opts);
+      const txt = fmtTime(t);
+      if (txt === '-') return '<span>-</span>';
+      return `<time class="lwt-time${opts.className ? ' ' + esc(opts.className) : ''}" datetime="${esc(t)}" data-lwt-time="1" data-ts="${esc(t)}" data-mode="${esc(opts.mode || 'smart')}" data-rel="${opts.withRelative ? '1' : '0'}"${opts.sourceValue ? ` data-source-ts="${esc(opts.sourceValue)}"` : ''} title="${esc(txt)}">${esc(txt)}</time>`;
+    };
+    const hasSourceSkew = (rec, src) => window.TimeFormat ? window.TimeFormat.hasSignificantSourceSkew(rec, src) : Boolean(src && rec && Math.abs(new Date(rec) - new Date(src)) >= 30000);
+    let timeRefreshTimer = null;
+    function refreshRenderedTimes() {
+      if (document.hidden || !window.TimeFormat) return;
+      window.TimeFormat.refreshTimeElements(document);
+    }
 
     function e2eeBadgeHtml(dec) {
       if (!dec || !dec.isEncrypted) return '';
@@ -785,7 +806,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
             </div>
           </div>
           <div style="margin-top:6px;white-space:pre-wrap;${dec.isEncrypted && dec.status !== 'decrypted' ? 'color:var(--muted)' : ''}">${esc(dec.body)}</div>
-          <div class="muted" style="margin-top:6px;font-size:11px">${esc(fmtTime(n.createdAtUtc))}${dec.kid ? ` · kid: <span class="mono">${esc(dec.kid)}</span>` : ''}${n.originDeviceId ? ` · device: <span class="mono">${esc(n.originDeviceId)}</span>` : ''}</div>
+          <div class="muted" style="margin-top:6px;font-size:11px">${renderTime(n.createdAtUtc, { mode: 'smart', sourceValue: n.sourceCreatedAtUtc })}${hasSourceSkew(n.createdAtUtc, n.sourceCreatedAtUtc) ? `<span class="time-skew">· 源端 ${renderTime(n.sourceCreatedAtUtc, { mode: 'smart' })}</span>` : ''}${dec.kid ? ` · kid: <span class="mono">${esc(dec.kid)}</span>` : ''}${n.originDeviceId ? ` · device: <span class="mono">${esc(n.originDeviceId)}</span>` : ''}</div>
         </div>
       `).join('');
     }
@@ -826,7 +847,8 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
           <div class="k">去重键</div><div class="mono">${esc(n.dedupeKey || '-')}</div>
           <div class="k">标签</div><div>${esc((n.tags || []).join(', ') || '-')}</div>
           <div class="k">加密状态</div><div>${dec.isEncrypted ? `${e2eeBadgeHtml(dec)}${dec.kid ? ` <span class="mono muted">kid=${esc(dec.kid)}</span>` : ''}${dec.engine ? ` <span class="badge">${esc(dec.engine)}</span>` : ''}` : '<span class="muted">明文</span>'}</div>
-          <div class="k">创建时间</div><div class="mono">${esc(fmtTime(n.createdAtUtc))}</div>
+          <div class="k">${n.sourceCreatedAtUtc ? '接收时间' : '创建时间'}</div><div class="mono">${renderTime(n.createdAtUtc, { mode: 'exact', withRelative: true, sourceValue: n.sourceCreatedAtUtc })}</div>
+          ${n.sourceCreatedAtUtc ? `<div class="k">源端时间</div><div class="mono">${renderTime(n.sourceCreatedAtUtc, { mode: 'exact', withRelative: true })}</div>` : ''}
           <div class="k">状态</div><div>${n.isArchived ? '已归档' : (n.isRead ? '已读' : '未读')}</div>
         </div>
         ${dec.isEncrypted ? `
@@ -1383,7 +1405,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
             </div>
             <div style="margin-top:6px;font-size:12px">
               <span>${esc(d.notificationTitle || d.notificationId)}</span>
-              <span class="muted" style="margin-left:8px;font-size:11px">${esc(fmtTime(d.updatedAtUtc))}</span>
+              <span class="muted" style="margin-left:8px;font-size:11px">${renderTime(d.updatedAtUtc, { mode: 'exact' })}</span>
             </div>
             ${d.lastErrorMasked ? `<div class="muted mono" style="margin-top:4px;font-size:11px">${esc(d.lastErrorMasked)}</div>` : ''}
           </div>
@@ -1405,8 +1427,8 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
             <div class="k">状态</div><div>${esc(d.status)}</div>
             <div class="k">尝试次数</div><div>${d.attempt}/${d.maxAttempts}</div>
             <div class="k">HTTP 状态码</div><div class="mono">${esc(d.lastHttpStatus || '-')}</div>
-            <div class="k">更新时间</div><div class="mono">${esc(fmtTime(d.updatedAtUtc))}</div>
-            <div class="k">下次重试</div><div class="mono">${d.nextRetryAtUtc && !String(d.nextRetryAtUtc).startsWith('0001-') ? esc(fmtTime(d.nextRetryAtUtc)) : '-'}</div>
+            <div class="k">更新时间</div><div class="mono">${renderTime(d.updatedAtUtc, { mode: 'exact', withRelative: true })}</div>
+            <div class="k">下次重试</div><div class="mono">${renderTime(d.nextRetryAtUtc, { mode: 'retry' })}</div>
             <div class="k">脱敏错误</div><div class="mono" style="color:${d.lastErrorMasked ? 'var(--err)' : 'var(--muted)'}">${esc(d.lastErrorMasked || '无')}</div>
           </div>
           <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
@@ -1416,7 +1438,8 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
                 <div class="k">通知 ID</div><div class="mono">${esc(n.id)}</div>
                 <div class="k">标题</div><div><strong>${esc(n.title)}</strong></div>
                 <div class="k">等级 / 来源</div><div class="mono">${esc(n.severity)} · ${esc(n.source)}</div>
-                <div class="k">创建时间</div><div class="mono">${esc(fmtTime(n.createdAtUtc))}</div>
+                <div class="k">${n.sourceCreatedAtUtc ? '接收时间' : '创建时间'}</div><div class="mono">${renderTime(n.createdAtUtc, { mode: 'exact', withRelative: true, sourceValue: n.sourceCreatedAtUtc })}</div>
+                ${n.sourceCreatedAtUtc ? `<div class="k">源端时间</div><div class="mono">${renderTime(n.sourceCreatedAtUtc, { mode: 'exact', withRelative: true })}</div>` : ''}
               </div>
               <pre class="code" style="margin-top:8px;white-space:pre-wrap">${esc(n.body)}</pre>
             ` : `<div class="muted" style="font-size:12px">通知 ${esc(d.notificationId)} 已被删除或超出保留上限</div>`}
@@ -1759,6 +1782,17 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       if (inboxItemsCache.length > 0) renderInboxList();
     }
 
+    function onTimeFormatReady(mod) {
+      window.TimeFormat = mod;
+      refreshRenderedTimes();
+      if (!timeRefreshTimer) {
+        timeRefreshTimer = setInterval(refreshRenderedTimes, 30000);
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) refreshRenderedTimes();
+        });
+      }
+    }
+
     loadHealth();
     loadInbox();
     connectWS();
@@ -1766,6 +1800,8 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
   </script>
   <script type="module">
     import * as E2EE from './notifyE2ee.js';
+    import * as TimeFormat from './timeFormat.js';
+    window.onTimeFormatReady?.(TimeFormat);
     window.onE2eeReady?.(E2EE);
   </script>
 </body>

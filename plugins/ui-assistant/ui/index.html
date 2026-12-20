@@ -404,6 +404,14 @@
     return span;
   }
 
+  function fmtLocalTime(value) {
+    if (!value || /^\s*0{4}-/.test(String(value))) return '-';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1970) return '-';
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
   async function loadStatus() {
     const root = $('status');
     try {
@@ -414,7 +422,7 @@
         `策略 ${s.policyVersion}`,
         `模型 Key ${s.hasModelKey ? '已配置' : '未配置'}`,
         `活动会话 ${s.activeSessions}`,
-        `启动于 ${s.startedAt}`,
+        `启动于 ${fmtLocalTime(s.startedAt)}`,
       ].forEach((item) => root.appendChild(pill(item)));
     } catch (err) {
       root.textContent = `状态读取失败：${err.message}`;
@@ -572,7 +580,7 @@
     for (const e of rows.slice().reverse()) {
       const tr = document.createElement('tr');
       const cells = [
-        e.ts || e.timestamp || '',
+        fmtLocalTime(e.ts || e.timestamp || ''),
         e.tool || '',
         e.risk || '-',
         e.result || '',

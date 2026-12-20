@@ -1550,7 +1550,10 @@
           attrsStr = ' ' + Object.entries(log.attrs).map(([k, v]) => `<span style="color:#64748b">${escapeHtml(k)}=</span><span style="color:#e2e8f0">${escapeHtml(v)}</span>`).join(' ');
         }
 
-        const timeStr = log.timestamp ? new Date(log.timestamp).toLocaleTimeString() : '';
+        const tsDate = log.timestamp && !/^\s*0{4}-/.test(String(log.timestamp)) ? new Date(log.timestamp) : null;
+        const timeStr = tsDate && !Number.isNaN(tsDate.getTime()) && tsDate.getFullYear() > 1970
+          ? `${String(tsDate.getHours()).padStart(2, '0')}:${String(tsDate.getMinutes()).padStart(2, '0')}:${String(tsDate.getSeconds()).padStart(2, '0')}`
+          : '';
         return `<div style="line-height: 1.4; margin-bottom: 3px;">` +
           `<span style="color: #64748b;">[${timeStr}]</span> ` +
           `<strong style="color: ${color};">[${escapeHtml(log.level)}]</strong> ` +

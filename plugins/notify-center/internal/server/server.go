@@ -137,6 +137,10 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 		Tags           []string       `json:"tags"`
 		DedupeKey      string         `json:"dedupeKey"`
 		OriginDeviceID string         `json:"originDeviceId"`
+		CreatedAtUTC   any            `json:"createdAtUtc"`
+		CreatedAt      any            `json:"createdAt"`
+		TimestampUTC   any            `json:"timestampUtc"`
+		Timestamp      any            `json:"timestamp"`
 		Metadata       map[string]any `json:"metadata"`
 	}
 	title := strings.ToUpper(sourceType) + " 入站"
@@ -148,6 +152,7 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 	severity := model.SeverityInfo
 	dedupeKey := ""
 	originDeviceID := ""
+	var sourceCreatedAt *time.Time
 	var tags []string
 	meta := map[string]any{"channelId": channelID, "inboundType": sourceType}
 	if topic != "" {
@@ -168,6 +173,12 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 		tags = parsed.Tags
 		dedupeKey = strings.TrimSpace(parsed.DedupeKey)
 		originDeviceID = strings.TrimSpace(parsed.OriginDeviceID)
+		for _, rawTs := range []any{parsed.CreatedAtUTC, parsed.CreatedAt, parsed.TimestampUTC, parsed.Timestamp} {
+			if ts := parseInboundTimestamp(rawTs); ts != nil {
+				sourceCreatedAt = ts
+				break
+			}
+		}
 		for k, v := range parsed.Metadata {
 			meta[k] = v
 		}
@@ -191,24 +202,77 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 
 	enc := e2ee.Inspect(body, meta)
 	notif := model.Notification{
-		ID:             store.NewID("ntf_"),
-		DedupeKey:      dedupeKey,
-		Source:         sourceType + ":" + channelID,
-		OriginDeviceID: originDeviceID,
-		Title:          title,
-		Summary:        e2ee.ResolveSafeSummary(summary, body, meta),
-		Body:           s.masker.Scrub(body),
-		Severity:       severity,
-		Tags:           tags,
-		Metadata:       meta,
-		IsEncrypted:    enc.IsEncrypted,
-		E2eeScheme:     enc.Scheme,
-		E2eeFormat:     enc.Format,
-		E2eeKid:        enc.Kid,
-		CreatedAtUTC:   now,
+		ID:                 store.NewID("ntf_"),
+		DedupeKey:          dedupeKey,
+		Source:             sourceType + ":" + channelID,
+		OriginDeviceID:     originDeviceID,
+		Title:              title,
+		Summary:            e2ee.ResolveSafeSummary(summary, body, meta),
+		Body:               s.masker.Scrub(body),
+		Severity:           severity,
+		Tags:               tags,
+		Metadata:           meta,
+		IsEncrypted:        enc.IsEncrypted,
+		E2eeScheme:         enc.Scheme,
+		E2eeFormat:         enc.Format,
+		E2eeKid:            enc.Kid,
+		CreatedAtUTC:       now,
+		SourceCreatedAtUTC: sourceCreatedAt,
 	}
 	_ = s.store.AddNotification(notif)
 	s.sseHub.BroadcastNotificationExcept(notif, "", originDeviceID)
+}
+
+func parseInboundTimestamp(raw any) *time.Time {
+	if raw == nil {
+		return nil
+	}
+	var t time.Time
+	var ok bool
+	switch v := raw.(type) {
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" || strings.HasPrefix(s, "0000-") || strings.HasPrefix(s, "0001-") {
+			return nil
+		}
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05Z07:00",
+			"2006-01-02 15:04:05",
+		} {
+			if parsed, err := time.Parse(layout, s); err == nil {
+				t = parsed.UTC()
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			if num, err := strconv.ParseInt(s, 10, 64); err == nil && num > 0 {
+				if num >= 1e12 {
+					t = time.UnixMilli(num).UTC()
+				} else {
+					t = time.Unix(num, 0).UTC()
+				}
+				ok = true
+			}
+		}
+	case float64:
+		if v <= 0 {
+			return nil
+		}
+		iv := int64(v)
+		if iv >= 1e12 {
+			t = time.UnixMilli(iv).UTC()
+		} else {
+			t = time.Unix(iv, 0).UTC()
+		}
+		ok = true
+	}
+	if !ok || t.Year() <= 1970 {
+		return nil
+	}
+	return &t
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

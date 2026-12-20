@@ -259,7 +259,7 @@ export default defineComponent({
         </div>
         <div class="flex flex-col gap-1">
           <span class="text-fg-muted">同步策略</span>
-          <select v-model="mode" class="input text-xs py-1">
+          <select v-model="mode" class="input">
             <option value="merge">增量合并（保留目标独有项）</option>
             <option value="replace-scope">部分替换（仅替换勾选域）</option>
             <option value="replace-full">全量替换（L3 高危确认）</option>

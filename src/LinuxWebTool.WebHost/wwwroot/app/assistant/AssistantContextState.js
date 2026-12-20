@@ -1,5 +1,6 @@
 // 上下文用量、用量徽章与历史摘要的纯展示模型（零 Vue 依赖，可供面板与单测复用）。
 import { formatDuration } from './AssistantCardState.js';
+import { formatTime } from '../utils/format.js';
 
 function toNumber(value, fallback = 0) {
   const num = Number(value);
@@ -74,7 +75,7 @@ export function contextTooltip(usage) {
   if (usage.compactStrategy) parts.push(`策略 ${usage.compactStrategy}`);
   if (usage.keepRecentTurns) parts.push(`保留最近 ${usage.keepRecentTurns} 轮`);
   if (usage.promptTokens || usage.completionTokens) parts.push(`上轮 输入 ${usage.promptTokens} / 输出 ${usage.completionTokens}`);
-  if (usage.lastCompactedAt) parts.push(`最近压缩 ${String(usage.lastCompactedAt).replace('T', ' ')}`);
+  if (usage.lastCompactedAt) parts.push(`最近压缩 ${formatTime(usage.lastCompactedAt)}`);
   return parts.join(' · ');
 }
 
@@ -120,7 +121,7 @@ export function summaryCardMeta(summary) {
   const item = normalizeSummary(summary);
   const parts = [];
   if (item.coveredTurns) parts.push(`覆盖 ${item.coveredTurns} 轮`);
-  if (item.createdAt) parts.push(String(item.createdAt).replace('T', ' ').replace(/\.\d+Z$/, 'Z'));
+  if (item.createdAt) parts.push(formatTime(item.createdAt));
   return parts.join(' · ');
 }
 

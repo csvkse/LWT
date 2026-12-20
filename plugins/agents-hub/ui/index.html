@@ -2102,6 +2102,14 @@ async function loadAccounts(force = false) {
   return p;
 }
 
+function fmtLocalTime(v) {
+  if (!v || /^\s*0{4}-/.test(String(v))) return '-';
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1970) return '-';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 function renderAccounts() {
   const box = $('agent-accounts-section');
   if (!box) return;
@@ -2203,7 +2211,8 @@ function renderAccounts() {
       ? '<span class="tag warn">工作台未同步</span>'
       : '';
     const src = a.capturedFrom === 'staging' ? '隔离登录' : (a.capturedFrom === 'active' ? '当前登录' : '');
-    const metaText = `${src ? `${src} · ` : ''}${a.updatedAt ? `最近更新：${a.updatedAt}` : '暂无更新时间'}`;
+    const updText = a.updatedAt ? fmtLocalTime(a.updatedAt) : '-';
+    const metaText = `${src ? `${src} · ` : ''}${updText !== '-' ? `最近更新：${updText}` : '暂无更新时间'}`;
     const actions = [];
     if (!isActive) {
       const canSwitch = !disableWrite && a.hasSnapshot;
@@ -3011,8 +3020,9 @@ function openGitModal(kind, data) {
     metrics.push(`<span class="git-metric ${data.canFastForward ? 'ok' : 'warn'}"><span class="k">可快进</span><span class="v">${data.canFastForward ? '是' : '否'}</span></span>`);
   }
   $('git-modal-metrics').innerHTML = metrics.join('');
-  $('git-modal-summary').textContent = data.expiresAt
-    ? `计划有效期至 ${data.expiresAt} · 确认后一次性消费该计划`
+  const expText = fmtLocalTime(data.expiresAt);
+  $('git-modal-summary').textContent = expText !== '-'
+    ? `计划有效期至 ${expText} · 确认后一次性消费该计划`
     : '确认后一次性消费该计划';
 
   const parts = [];

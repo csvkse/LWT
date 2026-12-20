@@ -731,16 +731,19 @@ async function api(path, options = {}) {
 }
 
 function fmtTime(s) {
-  if (!s) return '-';
+  if (!s || /^\s*0{4}-/.test(String(s))) return '-';
   const d = new Date(s);
-  return isNaN(d.getTime()) ? s : d.toLocaleString();
+  if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1970) return '-';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 function fmtShort(s) {
-  if (!s) return '-';
+  if (!s || /^\s*0{4}-/.test(String(s))) return '-';
   const d = new Date(s);
-  if (isNaN(d.getTime())) return String(s);
-  return d.toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1970) return '-';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 function parseList(value) {

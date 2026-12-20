@@ -311,9 +311,18 @@
     $('kvPidPort').textContent = 'bridge ' + (br.pid || '-') + ':' + (br.port || '-') + ' / orcad ' + (orca.pid || '-') + ':' + (orca.port || cfg.servePort || '-');
     $('kvPty').textContent = pair.terminalDaemonStatus || '-';
     $('kvCliShim').textContent = rt.cliShimInstalled ? (rt.cliShimPath || 'ok') : '未发布';
-    $('kvSync').textContent = orca.lastReconcileAt
-      ? (orca.lastReconcileAt.replace('T', ' ').slice(0, 19) + (orca.lastReconcileSummary && orca.lastReconcileSummary.agyAction ? ' (' + orca.lastReconcileSummary.agyAction + ')' : ''))
+    const fmtLocalTime = (value) => {
+      if (!value || /^\s*0{4}-/.test(String(value))) return '-';
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1970) return '-';
+      const p = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    };
+    const syncText = fmtLocalTime(orca.lastReconcileAt);
+    $('kvSync').textContent = syncText !== '-'
+      ? (syncText + (orca.lastReconcileSummary && orca.lastReconcileSummary.agyAction ? ' (' + orca.lastReconcileSummary.agyAction + ')' : ''))
       : '-';
+    $('kvSync').title = orca.lastReconcileAt ? `UTC: ${orca.lastReconcileAt}` : '';
     $('kvSize').textContent = rt.sizeBytes ? (rt.sizeBytes / 1024 / 1024).toFixed(1) + ' MB' : '0 MB';
     $('kvBound').textContent = pair.boundEndpoint || '-';
     $('kvError').textContent = orca.lastError || '-';

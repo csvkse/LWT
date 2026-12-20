@@ -44,13 +44,7 @@ export default defineComponent({
     const fileName = computed(() => props.entry?.name || props.filePath.split('/').filter(Boolean).pop() || '');
     const pathText = computed(() => props.entry?.path || props.filePath || '');
     const sizeText = computed(() => formatBytes(Number(props.entry?.size || 0)));
-    const modifiedText = computed(() => {
-      const value = props.entry?.modified;
-      if (!value) return '—';
-      const raw = String(value);
-      if (raw.startsWith('0001-')) return '—';
-      return formatTime(value);
-    });
+    const modifiedText = computed(() => formatTime(props.entry?.modified));
     const permissionText = computed(() => {
       const entry = props.entry || {};
       const modeRaw = entry.permission ?? entry.permissions ?? entry.mode ?? entry.modeOctal ?? '';

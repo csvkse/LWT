@@ -361,6 +361,14 @@
     }
   }
 
+  function fmtLocalTime(v) {
+    if (!v || /^\s*0{4}-/.test(String(v))) return '-';
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1970) return '-';
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
   function renderMonitor(st) {
     if (!st) return;
     const cfg = st.config || {};
@@ -374,7 +382,7 @@
     const parts = [];
     if (st.totalRuns) parts.push(`累计 ${st.totalRuns} 次`);
     if (st.suppressedCount) parts.push(`已去重抑制 ${st.suppressedCount} 次告警`);
-    if (st.lastRunAt) parts.push(`上次: ${st.lastRunAt} (${st.lastLevel || '-'})`);
+    if (st.lastRunAt) parts.push(`上次: ${fmtLocalTime(st.lastRunAt)} (${st.lastLevel || '-'})`);
     if (st.lastError) parts.push(`告警错误: ${st.lastError}`);
     $('mon-meta').textContent = parts.length ? parts.join(' · ') : '默认关闭，开启后按低频周期执行全面体检并在异常时通过 notify-center 冷却去重推送。';
   }
@@ -395,7 +403,7 @@
       });
       $('history-view').innerHTML = (hi.items || []).map((h) => `
         <div class="mini-item" style="cursor:pointer" data-hid="${esc(h.id)}">
-          ${levelPill(h.overallLevel)} <span class="mono">${esc(h.startedAt)}</span> · ${esc(h.summary)}
+          ${levelPill(h.overallLevel)} <span class="mono" title="${esc(h.startedAt || '')}">${esc(fmtLocalTime(h.startedAt))}</span> · ${esc(h.summary)}
         </div>
       `).join('') || '<div class="muted">暂无记录</div>';
       $('history-view').querySelectorAll('[data-hid]').forEach((el) => {

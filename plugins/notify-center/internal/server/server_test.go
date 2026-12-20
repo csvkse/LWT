@@ -434,6 +434,47 @@ func TestCRUD_Details_Delete_ReadAll_Unarchive(t *testing.T) {
 	}
 }
 
+func TestInboundMessage_PreservesSourceCreatedAtUTC_WithoutBreakingOrder(t *testing.T) {
+	srv, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldTime := "2026-12-19T08:00:00Z"
+	srv.handleIncomingMessage("user-notifications", "http-poll", "", []byte(`{"title":"Old Polled","body":"delayed","createdAtUtc":"`+oldTime+`"}`))
+	time.Sleep(5 * time.Millisecond)
+	offsetTime := "2026-12-20T11:30:00+08:00"
+	srv.handleIncomingMessage("user-notifications", "sse", "", []byte(`{"title":"Offset","body":"with-offset","timestamp":"`+offsetTime+`"}`))
+	time.Sleep(5 * time.Millisecond)
+	epochMs := int64(1797724800000) // 2026-12-20T00:00:00Z
+	srv.handleIncomingMessage("user-notifications", "http-poll", "", []byte(`{"title":"Epoch","body":"ms","createdAt":1797724800000}`))
+	time.Sleep(5 * time.Millisecond)
+	srv.handleIncomingMessage("user-notifications", "http-poll", "", []byte(`{"title":"Zero","body":"bad","createdAtUtc":"0001-01-01T00:00:00Z"}`))
+
+	resp := srv.store.ListInbox("", 10, false, "", "")
+	if len(resp.Items) != 4 {
+		t.Fatalf("expected 4 inbox items, got %d", len(resp.Items))
+	}
+	// 最新接收的排最前（保持 CreatedAtUTC 严格倒序不变式）
+	if resp.Items[0].Title != "Zero" || resp.Items[0].SourceCreatedAtUTC != nil {
+		t.Fatalf("expected zero source timestamp dropped, got title=%s src=%v", resp.Items[0].Title, resp.Items[0].SourceCreatedAtUTC)
+	}
+	if resp.Items[1].Title != "Epoch" || resp.Items[1].SourceCreatedAtUTC == nil || resp.Items[1].SourceCreatedAtUTC.UnixMilli() != epochMs {
+		t.Fatalf("expected epoch ms preserved, got %+v", resp.Items[1].SourceCreatedAtUTC)
+	}
+	wantOffset, _ := time.Parse(time.RFC3339, offsetTime)
+	if resp.Items[2].Title != "Offset" || resp.Items[2].SourceCreatedAtUTC == nil || !resp.Items[2].SourceCreatedAtUTC.Equal(wantOffset) {
+		t.Fatalf("expected offset timestamp preserved, got %+v", resp.Items[2].SourceCreatedAtUTC)
+	}
+	wantOld, _ := time.Parse(time.RFC3339, oldTime)
+	if resp.Items[3].Title != "Old Polled" || resp.Items[3].SourceCreatedAtUTC == nil || !resp.Items[3].SourceCreatedAtUTC.Equal(wantOld) {
+		t.Fatalf("expected old RFC3339 timestamp preserved, got %+v", resp.Items[3].SourceCreatedAtUTC)
+	}
+	if !resp.Items[3].CreatedAtUTC.After(wantOld) {
+		t.Fatalf("expected CreatedAtUTC to remain local receive time, got %v <= %v", resp.Items[3].CreatedAtUTC, wantOld)
+	}
+}
+
 func readRemLen(r *bufio.Reader) int {
 	mult, val := 1, 0
 	for {

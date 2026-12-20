@@ -740,6 +740,14 @@ function renderSites() {
   }).join('');
 }
 
+function fmtLocalTime(v) {
+  if (!v || /^\s*0{4}-/.test(String(v))) return '—';
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1970) return '—';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 function renderSessions() {
   const listEl = $('session-list');
   const emptyEl = $('session-empty');
@@ -764,7 +772,7 @@ function renderSessions() {
         <span class="badge ${session.channel === 'browser' ? 'browser' : 'proxy'}">${escapeHtml(session.channel)}</span>
         <span class="badge">${escapeHtml(session.state)}</span>
         <span class="badge">${escapeHtml(session.engine || '—')}</span>
-        <div class="meta">${escapeHtml(session.sessionId)} · 过期 ${escapeHtml(session.expiresAt || '—')}${warn}</div>
+        <div class="meta">${escapeHtml(session.sessionId)} · 过期 <span title="${escapeHtml(session.expiresAt || '')}">${escapeHtml(fmtLocalTime(session.expiresAt))}</span>${warn}</div>
       </div>
       <div><button class="tiny danger" data-close-session="${escapeHtml(session.sessionId)}">关闭会话</button></div>
     </div>`;
@@ -1267,7 +1275,7 @@ async function loadObservedHosts() {
         <strong>${escapeHtml(item.host)}</strong>
         <span class="badge">${escapeHtml(item.siteId || '—')}</span>
         <span class="badge ${item.kind === 'blocked' ? 'ephemeral' : 'proxy'}">${item.kind === 'blocked' ? '已拦截' : '调试放行'}</span>
-        <div class="meta">次数 ${item.count} · 最近 ${escapeHtml(item.lastSeenAt || '—')}</div>
+        <div class="meta">次数 ${item.count} · 最近 <span title="${escapeHtml(item.lastSeenAt || '')}">${escapeHtml(fmtLocalTime(item.lastSeenAt))}</span></div>
       </div>
       <div>${item.siteId ? `<button class="tiny primary" data-allow-host="${escapeHtml(item.host)}" data-allow-site="${escapeHtml(item.siteId)}">+ 加入白名单</button>` : ''}</div>
     </div>`).join('');
