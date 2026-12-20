@@ -10,7 +10,9 @@
   <div class="shell">
     <header class="topbar">
       <div class="brand">
-        <div class="logo">🩺</div>
+        <div class="logo" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        </div>
         <div>
           <h1>网络诊断与劫持检测</h1>
           <div class="subtitle">
@@ -41,9 +43,51 @@
         <label><input type="checkbox" id="opt-lan" checked> 局域网检测</label>
         <label><input type="checkbox" id="opt-dns" checked> DNS vs DoH 污染检测</label>
         <label><input type="checkbox" id="opt-mlkem" checked> Go 1.24 X25519MLKEM768 对比</label>
+        <label><input type="checkbox" id="opt-sysnet" checked> 连接数/端口/重传压力检测</label>
         <label><input type="checkbox" id="opt-hostns"> 穿透宿主命名空间</label>
         <label><input type="checkbox" id="opt-nmap"> 调用 nmap 扫描</label>
         <label><input type="checkbox" id="opt-notify"> 异常推送 notify-center</label>
+      </div>
+    </section>
+
+    <section id="priv-config-card" class="card">
+      <div class="card-head">
+        <div>
+          <h2>特权模式探测 <span id="priv-status-pill" class="pill pill-info">检测中</span></h2>
+          <div id="priv-meta" class="muted text-sm">可选方案（默认关闭），仅在容器具备对应特权时开放，严禁非特权环境使用。</div>
+        </div>
+        <button id="btn-run-priv" class="btn btn-secondary" disabled>执行特权探测</button>
+      </div>
+      <div id="priv-chips" class="inline-actions"></div>
+      <div class="options-row">
+        <label><input type="checkbox" id="priv-opt-icmp" checked disabled> ICMP Ping (A档)</label>
+        <label><input type="checkbox" id="priv-opt-pmtu" checked disabled> Path MTU 二分探测 (A档)</label>
+        <label><input type="checkbox" id="priv-opt-trace" disabled> ICMP Traceroute (A档)</label>
+        <label><input type="checkbox" id="priv-opt-arp" disabled> 宿主主动 ARP Sweep (B/C档)</label>
+        <label><input type="checkbox" id="priv-opt-dhcp" disabled> Rogue DHCPv4 探测 (B/C档)</label>
+        <label><input type="checkbox" id="priv-opt-storm" disabled> 被动广播/ARP 风暴采样 (B/C档)</label>
+        <label><input type="checkbox" id="priv-opt-sysnet" disabled> 宿主 conntrack/端口压力 (B/C档)</label>
+        <label><input type="checkbox" id="priv-opt-docker" disabled> Docker 网络只读盘点 (C档)</label>
+      </div>
+      <div class="priv-inputs">
+        <input type="text" id="priv-pmtu-target" class="form-input" value="" placeholder="PMTU/ICMP/Trace 目标 IP（留空默认取网关或 1.1.1.1）" disabled>
+        <input type="text" id="priv-scan-cidr" class="form-input" value="" placeholder="ARP 扫描私网 CIDR（留空自动取宿主默认网卡，限制 ≤ /22）" disabled>
+      </div>
+    </section>
+
+    <section id="priv-result-card" class="card hidden">
+      <div class="card-head">
+        <h2>特权模式探测结果</h2>
+        <span id="priv-result-meta" class="muted text-sm mono"></span>
+      </div>
+      <div id="priv-findings" class="findings"></div>
+      <div id="priv-raw-view" class="mini-list"></div>
+      <div id="priv-storm-view" class="mini-list"></div>
+      <div id="priv-sysnet-view" class="mini-list"></div>
+      <div id="priv-host-view" class="two-col"></div>
+      <div id="priv-docker-view" class="hidden">
+        <h3>Docker 宿主网络与运行中容器（只读）</h3>
+        <div id="priv-docker-list" class="mini-list"></div>
       </div>
     </section>
 
@@ -113,6 +157,34 @@
       </div>
     </section>
 
+    <section id="sysnet-card" class="card hidden">
+      <div class="card-head">
+        <h2>容器连接数与内核网络压力</h2>
+        <span id="sysnet-meta" class="muted text-sm mono"></span>
+      </div>
+      <div id="sysnet-body" class="mini-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>定时巡检与告警去重 <span id="mon-pill" class="pill pill-info">已关闭</span></h2>
+          <div id="mon-meta" class="muted text-sm">默认关闭，开启后按低频周期执行全面体检并在异常时通过 notify-center 冷却去重推送。</div>
+        </div>
+        <div class="inline-actions">
+          <button id="btn-mon-save" class="btn btn-sm btn-primary">保存配置</button>
+          <button id="btn-mon-run" class="btn btn-sm btn-secondary">立即巡检一次</button>
+        </div>
+      </div>
+      <div class="options-row">
+        <label><input type="checkbox" id="mon-enabled"> 启用定时巡检</label>
+        <label><input type="checkbox" id="mon-priv"> 含特权模式（风暴/宿主 conntrack）</label>
+        <label><input type="checkbox" id="mon-notify" checked> 异常推送 notify-center</label>
+        <label>间隔(秒) <input type="number" id="mon-interval" class="form-input" value="300" min="60" max="86400" style="width:92px"></label>
+        <label>冷却去重(秒) <input type="number" id="mon-cooldown" class="form-input" value="900" min="60" max="86400" style="width:92px"></label>
+      </div>
+    </section>
+
     <section class="card">
       <div class="card-head">
         <h2>基线与最近历史</h2>
@@ -130,6 +202,6 @@
       </div>
     </section>
   </div>
-  <script src="app.js"></script>
+  <script src="app.js?v=1.2.0"></script>
 </body>
 </html>

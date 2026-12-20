@@ -8,7 +8,7 @@ import (
 )
 
 func TestClassifyTargetResult(t *testing.T) {
-	route := model.RouteSpec{ID: "env-http", Type: "http", ProxyURL: "http://10.126.1.60:10809"}
+	route := model.RouteSpec{ID: "env-http", Type: "http", ProxyURL: "http://192.0.2.10:8080"}
 
 	v, _, ok := classifyTargetResult(model.TargetSpec{Category: "openai"}, 403, &model.CertInfo{Verified: true}, nil, "unable to load site", route)
 	if v != "region_blocked_403" || ok {
@@ -34,5 +34,19 @@ func TestClassifyTargetResult(t *testing.T) {
 	v, _, ok = classifyTargetResult(model.TargetSpec{Category: "github"}, 200, &model.CertInfo{Verified: true}, nil, "", route)
 	if v != "ok" || !ok {
 		t.Fatalf("expected ok for partial success 200, got %s (ok=%v)", v, ok)
+	}
+}
+
+func TestApplyTrustedSharedMACs(t *testing.T) {
+	findings := []model.LanFinding{
+		{Severity: "warn", Code: "duplicate_mac", Title: "多个 IP 映射到同一 MAC (02:00:5e:10:00:01)", Detail: "x"},
+		{Severity: "warn", Code: "duplicate_mac", Title: "多个 IP 映射到同一 MAC (00:53:00:00:00:02)", Detail: "y"},
+	}
+	applyTrustedSharedMACs(&findings, map[string]string{"02:00:5e:10:00:01": "无线中继/桥接节点"})
+	if findings[0].Severity != "info" || findings[0].Code != "trusted_shared_mac" {
+		t.Fatalf("expected trusted MAC to downgrade to info, got %+v", findings[0])
+	}
+	if findings[1].Severity != "warn" || findings[1].Code != "duplicate_mac" {
+		t.Fatalf("expected untrusted MAC to remain warn, got %+v", findings[1])
 	}
 }

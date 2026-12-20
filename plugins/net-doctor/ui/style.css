@@ -227,6 +227,23 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
 
 .hidden { display: none !important; }
 
+.priv-inputs {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.form-input {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+.form-input:disabled { opacity: 0.5; }
+
 @media (max-width: 720px) {
   .route-row { grid-template-columns: 1fr; }
 }

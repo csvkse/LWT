@@ -120,6 +120,145 @@
     } else {
       banner.classList.add('hidden');
     }
+
+    // Privileged mode capabilities (strictly gated)
+    const privOk = Boolean(caps.privilegedAvailable);
+    const l2Ok = Boolean(caps.hostNsReady || caps.dockerHostProbeReady);
+    $('priv-status-pill').className = `pill ${privOk ? 'pill-ok' : 'pill-crit'}`;
+    $('priv-status-pill').textContent = privOk ? '可用（默认关闭）' : '不可用（非特权）';
+    $('priv-meta').textContent = privOk
+      ? `已检测到可用档位：${(caps.privilegedModes || []).join(', ')}${caps.dockerProbeImage ? ` · 探针镜像: ${caps.dockerProbeImage}` : ''}`
+      : (caps.privilegedReason || '当前环境不具备特权模式能力');
+    $('priv-chips').innerHTML = [
+      `<span class="pill ${caps.rawSocketReady ? 'pill-ok' : 'pill-info'}">A 档 原始套接字: ${caps.rawSocketReady ? '就绪' : '无'}</span>`,
+      `<span class="pill ${caps.hostNsReady ? 'pill-ok' : 'pill-info'}">B 档 宿主 NS: ${caps.hostNsReady ? '就绪' : '无'}</span>`,
+      `<span class="pill ${caps.dockerHostProbeReady ? 'pill-ok' : 'pill-info'}">C 档 docker.sock: ${caps.dockerHostProbeReady ? `就绪 (${esc(caps.dockerVersion || '')})` : '无'}</span>`,
+    ].join('');
+    $('btn-run-priv').disabled = !privOk;
+    $('priv-opt-icmp').disabled = !caps.rawSocketReady && !l2Ok;
+    $('priv-opt-pmtu').disabled = !caps.rawSocketReady && !l2Ok;
+    $('priv-opt-trace').disabled = !caps.rawSocketReady && !l2Ok;
+    $('priv-opt-arp').disabled = !l2Ok;
+    $('priv-opt-dhcp').disabled = !l2Ok;
+    $('priv-opt-storm').disabled = !l2Ok;
+    $('priv-opt-sysnet').disabled = !l2Ok;
+    $('priv-opt-docker').disabled = !caps.dockerHostProbeReady;
+    $('priv-pmtu-target').disabled = !privOk;
+    $('priv-scan-cidr').disabled = !l2Ok;
+    if (l2Ok) {
+      $('priv-opt-arp').checked = true;
+      $('priv-opt-dhcp').checked = true;
+      $('priv-opt-storm').checked = true;
+      $('priv-opt-sysnet').checked = true;
+    }
+    if (caps.dockerHostProbeReady) {
+      $('priv-opt-docker').checked = true;
+    }
+  }
+
+  function formatSysNetHtml(sn) {
+    if (!sn) return '';
+    const items = [];
+    const ct = sn.conntrack ? `${sn.conntrack.used}/${sn.conntrack.max} (${sn.conntrack.percent}%)` : '不可用';
+    const ep = sn.ephemeralPorts ? `${sn.ephemeralPorts.used}/${sn.ephemeralPorts.max} (${sn.ephemeralPorts.percent}%, ${sn.ephemeralPorts.detail || ''})` : '-';
+    const fn = sn.fileNr ? `${sn.fileNr.used}/${sn.fileNr.max} (${sn.fileNr.percent}%)` : '-';
+    items.push(`<div class="mini-item mono"><strong>资源水位 (${esc(sn.scope)})</strong> · conntrack: ${esc(ct)} · 临时端口: ${esc(ep)} · FD: ${esc(fn)}</div>`);
+    const s = sn.sockets || {};
+    const st = s.states || {};
+    items.push(`<div class="mini-item mono"><strong>Socket 状态</strong> · used=${s.socketsUsed || 0} tcpInuse=${s.tcpInUse || 0} EST=${st.ESTABLISHED || 0} TW=${s.tcpTimeWait || 0} CW=${st.CLOSE_WAIT || 0} SYN_RECV=${st.SYN_RECV || 0} orphan=${s.tcpOrphan || 0} udp=${s.udpInUse || 0}</div>`);
+    const d = sn.deltas || {};
+    items.push(`<div class="mini-item mono"><strong>采样增量 (${sn.sampleWindowMs || 0}ms)</strong> · TCP重传=${d.tcpRetransSegs || 0}/${d.tcpOutSegs || 0} (${d.tcpRetransPercent || 0}%) · overflow=${d.listenOverflows || 0} drop=${d.listenDrops || 0} backlogDrop=${d.tcpBacklogDrop || 0} · memPressure=${d.tcpMemoryPressures || 0} abort=${d.tcpAbortOnMemory || 0} · udpErr=${d.udpInErrors || 0}/${d.udpRcvbufErrors || 0}</div>`);
+    const activeIfaces = (sn.interfaces || []).filter((i) => i.name !== 'lo' && (i.rxPps > 0 || i.txPps > 0 || i.rxDropped > 0 || i.txDropped > 0 || i.rxErrors > 0 || i.txErrors > 0));
+    if (activeIfaces.length) {
+      items.push(`<div class="mini-item mono"><strong>网卡速率/丢包</strong> · ${activeIfaces.map((i) => `${esc(i.name)} rx=${i.rxPps}pps tx=${i.txPps}pps drop=${i.rxDropped}/${i.txDropped} err=${i.rxErrors}/${i.txErrors}`).join(' | ')}</div>`);
+    }
+    return items.join('');
+  }
+
+  function renderPrivileged(pr) {
+    if (!pr) {
+      $('priv-result-card').classList.add('hidden');
+      return;
+    }
+    $('priv-result-card').classList.remove('hidden');
+    $('priv-result-meta').textContent = `模式: ${pr.mode}${pr.probeImage ? ` (${pr.probeImage})` : ''} · 耗时 ${pr.durationMs}ms${pr.scanInterface ? ` · 网卡 ${pr.scanInterface}` : ''}${pr.scanCidr ? ` · 网段 ${pr.scanCidr}` : ''}`;
+    $('priv-findings').innerHTML = (pr.findings || []).map((f) => {
+      const macMatch = (f.code === 'duplicate_mac' || f.code === 'arp_sweep_duplicate_mac') && (f.title || '').match(/([0-9a-f]{2}(?::[0-9a-f]{2}){5})/i);
+      const trustBtn = macMatch ? ` <button class="btn btn-sm btn-secondary" data-trust-mac="${esc(macMatch[1])}" style="margin-left:8px;padding:1px 8px">标记为可信桥接 MAC</button>` : '';
+      return `
+      <div class="finding-item ${esc(f.severity)}">
+        ${levelPill(f.severity)} <strong>${esc(f.title)}</strong>${trustBtn}
+        <div class="muted text-sm">${esc(f.detail)}</div>
+      </div>`;
+    }).join('');
+    $('priv-findings').querySelectorAll('[data-trust-mac]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const mac = btn.dataset.trustMac;
+        const note = prompt(`为共享/桥接 MAC ${mac} 添加备注：`, '无线中继/桥接节点');
+        if (note === null) return;
+        await api('api/baselines/shared-mac', { method: 'POST', body: JSON.stringify({ mac, note }) });
+        btn.disabled = true;
+        btn.textContent = '已信任';
+        await refreshSidePanels();
+      });
+    });
+
+    const rawParts = [];
+    if (pr.rawSocket?.icmp) {
+      const i = pr.rawSocket.icmp;
+      rawParts.push(`<div class="mini-item mono"><strong>ICMP Ping (${esc(i.target)})</strong>: ${i.received}/${i.sent} 收到 (loss ${i.lossPercent}%) · min/avg/max = ${i.minMs}/${i.avgMs}/${i.maxMs} ms ${i.error ? `<span class="muted">${esc(i.error)}</span>` : ''}</div>`);
+    }
+    if (pr.rawSocket?.pmtu) {
+      const p = pr.rawSocket.pmtu;
+      rawParts.push(`<div class="mini-item mono"><strong>Path MTU (${esc(p.target)})</strong>: <strong>${p.pathMtu || '未知'}</strong> (steps: ${esc((p.steps || []).join(' → '))}) ${p.error ? `<span class="muted">${esc(p.error)}</span>` : ''}</div>`);
+    }
+    if (pr.rawSocket?.trace) {
+      const tr = pr.rawSocket.trace;
+      const hops = (tr.hops || []).map((h) => `#${h.ttl} ${h.lost ? '*' : `${esc(h.ip)} (${h.rttMs}ms)`}`).join(' → ');
+      rawParts.push(`<div class="mini-item mono"><strong>Traceroute (${esc(tr.target)})</strong> ${tr.reached ? '<span class="pill pill-ok">到达</span>' : ''}<div class="muted">${hops || '无数据'}</div></div>`);
+    }
+    $('priv-raw-view').innerHTML = rawParts.join('');
+
+    if (pr.storm) {
+      const st = pr.storm;
+      $('priv-storm-view').innerHTML = st.error
+        ? `<div class="mini-item muted">被动风暴采样失败: ${esc(st.error)}</div>`
+        : `<div class="mini-item mono"><strong>被动广播/ARP 风暴采样 (${esc(st.interface)}, ${st.sampleMs}ms, 零发包)</strong> · total=${st.totalPps}pps · bcast=${st.broadcastPps}pps · mcast=${st.multicastPps}pps · arp=${st.arpPps}pps (reply=${st.arpReplyFrames}) · TopSrc=${esc(st.topSrcMac || '-')}(${st.topSrcCount || 0}) · TopBcast=${esc(st.topBroadcastMac || '-')}(${st.topBroadcastCount || 0})</div>`;
+    } else {
+      $('priv-storm-view').innerHTML = '';
+    }
+
+    $('priv-sysnet-view').innerHTML = pr.hostSysNet ? formatSysNetHtml(pr.hostSysNet) : '';
+
+    const hostCols = [];
+    if (pr.activeArpHosts?.length || pr.arpSweepError) {
+      const body = pr.arpSweepError
+        ? `<div class="muted">${esc(pr.arpSweepError)}</div>`
+        : pr.activeArpHosts.map((h) => `<div class="mini-item mono">${esc(h.ip)} → ${esc(h.mac)} ${h.isGateway ? '<span class="pill pill-info">网关</span>' : ''} ${h.isDocker ? '<span class="pill pill-ok">Docker</span>' : ''}</div>`).join('');
+      hostCols.push(`<div><h3>宿主机主动 ARP 扫描 (${(pr.activeArpHosts || []).length})</h3><div class="mini-list">${body}</div></div>`);
+    }
+    if (pr.dhcpServers?.length || pr.dhcpError || pr.mode === 'docker_ephemeral' || pr.mode === 'host_ns') {
+      const body = pr.dhcpError
+        ? `<div class="muted">${esc(pr.dhcpError)}</div>`
+        : (pr.dhcpServers || []).length
+          ? pr.dhcpServers.map((s) => `<div class="mini-item mono">Server: <strong>${esc(s.serverIp)}</strong> · 网关: ${esc((s.routers || []).join(','))} · DNS: ${esc((s.dnsServers || []).join(','))} · 租期: ${s.leaseSec}s</div>`).join('')
+          : '<div class="muted">未收到 DHCPOFFER 响应（可能是静态 IP 网段或无 DHCP 服务器）</div>';
+      hostCols.push(`<div><h3>Rogue DHCPv4 探测 (${(pr.dhcpServers || []).length})</h3><div class="mini-list">${body}</div></div>`);
+    }
+    if (pr.hostLan?.neighbors?.length) {
+      const nbody = pr.hostLan.neighbors.map((n) => `<div class="mini-item mono">${esc(n.ip)} → ${esc(n.mac)} (${esc(n.interface)}) ${n.isGateway ? '<span class="pill pill-info">网关</span>' : ''}</div>`).join('');
+      hostCols.push(`<div><h3>宿主机内核 ARP 缓存 (${pr.hostLan.neighbors.length})</h3><div class="mini-list">${nbody}</div></div>`);
+    }
+    $('priv-host-view').innerHTML = hostCols.join('');
+
+    if (pr.dockerInventory) {
+      $('priv-docker-view').classList.remove('hidden');
+      const netLine = (pr.dockerInventory.networks || []).map((n) => `<div class="mini-item mono">网络 <strong>${esc(n.name)}</strong> (${esc(n.driver)}) · ${esc((n.subnets || []).join(', ') || '无子网')}</div>`).join('');
+      const cLine = (pr.dockerInventory.containers || []).map((c) => `<div class="mini-item mono">容器 <strong>${esc(c.name)}</strong> · ${esc(c.networkMode)} · ${esc(c.ip || '-')} · ${esc(c.mac || '-')}</div>`).join('');
+      $('priv-docker-list').innerHTML = netLine + cLine || '<div class="muted">无数据</div>';
+    } else {
+      $('priv-docker-view').classList.add('hidden');
+    }
   }
 
   function renderReport(rep) {
@@ -194,6 +333,14 @@
       $('dns-card').classList.add('hidden');
     }
 
+    if (rep.sysNet) {
+      $('sysnet-card').classList.remove('hidden');
+      $('sysnet-meta').textContent = `视角: ${rep.sysNet.scope} · 采样窗口: ${rep.sysNet.sampleWindowMs}ms`;
+      $('sysnet-body').innerHTML = formatSysNetHtml(rep.sysNet);
+    } else {
+      $('sysnet-card').classList.add('hidden');
+    }
+
     if (rep.lan) {
       $('lan-card').classList.remove('hidden');
       $('lan-meta').textContent = `视角: ${rep.lan.scope} · 默认网关: ${rep.lan.defaultGateway || '-'} ${rep.lan.gatewayMac ? '(' + rep.lan.gatewayMac + ')' : ''}`;
@@ -214,12 +361,38 @@
     }
   }
 
+  function renderMonitor(st) {
+    if (!st) return;
+    const cfg = st.config || {};
+    $('mon-pill').className = `pill ${st.running ? 'pill-ok' : 'pill-info'}`;
+    $('mon-pill').textContent = st.running ? `运行中 (${cfg.intervalSec}s)` : '已关闭';
+    $('mon-enabled').checked = Boolean(cfg.enabled);
+    $('mon-priv').checked = Boolean(cfg.includePrivileged);
+    $('mon-notify').checked = cfg.notifyOnIssue !== false;
+    $('mon-interval').value = cfg.intervalSec || 300;
+    $('mon-cooldown').value = cfg.cooldownSec || 900;
+    const parts = [];
+    if (st.totalRuns) parts.push(`累计 ${st.totalRuns} 次`);
+    if (st.suppressedCount) parts.push(`已去重抑制 ${st.suppressedCount} 次告警`);
+    if (st.lastRunAt) parts.push(`上次: ${st.lastRunAt} (${st.lastLevel || '-'})`);
+    if (st.lastError) parts.push(`告警错误: ${st.lastError}`);
+    $('mon-meta').textContent = parts.length ? parts.join(' · ') : '默认关闭，开启后按低频周期执行全面体检并在异常时通过 notify-center 冷却去重推送。';
+  }
+
   async function refreshSidePanels() {
     try {
-      const [bl, hi] = await Promise.all([api('api/baselines'), api('api/history?limit=10')]);
+      const [bl, hi, mon] = await Promise.all([api('api/baselines'), api('api/history?limit=10'), api('api/monitor')]);
+      renderMonitor(mon);
       const gwItems = Object.entries(bl.gatewayMacs || {}).map(([ip, mac]) => `<div class="mini-item mono">网关 ${esc(ip)} → ${esc(mac)}</div>`);
+      const sharedItems = Object.entries(bl.trustedSharedMacs || {}).map(([mac, note]) => `<div class="mini-item mono">可信共享 MAC ${esc(mac)}${note ? ` · ${esc(note)}` : ''} <button class="btn btn-sm btn-danger" data-del-mac="${esc(mac)}" style="margin-left:8px;padding:1px 6px">移除</button></div>`);
       const certItems = Object.values(bl.certFingerprints || {}).map((c) => `<div class="mini-item mono">${esc(c.host)} · ${esc((c.sha256Fingerprint || '').slice(0, 29))}…</div>`);
-      $('baseline-view').innerHTML = [...gwItems, ...certItems].join('') || '<div class="muted">暂无基线记录</div>';
+      $('baseline-view').innerHTML = [...gwItems, ...sharedItems, ...certItems].join('') || '<div class="muted">暂无基线记录</div>';
+      $('baseline-view').querySelectorAll('[data-del-mac]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await api(`api/baselines/shared-mac?mac=${encodeURIComponent(btn.dataset.delMac)}`, { method: 'DELETE' });
+          await refreshSidePanels();
+        });
+      });
       $('history-view').innerHTML = (hi.items || []).map((h) => `
         <div class="mini-item" style="cursor:pointer" data-hid="${esc(h.id)}">
           ${levelPill(h.overallLevel)} <span class="mono">${esc(h.startedAt)}</span> · ${esc(h.summary)}
@@ -276,6 +449,7 @@
           includeLan: $('opt-lan').checked,
           includeDns: $('opt-dns').checked,
           includeMlkem: $('opt-mlkem').checked,
+          includeSysNet: $('opt-sysnet').checked,
           useHostNetNs: $('opt-hostns').checked,
           includeNmap: $('opt-nmap').checked,
           notifyOnIssue: $('opt-notify').checked,
@@ -313,6 +487,73 @@
       alert('测试告警已发送至 notify-center');
     } catch (e) {
       alert('发送失败: ' + e.message);
+    }
+  });
+
+  $('btn-run-priv').addEventListener('click', async () => {
+    const btn = $('btn-run-priv');
+    btn.disabled = true;
+    btn.textContent = '特权探测中...';
+    try {
+      const rep = await api('api/privileged/probe', {
+        method: 'POST',
+        body: JSON.stringify({
+          includeIcmp: $('priv-opt-icmp').checked && !$('priv-opt-icmp').disabled,
+          includePmtu: $('priv-opt-pmtu').checked && !$('priv-opt-pmtu').disabled,
+          includeTrace: $('priv-opt-trace').checked && !$('priv-opt-trace').disabled,
+          includeArpSweep: $('priv-opt-arp').checked && !$('priv-opt-arp').disabled,
+          includeDhcp: $('priv-opt-dhcp').checked && !$('priv-opt-dhcp').disabled,
+          includeStorm: $('priv-opt-storm').checked && !$('priv-opt-storm').disabled,
+          includeSysNet: $('priv-opt-sysnet').checked && !$('priv-opt-sysnet').disabled,
+          includeDocker: $('priv-opt-docker').checked && !$('priv-opt-docker').disabled,
+          pmtuTarget: $('priv-pmtu-target').value.trim(),
+          scanCidr: $('priv-scan-cidr').value.trim(),
+          timeoutSec: 4,
+        }),
+      });
+      renderPrivileged(rep);
+      await refreshSidePanels();
+    } catch (e) {
+      alert('特权探测失败: ' + e.message);
+    } finally {
+      btn.disabled = !state.caps?.privilegedAvailable;
+      btn.textContent = '执行特权探测';
+    }
+  });
+
+  $('btn-mon-save').addEventListener('click', async () => {
+    try {
+      const st = await api('api/monitor', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: $('mon-enabled').checked,
+          includePrivileged: $('mon-priv').checked,
+          notifyOnIssue: $('mon-notify').checked,
+          intervalSec: Number($('mon-interval').value) || 300,
+          cooldownSec: Number($('mon-cooldown').value) || 900,
+        }),
+      });
+      renderMonitor(st);
+      alert('定时巡检配置已保存');
+    } catch (e) {
+      alert('保存失败: ' + e.message);
+    }
+  });
+
+  $('btn-mon-run').addEventListener('click', async () => {
+    const btn = $('btn-mon-run');
+    btn.disabled = true;
+    btn.textContent = '巡检中...';
+    try {
+      const rep = await api('api/monitor/run-now', { method: 'POST' });
+      renderReport(rep);
+      if (rep.privileged) renderPrivileged(rep.privileged);
+      await refreshSidePanels();
+    } catch (e) {
+      alert('巡检失败: ' + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '立即巡检一次';
     }
   });
 

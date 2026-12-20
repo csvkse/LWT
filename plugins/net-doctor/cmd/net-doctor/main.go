@@ -17,6 +17,8 @@ import (
 	"linuxwebtool.local/net-doctor/internal/model"
 	"linuxwebtool.local/net-doctor/internal/notify"
 	"linuxwebtool.local/net-doctor/internal/probe"
+	"linuxwebtool.local/net-doctor/internal/rawsock"
+	"linuxwebtool.local/net-doctor/internal/scheduler"
 	"linuxwebtool.local/net-doctor/internal/server"
 	"linuxwebtool.local/net-doctor/internal/store"
 )
@@ -32,6 +34,18 @@ func main() {
 	switch cmd {
 	case "capabilities":
 		rep := capabilities.NewDetector().Detect(true)
+		printJSON(rep)
+	case "host-probe":
+		fs := flag.NewFlagSet("host-probe", flag.ExitOnError)
+		optsRaw := fs.String("opts", "{}", "JSON-encoded PrivilegedOptions")
+		_ = fs.Parse(args)
+		var opts model.PrivilegedOptions
+		if err := json.Unmarshal([]byte(*optsRaw), &opts); err != nil {
+			log.Fatalf("invalid --opts JSON: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+		defer cancel()
+		rep := rawsock.CollectHostL2(ctx, opts, "docker_ephemeral")
 		printJSON(rep)
 	case "diagnose":
 		fs := flag.NewFlagSet("diagnose", flag.ExitOnError)
@@ -80,6 +94,9 @@ func runServe(args []string) {
 	det := capabilities.NewDetector()
 	nt := notify.NewClient()
 	eng := probe.NewEngine(det, st, nt)
+	mon := scheduler.New(*stateDir, eng, nt)
+	mon.Start()
+	defer mon.Stop()
 	srv := server.New(server.Options{
 		UIDir:    *uiDir,
 		Secret:   os.Getenv("LWT_INTERNAL_SECRET"),
@@ -87,6 +104,7 @@ func runServe(args []string) {
 		Store:    st,
 		Engine:   eng,
 		Notifier: nt,
+		Monitor:  mon,
 	})
 
 	httpSrv := &http.Server{

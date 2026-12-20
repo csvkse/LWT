@@ -98,6 +98,15 @@ func Inspect(ctx context.Context, caps model.CapabilityReport, useHostNS, runNma
 	return report
 }
 
+// IsLocallyAdministeredMAC checks IEEE 802 U/L bit (bit 1 of first octet).
+func IsLocallyAdministeredMAC(mac string) bool {
+	hw, err := net.ParseMAC(strings.TrimSpace(mac))
+	if err != nil || len(hw) < 1 {
+		return false
+	}
+	return (hw[0] & 0x02) != 0
+}
+
 // AnalyzeNeighbors detects duplicate MAC addresses (ARP spoofing indicator) and gateway MAC drift.
 func AnalyzeNeighbors(neighbors []model.ArpEntry, defaultGW string, knownGateways map[string]string) []model.LanFinding {
 	var findings []model.LanFinding
@@ -121,11 +130,15 @@ func AnalyzeNeighbors(neighbors []model.ArpEntry, defaultGW string, knownGateway
 	}
 	for mac, ips := range macToIPs {
 		if len(ips) >= 2 {
+			hint := "可能是代理 ARP/虚拟网卡，也可能是 ARP 欺骗中间人。"
+			if IsLocallyAdministeredMAC(mac) {
+				hint = "该地址为本地管理 MAC（常见于无线中继/Mesh 桥接、ARPNAT 或 macvlan），建议确认所属中继设备。"
+			}
 			findings = append(findings, model.LanFinding{
 				Severity: "warn",
 				Code:     "duplicate_mac",
 				Title:    fmt.Sprintf("多个 IP 映射到同一 MAC (%s)", mac),
-				Detail:   fmt.Sprintf("涉及 IP: %s。可能是代理 ARP/虚拟网卡，也可能是 ARP 欺骗中间人。", strings.Join(ips, ", ")),
+				Detail:   fmt.Sprintf("涉及 IP: %s。%s", strings.Join(ips, ", "), hint),
 			})
 		}
 	}

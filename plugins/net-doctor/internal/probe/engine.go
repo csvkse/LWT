@@ -27,6 +27,7 @@ import (
 	"linuxwebtool.local/net-doctor/internal/notify"
 	"linuxwebtool.local/net-doctor/internal/proxy"
 	"linuxwebtool.local/net-doctor/internal/store"
+	"linuxwebtool.local/net-doctor/internal/sysnet"
 )
 
 // DefaultTargets cover Google OAuth/API, OpenAI/ChatGPT, and GitHub for real-world reachability & hijack checks.
@@ -95,12 +96,27 @@ func (e *Engine) Run(ctx context.Context, req model.DiagnoseRequest) model.Diagn
 		go func() {
 			defer wg.Done()
 			lanRep := lan.Inspect(ctx, caps, req.UseHostNetNS, req.IncludeNmap, baseline.GatewayMACs)
+			applyTrustedSharedMACs(&lanRep.Findings, baseline.TrustedSharedMACs)
 			report.LAN = &lanRep
 			if lanRep.DefaultGateway != "" && lanRep.GatewayMAC != "" {
 				if _, exists := baseline.GatewayMACs[lanRep.DefaultGateway]; !exists {
 					_ = e.store.UpdateGatewayBaseline(lanRep.DefaultGateway, lanRep.GatewayMAC)
 				}
 			}
+		}()
+	}
+
+	// Container/local kernel network pressure & error delta analysis (unprivileged /proc)
+	if req.IncludeSysNet {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			scope := "container"
+			if !caps.IsContainer {
+				scope = "host"
+			}
+			sn := sysnet.Collect(ctx, scope, 1500*time.Millisecond)
+			report.SysNet = &sn
 		}()
 	}
 
@@ -133,12 +149,40 @@ func (e *Engine) Run(ctx context.Context, req model.DiagnoseRequest) model.Diagn
 		report.DNS = &dnsRep
 	}
 
+	// Optional privileged-mode probes (Tier A/B/C) — strictly gated by capability checks.
+	if req.PrivilegedMode && caps.PrivilegedAvailable {
+		pOpts := req.PrivilegedOptions
+		if !pOpts.IncludeICMP && !pOpts.IncludePMTU && !pOpts.IncludeTrace && !pOpts.IncludeARPSweep && !pOpts.IncludeDHCP && !pOpts.IncludeStorm && !pOpts.IncludeSysNet && !pOpts.IncludeDocker {
+			pOpts.IncludeICMP = true
+			pOpts.IncludePMTU = true
+			pOpts.IncludeARPSweep = caps.HostNsReady || caps.DockerHostProbeReady
+			pOpts.IncludeDHCP = caps.HostNsReady || caps.DockerHostProbeReady
+			pOpts.IncludeStorm = caps.HostNsReady || caps.DockerHostProbeReady
+			pOpts.IncludeSysNet = caps.HostNsReady || caps.DockerHostProbeReady
+			pOpts.IncludeDocker = caps.DockerHostProbeReady
+		}
+		if prep, err := e.RunPrivileged(ctx, pOpts); err == nil {
+			report.Privileged = &prep
+			report.Findings = append(report.Findings, prep.Findings...)
+		} else {
+			report.Findings = append(report.Findings, model.LanFinding{
+				Severity: "warn",
+				Code:     "privileged_probe_failed",
+				Title:    "特权模式探测执行失败",
+				Detail:   err.Error(),
+			})
+		}
+	}
+
 	// Aggregate findings and overall health.
 	if report.LAN != nil {
 		report.Findings = append(report.Findings, report.LAN.Findings...)
 	}
 	if report.DNS != nil {
 		report.Findings = append(report.Findings, report.DNS.Findings...)
+	}
+	if report.SysNet != nil {
+		report.Findings = append(report.Findings, report.SysNet.Findings...)
 	}
 	for _, rr := range report.Routes {
 		report.Findings = append(report.Findings, rr.Findings...)

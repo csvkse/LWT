@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,12 +12,15 @@ import (
 	"time"
 
 	"linuxwebtool.local/net-doctor/internal/capabilities"
+	"linuxwebtool.local/net-doctor/internal/dockerprobe"
 	"linuxwebtool.local/net-doctor/internal/lan"
 	"linuxwebtool.local/net-doctor/internal/model"
 	"linuxwebtool.local/net-doctor/internal/notify"
 	"linuxwebtool.local/net-doctor/internal/probe"
 	"linuxwebtool.local/net-doctor/internal/proxy"
+	"linuxwebtool.local/net-doctor/internal/scheduler"
 	"linuxwebtool.local/net-doctor/internal/store"
+	"linuxwebtool.local/net-doctor/internal/sysnet"
 )
 
 // Options configures the HTTP server.
@@ -27,6 +31,7 @@ type Options struct {
 	Store    *store.Store
 	Engine   *probe.Engine
 	Notifier *notify.Client
+	Monitor  *scheduler.Monitor
 }
 
 // Server serves the net-doctor REST API and static console UI.
@@ -70,10 +75,18 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/defaults", s.handleDefaults)
 	s.mux.HandleFunc("GET /api/forwarder/routes", s.handleForwarderRoutes)
 	s.mux.HandleFunc("GET /api/lan", s.handleLAN)
+	s.mux.HandleFunc("GET /api/sysnet", s.handleSysNet)
+	s.mux.HandleFunc("GET /api/monitor", s.handleGetMonitor)
+	s.mux.HandleFunc("PUT /api/monitor", s.handleUpdateMonitor)
+	s.mux.HandleFunc("POST /api/monitor/run-now", s.handleMonitorRunNow)
+	s.mux.HandleFunc("GET /api/docker/inventory", s.handleDockerInventory)
+	s.mux.HandleFunc("POST /api/privileged/probe", s.handlePrivilegedProbe)
 	s.mux.HandleFunc("POST /api/diagnose", s.handleDiagnose)
 	s.mux.HandleFunc("GET /api/history", s.handleHistory)
 	s.mux.HandleFunc("GET /api/baselines", s.handleGetBaselines)
 	s.mux.HandleFunc("DELETE /api/baselines", s.handleResetBaselines)
+	s.mux.HandleFunc("POST /api/baselines/shared-mac", s.handleSetSharedMAC)
+	s.mux.HandleFunc("DELETE /api/baselines/shared-mac", s.handleDeleteSharedMAC)
 	s.mux.HandleFunc("POST /api/alerts/test", s.handleAlertTest)
 	s.mux.HandleFunc("/", s.handleStatic)
 }
@@ -145,13 +158,98 @@ func (s *Server) handleLAN(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rep)
 }
 
+func (s *Server) handleDockerInventory(w http.ResponseWriter, r *http.Request) {
+	caps := s.opts.Detector.Detect(false)
+	if !caps.DockerHostProbeReady {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "docker.sock 不可用，拒绝执行特权 Docker 网络盘点"})
+		return
+	}
+	inv := dockerprobe.NewClient(dockerprobe.DefaultSocketPath).Inventory(r.Context())
+	writeJSON(w, http.StatusOK, inv)
+}
+
+func (s *Server) handlePrivilegedProbe(w http.ResponseWriter, r *http.Request) {
+	caps := s.opts.Detector.Detect(true)
+	if !caps.PrivilegedAvailable {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": caps.PrivilegedReason})
+		return
+	}
+	var opts model.PrivilegedOptions
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&opts)
+	}
+	rep, err := s.opts.Engine.RunPrivileged(r.Context(), opts)
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, probe.ErrPrivilegedUnavailable) {
+			code = http.StatusForbidden
+		}
+		writeJSON(w, code, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleSysNet(w http.ResponseWriter, r *http.Request) {
+	caps := s.opts.Detector.Detect(false)
+	scope := "container"
+	if !caps.IsContainer {
+		scope = "host"
+	}
+	rep := sysnet.Collect(r.Context(), scope, 1500*time.Millisecond)
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleGetMonitor(w http.ResponseWriter, _ *http.Request) {
+	if s.opts.Monitor == nil {
+		writeJSON(w, http.StatusOK, model.MonitorStatus{Config: scheduler.DefaultConfig()})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.opts.Monitor.Status())
+}
+
+func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Monitor == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "monitor not initialized"})
+		return
+	}
+	var cfg model.MonitorConfig
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	st, err := s.opts.Monitor.UpdateConfig(cfg)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleMonitorRunNow(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Monitor == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "monitor not initialized"})
+		return
+	}
+	rep := s.opts.Monitor.RunOnce(r.Context())
+	writeJSON(w, http.StatusOK, rep)
+}
+
 func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 	var req model.DiagnoseRequest
 	req.IncludeLAN = true
 	req.IncludeDNS = true
 	req.IncludeMLKEM = true
+	req.IncludeSysNet = true
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
+	}
+	if req.PrivilegedMode {
+		caps := s.opts.Detector.Detect(true)
+		if !caps.PrivilegedAvailable {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": caps.PrivilegedReason})
+			return
+		}
 	}
 	rep := s.opts.Engine.Run(r.Context(), req)
 	writeJSON(w, http.StatusOK, rep)
@@ -179,6 +277,35 @@ func (s *Server) handleResetBaselines(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "reset"})
+}
+
+func (s *Server) handleSetSharedMAC(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		MAC  string `json:"mac"`
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil || strings.TrimSpace(body.MAC) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid mac"})
+		return
+	}
+	if err := s.opts.Store.SetTrustedSharedMAC(body.MAC, body.Note); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.opts.Store.GetBaseline())
+}
+
+func (s *Server) handleDeleteSharedMAC(w http.ResponseWriter, r *http.Request) {
+	mac := strings.TrimSpace(r.URL.Query().Get("mac"))
+	if mac == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing mac query param"})
+		return
+	}
+	if err := s.opts.Store.DeleteTrustedSharedMAC(mac); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.opts.Store.GetBaseline())
 }
 
 func (s *Server) handleAlertTest(w http.ResponseWriter, r *http.Request) {

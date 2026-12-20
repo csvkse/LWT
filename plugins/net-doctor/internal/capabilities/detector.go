@@ -2,6 +2,7 @@ package capabilities
 
 import (
 	"bufio"
+	"context"
 	"net"
 	"net/url"
 	"os"
@@ -13,12 +14,14 @@ import (
 	"sync"
 	"time"
 
+	"linuxwebtool.local/net-doctor/internal/dockerprobe"
 	"linuxwebtool.local/net-doctor/internal/model"
 )
 
 const (
 	capNetAdminBit = 12
 	capNetRawBit   = 13
+	capSysAdminBit = 21
 )
 
 // Detector inspects runtime environment, network privileges, CA store, and helper binaries.
@@ -73,21 +76,60 @@ func performDetection() model.CapabilityReport {
 	if runtime.GOOS == "linux" {
 		rep.IsContainer = detectContainer()
 		rep.HasNsenter = rep.Tools["nsenter"]
-		rep.CapNetRaw, rep.CapNetAdmin = readLinuxCaps("/proc/self/status")
+		rep.CapNetRaw, rep.CapNetAdmin, rep.CapSysAdmin = readLinuxCaps("/proc/self/status")
 
-		if rep.IsContainer {
-			if _, err := os.Stat("/proc/1/ns/net"); err == nil && rep.HasNsenter {
-				rep.CanAccessHostNet = isDifferentNetNS() && (rep.CapNetAdmin || os.Geteuid() == 0)
+		// Tier A: container raw sockets (ICMP / PMTU DF / Traceroute)
+		rep.RawSocketReady = rep.CapNetRaw && rep.CapNetAdmin
+
+		// Tier B: direct host netns (bare metal or --pid=host + nsenter)
+		if !rep.IsContainer {
+			rep.HostNsReady = rep.CapNetRaw && rep.CapNetAdmin
+			rep.CanAccessHostNet = true
+		} else {
+			if _, err := os.Stat("/proc/1/ns/net"); err == nil && rep.HasNsenter && isDifferentNetNS() && rep.CapSysAdmin {
+				rep.HostNsReady = true
+				rep.CanAccessHostNet = true
 			}
 			rep.IsBridgeOnly = detectDockerBridgeOnly()
-			if rep.IsBridgeOnly && !rep.CanAccessHostNet {
-				rep.BridgeNetworkHint = "当前运行在 Docker 桥接网络中，二层广播（ARP 欺骗 / 流氓 DHCP / 局域网陌生设备）无法穿透网桥。请在宿主机或具备 host 网络/nsenter 权限的节点执行局域网二层排查。"
+		}
+
+		// Tier C: docker.sock ephemeral host-network minimal-privilege probe container
+		if _, err := os.Stat(dockerprobe.DefaultSocketPath); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ver, img, ok := dockerprobe.NewClient(dockerprobe.DefaultSocketPath).ProbeDaemon(ctx)
+			cancel()
+			if ok {
+				rep.DockerHostProbeReady = true
+				rep.DockerVersion = ver
+				rep.DockerProbeImage = img
 			}
-		} else {
-			rep.CanAccessHostNet = true
+		}
+
+		var modes []string
+		if rep.RawSocketReady {
+			modes = append(modes, "raw_socket")
+		}
+		if rep.HostNsReady {
+			modes = append(modes, "host_ns")
+		}
+		if rep.DockerHostProbeReady {
+			modes = append(modes, "docker_ephemeral")
+		}
+		rep.PrivilegedModes = modes
+		rep.PrivilegedAvailable = len(modes) > 0
+
+		if rep.IsBridgeOnly && !rep.HostNsReady {
+			if rep.DockerHostProbeReady {
+				rep.BridgeNetworkHint = "当前容器运行在 Docker 桥接网络且未共享宿主 PID 命名空间，但检测到可用 /var/run/docker.sock：可按需启用下方「特权模式」拉起一次性 host 网络最小权限探针容器执行真实局域网二层检测。"
+			} else {
+				rep.BridgeNetworkHint = "当前运行在 Docker 桥接网络中，二层广播（ARP 欺骗 / 流氓 DHCP / 局域网陌生设备）无法穿透网桥。请在宿主机或具备 host 网络/docker.sock 特权的节点执行。"
+			}
+		}
+		if !rep.PrivilegedAvailable {
+			rep.PrivilegedReason = "当前环境未具备特权能力（缺少 CAP_NET_RAW/CAP_NET_ADMIN、宿主命名空间或 /var/run/docker.sock），特权模式已锁定禁用。"
 		}
 	} else {
-		rep.CanAccessHostNet = true
+		rep.PrivilegedReason = "当前操作系统非 Linux，不支持 Linux 特权模式探针。"
 	}
 
 	return rep
@@ -215,10 +257,10 @@ func isDifferentNetNS() bool {
 	return self != pid1
 }
 
-func readLinuxCaps(statusPath string) (capNetRaw, capNetAdmin bool) {
+func readLinuxCaps(statusPath string) (capNetRaw, capNetAdmin, capSysAdmin bool) {
 	f, err := os.Open(statusPath)
 	if err != nil {
-		return false, false
+		return false, false, false
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -230,13 +272,14 @@ func readLinuxCaps(statusPath string) (capNetRaw, capNetAdmin bool) {
 		hexStr := strings.TrimSpace(strings.TrimPrefix(line, "CapEff:"))
 		mask, err := strconv.ParseUint(hexStr, 16, 64)
 		if err != nil {
-			return false, false
+			return false, false, false
 		}
 		capNetAdmin = (mask & (1 << capNetAdminBit)) != 0
 		capNetRaw = (mask & (1 << capNetRawBit)) != 0
-		return capNetRaw, capNetAdmin
+		capSysAdmin = (mask & (1 << capSysAdminBit)) != 0
+		return capNetRaw, capNetAdmin, capSysAdmin
 	}
-	return false, false
+	return false, false, false
 }
 
 func detectDockerBridgeOnly() bool {
@@ -264,7 +307,6 @@ func detectDockerBridgeOnly() bool {
 				continue
 			}
 			hasNonLoopback = true
-			// Docker default bridge is typically 172.17.0.0/16 - 172.31.0.0/16.
 			if !(v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) {
 				allPrivateBridge = false
 			}

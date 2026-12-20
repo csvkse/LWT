@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,13 +29,17 @@ func New(stateDir string) (*Store, error) {
 	s := &Store{
 		dir: stateDir,
 		baseline: model.BaselineState{
-			GatewayMACs:      make(map[string]string),
-			CertFingerprints: make(map[string]model.CertBaseline),
+			GatewayMACs:       make(map[string]string),
+			TrustedSharedMACs: make(map[string]string),
+			CertFingerprints:  make(map[string]model.CertBaseline),
 		},
 	}
 	_ = s.loadJSON(filepath.Join(stateDir, "baselines.json"), &s.baseline)
 	if s.baseline.GatewayMACs == nil {
 		s.baseline.GatewayMACs = make(map[string]string)
+	}
+	if s.baseline.TrustedSharedMACs == nil {
+		s.baseline.TrustedSharedMACs = make(map[string]string)
 	}
 	if s.baseline.CertFingerprints == nil {
 		s.baseline.CertFingerprints = make(map[string]model.CertBaseline)
@@ -48,12 +53,16 @@ func (s *Store) GetBaseline() model.BaselineState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	cp := model.BaselineState{
-		UpdatedAt:        s.baseline.UpdatedAt,
-		GatewayMACs:      make(map[string]string, len(s.baseline.GatewayMACs)),
-		CertFingerprints: make(map[string]model.CertBaseline, len(s.baseline.CertFingerprints)),
+		UpdatedAt:         s.baseline.UpdatedAt,
+		GatewayMACs:       make(map[string]string, len(s.baseline.GatewayMACs)),
+		TrustedSharedMACs: make(map[string]string, len(s.baseline.TrustedSharedMACs)),
+		CertFingerprints:  make(map[string]model.CertBaseline, len(s.baseline.CertFingerprints)),
 	}
 	for k, v := range s.baseline.GatewayMACs {
 		cp.GatewayMACs[k] = v
+	}
+	for k, v := range s.baseline.TrustedSharedMACs {
+		cp.TrustedSharedMACs[k] = v
 	}
 	for k, v := range s.baseline.CertFingerprints {
 		cp.CertFingerprints[k] = v
@@ -97,14 +106,41 @@ func (s *Store) UpdateCertBaseline(host, issuer, fp string) error {
 	return s.writeAtomic(filepath.Join(s.dir, "baselines.json"), s.baseline)
 }
 
-// ResetBaseline clears stored gateway and certificate baselines.
+// SetTrustedSharedMAC adds or updates a known-benign shared MAC (e.g. Wi-Fi repeater / wireless bridge).
+func (s *Store) SetTrustedSharedMAC(mac, note string) error {
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	if mac == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.baseline.TrustedSharedMACs == nil {
+		s.baseline.TrustedSharedMACs = make(map[string]string)
+	}
+	s.baseline.TrustedSharedMACs[mac] = strings.TrimSpace(note)
+	s.baseline.UpdatedAt = time.Now()
+	return s.writeAtomic(filepath.Join(s.dir, "baselines.json"), s.baseline)
+}
+
+// DeleteTrustedSharedMAC removes a MAC from the trusted shared allowlist.
+func (s *Store) DeleteTrustedSharedMAC(mac string) error {
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.baseline.TrustedSharedMACs, mac)
+	s.baseline.UpdatedAt = time.Now()
+	return s.writeAtomic(filepath.Join(s.dir, "baselines.json"), s.baseline)
+}
+
+// ResetBaseline clears stored gateway, trusted shared MAC, and certificate baselines.
 func (s *Store) ResetBaseline() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.baseline = model.BaselineState{
-		UpdatedAt:        time.Now(),
-		GatewayMACs:      make(map[string]string),
-		CertFingerprints: make(map[string]model.CertBaseline),
+		UpdatedAt:         time.Now(),
+		GatewayMACs:       make(map[string]string),
+		TrustedSharedMACs: make(map[string]string),
+		CertFingerprints:  make(map[string]model.CertBaseline),
 	}
 	return s.writeAtomic(filepath.Join(s.dir, "baselines.json"), s.baseline)
 }

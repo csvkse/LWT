@@ -4,22 +4,31 @@ import "time"
 
 // CapabilityReport describes runtime privileges, namespace visibility, and helper tools.
 type CapabilityReport struct {
-	OS                string          `json:"os"`
-	Arch              string          `json:"arch"`
-	GoVersion         string          `json:"goVersion"`
-	IsContainer       bool            `json:"isContainer"`
-	IsBridgeOnly      bool            `json:"isBridgeOnly"`
-	BridgeNetworkHint string          `json:"bridgeNetworkHint,omitempty"`
-	CapNetRaw         bool            `json:"capNetRaw"`
-	CapNetAdmin       bool            `json:"capNetAdmin"`
-	CanAccessHostNet  bool            `json:"canAccessHostNet"`
-	HasNsenter        bool            `json:"hasNsenter"`
-	EnvProxies        EnvProxyInfo    `json:"envProxies"`
-	SystemResolvers   []string        `json:"systemResolvers"`
-	CustomCAFiles     []string        `json:"customCAFiles"`
-	CustomCAEnv       map[string]string `json:"customCAEnv,omitempty"`
-	Tools             map[string]bool `json:"tools"`
-	DetectedAt        time.Time       `json:"detectedAt"`
+	OS                   string            `json:"os"`
+	Arch                 string            `json:"arch"`
+	GoVersion            string            `json:"goVersion"`
+	IsContainer          bool              `json:"isContainer"`
+	IsBridgeOnly         bool              `json:"isBridgeOnly"`
+	BridgeNetworkHint    string            `json:"bridgeNetworkHint,omitempty"`
+	CapNetRaw            bool              `json:"capNetRaw"`
+	CapNetAdmin          bool              `json:"capNetAdmin"`
+	CapSysAdmin          bool              `json:"capSysAdmin"`
+	CanAccessHostNet     bool              `json:"canAccessHostNet"`
+	HasNsenter           bool              `json:"hasNsenter"`
+	RawSocketReady       bool              `json:"rawSocketReady"`
+	HostNsReady          bool              `json:"hostNsReady"`
+	DockerHostProbeReady bool              `json:"dockerHostProbeReady"`
+	DockerVersion        string            `json:"dockerVersion,omitempty"`
+	DockerProbeImage     string            `json:"dockerProbeImage,omitempty"`
+	PrivilegedAvailable  bool              `json:"privilegedAvailable"`
+	PrivilegedModes      []string          `json:"privilegedModes,omitempty"`
+	PrivilegedReason     string            `json:"privilegedReason,omitempty"`
+	EnvProxies           EnvProxyInfo      `json:"envProxies"`
+	SystemResolvers      []string          `json:"systemResolvers"`
+	CustomCAFiles        []string          `json:"customCAFiles"`
+	CustomCAEnv          map[string]string `json:"customCAEnv,omitempty"`
+	Tools                map[string]bool   `json:"tools"`
+	DetectedAt           time.Time         `json:"detectedAt"`
 }
 
 // EnvProxyInfo records proxy-related environment variables (credentials redacted).
@@ -93,6 +102,246 @@ type NmapHost struct {
 	Status string `json:"status"`
 }
 
+// PrivilegedOptions controls optional privileged-mode probes.
+type PrivilegedOptions struct {
+	IncludeICMP     bool   `json:"includeIcmp"`
+	IncludePMTU     bool   `json:"includePmtu"`
+	IncludeTrace    bool   `json:"includeTrace"`
+	IncludeARPSweep bool   `json:"includeArpSweep"`
+	IncludeDHCP     bool   `json:"includeDhcp"`
+	IncludeStorm    bool   `json:"includeStorm"`
+	IncludeSysNet   bool   `json:"includeSysNet"`
+	IncludeDocker   bool   `json:"includeDocker"`
+	PMTUTarget      string `json:"pmtuTarget,omitempty"`
+	TraceTarget     string `json:"traceTarget,omitempty"`
+	ScanCIDR        string `json:"scanCidr,omitempty"`
+	Interface       string `json:"interface,omitempty"`
+	TimeoutSec      int    `json:"timeoutSec,omitempty"`
+}
+
+// IfaceDelta captures per-interface packet/error/drop rates over a sampling window.
+type IfaceDelta struct {
+	Name        string  `json:"name"`
+	RxBps       float64 `json:"rxBps"`
+	TxBps       float64 `json:"txBps"`
+	RxPPS       float64 `json:"rxPps"`
+	TxPPS       float64 `json:"txPps"`
+	RxErrors    uint64  `json:"rxErrors"`
+	TxErrors    uint64  `json:"txErrors"`
+	RxDropped   uint64  `json:"rxDropped"`
+	TxDropped   uint64  `json:"txDropped"`
+	Collisions  uint64  `json:"collisions"`
+	Multicast   uint64  `json:"multicast"`
+}
+
+// SocketStates summarizes TCP/UDP socket counts and state breakdown.
+type SocketStates struct {
+	SocketsUsed int            `json:"socketsUsed"`
+	TCPInUse    int            `json:"tcpInUse"`
+	TCPOrphan   int            `json:"tcpOrphan"`
+	TCPTimeWait int            `json:"tcpTimeWait"`
+	TCPAlloc    int            `json:"tcpAlloc"`
+	UDPInUse    int            `json:"udpInUse"`
+	States      map[string]int `json:"states,omitempty"`
+}
+
+// ResourceQuota reports saturation of a bounded kernel resource.
+type ResourceQuota struct {
+	Used    uint64  `json:"used"`
+	Max     uint64  `json:"max"`
+	Percent float64 `json:"percent"`
+	Detail  string  `json:"detail,omitempty"`
+}
+
+// KernelDeltas reports error/retrans/overflow deltas during the sampling interval.
+type KernelDeltas struct {
+	TCPOutSegs         uint64  `json:"tcpOutSegs"`
+	TCPRetransSegs     uint64  `json:"tcpRetransSegs"`
+	TCPRetransPercent  float64 `json:"tcpRetransPercent"`
+	TCPAttemptFails    uint64  `json:"tcpAttemptFails"`
+	TCPEstabResets     uint64  `json:"tcpEstabResets"`
+	ListenOverflows    uint64  `json:"listenOverflows"`
+	ListenDrops        uint64  `json:"listenDrops"`
+	TCPBacklogDrop     uint64  `json:"tcpBacklogDrop"`
+	TCPAbortOnMemory   uint64  `json:"tcpAbortOnMemory"`
+	TCPMemoryPressures uint64  `json:"tcpMemoryPressures"`
+	TCPSynRetrans      uint64  `json:"tcpSynRetrans"`
+	TCPTimeouts        uint64  `json:"tcpTimeouts"`
+	UDPInErrors        uint64  `json:"udpInErrors"`
+	UDPRcvbufErrors    uint64  `json:"udpRcvbufErrors"`
+}
+
+// SysNetReport captures Linux kernel network pressure & error deltas (container or host view).
+type SysNetReport struct {
+	Scope          string         `json:"scope"` // container or host
+	SampleWindowMs int64          `json:"sampleWindowMs"`
+	Sockets        SocketStates   `json:"sockets"`
+	Conntrack      *ResourceQuota `json:"conntrack,omitempty"`
+	EphemeralPorts *ResourceQuota `json:"ephemeralPorts,omitempty"`
+	FileNR         *ResourceQuota `json:"fileNr,omitempty"`
+	Deltas         KernelDeltas   `json:"deltas"`
+	Interfaces     []IfaceDelta   `json:"interfaces,omitempty"`
+	Findings       []LanFinding   `json:"findings,omitempty"`
+	CollectedAt    time.Time      `json:"collectedAt"`
+}
+
+// StormReport captures passive L2 broadcast/multicast/ARP frame rates.
+type StormReport struct {
+	Interface       string       `json:"interface"`
+	SampleMs        int64        `json:"sampleMs"`
+	TotalFrames     uint64       `json:"totalFrames"`
+	BroadcastFrames uint64       `json:"broadcastFrames"`
+	MulticastFrames uint64       `json:"multicastFrames"`
+	ARPFrames       uint64       `json:"arpFrames"`
+	ARPReplyFrames  uint64       `json:"arpReplyFrames"`
+	TotalPPS        float64      `json:"totalPps"`
+	BroadcastPPS    float64      `json:"broadcastPps"`
+	MulticastPPS    float64      `json:"multicastPps"`
+	ARPPPS          float64      `json:"arpPps"`
+	TopSrcMAC       string       `json:"topSrcMac,omitempty"`
+	TopSrcCount     uint64       `json:"topSrcCount,omitempty"`
+	TopBroadcastMAC string       `json:"topBroadcastMac,omitempty"`
+	TopBcastCount   uint64       `json:"topBroadcastCount,omitempty"`
+	Error           string       `json:"error,omitempty"`
+	Findings        []LanFinding `json:"findings,omitempty"`
+}
+
+// MonitorConfig configures optional low-frequency background monitoring with alert cooldown.
+type MonitorConfig struct {
+	Enabled           bool `json:"enabled"`
+	IntervalSec       int  `json:"intervalSec"`
+	CooldownSec       int  `json:"cooldownSec"`
+	IncludePrivileged bool `json:"includePrivileged"`
+	NotifyOnIssue     bool `json:"notifyOnIssue"`
+}
+
+// MonitorStatus exposes runtime scheduler status and last run summary.
+type MonitorStatus struct {
+	Config       MonitorConfig `json:"config"`
+	Running      bool          `json:"running"`
+	LastRunAt    *time.Time    `json:"lastRunAt,omitempty"`
+	LastLevel    string        `json:"lastLevel,omitempty"`
+	LastSummary  string        `json:"lastSummary,omitempty"`
+	LastAlertAt  *time.Time    `json:"lastAlertAt,omitempty"`
+	Suppressed   int           `json:"suppressedCount"`
+	TotalRuns    int           `json:"totalRuns"`
+	LastError    string        `json:"lastError,omitempty"`
+}
+
+// ICMPResult captures raw ICMP Echo probe statistics.
+type ICMPResult struct {
+	Target      string  `json:"target"`
+	Sent        int     `json:"sent"`
+	Received    int     `json:"received"`
+	LossPercent float64 `json:"lossPercent"`
+	MinMs       float64 `json:"minMs"`
+	AvgMs       float64 `json:"avgMs"`
+	MaxMs       float64 `json:"maxMs"`
+	Error       string  `json:"error,omitempty"`
+}
+
+// PMTUResult captures IPv4 Don't-Fragment Path MTU discovery results.
+type PMTUResult struct {
+	Target    string `json:"target"`
+	PathMTU   int    `json:"pathMtu"`
+	ProbedMax int    `json:"probedMax"`
+	ProbedMin int    `json:"probedMin"`
+	Steps     []int  `json:"steps,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// TraceHop records a single hop in an ICMP traceroute.
+type TraceHop struct {
+	TTL   int     `json:"ttl"`
+	IP    string  `json:"ip"`
+	RTTMs float64 `json:"rttMs,omitempty"`
+	Lost  bool    `json:"lost"`
+}
+
+// TraceResult holds ICMP traceroute output.
+type TraceResult struct {
+	Target  string     `json:"target"`
+	Reached bool       `json:"reached"`
+	Hops    []TraceHop `json:"hops"`
+	Error   string     `json:"error,omitempty"`
+}
+
+// ARPHost represents a live host responding to an L2 ARP sweep.
+type ARPHost struct {
+	IP        string `json:"ip"`
+	MAC       string `json:"mac"`
+	Interface string `json:"interface"`
+	IsGateway bool   `json:"isGateway"`
+	IsDocker  bool   `json:"isDocker,omitempty"`
+}
+
+// DHCPServerInfo describes a responding DHCPv4 server from a passive-only DISCOVER probe.
+type DHCPServerInfo struct {
+	ServerIP   string   `json:"serverIp"`
+	SourceMAC  string   `json:"sourceMac,omitempty"`
+	OfferedIP  string   `json:"offeredIp,omitempty"`
+	SubnetMask string   `json:"subnetMask,omitempty"`
+	Routers    []string `json:"routers,omitempty"`
+	DNSServers []string `json:"dnsServers,omitempty"`
+	LeaseSec   uint32   `json:"leaseSec,omitempty"`
+	Interface  string   `json:"interface"`
+}
+
+// DockerNetSummary describes a Docker daemon network.
+type DockerNetSummary struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Driver  string   `json:"driver"`
+	Subnets []string `json:"subnets,omitempty"`
+}
+
+// DockerContainerNet describes a running container's network identity (non-sensitive).
+type DockerContainerNet struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Image       string `json:"image"`
+	NetworkMode string `json:"networkMode"`
+	IP          string `json:"ip,omitempty"`
+	MAC         string `json:"mac,omitempty"`
+	Network     string `json:"network,omitempty"`
+}
+
+// DockerInventory summarizes read-only Docker network topology.
+type DockerInventory struct {
+	Version    string               `json:"version"`
+	Networks   []DockerNetSummary   `json:"networks"`
+	Containers []DockerContainerNet `json:"containers"`
+	Collected  time.Time            `json:"collectedAt"`
+	Error      string               `json:"error,omitempty"`
+}
+
+// PrivilegedReport aggregates A/B/C tier privileged diagnostic output.
+type PrivilegedReport struct {
+	Mode            string           `json:"mode"` // raw_socket, host_ns, docker_ephemeral
+	ProbeImage      string           `json:"probeImage,omitempty"`
+	RawSocket       *RawSocketReport `json:"rawSocket,omitempty"`
+	HostLAN         *LanReport       `json:"hostLan,omitempty"`
+	ActiveARPHosts  []ARPHost        `json:"activeArpHosts,omitempty"`
+	ScanCIDR        string           `json:"scanCidr,omitempty"`
+	ScanInterface   string           `json:"scanInterface,omitempty"`
+	DHCPServers     []DHCPServerInfo `json:"dhcpServers,omitempty"`
+	DHCPError       string           `json:"dhcpError,omitempty"`
+	ARPSweepError   string           `json:"arpSweepError,omitempty"`
+	Storm           *StormReport     `json:"storm,omitempty"`
+	HostSysNet      *SysNetReport    `json:"hostSysNet,omitempty"`
+	DockerInventory *DockerInventory `json:"dockerInventory,omitempty"`
+	Findings        []LanFinding     `json:"findings,omitempty"`
+	DurationMs      int64            `json:"durationMs"`
+	CollectedAt     time.Time        `json:"collectedAt"`
+}
+
+// RawSocketReport contains Tier-A container raw-socket probes.
+type RawSocketReport struct {
+	ICMP  *ICMPResult  `json:"icmp,omitempty"`
+	PMTU  *PMTUResult  `json:"pmtu,omitempty"`
+	Trace *TraceResult `json:"trace,omitempty"`
+}
+
 // RouteSpec defines one outbound line to probe (direct, http proxy, or socks5 proxy).
 type RouteSpec struct {
 	ID       string `json:"id"`
@@ -113,18 +362,21 @@ type TargetSpec struct {
 
 // DiagnoseRequest configures a full diagnostic run.
 type DiagnoseRequest struct {
-	Routes        []RouteSpec  `json:"routes,omitempty"`
-	Targets       []TargetSpec `json:"targets,omitempty"`
-	Samples       int          `json:"samples,omitempty"`
-	TimeoutSec    int          `json:"timeoutSec,omitempty"`
-	IncludeLAN    bool         `json:"includeLan"`
-	IncludeDNS    bool         `json:"includeDns"`
-	IncludeMLKEM  bool         `json:"includeMlkem"`
-	IncludeNmap   bool         `json:"includeNmap"`
-	UseHostNetNS  bool         `json:"useHostNetNs"`
-	DNSServers    []string     `json:"dnsServers,omitempty"`
-	DNSDomains    []string     `json:"dnsDomains,omitempty"`
-	NotifyOnIssue bool         `json:"notifyOnIssue"`
+	Routes            []RouteSpec       `json:"routes,omitempty"`
+	Targets           []TargetSpec      `json:"targets,omitempty"`
+	Samples           int               `json:"samples,omitempty"`
+	TimeoutSec        int               `json:"timeoutSec,omitempty"`
+	IncludeLAN        bool              `json:"includeLan"`
+	IncludeDNS        bool              `json:"includeDns"`
+	IncludeMLKEM      bool              `json:"includeMlkem"`
+	IncludeSysNet     bool              `json:"includeSysNet"`
+	IncludeNmap       bool              `json:"includeNmap"`
+	UseHostNetNS      bool              `json:"useHostNetNs"`
+	PrivilegedMode    bool              `json:"privilegedMode"`
+	PrivilegedOptions PrivilegedOptions `json:"privilegedOptions,omitempty"`
+	DNSServers        []string          `json:"dnsServers,omitempty"`
+	DNSDomains        []string          `json:"dnsDomains,omitempty"`
+	NotifyOnIssue     bool              `json:"notifyOnIssue"`
 }
 
 // EgressTrace captures Cloudflare cdn-cgi/trace metadata for a route.
@@ -189,7 +441,7 @@ type TargetProbeResult struct {
 	SuccessCount  int       `json:"successCount"`
 	CFRay         string    `json:"cfRay,omitempty"`
 	Cert          *CertInfo `json:"cert,omitempty"`
-	Verdict       string    `json:"verdict"` // ok, region_blocked_403, tls_handshake_timeout, tls_mitm_suspect, proxy_unreachable, connect_timeout, dns_error, http_error, unknown_error
+	Verdict       string    `json:"verdict"`
 	VerdictReason string    `json:"verdictReason,omitempty"`
 	Error         string    `json:"error,omitempty"`
 }
@@ -197,7 +449,7 @@ type TargetProbeResult struct {
 // RouteReport aggregates probe results for a single route.
 type RouteReport struct {
 	Route       RouteSpec           `json:"route"`
-	ProxyTCPMs  int64               `json:"proxyTcpMs,omitempty"`
+	ProxyTCPMs  int64               `json:"proxyTcpMs"`
 	ProxyReach  bool                `json:"proxyReachable"`
 	Egress      *EgressTrace        `json:"egress,omitempty"`
 	MLKEM       *MLKEMCheck         `json:"mlkem,omitempty"`
@@ -221,11 +473,11 @@ type DNSQueryResult struct {
 
 // DNSDomainAudit compares plaintext resolver(s) against DoH for one domain.
 type DNSDomainAudit struct {
-	Domain   string           `json:"domain"`
-	Plain    []DNSQueryResult `json:"plain"`
-	DoH      []DNSQueryResult `json:"doh"`
-	Status   string           `json:"status"` // consistent, polluted_suspect, nxdomain_hijacked, error, divergent_cdn
-	Summary  string           `json:"summary"`
+	Domain  string           `json:"domain"`
+	Plain   []DNSQueryResult `json:"plain"`
+	DoH     []DNSQueryResult `json:"doh"`
+	Status  string           `json:"status"` // consistent, polluted_suspect, nxdomain_hijacked, error, divergent_cdn
+	Summary string           `json:"summary"`
 }
 
 // DNSReport summarizes DNS pollution and NXDOMAIN hijacking checks.
@@ -238,26 +490,29 @@ type DNSReport struct {
 
 // DiagnoseReport is the full output of a diagnostic run.
 type DiagnoseReport struct {
-	ID           string           `json:"id"`
-	StartedAt    time.Time        `json:"startedAt"`
-	CompletedAt  time.Time        `json:"completedAt"`
-	DurationMs   int64            `json:"durationMs"`
-	OverallLevel string           `json:"overallLevel"` // ok, warn, critical
-	Summary      string           `json:"summary"`
-	Capabilities CapabilityReport `json:"capabilities"`
-	LAN          *LanReport       `json:"lan,omitempty"`
-	DNS          *DNSReport       `json:"dns,omitempty"`
-	Routes       []RouteReport    `json:"routes"`
-	Findings     []LanFinding     `json:"findings"`
-	AlertSent    bool             `json:"alertSent"`
-	AlertError   string           `json:"alertError,omitempty"`
+	ID           string            `json:"id"`
+	StartedAt    time.Time         `json:"startedAt"`
+	CompletedAt  time.Time         `json:"completedAt"`
+	DurationMs   int64             `json:"durationMs"`
+	OverallLevel string            `json:"overallLevel"` // ok, warn, critical
+	Summary      string            `json:"summary"`
+	Capabilities CapabilityReport  `json:"capabilities"`
+	LAN          *LanReport        `json:"lan,omitempty"`
+	DNS          *DNSReport        `json:"dns,omitempty"`
+	SysNet       *SysNetReport     `json:"sysNet,omitempty"`
+	Privileged   *PrivilegedReport `json:"privileged,omitempty"`
+	Routes       []RouteReport     `json:"routes"`
+	Findings     []LanFinding      `json:"findings"`
+	AlertSent    bool              `json:"alertSent"`
+	AlertError   string            `json:"alertError,omitempty"`
 }
 
-// BaselineState stores known-good TLS fingerprints and LAN gateway MACs.
+// BaselineState stores known-good TLS fingerprints, gateway MACs, and trusted shared bridge/repeater MACs.
 type BaselineState struct {
-	UpdatedAt     time.Time            `json:"updatedAt"`
-	GatewayMACs   map[string]string    `json:"gatewayMacs"`   // gatewayIP -> MAC
-	CertFingerprints map[string]CertBaseline `json:"certFingerprints"` // host -> baseline
+	UpdatedAt         time.Time               `json:"updatedAt"`
+	GatewayMACs       map[string]string       `json:"gatewayMacs"`
+	TrustedSharedMACs map[string]string       `json:"trustedSharedMacs,omitempty"` // MAC -> user note (e.g. Wi-Fi repeater)
+	CertFingerprints  map[string]CertBaseline `json:"certFingerprints"`
 }
 
 // CertBaseline stores expected issuer/fingerprint info for a host.
