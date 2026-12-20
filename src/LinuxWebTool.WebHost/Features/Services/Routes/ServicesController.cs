@@ -119,7 +119,7 @@ public partial class ServicesController(
     public async Task<IResult> GetDockerDiskUsage(CancellationToken cancellationToken)
     {
         var usage = await dockerAdapter.GetDiskUsageAsync(cancellationToken);
-        return usage != null ? Ok(usage) : BadRequest(new ServiceActionResult { Success = false, Message = "获取 Docker 磁盘占用失败" });
+        return usage != null ? Ok(usage) : BadRequest(new ServiceActionResult { Success = false, Message = "获取 Docker 磁盘占用失败（/system/df 不可用或超时，且未检测到可用 docker CLI）" });
     }
 
     [HttpPost("Docker/Prune")]

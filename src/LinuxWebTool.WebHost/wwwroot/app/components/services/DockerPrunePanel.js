@@ -19,24 +19,29 @@ export default defineComponent({
     const pruneOutput = ref('');
     const showPruneModal = ref(false);
 
+    const diskUsageError = ref('');
+
     async function loadDiskUsage() {
       diskUsageLoading.value = true;
+      diskUsageError.value = '';
       try {
         const res = await http(API.services.dockerDiskUsage);
         if (res.ok && res.data) {
           diskUsage.value = res.data;
           emit('refreshed', diskUsage.value);
         } else {
-          toast.error(res.message || '加载 Docker 磁盘占用失败');
+          diskUsageError.value = res.message || '加载 Docker 磁盘占用失败';
+          toast.error(diskUsageError.value);
         }
       } catch (err) {
-        toast.error('获取磁盘占用异常: ' + err.message);
+        diskUsageError.value = '获取磁盘占用异常: ' + err.message;
+        toast.error(diskUsageError.value);
       } finally {
         diskUsageLoading.value = false;
       }
     }
 
-    async function executePrune(type, label, withVolumes = false) {
+    async function executePrune(type, label, withVolumes = false, all = (type !== 'system')) {
       if (!confirm(`确定要执行【${label}】吗？\n该操作将清除匹配的 Docker 缓存或未引用资源。`)) {
         return;
       }
@@ -47,7 +52,7 @@ export default defineComponent({
       try {
         const res = await http(API.services.dockerPrune, {
           method: 'POST',
-          body: { pruneType: type, all: true, volumes: withVolumes },
+          body: { pruneType: type, all, volumes: withVolumes },
         });
         if (res.ok && res.data?.success) {
           toast.success(res.data.message || `${label} 执行成功`);
@@ -80,6 +85,7 @@ export default defineComponent({
       handleBackdropClick,
       diskUsage,
       diskUsageLoading,
+      diskUsageError,
       pruning,
       pruneActionName,
       pruneOutput,
@@ -91,7 +97,11 @@ export default defineComponent({
   template: `
     <div class="flex flex-col gap-4">
       <div v-if="diskUsageLoading && !diskUsage" class="panel p-8 text-center text-fg-muted text-xs">
-        正在检索 Docker 存储空间占用 (docker system df)...
+        正在检索 Docker 存储空间占用 (/system/df)，镜像与卷较多时可能需要 15~40 秒，请稍候...
+      </div>
+      <div v-else-if="diskUsageError && !diskUsage" class="panel p-6 text-center text-danger text-xs flex flex-col items-center gap-3">
+        <span>{{ diskUsageError }}</span>
+        <button type="button" class="btn btn-xs" @click="loadDiskUsage()"><AppIcon name="refresh" :size="14" /> 重试</button>
       </div>
       <div v-else class="flex flex-col gap-4">
         <!-- 总体概览横幅 -->

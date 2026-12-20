@@ -9,33 +9,74 @@ public sealed partial class DockerEngineAdapter
 {
     public async Task<DockerDiskUsageSummary?> GetDiskUsageAsync(CancellationToken cancellationToken = default)
     {
-        // 1. 尝试 Unix Socket / Named Pipe 获取 /system/df
-        try
+        var now = _timeProvider.GetUtcNow();
+        if (_cachedDiskUsage is not null && now - _diskUsageCachedAt < DiskUsageCacheTtl)
         {
-            using var response = await _httpClient.GetAsync("/system/df", cancellationToken);
-            if (response.IsSuccessStatusCode)
-            {
-                var json = await response.Content.ReadAsStringAsync(cancellationToken);
-                return ParseDiskUsageJson(json);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Docker /system/df socket request failed, falling back to CLI");
+            return _cachedDiskUsage;
         }
 
-        // 2. 降级使用 docker system df --format "{{json .}}"
-        return await GetDiskUsageCliAsync(cancellationToken);
+        // Singleflight：避免多标签切换/并发刷新叠加多个耗时数十秒的 /system/df 扫描
+        await _diskUsageGate.WaitAsync(cancellationToken);
+        try
+        {
+            now = _timeProvider.GetUtcNow();
+            if (_cachedDiskUsage is not null && now - _diskUsageCachedAt < DiskUsageCacheTtl)
+            {
+                return _cachedDiskUsage;
+            }
+
+            // 1. 优先通过 Unix Socket / Named Pipe 获取 /system/df（使用 _longHttpClient，避免 15s 超时）
+            DockerDiskUsageSummary? result = null;
+            try
+            {
+                using var response = await _longHttpClient.GetAsync("/system/df", cancellationToken);
+                if (response.IsSuccessStatusCode)
+                {
+                    var json = await response.Content.ReadAsStringAsync(cancellationToken);
+                    result = ParseDiskUsageJson(json);
+                }
+                else
+                {
+                    var errBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                    _logger.LogWarning("Docker /system/df returned HTTP {Code}: {Err}", response.StatusCode, ExtractDockerError(errBody));
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Docker /system/df socket request failed, falling back to CLI");
+            }
+
+            // 2. 降级使用 docker system df --format "{{json .}}"
+            result ??= await GetDiskUsageCliAsync(cancellationToken);
+
+            if (result is not null)
+            {
+                _cachedDiskUsage = result;
+                _diskUsageCachedAt = _timeProvider.GetUtcNow();
+            }
+            return result;
+        }
+        finally
+        {
+            _diskUsageGate.Release();
+        }
+    }
+
+    private void InvalidateDiskUsageCache()
+    {
+        _cachedDiskUsage = null;
+        _diskUsageCachedAt = default;
     }
 
     public async Task<DockerPruneResult> PruneAsync(DockerPruneRequest request, CancellationToken cancellationToken = default)
     {
         var type = (request.PruneType ?? "builder").Trim().ToLowerInvariant();
 
-        // 1. 优先通过 Docker Unix Socket 原生 API 执行 Prune（无依赖、毫秒级响应、带精确字节数）
+        // 1. 优先通过 Docker Unix Socket 原生 API 执行 Prune（无依赖、使用 _longHttpClient、带精确字节数）
         var socketResult = await PruneSocketAsync(type, request, cancellationToken);
         if (socketResult != null)
         {
+            if (socketResult.Success) InvalidateDiskUsageCache();
             return socketResult;
         }
 
@@ -108,6 +149,7 @@ public sealed partial class DockerEngineAdapter
                 reclaimedHuman = match.Groups[1].Value.Trim();
             }
 
+            if (res.ExitCode == 0) InvalidateDiskUsageCache();
             return new DockerPruneResult
             {
                 Success = true,
@@ -138,7 +180,8 @@ public sealed partial class DockerEngineAdapter
                 case "build":
                 case "buildcache":
                 {
-                    using var res = await _httpClient.PostAsync("/build/prune?all=true", null, cancellationToken);
+                    var url = request.All ? "/build/prune?all=true" : "/build/prune";
+                    using var res = await _longHttpClient.PostAsync(url, null, cancellationToken);
                     if (!res.IsSuccessStatusCode) return null;
                     var json = await res.Content.ReadAsStringAsync(cancellationToken);
                     using var doc = JsonDocument.Parse(json);
@@ -170,7 +213,7 @@ public sealed partial class DockerEngineAdapter
                 case "image":
                 {
                     var filter = request.All ? "?filters=%7B%22dangling%22%3A%5B%22false%22%5D%7D" : "";
-                    using var res = await _httpClient.PostAsync($"/images/prune{filter}", null, cancellationToken);
+                    using var res = await _longHttpClient.PostAsync($"/images/prune{filter}", null, cancellationToken);
                     if (!res.IsSuccessStatusCode) return null;
                     var json = await res.Content.ReadAsStringAsync(cancellationToken);
                     using var doc = JsonDocument.Parse(json);
@@ -204,7 +247,7 @@ public sealed partial class DockerEngineAdapter
                 case "containers":
                 case "container":
                 {
-                    using var res = await _httpClient.PostAsync("/containers/prune", null, cancellationToken);
+                    using var res = await _longHttpClient.PostAsync("/containers/prune", null, cancellationToken);
                     if (!res.IsSuccessStatusCode) return null;
                     var json = await res.Content.ReadAsStringAsync(cancellationToken);
                     using var doc = JsonDocument.Parse(json);
@@ -235,7 +278,7 @@ public sealed partial class DockerEngineAdapter
                 case "volumes":
                 case "volume":
                 {
-                    using var res = await _httpClient.PostAsync("/volumes/prune", null, cancellationToken);
+                    using var res = await _longHttpClient.PostAsync("/volumes/prune", null, cancellationToken);
                     if (!res.IsSuccessStatusCode) return null;
                     var json = await res.Content.ReadAsStringAsync(cancellationToken);
                     using var doc = JsonDocument.Parse(json);
@@ -281,7 +324,7 @@ public sealed partial class DockerEngineAdapter
                     // 2. Networks
                     try
                     {
-                        using var nRes = await _httpClient.PostAsync("/networks/prune", null, cancellationToken);
+                        using var nRes = await _longHttpClient.PostAsync("/networks/prune", null, cancellationToken);
                         if (nRes.IsSuccessStatusCode)
                         {
                             var nJson = await nRes.Content.ReadAsStringAsync(cancellationToken);
@@ -378,7 +421,7 @@ public sealed partial class DockerEngineAdapter
             var res = await _shellExecutor.ExecuteAsync(new ShellRequest
             {
                 CommandText = "docker system df --format \"{{json .}}\"",
-                TimeoutSeconds = 10
+                TimeoutSeconds = 60
             }, cancellationToken);
 
             if (res.ExitCode != 0 || string.IsNullOrWhiteSpace(res.StandardOutput))
@@ -455,11 +498,11 @@ public sealed partial class DockerEngineAdapter
             foreach (var img in imagesEl.EnumerateArray())
             {
                 total++;
-                var size = img.TryGetProperty("Size", out var sz) ? sz.GetInt64() : 0;
-                var containers = img.TryGetProperty("Containers", out var c) ? c.GetInt32() : 0;
+                var size = img.TryGetProperty("Size", out var sz) && sz.TryGetInt64(out var sv) && sv > 0 ? sv : 0;
+                var containers = img.TryGetProperty("Containers", out var c) && c.TryGetInt32(out var cv) ? cv : 0;
                 totalBytes += size;
                 if (containers > 0) active++;
-                else reclaimableBytes += size;
+                else if (containers == 0) reclaimableBytes += size;
             }
             summary = summary with { Images = new DockerDiskUsageCategory { TotalCount = total, ActiveCount = active, TotalBytes = totalBytes, ReclaimableBytes = reclaimableBytes } };
         }
@@ -472,7 +515,7 @@ public sealed partial class DockerEngineAdapter
             foreach (var ct in contEl.EnumerateArray())
             {
                 total++;
-                var sizeRw = ct.TryGetProperty("SizeRw", out var sz) ? sz.GetInt64() : 0;
+                var sizeRw = ct.TryGetProperty("SizeRw", out var sz) && sz.TryGetInt64(out var sv) && sv > 0 ? sv : 0;
                 var state = ct.TryGetProperty("State", out var st) ? st.GetString() : "";
                 totalBytes += sizeRw;
                 if (string.Equals(state, "running", StringComparison.OrdinalIgnoreCase)) active++;
@@ -490,15 +533,15 @@ public sealed partial class DockerEngineAdapter
             {
                 total++;
                 long size = 0;
-                long refCount = 0;
+                long refCount = -1;
                 if (v.TryGetProperty("UsageData", out var ud) && ud.ValueKind == JsonValueKind.Object)
                 {
-                    size = ud.TryGetProperty("Size", out var sz) ? sz.GetInt64() : 0;
-                    refCount = ud.TryGetProperty("RefCount", out var rc) ? rc.GetInt64() : 0;
+                    if (ud.TryGetProperty("Size", out var sz) && sz.TryGetInt64(out var sv) && sv > 0) size = sv;
+                    if (ud.TryGetProperty("RefCount", out var rc) && rc.TryGetInt64(out var rcv)) refCount = rcv;
                 }
                 totalBytes += size;
                 if (refCount > 0) active++;
-                else reclaimableBytes += size;
+                else if (refCount == 0) reclaimableBytes += size;
             }
             summary = summary with { LocalVolumes = new DockerDiskUsageCategory { TotalCount = total, ActiveCount = active, TotalBytes = totalBytes, ReclaimableBytes = reclaimableBytes } };
         }
@@ -511,7 +554,7 @@ public sealed partial class DockerEngineAdapter
             foreach (var b in bcEl.EnumerateArray())
             {
                 total++;
-                var size = b.TryGetProperty("Size", out var sz) ? sz.GetInt64() : 0;
+                var size = b.TryGetProperty("Size", out var sz) && sz.TryGetInt64(out var sv) && sv > 0 ? sv : 0;
                 var inUse = b.TryGetProperty("InUse", out var iu) && iu.GetBoolean();
                 totalBytes += size;
                 if (inUse) active++;

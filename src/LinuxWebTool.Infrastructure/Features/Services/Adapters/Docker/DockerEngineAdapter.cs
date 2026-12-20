@@ -22,6 +22,11 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
     private readonly HttpClient _httpClient;
     private readonly HttpClient _longHttpClient;
     private readonly Func<IReadOnlyCollection<string>> _selfIdsProvider;
+    private readonly SemaphoreSlim _diskUsageGate = new(1, 1);
+    private readonly TimeProvider _timeProvider;
+    private DockerDiskUsageSummary? _cachedDiskUsage;
+    private DateTimeOffset _diskUsageCachedAt;
+    private static readonly TimeSpan DiskUsageCacheTtl = TimeSpan.FromSeconds(30);
 
     public DockerEngineAdapter(
         IShellExecutor shellExecutor,
@@ -75,6 +80,7 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
             BaseAddress = new Uri("http://localhost"),
             Timeout = TimeSpan.FromMinutes(5)
         };
+        _timeProvider = TimeProvider.System;
     }
 
     public async Task<IReadOnlyList<DockerContainerSummary>> ListContainersAsync(bool all = true, CancellationToken cancellationToken = default)
@@ -107,40 +113,20 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
             return new ServiceActionResult { Success = false, Message = "容器 ID 不能为空" };
         }
 
-        // 尝试 Socket API
+        // 尝试 Socket API（使用 _longHttpClient 避免 stop/restart 10s 宽限期触发 15s 超时，并释放响应资源）
         try
         {
-            HttpResponseMessage? res = null;
-            if (request.Action == DockerContainerAction.Start)
+            using var res = request.Action switch
             {
-                res = await _httpClient.PostAsync($"/containers/{id}/start", null, cancellationToken);
-            }
-            else if (request.Action == DockerContainerAction.Stop)
-            {
-                res = await _httpClient.PostAsync($"/containers/{id}/stop?t=10", null, cancellationToken);
-            }
-            else if (request.Action == DockerContainerAction.Restart)
-            {
-                res = await _httpClient.PostAsync($"/containers/{id}/restart?t=10", null, cancellationToken);
-            }
-            else if (request.Action == DockerContainerAction.Pause)
-            {
-                res = await _httpClient.PostAsync($"/containers/{id}/pause", null, cancellationToken);
-            }
-            else if (request.Action == DockerContainerAction.Unpause)
-            {
-                res = await _httpClient.PostAsync($"/containers/{id}/unpause", null, cancellationToken);
-            }
-            else if (request.Action == DockerContainerAction.Kill)
-            {
-                res = await _httpClient.PostAsync($"/containers/{id}/kill", null, cancellationToken);
-            }
-            else if (request.Action == DockerContainerAction.Remove)
-            {
-                var v = request.RemoveVolumes ? "true" : "false";
-                var f = request.Force ? "true" : "false";
-                res = await _httpClient.DeleteAsync($"/containers/{id}?v={v}&force={f}", cancellationToken);
-            }
+                DockerContainerAction.Start => await _longHttpClient.PostAsync($"/containers/{Uri.EscapeDataString(id)}/start", null, cancellationToken),
+                DockerContainerAction.Stop => await _longHttpClient.PostAsync($"/containers/{Uri.EscapeDataString(id)}/stop?t=10", null, cancellationToken),
+                DockerContainerAction.Restart => await _longHttpClient.PostAsync($"/containers/{Uri.EscapeDataString(id)}/restart?t=10", null, cancellationToken),
+                DockerContainerAction.Pause => await _longHttpClient.PostAsync($"/containers/{Uri.EscapeDataString(id)}/pause", null, cancellationToken),
+                DockerContainerAction.Unpause => await _longHttpClient.PostAsync($"/containers/{Uri.EscapeDataString(id)}/unpause", null, cancellationToken),
+                DockerContainerAction.Kill => await _longHttpClient.PostAsync($"/containers/{Uri.EscapeDataString(id)}/kill", null, cancellationToken),
+                DockerContainerAction.Remove => await _longHttpClient.DeleteAsync($"/containers/{Uri.EscapeDataString(id)}?v={(request.RemoveVolumes ? "true" : "false")}&force={(request.Force ? "true" : "false")}", cancellationToken),
+                _ => null
+            };
 
             if (res != null)
             {
@@ -148,13 +134,20 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
                 {
                     return new ServiceActionResult { Success = true, Message = $"容器 [{id}] 操作成功" };
                 }
-                var err = await res.Content.ReadAsStringAsync(cancellationToken);
-                _logger.LogWarning("Docker action API returned {Code}: {Err}", res.StatusCode, err);
+                var errBody = await res.Content.ReadAsStringAsync(cancellationToken);
+                var detail = ExtractDockerError(errBody);
+                _logger.LogWarning("Docker action API returned {Code}: {Err}", res.StatusCode, detail);
+                // Daemon 已可达并返回明确 HTTP 错误时直接透传，避免无 docker CLI 容器降级丢失根因
+                return new ServiceActionResult
+                {
+                    Success = false,
+                    Message = $"容器 [{id}] 操作失败 ({(int)res.StatusCode}): {detail}"
+                };
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is HttpRequestException or System.Net.Sockets.SocketException or IOException)
         {
-            _logger.LogDebug(ex, "Docker action socket failed, falling back to CLI");
+            _logger.LogDebug(ex, "Docker action socket unavailable, falling back to CLI");
         }
 
         // CLI 降级
@@ -173,7 +166,8 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
             if (response.IsSuccessStatusCode)
             {
                 var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-                return SanitizeDockerLogStream(bytes);
+                var (stdout, stderr) = DemuxDockerStream(bytes);
+                return string.IsNullOrEmpty(stderr) ? stdout : stdout + stderr;
             }
         }
         catch (Exception ex)
@@ -396,46 +390,5 @@ public sealed partial class DockerEngineAdapter : IDockerEngineAdapter
         };
     }
 
-    /// <summary>
-    /// Docker 多路复用日志帧头部剥离（每个数据块前 8 字节是 header：0=stdin, 1=stdout, 2=stderr + 4 字节大端长度）。
-    /// </summary>
-    private static string SanitizeDockerLogStream(byte[] bytes)
-    {
-        if (bytes.Length == 0) return "";
-        try
-        {
-            using var ms = new MemoryStream(bytes);
-            using var reader = new StreamReader(ms);
-            var sb = new System.Text.StringBuilder();
-
-            while (ms.Position < ms.Length)
-            {
-                if (ms.Length - ms.Position < 8)
-                {
-                    sb.Append(reader.ReadToEnd());
-                    break;
-                }
-                var header = new byte[8];
-                var read = ms.Read(header, 0, 8);
-                if (read < 8) break;
-
-                var size = (header[4] << 24) | (header[5] << 16) | (header[6] << 8) | header[7];
-                if (size <= 0 || size > ms.Length - ms.Position)
-                {
-                    ms.Seek(-8, SeekOrigin.Current);
-                    sb.Append(reader.ReadToEnd());
-                    break;
-                }
-                var payload = new byte[size];
-                ms.Read(payload, 0, size);
-                sb.Append(System.Text.Encoding.UTF8.GetString(payload));
-            }
-            return sb.ToString();
-        }
-        catch
-        {
-            return System.Text.Encoding.UTF8.GetString(bytes);
-        }
-    }
     #endregion
 }

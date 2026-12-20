@@ -193,7 +193,7 @@ public sealed partial class DockerEngineAdapter
             var startExecPayload = new DockerStartExecRequestPayload { Detach = false, Tty = false };
             var startJson = JsonSerializer.Serialize(startExecPayload, DockerExecJsonContext.Default.DockerStartExecRequestPayload);
             using var startContent = new StringContent(startJson, System.Text.Encoding.UTF8, "application/json");
-            using var startRes = await _httpClient.PostAsync($"/exec/{execId}/start", startContent, cancellationToken);
+            using var startRes = await _longHttpClient.PostAsync($"/exec/{execId}/start", startContent, cancellationToken);
 
             var streamBytes = await startRes.Content.ReadAsByteArrayAsync(cancellationToken);
             var (stdout, stderr) = DemuxDockerStream(streamBytes);
@@ -242,19 +242,22 @@ public sealed partial class DockerEngineAdapter
     {
         var id = (containerId ?? "").Trim();
         var safePath = string.IsNullOrWhiteSpace(path) ? "/" : path.Trim();
+        HttpResponseMessage? response = null;
         try
         {
             var url = $"/containers/{id}/archive?path={Uri.EscapeDataString(safePath)}";
-            var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            response = await _longHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 response.Dispose();
                 return null;
             }
-            return await response.Content.ReadAsStreamAsync(cancellationToken);
+            var inner = await response.Content.ReadAsStreamAsync(cancellationToken);
+            return new ResponseOwnedStream(inner, response);
         }
         catch (Exception ex)
         {
+            response?.Dispose();
             _logger.LogWarning(ex, "GetArchiveAsync failed for {ContainerId}:{Path}", id, path);
             return null;
         }
@@ -269,7 +272,7 @@ public sealed partial class DockerEngineAdapter
             var url = $"/containers/{id}/archive?path={Uri.EscapeDataString(safePath)}";
             using var content = new StreamContent(tarStream);
             content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/x-tar");
-            using var response = await _httpClient.PutAsync(url, content, cancellationToken);
+            using var response = await _longHttpClient.PutAsync(url, content, cancellationToken);
             return response.IsSuccessStatusCode;
         }
         catch (Exception ex)
@@ -279,7 +282,37 @@ public sealed partial class DockerEngineAdapter
         }
     }
 
-    private static (string Stdout, string Stderr) DemuxDockerStream(byte[] bytes)
+    private sealed class ResponseOwnedStream(Stream inner, HttpResponseMessage response) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => inner.ReadAsync(buffer, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => inner.SetLength(value);
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+                response.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync();
+            response.Dispose();
+        }
+    }
+
+    internal static (string Stdout, string Stderr) DemuxDockerStream(byte[] bytes)
     {
         if (bytes == null || bytes.Length == 0) return ("", "");
 
@@ -290,20 +323,32 @@ public sealed partial class DockerEngineAdapter
         while (pos + 8 <= bytes.Length)
         {
             byte type = bytes[pos];
-            int size = (bytes[pos + 4] << 24) | (bytes[pos + 5] << 16) | (bytes[pos + 6] << 8) | bytes[pos + 7];
-            pos += 8;
-
-            if (size <= 0 || pos + size > bytes.Length)
+            // 严格校验 Docker 多路复用帧头 [0|1|2, 0, 0, 0, len(4B BE)]，防止误伤 TTY 纯文本流
+            bool validHeader = type <= 2 && bytes[pos + 1] == 0 && bytes[pos + 2] == 0 && bytes[pos + 3] == 0;
+            if (!validHeader)
             {
-                stdoutSb.Append(System.Text.Encoding.UTF8.GetString(bytes, pos - 8, bytes.Length - (pos - 8)));
+                stdoutSb.Append(System.Text.Encoding.UTF8.GetString(bytes, pos, bytes.Length - pos));
                 break;
             }
+            int size = (bytes[pos + 4] << 24) | (bytes[pos + 5] << 16) | (bytes[pos + 6] << 8) | bytes[pos + 7];
+            if (size < 0 || pos + 8 + size > bytes.Length)
+            {
+                stdoutSb.Append(System.Text.Encoding.UTF8.GetString(bytes, pos, bytes.Length - pos));
+                break;
+            }
+            pos += 8;
+            if (size > 0)
+            {
+                var text = System.Text.Encoding.UTF8.GetString(bytes, pos, size);
+                if (type == 2) stderrSb.Append(text);
+                else stdoutSb.Append(text);
+                pos += size;
+            }
+        }
 
-            var text = System.Text.Encoding.UTF8.GetString(bytes, pos, size);
-            if (type == 2) stderrSb.Append(text);
-            else stdoutSb.Append(text);
-
-            pos += size;
+        if (pos < bytes.Length && stdoutSb.Length == 0 && stderrSb.Length == 0)
+        {
+            stdoutSb.Append(System.Text.Encoding.UTF8.GetString(bytes, pos, bytes.Length - pos));
         }
 
         return (stdoutSb.ToString(), stderrSb.ToString());
