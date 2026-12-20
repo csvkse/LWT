@@ -299,3 +299,23 @@ func TestValidateRejectsBadRules(t *testing.T) {
 		}
 	}
 }
+
+func TestFileConfigExtSymlinkToDirIsConflict(t *testing.T) {
+	requireSymlink(t)
+	m, cfg := newTestManager(t)
+	src := filepath.Join(cfg.SFRoot, "bun", "config")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	target := filepath.Join(cfg.Home, ".bunfig.toml")
+	if err := os.Symlink(src, target); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if _, err := m.Upsert(Rule{ID: "bun", Mode: ModeSymlink, TargetPath: "~/.bunfig.toml", SourceSubdir: "bun/config"}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	list := m.List()
+	if len(list) != 1 || list[0].Status != StatusConflict {
+		t.Fatalf("expected conflict for .toml symlinked to dir, got %+v", list)
+	}
+}

@@ -232,3 +232,28 @@ func TestEnvRuleAlsoLinksDefaultConfigPath(t *testing.T) {
 		t.Fatalf("second reconcile: %v", err)
 	}
 }
+
+func TestSyncBinWrappersWithFilterRemovesInactiveWrappers(t *testing.T) {
+	m, cfg := newTestManager(t)
+	writeFakeShim(t, cfg.MiseShimsDir(), "gh", "#!/bin/sh\necho gh\n")
+	writeFakeShim(t, cfg.MiseShimsDir(), "pwsh", "#!/bin/sh\necho pwsh\n")
+
+	// First create both via unfiltered reconcile (simulating legacy state).
+	if _, err := m.Reconcile(); err != nil {
+		t.Fatalf("initial reconcile: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.BinDir(), "pwsh")); err != nil {
+		t.Fatalf("expected legacy pwsh wrapper before filtered reconcile: %v", err)
+	}
+
+	// Filtered reconcile keeps only active "gh" and removes inactive "pwsh".
+	if _, err := m.ReconcileWithBins(map[string]bool{"gh": true}); err != nil {
+		t.Fatalf("filtered reconcile: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.BinDir(), "gh")); err != nil {
+		t.Fatalf("active gh wrapper should remain: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.BinDir(), "pwsh")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("inactive pwsh wrapper should be removed, err=%v", err)
+	}
+}

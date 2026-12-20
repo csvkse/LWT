@@ -57,10 +57,15 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load links: %w", err)
 	}
-	if _, err := linkMgr.Reconcile(); err != nil {
+	miseMgr := mise.New(cfg)
+	activeBins, binErr := miseMgr.ActiveBinNames()
+	if binErr != nil {
+		log.Printf("warning: mise bin-paths check failed: %v", binErr)
+		activeBins = nil
+	}
+	if _, err := linkMgr.ReconcileWithBins(activeBins); err != nil {
 		log.Printf("warning: initial reconcile failed: %v", err)
 	}
-	miseMgr := mise.New(cfg)
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

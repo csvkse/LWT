@@ -330,3 +330,59 @@ func TestStaticAndNotFound(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestDoctorCancelDeleteReconcileAndBunRule(t *testing.T) {
+	ts := newTestServer(t)
+
+	// 1. /api/doctor reachable and healthy on empty env
+	resp := ts.request(http.MethodGet, "/api/doctor", nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("doctor status = %d", resp.StatusCode)
+	}
+	doc := decodeBody(t, resp)
+	if doc["healthy"] != true {
+		t.Fatalf("expected healthy doctor report: %+v", doc)
+	}
+
+	// 2. bun catalog rule uses BUN_INSTALL env mode instead of symlinking ~/.bunfig.toml to a dir
+	resp = ts.request(http.MethodGet, "/api/catalog", nil, true)
+	cat := decodeBody(t, resp)
+	foundBun := false
+	for _, raw := range cat["tools"].([]any) {
+		m := raw.(map[string]any)
+		if m["id"] == "bun" {
+			foundBun = true
+			rule := m["defaultConfigRule"].(map[string]any)
+			if rule["mode"] != "env" || rule["envVar"] != "BUN_INSTALL" {
+				t.Fatalf("unexpected bun rule: %+v", rule)
+			}
+		}
+	}
+	if !foundBun {
+		t.Fatal("bun missing from catalog")
+	}
+
+	// 3. DELETE /api/links/{id} auto-reconciles env.sh
+	resp = ts.request(http.MethodPost, "/api/links", map[string]any{
+		"id": "tmprule", "mode": "env", "envVar": "TMP_TOOL_DIR", "sourceSubdir": "tmp/config",
+	}, true)
+	resp.Body.Close()
+	if raw, _ := os.ReadFile(ts.cfg.EnvShPath()); !strings.Contains(string(raw), "TMP_TOOL_DIR") {
+		t.Fatalf("expected TMP_TOOL_DIR in env.sh: %s", raw)
+	}
+	resp = ts.request(http.MethodDelete, "/api/links/tmprule", nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete tmprule status = %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if raw, _ := os.ReadFile(ts.cfg.EnvShPath()); strings.Contains(string(raw), "TMP_TOOL_DIR") {
+		t.Fatalf("expected TMP_TOOL_DIR removed from env.sh after delete: %s", raw)
+	}
+
+	// 4. POST /api/tasks/{id}/cancel returns 409 for unknown task
+	resp = ts.request(http.MethodPost, "/api/tasks/missing/cancel", nil, true)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("cancel missing status = %d, want 409", resp.StatusCode)
+	}
+	resp.Body.Close()
+}

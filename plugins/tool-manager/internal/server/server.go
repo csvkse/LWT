@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"linuxwebtool.local/tool-manager/internal/catalog"
@@ -22,14 +23,44 @@ import (
 
 // Server is the tool-manager HTTP handler.
 type Server struct {
-	Config    config.Config
-	Mise      *mise.Manager
-	Links     *links.Manager
-	Secret    string
-	Version   string
-	Listen    string
-	UI        []byte
-	StartedAt time.Time
+	Config       config.Config
+	Mise         *mise.Manager
+	Links        *links.Manager
+	Secret       string
+	Version      string
+	Listen       string
+	UI           []byte
+	StartedAt    time.Time
+	DiskCacheTTL time.Duration
+
+	diskMu    sync.Mutex
+	diskUsed  uint64
+	diskFree  uint64
+	diskTotal uint64
+	diskAt    time.Time
+}
+
+const defaultDiskCacheTTL = 60 * time.Second
+
+func (s *Server) diskCacheTTL() time.Duration {
+	if s.DiskCacheTTL > 0 {
+		return s.DiskCacheTTL
+	}
+	return defaultDiskCacheTTL
+}
+
+func (s *Server) invalidateDiskCache() {
+	s.diskMu.Lock()
+	s.diskAt = time.Time{}
+	s.diskMu.Unlock()
+}
+
+func (s *Server) reconcileNow() ([]links.LinkStatus, error) {
+	activeBins, err := s.Mise.ActiveBinNames()
+	if err != nil {
+		return s.Links.ReconcileWithBins(nil)
+	}
+	return s.Links.ReconcileWithBins(activeBins)
 }
 
 type apiError struct {
@@ -114,6 +145,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, path string) 
 	switch {
 	case path == "/overview":
 		s.handleOverview(w, r)
+	case path == "/doctor":
+		s.handleDoctor(w, r)
 	case path == "/catalog":
 		s.handleCatalog(w, r)
 	case path == "/tools":
@@ -122,6 +155,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, path string) 
 		s.handleBootstrap(w, r)
 	case path == "/tools/install":
 		s.handleInstall(w, r)
+	case path == "/tools/activate":
+		s.handleActivate(w, r)
 	case path == "/tools/upgrade":
 		s.handleUpgrade(w, r)
 	case path == "/tools/uninstall":
@@ -149,9 +184,18 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	miseInfo := s.Mise.Detect()
-	installed, _ := s.Mise.ListInstalled()
+	installed, listErr := s.Mise.ListInstalled()
+	activeCount := 0
+	inactiveCount := 0
+	for _, t := range installed {
+		if t.Active {
+			activeCount++
+		} else {
+			inactiveCount++
+		}
+	}
 	used, free, total := s.diskStats()
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"ok":             true,
 		"version":        s.Version,
 		"os":             s.Config.OS,
@@ -163,6 +207,8 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"linksFile":      s.Config.LinksFile(),
 		"mise":           miseInfo,
 		"installedTools": len(installed),
+		"activeTools":    activeCount,
+		"inactiveTools":  inactiveCount,
 		"catalogCount":   len(catalog.List()),
 		"links":          s.Links.Summary(),
 		"disk": map[string]any{
@@ -170,14 +216,50 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			"freeBytes":  free,
 			"totalBytes": total,
 		},
+	}
+	if listErr != nil {
+		payload["miseError"] = listErr.Error()
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	report := s.Mise.Doctor(links.IsManagedWrapper)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"healthy":       report.Healthy,
+		"summary":       report.Summary,
+		"issues":        report.Issues,
+		"activeBins":    report.ActiveBins,
+		"activeTools":   report.ActiveTools,
+		"inactiveTools": report.InactiveTools,
+		"miseError":     report.MiseError,
 	})
 }
 
 func (s *Server) diskStats() (used, free, total uint64) {
+	s.diskMu.Lock()
+	if !s.diskAt.IsZero() && time.Since(s.diskAt) < s.diskCacheTTL() {
+		u, f, tot := s.diskUsed, s.diskFree, s.diskTotal
+		s.diskMu.Unlock()
+		return u, f, tot
+	}
+	s.diskMu.Unlock()
+
 	used = dirSize(s.Config.SFRoot)
 	if f, t, ok := filesystemUsage(s.Config.SFRoot); ok {
 		free, total = f, t
 	}
+	s.diskMu.Lock()
+	s.diskUsed = used
+	s.diskFree = free
+	s.diskTotal = total
+	s.diskAt = time.Now()
+	s.diskMu.Unlock()
 	return used, free, total
 }
 
@@ -203,29 +285,49 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	installed, _ := s.Mise.ListInstalled()
+	installed, listErr := s.Mise.ListInstalled()
 	type catalogItem struct {
 		catalog.Tool
 		Installed bool   `json:"installed"`
+		Active    bool   `json:"active"`
 		Version   string `json:"version,omitempty"`
 		Path      string `json:"path,omitempty"`
 	}
 	items := make([]catalogItem, 0, len(catalog.List()))
 	for _, tool := range catalog.List() {
 		item := catalogItem{Tool: tool}
-		for _, inst := range installed {
+		var fallback *mise.InstalledTool
+		for i := range installed {
+			inst := &installed[i]
 			if inst.Spec == tool.MiseSpec || inst.Name == tool.ID ||
 				inst.Name == tool.MiseSpec || inst.Name == tool.BinaryName ||
-				binaryNameForTool(inst) == tool.BinaryName {
-				item.Installed = true
-				item.Version = inst.Version
-				item.Path = inst.Path
-				break
+				binaryNameForTool(*inst) == tool.BinaryName {
+				if inst.Active {
+					item.Installed = inst.Installed
+					item.Active = true
+					item.Version = inst.Version
+					item.Path = inst.Path
+					fallback = nil
+					break
+				}
+				if fallback == nil {
+					fallback = inst
+				}
 			}
+		}
+		if fallback != nil {
+			item.Installed = fallback.Installed
+			item.Active = fallback.Active
+			item.Version = fallback.Version
+			item.Path = fallback.Path
 		}
 		items = append(items, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tools": items})
+	payload := map[string]any{"ok": true, "tools": items}
+	if listErr != nil {
+		payload["miseError"] = listErr.Error()
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func binaryNameForTool(inst mise.InstalledTool) string {
@@ -334,10 +436,49 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 			}
 			log("config rule applied")
 		}
-		if _, err := s.Links.Reconcile(); err != nil {
+		if _, err := s.reconcileNow(); err != nil {
 			return fmt.Errorf("reconcile links: %w", err)
 		}
-		log("links reconciled and bin wrappers synced")
+		s.invalidateDiskCache()
+		log("links reconciled and active bin wrappers synced")
+		return nil
+	})
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "task": task, "taskId": task.ID})
+}
+
+func (s *Server) handleActivate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req installRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	spec := strings.TrimSpace(req.Spec)
+	if spec == "" {
+		if tool, ok := resolveTool(req); ok {
+			spec = tool.MiseSpec
+		}
+	}
+	if spec == "" {
+		writeErr(w, http.StatusBadRequest, "spec or known catalog id is required")
+		return
+	}
+	target := spec
+	if req.Version != "" && !strings.Contains(spec, "@") {
+		target = spec + "@" + strings.TrimSpace(req.Version)
+	}
+	task := s.Mise.StartTask("activate", target, func(ctx context.Context, log func(string)) error {
+		if err := s.Mise.Install(ctx, log, spec, req.Version); err != nil {
+			return err
+		}
+		if _, err := s.reconcileNow(); err != nil {
+			return fmt.Errorf("reconcile links: %w", err)
+		}
+		s.invalidateDiskCache()
+		log("tool activated and wrappers synced")
 		return nil
 	})
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "task": task, "taskId": task.ID})
@@ -380,9 +521,10 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		if err := s.Mise.Upgrade(ctx, log, spec); err != nil {
 			return err
 		}
-		if _, err := s.Links.Reconcile(); err != nil {
+		if _, err := s.reconcileNow(); err != nil {
 			return fmt.Errorf("reconcile links: %w", err)
 		}
+		s.invalidateDiskCache()
 		return nil
 	})
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "task": task, "taskId": task.ID})
@@ -407,9 +549,10 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		if err := s.Mise.Uninstall(ctx, log, spec); err != nil {
 			return err
 		}
-		if _, err := s.Links.Reconcile(); err != nil {
+		if _, err := s.reconcileNow(); err != nil {
 			return fmt.Errorf("reconcile links: %w", err)
 		}
+		s.invalidateDiskCache()
 		return nil
 	})
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "task": task, "taskId": task.ID})
@@ -434,7 +577,7 @@ func (s *Server) handleLinks(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if _, err := s.Links.Reconcile(); err != nil {
+		if _, err := s.reconcileNow(); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -470,7 +613,11 @@ func (s *Server) handleLinkItem(w http.ResponseWriter, r *http.Request, id strin
 		writeErr(w, http.StatusNotFound, "link rule not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	if _, err := s.reconcileNow(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "summary": s.Links.Summary()})
 }
 
 func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
@@ -478,11 +625,12 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	statuses, err := s.Links.Reconcile()
+	statuses, err := s.reconcileNow()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.invalidateDiskCache()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"links":   statuses,
@@ -500,6 +648,24 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTaskItem(w http.ResponseWriter, r *http.Request, id string) {
+	if strings.HasSuffix(id, "/cancel") {
+		taskID := strings.TrimSuffix(id, "/cancel")
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if taskID == "" || strings.Contains(taskID, "/") {
+			writeErr(w, http.StatusNotFound, "task not found")
+			return
+		}
+		if !s.Mise.CancelTask(taskID) {
+			writeErr(w, http.StatusConflict, "task not found or not cancelable")
+			return
+		}
+		task, _ := s.Mise.Task(taskID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": task})
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

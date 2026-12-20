@@ -80,7 +80,7 @@ func List() []Tool {
 		{
 			ID: "bun", Name: "Bun", Category: "runtime",
 			Description: "一体化 JavaScript 运行时与包管理器", MiseSpec: "aqua:oven-sh/bun", BinaryName: "bun",
-			DefaultConfigRule: &ConfigRule{Mode: "symlink", TargetPath: "~/.bunfig.toml", SourceSubdir: "bun/config"},
+			DefaultConfigRule: &ConfigRule{Mode: "env", EnvVar: "BUN_INSTALL", SourceSubdir: "bun/install"},
 		},
 		{
 			ID: "delta", Name: "delta", Category: "dev",

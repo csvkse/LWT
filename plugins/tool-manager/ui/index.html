@@ -282,6 +282,15 @@
   <section class="tm-view" id="view-overview" role="tabpanel">
     <div class="tm-kpis" id="overview-kpis"></div>
     <div class="tm-callout is-warn" id="mise-callout" hidden></div>
+    <div class="tm-panel" id="doctor-panel">
+      <div class="tm-panel-head">
+        <h2>健康体检（Doctor）</h2>
+        <span class="tm-sub" id="doctor-summary">点击右侧按钮检查递归 shim、未激活安装与外部软链</span>
+        <div class="tm-spacer"></div>
+        <button id="btn-run-doctor" class="tm-btn tm-xs" type="button">执行体检</button>
+      </div>
+      <div class="tm-panel-body" id="doctor-body" hidden></div>
+    </div>
     <div class="tm-panel">
       <div class="tm-panel-head">
         <h2>环境与路径</h2>
@@ -460,6 +469,7 @@
               <th>状态</th>
               <th>开始时间</th>
               <th>结束时间</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody id="tasks-rows"></tbody>
@@ -523,6 +533,7 @@ const STATUS_LABEL = {
   pending: '排队中',
   succeeded: '成功',
   failed: '失败',
+  canceled: '已取消',
 };
 const STATUS_CLASS = {
   ok: 'is-ok',
@@ -534,6 +545,7 @@ const STATUS_CLASS = {
   pending: 'is-warn',
   succeeded: 'is-ok',
   failed: 'is-bad',
+  canceled: 'is-warn',
 };
 const MODE_LABEL = { env: 'env 环境变量', symlink: 'symlink 软链' };
 
@@ -640,7 +652,7 @@ async function loadOverview() {
     state.overview = ov;
     state.envSnippet = snippet;
     renderOverview();
-    showError('');
+    showError(ov.miseError ? 'mise 查询异常: ' + ov.miseError : '');
     return true;
   } catch (err) {
     showError('概览加载失败: ' + err.message);
@@ -681,7 +693,7 @@ function renderOverview() {
     kpi('系统 ABI', `${ov.os || '-'} / ${ov.arch || '-'}`, `libc: ${ov.libc || 'unknown'}`),
     kpi('持久化根目录', shortPath(ov.sfRoot), ov.sfRoot || ''),
     kpi('mise 状态', mise.installed ? (mise.version || '已安装') : '未安装', mise.path || (mise.managed ? '由工具管理器托管' : '点击下方按钮引导安装')),
-    kpi('已装工具数', String(ov.installedTools ?? 0), '通过 mise 管理'),
+    kpi('已装工具数', String(ov.installedTools ?? 0), `激活 ${ov.activeTools ?? ov.installedTools ?? 0} · 未激活 ${ov.inactiveTools ?? 0}`),
     kpi('配置链接健康', `${links.ok ?? 0}/${links.total ?? 0}`, `ok ${links.ok ?? 0} · env_ready ${links.env_ready ?? 0} · missing ${links.missing ?? 0} · broken ${links.broken ?? 0} · conflict ${links.conflict ?? 0}`),
     kpi('磁盘占用', fmtBytes(disk.usedBytes), disk.totalBytes ? `可用 ${fmtBytes(disk.freeBytes)} / 总计 ${fmtBytes(disk.totalBytes)}` : `可用 ${fmtBytes(disk.freeBytes)}`),
   ].join('');
@@ -730,6 +742,37 @@ function kpi(label, value, sub) {
 
 function kv(label, value, mono = false) {
   return `<dt>${esc(label)}</dt><dd class="${mono ? 'tm-mono' : ''}">${esc(value)}</dd>`;
+}
+
+async function runDoctor(btn) {
+  const key = 'doctor';
+  if (isBusy(key)) return;
+  setBusy(key, true, btn);
+  try {
+    const data = await api('doctor');
+    const summary = data.summary || {};
+    const issues = Array.isArray(data.issues) ? data.issues : [];
+    const body = $('doctor-body');
+    body.hidden = false;
+    $('doctor-summary').textContent = data.healthy
+      ? `健康（激活工具 ${data.activeTools ?? 0} · 激活命令 ${data.activeBins ?? 0} · 告警 ${summary.warn ?? 0}）`
+      : `发现异常：错误 ${summary.error ?? 0} · 警告 ${summary.warn ?? 0}`;
+    if (!issues.length) {
+      body.innerHTML = `<div class="tm-muted">未发现递归 shim、外部软链或未激活安装。</div>`;
+    } else {
+      body.innerHTML = `<div class="tm-table-wrap"><table class="tm-table"><thead><tr><th>级别</th><th>类型</th><th>目标</th><th>说明</th><th>修复建议</th></tr></thead><tbody>${
+        issues.map((it) => {
+          const cls = it.severity === 'error' ? 'is-bad' : (it.severity === 'warn' ? 'is-warn' : 'is-info');
+          return `<tr><td>${badge(it.severity, cls)}</td><td class="tm-mono">${esc(it.code)}</td><td class="tm-mono">${esc(it.target)}</td><td>${esc(it.message)}</td><td class="tm-muted">${esc(it.fixHint || '-')}</td></tr>`;
+        }).join('')
+      }</tbody></table></div>`;
+    }
+    toast(data.healthy ? '体检通过' : `体检发现 ${summary.error ?? 0} 项错误`, data.healthy ? 'is-ok' : 'is-bad');
+  } catch (err) {
+    toast('体检失败: ' + err.message, 'is-bad');
+  } finally {
+    setBusy(key, false, btn);
+  }
 }
 
 async function copyEnv() {
@@ -913,22 +956,31 @@ function renderCatalog() {
     const { it, spec, id } = m;
     const upgradeKey = actionBusyKey('upgrade', id, spec);
     const uninstallKey = actionBusyKey('uninstall', id, spec);
+    const activateKey = actionBusyKey('activate', id, spec);
+    const targetSpec = it.version ? `${spec}@${it.version}` : spec;
+    const stateBadge = it.symlinkedTo
+      ? badge('外部软链', 'is-bad', it.symlinkedTo)
+      : (it.active ? (it.available ? badge('已激活', 'is-ok') : badge('已激活/缺失', 'is-warn')) : badge('未激活', 'is-warn'));
+    const actionBtns = [];
+    if (!it.active && it.installed) {
+      actionBtns.push(`<button class="tm-btn tm-xs tm-primary" type="button" data-action="activate" data-id="${esc(id)}" data-spec="${esc(targetSpec)}" ${isBusy(activateKey) ? 'disabled' : ''}>激活</button>`);
+    } else if (it.active) {
+      actionBtns.push(`<button class="tm-btn tm-xs" type="button" data-action="upgrade" data-id="${esc(id)}" data-spec="${esc(spec)}" ${isBusy(upgradeKey) ? 'disabled' : ''}>升级</button>`);
+    }
+    actionBtns.push(`<button class="tm-btn tm-xs tm-danger" type="button" data-action="uninstall" data-id="${esc(id)}" data-spec="${esc(targetSpec)}" ${isBusy(uninstallKey) ? 'disabled' : ''}>卸载</button>`);
     return `<tr>
       <td><strong>${esc(it.name || '-')}</strong></td>
       <td class="tm-mono">${esc(it.spec || '-')}</td>
       <td class="tm-mono">${esc(it.version || '-')}</td>
-      <td>${it.available ? badge('可用', 'is-ok') : badge('不可用', 'is-warn')}</td>
+      <td>${stateBadge}</td>
       <td class="tm-mono">${esc(it.path || it.installPath || '-')}</td>
-      <td class="tm-actions">
-        <button class="tm-btn tm-xs" type="button" data-action="upgrade" data-id="${esc(id)}" data-spec="${esc(spec)}" ${isBusy(upgradeKey) ? 'disabled' : ''}>升级</button>
-        <button class="tm-btn tm-xs tm-danger" type="button" data-action="uninstall" data-id="${esc(id)}" data-spec="${esc(spec)}" ${isBusy(uninstallKey) ? 'disabled' : ''}>卸载</button>
-      </td>
+      <td class="tm-actions">${actionBtns.join('')}</td>
     </tr>`;
   }).join('') : '';
 }
 
 function catalogAction(action, id, spec, btn) {
-  const pathMap = { install: 'tools/install', upgrade: 'tools/upgrade', uninstall: 'tools/uninstall' };
+  const pathMap = { install: 'tools/install', activate: 'tools/activate', upgrade: 'tools/upgrade', uninstall: 'tools/uninstall' };
   const key = actionBusyKey(action, id, spec);
   const body = {};
   if (id) body.id = id;
@@ -1068,7 +1120,7 @@ function taskKey(t) { return t.taskId || t.id || ''; }
 
 function detectFinishedTask(prev, next) {
   return next.find((t) =>
-    (t.status === 'succeeded' || t.status === 'failed') &&
+    (t.status === 'succeeded' || t.status === 'failed' || t.status === 'canceled') &&
     prev.some((p) => taskKey(p) === taskKey(t) && (p.status === 'running' || p.status === 'pending'))
   ) || null;
 }
@@ -1077,8 +1129,9 @@ function applyTaskTransition(prev, next) {
   const finished = detectFinishedTask(prev, next);
   if (!finished) return;
   const ok = finished.status === 'succeeded';
-  toast(`任务 ${taskKey(finished)} ${ok ? '已完成' : '失败'}`, ok ? 'is-ok' : 'is-bad');
-  if (!ok && finished.error) showError('任务失败: ' + finished.error);
+  const label = finished.status === 'canceled' ? '已取消' : (ok ? '已完成' : '失败');
+  toast(`任务 ${taskKey(finished)} ${label}`, ok ? 'is-ok' : 'is-bad');
+  if (finished.status === 'failed' && finished.error) showError('任务失败: ' + finished.error);
   refreshDataAfterTask();
 }
 
@@ -1115,13 +1168,16 @@ function renderTasks() {
   }
 
   if (!state.tasks.length) {
-    $('tasks-rows').innerHTML = '<tr><td colspan="6" class="tm-empty">暂无任务</td></tr>';
+    $('tasks-rows').innerHTML = '<tr><td colspan="7" class="tm-empty">暂无任务</td></tr>';
     return;
   }
   $('tasks-rows').innerHTML = state.tasks.map((t) => {
     const id = taskKey(t);
     const status = t.status || 'pending';
     const selected = id && id === state.selectedTaskId ? ' is-selected' : '';
+    const cancelBtn = (status === 'running' || status === 'pending')
+      ? `<button class="tm-btn tm-xs tm-danger" type="button" data-action="cancel-task" data-id="${esc(id)}">取消</button>`
+      : '-';
     return `<tr class="is-clickable${selected}" data-task-id="${esc(id)}">
       <td class="tm-mono">${esc(id || '-')}</td>
       <td><span class="tm-chip">${esc(t.kind || '-')}</span></td>
@@ -1129,6 +1185,7 @@ function renderTasks() {
       <td>${badge(STATUS_LABEL[status] || status, STATUS_CLASS[status] || '')}</td>
       <td class="tm-mono">${esc(fmtTime(t.startedAt))}</td>
       <td class="tm-mono">${esc(fmtTime(t.finishedAt))}</td>
+      <td class="tm-actions">${cancelBtn}</td>
     </tr>`;
   }).join('');
 }
@@ -1246,6 +1303,7 @@ $('btn-refresh').addEventListener('click', async (ev) => {
 });
 
 $('btn-copy-env').addEventListener('click', copyEnv);
+$('btn-run-doctor').addEventListener('click', (ev) => runDoctor(ev.currentTarget));
 $('btn-refresh-tasks').addEventListener('click', async (ev) => {
   const btn = ev.currentTarget;
   if (isBusy('refresh-tasks')) return;
@@ -1291,7 +1349,20 @@ $('links-rows').addEventListener('click', (ev) => {
   if (!btn) return;
   deleteLink(btn.dataset.id || '', btn);
 });
-$('tasks-rows').addEventListener('click', (ev) => {
+$('tasks-rows').addEventListener('click', async (ev) => {
+  const cancelBtn = ev.target.closest('button[data-action="cancel-task"]');
+  if (cancelBtn) {
+    ev.stopPropagation();
+    const id = cancelBtn.dataset.id || '';
+    try {
+      await api('tasks/' + encodeURIComponent(id) + '/cancel', { method: 'POST', body: '{}' });
+      toast('已请求取消任务 ' + id, 'is-ok');
+      await loadTasks();
+    } catch (err) {
+      toast('取消失败: ' + err.message, 'is-bad');
+    }
+    return;
+  }
   const row = ev.target.closest('tr[data-task-id]');
   if (!row) return;
   const id = row.dataset.taskId;

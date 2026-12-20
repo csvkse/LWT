@@ -364,18 +364,39 @@ func (m *Manager) status(rule Rule) LinkStatus {
 		ls.Detail = "symlink points to " + dest
 		return ls
 	}
-	if _, err := os.Stat(dest); err != nil {
+	destInfo, err := os.Stat(dest)
+	if err != nil {
 		ls.Status = StatusBroken
 		ls.Detail = "link destination missing"
+		return ls
+	}
+	if destInfo.IsDir() && isFileConfigExt(filepath.Ext(target)) {
+		ls.Status = StatusConflict
+		ls.Detail = "config file path is symlinked to a directory"
 		return ls
 	}
 	ls.Status = StatusOK
 	return ls
 }
 
+func isFileConfigExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".toml", ".json", ".yaml", ".yml", ".ini", ".conf", ".cfg":
+		return true
+	default:
+		return false
+	}
+}
+
 // Reconcile creates directories, migrates non-symlink targets safely, repairs
-// missing/broken symlinks, regenerates env.sh and returns the resulting statuses.
+// missing/broken symlinks, regenerates env.sh and wraps all discovered shims.
 func (m *Manager) Reconcile() ([]LinkStatus, error) {
+	return m.ReconcileWithBins(nil)
+}
+
+// ReconcileWithBins reconciles links and limits managed wrappers in <sf_root>/bin
+// to activeBins when non-nil, preventing inactive shims from causing recursion.
+func (m *Manager) ReconcileWithBins(activeBins map[string]bool) ([]LinkStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.cfg.Init(); err != nil {
@@ -399,7 +420,7 @@ func (m *Manager) Reconcile() ([]LinkStatus, error) {
 	if err := m.reconcileMiseDefaultLinksLocked(); err != nil {
 		return nil, err
 	}
-	if err := m.syncBinWrappersLocked(); err != nil {
+	if err := m.syncBinWrappersLocked(activeBins); err != nil {
 		return nil, err
 	}
 	content := m.cfg.RenderEnvSh(m.envExportsLocked())
@@ -417,12 +438,17 @@ func (m *Manager) Reconcile() ([]LinkStatus, error) {
 // SyncBinWrappers scans mise shims and creates/removes managed wrappers in
 // <sf_root>/bin so tools work in shells and subprocesses without env.sh.
 func (m *Manager) SyncBinWrappers() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.syncBinWrappersLocked()
+	return m.SyncBinWrappersWithFilter(nil)
 }
 
-func (m *Manager) syncBinWrappersLocked() error {
+// SyncBinWrappersWithFilter wraps only shims present in activeBins when non-nil.
+func (m *Manager) SyncBinWrappersWithFilter(activeBins map[string]bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.syncBinWrappersLocked(activeBins)
+}
+
+func (m *Manager) syncBinWrappersLocked(activeBins map[string]bool) error {
 	binDir := m.cfg.BinDir()
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir bin dir: %w", err)
@@ -438,6 +464,9 @@ func (m *Manager) syncBinWrappersLocked() error {
 		for _, e := range entries {
 			name := e.Name()
 			if e.IsDir() || name == "" || strings.HasPrefix(name, ".") || name == "mise" {
+				continue
+			}
+			if activeBins != nil && !activeBins[name] {
 				continue
 			}
 			shimNames[name] = true
@@ -458,7 +487,7 @@ func (m *Manager) syncBinWrappersLocked() error {
 			continue
 		}
 		path := filepath.Join(binDir, name)
-		if !isManagedWrapper(path) {
+		if !IsManagedWrapper(path) {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -475,7 +504,7 @@ func (m *Manager) writeShimWrapperLocked(binDir, shimsDir, name string) error {
 	dst := filepath.Join(binDir, name)
 	if info, err := os.Lstat(dst); err == nil {
 		// Never overwrite mise itself, symlinks, or user-provided files.
-		if !info.Mode().IsRegular() || !isManagedWrapper(dst) {
+		if !info.Mode().IsRegular() || !IsManagedWrapper(dst) {
 			return nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -531,7 +560,8 @@ func (m *Manager) renderShimWrapper(shimPath string) string {
 	return b.String()
 }
 
-func isManagedWrapper(path string) bool {
+// IsManagedWrapper reports whether path is a regular wrapper script created by tool-manager.
+func IsManagedWrapper(path string) bool {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
