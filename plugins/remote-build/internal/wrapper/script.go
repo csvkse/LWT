@@ -90,6 +90,32 @@ BASE=%s
 mkdir -p "$BASE" 2>/dev/null || true
 echo "OS=$(uname -s 2>/dev/null || echo unknown)"
 echo "ARCH=$(uname -m 2>/dev/null || echo unknown)"
+if [ -r /etc/os-release ]; then
+  OS_ID=$(grep -E '^ID=' /etc/os-release 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr '[:upper:]' '[:lower:]' || true)
+  [ -n "$OS_ID" ] && echo "OS_ID=$OS_ID"
+fi
+LIBC="unknown"
+if ldd --version 2>&1 | grep -qi musl; then
+  LIBC="musl"
+elif ldd --version 2>&1 | grep -qiE 'glibc|gnu libc|free software foundation'; then
+  LIBC="glibc"
+elif ls /lib/ld-musl-*.so.1 >/dev/null 2>&1; then
+  LIBC="musl"
+fi
+echo "LIBC=$LIBC"
+ANDROID_VAL=""
+for ad in "${ANDROID_SDK_ROOT:-}" "${ANDROID_HOME:-}"; do
+  if [ -n "$ad" ] && [ -d "$ad" ]; then
+    ANDROID_VAL="$ad"
+    break
+  fi
+done
+if [ -z "$ANDROID_VAL" ] && command -v sdkmanager >/dev/null 2>&1; then
+  ANDROID_VAL="sdkmanager"
+elif [ -z "$ANDROID_VAL" ] && command -v adb >/dev/null 2>&1; then
+  ANDROID_VAL="adb"
+fi
+[ -n "$ANDROID_VAL" ] && echo "ANDROID_SDK=$ANDROID_VAL"
 echo "CPU=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)"
 if [ -r /proc/meminfo ]; then
   MT=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)

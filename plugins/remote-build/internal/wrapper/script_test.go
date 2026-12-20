@@ -107,4 +107,8 @@ func TestGcAndCancelDockerOptions(t *testing.T) {
 	if dotnetEnv["DOTNET_CLI_TELEMETRY_OPTOUT"] != "1" || dotnetEnv["DOTNET_GENERATE_ASPNET_CERTIFICATE"] != "0" {
 		t.Fatalf("expected dotnet telemetry & dev-cert disabled in CacheDotNet: %+v", dotnetEnv)
 	}
+	pf := PreflightScript("/var/lib/lwt-build")
+	if !strings.Contains(pf, "OS_ID=") || !strings.Contains(pf, "LIBC=") || !strings.Contains(pf, "ANDROID_SDK=") {
+		t.Fatalf("expected OS_ID/LIBC/ANDROID_SDK probing in PreflightScript:\n%s", pf)
+	}
 }

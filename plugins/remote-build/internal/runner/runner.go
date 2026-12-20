@@ -160,7 +160,9 @@ func (m *Manager) DetectCapabilities() model.Capabilities {
 		{"rsync", []string{"--version"}},
 	} {
 		if path, err := exec.LookPath(spec.name); err == nil {
-			out, _ := exec.Command(path, spec.args...).CombinedOutput()
+			tctx, tcancel := context.WithTimeout(context.Background(), 5*time.Second)
+			out, _ := exec.CommandContext(tctx, path, spec.args...).CombinedOutput()
+			tcancel()
 			line := strings.TrimSpace(strings.Split(string(out), "\n")[0])
 			if line == "" {
 				line = path
@@ -220,7 +222,7 @@ func (m *Manager) ProbeHost(ctx context.Context, host model.HostConfig) model.Ho
 		return res
 	}
 	res.Reachable = true
-	for _, line := range strings.Split(out.Stdout, "\n") {
+	for _, line := range strings.Split(anomaly.SanitizeANSI(out.Stdout), "\n") {
 		line = strings.TrimSpace(line)
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
@@ -229,8 +231,14 @@ func (m *Manager) ProbeHost(ctx context.Context, host model.HostConfig) model.Ho
 		switch k {
 		case "OS":
 			res.OS = v
+		case "OS_ID":
+			res.OsID = v
 		case "ARCH":
 			res.Arch = v
+		case "LIBC":
+			res.Libc = v
+		case "ANDROID_SDK":
+			res.AndroidSDK = v
 		case "CPU":
 			res.CPUCores, _ = strconv.Atoi(v)
 		case "MEM_TOTAL_MB":

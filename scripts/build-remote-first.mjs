@@ -30,6 +30,40 @@ export const EXIT_REMOTE_FAILED = 1;
 export const EXIT_USAGE = 2;
 export const EXIT_ASK_USER_LOCAL = 3;
 
+export function normalizeTag(raw) {
+  const t = String(raw || '').trim().toLowerCase();
+  if (t === 'x86_64' || t === 'x64') return 'amd64';
+  if (t === 'aarch64') return 'arm64';
+  if (t === 'macos' || t === 'osx') return 'darwin';
+  return t;
+}
+
+export function filterNodesByRequiredTags(nodes, requiredTags = []) {
+  const req = requiredTags.map(normalizeTag).filter(Boolean);
+  if (req.length === 0) return nodes || [];
+  return (nodes || []).filter((n) => {
+    const nodeTags = new Set((n.tags || []).map(normalizeTag));
+    return req.every((tag) => nodeTags.has(tag));
+  });
+}
+
+export function verifyProbeMatchesTags(probeJson, requiredTags = []) {
+  const req = requiredTags.map(normalizeTag).filter(Boolean);
+  if (req.length === 0 || !probeJson) return { ok: true, missing: [] };
+  const detected = new Set();
+  if (probeJson.os) detected.add(normalizeTag(probeJson.os));
+  if (probeJson.osId) detected.add(normalizeTag(probeJson.osId));
+  if (probeJson.arch) detected.add(normalizeTag(probeJson.arch));
+  if (probeJson.libc && probeJson.libc !== 'unknown') detected.add(normalizeTag(probeJson.libc));
+  if (probeJson.dockerDaemonOk) detected.add('docker');
+  if (probeJson.androidSdk) detected.add('android');
+
+  // 仅对 probe 能权威识别的平台/架构/libc/docker/android 标签做实时强校验，防止陈旧 JSON 标签误派发
+  const enforceable = new Set(['linux', 'windows', 'darwin', 'amd64', 'arm64', 'glibc', 'musl', 'alpine', 'debian', 'ubuntu', 'docker', 'android']);
+  const missing = req.filter((tag) => enforceable.has(tag) && !detected.has(tag));
+  return { ok: missing.length === 0, missing };
+}
+
 export function sortBuildNodesByPriority(nodes, overrideOrder = []) {
   const rank = new Map();
   overrideOrder.forEach((id, idx) => {
@@ -102,6 +136,7 @@ function parseArgs(argv) {
     allowLocal: process.env.LWT_ALLOW_LOCAL_BUILD === '1',
     localReason: process.env.LWT_LOCAL_BUILD_REASON || '',
     priority: process.env.LWT_REMOTE_BUILD_PRIORITY || '',
+    requireTags: process.env.LWT_REMOTE_BUILD_REQUIRE || '',
     node: '',
     mode: '',
     dir: REPO_ROOT,
@@ -118,6 +153,7 @@ function parseArgs(argv) {
     else if (a === '--allow-local') opts.allowLocal = true;
     else if (a === '--local-reason') opts.localReason = argv[++i] || '';
     else if (a === '--priority') opts.priority = argv[++i] || '';
+    else if (a === '--require' || a === '--require-tags') opts.requireTags = argv[++i] || '';
     else if (a === '--node') opts.node = argv[++i] || '';
     else if (a === '--mode') opts.mode = argv[++i] || '';
     else if (a === '--dir') opts.dir = path.resolve(argv[++i]);
@@ -132,7 +168,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-async function probeNode(node, timeoutMs = 8000) {
+async function probeNode(node, timeoutMs = 8000, requiredTags = []) {
   const envAbs = path.resolve(REPO_ROOT, node.agentEnvFile || '');
   if (!node.agentEnvFile || !fs.existsSync(envAbs)) {
     return { node, ok: false, reason: `缺少环境文件: ${node.agentEnvFile || '(未配置)'}` };
@@ -147,6 +183,7 @@ async function probeNode(node, timeoutMs = 8000) {
   try {
     const hRes = await fetch(`${baseUrl}/plugins/remote-build/health`, { headers, signal: AbortSignal.timeout(timeoutMs) });
     if (!hRes.ok) return { node, ok: false, reason: `插件健康检查返回 HTTP ${hRes.status}` };
+    let probeJson = null;
     if (node.hostId) {
       const pRes = await fetch(`${baseUrl}/plugins/remote-build/api/hosts/${encodeURIComponent(node.hostId)}/probe`, {
         method: 'POST',
@@ -154,12 +191,16 @@ async function probeNode(node, timeoutMs = 8000) {
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!pRes.ok) return { node, ok: false, reason: `主机 '${node.hostId}' 探测返回 HTTP ${pRes.status}` };
-      const probeJson = await pRes.json();
+      probeJson = await pRes.json();
       if (probeJson.reachable !== true) {
         return { node, ok: false, reason: `主机 '${node.hostId}' 不可达: ${probeJson.error || 'unknown'}` };
       }
+      const match = verifyProbeMatchesTags(probeJson, requiredTags);
+      if (!match.ok) {
+        return { node, ok: false, reason: `实时能力不匹配标签 [${match.missing.join(', ')}] (实际 os=${probeJson.os}/${probeJson.osId || '?'}, arch=${probeJson.arch}, libc=${probeJson.libc || '?'})` };
+      }
     }
-    return { node, ok: true, baseUrl, apiKey, reason: 'healthy' };
+    return { node, ok: true, baseUrl, apiKey, probe: probeJson, reason: 'healthy' };
   } catch (err) {
     return { node, ok: false, reason: `连接失败: ${err.message}` };
   }
@@ -171,25 +212,29 @@ async function main() {
   const overrideOrder = opts.priority
     ? opts.priority.split(',').map((s) => s.trim()).filter(Boolean)
     : [];
+  const requiredTags = opts.requireTags
+    ? opts.requireTags.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
 
-  let candidates = sortBuildNodesByPriority(cfg.nodes, overrideOrder);
+  let candidates = filterNodesByRequiredTags(sortBuildNodesByPriority(cfg.nodes, overrideOrder), requiredTags);
   if (opts.node) {
     candidates = candidates.filter((n) => n.id.toLowerCase() === opts.node.toLowerCase());
     if (candidates.length === 0) {
-      throw new Error(`未找到已启用的节点 '${opts.node}'`);
+      throw new Error(`未找到已启用且满足标签的节点 '${opts.node}'`);
     }
   }
 
   if (opts.dryRun) {
-    console.log('[RemoteFirst] DryRun 优先级顺序:', candidates.map((n) => `${n.id}(p=${n.priority})`).join(' -> ') || '(无启用节点)');
+    console.log('[RemoteFirst] DryRun 优先级顺序:', candidates.map((n) => `${n.id}(p=${n.priority})`).join(' -> ') || '(无匹配节点)');
     return;
   }
 
   const probeResults = [];
   for (const node of candidates) {
-    const res = await probeNode(node);
+    const res = await probeNode(node, 8000, requiredTags);
     probeResults.push(res);
-    console.log(`[RemoteFirst] 探测 ${node.id} (priority=${node.priority}): ${res.ok ? 'OK' : `UNAVAILABLE (${res.reason})`}`);
+    const meta = res.probe ? ` [${res.probe.os}/${res.probe.osId || '?'} ${res.probe.arch} ${res.probe.libc || '?'}]` : '';
+    console.log(`[RemoteFirst] 探测 ${node.id} (priority=${node.priority}): ${res.ok ? `OK${meta}` : `UNAVAILABLE (${res.reason})`}`);
     if (res.ok && !opts.checkOnly) break;
   }
 

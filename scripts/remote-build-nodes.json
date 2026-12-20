@@ -12,8 +12,8 @@
       "hostId": "lwt-pfd71-host",
       "projectId": "webtool-for-linux",
       "mode": "git_patch",
-      "tags": ["primary", "prodfordev", "docker"],
-      "notes": "通过 env/.env.prodfordev.71.agent 最小权限 API Key 驱动 remote-build，产物默认 remote_only。"
+      "tags": ["primary", "prodfordev", "linux", "amd64", "glibc", "docker", "node22"],
+      "notes": "通过 env/.env.prodfordev.71.agent 最小权限 API Key 驱动 remote-build；精确 libc/osId/androidSdk/工具链由 probe 实时探测。"
     },
     {
       "id": "pfd70",
@@ -24,7 +24,7 @@
       "hostId": "lwt-pfd70-host",
       "projectId": "webtool-for-linux",
       "mode": "git_patch",
-      "tags": ["secondary", "prodfordev"],
+      "tags": ["secondary", "prodfordev", "linux", "amd64", "glibc", "docker"],
       "notes": "按需启用：部署 remote-build、创建最小权限 Agent env 文件并将 enabled 设为 true。"
     },
     {
@@ -36,7 +36,7 @@
       "hostId": "lwt-dev70-host",
       "projectId": "webtool-for-linux",
       "mode": "git_patch",
-      "tags": ["fallback", "dev"],
+      "tags": ["fallback", "dev", "linux", "amd64", "musl", "alpine"],
       "notes": "按需启用：与正式生产严格隔离。"
     }
   ]

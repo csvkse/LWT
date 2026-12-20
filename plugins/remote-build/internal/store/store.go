@@ -57,7 +57,7 @@ func New(stateDir string) (*Store, error) {
 		jobs:      make(map[string]model.BuildJob),
 		baselines: make(map[string]model.BaselineStats),
 	}
-	_ = s.loadJSON(s.hostsPath(), &s.hosts)
+	_ = s.loadHosts()
 	_ = s.loadJSON(s.projectsPath(), &s.projects)
 	_ = s.loadJSON(s.baselinesPath(), &s.baselines)
 
@@ -150,6 +150,36 @@ func (s *Store) DecryptSecret(enc string) (string, error) {
 
 // --- Hosts ---
 
+type persistedHost struct {
+	model.HostConfig
+	EncryptedSecret string `json:"encryptedSecret,omitempty"`
+}
+
+func (s *Store) loadHosts() error {
+	raw := make(map[string]persistedHost)
+	if err := s.loadJSON(s.hostsPath(), &raw); err != nil {
+		return err
+	}
+	for id, ph := range raw {
+		h := ph.HostConfig
+		h.EncryptedSecret = ph.EncryptedSecret
+		h.HasStoredSecret = h.EncryptedSecret != ""
+		s.hosts[id] = h
+	}
+	return nil
+}
+
+func (s *Store) saveHostsLocked() error {
+	raw := make(map[string]persistedHost, len(s.hosts))
+	for id, h := range s.hosts {
+		raw[id] = persistedHost{
+			HostConfig:      h,
+			EncryptedSecret: h.EncryptedSecret,
+		}
+	}
+	return s.saveJSON(s.hostsPath(), raw)
+}
+
 func (s *Store) ListHosts() []model.HostConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -189,7 +219,7 @@ func (s *Store) UpsertHost(h model.HostConfig) error {
 	h.UpdatedAt = now
 	h.HasStoredSecret = h.EncryptedSecret != ""
 	s.hosts[h.ID] = h
-	return s.saveJSON(s.hostsPath(), s.hosts)
+	return s.saveHostsLocked()
 }
 
 func (s *Store) DeleteHost(id string) bool {
@@ -199,7 +229,7 @@ func (s *Store) DeleteHost(id string) bool {
 		return false
 	}
 	delete(s.hosts, id)
-	_ = s.saveJSON(s.hostsPath(), s.hosts)
+	_ = s.saveHostsLocked()
 	return true
 }
 

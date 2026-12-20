@@ -7,8 +7,10 @@ import {
   EXIT_ASK_USER_LOCAL,
   EXIT_OK,
   evaluateRemoteBuildGate,
+  filterNodesByRequiredTags,
   loadBuildNodesConfig,
   sortBuildNodesByPriority,
+  verifyProbeMatchesTags,
 } from '../../scripts/build-remote-first.mjs';
 
 const require = createRequire(import.meta.url);
@@ -127,4 +129,20 @@ test('RBF-06: Claude PreToolUse Hook 实测返回退出码 2 且 .claude/setting
     encoding: 'utf8',
   });
   assert.equal(allowed.status, 0);
+});
+
+test('RBF-07: --require 标签过滤与 probe 实时能力强校验（含 x86_64/amd64、aarch64/arm64 归一化）', () => {
+  const nodes = [
+    { id: 'pfd71', priority: 10, enabled: true, tags: ['linux', 'amd64', 'glibc', 'docker'] },
+    { id: 'arm-box', priority: 20, enabled: true, tags: ['linux', 'arm64', 'musl', 'android'] },
+  ];
+  assert.deepEqual(filterNodesByRequiredTags(nodes, ['linux', 'x86_64', 'glibc']).map((n) => n.id), ['pfd71']);
+  assert.deepEqual(filterNodesByRequiredTags(nodes, ['linux', 'aarch64', 'musl', 'android']).map((n) => n.id), ['arm-box']);
+  assert.deepEqual(filterNodesByRequiredTags(nodes, ['windows']), []);
+
+  const realProbe = { os: 'Linux', osId: 'debian', arch: 'x86_64', libc: 'glibc', dockerDaemonOk: true };
+  assert.deepEqual(verifyProbeMatchesTags(realProbe, ['linux', 'amd64', 'glibc', 'docker', 'debian']), { ok: true, missing: [] });
+  const mismatch = verifyProbeMatchesTags(realProbe, ['linux', 'arm64', 'musl', 'android']);
+  assert.equal(mismatch.ok, false);
+  assert.deepEqual(mismatch.missing, ['arm64', 'musl', 'android']);
 });

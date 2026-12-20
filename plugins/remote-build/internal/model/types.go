@@ -423,7 +423,10 @@ type HostProbeResult struct {
 	Reachable       bool              `json:"reachable"`
 	Error           string            `json:"error,omitempty"`
 	OS              string            `json:"os,omitempty"`
+	OsID            string            `json:"osId,omitempty"`
 	Arch            string            `json:"arch,omitempty"`
+	Libc            string            `json:"libc,omitempty"`
+	AndroidSDK      string            `json:"androidSdk,omitempty"`
 	CPUCores        int               `json:"cpuCores,omitempty"`
 	MemTotalMB      int64             `json:"memTotalMB,omitempty"`
 	MemAvailMB      int64             `json:"memAvailMB,omitempty"`
