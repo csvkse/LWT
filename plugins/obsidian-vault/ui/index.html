@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Obsidian 笔记库</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 顶部极简栏（桌面完整 / 平板精简 / 移动三槽） -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-toggle-sidebar" class="icon-btn" title="切换左栏（目录）" aria-label="切换目录栏"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
+        <span class="brand"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span class="brand-text">Obsidian 笔记库</span></span>
+        <span id="mobile-title" class="mobile-title">Obsidian 笔记库</span>
+        <select id="vault-select" class="select-input desktop-only" title="切换笔记库"></select>
+        <button id="btn-add-vault" class="btn btn-primary btn-sm desktop-only">+ 添加目录</button>
+        <button id="btn-reindex" class="icon-btn desktop-only" title="重新扫描索引" aria-label="重新扫描索引"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-quick-switch" class="btn btn-sm tablet-up" title="快速切换 (Ctrl+O / Ctrl+P)">快跳</button>
+        <button id="btn-graph" class="btn btn-sm tablet-up" title="关系图谱">图谱</button>
+        <button id="btn-tasks" class="btn btn-sm tablet-up" title="全局任务">任务</button>
+        <span id="status-pill" class="status-pill hidden"></span>
+        <button id="btn-mobile-tabs" class="mobile-tabs-btn mobile-only" title="已打开标签" aria-label="查看标签页"><span id="mobile-tabs-count">1</span></button>
+        <button id="btn-toggle-inspector" class="icon-btn" title="切换右栏（大纲）" aria-label="切换大纲栏"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg></button>
+        <button id="btn-mobile-more" class="icon-btn mobile-only" title="更多操作" aria-label="更多操作"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg></button>
+      </div>
+    </header>
+
+    <!-- 主体四列（Ribbon + 左栏 + 分割线 + 内容区 + 分割线 + 右栏） -->
+    <div id="workspace" class="workspace">
+      <!-- 极窄左侧 Ribbon -->
+      <nav class="ribbon" aria-label="快捷工具条">
+        <button class="ribbon-btn" id="rib-files" title="文件浏览器"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+        <button class="ribbon-btn" id="rib-search" title="全局搜索 (Ctrl+K)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+        <button class="ribbon-btn" id="rib-qs" title="快速切换 (Ctrl+O)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></button>
+        <button class="ribbon-btn" id="rib-graph" title="关系图谱"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><line x1="8" y1="7" x2="15.5" y2="7"/><line x1="7.5" y1="8" x2="11" y2="16"/><line x1="16.5" y1="9" x2="13" y2="16"/></svg></button>
+        <button class="ribbon-btn" id="rib-tasks" title="全局任务清单"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></button>
+        <div class="ribbon-spacer"></div>
+        <button class="ribbon-btn" id="btn-trash" title="回收站 (.trash)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
+        <button class="ribbon-btn" id="btn-settings" title="设置与 MCP"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+      </nav>
+
+      <!-- 左侧多标签边栏 -->
+      <aside id="sidebar" class="sidebar">
+        <div id="left-tab-strip" class="side-tab-strip" role="tablist">
+          <button class="side-tab active" data-left-tab="files" title="文件目录">文件</button>
+          <button class="side-tab" data-left-tab="search" title="全文搜索">搜索</button>
+          <button class="side-tab" data-left-tab="bookmarks" title="Obsidian 书签">书签</button>
+          <button class="side-tab" data-left-tab="tags" title="标签浏览器">标签</button>
+          <button class="side-tab" data-left-tab="recent" title="最近打开">最近</button>
+        </div>
+
+        <!-- Panel: 文件 -->
+        <div class="side-panel" data-left-panel="files">
+          <div class="side-toolbar">
+            <button id="btn-new-note" class="icon-btn" title="新建笔记" aria-label="新建笔记"><svg class="ui-ico sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+            <button id="btn-new-folder" class="icon-btn" title="新建文件夹" aria-label="新建文件夹"><svg class="ui-ico sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg></button>
+            <button id="btn-tree-sort" class="icon-btn" title="切换排序（A-Z / Z-A）" aria-label="切换排序"><svg class="ui-ico sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg></button>
+            <button id="btn-tree-reveal" class="icon-btn" title="定位当前文件" aria-label="定位当前文件"><svg class="ui-ico sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg></button>
+            <button id="btn-tree-collapse" class="icon-btn" title="折叠全部目录" aria-label="折叠全部目录"><svg class="ui-ico sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><line x1="8" y1="12" x2="16" y2="12"/></svg></button>
+            <span class="flex-1"></span>
+            <button id="btn-toggle-hide-fn" class="chip-btn" title="隐藏已绑定的 Folder Note">隐FN</button>
+            <button id="btn-toggle-hide-dot" class="chip-btn" title="隐藏 . 开头目录">隐.</button>
+          </div>
+          <nav id="file-tree" class="file-tree" aria-label="Vault 目录树"></nav>
+        </div>
+
+        <!-- Panel: 搜索 -->
+        <div class="side-panel hidden" data-left-panel="search">
+          <div class="side-pad">
+            <div class="search-box">
+              <input id="search-input" type="text" inputmode="search" enterkeyhint="search" placeholder="搜索标题 / 正文 / 标签 (Ctrl+K)" autocomplete="off" />
+              <button id="btn-search-clear" class="clear-btn hidden" title="清空" aria-label="清空搜索">×</button>
+            </div>
+            <div id="search-active-tag" class="muted text-xs mt-1 hidden"></div>
+            <div id="search-meta" class="search-meta hidden"></div>
+          </div>
+          <div id="search-results" class="side-scroll"></div>
+        </div>
+
+        <!-- Panel: 书签 -->
+        <div class="side-panel hidden" data-left-panel="bookmarks">
+          <div id="bookmarks-list" class="side-scroll side-pad-sm"></div>
+        </div>
+
+        <!-- Panel: 标签 -->
+        <div class="side-panel hidden" data-left-panel="tags">
+          <div class="side-pad">
+            <input id="tag-filter-input" class="text-input text-xs" placeholder="筛选标签…" autocomplete="off" />
+          </div>
+          <div id="tags-list" class="side-scroll side-pad-sm"></div>
+        </div>
+
+        <!-- Panel: 最近 -->
+        <div class="side-panel hidden" data-left-panel="recent">
+          <div id="recent-list" class="side-scroll side-pad-sm"></div>
+        </div>
+      </aside>
+
+      <!-- 左分割线 -->
+      <div id="split-left" class="splitter" role="separator" aria-orientation="vertical" tabindex="0" title="拖拽调节左栏宽度（双击复位）"></div>
+
+      <!-- 中央多标签内容区 -->
+      <main id="main-pane" class="main-pane">
+        <!-- 内容区多标签栏 -->
+        <div id="tab-bar-wrap" class="ws-tab-bar-wrap hidden">
+          <div id="ws-tab-bar" class="ws-tab-bar" role="tablist"></div>
+          <button id="btn-tab-new" class="ws-tab-add" title="新标签打开 / 快速切换 (Ctrl+O)">＋</button>
+          <button id="btn-tab-overflow" class="ws-tab-add hidden" title="所有已开标签">⌄</button>
+        </div>
+
+        <!-- 空态引导 -->
+        <section id="empty-vault-view" class="empty-view hidden">
+          <div class="empty-card">
+            <div class="empty-icon"><svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="#38bdf8" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></div>
+            <h2>尚未添加 Obsidian 笔记库</h2>
+            <p class="muted">默认列表为空。请选择容器内可见的任意 Obsidian 标准 Vault 目录（自动识别 <code>.obsidian/</code>、Folder Notes 与书签，配置目录默认只读保护）。</p>
+            <button id="btn-empty-add" class="btn btn-primary">选择本地 Obsidian 目录</button>
+          </div>
+        </section>
+
+        <!-- 外部变更横幅 -->
+        <div id="external-banner" class="banner hidden">
+          <span>磁盘上的当前笔记已被外部修改。</span>
+          <button id="btn-banner-reload" class="btn btn-sm">重新载入</button>
+          <button id="btn-banner-dismiss" class="btn btn-sm">忽略</button>
+        </div>
+
+        <!-- 面包屑 + 工具栏 -->
+        <div id="content-toolbar" class="content-toolbar hidden">
+          <div class="row gap-1 min-w-0 flex-1">
+            <button id="btn-nav-back" class="icon-btn sm" title="标签页后退 (Alt+←)" disabled>←</button>
+            <button id="btn-nav-forward" class="icon-btn sm" title="标签页前进 (Alt+→)" disabled>→</button>
+            <div id="breadcrumbs" class="breadcrumbs"></div>
+          </div>
+          <div class="toolbar-actions">
+            <div id="mode-switch" class="segmented hidden">
+              <button data-mode="live" class="active">Live</button>
+              <button data-mode="source">源码</button>
+              <button data-mode="reading">阅读</button>
+            </div>
+            <button id="btn-find" class="icon-btn sm hidden" title="页内查找 (Ctrl+F)" aria-label="页内查找"><svg class="ui-ico sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+            <button id="btn-sync-toc" class="btn btn-sm hidden" title="将子目录链接写入 <!-- lwt:toc --> 标记块">同步 TOC</button>
+            <button id="btn-create-fn" class="btn btn-sm hidden">创建 Folder Note</button>
+            <button id="btn-save-note" class="btn btn-primary btn-sm hidden">保存</button>
+            <button id="btn-rename-entry" class="icon-btn sm hidden" title="重命名/移动" aria-label="重命名或移动"><svg class="ui-ico sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+            <button id="btn-delete-entry" class="icon-btn sm danger hidden" title="移入回收站 (.trash)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
+          </div>
+        </div>
+
+        <!-- 页内查找栏（阅读 / Folder Note 模式） -->
+        <div id="find-bar" class="find-bar hidden">
+          <input id="find-input" class="text-input text-xs" placeholder="在当前笔记中查找…" autocomplete="off" />
+          <span id="find-count" class="muted text-xs"></span>
+          <button id="btn-find-prev" class="icon-btn sm" title="上一个">↑</button>
+          <button id="btn-find-next" class="icon-btn sm" title="下一个">↓</button>
+          <button id="btn-find-close" class="icon-btn sm" title="关闭 (Esc)">×</button>
+        </div>
+
+        <!-- 文件夹仪表盘 -->
+        <section id="folder-view" class="folder-view hidden">
+          <div id="folder-note-section" class="folder-note-section hidden">
+            <div class="section-header">
+              <span id="folder-note-badge" class="badge">Folder Note</span>
+              <button id="btn-edit-folder-note" class="btn btn-sm">查看原文</button>
+            </div>
+            <div id="folder-note-html" class="md-body"></div>
+          </div>
+          <div id="folder-subfolders-section" class="folder-section">
+            <div class="section-header"><h3>子文件夹</h3><span id="subfolder-count" class="muted"></span></div>
+            <div id="subfolder-grid" class="card-grid"></div>
+          </div>
+          <div id="folder-notes-section" class="folder-section">
+            <div class="section-header"><h3>笔记</h3><span id="notes-count" class="muted"></span></div>
+            <div id="notes-grid" class="card-grid"></div>
+          </div>
+        </section>
+
+        <!-- 笔记编辑 / 阅读区 -->
+        <section id="note-view" class="note-view hidden">
+          <div id="note-meta-bar" class="note-meta-bar hidden"></div>
+          <div id="cm-host" class="cm-host"></div>
+          <div id="reading-host" class="reading-host md-body hidden"></div>
+        </section>
+
+        <!-- 底部状态栏（对齐 Obsidian 桌面端） -->
+        <footer id="status-bar" class="status-bar">
+          <div class="sb-left">
+            <span id="sb-path" class="sb-item muted">就绪</span>
+          </div>
+          <div class="sb-right">
+            <button id="sb-backlinks" class="sb-btn hidden" title="打开反向链接面板"></button>
+            <button id="sb-props" class="sb-btn hidden" title="打开笔记属性面板"></button>
+            <span id="sb-words" class="sb-item hidden"></span>
+            <span id="sb-cursor" class="sb-item hidden"></span>
+            <span id="sb-mode" class="sb-item hidden"></span>
+            <span id="sb-ro" class="sb-item sb-ro hidden">只读</span>
+          </div>
+        </footer>
+      </main>
+
+      <!-- 右分割线 -->
+      <div id="split-right" class="splitter" role="separator" aria-orientation="vertical" tabindex="0" title="拖拽调节右栏宽度（双击复位）"></div>
+
+      <!-- 右侧多标签辅助面板 -->
+      <aside id="inspector" class="inspector">
+        <div id="right-tab-strip" class="side-tab-strip" role="tablist">
+          <button class="side-tab active" data-right-tab="outline" title="树形大纲">大纲</button>
+          <button class="side-tab" data-right-tab="backlinks" title="反向链接">反链</button>
+          <button class="side-tab" data-right-tab="outlinks" title="正向链接">正链</button>
+          <button class="side-tab" data-right-tab="props" title="YAML 属性">属性</button>
+        </div>
+
+        <!-- Panel: 树形大纲 -->
+        <div class="side-panel" data-right-panel="outline">
+          <div class="side-toolbar">
+            <input id="outline-filter" class="text-input text-xs flex-1" placeholder="筛选大纲…" autocomplete="off" />
+            <button id="btn-outline-fold-all" class="icon-btn sm" title="折叠全部大纲" aria-label="折叠全部大纲"><svg class="ui-ico sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><line x1="8" y1="12" x2="16" y2="12"/></svg></button>
+            <button id="btn-outline-follow" class="icon-btn sm" title="定位当前章节" aria-label="定位当前章节"><svg class="ui-ico sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg></button>
+          </div>
+          <div id="outline-list" class="side-scroll side-pad-sm"></div>
+        </div>
+
+        <!-- Panel: 反向链接 -->
+        <div class="side-panel hidden" data-right-panel="backlinks">
+          <div class="side-toolbar"><span class="muted text-xs">反向链接 <span id="backlink-count">(0)</span></span></div>
+          <div id="backlink-list" class="side-scroll side-pad-sm"></div>
+        </div>
+
+        <!-- Panel: 正向链接 -->
+        <div class="side-panel hidden" data-right-panel="outlinks">
+          <div class="side-toolbar"><span class="muted text-xs">正向链接 <span id="outlink-count">(0)</span></span></div>
+          <div id="outlink-list" class="side-scroll side-pad-sm"></div>
+        </div>
+
+        <!-- Panel: 笔记属性 -->
+        <div class="side-panel hidden" data-right-panel="props">
+          <div class="side-toolbar"><span class="muted text-xs">YAML 笔记属性</span></div>
+          <div id="props-list" class="side-scroll side-pad-sm"></div>
+        </div>
+      </aside>
+      <!-- 移动端/平板抽屉遮罩 & 左右微握柄 -->
+      <div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true"></div>
+      <div class="edge-grip left mobile-only" aria-hidden="true"></div>
+      <div class="edge-grip right mobile-only" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <!-- 移动端标签页管理 Bottom Sheet -->
+  <div id="sheet-tabs" class="action-sheet hidden" role="dialog" aria-modal="true" aria-label="已打开标签">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <h3 id="sheet-tabs-title">已打开标签</h3>
+      <div class="row gap-2">
+        <button id="btn-sheet-quick-switch" class="btn btn-primary btn-sm">+ 快跳</button>
+        <button class="icon-btn sm" data-close-sheet aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div id="sheet-tabs-list" class="sheet-body"></div>
+    <div class="sheet-footer">
+      <button id="btn-sheet-close-unpinned" class="btn btn-sm">关闭未固定标签</button>
+    </div>
+  </div>
+
+  <!-- 移动端更多操作 Bottom Sheet -->
+  <div id="sheet-more" class="action-sheet hidden" role="dialog" aria-modal="true" aria-label="更多操作">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <h3>笔记库与更多操作</h3>
+      <button class="icon-btn sm" data-close-sheet aria-label="关闭">×</button>
+    </div>
+    <div class="sheet-body">
+      <label class="sheet-label">当前笔记库</label>
+      <select id="mobile-vault-select" class="text-input"></select>
+      <div class="sheet-grid mt-2">
+        <button id="m-btn-add-vault" class="btn">+ 添加目录</button>
+        <button id="m-btn-reindex" class="btn">重新索引</button>
+        <button id="m-btn-quick-switch" class="btn">快速切换</button>
+        <button id="m-btn-search" class="btn">全文搜索</button>
+        <button id="m-btn-graph" class="btn">关系图谱</button>
+        <button id="m-btn-tasks" class="btn">全局任务</button>
+        <button id="m-btn-trash" class="btn">回收站</button>
+        <button id="m-btn-settings" class="btn">设置与 MCP</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 添加 Vault 目录选择器弹窗 -->
+  <div id="modal-add-vault" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3>添加 Obsidian 笔记库目录</h3>
+        <button class="icon-btn" data-close="modal-add-vault">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="row gap-2">
+          <input id="browse-path-input" class="text-input flex-1" placeholder="/data/lwt/notes" />
+          <button id="btn-browse-go" class="btn btn-sm">前往</button>
+          <button id="btn-browse-up" class="btn btn-sm">上级</button>
+        </div>
+        <div id="browse-quick-roots" class="quick-roots"></div>
+        <div id="browse-list" class="browse-list"></div>
+        <div class="form-grid">
+          <label>显示名称<input id="vault-name-input" class="text-input" placeholder="留空则使用目录名" /></label>
+          <label class="checkbox-row"><input id="vault-readonly-input" type="checkbox" /> 以只读模式挂载</label>
+        </div>
+        <div class="muted text-xs">提示：仅可选择容器内已挂载可见的目录；含 <code>.obsidian/</code> 的目录会自动标记为标准 Vault，且配置目录默认只读保护。</div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-add-vault">取消</button>
+        <button id="btn-confirm-add-vault" class="btn btn-primary">添加此目录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 并发冲突对比弹窗 (@codemirror/merge) -->
+  <div id="modal-conflict" class="modal hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3>检测到并发修改冲突 (HTTP 409)</h3>
+        <button class="icon-btn" data-close="modal-conflict">×</button>
+      </div>
+      <div class="modal-body conflict-body">
+        <div class="conflict-labels"><span>左侧：我的本地未保存内容</span><span>右侧：磁盘最新版本</span></div>
+        <div id="merge-host" class="merge-host"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-conflict-remote" class="btn">采用磁盘版</button>
+        <button id="btn-conflict-copy" class="btn">另存为副本</button>
+        <button id="btn-conflict-overwrite" class="btn btn-danger">强制覆盖磁盘</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 回收站弹窗 -->
+  <div id="modal-trash" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>回收站 (.trash)</h3>
+        <button class="icon-btn" data-close="modal-trash">×</button>
+      </div>
+      <div id="trash-list" class="modal-body list-body"></div>
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-trash">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置与偏好弹窗 -->
+  <div id="modal-settings" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>设置、偏好与 MCP 接入</h3>
+        <button class="icon-btn" data-close="modal-settings">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="settings-vault-info" class="info-box"></div>
+        <label class="checkbox-row"><input id="setting-hide-fn" type="checkbox" /> 在目录树中隐藏已绑定为 Folder Note 的文件</label>
+        <label class="mt-2">默认 Folder Note 查找顺序（逗号分隔：<code>same-name,index,external</code>）
+          <input id="setting-fn-order" class="text-input" />
+        </label>
+        <div class="info-box mt-2">
+          <div><strong>偏好持久化：</strong>后端 <code>preferences.json</code>（<code>LWT_VOLUME_DIR/state</code>，只读库同样支持持久化）</div>
+          <div><strong>MCP 工具前缀：</strong><code>obsidian_*</code>（已通过平台动态注册至宿主 <code>/mcp</code>）</div>
+          <div><strong>插件 Streamable HTTP：</strong><code id="mcp-endpoint-url">./mcp</code></div>
+        </div>
+        <div class="row gap-2 mt-2">
+          <button id="btn-reset-prefs" class="btn btn-sm">重置布局偏好</button>
+          <button id="btn-remove-vault" class="btn btn-danger btn-sm">移除当前 Vault（不删文件）</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-settings">关闭</button>
+        <button id="btn-save-settings" class="btn btn-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 通用输入弹窗 -->
+  <div id="modal-prompt" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="prompt-title">操作</h3>
+        <button class="icon-btn" data-close="modal-prompt">×</button>
+      </div>
+      <div class="modal-body">
+        <label id="prompt-label"><input id="prompt-input" class="text-input" /></label>
+        <label id="prompt-check-wrap" class="checkbox-row hidden"><input id="prompt-check" type="checkbox" checked /> <span id="prompt-check-label">同步创建 Folder Note</span></label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-prompt">取消</button>
+        <button id="btn-prompt-ok" class="btn btn-primary">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 关系图谱弹窗 -->
+  <div id="modal-graph" class="modal hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <div class="row gap-2">
+          <h3>关系图谱</h3>
+          <div id="graph-mode-switch" class="segmented">
+            <button data-graph-mode="local-1">局部 1 跳</button>
+            <button data-graph-mode="local-2" class="active">局部 2 跳</button>
+            <button data-graph-mode="global">全局 Top</button>
+          </div>
+          <span id="graph-stats" class="muted text-xs"></span>
+        </div>
+        <div class="row gap-2">
+          <button id="btn-graph-labels" class="btn btn-sm">隐藏标签</button>
+          <button id="btn-graph-fit" class="btn btn-sm">重置视角</button>
+          <button class="icon-btn" data-close="modal-graph">×</button>
+        </div>
+      </div>
+      <div id="graph-legend" class="graph-legend"></div>
+      <div class="graph-stage">
+        <canvas id="graph-canvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- 快速切换器弹窗 -->
+  <div id="modal-quick-switch" class="modal hidden">
+    <div class="modal-card modal-qs">
+      <div class="qs-head">
+        <input id="qs-input" class="text-input" placeholder="输入标题或路径快速跳转笔记（↑↓ 选择，Enter 打开，Esc 关闭）" autocomplete="off" />
+      </div>
+      <div id="qs-list" class="qs-list"></div>
+    </div>
+  </div>
+
+  <!-- 图片灯箱弹窗 -->
+  <div id="modal-lightbox" class="modal hidden">
+    <div class="lightbox-card">
+      <div class="lightbox-bar">
+        <span id="lightbox-title" class="text-xs"></span>
+        <div class="row gap-2">
+          <button id="btn-lb-out" class="btn btn-sm">－</button>
+          <span id="lightbox-zoom" class="text-xs muted">100%</span>
+          <button id="btn-lb-in" class="btn btn-sm">＋</button>
+          <button id="btn-lb-reset" class="btn btn-sm">1:1</button>
+          <a id="lightbox-download" class="btn btn-sm" download target="_blank" rel="noopener">原图</a>
+          <button id="btn-lb-close" class="icon-btn">×</button>
+        </div>
+      </div>
+      <div id="lightbox-stage" class="lightbox-stage">
+        <img id="lightbox-img" alt="" draggable="false" />
+      </div>
+    </div>
+  </div>
+
+  <!-- PDF / 音视频附件预览弹窗 -->
+  <div id="modal-media" class="modal hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3 id="media-title">附件预览</h3>
+        <div class="row gap-2">
+          <a id="media-download" class="btn btn-sm" download target="_blank" rel="noopener">下载</a>
+          <button class="icon-btn" data-close="modal-media">×</button>
+        </div>
+      </div>
+      <div id="media-body" class="modal-body media-body"></div>
+    </div>
+  </div>
+
+  <!-- 全局任务聚合弹窗 -->
+  <div id="modal-tasks" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div class="row gap-2">
+          <h3>全局任务清单</h3>
+          <div id="task-status-switch" class="segmented">
+            <button data-task-status="open" class="active">未完成</button>
+            <button data-task-status="done">已完成</button>
+            <button data-task-status="all">全部</button>
+          </div>
+          <span id="task-stats" class="muted text-xs"></span>
+        </div>
+        <button class="icon-btn" data-close="modal-tasks">×</button>
+      </div>
+      <div class="modal-body">
+        <input id="task-filter-input" class="text-input" placeholder="过滤任务文本 / 笔记标题…" />
+        <div id="task-list" class="task-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- JSON Canvas (.canvas) 只读画布弹窗 -->
+  <div id="modal-canvas" class="modal hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3 id="canvas-title">Canvas 画布</h3>
+        <div class="row gap-2">
+          <button id="btn-canvas-fit" class="btn btn-sm">重置视角</button>
+          <button class="icon-btn" data-close="modal-canvas">×</button>
+        </div>
+      </div>
+      <div id="canvas-stage" class="jc-stage"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

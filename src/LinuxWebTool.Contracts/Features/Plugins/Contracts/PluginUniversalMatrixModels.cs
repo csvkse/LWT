@@ -43,6 +43,23 @@ public sealed record PluginServiceDefinition
     public IReadOnlyList<string>? Operations { get; init; }
 }
 
+public sealed record PluginMcpToolDefinition
+{
+    public required string Name { get; init; }
+    public string? Description { get; init; }
+    public string RiskLevel { get; init; } = "Execute"; // "Read", "Execute", "Dangerous"
+    public System.Text.Json.JsonElement? InputSchema { get; init; }
+}
+
+public sealed record PluginMcpSpec
+{
+    public bool Enabled { get; init; }
+    public string Endpoint { get; init; } = "/mcp";
+    public string Transport { get; init; } = "streamable_http"; // "streamable_http"
+    public string? ToolPrefix { get; init; }
+    public IReadOnlyList<PluginMcpToolDefinition> Tools { get; init; } = [];
+}
+
 public sealed record PluginInterfaceSpec
 {
     public InterfaceProtocol Protocol { get; init; } = InterfaceProtocol.Http;
@@ -51,6 +68,7 @@ public sealed record PluginInterfaceSpec
     public IReadOnlyList<int> PublicPorts { get; init; } = [];
     public string? HealthEndpoint { get; init; }
     public IReadOnlyDictionary<string, PluginServiceDefinition>? Services { get; init; }
+    public PluginMcpSpec? Mcp { get; init; }
 }
 
 public sealed record PluginResourceQuotaLimits

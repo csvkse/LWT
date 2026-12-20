@@ -383,6 +383,7 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<IMcpToolProvider, RemoteHostMcpToolProvider>();
         builder.Services.AddSingleton<IMcpToolProvider, ServicesMcpToolProvider>();
         builder.Services.AddSingleton<IMcpToolProvider, PluginsMcpToolProvider>();
+        builder.Services.AddSingleton<IMcpToolProvider, DynamicPluginMcpToolProvider>();
         builder.Services.AddSingleton<McpServerEngine>();
 
         // EasyTier 虚拟组网管理器与内核宿主

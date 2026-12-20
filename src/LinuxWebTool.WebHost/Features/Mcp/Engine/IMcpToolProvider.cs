@@ -25,3 +25,16 @@ public interface IMcpToolProvider
         JsonElement? arguments,
         McpRequestContext context);
 }
+
+/// <summary>
+/// 动态 MCP 工具提供者扩展接口（如运行中插件通过 interface.mcp 声明的工具）。
+/// 与静态 IMcpToolProvider 完全向后兼容；静态内置工具优先级始终高于动态工具。
+/// </summary>
+public interface IDynamicMcpToolProvider : IMcpToolProvider
+{
+    /// <summary>异步获取当前可用的动态工具定义列表（避免在 GetTools 中同步阻塞）。</summary>
+    ValueTask<IReadOnlyList<McpToolDefinition>> GetToolsAsync(ApiKeyEntity? callerKey, CancellationToken ct = default);
+
+    /// <summary>异步判断当前动态提供者是否能处理指定工具名。</summary>
+    ValueTask<bool> CanHandleAsync(string toolName, CancellationToken ct = default);
+}

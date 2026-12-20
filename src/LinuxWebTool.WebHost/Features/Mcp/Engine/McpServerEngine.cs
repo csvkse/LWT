@@ -29,6 +29,7 @@ public sealed class McpServerEngine
     """).RootElement.Clone();
 
     private readonly IReadOnlyList<IMcpToolProvider> _providers;
+    private readonly IReadOnlyList<IDynamicMcpToolProvider> _dynamicProviders;
     private readonly FrozenDictionary<string, IMcpToolProvider> _toolToProviderMap;
     private readonly ILogger<McpServerEngine> _logger;
 
@@ -37,12 +38,18 @@ public sealed class McpServerEngine
         ILogger<McpServerEngine> logger)
     {
         _providers = providers.ToList();
+        _dynamicProviders = _providers.OfType<IDynamicMcpToolProvider>().ToList();
         _logger = logger;
 
-        // 构建 O(1) 快速工具分发索引字典
+        // 构建 O(1) 快速工具分发索引字典（静态内置工具优先级始终高于动态插件工具）
         var dict = new Dictionary<string, IMcpToolProvider>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in _providers)
         {
+            if (p is IDynamicMcpToolProvider)
+            {
+                continue;
+            }
+
             var tools = p.GetTools(null);
             foreach (var t in tools)
             {
@@ -63,7 +70,7 @@ public sealed class McpServerEngine
                 "initialize" => new McpRpcResponse("2.0", request.Id, InitializeElement, null),
                 "notifications/initialized" => new McpRpcResponse("2.0", request.Id, EmptyElement, null),
                 "ping" => new McpRpcResponse("2.0", request.Id, EmptyElement, null),
-                "tools/list" => HandleToolsList(request, callerKey),
+                "tools/list" => await HandleToolsListAsync(request, callerKey, httpContext.RequestAborted),
                 "tools/call" => await HandleToolCallAsync(request, callerKey, httpContext),
                 _ => new McpRpcResponse("2.0", request.Id, null, new McpRpcError(-32601, $"Method not found: {request.Method}"))
             };
@@ -75,22 +82,33 @@ public sealed class McpServerEngine
         }
     }
 
-    private McpRpcResponse HandleToolsList(McpRpcRequest request, ApiKeyEntity? callerKey)
+    private async Task<McpRpcResponse> HandleToolsListAsync(McpRpcRequest request, ApiKeyEntity? callerKey, CancellationToken ct)
     {
         var tools = new List<McpToolDefinition>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var allowedSet = callerKey != null ? Application.Features.Security.ApiKeyPermissionMatrix.ParseAllowedTools(callerKey.AllowedTools) : null;
 
         foreach (var provider in _providers)
         {
-            if (provider.IsPermitted(callerKey))
+            if (!provider.IsPermitted(callerKey))
             {
-                var providerTools = provider.GetTools(callerKey);
-                foreach (var tool in providerTools)
+                continue;
+            }
+
+            IReadOnlyList<McpToolDefinition> providerTools = provider is IDynamicMcpToolProvider dynamicProvider
+                ? await dynamicProvider.GetToolsAsync(callerKey, ct)
+                : provider.GetTools(callerKey);
+
+            foreach (var tool in providerTools)
+            {
+                if (!seenNames.Add(tool.Name))
                 {
-                    if (allowedSet == null || Application.Features.Security.ApiKeyPermissionMatrix.IsToolAllowed(allowedSet, tool.Name))
-                    {
-                        tools.Add(tool);
-                    }
+                    continue;
+                }
+
+                if (allowedSet == null || Application.Features.Security.ApiKeyPermissionMatrix.IsToolAllowed(allowedSet, tool.Name))
+                {
+                    tools.Add(tool);
                 }
             }
         }
@@ -115,8 +133,20 @@ public sealed class McpServerEngine
         var toolName = nameProp.GetString() ?? string.Empty;
         var args = root.TryGetProperty("arguments", out var argsProp) ? argsProp : default;
 
-        // O(1) 定位目标工具提供者
+        // O(1) 定位目标工具提供者；未命中时回退查询动态插件 MCP 提供者
         if (!_toolToProviderMap.TryGetValue(toolName, out var provider))
+        {
+            foreach (var dp in _dynamicProviders)
+            {
+                if (await dp.CanHandleAsync(toolName, httpContext.RequestAborted))
+                {
+                    provider = dp;
+                    break;
+                }
+            }
+        }
+
+        if (provider == null)
         {
             return new McpRpcResponse("2.0", request.Id, null, new McpRpcError(-32601, $"Unknown tool: {toolName}"));
         }

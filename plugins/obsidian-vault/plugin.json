@@ -1,0 +1,167 @@
+{
+  "manifestVersion": 3,
+  "id": "obsidian-vault",
+  "name": "Obsidian 笔记库",
+  "category": "Productivity",
+  "version": "0.1.0",
+  "description": "轻量浏览、搜索、编辑与管理服务器上的 Obsidian Vault 文件夹笔记（支持 CodeMirror 6 Live Preview、WikiLink、反向链接、Folder Notes 与平台动态 MCP）",
+  "icon": "🗂️",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "obsidian-vault",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18108,
+    "portEnv": "PORT",
+    "portConflictPolicy": "strict",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "obsidian-vault-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "security": {
+    "allowedCallers": [
+      "mcp",
+      "mcp-bridge",
+      "ui-assistant",
+      "agents-hub",
+      "cloudcli",
+      "dsh",
+      "orca",
+      "paseo"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Obsidian 笔记库",
+    "icon": "🗂️"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/obsidian-vault/main.go",
+    "targetArtifact": "obsidian-vault",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o obsidian-vault ./cmd/obsidian-vault",
+    "fallbackCommand": "go build -o obsidian-vault ./cmd/obsidian-vault",
+    "artifacts": [
+      "obsidian-vault"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go",
+      "ui/**/*"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "obsidian-vault"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "vault-api": {
+        "description": "Obsidian Vault 检索、目录总览与笔记读写服务",
+        "operations": [
+          "listVaults",
+          "folderOverview",
+          "searchNotes",
+          "getNote"
+        ]
+      }
+    },
+    "mcp": {
+      "enabled": true,
+      "endpoint": "/mcp",
+      "transport": "streamable_http",
+      "toolPrefix": "obsidian_",
+      "tools": [
+        { "name": "obsidian_list_vaults", "description": "列出已注册的 Obsidian Vault 笔记库", "riskLevel": "Read" },
+        { "name": "obsidian_list_folder", "description": "查询文件夹仪表盘总览与 Folder Note", "riskLevel": "Read" },
+        { "name": "obsidian_search", "description": "在 Obsidian Vault 中搜索笔记", "riskLevel": "Read" },
+        { "name": "obsidian_read_note", "description": "读取笔记原文、Frontmatter、大纲与双链", "riskLevel": "Read" },
+        { "name": "obsidian_get_links", "description": "查询笔记的正反向链接与断链", "riskLevel": "Read" },
+        { "name": "obsidian_create_note", "description": "新建笔记（不覆盖已有文件）", "riskLevel": "Execute" },
+        { "name": "obsidian_update_note", "description": "安全更新或追加笔记（强制 ETag 或 append）", "riskLevel": "Execute" },
+        { "name": "obsidian_trash_note", "description": "安全删除笔记（移入 .trash/）", "riskLevel": "Dangerous" }
+      ]
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "256Mi",
+      "pids": 50
+    },
+    "requests": {
+      "cpu": "50m",
+      "memory": "24Mi"
+    }
+  }
+}

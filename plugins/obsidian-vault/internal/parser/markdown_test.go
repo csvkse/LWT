@@ -1,0 +1,99 @@
+package parser
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestParseAndRenderObsidianMarkdown(t *testing.T) {
+	raw := `---
+title: 项目总览
+tags:
+  - project
+  - 架构
+aliases: [Overview, 总览]
+---
+
+# 忽略或主标题
+
+%%隐藏注释不应出现%%
+
+这是 ==高亮文本== 和 [[目标笔记|显示名]] 以及 ![[shot.png]] 和 #正文标签。
+
+> [!WARNING] 注意事项
+> 这里有 <script>alert(1)</script> 和 [危险链接](javascript:alert(2))。
+
+` + "```go\n#notATag\n[[notALink]]\n```\n"
+
+	parsed := Parse(raw, "fallback")
+	if parsed.Title != "项目总览" {
+		t.Fatalf("unexpected title: %q", parsed.Title)
+	}
+	if len(parsed.Aliases) != 2 {
+		t.Fatalf("expected 2 aliases, got %v", parsed.Aliases)
+	}
+	tagMap := map[string]bool{}
+	for _, tg := range parsed.Tags {
+		tagMap[tg] = true
+	}
+	if !tagMap["project"] || !tagMap["架构"] || !tagMap["正文标签"] {
+		t.Fatalf("missing expected tags: %v", parsed.Tags)
+	}
+	if tagMap["notATag"] {
+		t.Fatalf("code fence tag leaked into tags: %v", parsed.Tags)
+	}
+	if len(parsed.Links) != 2 {
+		t.Fatalf("expected 2 links (1 embed + 1 wikilink), got %+v", parsed.Links)
+	}
+
+	htmlOut := RenderHTML(raw, RenderOptions{
+		ResolveLink: func(rawTarget string) (string, bool, bool) {
+			return "#note:" + rawTarget, true, false
+		},
+		ResolveAsset: func(rawTarget string) (string, bool) {
+			return "./api/v1/asset?path=" + rawTarget, true
+		},
+	})
+	if strings.Contains(htmlOut, "<script>") {
+		t.Fatalf("raw script tag was not sanitized: %s", htmlOut)
+	}
+	if strings.Contains(htmlOut, "javascript:") {
+		t.Fatalf("javascript: href leaked: %s", htmlOut)
+	}
+	if strings.Contains(htmlOut, "隐藏注释不应出现") {
+		t.Fatalf("obsidian comment leaked: %s", htmlOut)
+	}
+	if !strings.Contains(htmlOut, `obs-highlight`) {
+		t.Fatalf("highlight missing: %s", htmlOut)
+	}
+	if !strings.Contains(htmlOut, `obs-callout-warning`) {
+		t.Fatalf("callout missing: %s", htmlOut)
+	}
+}
+
+func TestSyncTocBlockPreservesManualContent(t *testing.T) {
+	initial := "# 我的文件夹\n\n手写说明保留。\n"
+	once := SyncTocBlock(initial, "- [[a|A]]")
+	if !strings.Contains(once, "手写说明保留。") || !strings.Contains(once, TocStartMarker) {
+		t.Fatalf("unexpected sync output: %s", once)
+	}
+	twice := SyncTocBlock(once, "- [[a|A]]\n- [[b|B]]")
+	if strings.Count(twice, TocStartMarker) != 1 || !strings.Contains(twice, "- [[b|B]]") || !strings.Contains(twice, "手写说明保留。") {
+		t.Fatalf("second sync corrupted content: %s", twice)
+	}
+}
+
+func TestExtractFrontmatterStripsDoubleUtf8Bom(t *testing.T) {
+	raw := "\uFEFF\uFEFF---\ntitle: 项目总览\ntags: [moc, qa]\n---\n\n# 项目总览\n\n## 二级标题\n"
+	fm, body := ExtractFrontmatter(raw)
+	if fm == nil || fm["title"] != "项目总览" {
+		t.Fatalf("expected frontmatter parsed despite BOM, got %+v", fm)
+	}
+	if strings.Contains(body, "tags:") {
+		t.Fatalf("frontmatter leaked into body: %q", body)
+	}
+	parsed := Parse(raw, "fallback")
+	if len(parsed.Headings) != 2 || parsed.Headings[0].Line != 6 || parsed.Headings[1].Line != 8 {
+		t.Fatalf("expected heading lines 6 and 8, got %+v", parsed.Headings)
+	}
+}

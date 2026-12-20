@@ -46,6 +46,8 @@ docs_secret/
 /plugins/acp-http/acp-http.exe
 /plugins/container-ssh/container-ssh
 /plugins/container-ssh/container-ssh.exe
+/plugins/obsidian-vault/obsidian-vault
+/plugins/obsidian-vault/obsidian-vault.exe
 # web-vscode 的运行时数据卷回退目录（config.json / secrets.json / node_modules 等）不得入库
 /plugins/web-vscode/storage/*
 !/plugins/web-vscode/storage/.gitkeep
