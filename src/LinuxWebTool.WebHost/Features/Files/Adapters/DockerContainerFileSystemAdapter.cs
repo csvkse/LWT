@@ -855,29 +855,27 @@ public sealed class DockerContainerFileSystemAdapter(
         }
     }
 
-    private async Task<(bool Ok, string Normalized, string Physical, string RootPrefix, string FullTargetId, IResult? Error)> ResolveRunningProcRootAsync(string rawPath, HttpContext httpContext, CancellationToken ct)
+    private async Task<(bool Ok, int Pid, string Normalized, string Physical, string RootPrefix, string FullTargetId, IResult? Error)> ResolveRunningProcRootAsync(string rawPath, HttpContext httpContext, CancellationToken ct)
     {
         var containerId = ExtractContainerId(httpContext);
         if (string.IsNullOrWhiteSpace(containerId))
-            return (false, "", "", "", "", Results.BadRequest(new MessageResponse("未指定目标 Docker 容器 ID")));
+            return (false, 0, "", "", "", "", Results.BadRequest(new MessageResponse("未指定目标 Docker 容器 ID")));
         if (!TryNormalize(rawPath, out var normalized, out var failure))
-            return (false, "", "", "", "", failure);
+            return (false, 0, "", "", "", "", failure);
         var inspect = await dockerAdapter.InspectContainerAsync(containerId, ct);
         if (inspect == null)
-            return (false, "", "", "", "", Results.NotFound(new MessageResponse($"容器 [{containerId}] 不存在")));
+            return (false, 0, "", "", "", "", Results.NotFound(new MessageResponse($"容器 [{containerId}] 不存在")));
         var rootPrefix = $"/proc/{inspect.Pid}/root";
         if (!inspect.Running || inspect.Pid <= 0 || !OperatingSystem.IsLinux() || !Directory.Exists(rootPrefix))
-            return (false, "", "", "", "", Results.BadRequest(new MessageResponse("目标容器未运行或不支持 /proc/<pid>/root 直通访问")));
-        return (true, normalized, ResolvePhysicalPath(inspect.Pid, normalized), rootPrefix, $"docker:{inspect.Id}", null);
+            return (false, 0, "", "", "", "", Results.BadRequest(new MessageResponse("目标容器未运行或不支持 /proc/<pid>/root 直通访问")));
+        return (true, inspect.Pid, normalized, ResolvePhysicalPath(inspect.Pid, normalized), rootPrefix, $"docker:{inspect.Id}", null);
     }
 
     public async Task<IResult> GetPropertiesAsync(string path, HttpContext httpContext, CancellationToken ct = default)
     {
         var r = await ResolveRunningProcRootAsync(path, httpContext, ct);
         if (!r.Ok) return r.Error!;
-        var inspect = await dockerAdapter.InspectContainerAsync(ExtractContainerId(httpContext), ct);
-        var isReadOnly = inspect is { Running: true, Pid: > 0 } && IsContainerReadOnly(inspect.Pid, r.Normalized);
-        return FilePropertiesService.GetProperties(r.Normalized, r.Physical, r.FullTargetId, r.RootPrefix, isReadOnly);
+        return FilePropertiesService.GetProperties(r.Normalized, r.Physical, r.FullTargetId, r.RootPrefix, IsContainerReadOnly(r.Pid, r.Normalized));
     }
 
     public async Task<IResult> CalcDirectorySizeAsync(FileCalcSizeRequest request, HttpContext httpContext, CancellationToken ct = default)
@@ -896,8 +894,7 @@ public sealed class DockerContainerFileSystemAdapter(
     {
         var r = await ResolveRunningProcRootAsync(request.Path, httpContext, ct);
         if (!r.Ok) return r.Error!;
-        var inspect = await dockerAdapter.InspectContainerAsync(ExtractContainerId(httpContext), ct);
-        if (inspect is { Running: true, Pid: > 0 } && IsContainerReadOnly(inspect.Pid, r.Normalized))
+        if (IsContainerReadOnly(r.Pid, r.Normalized))
             return FileOperationService.MessageError(ReadOnlyMountDetector.ReadOnlyMountMessage, StatusCodes.Status403Forbidden, ReadOnlyMountDetector.ReadOnlyMountCode);
         return FilePropertiesService.SetPermissions(r.Normalized, r.Physical, r.RootPrefix, request);
     }
