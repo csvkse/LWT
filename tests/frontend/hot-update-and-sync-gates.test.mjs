@@ -10,7 +10,9 @@ import {
   isLocalSelfTarget,
   parseEnvFile,
   resolveDotnet10Executable,
+  resolveTargetContainerName,
   resolveTargetEnvFile,
+  validateContainerName,
   verifyActivatedSlot,
 } from '../../scripts/hot-update-bundle.mjs';
 import { compareHashMaps } from '../../scripts/check-wwwroot-sync.mjs';
@@ -100,21 +102,56 @@ test('HOTBUNDLE-04: verifyActivatedSlot 拦截静默回滚，匹配槽位放行'
   );
 });
 
-test('HOTBUNDLE-05: resolveTargetEnvFile 优先规范名 .env.<env>.<node> 并兼容旧名回退', () => {
-  assert.equal(
-    resolveTargetEnvFile('pfd70', { exists: (p) => p.endsWith('env/.env.prodfordev.70') }),
-    'env/.env.prodfordev.70',
-  );
-  assert.equal(
-    resolveTargetEnvFile('pfd70', { exists: (p) => p.endsWith('env/.envprodfordev') }),
-    'env/.envprodfordev',
-  );
-  assert.equal(
-    resolveTargetEnvFile('dev', { exists: (p) => p.endsWith('env/.envdev') }),
-    'env/.envdev',
-  );
-  assert.equal(
-    resolveTargetEnvFile('prod', { exists: (p) => p.endsWith('env/.env.prod.60') }),
-    'env/.env.prod.60',
-  );
+test('HOTBUNDLE-05: resolveTargetEnvFile 严格返回规范名 .env.<env>.<node> 且无历史名兜底', () => {
+  assert.equal(resolveTargetEnvFile('pfd70'), 'env/.env.prodfordev.70');
+  assert.equal(resolveTargetEnvFile('pfd71'), 'env/.env.prodfordev.71');
+  assert.equal(resolveTargetEnvFile('dev'), 'env/.env.dev.70');
+  assert.equal(resolveTargetEnvFile('prod'), 'env/.env.prod.60');
+  assert.equal(resolveTargetEnvFile('unknown'), '');
+});
+
+test('HOTBUNDLE-06: resolveTargetContainerName 防止 dev 误推生产容器并拦截非法容器名', () => {
+  assert.equal(resolveTargetContainerName('dev', { DOCKER_CONTAINER_NAME: 'linuxwebtool' }), 'linuxwebtool-dev');
+  assert.equal(resolveTargetContainerName('dev', { DOCKER_CONTAINER_NAME: 'linuxwebtool-dev' }), 'linuxwebtool-dev');
+  assert.equal(resolveTargetContainerName('pfd71', { DOCKER_CONTAINER_NAME: 'linuxwebtool-prodfordev' }), 'linuxwebtool-prodfordev');
+  assert.equal(resolveTargetContainerName('prod', { DOCKER_CONTAINER_NAME: 'linuxwebtool' }), 'linuxwebtool');
+  assert.equal(resolveTargetContainerName('dev', { DOCKER_CONTAINER_NAME: 'linuxwebtool' }, 'custom-dev'), 'custom-dev');
+  assert.throws(() => validateContainerName('linuxwebtool; rm -rf /'), /非法容器名/);
+});
+
+test('HOTBUNDLE-07: hot-update-bundle 与 deploy-remote.ps1 流式传输、临时目录清理与切链防静默回滚契约', async () => {
+  const deployUrl = new URL('../../scripts/deploy-remote.ps1', import.meta.url);
+  const [hot, deploy] = await Promise.all([
+    readFile(HOT_URL, 'utf8'),
+    readFile(deployUrl, 'utf8'),
+  ]);
+  assert.doesNotMatch(hot, /fs\.readFileSync\(tarPath\)/);
+  assert.match(hot, /streamFileToSsh\(/);
+  assert.match(hot, /withSshKey\(/);
+  assert.match(hot, /rm -rf \$\{remoteStageDir\}/);
+
+  assert.doesNotMatch(deploy, /cmd\s+\/c/i);
+  assert.match(deploy, /-not \$containerName\.EndsWith\("-dev"\)/);
+  assert.match(deploy, /Invoke-SelfUpdateActivateWithRetry/);
+  assert.match(deploy, /Assert-SelfUpdateSlotActive/);
+  assert.match(deploy, /--exclude=node_modules/);
+  assert.match(deploy, /rm -rf \$remoteStageDir/);
+  assert.match(deploy, /Wait-SelfUpdateHealth \$selfUpdateWaitSec/);
+});
+
+test('HOTPLUGIN-01: hot-update-plugin 复用共享 SSH/容器助手、无 bash -c 展开漏洞并修正 dev 容器名', async () => {
+  const pluginScriptUrl = new URL('../../scripts/hot-update-plugin.mjs', import.meta.url);
+  const src = await readFile(pluginScriptUrl, 'utf8');
+  assert.match(src, /resolveTargetContainerName/);
+  assert.match(src, /streamFileToSsh/);
+  assert.match(src, /withSshKey/);
+  assert.doesNotMatch(src, /JSON\.stringify\(remoteCmd\)/);
+  assert.match(src, /预检登录失败/);
+
+  const out = execFileSync('node', [pluginScriptUrl.pathname, '--plugin', 'remote-build', '--target', 'dev', '--dry-run'], {
+    encoding: 'utf8',
+  });
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.container, 'linuxwebtool-dev');
+  assert.equal(parsed.envFile, 'env/.env.dev.70');
 });

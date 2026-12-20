@@ -23,4 +23,4 @@ description: 使用 LWT remote-build 插件与 lwt-rb CLI 在远端主机上洁�
 
 ## 固化验收命令
 - 声明式快检：`pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -Node 71 -Mode AutoOnly -CaseFilter "RB-*"`
-- 全链路 E2E：`node scripts/accept-remote-build-e2e.mjs --env env/.envprodfordev.71 --agent-env env/.env.prodfordev.71.agent`
+- 全链路 E2E：`node scripts/accept-remote-build-e2e.mjs --env env/.env.prodfordev.71 --agent-env env/.env.prodfordev.71.agent`

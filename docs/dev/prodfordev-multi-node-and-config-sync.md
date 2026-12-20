@@ -1,7 +1,7 @@
 # ProdForDev 多节点管理与轻量配置同步指南
 
 > 适用范围：LinuxWebTool `ProdForDev`（Ubuntu 24.04 / glibc 正式开发用 Pro 容器，`Dockerfile.prodfordev`，端口 `5272`）。
-> 凭据安全红线：所有 `env/.envprodfordev*` 文件均由 `.gitignore` 的 `env/` 规则忽略，**严禁提交至 Git**，本文档中所有网络与凭据示例均使用脱敏占位符。
+> 凭据安全红线：所有 `env/.env.prodfordev.*` 文件均由 `.gitignore` 的 `env/` 规则忽略，**严禁提交至 Git**，本文档中所有网络与凭据示例均使用脱敏占位符。
 
 ---
 
@@ -11,13 +11,13 @@
 
 | 节点标识 | 配置文件路径（本地未跟踪） | 说明 |
 | :--- | :--- | :--- |
-| 默认节点（如 `70`） | `env/.envprodfordev` | 不传 `-Node` 或传 `-Node 70` / `-Node default` 时自动匹配 |
-| 扩展节点（如 `71`） | `env/.envprodfordev.71` | 传 `-Node 71` 时自动匹配（新增 `72` 节点只需新建 `env/.envprodfordev.72`） |
-| 全部节点 | `-Node all` | 自动扫描 `env/.envprodfordev` 与所有 `env/.envprodfordev.*`（自动忽略 `.bak`/`.example`/`.tmp`），串行执行并汇总结果 |
+| 默认节点（如 `70`） | `env/.env.prodfordev.70` | 不传 `-Node` 或传 `-Node 70` / `-Node default` 时自动匹配 |
+| 扩展节点（如 `71`） | `env/.env.prodfordev.71` | 传 `-Node 71` 时自动匹配（新增 `72` 节点只需新建 `env/.env.prodfordev.72`） |
+| 全部节点 | `-Node all` | 自动扫描 `env/.env.prodfordev.*`（自动忽略 `.agent`/`.bak`/`.example`/`.tmp`），串行执行并汇总结果 |
 
 ### 快速新增一个 ProdForDev 节点
 
-1. 复制 `env/.envprodfordev` 为 `env/.envprodfordev.<nodeId>`（例如 `env/.envprodfordev.71`）。
+1. 复制 `env/.env.prodfordev.70` 为 `env/.env.prodfordev.<nodeId>`（例如 `env/.env.prodfordev.71`）。
 2. 将文件中的 `DEPLOY_HOST` 与 `WEB_BASE_URL` 修改为新节点 IP（如 `<TARGET_IP>`），按需调整 `DEPLOY_PORT` / `DEPLOY_SSH_KEY` / `WEB_ADMIN_PASSWORD`。
 3. 先做只读连通性检查，再执行首次部署：
    ```powershell

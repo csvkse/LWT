@@ -12,12 +12,24 @@
  *   node scripts/hot-update-plugin.mjs --plugin notify-center --local --dry-run
  *   node scripts/hot-update-plugin.mjs --plugin notify-center --local --build
  *   node scripts/hot-update-plugin.mjs --plugin notify-center --local --port 5270
+ *   node scripts/hot-update-plugin.mjs --plugin remote-build --target pfd71 --dry-run
+ *   node scripts/hot-update-plugin.mjs --plugin remote-build --target pfd71 --build
+ *   node scripts/hot-update-plugin.mjs --plugin remote-build --env env/.env.prodfordev.71
  */
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  parseEnvFile,
+  resolveTargetBaseUrl,
+  resolveTargetContainerName,
+  resolveTargetEnvFile,
+  streamFileToSsh,
+  withSshKey,
+} from './hot-update-bundle.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -25,6 +37,9 @@ function parseArgs(argv) {
   const opts = {
     plugin: '',
     local: false,
+    target: '',
+    envFile: '',
+    container: '',
     build: false,
     dryRun: false,
     port: 5270,
@@ -36,6 +51,9 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--plugin' && argv[i + 1]) opts.plugin = argv[++i].trim();
     else if (a === '--local') opts.local = true;
+    else if (a === '--target' && argv[i + 1]) opts.target = argv[++i].trim();
+    else if (a === '--env' && argv[i + 1]) opts.envFile = argv[++i].trim();
+    else if (a === '--container' && argv[i + 1]) opts.container = argv[++i].trim();
     else if (a === '--build') opts.build = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--port' && argv[i + 1]) opts.port = Number(argv[++i]);
@@ -43,7 +61,142 @@ function parseArgs(argv) {
     else if (a === '--help' || a === '-h') opts.help = true;
     else throw new Error(`未知参数: ${a}`);
   }
+  if (!Number.isInteger(opts.port) || opts.port <= 0 || opts.port > 65535) {
+    throw new Error(`非法端口: ${opts.port}`);
+  }
   return opts;
+}
+
+async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
+  const envRel = opts.envFile || resolveTargetEnvFile(opts.target);
+  if (!envRel) throw new Error('远端模式必须指定 --target pfd70|pfd71|dev|prod 或 --env <path>');
+  const envAbs = path.resolve(REPO_ROOT, envRel);
+  if (!fs.existsSync(envAbs)) throw new Error(`环境文件不存在: ${envAbs}`);
+  const env = parseEnvFile(fs.readFileSync(envAbs, 'utf8'));
+  const baseUrl = resolveTargetBaseUrl(env);
+  const containerName = resolveTargetContainerName(opts.target, env, opts.container);
+  if (!env._PRIVATE_KEY || !env.DEPLOY_HOST) throw new Error(`${envRel} 缺少 DEPLOY_HOST 或 SSH 私钥`);
+
+  const expectedHash = hasBin ? sha256File(binPath) : '';
+  if (opts.dryRun) {
+    console.log(JSON.stringify({
+      mode: 'remote-dry-run',
+      plugin: opts.plugin,
+      target: opts.target || null,
+      envFile: envRel,
+      apiBase: baseUrl,
+      container: containerName,
+      srcDir,
+      hasBinary: hasBin,
+      localSha256: expectedHash || null,
+      healthPath: manifest?.probes?.liveness?.path || '/health',
+      servicePort: manifest?.network?.port || null,
+    }, null, 2));
+    return;
+  }
+
+  // 变更远端容器前先预检登录凭据，避免上传后才失败
+  const adminPassword = env.WEB_ADMIN_PASSWORD || '';
+  if (!adminPassword) throw new Error(`${envRel} 缺少 WEB_ADMIN_PASSWORD`);
+
+  const loginRes = await fetch(`${baseUrl}/api/Auth/Login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: env.WEB_ADMIN_USER || 'admin', password: adminPassword }),
+  });
+  if (!loginRes.ok) throw new Error(`预检登录失败: HTTP ${loginRes.status}`);
+  const { token } = await loginRes.json();
+  if (!token) throw new Error('预检登录未返回 token');
+
+  const pluginDir = `/app/data/plugins/${opts.plugin}`;
+  const pidFile = `${pluginDir}/.runtime/process.pid`;
+  const port = String(env.DEPLOY_PORT || '22');
+  const dest = `${env.DEPLOY_USER || 'root'}@${env.DEPLOY_HOST}`;
+
+  const { oldPid, newPid, remoteHash, probeStatus, endpoint } = await withSshKey(env, async (kp) => {
+    const sshArgs = ['-i', kp, '-p', port, '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', dest];
+    const sshRun = (remoteCmd, inputPath = '') => {
+      const r = inputPath
+        ? streamFileToSsh(inputPath, sshArgs, remoteCmd, { stdout: 'pipe', stderr: 'pipe', encoding: 'utf8' })
+        : spawnSync('ssh', [...sshArgs, remoteCmd], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      if (r.error || r.status !== 0) {
+        throw new Error(`SSH 热更命令失败 (${r.status}): ${r.stderr || r.stdout || r.error?.message || ''}`);
+      }
+      return r.stdout || '';
+    };
+
+    const readRemotePid = () => sshRun(`docker exec ${containerName} sh -c 'cat ${pidFile} 2>/dev/null || true'`).replace(/\D+/g, '');
+    const prevPid = readRemotePid();
+    console.log(`==> 远端热更新 ${containerName}:${pluginDir} (oldPid=${prevPid || '未运行'})`);
+
+    if (hasBin) {
+      const dst = `${pluginDir}/${opts.plugin}`;
+      sshRun(`docker exec -i ${containerName} sh -c 'mkdir -p ${pluginDir} && cat > ${dst}.hot && chmod +x ${dst}.hot && mv -f ${dst}.hot ${dst}'`, binPath);
+      console.log('    synced binary (atomic inode swap)');
+    }
+    const manifestPath = path.join(srcDir, 'plugin.json');
+    if (fs.existsSync(manifestPath)) {
+      sshRun(`docker exec -i ${containerName} sh -c 'mkdir -p ${pluginDir} && cat > ${pluginDir}/plugin.json.hot && mv -f ${pluginDir}/plugin.json.hot ${pluginDir}/plugin.json'`, manifestPath);
+      console.log('    synced plugin.json');
+    }
+    const uiDir = path.join(srcDir, 'ui');
+    if (fs.existsSync(uiDir)) {
+      const uiTar = path.join(os.tmpdir(), `lwt-plug-ui-${process.pid}-${Date.now()}.tar.gz`);
+      try {
+        const tarRes = spawnSync('tar', ['-czf', uiTar, '-C', uiDir, '.'], { stdio: 'inherit' });
+        if (tarRes.status !== 0) throw new Error('打包 ui/ 失败');
+        sshRun(`docker exec -i ${containerName} sh -c 'mkdir -p ${pluginDir}/ui && tar -xzf - -C ${pluginDir}/ui'`, uiTar);
+        console.log('    synced ui/ directory');
+      } finally {
+        fs.rmSync(uiTar, { force: true });
+      }
+    }
+
+    const action = prevPid ? 'Restart' : 'Start';
+    const rstRes = await fetch(`${baseUrl}/api/Plugins/${encodeURIComponent(opts.plugin)}/${action}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const rstText = await rstRes.text();
+    if (!rstRes.ok) throw new Error(`${action} 失败: HTTP ${rstRes.status} ${rstText}`);
+    console.log(`    API ${action} HTTP ${rstRes.status}: ${rstText}`);
+
+    let switchedPid = '';
+    for (let i = 0; i < 20; i++) {
+      await sleep(500);
+      const cur = readRemotePid();
+      if (cur && cur !== prevPid) {
+        switchedPid = cur;
+        break;
+      }
+    }
+
+    let actualHash = '';
+    if (hasBin) {
+      const rawHash = sshRun(`docker exec ${containerName} sha256sum ${pluginDir}/${opts.plugin} 2>/dev/null || true`);
+      actualHash = (rawHash.match(/[0-9a-fA-F]{64}/) || [''])[0].toLowerCase();
+      if (actualHash !== expectedHash) {
+        throw new Error(`远端运行时二进制 SHA256 不匹配: expected=${expectedHash}, actual=${actualHash || '空'}`);
+      }
+    }
+
+    let healthCode = '';
+    const probePort = manifest?.network?.port;
+    const probePath = manifest?.probes?.liveness?.path || '/health';
+    if (probePort) {
+      healthCode = sshRun(`docker exec ${containerName} curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${Number(probePort)}${probePath} 2>/dev/null || true`).replace(/\D+/g, '');
+    }
+
+    return { oldPid: prevPid, newPid: switchedPid, remoteHash: actualHash, probeStatus: healthCode, endpoint: action };
+  });
+
+  console.log(`    PID (${endpoint}): ${oldPid || 'none'} -> ${newPid || '未检测到切换'}`);
+  if (remoteHash) console.log(`    SHA256 校验通过: ${remoteHash}`);
+  if (probeStatus) {
+    console.log(`    容器内健康探活 -> HTTP ${probeStatus}`);
+    if (probeStatus !== '200') throw new Error(`远端插件健康探活失败: HTTP ${probeStatus}`);
+  }
+  console.log(`✅ 远端插件热更新完成 (${containerName}, plugin=${opts.plugin}, 零容器停机)`);
 }
 
 function sha256File(filePath) {
@@ -89,14 +242,15 @@ async function sleep(ms) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help || !opts.plugin) {
-    console.log('用法: node scripts/hot-update-plugin.mjs --plugin <id> --local [--build] [--dry-run] [--port 5270]');
+    console.log('用法: node scripts/hot-update-plugin.mjs --plugin <id> (--local | --target pfd70|pfd71|dev|prod | --env <path>) [--container <name>] [--build] [--dry-run] [--port 5270]');
     process.exit(opts.help ? 0 : 1);
   }
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(opts.plugin)) {
     throw new Error(`非法插件 ID: ${opts.plugin}`);
   }
-  if (!opts.local) {
-    throw new Error('当前跨平台脚本默认支持容器内 --local 模式；远程 SSH 热更新请使用 scripts/deploy-remote.ps1 -HotUpdatePlugin <id>');
+  const isRemote = !opts.local && Boolean(opts.target || opts.envFile);
+  if (!opts.local && !isRemote) {
+    throw new Error('请指定 --local 或远端目标 (--target pfd70|pfd71|dev|prod / --env <path>)');
   }
 
   const srcDir = path.join(REPO_ROOT, 'plugins', opts.plugin);
@@ -105,12 +259,36 @@ async function main() {
   const binPath = path.join(srcDir, opts.plugin);
   const cmdDir = path.join(srcDir, 'cmd', opts.plugin);
   const hasGoBuild = fs.existsSync(path.join(srcDir, 'go.mod')) && fs.existsSync(cmdDir);
+  const manifestPath = path.join(srcDir, 'plugin.json');
+  const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {};
+
+  if (isRemote) {
+    if (opts.dryRun) {
+      await runRemoteHotUpdate(opts, srcDir, binPath, fs.existsSync(binPath), manifest);
+      return;
+    }
+    if (opts.build && hasGoBuild) {
+      console.log(`==> 构建静态 Linux 二进制: plugins/${opts.plugin}/${opts.plugin}`);
+      const tmpBin = `${binPath}.build.${process.pid}`;
+      const res = spawnSync('go', ['build', '-trimpath', '-ldflags=-s -w', '-o', tmpBin, `./cmd/${opts.plugin}`], {
+        cwd: srcDir,
+        stdio: 'inherit',
+        env: { ...process.env, CGO_ENABLED: '0', GOOS: 'linux', GOARCH: 'amd64' },
+      });
+      if (res.error || res.status !== 0) {
+        try { fs.rmSync(tmpBin, { force: true }); } catch {}
+        throw new Error(`go build 失败 (status=${res.status})`);
+      }
+      fs.chmodSync(tmpBin, 0o755);
+      fs.renameSync(tmpBin, binPath);
+    }
+    await runRemoteHotUpdate(opts, srcDir, binPath, fs.existsSync(binPath), manifest);
+    return;
+  }
 
   const appDir = path.join(opts.appPluginsRoot, opts.plugin);
   const dataDir = path.join(opts.dataPluginsRoot, opts.plugin);
   const pidFile = path.join(dataDir, '.runtime', 'process.pid');
-  const manifestPath = path.join(srcDir, 'plugin.json');
-  const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {};
   const oldPid = readPid(pidFile);
 
   if (opts.dryRun) {

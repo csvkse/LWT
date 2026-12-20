@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 
 function loadEnvDev() {
-  const envPath = path.resolve('env/.envdev');
+  const envPath = path.resolve('env/.env.dev.70');
   if (fs.existsSync(envPath)) {
     const lines = fs.readFileSync(envPath, 'utf-8').split('\n');
     for (const line of lines) {
@@ -23,7 +23,7 @@ loadEnvDev();
 const username = process.env.SMOKE_USERNAME || process.env.WEB_ADMIN_USER || 'admin';
 const password = process.env.SMOKE_PASSWORD || process.env.WEB_ADMIN_PASSWORD;
 if (!password) {
-  throw new Error('未提供登录密码：请配置环境变量 SMOKE_PASSWORD 或在 env/.envdev 中配置 WEB_ADMIN_PASSWORD');
+  throw new Error('未提供登录密码：请配置环境变量 SMOKE_PASSWORD 或在 env/.env.dev.70 中配置 WEB_ADMIN_PASSWORD');
 }
 
 const baseUrl = process.env.BASE_URL || 'http://10.126.1.70:5271';

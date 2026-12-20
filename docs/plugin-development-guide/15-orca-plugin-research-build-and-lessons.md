@@ -156,7 +156,7 @@ plugins/orca/
    - 注意：`orca-ide terminal` 后续命令使用创建响应里的 `terminal.handle`（`term_...`）。
 
 4. **真机 Chromium（CDP）渲染与零报错验收**：
-   - 先用 `Network.setCookie` 写入 `lwt_token`（注意用目标环境 `env/.envprodfordev*` 读取）；
+   - 先用 `Network.setCookie` 写入 `lwt_token`（注意用目标环境 `env/.env.prodfordev.*` 读取）；
    - 打开 `http://<HOST>:<PORT>/plugins/orca/web/web-index.html#pairing=...`；
    - 校验：`Console error == 0`、`Runtime.exceptionThrown == 0`、`HTTP >= 400 == 0`、`WS 101` 收到实包帧、侧栏 `Loading workspaces…` 在 5s 内收敛、截图留证并关闭测试 tab。
 
@@ -177,7 +177,7 @@ test "$BEFORE" = "$AFTER" && echo "PROVEN_ZERO_LIVE_MUTATION=OK"
 ### 4.3 远程脚本防坑技巧
 - SSH 嵌套 `docker exec` 执行多行脚本时，优先用 `shlex.quote(inner)` 或直接 `docker exec -i <container> python3 -` 通过 stdin 传脚本，避免引号/换行被转义破坏。
 - `pkill -f "pattern"` 易误杀自身 `bash -lc` 命令，必须写成 `pkill -f "[p]attern"`。
-- `env/.envprodfordev*` 含多行 SSH 私钥时，解析器需支持 `BEGIN ... PRIVATE KEY` 到 `END ... PRIVATE KEY` 多行块并临时落盘 `0600` 文件、用完立即 `unlink`。
+- `env/.env.prodfordev.*` 含多行 SSH 私钥时，解析器需支持 `BEGIN ... PRIVATE KEY` 到 `END ... PRIVATE KEY` 多行块并临时落盘 `0600` 文件、用完立即 `unlink`。
 - 在 **Paseo `agy` 会话内**运行单测时，Shell 会继承 `LWT_INGRESS_PREFIX=/plugins/paseo` 与 `LWT_VOLUMES_ROOT=/app/data/plugins_data/volumes`，因此任何测试都必须显式隔离这两个环境变量。
 
 ---

@@ -57,6 +57,6 @@ node scripts/verify-fast.mjs --go-only --strict-embed
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -Node 71 -Mode AutoOnly -CaseFilter "RB-*"
 
 # 全链路 E2E 验收（含 API Key 越权负例、direct_tar 原子替换、git_patch、git_remote 失败分类、gc 清洗、Docker 取消回收）
-node scripts/accept-remote-build-e2e.mjs --env env/.envprodfordev.71 --agent-env env/.env.prodfordev.71.agent --dry-run
-node scripts/accept-remote-build-e2e.mjs --env env/.envprodfordev.71 --agent-env env/.env.prodfordev.71.agent
+node scripts/accept-remote-build-e2e.mjs --env env/.env.prodfordev.71 --agent-env env/.env.prodfordev.71.agent --dry-run
+node scripts/accept-remote-build-e2e.mjs --env env/.env.prodfordev.71 --agent-env env/.env.prodfordev.71.agent
 ```

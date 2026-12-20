@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { rotateModes, requestTimelineEntry, failedRequestTotal, sanitizeProxyStatus, originToken, resourceToken, navigationMetrics, finalizeRequestCounts } from './proxy-multitab-diagnostics.mjs';
 
 function loadEnvDev() {
-  const envPath = path.resolve('env/.envdev');
+  const envPath = path.resolve('env/.env.dev.70');
   if (!fs.existsSync(envPath)) return;
   for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
     const match = line.match(/^\s*([A-Za-z0-9_]+)=(.*)$/);

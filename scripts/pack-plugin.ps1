@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
     [string]$PluginId,
@@ -6,7 +6,7 @@ param(
     [string]$OutDir = "dist",
     [switch]$SkipBuild,
     [string]$ImportTo = "",
-    [string]$EnvFile = "env/.envdev"
+    [string]$EnvFile = "env/.env.dev.70"
 )
 
 $ErrorActionPreference = "Stop"

@@ -37,8 +37,8 @@ $envDir = Join-Path $repoRoot "env"
 
 function Resolve-ProdForDevEnvFile([string]$nodeId) {
     $req = $nodeId.Trim()
-    $defaultFile = Join-Path $envDir ".envprodfordev"
-    $candidate = Join-Path $envDir ".envprodfordev.$req"
+    $defaultFile = Join-Path $envDir ".env.prodfordev.70"
+    $candidate = Join-Path $envDir ".env.prodfordev.$req"
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         return (Resolve-Path -LiteralPath $candidate).Path
     }
@@ -51,7 +51,7 @@ function Resolve-ProdForDevEnvFile([string]$nodeId) {
             return (Resolve-Path -LiteralPath $defaultFile).Path
         }
     }
-    throw "ProdForDev node '$req' config not found (expected env/.envprodfordev.$req or matching env/.envprodfordev)."
+    throw "ProdForDev node '$req' config not found (expected env/.env.prodfordev.$req)."
 }
 
 function Parse-EnvFile([string]$path) {

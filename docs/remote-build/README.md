@@ -39,7 +39,7 @@ flowchart LR
 | 部署/运维全权限 | `.env.dev.70`、`.env.prod.60`、`.env.prodfordev.70`、`.env.prodfordev.71` | `DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_SSH_KEY`、`WEB_ADMIN_USER`、`WEB_ADMIN_PASSWORD` |
 | **最小权限 Agent** | `.env.prodfordev.71.agent`、`.env.prodfordev.70.agent`、`.env.dev.70.agent` | **仅 `LWT_URL` 与 `LWT_API_KEY`** |
 
-> 解析器（`scripts/hot-update-bundle.mjs`、`scripts/deploy-remote.ps1`、`scripts/accept-live.ps1`）采用**规范名优先、历史名兜底**（兼容 `.envdev` / `.envprod` / `.envprodfordev` / `.envprodfordev.71`），且自动排除 `*.agent`。
+> 解析器（`scripts/hot-update-bundle.mjs`、`scripts/hot-update-plugin.mjs`、`scripts/deploy-remote.ps1`、`scripts/accept-live.ps1`、`scripts/sync-prodfordev-config.ps1`）**仅识别规范命名** `.env.<env>.<node>`（已移除历史旧名兼容），且自动排除 `*.agent`。
 
 ### 3.2 Agent env 文件模板
 
@@ -171,11 +171,14 @@ LWT_API_KEY=lwt_xxx
 }
 ```
 
-### 6.2 远端优先入口与 Agent Hook 阻断
+### 6.2 远端优先入口、能力标签匹配与 Agent Hook 阻断
+
+> **平台/架构/环境元数据不写入 `env/`**：遵循 K8s Node Labels / GitHub Actions runner labels 惯例，`env/` 只存连接与凭据；`remote-build` 的 `probe` 自动实时探测 `os`、`osId`（`debian`/`ubuntu`/`alpine`）、`arch`、`libc`（`glibc`/`musl`）、`androidSdk` 与 `docker`；`scripts/remote-build-nodes.json` 的 `tags` 声明路由偏好，运行时由 `build-remote-first.mjs --require` 做**标签筛选 + 实测二次校验**（防陈旧标签误派发）。
 
 复用本仓三个零依赖文件即可在其他项目启用相同硬门禁：
 1. `scripts/build-remote-first.mjs`：按优先级探测健康节点 → 调 `lwt-rb build`；全不可用返回退出码 **`3`**（即使传 `--allow-local` 但未提供 `--local-reason` 仍拦截）。
    - 探测：`node scripts/build-remote-first.mjs --check-only`
+   - 按目标环境筛选：`node scripts/build-remote-first.mjs --check-only --require linux,amd64,glibc,docker`（自动归一化 `x86_64↔amd64`、`aarch64↔arm64`、`macos↔darwin`）
    - 临时调整顺序：`LWT_REMOTE_BUILD_PRIORITY=secondary,primary node scripts/build-remote-first.mjs`
 2. `scripts/check-remote-build-guard.cjs`：拦截直接及链式（如 `echo ok && go build`）本地 `dotnet build/publish/pack/msbuild`、`go build/install`、`docker build/buildx build/compose build`（放行 `dotnet test`、`go test`、`go vet`、`ssh`、`lwt-rb`、`CI=true`、`GITHUB_ACTIONS=true`、`LWT_REMOTE_BUILD_WORKER=1`）。
 3. `.claude/settings.json`：
@@ -240,7 +243,7 @@ docker buildx build --load --iidfile "$LWT_DOCKER_IMAGE_ID_FILE" -t my-app:build
 | 策略与阻断单测 | `node --test tests/frontend/remote-build-policy.test.mjs` | `RBF-01`~`RBF-06`（优先级、Fail-Closed 退出码 `3`、故障转移、零秘密、链式绕过拦截、Hook 退出码 `2`） |
 | Go 插件与启动器单测 | `node scripts/verify-fast.mjs --go-only --strict-embed` | `plugins/remote-build` 与 `tools/lwt-launcher` 全部单测（CI 自动带 `--go-race`） |
 | 声明式在线快检 | `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -Node 71 -Mode AutoOnly -CaseFilter "RB-*"` | `RB-01`~`RB-04`（健康/能力、UI、预演/负例 `400`/`403`、13 个 MCP 工具） |
-| 全链路 E2E 验收 | `node scripts/accept-remote-build-e2e.mjs --env env/.envprodfordev.71 --agent-env env/.env.prodfordev.71.agent` | 21 项实测（越权 `403`、`probe`、非法 `--mode`、非 Git 拦截、`direct_tar` 两轮原子替换、`pin/unpin` 显式布尔、`git_patch`、`git_remote` 失败分类、`gc` 清洗 OSC 133、Docker 取消回收、根目录洁净） |
+| 全链路 E2E 验收 | `node scripts/accept-remote-build-e2e.mjs --env env/.env.prodfordev.71 --agent-env env/.env.prodfordev.71.agent` | 21 项实测（越权 `403`、`probe`、非法 `--mode`、非 Git 拦截、`direct_tar` 两轮原子替换、`pin/unpin` 显式布尔、`git_patch`、`git_remote` 失败分类、`gc` 清洗 OSC 133、Docker 取消回收、根目录洁净） |
 | 凭据安全门禁 | `node .githooks/security-gate.cjs --full` | 全仓零敏感信息泄露（占位符统一使用 `lwt_xxx`） |
 
 ---

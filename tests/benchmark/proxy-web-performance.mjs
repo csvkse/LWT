@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 function loadEnvDev() {
-  const envPath = path.resolve('env/.envdev');
+  const envPath = path.resolve('env/.env.dev.70');
   if (fs.existsSync(envPath)) {
     const lines = fs.readFileSync(envPath, 'utf-8').split('\n');
     for (const line of lines) {

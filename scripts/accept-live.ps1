@@ -67,32 +67,24 @@ if ($DryRun) {
     exit 0
 }
 
-# --- Load env/.env.<env>.<node> (fallback to legacy env/.envdev, env/.envprod, env/.envprodfordev[.<Node>]) ---
+# --- Load canonical env/.env.<env>.<node> ---
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
     if ($Target -eq 'ProdForDev' -and -not [string]::IsNullOrWhiteSpace($Node)) {
         $reqNode = $Node.Trim()
-        $canonicalPfd = Join-Path $repo "env/.env.prodfordev.70"
-        $legacyPfd = Join-Path $repo "env/.envprodfordev"
-        $defaultPfd = if (Test-Path -LiteralPath $canonicalPfd -PathType Leaf) { $canonicalPfd } else { $legacyPfd }
-        $canonicalNode = Join-Path $repo "env/.env.prodfordev.$reqNode"
-        $legacyNode = Join-Path $repo "env/.envprodfordev.$reqNode"
-        if (Test-Path -LiteralPath $canonicalNode -PathType Leaf) {
-            $EnvFile = $canonicalNode
-        } elseif (Test-Path -LiteralPath $legacyNode -PathType Leaf) {
-            $EnvFile = $legacyNode
+        $defaultPfd = Join-Path $repo "env/.env.prodfordev.70"
+        $candidate = Join-Path $repo "env/.env.prodfordev.$reqNode"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $EnvFile = $candidate
         } elseif (($reqNode -ieq 'default') -and (Test-Path -LiteralPath $defaultPfd -PathType Leaf)) {
             $EnvFile = $defaultPfd
         } elseif ((Test-Path -LiteralPath $defaultPfd -PathType Leaf) -and ((Get-Content -LiteralPath $defaultPfd -Raw -Encoding UTF8) -match "(?m)^DEPLOY_HOST=.*\.$([regex]::Escape($reqNode))\s*$")) {
             $EnvFile = $defaultPfd
         } else {
-            throw "Missing ProdForDev node config file: $canonicalNode (or legacy $legacyNode)"
+            throw "Missing ProdForDev node config file: $candidate"
         }
     } else {
-        $canonicalName = if ($Target -eq 'Dev') { '.env.dev.70' } elseif ($Target -eq 'ProdForDev') { '.env.prodfordev.70' } else { '.env.prod.60' }
-        $legacyName = if ($Target -eq 'Dev') { '.envdev' } elseif ($Target -eq 'ProdForDev') { '.envprodfordev' } else { '.envprod' }
-        $canonicalPath = Join-Path $repo "env/$canonicalName"
-        $legacyPath = Join-Path $repo "env/$legacyName"
-        $EnvFile = if (Test-Path -LiteralPath $canonicalPath -PathType Leaf) { $canonicalPath } else { $legacyPath }
+        $envName = if ($Target -eq 'Dev') { '.env.dev.70' } elseif ($Target -eq 'ProdForDev') { '.env.prodfordev.70' } else { '.env.prod.60' }
+        $EnvFile = Join-Path $repo "env/$envName"
     }
 }
 if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {

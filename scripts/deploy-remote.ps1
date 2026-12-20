@@ -94,23 +94,18 @@ if ($ProdForDev) {
 if (-not $EnvFile) {
     if ($ProdForDev) {
         $envDir = Join-Path $PSScriptRoot "../env"
-        $canonicalPfdDefault = Join-Path $envDir ".env.prodfordev.70"
-        $legacyPfdDefault = Join-Path $envDir ".envprodfordev"
-        $defaultProdForDevEnv = if (Test-Path $canonicalPfdDefault) { $canonicalPfdDefault } else { $legacyPfdDefault }
+        $defaultProdForDevEnv = Join-Path $envDir ".env.prodfordev.70"
         $discoveredEnvFiles = @()
         $seenLabels = @{}
         if (Test-Path $defaultProdForDevEnv) {
             $discoveredEnvFiles += [PSCustomObject]@{ Label = "default"; Path = (Resolve-Path $defaultProdForDevEnv).Path }
             $seenLabels["default"] = $true
         }
-        $extraNodeFiles = @()
-        $extraNodeFiles += Get-ChildItem -Path $envDir -Filter ".env.prodfordev.*" -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch '\.(agent|bak|backup|example|sample|tmp)$' -and $_.Name -ne ".env.prodfordev.70" }
-        $extraNodeFiles += Get-ChildItem -Path $envDir -Filter ".envprodfordev.*" -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name.Length -gt ".envprodfordev.".Length -and $_.Name -notmatch '\.(agent|bak|backup|example|sample|tmp)$' }
-        foreach ($nf in ($extraNodeFiles | Sort-Object Name)) {
-            $prefix = if ($nf.Name -like ".env.prodfordev.*") { ".env.prodfordev." } else { ".envprodfordev." }
-            $nodeSuffixName = $nf.Name.Substring($prefix.Length)
+        $extraNodeFiles = Get-ChildItem -Path $envDir -Filter ".env.prodfordev.*" -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '\.(agent|bak|backup|example|sample|tmp)$' -and $_.Name -ne ".env.prodfordev.70" } |
+            Sort-Object Name
+        foreach ($nf in $extraNodeFiles) {
+            $nodeSuffixName = $nf.Name.Substring(".env.prodfordev.".Length)
             if (-not [string]::IsNullOrWhiteSpace($nodeSuffixName) -and -not $seenLabels.ContainsKey($nodeSuffixName)) {
                 $discoveredEnvFiles += [PSCustomObject]@{ Label = $nodeSuffixName; Path = $nf.FullName }
                 $seenLabels[$nodeSuffixName] = $true
@@ -121,7 +116,7 @@ if (-not $EnvFile) {
             $reqNode = $Node.Trim()
             if ($reqNode -ieq "all") {
                 if ($discoveredEnvFiles.Count -eq 0) {
-                    throw "'-Node all' requested, but no env/.envprodfordev* files found in $envDir."
+                    throw "'-Node all' requested, but no env/.env.prodfordev.* files found in $envDir."
                 }
                 Write-Step "Multi-node fan-out enabled for ProdForDev ($($discoveredEnvFiles.Count) node(s): $(($discoveredEnvFiles | ForEach-Object { $_.Label }) -join ', '))"
                 $nodeResults = @()
@@ -159,12 +154,9 @@ if (-not $EnvFile) {
                 return
             }
 
-            $canonicalNodeFile = Join-Path $envDir ".env.prodfordev.$reqNode"
-            $legacyNodeFile = Join-Path $envDir ".envprodfordev.$reqNode"
-            if (Test-Path $canonicalNodeFile) {
-                $EnvFile = $canonicalNodeFile
-            } elseif (Test-Path $legacyNodeFile) {
-                $EnvFile = $legacyNodeFile
+            $candidateNodeFile = Join-Path $envDir ".env.prodfordev.$reqNode"
+            if (Test-Path $candidateNodeFile) {
+                $EnvFile = $candidateNodeFile
             } elseif (($reqNode -ieq "default") -and (Test-Path $defaultProdForDevEnv)) {
                 $EnvFile = $defaultProdForDevEnv
             } elseif (Test-Path $defaultProdForDevEnv) {
@@ -176,24 +168,21 @@ if (-not $EnvFile) {
             if (-not $EnvFile) {
                 $availLabels = @($discoveredEnvFiles | ForEach-Object { $_.Label })
                 $availText = if ($availLabels.Count -gt 0) { " Available: $($availLabels -join ', ')." } else { "" }
-                throw "ProdForDev node '$reqNode' config not found (expected env/.env.prodfordev.$reqNode or legacy env/.envprodfordev.$reqNode).$availText"
+                throw "ProdForDev node '$reqNode' config not found (expected env/.env.prodfordev.$reqNode).$availText"
             }
         } else {
-            $canonicalDev = Join-Path $PSScriptRoot "../env/.env.dev.70"
-            $legacyDev = Join-Path $PSScriptRoot "../env/.envdev"
-            $EnvFile = if (Test-Path $defaultProdForDevEnv) { $defaultProdForDevEnv } elseif (Test-Path $canonicalDev) { $canonicalDev } else { $legacyDev }
+            $EnvFile = if (Test-Path $defaultProdForDevEnv) { $defaultProdForDevEnv } else { Join-Path $PSScriptRoot "../env/.env.dev.70" }
         }
     } else {
-        $canonicalPath = Join-Path $PSScriptRoot (if ($Mode -eq 'Dev') { "../env/.env.dev.70" } else { "../env/.env.prod.60" })
-        $legacyPath = Join-Path $PSScriptRoot (if ($Mode -eq 'Dev') { "../env/.envdev" } else { "../env/.envprod" })
-        $EnvFile = if (Test-Path $canonicalPath) { $canonicalPath } else { $legacyPath }
+        $configName = if ($Mode -eq 'Dev') { '.env.dev.70' } else { '.env.prod.60' }
+        $EnvFile = Join-Path $PSScriptRoot "../env/$configName"
     }
 }
 
 # 1. Verify config file exists
 $resolvedEnvPath = Resolve-Path -Path $EnvFile -ErrorAction SilentlyContinue
 if (-not $resolvedEnvPath -or -not (Test-Path $resolvedEnvPath)) {
-    throw "Env config not found: $EnvFile. Please ensure env/.envdev exists."
+    throw "Env config not found: $EnvFile. Expected canonical env/.env.<env>.<node> naming."
 }
 
 Write-Step "Loading deployment config ($Mode mode) from $EnvFile..."
@@ -240,7 +229,7 @@ foreach ($line in $lines) {
 
 $activeNode = if (-not [string]::IsNullOrWhiteSpace($Node)) {
     $Node.Trim()
-} elseif ($ProdForDev -and (Split-Path -Leaf $resolvedEnvPath) -match '^\.env\.?prodfordev\.(.+)$') {
+} elseif ($ProdForDev -and (Split-Path -Leaf $resolvedEnvPath) -match '^\.env\.prodfordev\.(.+)$') {
     $matches[1]
 } else {
     ""
@@ -261,7 +250,9 @@ if (-not $deployHost) {
 
 # Mode-specific adjustments (Adapter Pattern)
 if ($Mode -eq "Dev") {
-    $containerName = "${containerName}-dev"
+    if (-not $containerName.EndsWith("-dev")) {
+        $containerName = "${containerName}-dev"
+    }
     $devPort = "5271"
     $devImage = "lwt:dev"
     $devWorkdir = "/opt/lwt-dev"
@@ -606,8 +597,38 @@ try {
             $proxyEnvs += "-e NO_PROXY=$noProxyVal -e no_proxy=$noProxyVal"
         }
         $proxyEnvStr = if ($proxyEnvs.Count -gt 0) { " $($proxyEnvs -join ' ')" } else { '' }
-        return "docker run -d --pull=never --name $containerName $labels --restart $RestartPolicy --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun $network -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost}$proxyEnvStr -v /var/run/docker.sock:/var/run/docker.sock -v ${dataVolume}:/app/data $assets $($hostVolumes -join ' ')$extraMountStr -v /usr/local/bin:/usr/local/bin:ro $image"
+        $healthTimeoutSec = if ($Mode -eq 'Dev' -or $ProdForDev) { 90 } else { 45 }
+        return "docker run -d --pull=never --name $containerName $labels --restart $RestartPolicy --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun $network -e LWT_HEALTH_TIMEOUT_SEC=${healthTimeoutSec} -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost}$proxyEnvStr -v /var/run/docker.sock:/var/run/docker.sock -v ${dataVolume}:/app/data $assets $($hostVolumes -join ' ')$extraMountStr -v /usr/local/bin:/usr/local/bin:ro $image"
     }
+
+    function Invoke-GoBuildLinuxAmd64([string]$dir, [string]$outputName, [string]$pkg) {
+        $prevCgo = $env:CGO_ENABLED
+        $prevOs = $env:GOOS
+        $prevArch = $env:GOARCH
+        try {
+            $env:CGO_ENABLED = '0'
+            $env:GOOS = 'linux'
+            $env:GOARCH = 'amd64'
+            & go -C $dir build -trimpath -ldflags "-s -w" -o $outputName $pkg
+            if ($LASTEXITCODE -ne 0) {
+                throw "Cross-compile failed: $dir ($pkg -> $outputName)"
+            }
+        } finally {
+            $env:CGO_ENABLED = $prevCgo
+            $env:GOOS = $prevOs
+            $env:GOARCH = $prevArch
+        }
+    }
+
+    function Assert-SelfUpdateSlotActive($afterStatus, [string]$expectedSlotId) {
+        $actualSlot = [string]$afterStatus.runningSlotId
+        if ($expectedSlotId -and $actualSlot -ne $expectedSlotId) {
+            $reason = if ($afterStatus.lastRollbackReason) { $afterStatus.lastRollbackReason } elseif ($afterStatus.lastError) { $afterStatus.lastError } else { $afterStatus.state }
+            throw "Slot activation rolled back or did not take effect (expected=$expectedSlotId, actual=$actualSlot): $reason"
+        }
+    }
+
+    $defaultWaitHealthSec = if ($Mode -eq 'Dev' -or $ProdForDev) { 90 } else { 60 }
 
     function Wait-ContainerHealth([int]$timeoutSeconds) {
         $timer = [System.Diagnostics.Stopwatch]::StartNew()
@@ -698,7 +719,7 @@ incus version
         }
         Write-Step "Preparing mounts and starting existing container $containerName..."
         Invoke-ContainerStartupHelper "start $containerName"
-        if (-not (Wait-ContainerHealth 45)) {
+        if (-not (Wait-ContainerHealth $defaultWaitHealthSec)) {
             throw "Container $containerName failed its health check on port $devPort."
         }
         Write-Success "Existing container is healthy: $devWebUrl"
@@ -715,7 +736,7 @@ incus version
         Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true" -NoRetry
         Invoke-RemoteSsh (New-ContainerRunCommand "${containerName}:previous") -NoRetry
         Write-Success "Rollback container launched. Verifying health..."
-        if (-not (Wait-ContainerHealth 45)) {
+        if (-not (Wait-ContainerHealth $defaultWaitHealthSec)) {
             throw "Rollback container $containerName failed its health check on port $devPort."
         }
         Write-Success "Rollback verified: $devWebUrl"
@@ -732,7 +753,7 @@ incus version
         Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true" -NoRetry
         Invoke-RemoteSsh (New-ContainerRunCommand $devImage) -NoRetry
         Write-Success "Container recreated. Verifying health..."
-        if (-not (Wait-ContainerHealth 45)) {
+        if (-not (Wait-ContainerHealth $defaultWaitHealthSec)) {
             throw "Recreated container $containerName failed its health check on port $devPort."
         }
         Write-Success "Container healthy: $devWebUrl"
@@ -845,6 +866,39 @@ EOF
         $statusObj = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
         Write-Host "Target SelfUpdate status: version=$($statusObj.currentVersion), arch=$($statusObj.arch), libc=$($statusObj.libc), runtime=$($statusObj.runtimeMode), launcherActive=$($statusObj.launcherActive), slot=$($statusObj.runningSlotId)" -ForegroundColor DarkCyan
 
+        $selfUpdateWaitSec = if ($Mode -eq 'Dev' -or $ProdForDev) { 105 } else { 60 }
+
+        function Invoke-SelfUpdateActivateWithRetry([string]$slotId, [string]$label) {
+            $actPayload = @{
+                slotId = $slotId
+                force = $ForceActivate.IsPresent
+                policy = "Immediate"
+                idleGraceSeconds = $IdleGraceSeconds
+                detachPlugins = $DetachPlugins.IsPresent
+            } | ConvertTo-Json -Compress
+            $actRes = $null
+            try {
+                $actRes = Invoke-SelfUpdateApi "POST" "/api/SelfUpdate/activate" $actPayload
+            } catch {
+                Write-Warn "Activate response interrupted ($($_.Exception.Message)); verifying whether slot $slotId switched..."
+                Wait-SelfUpdateHealth $selfUpdateWaitSec | Out-Null
+                $checkStatus = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
+                Assert-SelfUpdateSlotActive $checkStatus $slotId
+                return $checkStatus
+            }
+            if (-not $actRes.success) {
+                throw "Activate failed: $($actRes.message)"
+            }
+            if ($actRes.stopping) {
+                Wait-SelfUpdateHealth $selfUpdateWaitSec | Out-Null
+                $afterStatus = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
+                Assert-SelfUpdateSlotActive $afterStatus $slotId
+                return $afterStatus
+            }
+            Write-Warn "$label activation deferred: $($actRes.message)"
+            return $null
+        }
+
         if ($SelfUpdateRollback) {
             Write-Step "Triggering fast in-container rollback on $containerName (restoreDatabase=$($RestoreDatabase.IsPresent), force=$($ForceActivate.IsPresent))..."
             $rbPayload = @{
@@ -857,7 +911,7 @@ EOF
             }
             Write-Success "Rollback accepted: $($rbRes.message)"
             if ($rbRes.stopping) {
-                Wait-SelfUpdateHealth 35 | Out-Null
+                Wait-SelfUpdateHealth $selfUpdateWaitSec | Out-Null
                 $afterStatus = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
                 Write-Success "Active slot after rollback: $($afterStatus.runningSlotId) (version=$($afterStatus.currentVersion))"
             }
@@ -884,23 +938,9 @@ EOF
             Write-Success "Release staged: layer=$($stageRes.layer), slot=$($stageRes.slotId), appliedHot=$($stageRes.appliedHot), requiresRestart=$($stageRes.requiresRestart)"
             if ($stageRes.requiresRestart -and $UpdatePolicy -eq "Immediate") {
                 Write-Step "Activating slot $($stageRes.slotId) (detachPlugins=$($DetachPlugins.IsPresent), force=$($ForceActivate.IsPresent))..."
-                $actPayload = @{
-                    slotId = $stageRes.slotId
-                    force = $ForceActivate.IsPresent
-                    policy = "Immediate"
-                    idleGraceSeconds = $IdleGraceSeconds
-                    detachPlugins = $DetachPlugins.IsPresent
-                } | ConvertTo-Json -Compress
-                $actRes = Invoke-SelfUpdateApi "POST" "/api/SelfUpdate/activate" $actPayload
-                if (-not $actRes.success) {
-                    throw "Activate failed: $($actRes.message)"
-                }
-                if ($actRes.stopping) {
-                    Wait-SelfUpdateHealth 35 | Out-Null
-                    $afterStatus = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
+                $afterStatus = Invoke-SelfUpdateActivateWithRetry $stageRes.slotId "ReleaseBundle"
+                if ($afterStatus) {
                     Write-Success "In-container ReleaseBundle upgrade complete! Slot=$($afterStatus.runningSlotId), Version=$($afterStatus.currentVersion), Zero container recreation."
-                } else {
-                    Write-Warn "Activation deferred: $($actRes.message)"
                 }
             } elseif ($stageRes.requiresRestart) {
                 Write-Success "Update staged as pending ($UpdatePolicy, idleGrace=${IdleGraceSeconds}s). Active workloads: $($statusObj.workloads.totalActive)."
@@ -916,6 +956,8 @@ EOF
             $candidateId = "cli-" + (Get-Date -Format "yyyyMMddHHmmss")
             $tempStageRoot = Join-Path ([System.IO.Path]::GetTempPath()) "lwt-hotbundle-$candidateId"
             $tarBundlePath = Join-Path ([System.IO.Path]::GetTempPath()) "lwt-hotbundle-$candidateId.tar.gz"
+            $remoteStageDir = "/tmp/lwt-hotbundle/$candidateId"
+            $remoteUploaded = $false
             try {
                 New-Item -ItemType Directory -Path $tempStageRoot -Force | Out-Null
                 if (-not [string]::IsNullOrWhiteSpace($HotBundlePath)) {
@@ -934,7 +976,9 @@ EOF
                     $wwwOut = Join-Path $tempStageRoot "wwwroot"
                     & dotnet publish "src/LinuxWebTool.WebHost/LinuxWebTool.WebHost.csproj" -c Release -o $binOut /p:PublishAot=false /p:CompressionEnabled=false --nologo
                     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for HotBundle" }
-                    Copy-Item -Path "src/LinuxWebTool.WebHost/wwwroot" -Destination $wwwOut -Recurse -Force
+                    New-Item -ItemType Directory -Path $wwwOut -Force | Out-Null
+                    & (Get-TarExe) -cf - --exclude=node_modules -C "src/LinuxWebTool.WebHost/wwwroot" . | & (Get-TarExe) -xf - -C $wwwOut
+                    if ($LASTEXITCODE -ne 0) { throw "Failed to copy wwwroot excluding node_modules" }
                     $gitCommit = try { (& git rev-parse --short HEAD 2>$null).Trim() } catch { "local" }
                     $manifestObj = @{
                         schemaVersion = 1
@@ -959,9 +1003,9 @@ EOF
                     if ($LASTEXITCODE -ne 0) { throw "Failed to archive HotBundle" }
                 }
 
-                $remoteStageDir = "/tmp/lwt-hotbundle/$candidateId"
                 Write-Step "Streaming HotBundle to ${containerName}:${remoteStageDir}..."
                 Invoke-RemoteSsh "docker exec $containerName sh -c 'rm -rf $remoteStageDir && mkdir -p $remoteStageDir'"
+                $remoteUploaded = $true
                 Invoke-SshStream $tarBundlePath "docker exec -i $containerName tar -xzf - -C $remoteStageDir" "HotBundle stream"
 
                 # Copy container's existing liblinuxwebtool_pty.so if local Windows build did not include Linux .so
@@ -984,24 +1028,10 @@ EOF
 
                 if ($stageRes.requiresRestart -and $UpdatePolicy -eq "Immediate") {
                     Write-Step "Activating slot $($stageRes.slotId) (detachPlugins=$($DetachPlugins.IsPresent), force=$($ForceActivate.IsPresent))..."
-                    $actPayload = @{
-                        slotId = $stageRes.slotId
-                        force = $ForceActivate.IsPresent
-                        policy = "Immediate"
-                        idleGraceSeconds = $IdleGraceSeconds
-                        detachPlugins = $DetachPlugins.IsPresent
-                    } | ConvertTo-Json -Compress
-                    $actRes = Invoke-SelfUpdateApi "POST" "/api/SelfUpdate/activate" $actPayload
-                    if (-not $actRes.success) {
-                        throw "Activate failed: $($actRes.message)"
-                    }
-                    if ($actRes.stopping) {
-                        Wait-SelfUpdateHealth 35 | Out-Null
-                        $afterStatus = Invoke-SelfUpdateApi "GET" "/api/SelfUpdate/status"
+                    $afterStatus = Invoke-SelfUpdateActivateWithRetry $stageRes.slotId "HotBundle"
+                    if ($afterStatus) {
                         $sw.Stop()
                         Write-Success "HotBundle active in $([Math]::Round($sw.Elapsed.TotalSeconds, 1))s! Slot=$($afterStatus.runningSlotId), Version=$($afterStatus.currentVersion), Zero container recreation."
-                    } else {
-                        Write-Warn "Activation deferred: $($actRes.message)"
                     }
                 } elseif ($stageRes.requiresRestart) {
                     $sw.Stop()
@@ -1013,6 +1043,9 @@ EOF
                 return
             }
             finally {
+                if ($remoteUploaded) {
+                    try { Invoke-RemoteSsh "docker exec $containerName rm -rf $remoteStageDir >/dev/null 2>&1 || true" -NoRetry | Out-Null } catch { }
+                }
                 if (Test-Path $tempStageRoot) { Remove-Item $tempStageRoot -Recurse -Force -ErrorAction SilentlyContinue }
                 if (Test-Path $tarBundlePath) { Remove-Item $tarBundlePath -Force -ErrorAction SilentlyContinue }
             }
@@ -1103,7 +1136,7 @@ EOF
             }
             if ($needCompile -and (Get-Command "go" -ErrorAction SilentlyContinue)) {
                 Write-Step "Pre-compiling $pluginRelDir for Linux x64 (CGO_ENABLED=0 GOOS=linux GOARCH=amd64)..."
-                cmd /c "set CGO_ENABLED=0& set GOOS=linux& set GOARCH=amd64& cd $pluginRelDir& go build -ldflags=`"-s -w`" -o $HotUpdatePlugin ./cmd/$HotUpdatePlugin"
+                Invoke-GoBuildLinuxAmd64 $pluginRelDir $HotUpdatePlugin "./cmd/$HotUpdatePlugin"
             }
         }
 
@@ -1264,7 +1297,7 @@ EOF
                 }
                 if ($needCompile -and (Get-Command "go" -ErrorAction SilentlyContinue)) {
                     Write-Step "Pre-compiling plugins/mcp-bridge for Linux x64 (CGO_ENABLED=0 GOOS=linux GOARCH=amd64)..."
-                    cmd /c "set CGO_ENABLED=0& set GOOS=linux& set GOARCH=amd64& cd plugins\mcp-bridge& go build -ldflags=""-s -w"" -o mcp-bridge ./cmd/mcp-bridge"
+                    Invoke-GoBuildLinuxAmd64 "plugins/mcp-bridge" "mcp-bridge" "./cmd/mcp-bridge"
                 } elseif (-not $isElf -and (Test-Path -Path $mcpBin)) {
                     Write-Warning "Local $mcpBin is not a Linux ELF binary; removing to avoid contaminating remote container."
                     Remove-Item $mcpBin -Force -ErrorAction SilentlyContinue
@@ -1469,7 +1502,7 @@ git -C "$devWorkdir" log -1 --oneline
             }
             if ($needCompile -and (Get-Command "go" -ErrorAction SilentlyContinue)) {
                 Write-Step "Pre-compiling plugins/mcp-bridge for Linux x64 (CGO_ENABLED=0 GOOS=linux GOARCH=amd64)..."
-                cmd /c "set CGO_ENABLED=0& set GOOS=linux& set GOARCH=amd64& cd plugins\mcp-bridge& go build -ldflags=""-s -w"" -o mcp-bridge ./cmd/mcp-bridge"
+                Invoke-GoBuildLinuxAmd64 "plugins/mcp-bridge" "mcp-bridge" "./cmd/mcp-bridge"
             }
         }
 
@@ -1521,7 +1554,7 @@ git -C "$devWorkdir" log -1 --oneline
     }
 
     Write-Step "4/5 [Health Probe & Auto-Rollback Guard] Probing container health..."
-    $isHealthy = $launchSucceeded -and (Wait-ContainerHealth 45)
+    $isHealthy = $launchSucceeded -and (Wait-ContainerHealth $defaultWaitHealthSec)
 
     if (-not $isHealthy) {
         if (-not (Invoke-RemoteSsh "docker image inspect --format '{{.Id}}' ${containerName}:previous 2>/dev/null || true")) {
@@ -1531,7 +1564,7 @@ git -C "$devWorkdir" log -1 --oneline
         Initialize-ContainerMounts
         Invoke-RemoteSsh "docker rm -f $containerName 2>/dev/null || true" -NoRetry
         Invoke-RemoteSsh (New-ContainerRunCommand "${containerName}:previous") -NoRetry
-        if (-not (Wait-ContainerHealth 45)) {
+        if (-not (Wait-ContainerHealth $defaultWaitHealthSec)) {
             throw "Production deployment failed and rollback to ${containerName}:previous did not become healthy."
         }
         throw "Production deployment failed. Rollback to ${containerName}:previous is healthy."

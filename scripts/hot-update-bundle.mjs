@@ -11,7 +11,7 @@
  * 用法：
  *   node scripts/hot-update-bundle.mjs --target pfd70
  *   node scripts/hot-update-bundle.mjs --target pfd71 --policy WhenIdle
- *   node scripts/hot-update-bundle.mjs --env env/.envprodfordev --dry-run
+ *   node scripts/hot-update-bundle.mjs --env env/.env.prodfordev.70 --dry-run
  *   可选：--force --no-detach --policy Immediate|WhenIdle --idle-grace 30 --build-only
  */
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -28,20 +28,61 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const WWWROOT_SRC = path.join(REPO_ROOT, 'src', 'LinuxWebTool.WebHost', 'wwwroot');
 const WEBHOST_CSPROJ = path.join(REPO_ROOT, 'src', 'LinuxWebTool.WebHost', 'LinuxWebTool.WebHost.csproj');
 
-const TARGET_ENV_CANDIDATES = {
-  pfd70: ['env/.env.prodfordev.70', 'env/.envprodfordev'],
-  pfd71: ['env/.env.prodfordev.71', 'env/.envprodfordev.71'],
-  dev: ['env/.env.dev.70', 'env/.envdev'],
-  prod: ['env/.env.prod.60', 'env/.envprod'],
+const TARGET_ENV_MAP = {
+  pfd70: 'env/.env.prodfordev.70',
+  pfd71: 'env/.env.prodfordev.71',
+  dev: 'env/.env.dev.70',
+  prod: 'env/.env.prod.60',
 };
 
-export function resolveTargetEnvFile(target, { exists = fs.existsSync, repoRoot = REPO_ROOT } = {}) {
-  const candidates = TARGET_ENV_CANDIDATES[target];
-  if (!candidates) return '';
-  for (const rel of candidates) {
-    if (exists(path.resolve(repoRoot, rel))) return rel;
+export function resolveTargetEnvFile(target) {
+  return TARGET_ENV_MAP[target] || '';
+}
+
+export function validateContainerName(name) {
+  const s = String(name || '').trim();
+  if (!/^[A-Za-z0-9_.-]{1,128}$/.test(s)) {
+    throw new Error(`非法容器名: ${s}`);
   }
-  return candidates[0];
+  return s;
+}
+
+export function resolveTargetContainerName(target, env = {}, explicitContainer = '') {
+  if (explicitContainer) return validateContainerName(explicitContainer);
+  const rawEnv = String(env.DOCKER_CONTAINER_NAME || '').trim();
+  let containerName = rawEnv || (
+    String(target || '').startsWith('pfd')
+      ? 'linuxwebtool-prodfordev'
+      : (target === 'dev' ? 'linuxwebtool-dev' : 'linuxwebtool')
+  );
+  if (target === 'dev' && containerName === 'linuxwebtool') {
+    console.warn('[HotBundle] ⚠️ 检测到 --target dev 但 env 中 DOCKER_CONTAINER_NAME=linuxwebtool，自动修正为 linuxwebtool-dev（可用 --container 覆盖）。');
+    containerName = 'linuxwebtool-dev';
+  }
+  return validateContainerName(containerName);
+}
+
+export function withSshKey(env, fn) {
+  if (!env?._PRIVATE_KEY) throw new Error('环境文件缺少 SSH 私钥');
+  const keyPath = path.join(os.tmpdir(), `lwt-ssh-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(keyPath, env._PRIVATE_KEY, { mode: 0o600 });
+  try {
+    return fn(keyPath);
+  } finally {
+    fs.rmSync(keyPath, { force: true });
+  }
+}
+
+export function streamFileToSsh(filePath, sshArgs, remoteCmd, opts = {}) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    return spawnSync('ssh', [...sshArgs, remoteCmd], {
+      stdio: [fd, opts.stdout || 'inherit', opts.stderr || 'inherit'],
+      encoding: opts.encoding,
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export function parseEnvFile(content) {
@@ -168,6 +209,11 @@ function runCommand(cmd, args, opts = {}) {
   if (res.status !== 0) throw new Error(`命令失败 (${res.status}): ${cmd} ${args.join(' ')}`);
 }
 
+function requireArgValue(argv, i, flag) {
+  if (i + 1 >= argv.length || !argv[i + 1]) throw new Error(`参数 ${flag} 缺少取值`);
+  return argv[i + 1];
+}
+
 function parseArgs(argv) {
   const opts = {
     target: '',
@@ -183,16 +229,20 @@ function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--target') opts.target = argv[++i];
-    else if (a === '--env') opts.envFile = argv[++i];
-    else if (a === '--container') opts.container = argv[++i];
-    else if (a === '--policy') opts.policy = argv[++i];
-    else if (a === '--idle-grace') opts.idleGraceSeconds = Number(argv[++i]) || 30;
+    if (a === '--target') opts.target = requireArgValue(argv, i++, a);
+    else if (a === '--env') opts.envFile = requireArgValue(argv, i++, a);
+    else if (a === '--container') opts.container = requireArgValue(argv, i++, a);
+    else if (a === '--policy') opts.policy = requireArgValue(argv, i++, a);
+    else if (a === '--idle-grace') opts.idleGraceSeconds = Number(requireArgValue(argv, i++, a)) || 30;
     else if (a === '--no-detach') opts.detachPlugins = false;
     else if (a === '--force') opts.force = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--build-only') opts.buildOnly = true;
     else if (a === '--no-restore') opts.noRestore = true;
+    else throw new Error(`未知参数: ${a}`);
+  }
+  if (!['Immediate', 'WhenIdle'].includes(opts.policy)) {
+    throw new Error(`非法 --policy 值: ${opts.policy}（仅支持 Immediate 或 WhenIdle）`);
   }
   return opts;
 }
@@ -229,12 +279,7 @@ async function main() {
 
   const env = parseEnvFile(fs.readFileSync(envAbs, 'utf8'));
   const baseUrl = resolveTargetBaseUrl(env);
-  let containerName = opts.container || env.DOCKER_CONTAINER_NAME || (opts.target.startsWith('pfd') ? 'linuxwebtool-prodfordev' : (opts.target === 'dev' ? 'linuxwebtool-dev' : 'linuxwebtool'));
-  if (!opts.container && opts.target === 'dev' && containerName === 'linuxwebtool') {
-    // 兼容历史 env/.envdev 误写为 linuxwebtool 的情况，避免推送到错误的生产容器名
-    console.warn('[HotBundle] ⚠️ 检测到 --target dev 但 env 中 DOCKER_CONTAINER_NAME=linuxwebtool，自动修正为 linuxwebtool-dev（可用 --container 覆盖）。');
-    containerName = 'linuxwebtool-dev';
-  }
+  const containerName = resolveTargetContainerName(opts.target, env, opts.container);
   const isSelf = isLocalSelfTarget(env);
   const dotnet = resolveDotnet10Executable();
 
@@ -309,23 +354,23 @@ async function main() {
     }
 
     let remoteStageDir = stageRoot;
+    let remoteUploaded = false;
     if (!isSelf) {
-      console.log(`[HotBundle] 3/4 通过 SSH 推送到 ${containerName}...`);
+      console.log(`[HotBundle] 3/4 通过 SSH 流式推送到 ${containerName}...`);
       const tarPath = `${stageRoot}.tar.gz`;
-      const keyPath = path.join(os.tmpdir(), `lwt-hb-key-${Date.now()}`);
-      fs.writeFileSync(keyPath, env._PRIVATE_KEY || '', { mode: 0o600 });
       remoteStageDir = `/tmp/lwt-hotbundle/${candidateId}`;
       try {
         runCommand('tar', ['-czf', tarPath, '-C', stageRoot, '.']);
-        const sshArgs = ['-i', keyPath, '-p', env.DEPLOY_PORT || '22', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', `${env.DEPLOY_USER || 'root'}@${env.DEPLOY_HOST}`];
-        runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'rm -rf ${remoteStageDir} && mkdir -p ${remoteStageDir}'`]);
-        const tarData = fs.readFileSync(tarPath);
-        const push = spawnSync('ssh', [...sshArgs, `docker exec -i ${containerName} tar -xzf - -C ${remoteStageDir}`], { input: tarData, stdio: ['pipe', 'inherit', 'inherit'] });
-        if (push.status !== 0) throw new Error('推送 HotBundle 失败');
-        runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'if [ -d ${remoteStageDir}/bin ] && [ ! -f ${remoteStageDir}/bin/liblinuxwebtool_pty.so ] && [ -f /app/liblinuxwebtool_pty.so ]; then cp -f /app/liblinuxwebtool_pty.so ${remoteStageDir}/bin/liblinuxwebtool_pty.so; fi'`]);
+        withSshKey(env, (keyPath) => {
+          const sshArgs = ['-i', keyPath, '-p', env.DEPLOY_PORT || '22', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', `${env.DEPLOY_USER || 'root'}@${env.DEPLOY_HOST}`];
+          runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'rm -rf ${remoteStageDir} && mkdir -p ${remoteStageDir}'`]);
+          remoteUploaded = true;
+          const push = streamFileToSsh(tarPath, sshArgs, `docker exec -i ${containerName} tar -xzf - -C ${remoteStageDir}`);
+          if (push.status !== 0) throw new Error('推送 HotBundle 失败');
+          runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'if [ -d ${remoteStageDir}/bin ] && [ ! -f ${remoteStageDir}/bin/liblinuxwebtool_pty.so ] && [ -f /app/liblinuxwebtool_pty.so ]; then cp -f /app/liblinuxwebtool_pty.so ${remoteStageDir}/bin/liblinuxwebtool_pty.so; fi'`]);
+        });
       } finally {
         fs.rmSync(tarPath, { force: true });
-        fs.rmSync(keyPath, { force: true });
       }
     } else {
       console.log(`[HotBundle] 3/4 本机自容器直连 staging: ${remoteStageDir}`);
@@ -333,25 +378,41 @@ async function main() {
 
     console.log(`[HotBundle] 4/4 调用 /api/SelfUpdate/stage-local & activate (detachPlugins=${opts.detachPlugins}, policy=${opts.policy})...`);
     let stageRes;
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      try {
-        stageRes = await fetchJson(`${baseUrl}/api/SelfUpdate/stage-local`, {
-          method: 'POST',
-          headers: authHeaders,
-          body: JSON.stringify({
-            sourcePath: remoteStageDir,
-            versionLabel: candidateId,
-            policy: opts.policy,
-            idleGraceSeconds: opts.idleGraceSeconds,
-            autoApplyHotLayers: true,
-            detachPlugins: opts.detachPlugins,
-          }),
-        });
-        break;
-      } catch (err) {
-        if (attempt >= 2) throw err;
-        console.warn(`[HotBundle] stage-local 瞬时失败 (${err.message})，1s 后重试...`);
-        await new Promise((r) => setTimeout(r, 1000));
+    try {
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          stageRes = await fetchJson(`${baseUrl}/api/SelfUpdate/stage-local`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              sourcePath: remoteStageDir,
+              versionLabel: candidateId,
+              policy: opts.policy,
+              idleGraceSeconds: opts.idleGraceSeconds,
+              autoApplyHotLayers: true,
+              detachPlugins: opts.detachPlugins,
+            }),
+          });
+          break;
+        } catch (err) {
+          if (attempt >= 2) throw err;
+          console.warn(`[HotBundle] stage-local 瞬时失败 (${err.message})，1s 后重试...`);
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+    } finally {
+      // stage-local 完成后清理远端临时暂存目录，避免长期累积占用容器磁盘
+      if (!isSelf && remoteUploaded && env._PRIVATE_KEY) {
+        try {
+          withSshKey(env, (cleanKey) => {
+            spawnSync('ssh', [
+              '-i', cleanKey, '-p', env.DEPLOY_PORT || '22',
+              '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10',
+              `${env.DEPLOY_USER || 'root'}@${env.DEPLOY_HOST}`,
+              `docker exec ${containerName} rm -rf ${remoteStageDir} >/dev/null 2>&1 || true`,
+            ], { stdio: 'ignore' });
+          });
+        } catch { /* best-effort cleanup */ }
       }
     }
     if (!stageRes.success) throw new Error(`stage-local 失败: ${stageRes.message}`);

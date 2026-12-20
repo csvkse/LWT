@@ -32,7 +32,7 @@
 | **开发机 (`dev70`)** | `-Mode Dev` | `/data/lwt:/data/lwt:rshared`<br>`/var/docker:/var/docker`<br>`/var/lib/incus:/var/lib/incus` | `/data/lwt/works` | 常规 Linux 宿主机直接使用 `/data/lwt` |
 | **开发用 Pro (`prodfordev70`)** | `-Mode Official -ProdForDev` | `/data/lwt:/data/lwt:rshared`<br>`/var/docker:/var/docker:rshared`<br>`/var/lib/incus:/var/lib/incus:rshared` | `/data/lwt/works` | 与 `dev70` 共享宿主机 `/data/lwt` |
 
-- **可覆盖约定**：如其他 Unraid 宿主机希望落盘到缓存池（例如 `/mnt/cache/appdata/lwt`），在对应环境文件（如 `env/.envprod`）中设置 `LWT_DATA_HOST_DIR`，并将该路径加入 `scripts/start-existing-containers.sh` 白名单即可，无需修改容器内任何应用或插件代码。
+- **可覆盖约定**：如其他 Unraid 宿主机希望落盘到缓存池（例如 `/mnt/cache/appdata/lwt`），在对应环境文件（如 `env/.env.prod.60`）中设置 `LWT_DATA_HOST_DIR`，并将该路径加入 `scripts/start-existing-containers.sh` 白名单即可，无需修改容器内任何应用或插件代码。
 
 ---
 

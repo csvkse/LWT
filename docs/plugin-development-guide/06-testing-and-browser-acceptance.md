@@ -84,7 +84,7 @@ dotnet test tests/LinuxWebTool.ArchitectureTests/LinuxWebTool.ArchitectureTests.
 
 ### 5.1 标准巡检流程
 1. **获取凭据与登录态**：
-   - 从 `env/.envdev` 读取 `WEB_ADMIN_PASSWORD`；
+   - 从 `env/.env.dev.70` 读取 `WEB_ADMIN_PASSWORD`；
    - 开发环境访问入口：`http://10.126.1.70:5271/app/#/login`。
 2. **定位巡检视图**：
    - 导航至插件中心：`http://10.126.1.70:5271/app/#/plugins`。

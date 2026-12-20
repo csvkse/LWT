@@ -15,7 +15,7 @@
 - **后端**：.NET 10 WebHost (C# 14)，标准生产目标为 Alpine Linux Native AOT 独立无解释器 ELF 二进制。
 - **前端**：纯原生 ESM 架构（Vanilla JS + CSS Variables），零构建打包工具（无需 Webpack/Vite/npm run build），按需动态路由加载。
 - **系统底座**：宿主特权 Docker 容器，托管 PTY 伪终端动态库（C 语言原生 `liblinuxwebtool_pty.so`）、FRP、EasyTier、端口转发、Samba 共享、定时任务与插件微服务。
-- **凭据隔离**：`env/` 全部文件均由 `.gitignore` 忽略且权限必须收敛为 `0600`，**严禁提交至 Git**。统一推荐规范命名 `.env.<env>.<node>[.<role>]`（如 `.env.dev.70`、`.env.prod.60`、`.env.prodfordev.70`、`.env.prodfordev.71`、最小权限 Agent 文件 `.env.prodfordev.71.agent`）；脚本同时向后兼容历史命名 `.envdev` / `.envprod` / `.envprodfordev` / `.envprodfordev.71`。
+- **凭据隔离**：`env/` 全部文件均由 `.gitignore` 忽略且权限必须收敛为 `0600`，**严禁提交至 Git**。统一使用规范命名 `.env.<env>.<node>[.<role>]`（如 `.env.dev.70`、`.env.prod.60`、`.env.prodfordev.70`、`.env.prodfordev.71`、最小权限 Agent 文件 `.env.prodfordev.71.agent`），所有脚本已移除历史命名兼容。
 
 ---
 
@@ -192,7 +192,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -Mode Of
 #### 5. ProdForDev 正式开发用 Pro 容器 (`linuxwebtool-prodfordev`, 多节点 `10.126.1.70:5272` / `10.126.1.71:5272`) — 默认隔离、显式触发
 
 > [!IMPORTANT]
-> **默认不更新红线**：ProdForDev 容器标记为 `lwt.role=prod-for-dev`、`lwt.purpose=official-dev`、`lwt.auto_update_with_official=false`（默认节点配置 `env/.envprodfordev`，扩展节点使用独立文件 `env/.envprodfordev.<node>` 如 `env/.envprodfordev.71`，独立数据卷 `linuxwebtool-prodfordev-data`，统一共享挂载 `/data/lwt:/data/lwt:rshared` 与持久化开发目录 `linuxwebtool-prodfordev-root:/root`，端口 `5272`，必须使用 `-Source Direct` 构建 `Dockerfile.prodfordev`）。执行常规 `-Mode Official` 更新正式 Pro（`10.126.1.60:5270`）时**默认跳过所有 ProdForDev 节点，除非用户明确要求更新**！
+> **默认不更新红线**：ProdForDev 容器标记为 `lwt.role=prod-for-dev`、`lwt.purpose=official-dev`、`lwt.auto_update_with_official=false`（默认节点配置 `env/.env.prodfordev.70`，扩展节点使用独立文件 `env/.env.prodfordev.<node>` 如 `env/.env.prodfordev.71`，独立数据卷 `linuxwebtool-prodfordev-data`，统一共享挂载 `/data/lwt:/data/lwt:rshared` 与持久化开发目录 `linuxwebtool-prodfordev-root:/root`，端口 `5272`，必须使用 `-Source Direct` 构建 `Dockerfile.prodfordev`）。执行常规 `-Mode Official` 更新正式 Pro（`10.126.1.60:5270`）时**默认跳过所有 ProdForDev 节点，除非用户明确要求更新**！
 
 ```powershell
 # 仅在用户明确要求时：单独更新默认节点 (70) / 指定节点 (71) / 全量节点 (all)
@@ -264,7 +264,7 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
   - UI & Agent 契约回归：`scripts/verify-ui-and-agent-contracts.mjs`
   - 前端静态门禁：`src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs`（含 `FE-KEEPALIVE-ROUTE`、`FE-IFRAME-DRAG-GUARD`、`FE-POPOVER-TELEPORT` 等）
 
-- **快速执行命令**（推荐优先使用 `pwsh`；`ProdForDev` 目标自动读取 `env/.envprodfordev` 与容器 `linuxwebtool-prodfordev`，隔离正式生产）：
+- **快速执行命令**（推荐优先使用 `pwsh`；`ProdForDev` 目标自动读取 `env/.env.prodfordev.70` 与容器 `linuxwebtool-prodfordev`，隔离正式生产）：
   ```powershell
   # 1. 本地静态与契约回归门禁（秒级）
   node scripts/verify-ui-and-agent-contracts.mjs
@@ -274,7 +274,7 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -DryRun
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -DryRun
 
-  # 3. Dev / ProdForDev 主机全自动在线快检（支持 -Node 71 指定独立节点配置 env/.envprodfordev.71）
+  # 3. Dev / ProdForDev 主机全自动在线快检（支持 -Node 71 指定独立节点配置 env/.env.prodfordev.71）
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target Dev -Mode AutoOnly
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -Mode AutoOnly
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept-live.ps1 -Target ProdForDev -Node 71 -Mode AutoOnly
@@ -386,7 +386,7 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -RemoteExec "
 - **动态密码防泄露**：端到端集成测试若需生成真实密码，必须动态随机生成（如 `[guid]::NewGuid().ToString('N')`），并在测试日志持久化时显式执行脱敏过滤（如 `.Replace($password, '[REDACTED]')`）。
 
 ### 3. 真实密钥与环境连接配置
-- **凭据来源**：开发使用 `env/.envdev`，生产使用 `env/.envprod`，或读取目标环境对应的系统环境变量。部署脚本支持显式指定 `-EnvFile`。
+- **凭据来源**：开发使用 `env/.env.dev.70`，生产使用 `env/.env.prod.60`，ProdForDev 使用 `env/.env.prodfordev.<node>`，或读取目标环境对应的系统环境变量。部署脚本支持显式指定 `-EnvFile`。
 - **Git 隔离防护**：两份文件都位于 `.gitignore` 忽略的 `env/` 目录，绝对禁止提交到版本库。
 - **缺少凭据时的处理**：测试脚本应优雅降级或跳过远程鉴权，严禁在代码中硬编码真实密钥。
 

@@ -18,7 +18,7 @@ import path from 'node:path';
 import { chromium } from '../smoke/node_modules/@playwright/test/index.mjs';
 
 function loadEnvDev() {
-  const envPath = path.resolve('env/.envdev');
+  const envPath = path.resolve('env/.env.dev.70');
   if (fs.existsSync(envPath)) {
     const lines = fs.readFileSync(envPath, 'utf-8').split('\n');
     for (const line of lines) {

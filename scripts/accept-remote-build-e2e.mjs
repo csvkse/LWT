@@ -14,8 +14,8 @@
  *  9. gc dry-run（无 OSC 133 / ANSI 转义残留）+ 内层 Docker $LWT_DOCKER_LABEL_ARGS 取消自动回收 + 远端根目录洁净
  *
  * 用法：
- *   node scripts/accept-remote-build-e2e.mjs --env env/.envprodfordev.71 --agent-env env/.env.prodfordev.71.agent
- *   node scripts/accept-remote-build-e2e.mjs --env env/.envprodfordev.71 --agent-env env/.env.prodfordev.71.agent --dry-run
+ *   node scripts/accept-remote-build-e2e.mjs --env env/.env.prodfordev.71 --agent-env env/.env.prodfordev.71.agent
+ *   node scripts/accept-remote-build-e2e.mjs --env env/.env.prodfordev.71 --agent-env env/.env.prodfordev.71.agent --dry-run
  *   可选：--skip-docker --remote-base /var/lib/lwt-rb-qa-custom --lwt-rb plugins/remote-build/lwt-rb
  */
 import fs from 'node:fs';

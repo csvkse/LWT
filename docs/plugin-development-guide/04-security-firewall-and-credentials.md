@@ -93,8 +93,8 @@ func Authenticate(providedUser, providedPass, expectedUser, expectedPass string)
 | **EasyTier 组网密钥** | 禁止写入真实生产 Secret | `network_secret = "demo_secret_token"` |
 | **公网 IP / 域名** | 禁止写入真实外网服务器 IP | 统一采用 RFC 5737 示例：`127.0.0.1`、`example.com` |
 
-### 5.2 真实凭据唯一合法来源 (`env/.envdev`)
-本地联调、端到端冒烟测试或部署脚本若确需真实凭据，**必须且只能从根目录的 `env/.envdev` 中动态读取**。`env/.envdev` 已被根目录 `.gitignore` 全局严格忽略，任何尝试将该文件或凭据推入 Git 的行为均被阻断。
+### 5.2 真实凭据唯一合法来源 (`env/.env.dev.70`)
+本地联调、端到端冒烟测试或部署脚本若确需真实凭据，**必须且只能从根目录的 `env/.env.dev.70`（或对应节点的 `env/.env.<env>.<node>`）中动态读取**。`env/` 已被根目录 `.gitignore` 全局严格忽略，任何尝试将该文件或凭据推入 Git 的行为均被阻断。
 
 ### 5.3 自动化凭据扫描门禁体系
 1. **Git Pre-commit 钩子**：每次 `git commit` 时自动调用 `.githooks/security-gate.cjs --staged`，对暂存区增量行进行香农熵与凭据规则检测，毫秒级拦截越界提交。

@@ -233,7 +233,7 @@ if !strings.Contains(raw, "***") { t.Error("no mask marker") }
 | 传输 | 只在 `PUT /providers/{id}` 请求体出现一次 |
 | 回显 | 保存响应、列表、预览一律不回显 |
 | 测试夹具 | 用 `provider-key-for-test` 这类不含 `sk-` 的值，避免触发仓库门禁 |
-| 验收脚本 | 从 `env/.envdev` 读变量注入环境，脚本本身不写死密钥 |
+| 验收脚本 | 从 `env/.env.dev.70` 读变量注入环境，脚本本身不写死密钥 |
 | 文档 | 域名用 `example.com`，Key 用占位符 |
 
 **仓库门禁的两类拦截**（实测）：

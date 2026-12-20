@@ -61,7 +61,7 @@
 
 ## 3. 标准多 Agent 端到端验收流程与可复用命令脚本
 
-以下命令以占位符 `<CONTAINER>`（如 `linuxwebtool-dev`）、`<HOST>`（如 LWT 主机地址 `example.com`）、`<ADMIN_PASSWORD>` 表示，**执行时从 `env/.envdev` / `env/.envprod` 读取真实值，严禁硬编码**。
+以下命令以占位符 `<CONTAINER>`（如 `linuxwebtool-dev`）、`<HOST>`（如 LWT 主机地址 `example.com`）、`<ADMIN_PASSWORD>` 表示，**执行时从 `env/.env.dev.70` / `env/.env.prod.60` 读取真实值，严禁硬编码**。
 
 ### 3.1 Sidecar 隔离与仅回环校验
 
