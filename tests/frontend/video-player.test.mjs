@@ -591,7 +591,7 @@ test('VIDEO-11: playing/canplay/seeked 清除缓冲态，progress 更新缓冲�
   assert.match(paneSource, /@playing="onPlaying\(\)"/);
   assert.match(paneSource, /@canplay="onVideoReady\(\$event\)"/);
   assert.match(paneSource, /@canplaythrough="onVideoReady\(\$event\)"/);
-  assert.match(paneSource, /@seeked="onSeeked\(\$event\)"/);
+  assert.match(paneSource, /@seeked="onPaneSeeked\(\$event\)"/);
   assert.match(paneSource, /@progress="onProgress\(\$event\)"/);
   assert.match(paneSource, /@stalled="onBufferingStart\(\)"/);
 });
@@ -1059,4 +1059,51 @@ test('VIDEO-22: wantPlay 意图态在切集/AbortError/缓冲就绪后续播，�
   api5.onVideoReady({ target: blocked });
   assert.equal(blocked.playCalls, 1, 'NotAllowedError 后不自动重试');
   env5.hooks.unmounted.forEach((fn) => fn());
+});
+
+test('VIDEO-23: 进度条 seek 锁定防旧 timeupdate/seeked 回退，pointercancel 还原', async () => {
+  const env = await loadControllerModule();
+  const api = env.useVideoPlayer(makePlayerProps(), () => {});
+  const styleProps = {};
+  api.progressElRef.value = { style: { setProperty(k, v) { styleProps[k] = v; } } };
+  let ct = 10;
+  const video = makeFakeVideo({ duration: 100 });
+  Object.defineProperty(video, 'currentTime', { get: () => ct, set: (v) => { ct = v; }, configurable: true });
+  api.videoRef.value = video;
+  api.duration.value = 100;
+
+  api.seekTo(90);
+  assert.equal(api.currentTime.value, 90);
+  assert.equal(styleProps['--vp-played'], '90%');
+
+  // 模拟旧的 timeupdate 与旧的 mid-drag seeked（60s）在 90s 落地前抵达
+  ct = 10;
+  api.onTimeUpdate({ target: video });
+  assert.equal(api.currentTime.value, 90, '旧 timeupdate 不得回退进度条');
+  assert.equal(styleProps['--vp-played'], '90%');
+  ct = 60;
+  api.onSeeked({ target: video });
+  assert.equal(api.currentTime.value, 90, '过期 seeked 不得回退进度条');
+  assert.equal(styleProps['--vp-played'], '90%');
+
+  // 真正落到目标附近关键帧（89.2s）后正常接受并解锁
+  ct = 89.2;
+  api.onSeeked({ target: video });
+  assert.equal(api.currentTime.value, 89.2);
+  assert.equal(styleProps['--vp-played'], '89.2%');
+
+  // suppressBarSync=true 时（HLS 全局坐标模式）不写入局部 --vp-played
+  styleProps['--vp-played'] = '77%';
+  ct = 5;
+  api.seekTo(5, { suppressBarSync: true });
+  api.onSeeked({ target: video }, { suppressBarSync: true });
+  assert.equal(styleProps['--vp-played'], '77%', 'HLS 模式下不得用局部时间覆盖全局进度条');
+
+  // pointercancel 取消拖动并恢复当前进度
+  const surface = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 8 }), setPointerCapture() {}, releasePointerCapture() {} };
+  api.onProgressDown({ clientX: 200, pointerId: 9, currentTarget: surface, preventDefault() {} });
+  api.onProgressUp({ type: 'pointercancel', clientX: 40, pointerId: 9, currentTarget: surface });
+  assert.equal(api.scrubTime.value, null);
+  assert.equal(styleProps['--vp-played'], '5%');
+  env.hooks.unmounted.forEach((fn) => fn());
 });

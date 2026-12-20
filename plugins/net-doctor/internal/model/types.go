@@ -130,8 +130,9 @@ type IfaceDelta struct {
 	TxErrors    uint64  `json:"txErrors"`
 	RxDropped   uint64  `json:"rxDropped"`
 	TxDropped   uint64  `json:"txDropped"`
-	Collisions  uint64  `json:"collisions"`
-	Multicast   uint64  `json:"multicast"`
+	Collisions   uint64  `json:"collisions"`
+	Multicast    uint64  `json:"multicast"`
+	MulticastPPS float64 `json:"multicastPps"`
 }
 
 // SocketStates summarizes TCP/UDP socket counts and state breakdown.
@@ -167,22 +168,68 @@ type KernelDeltas struct {
 	TCPMemoryPressures uint64  `json:"tcpMemoryPressures"`
 	TCPSynRetrans      uint64  `json:"tcpSynRetrans"`
 	TCPTimeouts        uint64  `json:"tcpTimeouts"`
+	TCPFastRetrans     uint64  `json:"tcpFastRetrans"`
+	TCPLostRetransmit  uint64  `json:"tcpLostRetransmit"`
+	TCPSackFailures    uint64  `json:"tcpSackFailures"`
+	TCPInErrs          uint64  `json:"tcpInErrs"`
+	TCPActiveOpens     uint64  `json:"tcpActiveOpens"`
+	TCPPassiveOpens    uint64  `json:"tcpPassiveOpens"`
 	UDPInErrors        uint64  `json:"udpInErrors"`
 	UDPRcvbufErrors    uint64  `json:"udpRcvbufErrors"`
+	SoftnetDropped     uint64  `json:"softnetDropped"`
+	SoftnetTimeSqueeze uint64  `json:"softnetTimeSqueeze"`
+}
+
+// PeerRetransStat attributes TCP retransmissions and jitter to a specific socket peer and process.
+type PeerRetransStat struct {
+	Local             string  `json:"local"`
+	Remote            string  `json:"remote"`
+	RemoteIP          string  `json:"remoteIp"`
+	RemotePort        int     `json:"remotePort"`
+	Process           string  `json:"process,omitempty"`
+	DeltaSegsOut      uint64  `json:"deltaSegsOut"`
+	DeltaBytesSent    uint64  `json:"deltaBytesSent"`
+	DeltaRetransBytes uint64  `json:"deltaRetransBytes"`
+	DeltaRetransCount uint64  `json:"deltaRetransCount"`
+	DeltaRetransPct   float64 `json:"deltaRetransPct"`
+	CumBytesSent      uint64  `json:"cumBytesSent"`
+	CumRetransBytes   uint64  `json:"cumRetransBytes"`
+	CumRetransCount   uint64  `json:"cumRetransCount"`
+	CumRetransPct     float64 `json:"cumRetransPct"`
+	RTTMs             float64 `json:"rttMs"`
+	RTTVarMs          float64 `json:"rttVarMs"`
+	RcvOooPack        uint64  `json:"rcvOooPack,omitempty"`
+	ReordSeen         uint64  `json:"reordSeen,omitempty"`
+}
+
+// PeerConnCount summarizes TCP connection states grouped by remote IP.
+type PeerConnCount struct {
+	IP          string `json:"ip"`
+	Total       int    `json:"total"`
+	Established int    `json:"established"`
+	TimeWait    int    `json:"timeWait"`
+	CloseWait   int    `json:"closeWait"`
+	SynRecv     int    `json:"synRecv"`
+	SynSent     int    `json:"synSent"`
+	Other       int    `json:"other"`
 }
 
 // SysNetReport captures Linux kernel network pressure & error deltas (container or host view).
 type SysNetReport struct {
-	Scope          string         `json:"scope"` // container or host
-	SampleWindowMs int64          `json:"sampleWindowMs"`
-	Sockets        SocketStates   `json:"sockets"`
-	Conntrack      *ResourceQuota `json:"conntrack,omitempty"`
-	EphemeralPorts *ResourceQuota `json:"ephemeralPorts,omitempty"`
-	FileNR         *ResourceQuota `json:"fileNr,omitempty"`
-	Deltas         KernelDeltas   `json:"deltas"`
-	Interfaces     []IfaceDelta   `json:"interfaces,omitempty"`
-	Findings       []LanFinding   `json:"findings,omitempty"`
-	CollectedAt    time.Time      `json:"collectedAt"`
+	Scope             string            `json:"scope"` // container or host
+	SampleWindowMs    int64             `json:"sampleWindowMs"`
+	Sockets           SocketStates      `json:"sockets"`
+	Conntrack         *ResourceQuota    `json:"conntrack,omitempty"`
+	EphemeralPorts    *ResourceQuota    `json:"ephemeralPorts,omitempty"`
+	FileNR            *ResourceQuota    `json:"fileNr,omitempty"`
+	Deltas            KernelDeltas      `json:"deltas"`
+	Interfaces        []IfaceDelta      `json:"interfaces,omitempty"`
+	TopRetransPeers   []PeerRetransStat `json:"topRetransPeers,omitempty"`
+	TopConnIPs        []PeerConnCount   `json:"topConnIps,omitempty"`
+	TotalPeersTracked int               `json:"totalPeersTracked,omitempty"`
+	PeerProbeSource   string            `json:"peerProbeSource,omitempty"`
+	Findings          []LanFinding      `json:"findings,omitempty"`
+	CollectedAt       time.Time         `json:"collectedAt"`
 }
 
 // StormReport captures passive L2 broadcast/multicast/ARP frame rates.

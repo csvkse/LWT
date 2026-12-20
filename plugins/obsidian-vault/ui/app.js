@@ -12,6 +12,7 @@ import { showContextMenu } from './contextMenu.js';
 import { createViewportController } from './viewport.js';
 import { createDrawerController } from './drawer.js';
 import { AUTH_TOKEN, apiUrl, mcpUrl, rewriteAssetUrl, withAuthQuery } from './runtime.js';
+import { parseValidDate } from './timeFormat.js';
 
 const ICO = {
   folder: '<svg class="tree-ico folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
@@ -1866,9 +1867,8 @@ function escapeHtml(s) {
 }
 
 function formatTime(iso) {
-  if (!iso || String(iso).startsWith('0001-')) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime()) || d.getUTCFullYear() < 1971) return '';
+  const d = parseValidDate(iso);
+  if (!d) return '';
   return `${d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })} ${d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
 }
 

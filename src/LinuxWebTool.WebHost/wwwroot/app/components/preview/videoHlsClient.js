@@ -169,7 +169,9 @@ export function useVideoHls({ props, player, onResetStall }) {
   const hlsStartOffset = ref(0);
   const hlsDuration = ref(0);
   const hlsScrubTime = ref(null);
+  const hlsPendingSeekTime = ref(null);
   const hlsDragging = ref(false);
+  let hlsPointerId = null;
   let hlsAttachment = null;
   let hlsEpoch = 0;
 
@@ -183,6 +185,7 @@ export function useVideoHls({ props, player, onResetStall }) {
   const effectiveDuration = computed(() => (hlsActive.value && hlsDuration.value > 0 ? hlsDuration.value : player.duration.value));
   const effectiveDisplayTime = computed(() => {
     if (hlsActive.value && hlsScrubTime.value !== null) return hlsScrubTime.value;
+    if (hlsActive.value && hlsPendingSeekTime.value !== null) return hlsPendingSeekTime.value;
     const base = hlsActive.value ? hlsStartOffset.value + player.displayTime.value : player.displayTime.value;
     const total = Number(effectiveDuration.value) || 0;
     return total > 0 ? Math.min(total, Math.max(0, base)) : Math.max(0, base);
@@ -215,7 +218,9 @@ export function useVideoHls({ props, player, onResetStall }) {
     hlsStartOffset.value = 0;
     hlsDuration.value = 0;
     hlsScrubTime.value = null;
+    hlsPendingSeekTime.value = null;
     hlsDragging.value = false;
+    hlsPointerId = null;
     destroyHlsAttachment();
     if (oldSession) stopHlsSession(oldSession);
     if (restoreOriginal) {
@@ -259,6 +264,8 @@ export function useVideoHls({ props, player, onResetStall }) {
       hlsStartOffset.value = Number(session.startOffset) || 0;
       hlsDuration.value = Number(session.duration) || player.duration.value || 0;
       hlsActive.value = true;
+      // 切换新 HLS 分片会话时归零底层播放时钟，避免叠加旧会话 currentTime 导致前跳后回退。
+      player.resetPlaybackClock?.(0);
       player.mediaFailed.value = false;
       player.errorMessage.value = '';
       await nextTick();
@@ -270,6 +277,7 @@ export function useVideoHls({ props, player, onResetStall }) {
       hlsAttachment = await attachHlsSource(video, session.playlistUrl, {
         onFatalError: () => { if (token === hlsEpoch) toast.error('流畅流出现异常，可点击重载续播'); },
       });
+      hlsPendingSeekTime.value = null;
       syncHlsProgressBar(hlsStartOffset.value);
       try { await video.play(); } catch { /* 浏览器拦截自动播放时由用户点击播放 */ }
       if (!prevSession) {
@@ -279,7 +287,7 @@ export function useVideoHls({ props, player, onResetStall }) {
         toast.success(msg);
       }
     } catch (err) {
-      if (token === hlsEpoch) toast.error(err?.message || '流畅模式启动失败');
+      if (token === hlsEpoch) { hlsPendingSeekTime.value = null; toast.error(err?.message || '流畅模式启动失败'); }
     } finally {
       if (token === hlsEpoch) hlsLoading.value = false;
     }
@@ -307,6 +315,7 @@ export function useVideoHls({ props, player, onResetStall }) {
     if (!hit) return;
     if (event.preventDefault) event.preventDefault();
     hlsDragging.value = true;
+    hlsPointerId = event.pointerId ?? null;
     hlsScrubTime.value = hit.time;
     player.hoverPct.value = Math.round(hit.ratio * 10000) / 100;
     player.hoverTime.value = hit.time;
@@ -320,7 +329,7 @@ export function useVideoHls({ props, player, onResetStall }) {
     if (!hit) return;
     player.hoverPct.value = Math.round(hit.ratio * 10000) / 100;
     player.hoverTime.value = hit.time;
-    if (!hlsDragging.value) return;
+    if (!hlsDragging.value || (hlsPointerId !== null && event.pointerId !== undefined && event.pointerId !== hlsPointerId)) return;
     if (event.preventDefault) event.preventDefault();
     hlsScrubTime.value = hit.time;
     syncHlsProgressBar(hit.time);
@@ -328,23 +337,39 @@ export function useVideoHls({ props, player, onResetStall }) {
 
   function onPaneProgressUp(event) {
     if (!hlsActive.value) { player.onProgressUp(event); return; }
-    if (!hlsDragging.value) return;
+    if (!hlsDragging.value || (hlsPointerId !== null && event?.pointerId !== undefined && event.pointerId !== hlsPointerId)) return;
     hlsDragging.value = false;
+    hlsPointerId = null;
+    try { event?.currentTarget?.releasePointerCapture?.(event.pointerId); } catch { /* ignore */ }
+    if (event?.type === 'pointercancel') { hlsScrubTime.value = null; syncHlsProgressBar(effectiveDisplayTime.value); return; }
     const targetSec = hlsScrubTime.value === null ? effectiveDisplayTime.value : hlsScrubTime.value;
     hlsScrubTime.value = null;
-    try { event?.currentTarget?.releasePointerCapture?.(event.pointerId); } catch { /* ignore */ }
     const localSec = targetSec - hlsStartOffset.value;
     if (localSec >= 0 && isLocalSeekReady(player.videoRef.value, localSec)) {
-      player.seekTo(localSec);
+      hlsPendingSeekTime.value = null;
+      player.seekTo(localSec, { suppressBarSync: true });
       syncHlsProgressBar(targetSec);
     } else {
+      // 跨分片重建 HLS 会话期间锁住目标进度条，防止回跳到旧播放点。
+      hlsPendingSeekTime.value = targetSec;
+      syncHlsProgressBar(targetSec);
       enterHlsMode(targetSec);
     }
   }
 
   function onPaneTimeUpdate(event) {
-    player.onTimeUpdate(event);
-    if (hlsActive.value && !hlsDragging.value) syncHlsProgressBar(effectiveDisplayTime.value);
+    player.onTimeUpdate(event, { suppressBarSync: hlsActive.value });
+    if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value);
+  }
+
+  function onPaneSeeked(event) {
+    player.onSeeked(event, { suppressBarSync: hlsActive.value });
+    if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value);
+  }
+
+  function onPaneDurationChange(event) {
+    player.onDurationChange(event, { suppressBarSync: hlsActive.value });
+    if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value);
   }
 
   function onPaneMediaError(event) {
@@ -358,6 +383,6 @@ export function useVideoHls({ props, player, onResetStall }) {
     effectiveDuration, effectiveDisplayTime, effectiveProgressVars,
     exitHlsMode, enterHlsMode, toggleSmoothMode,
     onPaneProgressDown, onPaneProgressMove, onPaneProgressUp,
-    onPaneTimeUpdate, onPaneMediaError,
+    onPaneTimeUpdate, onPaneSeeked, onPaneDurationChange, onPaneMediaError,
   };
 }

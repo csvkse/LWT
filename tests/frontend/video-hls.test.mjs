@@ -93,6 +93,10 @@ test('HLS-02: 前后端路由、API 归属、AOT 序列化与文件行数契约'
   assert.match(pane, /data-testid="video-more-hls"/);
   assert.doesNotMatch(pane, /backdrop-blur|backdrop-filter/);
   assert.doesNotMatch(client, /\bfetch\(/, '禁止绕过 api/client.js 调用 fetch');
+  assert.match(pane, /@seeked="onPaneSeeked\(\$event\)"/, 'HLS 模式必须经 onPaneSeeked 维护全局进度条坐标');
+  assert.match(pane, /@durationchange="onPaneDurationChange\(\$event\)"/, 'HLS 模式必须经 onPaneDurationChange 防止切分片 durationchange 将进度条归零');
+  assert.match(client, /hlsPendingSeekTime/, '跨分片重建 HLS 会话期间应锁定目标进度条');
+  assert.match(client, /resetPlaybackClock/, '切换 HLS 分片会话时应归零底层播放时钟');
   assert.ok(pane.split('\n').length <= 400);
   assert.ok(client.split('\n').length <= 400);
 });

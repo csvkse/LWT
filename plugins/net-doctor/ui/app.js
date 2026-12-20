@@ -156,6 +156,13 @@
     }
   }
 
+  function formatBytesCompact(b) {
+    const n = Number(b) || 0;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${n} B`;
+  }
+
   function formatSysNetHtml(sn) {
     if (!sn) return '';
     const items = [];
@@ -165,12 +172,45 @@
     items.push(`<div class="mini-item mono"><strong>资源水位 (${esc(sn.scope)})</strong> · conntrack: ${esc(ct)} · 临时端口: ${esc(ep)} · FD: ${esc(fn)}</div>`);
     const s = sn.sockets || {};
     const st = s.states || {};
-    items.push(`<div class="mini-item mono"><strong>Socket 状态</strong> · used=${s.socketsUsed || 0} tcpInuse=${s.tcpInUse || 0} EST=${st.ESTABLISHED || 0} TW=${s.tcpTimeWait || 0} CW=${st.CLOSE_WAIT || 0} SYN_RECV=${st.SYN_RECV || 0} orphan=${s.tcpOrphan || 0} udp=${s.udpInUse || 0}</div>`);
+    const otherStates = (st.FIN_WAIT1 || 0) + (st.FIN_WAIT2 || 0) + (st.LAST_ACK || 0) + (st.CLOSING || 0);
+    items.push(`<div class="mini-item mono"><strong>Socket 状态</strong> · used=${s.socketsUsed || 0} tcpInuse=${s.tcpInUse || 0} LISTEN=${st.LISTEN || 0} EST=${st.ESTABLISHED || 0} TW=${s.tcpTimeWait || 0} CW=${st.CLOSE_WAIT || 0} SYN_RECV=${st.SYN_RECV || 0} SYN_SENT=${st.SYN_SENT || 0} other=${otherStates} orphan=${s.tcpOrphan || 0} udp=${s.udpInUse || 0}</div>`);
     const d = sn.deltas || {};
-    items.push(`<div class="mini-item mono"><strong>采样增量 (${sn.sampleWindowMs || 0}ms)</strong> · TCP重传=${d.tcpRetransSegs || 0}/${d.tcpOutSegs || 0} (${d.tcpRetransPercent || 0}%) · overflow=${d.listenOverflows || 0} drop=${d.listenDrops || 0} backlogDrop=${d.tcpBacklogDrop || 0} · memPressure=${d.tcpMemoryPressures || 0} abort=${d.tcpAbortOnMemory || 0} · udpErr=${d.udpInErrors || 0}/${d.udpRcvbufErrors || 0}</div>`);
-    const activeIfaces = (sn.interfaces || []).filter((i) => i.name !== 'lo' && (i.rxPps > 0 || i.txPps > 0 || i.rxDropped > 0 || i.txDropped > 0 || i.rxErrors > 0 || i.txErrors > 0));
+    const confidencePill = d.tcpOutSegs >= 500 || d.tcpRetransSegs >= 50
+      ? '<span class="pill pill-info">高置信样本</span>'
+      : d.tcpOutSegs > 0 ? '<span class="pill pill-warn">低流量样本</span>' : '';
+    items.push(`<div class="mini-item mono"><strong>采样增量 (${sn.sampleWindowMs || 0}ms)</strong> ${confidencePill} · TCP重传=${d.tcpRetransSegs || 0}/${d.tcpOutSegs || 0} (${d.tcpRetransPercent || 0}%) · fast=${d.tcpFastRetrans || 0} lost=${d.tcpLostRetransmit || 0} synRetrans=${d.tcpSynRetrans || 0} timeout=${d.tcpTimeouts || 0} · overflow=${d.listenOverflows || 0} drop=${d.listenDrops || 0} backlogDrop=${d.tcpBacklogDrop || 0} · softnetDrop=${d.softnetDropped || 0} squeeze=${d.softnetTimeSqueeze || 0} · memPressure=${d.tcpMemoryPressures || 0} abort=${d.tcpAbortOnMemory || 0} · udpErr=${d.udpInErrors || 0}/${d.udpRcvbufErrors || 0}</div>`);
+    const activeIfaces = (sn.interfaces || []).filter((i) => i.name !== 'lo' && (i.rxPps > 0 || i.txPps > 0 || i.rxDropped > 0 || i.txDropped > 0 || i.rxErrors > 0 || i.txErrors > 0 || i.multicastPps > 0));
     if (activeIfaces.length) {
-      items.push(`<div class="mini-item mono"><strong>网卡速率/丢包</strong> · ${activeIfaces.map((i) => `${esc(i.name)} rx=${i.rxPps}pps tx=${i.txPps}pps drop=${i.rxDropped}/${i.txDropped} err=${i.rxErrors}/${i.txErrors}`).join(' | ')}</div>`);
+      items.push(`<div class="mini-item mono"><strong>网卡速率/丢包</strong> · ${activeIfaces.map((i) => `${esc(i.name)} rx=${i.rxPps}pps tx=${i.txPps}pps mcast=${i.multicastPps || 0}pps drop=${i.rxDropped}/${i.txDropped} err=${i.rxErrors}/${i.txErrors}`).join(' | ')}</div>`);
+    }
+    const rPeers = sn.topRetransPeers || [];
+    if (rPeers.length) {
+      const rows = rPeers.map((p) => {
+        const deltaCell = (p.deltaRetransCount > 0 || p.deltaRetransBytes > 0)
+          ? `<span class="pill ${p.deltaRetransPct >= 5 ? 'pill-crit' : 'pill-warn'}">+${p.deltaRetransCount}次 / ${esc(formatBytesCompact(p.deltaRetransBytes))} (${p.deltaRetransPct}%)</span>`
+          : `<span class="muted">0 (+${p.deltaSegsOut || 0}包)</span>`;
+        const cumCls = p.cumRetransPct >= 2 ? 'pill-warn' : 'pill-info';
+        return `<tr>
+          <td class="mono">${esc(p.remote)}</td>
+          <td class="mono">${esc(p.process || '-')}</td>
+          <td class="mono">${deltaCell}</td>
+          <td class="mono"><span class="pill ${cumCls}">${p.cumRetransPct || 0}%</span> ${esc(formatBytesCompact(p.cumRetransBytes))} / ${esc(formatBytesCompact(p.cumBytesSent))} (${p.cumRetransCount || 0}次)</td>
+          <td class="mono">${p.rttMs || 0} / ${p.rttVarMs || 0} ms${p.rcvOooPack ? ` · ooo=${p.rcvOooPack}` : ''}</td>
+        </tr>`;
+      }).join('');
+      items.push(`<div class="mini-item"><strong>Top 重传对端 / 进程 (${esc(sn.peerProbeSource || 'ss')}, 追踪 ${sn.totalPeersTracked || 0} 条连接)</strong><div class="table-wrap" style="margin-top:6px"><table><thead><tr><th>对端</th><th>进程</th><th>采样窗口重传</th><th>历史累计重传</th><th>RTT / 抖动</th></tr></thead><tbody>${rows}</tbody></table></div></div>`);
+    }
+    const cIPs = sn.topConnIps || [];
+    if (cIPs.length) {
+      const rows = cIPs.map((c) => `<tr>
+        <td class="mono">${esc(c.ip)}</td>
+        <td class="mono"><strong>${c.total}</strong></td>
+        <td class="mono">${c.established || 0}</td>
+        <td class="mono">${c.timeWait || 0}</td>
+        <td class="mono">${c.closeWait || 0}</td>
+        <td class="mono">${c.synRecv || 0} / ${c.synSent || 0}</td>
+      </tr>`).join('');
+      items.push(`<div class="mini-item"><strong>Top 连接数对端 IP</strong><div class="table-wrap" style="margin-top:6px"><table><thead><tr><th>对端 IP</th><th>总计</th><th>EST</th><th>TW</th><th>CW</th><th>SYN_R/S</th></tr></thead><tbody>${rows}</tbody></table></div></div>`);
     }
     return items.join('');
   }

@@ -62,7 +62,8 @@ export function useVideoPlayer(props, emit) {
     return total <= 0 ? 0 : Math.round(Math.min(100, Math.max(0, (Number(displayTime.value) / total) * 100)) * 100) / 100;
   });  const progressVars = computed(() => ({ '--vp-played': `${progressPct.value}%` }));
   const volumePercent = computed(() => Math.round((muted.value ? 0 : volume.value) * 100));
-  let activeProgressKey = progressKey.value, lastSavedSecond = -10, waitingCount = 0, stalledCount = 0, pendingSeekUntil = 0, volumeProbed = !volumeWritable.value, skipRestoreOnce = false;
+  let activeProgressKey = progressKey.value, lastSavedSecond = -10, waitingCount = 0, stalledCount = 0, pendingSeekUntil = 0, pendingSeekTarget = null, progressPointerId = null, volumeProbed = !volumeWritable.value, skipRestoreOnce = false;
+  const SEEK_GUARD_MS = 2500, SEEK_LAND_TOLERANCE_SEC = 1.5;
   let restoreTimer = 0, hudTimer = 0, diagTimer = 0, playLockTimer = 0, reloadResumeTime = 0, stageObserver = null, longPressRate = null, unbindPip = () => {}, unbindMediaStats = () => {};
   const seekScheduler = createSeekScheduler({ delayMs: 150, onCommit: (value) => seekTo(value) });
   const videoOf = (event) => (event && event.target) || videoRef.value;
@@ -159,7 +160,7 @@ export function useVideoPlayer(props, emit) {
     scrubTime.value = null; dragging.value = false; hoverPct.value = null; bufferedRanges.value = [];
     releaseVideo(); activeProgressKey = progressKey.value; lastSavedSecond = -10;
     mediaFailed.value = false; errorMessage.value = ''; buffering.value = false; playing.value = false; waitingCount = 0; stalledCount = 0;
-    duration.value = 0; currentTime.value = 0; pendingSeekUntil = 0; syncProgressEl(0); restoredNotice.value = ''; locked.value = false; forceAttempt.value = false; rotationDeg.value = 0;
+    duration.value = 0; currentTime.value = 0; pendingSeekUntil = 0; pendingSeekTarget = null; progressPointerId = null; syncProgressEl(0); restoredNotice.value = ''; locked.value = false; forceAttempt.value = false; rotationDeg.value = 0;
     autoHide.hideUnlock(); setHud(''); if (windowApi.pip.value) windowApi.exitPipIfNeeded(); refreshProbe(); gestures.cancel(); nextTick(refreshStageBox);
   }
   watch(() => [props.filePath, props.target, props.fileName], () => { resetMedia(); });
@@ -169,45 +170,47 @@ export function useVideoPlayer(props, emit) {
     const total = Number(video.duration); duration.value = Number.isFinite(total) ? total : 0; bufferedRanges.value = collectBufferedRanges(video);
     applyPlaybackRate(); applyVolumeState(video); restoreProgress(video); resumePendingAutoPlay(video);
   }
-  function onDurationChange(event) { const total = Number(videoOf(event) && videoOf(event).duration); if (Number.isFinite(total)) { duration.value = total; syncProgressEl(currentTime.value); } }
+  function onDurationChange(event, opts = {}) { const total = Number(videoOf(event) && videoOf(event).duration); if (Number.isFinite(total)) { duration.value = total; if (!opts.suppressBarSync) syncProgressEl(currentTime.value); } }
   function syncProgressEl(time) {
     const total = Number(duration.value) || 0, pct = total <= 0 ? 0 : Math.round(Math.min(100, Math.max(0, (Number(time) / total) * 100)) * 100) / 100;
     const el = progressElRef.value; if (el && el.style && typeof el.style.setProperty === 'function') el.style.setProperty('--vp-played', `${pct}%`);
   }
-  function onTimeUpdate(event) {
-    const video = videoOf(event); if (!video) return;
-    if (dragging.value || video.seeking || (pendingSeekUntil && Date.now() < pendingSeekUntil)) return;
-    const time = Number(video.currentTime);
-    if (Number.isFinite(time) && (video.paused || Math.floor(time) !== Math.floor(currentTime.value))) currentTime.value = time;
-    if (Number.isFinite(time)) syncProgressEl(time);
-    persistProgress(false);
+  function resetPlaybackClock(localTime = 0) {
+    seekScheduler.cancel(); scrubTime.value = null; dragging.value = false; progressPointerId = null;
+    pendingSeekTarget = null; pendingSeekUntil = 0; currentTime.value = Math.max(0, Number(localTime) || 0);
+  }
+  function isStaleSeekSample(time) {
+    if (pendingSeekTarget === null) return false;
+    if (Date.now() >= pendingSeekUntil || Math.abs(time - pendingSeekTarget) <= SEEK_LAND_TOLERANCE_SEC) { pendingSeekTarget = null; pendingSeekUntil = 0; return false; }
+    return true;
+  }
+  function onTimeUpdate(event, opts = {}) {
+    const video = videoOf(event); if (!video || dragging.value || video.seeking) return;
+    const time = Number(video.currentTime); if (!Number.isFinite(time) || isStaleSeekSample(time)) return;
+    if (video.paused || Math.floor(time) !== Math.floor(currentTime.value)) currentTime.value = time;
+    if (!opts.suppressBarSync) syncProgressEl(time); persistProgress(false);
   }  function onPlay() { playing.value = true; autoHide.scheduleHide(900); }
   function onPlaying() { buffering.value = false; playing.value = true; autoHide.scheduleHide(); }
   function onPause() { playing.value = false; persistProgress(true); autoHide.revealControls(); }
   function onEnded() {
     playing.value = false; wantPlay = false; currentTime.value = duration.value || 0; syncProgressEl(currentTime.value);
     if (activeProgressKey) writeUiStorage(activeProgressKey, { time: 0, duration: duration.value || 0, updatedAt: Date.now() });
-    lastSavedSecond = -10;
-    const list = props.siblings || [];
-    const next = resolveNextIndexOnEnded(playMode.value, props.siblingIndex, list.length);
-    if (next.action === 'replay') {
-      const video = videoRef.value;
-      if (video) { wantPlay = true; try { video.currentTime = 0; } catch { /* ignore */ } playVideo(video); }
-    } else if (next.action === 'select' && list[next.index]) { pendingAutoPlay = true; wantPlay = true; emit('select-entry', list[next.index]); }
+    lastSavedSecond = -10; const list = props.siblings || [], next = resolveNextIndexOnEnded(playMode.value, props.siblingIndex, list.length);
+    if (next.action === 'replay') { const video = videoRef.value; if (video) { wantPlay = true; try { video.currentTime = 0; } catch { /* ignore */ } playVideo(video); } }
+    else if (next.action === 'select' && list[next.index]) { pendingAutoPlay = true; wantPlay = true; emit('select-entry', list[next.index]); }
   }
   function onVideoReady(event) {
     buffering.value = false; mediaFailed.value = false; applyPlaybackRate();
-    const video = videoOf(event), total = Number(video && video.duration);
-    if (Number.isFinite(total) && total > 0) duration.value = total;
-    if (video) bufferedRanges.value = collectBufferedRanges(video);
-    resumePendingAutoPlay(video);
+    const video = videoOf(event), total = Number(video && video.duration); if (Number.isFinite(total) && total > 0) duration.value = total;
+    if (video) bufferedRanges.value = collectBufferedRanges(video); resumePendingAutoPlay(video);
   }
   function onBufferingStart() { buffering.value = true; }
   function onProgress(event) { const video = videoOf(event); if (!video) return; bufferedRanges.value = collectBufferedRanges(video); if (Number(video.readyState) >= 3) maybeResumePlayback(video); }
-  function onSeeked(event) {
-    buffering.value = false; pendingSeekUntil = 0;
+  function onSeeked(event, opts = {}) {
+    buffering.value = false;
     const video = videoOf(event), time = Number(video && video.currentTime);
-    if (!dragging.value && Number.isFinite(time)) { currentTime.value = time; syncProgressEl(time); }
+    if (Number.isFinite(time) && isStaleSeekSample(time)) return;
+    if (!dragging.value && Number.isFinite(time)) { currentTime.value = time; if (!opts.suppressBarSync) syncProgressEl(time); }
     maybeResumePlayback(video);
   }
   function onMediaError(event) { wantPlay = false; playInFlight = null; abortedPlay = false; mediaFailed.value = true; buffering.value = false; playing.value = false; errorMessage.value = videoErrorMessage(videoOf(event)); }
@@ -231,11 +234,11 @@ export function useVideoPlayer(props, emit) {
     if (video.paused) playVideo(video);
     else { abortedPlay = false; wantPlay = false; video.pause(); playing.value = false; autoHide.revealControls(); }
   }
-  function seekTo(value) {
+  function seekTo(value, opts = {}) {
     const video = videoRef.value; if (!video || locked.value) return;
     const total = Number.isFinite(Number(video.duration)) ? Number(video.duration) : duration.value, next = clampSeekTime(value, total);
-    pendingSeekUntil = Date.now() + 600;
-    try { video.currentTime = next; currentTime.value = next; syncProgressEl(next); } catch { pendingSeekUntil = 0; }
+    pendingSeekTarget = next; pendingSeekUntil = Date.now() + SEEK_GUARD_MS;
+    try { video.currentTime = next; currentTime.value = next; if (!opts.suppressBarSync) syncProgressEl(next); } catch { pendingSeekTarget = null; pendingSeekUntil = 0; }
   }
   function onSeekInput(event) { seekTo(Number(event && event.target ? event.target.value : 0)); }
   function seekVideo(delta) { seekTo(currentTime.value + delta); }
@@ -270,23 +273,21 @@ export function useVideoPlayer(props, emit) {
   }
   function onProgressDown(event) {
     if (locked.value) return; const hit = progressHit(event); if (!hit) return;
-    if (event.preventDefault) event.preventDefault();
-    dragging.value = true; scrubTime.value = hit.time; syncProgressEl(hit.time); hoverPct.value = Math.round(hit.ratio * 10000) / 100; hoverTime.value = hit.time;
+    if (event.preventDefault) event.preventDefault(); dragging.value = true; progressPointerId = event.pointerId ?? null;
+    scrubTime.value = hit.time; syncProgressEl(hit.time); hoverPct.value = Math.round(hit.ratio * 10000) / 100; hoverTime.value = hit.time;
     seekScheduler.schedule(hit.time); try { event.currentTarget?.setPointerCapture?.(event.pointerId); } catch { /* ignore */ } autoHide.pinControls();
   }
   function onProgressMove(event) {
-    const hit = progressHit(event); if (!hit) return;
-    hoverPct.value = Math.round(hit.ratio * 10000) / 100; hoverTime.value = hit.time;
-    if (!dragging.value) return;
-    if (event.preventDefault) event.preventDefault();
-    scrubTime.value = hit.time; syncProgressEl(hit.time); seekScheduler.schedule(hit.time);
+    const hit = progressHit(event); if (!hit) return; hoverPct.value = Math.round(hit.ratio * 10000) / 100; hoverTime.value = hit.time;
+    if (!dragging.value || (progressPointerId !== null && event.pointerId !== undefined && event.pointerId !== progressPointerId)) return;
+    if (event.preventDefault) event.preventDefault(); scrubTime.value = hit.time; syncProgressEl(hit.time); seekScheduler.schedule(hit.time);
   }
   function onProgressUp(event) {
-    if (!dragging.value) return;
-    dragging.value = false; autoHide.releasePin();
+    if (!dragging.value || (progressPointerId !== null && event?.pointerId !== undefined && event.pointerId !== progressPointerId)) return;
+    dragging.value = false; progressPointerId = null; autoHide.releasePin(); try { event?.currentTarget?.releasePointerCapture?.(event.pointerId); } catch { /* ignore */ }
+    if (event?.type === 'pointercancel') { seekScheduler.cancel(); scrubTime.value = null; syncProgressEl(currentTime.value); return; }
     const hit = progressHit(event), target = hit ? hit.time : (scrubTime.value === null ? currentTime.value : scrubTime.value);
     scrubTime.value = null; syncProgressEl(target); seekScheduler.commitNow(target);
-    try { event?.currentTarget?.releasePointerCapture?.(event.pointerId); } catch { /* ignore */ }
   }
   function onProgressLeave() { if (!dragging.value) hoverPct.value = null; }
   function togglePictureInPicture() {
@@ -385,9 +386,9 @@ export function useVideoPlayer(props, emit) {
     showShortcuts, diagnosticsText, scrubTime, dragging, hoverPct, hoverTime, bufferedRanges, bufferedStyle, displayTime, progressPct,
     progressVars, volumePercent, controlsVisible, unlockVisible, flashState, onLoadedMetadata, onDurationChange, onTimeUpdate, onPlay,
     onPlaying, onPause, onEnded, onVideoReady, onBufferingStart, onProgress, onSeeked, onMediaError, onVolumeChange, onRateChange,
-    togglePlay, onSeekInput, onVolumeInput, toggleMute, toggleLock, unlockPlayer, revealUnlock, triggerFlash: autoHide.triggerFlash, toggleMore,
+    togglePlay, seekTo, onSeekInput, onVolumeInput, toggleMute, toggleLock, unlockPlayer, revealUnlock, triggerFlash: autoHide.triggerFlash, toggleMore,
     closeMore, onStageClick, onControlsEnter, onControlsLeave, onControlsClickCapture, onRootLeave, onProgressDown, onProgressMove, onProgressUp, onProgressLeave, externalOpen, externalLinks, toggleExternalMenu, copyMediaUrl, openExternalPlayer, openSystemPlayer, enterNativeVideoFullscreen: () => windowApi.enterNativeVideoFullscreen(videoRef.value),
     togglePictureInPicture, toggleDiagnostics, copyDiagnostics, toggleShortcuts, cyclePlaybackRate, rotateVideo, cyclePlayMode, cycleVideoFit,
-    takeScreenshot, reloadAtCurrentTime, skipNextRestore, resetMedia, onActivity, toggleFullscreen: () => windowApi.toggleFullscreen(), toggleMini: windowApi.toggleMini,
+    takeScreenshot, reloadAtCurrentTime, skipNextRestore, resetPlaybackClock, resetMedia, onActivity, toggleFullscreen: () => windowApi.toggleFullscreen(), toggleMini: windowApi.toggleMini,
     onMiniPointerDown: windowApi.onMiniPointerDown, toggleOrientation: rotateVideo, onStagePointerDown, onStagePointerMove,
     onStagePointerUp, onStageLostPointerCapture, stepSibling, emitDownload: () => emit('download'), }; }
