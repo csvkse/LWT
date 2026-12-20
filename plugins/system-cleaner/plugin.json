@@ -1,0 +1,162 @@
+{
+  "manifestVersion": 3,
+  "id": "system-cleaner",
+  "name": "系统清理与优化助手",
+  "category": "System",
+  "version": "0.1.0",
+  "description": "零外部依赖纯 Go 系统清理与优化插件：自动化扫描常规缓存、临时残留、研发构建产物、同步冲突副本、多版本工具与历史归档；支持硬链接去重估算、Dry-Run 计划预览确认执行、纯 Go Docker Socket 只读审计与按需 Prune，对归档大文件仅识别引导由用户自选目标执行。",
+  "icon": "🧹",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "system-cleaner",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18109,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "system-cleaner-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "系统清理与优化助手",
+    "icon": "🧹"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/system-cleaner/main.go",
+    "targetArtifact": "system-cleaner",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o system-cleaner ./cmd/system-cleaner",
+    "fallbackCommand": "go build -o system-cleaner ./cmd/system-cleaner",
+    "artifacts": [
+      "system-cleaner"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "system-cleaner"
+    ]
+  },
+  "customActions": [
+    {
+      "action": "capabilities",
+      "label": "环境能力自省",
+      "icon": "🔍"
+    },
+    {
+      "action": "scan",
+      "label": "一键全面体检",
+      "icon": "⚡"
+    },
+    {
+      "action": "docker-audit",
+      "label": "Docker 空间审计",
+      "icon": "🐳"
+    }
+  ],
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "system-cleaner-api": {
+        "description": "自动化系统空间体检、风险分级清理计划、Docker Socket 审计与引导式优化服务",
+        "operations": [
+          "capabilities",
+          "rules",
+          "scans",
+          "docker-audit",
+          "docker-prune",
+          "plans",
+          "history",
+          "monitor"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "500m",
+      "memory": "256Mi",
+      "pids": 40
+    },
+    "requests": {
+      "cpu": "50m",
+      "memory": "24Mi"
+    }
+  }
+}

@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>系统清理与优化助手</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="brand">
+        <span class="icon">🧹</span>
+        <div>
+          <h1>系统清理与优化助手</h1>
+          <p class="sub">完全解耦 · 零重依赖 Go 引擎 · 引导式决策（不自动迁移 / 不静默删除）</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btnCaps" class="btn">🔍 刷新环境</button>
+        <button id="btnDocker" class="btn">🐳 Docker 审计</button>
+        <button id="btnCancelScan" class="btn btn-danger hidden">🛑 取消扫描</button>
+        <button id="btnScan" class="btn btn-primary">⚡ 一键体检扫描</button>
+      </div>
+    </header>
+
+    <section id="scanProgressBar" class="scan-progress hidden">
+      <div class="scan-progress-top">
+        <span id="scanProgressText">正在准备扫描...</span>
+        <span id="scanProgressPct">0%</span>
+      </div>
+      <div class="progress"><div id="scanProgressFill" class="progress-fill" style="background:#22d3ee"></div></div>
+    </section>
+
+    <section id="envBanner" class="banner hidden"></section>
+
+    <section class="stats-grid">
+      <div class="card">
+        <div class="card-label">根盘使用率</div>
+        <div class="card-value" id="statPct">--</div>
+        <div class="progress"><div id="statBar" class="progress-fill"></div></div>
+        <div class="card-foot" id="statDisk">等待检测...</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Safe（可再下载缓存）</div>
+        <div class="card-value text-green" id="statSafe">--</div>
+        <div class="card-foot" id="statSafeCnt">0 项</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Review（待你决策）</div>
+        <div class="card-value text-amber" id="statReview">--</div>
+        <div class="card-foot" id="statReviewCnt">0 项</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Guide（仅引导不删除）</div>
+        <div class="card-value text-cyan" id="statGuide">--</div>
+        <div class="card-foot" id="statGuideCnt">0 项</div>
+      </div>
+    </section>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="findings">扫描发现</button>
+      <button class="tab" data-tab="duplicates">重复大文件</button>
+      <button class="tab" data-tab="docker">Docker 空间</button>
+      <button class="tab" data-tab="rules">规则配置</button>
+      <button class="tab" data-tab="monitor">水位线巡检</button>
+      <button class="tab" data-tab="history">审计历史</button>
+    </nav>
+
+    <main>
+      <section id="tab-findings" class="panel active">
+        <div class="toolbar">
+          <div class="filters">
+            <button class="chip active" data-filter="all">全部</button>
+            <button class="chip" data-filter="safe">Safe</button>
+            <button class="chip" data-filter="review">Review</button>
+            <button class="chip" data-filter="guide">Guide</button>
+            <button class="chip" data-filter="info">Info</button>
+          </div>
+          <div class="toolbar-right">
+            <label id="guideTargetWrap" class="muted hidden">引导目标盘
+              <select id="guideTargetSelect" class="select"></select>
+            </label>
+            <button id="btnSelectSafe" class="btn btn-sm">勾选全部 Safe</button>
+            <button id="btnClearSel" class="btn btn-sm">清空勾选</button>
+            <button id="btnPreviewPlan" class="btn btn-sm btn-primary" disabled>预览执行计划 (0)</button>
+          </div>
+        </div>
+        <div id="findingsList" class="list-empty">点击「一键体检扫描」开始分析常规空间问题</div>
+      </section>
+
+      <section id="tab-duplicates" class="panel">
+        <div class="card form-card" style="max-width:none; margin-bottom:12px">
+          <h3>两阶段哈希重复大文件检测（只读，由你自行决定保留哪份）</h3>
+          <p class="muted">先按文件大小与头尾 4KB 采样初筛，仅对冲突项计算完整 SHA-256；自动跳过软链接与硬链接重复计数。</p>
+          <div class="form-grid">
+            <label>扫描根目录（逗号分隔）<input type="text" id="dupRoots" value="/data/lwt,/var/docker/save,/root"></label>
+            <label>最小文件大小（MB）<input type="number" id="dupMinMb" min="1" value="50"></label>
+            <label>最多扫描文件数<input type="number" id="dupMaxFiles" min="100" max="200000" value="50000"></label>
+          </div>
+          <div class="actions">
+            <button id="btnDupScan" class="btn btn-primary btn-sm">🔍 开始检测重复大文件</button>
+          </div>
+        </div>
+        <div id="dupResults" class="list-empty">尚未执行重复文件检测</div>
+      </section>
+
+      <section id="tab-docker" class="panel">
+        <div id="dockerPanel" class="list-empty">点击右上角「Docker 审计」直连 Docker Socket 查询（无需容器安装 docker CLI）</div>
+      </section>
+
+      <section id="tab-rules" class="panel">
+        <div class="toolbar">
+          <span class="muted">启停规则、调整最小天数阈值或自定义扫描根目录（逗号分隔，留空恢复默认）</span>
+          <div class="actions">
+            <button id="btnResetRules" class="btn btn-sm">恢复默认</button>
+            <button id="btnSaveRules" class="btn btn-sm btn-primary">保存规则配置</button>
+          </div>
+        </div>
+        <div id="rulesList"></div>
+      </section>
+
+      <section id="tab-monitor" class="panel">
+        <div class="card form-card">
+          <h3>定时只读水位线巡检（默认关闭，绝不自动删除）</h3>
+          <label class="row"><input type="checkbox" id="monEnabled"> 启用后台低频巡检</label>
+          <div class="form-grid">
+            <label>检查间隔（秒）<input type="number" id="monInterval" min="60" max="86400" value="600"></label>
+            <label>高水位告警（%）<input type="number" id="monHigh" min="50" max="99" value="85"></label>
+            <label>低水位恢复（%）<input type="number" id="monLow" min="10" max="95" value="75"></label>
+            <label>冷却时间（秒）<input type="number" id="monCooldown" min="60" value="3600"></label>
+          </div>
+          <label class="row"><input type="checkbox" id="monNotify" checked> 达高水位时通过 notify-center 推送告警</label>
+          <div class="actions">
+            <button id="btnSaveMon" class="btn btn-primary btn-sm">保存设置</button>
+            <button id="btnRunMon" class="btn btn-sm">立即检查一次</button>
+            <button id="btnTestAlert" class="btn btn-sm">发送测试告警</button>
+          </div>
+          <div id="monStatus" class="muted"></div>
+        </div>
+      </section>
+
+      <section id="tab-history" class="panel">
+        <div id="historyList" class="list-empty">暂无清理审计记录</div>
+      </section>
+    </main>
+  </div>
+
+  <div id="planModal" class="modal hidden">
+    <div class="modal-body">
+      <div class="modal-head">
+        <h3>Dry-Run 清理计划确认</h3>
+        <button id="btnCloseModal" class="btn btn-sm">✕</button>
+      </div>
+      <div id="planSummary" class="muted"></div>
+      <div id="planItems" class="plan-items"></div>
+      <label class="row confirm-box">
+        <input type="checkbox" id="planConfirmCheck">
+        <span>我已核对以上路径与风险级别，确认仅对上述条目执行清理操作</span>
+      </label>
+      <div class="modal-foot">
+        <button id="btnCancelPlan" class="btn">取消</button>
+        <button id="btnApplyPlan" class="btn btn-danger" disabled>确认执行清理</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

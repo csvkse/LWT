@@ -48,6 +48,8 @@ docs_secret/
 /plugins/container-ssh/container-ssh.exe
 /plugins/obsidian-vault/obsidian-vault
 /plugins/obsidian-vault/obsidian-vault.exe
+/plugins/system-cleaner/system-cleaner
+/plugins/system-cleaner/system-cleaner.exe
 # web-vscode 的运行时数据卷回退目录（config.json / secrets.json / node_modules 等）不得入库
 /plugins/web-vscode/storage/*
 !/plugins/web-vscode/storage/.gitkeep
