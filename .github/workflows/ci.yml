@@ -53,13 +53,8 @@ jobs:
       - name: Security Gate (凭据安全与防泄密门禁)
         run: node .githooks/security-gate.cjs --full
 
-      - name: Launcher Tests (lwt-launcher 槽位与回滚门禁)
-        working-directory: tools/lwt-launcher
-        run: go test -v -race ./... -count=1
-
-      - name: Agents-Hub Tests (多 Agent 同步与自愈门禁)
-        working-directory: plugins/agents-hub
-        run: go test -race ./... -count=1
+      - name: Go Launcher & All Plugin Tests + Embed Freshness Gate
+        run: node scripts/verify-fast.mjs --go-only --go-race --strict-embed
 
       - name: Restore & Build
         run: dotnet build LinuxWebTool.slnx -c Release --nologo

@@ -17,6 +17,13 @@ export default [
       'prefer-const': 'warn',
       eqeqeq: ['error', 'smart'],
       'no-unused-vars': ['warn', { argsIgnorePattern: '^_' }],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.property.name='replace'][arguments.0.value='T'][arguments.1.value=' ']",
+          message: "禁止直接对 ISO/UTC 时间字符串做 .replace('T', ' ')，请复用 app/utils/format.js 的 formatTime()。",
+        },
+      ],
     },
   },
 ];

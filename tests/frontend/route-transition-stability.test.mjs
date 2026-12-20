@@ -127,6 +127,7 @@ async function loadSystemStatusView() {
     }, context),
     '../components/AppIcon.js': syntheticModule('AppIcon', { default: { name: 'AppIcon' } }, context),
     '../components/ProcessSampleExplorer.js': syntheticModule('ProcessSampleExplorer', { default: { name: 'ProcessSampleExplorer' }, PROCESS_SORTS: [], buildResourceSamplePoints: () => [], sortProcessesBy: (list) => list || [] }, context),
+    'vue-router': syntheticModule('vue-router', { useRouter: () => ({ push() {} }), useRoute: () => ({ query: {}, params: {} }) }, context),
   };
   const module = new vm.SourceTextModule(source, { context, identifier: 'SystemStatusView.js' });
   await module.link((specifier) => {
@@ -223,7 +224,7 @@ test('EMPTY-01: 列表视图 loading 初值为 true，首帧不渲染空态卡�
     const idx = dashboard.indexOf(marker);
     assert.ok(idx >= 0, `DashboardView 缺少占位 ${marker}`);
     const before = dashboard.slice(Math.max(0, idx - 260), idx);
-    assert.match(before, /v-(?:if|else-if)="data\.loading"/, `DashboardView「${marker}」前必须门禁 loading`);
+    assert.match(before, /v-(?:if|else-if)="data\.loading(?:\s*&&[^"]*)?"/, `DashboardView「${marker}」前必须门禁 loading`);
   }
 });
 

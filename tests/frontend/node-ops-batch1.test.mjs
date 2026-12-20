@@ -174,6 +174,7 @@ async function loadDrawer({ httpHandler, node = { id: 'n1', name: 'edge-1', endp
     '../../store/toast.js': { toast: { success: (m) => toasts.push(['success', m]), error: (m) => toasts.push(['error', m]), warning: (m) => toasts.push(['warning', m]) } },
     '../AppIcon.js': AppIconStub,
     '../services/DangerConfirmModal.js': DangerStub,
+    './NodeConfigSyncPanel.js': { default: { name: 'NodeConfigSyncPanel' } },
   });
   const props = reactive({ open: true, show: false, node });
   const state = component.setup(props, { emit: (event, payload) => emitted.push({ event, payload }) });

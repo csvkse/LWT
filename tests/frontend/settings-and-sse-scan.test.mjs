@@ -31,6 +31,10 @@ async function loadClient(fetchImpl) {
     if (specifier.endsWith('requestUrl.js')) return syntheticModule('requestUrl', {
       buildUrl: (url) => url, isProxiedRequest: () => false,
     }, context);
+    if (specifier.endsWith('terminalLocation.js')) return syntheticModule('terminalLocation', {
+      normalizeTerminalTarget: (v) => String(v || ''),
+      sanitizeRestoredTerminalDirectory: (v) => String(v || ''),
+    }, context);
     return syntheticModule('toast', { toast: { error() {} } }, context);
   });
   await module.evaluate();

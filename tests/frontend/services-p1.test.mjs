@@ -201,10 +201,18 @@ test('DockerSubmodule 镜像更新扫描闭环：加载报告、手动扫描、�
     API,
     extraExports: {
       'vue-router': { useRouter: () => ({ push() {} }) },
+      '../../store/sheet.js': { openSheet() {} },
       './DockerPrunePanel.js': { default: defineComponent({ name: 'DockerPrunePanel', template: '<div></div>' }) },
       './DockerExecModal.js': { default: defineComponent({ name: 'DockerExecModal', template: '<div></div>' }) },
       './DockerManageModal.js': { default: defineComponent({ name: 'DockerManageModal', template: '<div></div>' }) },
       './DockerScanBar.js': { default: defineComponent({ name: 'DockerScanBar', template: '<div></div>' }) },
+      './DockerLogsModal.js': { default: defineComponent({ name: 'DockerLogsModal', template: '<div></div>' }) },
+      './dockerFormatters.js': {
+        formatContainerState: (s) => String(s || '未知'),
+        formatUniquePorts: () => [],
+        formatPortsText: () => '-',
+        formatBytes: (b) => `${b || 0} B`,
+      },
     },
     httpHandler: (url, options) => {
       if (url.includes('/Docker/Containers')) return { ok: true, data: containers };

@@ -128,7 +128,7 @@ test('ensureGeminiSkillsLink resolves LWT_AGENTS_ROOT and degrades safely when s
   fs.mkdirSync(emptyHome, { recursive: true });
   const prevRoot = process.env.LWT_AGENTS_ROOT;
   try {
-    delete process.env.LWT_AGENTS_ROOT;
+    process.env.LWT_AGENTS_ROOT = path.join(root, 'missing-agents');
     const missing = ensureGeminiSkillsLink(emptyHome, { operatorHome: path.join(root, 'no-home') });
     assert.equal(missing.linked, false);
     assert.ok(missing.reason);

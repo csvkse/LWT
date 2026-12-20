@@ -166,6 +166,63 @@ async function bootWorkbench({
     '../components/AppIcon.js': syntheticModule('AppIcon', { default: {} }, context),
     '../components/plugins/PluginConfigDrawer.js': syntheticModule('PluginConfigDrawer', { default: {} }, context),
     '../components/plugins/WorkbenchEnhancePopover.js': syntheticModule('WorkbenchEnhancePopover', { default: {} }, context),
+    '../components/WorkbenchToolbar.js': syntheticModule('WorkbenchToolbar', { default: {} }, context),
+    '../store/workbenchTray.js': (() => {
+      const trayMap = new Map();
+      const entriesRef = ref([]);
+      const sync = () => { entriesRef.value = Array.from(trayMap.values()); };
+      return syntheticModule('workbenchTray', {
+        openOrActivate: (input) => {
+          const id = String(input?.pluginId || '');
+          const cur = trayMap.get(id) || { pluginId: id, activePane: 'console', consoleUrl: '', workbenchUrl: '', consoleReady: false, workbenchReady: false, iframeLoading: false, iframeLoadError: '', colorPreset: 'follow', sampledColor: null, enhanceStatus: { status: 'idle' }, minimized: false };
+          Object.assign(cur, input || {}, { minimized: false });
+          trayMap.set(id, cur);
+          sync();
+          return cur;
+        },
+        updateEntry: (id, patch = {}) => {
+          const cur = trayMap.get(String(id || ''));
+          if (!cur) return null;
+          Object.assign(cur, patch);
+          sync();
+          return cur;
+        },
+        minimize: (id) => { const cur = trayMap.get(String(id || '')); if (cur) { cur.minimized = true; sync(); } },
+        minimizeAll: () => { trayMap.forEach((v) => { v.minimized = true; }); sync(); },
+        close: (id) => { trayMap.delete(String(id || '')); sync(); },
+        refresh: () => {},
+        restore: (id) => { const cur = trayMap.get(String(id || '')); if (cur) { cur.minimized = false; sync(); } return cur || null; },
+        activateFromRoute: (id) => trayMap.get(String(id || '')) || null,
+        getEntry: (id) => trayMap.get(String(id || '')) || null,
+        hasEntry: (id) => trayMap.has(String(id || '')),
+        getLastNonWorkbenchPath: () => '/plugins',
+        trayEntries: entriesRef,
+        minimizedEntries: ref([]),
+        minimizedCount: ref(0),
+        trayCount: ref(0),
+        activeEntry: ref(null),
+        trayOpen: ref(false),
+      }, context);
+    })(),
+    '../store/globalTray.js': syntheticModule('globalTray', {
+      toggleGlobalTray() {},
+    }, context),
+    '../utils/workbenchFrameRegistry.js': syntheticModule('workbenchFrameRegistry', {
+      applyActiveEnhance: () => ({ status: 'ok', cleanup() {} }),
+      getActiveIframe: () => null,
+    }, context),
+    '../composables/useWorkbenchToolbarState.js': syntheticModule('useWorkbenchToolbarState', {
+      useWorkbenchToolbarState: () => ({
+        state: { collapsed: false, compact: false, floatPos: null },
+        barHeight: ref(40),
+        setCollapsed() {},
+        toggleCollapsed() {},
+        setCompact() {},
+        toggleCompact() {},
+        setFloatPos() {},
+        resetFloatPos() {},
+      }),
+    }, context),
   };
   const source = await readFile(new URL('views/WorkbenchView.js', appRoot), 'utf8');
   const module = new vm.SourceTextModule(source, { context, identifier: 'WorkbenchView.js' });

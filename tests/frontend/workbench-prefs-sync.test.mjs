@@ -44,6 +44,7 @@ async function loadEnhancer({ httpImpl, storage }) {
   }, context);
 
   const sources = {
+    'workbenchColorMath.js': await readFile(new URL('utils/workbenchColorMath.js', appRoot), 'utf8'),
     'workbenchColor.js': await readFile(new URL('utils/workbenchColor.js', appRoot), 'utf8'),
     'workbenchPrefsModel.js': await readFile(new URL('utils/workbenchPrefsModel.js', appRoot), 'utf8'),
     'workbenchRemotePrefs.js': await readFile(new URL('utils/workbenchRemotePrefs.js', appRoot), 'utf8'),

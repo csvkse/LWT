@@ -1562,4 +1562,104 @@ console.log('✅ FE-SE3-SCROLL-AND-TRAY-GUARD：SE3 滚动锁、无 100vw 溢出
 }
 console.log('✅ FE-FILES-COPY-PATH-GUARD：文件管理器双端复制路径入口与 HTTP 剪贴板兜底门禁通过');
 
+// FE-FILES-RO-SEMANTICS：只读目录允许复制/压缩/解压/链接到可写目录，禁止误禁用只读源操作并要求弹窗引导选择可写目标
+{
+  const filesOpsTest = path.resolve(__dirname, '../../../tests/frontend/files-ops.test.mjs');
+  const filesOpsResult = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', filesOpsTest], {
+    encoding: 'utf8', timeout: 25000, windowsHide: true,
+  });
+  if (filesOpsResult.error || filesOpsResult.status !== 0) {
+    console.error('[FE-FILES-RO-SEMANTICS] 文件管理器只读/可写操作语义门禁失败');
+    console.error(filesOpsResult.stdout || filesOpsResult.stderr || filesOpsResult.error?.message);
+    process.exit(1);
+  }
+}
+console.log('✅ FE-FILES-RO-SEMANTICS：文件管理器只读源→可写目标语义与弹窗引导门禁通过');
+
+// TIME-NO-RAW-UTC / TIME-NO-ADHOC-ZERO-GUARD / TIME-SHARED-COPY-SYNC：
+// 统一时间格式化防回归门禁（覆盖主站 wwwroot/app 与全部 plugins/*/ui + mcp-bridge/internal/web）
+{
+  const crypto = require('node:crypto');
+  const failTimeGuard = (code, msg) => {
+    console.error(`[${code}] ${msg}`);
+    process.exit(1);
+  };
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const pluginsDir = path.join(repoRoot, 'plugins');
+
+  function collectTimeAuditFiles() {
+    const files = [];
+    const walk = (dir) => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === 'vendor') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(js|mjs|html)$/i.test(entry.name)) files.push(full);
+      }
+    };
+    walk(gateAppRoot);
+    if (fs.existsSync(pluginsDir)) {
+      for (const entry of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        walk(path.join(pluginsDir, entry.name, 'ui'));
+      }
+      const mcpWeb = path.join(pluginsDir, 'mcp-bridge', 'internal', 'web');
+      walk(mcpWeb);
+    }
+    return files;
+  }
+
+  const timeFiles = collectTimeAuditFiles();
+  const rawUtcViolations = [];
+  const adhocZeroViolations = [];
+  const zeroGuardAllow = new Set([
+    path.normalize(path.join(gateAppRoot, 'utils', 'format.js')),
+    path.normalize(path.join(gateAppRoot, 'utils', 'filePermissions.js')),
+    path.normalize(path.join(pluginsDir, '_runtime', 'ui', 'timeFormat.js')),
+    path.normalize(path.join(pluginsDir, 'notify-center', 'ui', 'timeFormat.js')),
+  ]);
+
+  for (const file of timeFiles) {
+    const norm = path.normalize(file);
+    const rel = path.relative(repoRoot, file).replace(/\\/g, '/');
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.includes('time-gate-ignore')) continue;
+      if (/\.replace\s*\(\s*['"]T['"]\s*,\s*['"] ['"]\s*\)/.test(line)
+        || /\.replace\s*\(\s*\/\\\.\\d\+Z\$\/\s*,\s*['"]Z['"]\s*\)/.test(line)) {
+        rawUtcViolations.push(`${rel}:${i + 1}`);
+      }
+      if (!zeroGuardAllow.has(norm) && /\.startsWith\s*\(\s*['"]0001-['"]\s*\)/.test(line)) {
+        adhocZeroViolations.push(`${rel}:${i + 1}`);
+      }
+    }
+  }
+
+  if (rawUtcViolations.length > 0) {
+    failTimeGuard('TIME-NO-RAW-UTC', `发现直接截取/替换 ISO UTC 字符串的反模式（请改为本地时间格式化或标注 time-gate-ignore）：\n  - ${rawUtcViolations.join('\n  - ')}`);
+  }
+  if (adhocZeroViolations.length > 0) {
+    failTimeGuard('TIME-NO-ADHOC-ZERO-GUARD', `发现重复手写 startsWith('0001-')（请统一收口到 format.js / timeFormat.js）：\n  - ${adhocZeroViolations.join('\n  - ')}`);
+  }
+
+  // 验证插件 timeFormat.js 副本与唯一规范源 plugins/_runtime/ui/timeFormat.js 字节一致
+  const canonicalTimeUtil = path.join(pluginsDir, '_runtime', 'ui', 'timeFormat.js');
+  if (!fs.existsSync(canonicalTimeUtil)) {
+    failTimeGuard('TIME-SHARED-COPY-SYNC', '缺失规范源 plugins/_runtime/ui/timeFormat.js');
+  }
+  const canonicalHash = crypto.createHash('sha256').update(fs.readFileSync(canonicalTimeUtil)).digest('hex');
+  for (const file of timeFiles) {
+    if (path.basename(file) !== 'timeFormat.js') continue;
+    const norm = path.normalize(file);
+    if (norm === path.normalize(canonicalTimeUtil)) continue;
+    const h = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    if (h !== canonicalHash) {
+      failTimeGuard('TIME-SHARED-COPY-SYNC', `${path.relative(repoRoot, file).replace(/\\/g, '/')} 与规范源 plugins/_runtime/ui/timeFormat.js 内容不一致`);
+    }
+  }
+}
+console.log('✅ TIME-NO-RAW-UTC / TIME-NO-ADHOC-ZERO-GUARD / TIME-SHARED-COPY-SYNC：全仓统一时间格式门禁通过');
+
 console.log('✅ 前端架构门禁通过');

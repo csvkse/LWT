@@ -10,9 +10,24 @@ async function loadClient(fetch) {
     localStorage: { getItem: () => '', removeItem() {}, setItem() {} },
     window: { location: { hash: '#/login' } },
   });
+  const reqErrorsMod = new vm.SourceTextModule(
+    await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/api/requestErrors.js', import.meta.url), 'utf8'),
+    { context, identifier: 'requestErrors.js' },
+  );
+  await reqErrorsMod.link(() => { throw new Error('unexpected requestErrors import'); });
+  await reqErrorsMod.evaluate();
   const source = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/api/client.js', import.meta.url), 'utf8');
   const client = new vm.SourceTextModule(source, { context });
   await client.link(specifier => {
+    if (specifier.endsWith('requestErrors.js')) return reqErrorsMod;
+    if (specifier.endsWith('terminalLocation.js')) return new vm.SyntheticModule(['normalizeTerminalTarget', 'sanitizeRestoredTerminalDirectory'], function () {
+      this.setExport('normalizeTerminalTarget', (v) => String(v || ''));
+      this.setExport('sanitizeRestoredTerminalDirectory', (v) => String(v || ''));
+    }, { context });
+    if (specifier.endsWith('requestUrl.js')) return new vm.SyntheticModule(['buildUrl', 'isProxiedRequest'], function () {
+      this.setExport('buildUrl', (url) => String(url || ''));
+      this.setExport('isProxiedRequest', () => false);
+    }, { context });
     if (specifier.endsWith('config.js')) return new vm.SyntheticModule(['API_BASE', 'LS_KEYS', 'getActiveNodeRoute', 'resolveRequestPath'], function () {
       this.setExport('API_BASE', ''); this.setExport('LS_KEYS', { token: 'token', user: 'user', activeNode: 'lwt_active_node' });
       this.setExport('getActiveNodeRoute', () => null);

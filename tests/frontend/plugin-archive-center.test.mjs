@@ -610,6 +610,7 @@ async function loadPluginsViewModule({ archived = [], httpImpl } = {}) {
     '../components/plugins/PluginPortSwitchModal.js': stubComponent,
     '../components/plugins/PluginInvokeDrawer.js': stubComponent,
     '../components/plugins/PluginInspectorSheet.js': stubComponent,
+    '../components/plugins/PluginEnvProfilesDrawer.js': stubComponent,
     '../components/AppIcon.js': stubComponent,
     '../components/Fab.js': stubComponent,
   };

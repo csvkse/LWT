@@ -153,6 +153,12 @@ async function loadControllerModule() {
     throw new Error(`unexpected autoHide import ${specifier}`);
   });
   await autoHide.evaluate();
+  const volumeMod = new vm.SourceTextModule(
+    await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoPlayerVolume.js', import.meta.url), 'utf8'),
+    { context, identifier: 'videoPlayerVolume' },
+  );
+  await volumeMod.link(() => { throw new Error('unexpected volume import'); });
+  await volumeMod.evaluate();
   const controller = new vm.SourceTextModule(await readFile(CONTROLLER_URL, 'utf8'), { context, identifier: 'controller' });
   await controller.link((specifier) => {
     if (specifier === 'vue') return vue;
@@ -164,6 +170,7 @@ async function loadControllerModule() {
     if (specifier === './videoPlayerGestures.js') return gesturesMod;
     if (specifier === './videoPlayerWindow.js') return windowMod;
     if (specifier === './videoPlayerAutoHide.js') return autoHide;
+    if (specifier === './videoPlayerVolume.js') return volumeMod;
     if (specifier === '../../utils/markdown.js') return markdownMod;
     if (specifier === './externalPlayerLinks.js') return externalMod;
     throw new Error(`unexpected controller import ${specifier}`);

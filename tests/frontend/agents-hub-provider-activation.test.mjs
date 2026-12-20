@@ -73,6 +73,7 @@ function makeHarness() {
     },
     toast: (msg, kind) => toasts.push({ msg, kind }),
     esc: (v) => String(v),
+    pluginActionErrorText: (_agent, message) => String(message || ''),
     api: async (url, options = {}) => {
       calls.push({ url, options });
       if (url === '/providers') return { providers: [], activeByAgent: {}, targets: {} };

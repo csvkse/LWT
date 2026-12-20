@@ -19,9 +19,10 @@ test('native package builds Linux binaries at the manifest entrypoint for each a
     assert.deepEqual([...bytes.subarray(0,4)],[0x7f,0x45,0x4c,0x46]);
     assert.equal(bytes.readUInt16LE(18),machine);
   }
-  for (const name of ['Dockerfile','Dockerfile.dev']) {
-    const text=await readFile(path.join(repo,name),'utf8');
-    assert.match(text,/go build[^\n]*\/cmd\/lxc-manager/);
-    assert.match(text,/\/app\/plugins\/lxc-manager\/lxc-manager/);
+  const buildScript = await readFile(path.join(repo, 'plugins/_runtime/build-native-plugins.sh'), 'utf8');
+  assert.match(buildScript, /go build[^\n]*\$cmd_pkg/);
+  for (const name of ['Dockerfile', 'Dockerfile.dev']) {
+    const text = await readFile(path.join(repo, name), 'utf8');
+    assert.match(text, /build-native-plugins\.sh/);
   }
 });

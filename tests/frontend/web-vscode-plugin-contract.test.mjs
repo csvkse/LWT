@@ -32,7 +32,7 @@ test('WVS-01: 清单声明 Resident + 端口 + Ingress 控制台契约', () => {
   assert.equal(manifest.network.mode, 'port');
   assert.equal(manifest.network.port, 18083);
   assert.equal(manifest.ingress.routes[0].security.auth, 'platform_session');
-  assert.equal(manifest.ingress.routes[0].transport.mode, 'http_reverse_proxy');
+  assert.equal(manifest.ingress.routes[0].transport.mode, 'subpath_proxy');
   assert.equal(manifest.ui.entry, 'ui/index.html');
 });
 

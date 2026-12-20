@@ -201,12 +201,14 @@ function isDirectory(dir) {
 // shared root when mounted, then the operator home fallback.
 function resolveAgentsSkillsRoot(options = {}) {
   const operatorHome = options.operatorHome || '/root';
-  const candidates = [];
-  if (options.agentsSkillsRoot) candidates.push(options.agentsSkillsRoot);
-  if (process.env.LWT_AGENTS_ROOT) candidates.push(path.join(process.env.LWT_AGENTS_ROOT, 'skills'));
-  candidates.push('/data/lwt/.agents/skills');
-  candidates.push(path.join(operatorHome, '.agents', 'skills'));
-  for (const candidate of candidates) {
+  if (options.agentsSkillsRoot) {
+    return isDirectory(options.agentsSkillsRoot) ? path.resolve(options.agentsSkillsRoot) : '';
+  }
+  if (process.env.LWT_AGENTS_ROOT) {
+    const explicit = path.join(process.env.LWT_AGENTS_ROOT, 'skills');
+    return isDirectory(explicit) ? path.resolve(explicit) : '';
+  }
+  for (const candidate of ['/data/lwt/.agents/skills', path.join(operatorHome, '.agents', 'skills')]) {
     if (isDirectory(candidate)) return path.resolve(candidate);
   }
   return '';

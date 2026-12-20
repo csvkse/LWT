@@ -110,11 +110,42 @@ async function loadView() {
       pinFavorite: (list) => list,
       removeFavorite: (list) => list,
       renameFavorite: (list) => list,
+      renameFavoriteGroup: (list) => list,
+      reorderFavorite: (list) => list,
+      setFavoriteGroup: (list) => list,
+      dissolveFavoriteGroup: (list) => list,
       saveFavorites: (list) => list,
       syncFavoritesFromServer: async () => [],
       toggleFavorite: (list, path) => [...list, { path, alias: path }],
     },
     '../store/sheet.js': { openSheet() {} },
+    '../utils/format.js': { formatTime: (v) => (v ? String(v) : '—') },
+    '../components/files/FileOpsModals.js': { default: { name: 'FileOpsModals' } },
+    '../components/files/FilePropertiesModal.js': { default: { name: 'FilePropertiesModal' } },
+    '../components/files/FileClipboardBar.js': { default: { name: 'FileClipboardBar' } },
+    '../components/files/FileRowMenu.js': { default: { name: 'FileRowMenu' } },
+    '../components/files/CopyPathButton.js': { default: { name: 'CopyPathButton' } },
+    '../composables/useFileOps.js': {
+      useFileOps: () => ({
+        opModal: { value: null }, propsModal: { value: null },
+        canPaste: { value: false }, pasteInto: async () => {},
+        openOpsModal() {}, closeOpsModal() {}, openPropsModal() {}, closePropsModal() {},
+        copySelected() {}, cutSelected() {}, deleteSelected() {},
+      }),
+      isArchiveName: () => false,
+      joinRemotePath: (a, b) => `${a}/${b}`.replace(/\/+/g, '/'),
+    },
+    '../store/filesClipboard.js': {
+      filesClipboard: { paths: [], mode: 'copy', sourceTarget: null, sourceDir: '' },
+      setFilesClipboard() {}, clearFilesClipboard() {},
+      canPasteToTarget: () => false, clipboardModeLabel: () => '',
+    },
+    '../composables/useFilesDragDrop.js': {
+      useFilesDragDrop: () => ({
+        dragging: { value: false }, dropTarget: { value: '' },
+        onDragStart() {}, onDragOver() {}, onDragLeave() {}, onDrop() {}, onDragEnd() {},
+      }),
+    },
   };
 
   await view.link((specifier) => {

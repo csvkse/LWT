@@ -1314,6 +1314,31 @@
         }
       ],
       "cleanup": []
+    },
+    {
+      "id": "FILES-01",
+      "module": "files.readonly",
+      "title": "文件管理只读挂载状态字段与写保护契约（GET 列表/属性包含 isReadOnly）",
+      "runner": "http-probe",
+      "steps": [
+        {
+          "name": "读取根目录列表返回 200 且包含 isReadOnly 字段",
+          "method": "GET",
+          "path": "/api/Files?path=/&target=container",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "\"isReadOnly\""
+        },
+        {
+          "name": "读取根目录属性返回 200 且包含 isReadOnly 字段",
+          "method": "GET",
+          "path": "/api/Files/Properties?path=/&target=container",
+          "auth": true,
+          "expectStatus": 200,
+          "expectBodyContains": "\"isReadOnly\""
+        }
+      ],
+      "cleanup": []
     }
   ]
 }

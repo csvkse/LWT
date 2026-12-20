@@ -2,6 +2,11 @@
 
 > 本文档专为后续跨会话的 AI Coding Agent 及开发者编写，旨在提供统一、标准化、即开即用的环境指引、双轨制部署流程、解耦推送策略与内置浏览器验收规范。
 
+> [!IMPORTANT]
+> **跨平台首选快捷命令（Linux 容器无需 `pwsh`，避开规则截断与 `mise` 遮蔽）**：
+> - **ProdForDev 容器热更（0 容器重建，常驻插件保活）**：`node scripts/hot-update-bundle.mjs --target pfd70`（支持 `pfd71`、`--policy WhenIdle`）
+> - **跨平台快速验证门禁（替代 `verify-fast.ps1`）**：`node scripts/verify-fast.mjs`（可选 `--skip-frontend` / `--skip-dotnet`）
+
 ---
 
 ## 1. 核心架构与技术栈速览

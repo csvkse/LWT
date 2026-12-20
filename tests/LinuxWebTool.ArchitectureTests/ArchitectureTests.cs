@@ -3171,4 +3171,73 @@ public class ArchitectureTests
 
         Assert.True(violations.Count == 0, "发现违规路径用法：\n" + string.Join("\n", violations));
     }
+
+    [Fact]
+    public void Files_ReadOnlyMountGuards_UseSingleSourceOfTruthAndOnlyGuardWritePaths()
+    {
+        var filesDir = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "Features", "Files");
+        var csFiles = Directory.GetFiles(filesDir, "*.cs", SearchOption.AllDirectories)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        LinuxWebTool.ArchitectureTests.Support.BaselineEngine.AssertNonEmptyScope(csFiles.Length, "Features/Files C# 源码");
+
+        var violations = new List<string>();
+        foreach (var file in csFiles)
+        {
+            var rel = Path.GetRelativePath(RepoRoot, file).Replace('\\', '/');
+            if (rel.EndsWith("/ReadOnlyMountDetector.cs", StringComparison.OrdinalIgnoreCase)) continue;
+            var code = Regex.Replace(File.ReadAllText(file), @"/\*[\s\S]*?\*/|//[^\r\n]*", string.Empty);
+            if (code.Contains("当前路径位于只读 (ro) 挂载点，禁止写入", StringComparison.Ordinal))
+            {
+                violations.Add($"{rel} 禁止重复硬编码只读挂载错误文案，请复用 ReadOnlyMountDetector.ForbiddenResult() / ReadOnlyMountMessage");
+            }
+        }
+
+        // 控制器只读守卫只允许校验实际写入路径，严禁把 SourcePaths / SourcePath / ArchivePath 误传入 Copy/Link/Extract/Compress 的写守卫
+        var controllerCode = Regex.Replace(
+            File.ReadAllText(Path.Combine(filesDir, "Routes", "FilesController.cs")),
+            @"/\*[\s\S]*?\*/|//[^\r\n]*",
+            string.Empty);
+
+        var copyMatch = Regex.Match(controllerCode, @"public async Task<IResult> Copy\([\s\S]*?(?=\n    \[Http|\n    private )", RegexOptions.Compiled);
+        Assert.True(copyMatch.Success, "未找到 FilesController.Copy");
+        if (copyMatch.Value.Contains("SourcePaths", StringComparison.Ordinal))
+            violations.Add("FilesController.Copy 严禁将 SourcePaths 传入只读写守卫（应允许从只读挂载点复制到可写目录）");
+
+        var linkMatch = Regex.Match(controllerCode, @"public async Task<IResult> Link\([\s\S]*?(?=\n    \[Http|\n    private )", RegexOptions.Compiled);
+        Assert.True(linkMatch.Success, "未找到 FilesController.Link");
+        if (linkMatch.Value.Contains("request.SourcePath", StringComparison.Ordinal))
+            violations.Add("FilesController.Link 严禁将 request.SourcePath 传入只读写守卫（应仅校验 DestinationPath）");
+
+        var extractMatch = Regex.Match(controllerCode, @"public async Task<IResult> Extract\([\s\S]*?(?=\n    \[Http|\n    private )", RegexOptions.Compiled);
+        Assert.True(extractMatch.Success, "未找到 FilesController.Extract");
+        if (Regex.IsMatch(extractMatch.Value, @"new List<string>\s*\{\s*request\.ArchivePath\s*\}"))
+            violations.Add("FilesController.Extract 严禁把 request.ArchivePath 无条件加入写守卫（应仅校验最终解压目标目录）");
+
+        var compressMatch = Regex.Match(controllerCode, @"public async Task<IResult> Compress\([\s\S]*?(?=\n    \[Http|\n    private )", RegexOptions.Compiled);
+        Assert.True(compressMatch.Success, "未找到 FilesController.Compress");
+        if (Regex.IsMatch(compressMatch.Value, @"new List<string>\s*\(\s*request\.SourcePaths"))
+            violations.Add("FilesController.Compress 严禁把 request.SourcePaths 无条件加入写守卫（应仅校验最终输出压缩包路径）");
+
+        // 三个目标适配器在 CopyAsync 中必须根据只读源传递 ensureWritable，且 Docker 适配器不得遗漏只读属性/状态与 SetPermissions 守卫
+        foreach (var adapterName in new[] { "ContainerFileSystemAdapter.cs", "HostPiercingFileSystemAdapter.cs", "DockerContainerFileSystemAdapter.cs" })
+        {
+            var adapterCode = Regex.Replace(
+                File.ReadAllText(Path.Combine(filesDir, "Adapters", adapterName)),
+                @"/\*[\s\S]*?\*/|//[^\r\n]*",
+                string.Empty);
+            if (!adapterCode.Contains("ensureWritable", StringComparison.Ordinal))
+                violations.Add($"{adapterName} 的 CopyAsync 必须向 FileOperationService.CopyAsync 传递 ensureWritable（避免只读挂载 0555/0444 权限原样落盘）");
+            if (!adapterCode.Contains("ReadOnlyMountDetector.ForbiddenResult()", StringComparison.Ordinal))
+                violations.Add($"{adapterName} 应复用 ReadOnlyMountDetector.ForbiddenResult() 返回统一的 403 read_only_mount 响应");
+        }
+
+        var dockerAdapterCode = File.ReadAllText(Path.Combine(filesDir, "Adapters", "DockerContainerFileSystemAdapter.cs"));
+        if (!dockerAdapterCode.Contains("IsContainerReadOnly(inspect.Pid, normalized)", StringComparison.Ordinal))
+            violations.Add("DockerContainerFileSystemAdapter.ListAsync 必须返回 IsContainerReadOnly(inspect.Pid, normalized)");
+        if (!dockerAdapterCode.Contains("IsContainerReadOnly(r.Pid, r.Normalized)", StringComparison.Ordinal))
+            violations.Add("DockerContainerFileSystemAdapter 的 GetPropertiesAsync/SetPermissionsAsync 必须复用 IsContainerReadOnly(r.Pid, r.Normalized)");
+
+        Assert.True(violations.Count == 0, "发现文件管理只读守卫架构违规：\n" + string.Join("\n", violations));
+    }
 }
