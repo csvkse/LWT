@@ -4,8 +4,11 @@ set -eu
 prepare_mounts() {
     for path do
         case "$path" in
-            /data/lwt|/lwt|/mnt/disk1/domains/LWT|/var/docker|/var/lib/incus) ;;
-            *) echo "Unexpected shared mount source: $path" >&2; return 1 ;;
+            /*) ;;
+            *) echo "Shared mount source must be an absolute path: $path" >&2; return 1 ;;
+        esac
+        case "$path" in
+            /|*..*|*[[:space:]]*) echo "Unexpected shared mount source: $path" >&2; return 1 ;;
         esac
 
         mkdir -p -- "$path" || return 1

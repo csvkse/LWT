@@ -162,6 +162,18 @@ async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
         fs.rmSync(uiTar, { force: true });
       }
     }
+    const libDir = path.join(srcDir, 'lib');
+    if (fs.existsSync(libDir)) {
+      const libTar = path.join(os.tmpdir(), `lwt-plug-lib-${process.pid}-${Date.now()}.tar.gz`);
+      try {
+        const tarRes = spawnSync('tar', ['-czf', libTar, '-C', libDir, '.'], { stdio: 'inherit' });
+        if (tarRes.status !== 0) throw new Error('打包 lib/ 失败');
+        sshRun(`docker exec -i ${containerName} sh -c 'mkdir -p ${pluginDir}/lib && tar -xzf - -C ${pluginDir}/lib'`, libTar);
+        console.log('    synced lib/ directory');
+      } finally {
+        fs.rmSync(libTar, { force: true });
+      }
+    }
 
     const action = prevPid ? 'Restart' : 'Start';
     const rstRes = await fetch(`${baseUrl}/api/Plugins/${encodeURIComponent(opts.plugin)}/${action}`, {

@@ -78,7 +78,11 @@ function Resolve-TarExe {
     }
     $cmd = Get-Command 'tar.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cmd -and $cmd.Source) { return $cmd.Source }
-    throw "No usable tar.exe found. Expected Windows bsdtar under System32."
+    if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) {
+        $unixTar = Get-Command 'tar' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($unixTar -and $unixTar.Source) { return $unixTar.Source }
+    }
+    throw "No usable tar executable found."
 }
 $script:ResolvedTarExe = $null
 function Get-TarExe {
@@ -268,6 +272,7 @@ $deployHost = $envMap["DEPLOY_HOST"]
 $deployPort = if ($envMap["DEPLOY_PORT"]) { [int]$envMap["DEPLOY_PORT"] } else { 22 }
 $deployUser = if ($envMap["DEPLOY_USER"]) { $envMap["DEPLOY_USER"] } else { "root" }
 $sshKeyContent = $envMap["DEPLOY_SSH_KEY"]
+$sshPassword = $envMap["DEPLOY_SSH_PASSWORD"]
 $webBaseUrl = $envMap["WEB_BASE_URL"]
 $webPort = if ($envMap["WEB_PORT"]) { $envMap["WEB_PORT"] } else { "5270" }
 $containerName = if ($envMap["DOCKER_CONTAINER_NAME"]) { $envMap["DOCKER_CONTAINER_NAME"] } else { "linuxwebtool" }
@@ -345,16 +350,53 @@ if ($isDestructiveDeploy -and -not $AllowSelfContainerRestart) {
     }
 }
 
-# 3. Setup temporary SSH key file
+# 3. Setup temporary SSH authentication helper (key or SSH_ASKPASS password)
 $tempKeyPath = [System.IO.Path]::GetTempFileName()
+$tempAskPassPath = $null
 try {
     $cleanKey = if ($sshKeyContent) { $sshKeyContent.Replace("\n", "`n").Trim() } else { "" }
+    $usePasswordAuth = (-not $cleanKey) -and (-not [string]::IsNullOrEmpty($sshPassword))
     if ($cleanKey) {
         [System.IO.File]::WriteAllText($tempKeyPath, ($cleanKey + "`n"), [System.Text.Encoding]::ASCII)
         if ($IsWindows -or $env:OS -eq 'Windows_NT') {
             & icacls.exe $tempKeyPath /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
         } else {
             & chmod 600 $tempKeyPath
+        }
+    } elseif ($usePasswordAuth) {
+        if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+            $tempAskPassPath = Join-Path ([System.IO.Path]::GetTempPath()) ("lwt-askpass-" + [System.Guid]::NewGuid().ToString("N") + ".cmd")
+            $askPassBody = "@echo off`r`npowershell -NoProfile -Command `"[Console]::Out.WriteLine(`$env:LWT_SSH_PASSWORD)`"`r`n"
+            [System.IO.File]::WriteAllText($tempAskPassPath, $askPassBody, [System.Text.Encoding]::ASCII)
+        } else {
+            $tempAskPassPath = Join-Path ([System.IO.Path]::GetTempPath()) ("lwt-askpass-" + [System.Guid]::NewGuid().ToString("N") + ".sh")
+            $askPassBody = "#!/bin/sh`nprintf '%s\n' `"`$LWT_SSH_PASSWORD`"`n"
+            [System.IO.File]::WriteAllText($tempAskPassPath, $askPassBody, [System.Text.UTF8Encoding]::new($false))
+            & chmod 700 $tempAskPassPath
+        }
+        Write-Host " [i] SSH authentication mode: password (DEPLOY_SSH_PASSWORD via SSH_ASKPASS)" -ForegroundColor DarkGray
+    }
+
+    function Invoke-WithSshAuthEnv([scriptblock]$action) {
+        if (-not $usePasswordAuth) {
+            return (& $action)
+        }
+        $prevAskPass = $env:SSH_ASKPASS
+        $prevAskPassReq = $env:SSH_ASKPASS_REQUIRE
+        $prevDisplay = $env:DISPLAY
+        $prevPass = $env:LWT_SSH_PASSWORD
+        try {
+            $env:SSH_ASKPASS = $tempAskPassPath
+            $env:SSH_ASKPASS_REQUIRE = "force"
+            if (-not $env:DISPLAY) { $env:DISPLAY = "lwt:0" }
+            $env:LWT_SSH_PASSWORD = $sshPassword
+            return (& $action)
+        }
+        finally {
+            $env:SSH_ASKPASS = $prevAskPass
+            $env:SSH_ASKPASS_REQUIRE = $prevAskPassReq
+            $env:DISPLAY = $prevDisplay
+            $env:LWT_SSH_PASSWORD = $prevPass
         }
     }
 
@@ -399,8 +441,16 @@ try {
     $script:MaxSshAttempts = 3
 
     function Get-SshCommonArgs {
-        return @(
-            "-i", $tempKeyPath,
+        $authArgs = if ($usePasswordAuth) {
+            @(
+                "-o", "PubkeyAuthentication=no",
+                "-o", "PreferredAuthentications=password,keyboard-interactive",
+                "-o", "NumberOfPasswordPrompts=1"
+            )
+        } else {
+            @("-i", $tempKeyPath)
+        }
+        return $authArgs + @(
             "-p", "$deployPort",
             "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null",
@@ -444,12 +494,20 @@ try {
             $tempErr = [System.IO.Path]::GetTempFileName()
             try {
                 $streamArgs = @(Get-SshCommonArgs) + @("$deployUser@$deployHost", $remoteCommand)
-                $proc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs -RedirectStandardInput $bundlePath -RedirectStandardOutput $tempOut -RedirectStandardError $tempErr -NoNewWindow -Wait -PassThru
-                if ($proc.ExitCode -ne 0) {
+                $exitCode = Invoke-WithSshAuthEnv {
+                    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+                        $proc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs -RedirectStandardInput $bundlePath -RedirectStandardOutput $tempOut -RedirectStandardError $tempErr -NoNewWindow -Wait -PassThru
+                        $proc.ExitCode
+                    } else {
+                        & sh -c 'stdin="$1"; stdout="$2"; stderr="$3"; shift 3; exec ssh "$@" < "$stdin" > "$stdout" 2> "$stderr"' _ $bundlePath $tempOut $tempErr @streamArgs
+                        $LASTEXITCODE
+                    }
+                }
+                if ($exitCode -ne 0) {
                     $stdout = Get-Content -LiteralPath $tempOut -Raw -ErrorAction SilentlyContinue
                     $stderr = Get-Content -LiteralPath $tempErr -Raw -ErrorAction SilentlyContinue
                     $detail = Clean-SshOutput (($stdout, $stderr) -join "`n")
-                    throw "$label failed with exit code $($proc.ExitCode): $detail"
+                    throw "$label failed with exit code $($exitCode): $detail"
                 }
             }
             finally {
@@ -462,7 +520,7 @@ try {
 
     $remoteHostProxyEnvRel = if ($envMap['REMOTE_HOST_PROXY_ENV']) { $envMap['REMOTE_HOST_PROXY_ENV'].Trim() } else { '' }
     $remoteHostId = if ($envMap['REMOTE_HOST_ID']) { $envMap['REMOTE_HOST_ID'].Trim() } else { '' }
-    $useRemoteHostApiProxy = (-not [string]::IsNullOrWhiteSpace($remoteHostProxyEnvRel) -and -not [string]::IsNullOrWhiteSpace($remoteHostId) -and [string]::IsNullOrWhiteSpace($sshKeyContent))
+    $useRemoteHostApiProxy = (-not [string]::IsNullOrWhiteSpace($remoteHostProxyEnvRel) -and -not [string]::IsNullOrWhiteSpace($remoteHostId) -and [string]::IsNullOrWhiteSpace($sshKeyContent) -and (-not $usePasswordAuth))
     $script:ProxyAuthCache = $null
 
     function Invoke-RemoteHostApiExec([string]$cmd, [int]$timeoutSeconds = 240) {
@@ -520,7 +578,9 @@ try {
             try {
                 $sshArgs = @(Get-SshCommonArgs) + @("$deployUser@$deployHost", $cleanCmd)
                 $argLine = ($sshArgs | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join ' '
-                $proc = Start-Process -FilePath "ssh" -ArgumentList $argLine -RedirectStandardOutput $tempOut -RedirectStandardError $tempErr -NoNewWindow -Wait -PassThru
+                $proc = Invoke-WithSshAuthEnv {
+                    Start-Process -FilePath "ssh" -ArgumentList $argLine -RedirectStandardOutput $tempOut -RedirectStandardError $tempErr -NoNewWindow -Wait -PassThru
+                }
                 # stdout-only return value; stderr is kept separately for error detail and
                 # transient-error classification so callers parsing stdout (e.g. docker images -q)
                 # are never polluted.
@@ -567,16 +627,24 @@ try {
             try {
                 [System.IO.File]::WriteAllText($tempLocal, $normalized, [System.Text.UTF8Encoding]::new($false))
                 $streamArgs = @(Get-SshCommonArgs) + @("$deployUser@$deployHost", "sh -s --$argLine")
-                $proc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs `
-                    -RedirectStandardInput $tempLocal `
-                    -RedirectStandardOutput $tempOut `
-                    -RedirectStandardError $tempErr `
-                    -NoNewWindow -Wait -PassThru
+                $exitCode = Invoke-WithSshAuthEnv {
+                    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+                        $proc = Start-Process -FilePath "ssh" -ArgumentList $streamArgs `
+                            -RedirectStandardInput $tempLocal `
+                            -RedirectStandardOutput $tempOut `
+                            -RedirectStandardError $tempErr `
+                            -NoNewWindow -Wait -PassThru
+                        $proc.ExitCode
+                    } else {
+                        & sh -c 'stdin="$1"; stdout="$2"; stderr="$3"; shift 3; exec ssh "$@" < "$stdin" > "$stdout" 2> "$stderr"' _ $tempLocal $tempOut $tempErr @streamArgs
+                        $LASTEXITCODE
+                    }
+                }
                 $stdout = Get-Content -LiteralPath $tempOut -Raw -ErrorAction SilentlyContinue
                 $stderr = Get-Content -LiteralPath $tempErr -Raw -ErrorAction SilentlyContinue
-                if ($proc.ExitCode -ne 0) {
+                if ($exitCode -ne 0) {
                     $detail = Clean-SshOutput (($stdout, $stderr) -join "`n")
-                    throw "Remote script failed with exit code $($proc.ExitCode): $detail"
+                    throw "Remote script failed with exit code $($exitCode): $detail"
                 }
                 return (Clean-SshOutput $stdout)
             }
@@ -602,28 +670,40 @@ try {
     #   Dev70 / ProdForDev70:         same host LWT dir -> /data/lwt (no /lwt mount)
     # Host LWT dir defaults to /mnt/disk1/domains/LWT on prod60 and /data/lwt elsewhere;
     # LWT_DATA_HOST_DIR overrides both.
+    # Host directory bind mounts are driven explicitly by env config:
+    #   LWT_DATA_HOST_DIR    -> /data/lwt:rshared
+    #   DOCKER_DATA_HOST_DIR -> /var/docker(:rshared)
+    #   INCUS_DATA_HOST_DIR  -> /var/lib/incus(:rshared)
+    # Leaving any of these unset/empty disables that mount mapping.
     $isProdOfficial = ($Mode -eq 'Official' -and -not $ProdForDev)
-    $lwtDataHostDir = if ($envMap['LWT_DATA_HOST_DIR']) {
-        $envMap['LWT_DATA_HOST_DIR'].TrimEnd('/')
-    } elseif ($isProdOfficial) {
-        '/mnt/disk1/domains/LWT'
+    $lwtDataHostDir = if ($envMap['LWT_DATA_HOST_DIR'] -and $envMap['LWT_DATA_HOST_DIR'].Trim()) {
+        $envMap['LWT_DATA_HOST_DIR'].Trim().TrimEnd('/')
     } else {
-        '/data/lwt'
+        ''
+    }
+    $dockerDataHostDir = if ($envMap['DOCKER_DATA_HOST_DIR'] -and $envMap['DOCKER_DATA_HOST_DIR'].Trim()) {
+        $envMap['DOCKER_DATA_HOST_DIR'].Trim().TrimEnd('/')
+    } else {
+        ''
+    }
+    $incusDataHostDir = if ($envMap['INCUS_DATA_HOST_DIR'] -and $envMap['INCUS_DATA_HOST_DIR'].Trim()) {
+        $envMap['INCUS_DATA_HOST_DIR'].Trim().TrimEnd('/')
+    } else {
+        ''
     }
 
-    $hostMountSpecs = if ($isProdOfficial) {
-        @(
-            @{ Source = '/lwt'; Target = '/lwt'; Shared = $true },
-            @{ Source = $lwtDataHostDir; Target = '/data/lwt'; Shared = $true },
-            @{ Source = '/var/docker'; Target = '/var/docker'; Shared = $true },
-            @{ Source = '/var/lib/incus'; Target = '/var/lib/incus'; Shared = $true }
-        )
-    } else {
-        @(
-            @{ Source = $lwtDataHostDir; Target = '/data/lwt'; Shared = $true },
-            @{ Source = '/var/docker'; Target = '/var/docker'; Shared = ($Mode -ne 'Dev') },
-            @{ Source = '/var/lib/incus'; Target = '/var/lib/incus'; Shared = ($Mode -ne 'Dev') }
-        )
+    $hostMountSpecs = @()
+    if ($isProdOfficial) {
+        $hostMountSpecs += @{ Source = '/lwt'; Target = '/lwt'; Shared = $true }
+    }
+    if ($lwtDataHostDir) {
+        $hostMountSpecs += @{ Source = $lwtDataHostDir; Target = '/data/lwt'; Shared = $true }
+    }
+    if ($dockerDataHostDir) {
+        $hostMountSpecs += @{ Source = $dockerDataHostDir; Target = '/var/docker'; Shared = ($isProdOfficial -or $Mode -ne 'Dev') }
+    }
+    if ($incusDataHostDir) {
+        $hostMountSpecs += @{ Source = $incusDataHostDir; Target = '/var/lib/incus'; Shared = ($isProdOfficial -or $Mode -ne 'Dev') }
     }
 
     $sharedMountSources = @($hostMountSpecs | Where-Object { $_.Shared } | ForEach-Object { $_.Source })
@@ -633,8 +713,12 @@ try {
             Write-Host " [i] DEPLOY_RUNTIME=$deployRuntime detected: skipping host bind-mount preparation (PRoot/ThothDock uses named volume)." -ForegroundColor DarkGray
             return
         }
-        Invoke-ContainerStartupHelper "prepare $($sharedMountSources -join ' ')"
-        Invoke-RemoteSsh "mkdir -p ${lwtDataHostDir}/works ${lwtDataHostDir}/.agents"
+        if ($sharedMountSources.Count -gt 0) {
+            Invoke-ContainerStartupHelper "prepare $($sharedMountSources -join ' ')"
+        }
+        if ($lwtDataHostDir) {
+            Invoke-RemoteSsh "mkdir -p ${lwtDataHostDir}/works ${lwtDataHostDir}/.agents"
+        }
         if ($ProdForDev) {
             $rawExtra = if ($envMap['EXTRA_MOUNTS']) { $envMap['EXTRA_MOUNTS'] } else { 'linuxwebtool-prodfordev-root:/root' }
             foreach ($m in ($rawExtra -split '[,;]' | Where-Object { $_.Trim() })) {
@@ -1540,13 +1624,15 @@ git -C "$devWorkdir" log -1 --oneline
             }
         } catch {}
 
-        # Test Incus socket access from within container if socket exists
-        try {
-            $incusCheck = (Invoke-RemoteSsh "docker exec $containerName sh -c 'if [ -S /var/lib/incus/unix.socket ]; then echo socket_found; fi' 2>/dev/null").Trim()
-            if ($incusCheck -eq "socket_found") {
-                Write-Success "Incus Socket check: /var/lib/incus/unix.socket detected and accessible inside $containerName!"
-            }
-        } catch {}
+        # Test Incus socket access from within container if INCUS_DATA_HOST_DIR is configured and socket exists
+        if ($incusDataHostDir) {
+            try {
+                $incusCheck = (Invoke-RemoteSsh "docker exec $containerName sh -c 'if [ -S /var/lib/incus/unix.socket ]; then echo socket_found; fi' 2>/dev/null").Trim()
+                if ($incusCheck -eq "socket_found") {
+                    Write-Success "Incus Socket check: /var/lib/incus/unix.socket detected and accessible inside $containerName!"
+                }
+            } catch {}
+        }
 
         $ps = Invoke-RemoteSsh "docker ps --filter name=$containerName"
         Write-Host $ps -ForegroundColor Green
@@ -1712,7 +1798,10 @@ git -C "$devWorkdir" log -1 --oneline
     }
 }
 finally {
-    if (Test-Path $tempKeyPath) {
+    if ($tempKeyPath -and (Test-Path $tempKeyPath)) {
         Remove-Item -Path $tempKeyPath -Force -ErrorAction SilentlyContinue
+    }
+    if ($tempAskPassPath -and (Test-Path $tempAskPassPath)) {
+        Remove-Item -Path $tempAskPassPath -Force -ErrorAction SilentlyContinue
     }
 }

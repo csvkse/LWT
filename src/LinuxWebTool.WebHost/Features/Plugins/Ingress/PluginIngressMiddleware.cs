@@ -22,6 +22,17 @@ public sealed partial class PluginIngressMiddleware(
     RequestDelegate next,
     ILogger<PluginIngressMiddleware> logger)
 {
+    /// <summary>
+    /// 控制面平台默认识别长耗时操作（如插件维护任务）的传输策略：
+    /// 关闭响应缓冲并给予 600 秒空闲活动超时，避免 YARP 约 100 秒默认超时提前返回 502。
+    /// 仍经 <see cref="PluginSubpathForwarder.ResolveRequestConfig"/> 统一钳制（10~3600 秒）。
+    /// </summary>
+    private static readonly IngressTransportConfig ControlPlaneTransport = new()
+    {
+        BufferPolicy = "unbuffered",
+        ActivityTimeoutSeconds = 600
+    };
+
     private sealed record IngressCandidate(
         PluginInstanceDto Plugin,
         PluginIngressRoute Route,
@@ -144,7 +155,7 @@ public sealed partial class PluginIngressMiddleware(
         var (host, targetPort) = ResolveDestination(winningRoute.Target ?? new IngressTargetConfig(), port, winningPlugin.AllocatedExtraPorts);
 
         // 6. 根据 Transport 模式进行全双工流劫持或 HTTP 代理转发
-        var mode = winningRoute.Transport.Mode.ToLowerInvariant();
+        var mode = (winningRoute.Transport?.Mode ?? "http_reverse_proxy").ToLowerInvariant();
         if (mode == "subpath_proxy")
         {
             // 子路径反代：复用 YARP 转发器完成剥前缀、Host 策略与 Set-Cookie / Location 改写。
@@ -267,7 +278,8 @@ public sealed partial class PluginIngressMiddleware(
             target.StripPrefix ? matchedPath : string.Empty,
             $"http://{host}:{targetPort}",
             target.UpstreamHost,
-            route.Rewrite ?? new IngressRewriteConfig());
+            route.Rewrite ?? new IngressRewriteConfig(),
+            Transport: route.Transport);
 
         var resolvedSecret = PluginOutboundHeaderPolicy.ResolveInternalSecretForIngress(
             route.Security.Auth,
@@ -364,7 +376,8 @@ public sealed partial class PluginIngressMiddleware(
             mountPrefix,
             $"http://127.0.0.1:{port}",
             "loopback",
-            new IngressRewriteConfig());
+            new IngressRewriteConfig(),
+            Transport: ControlPlaneTransport);
 
         var resolvedControlSecret = PluginOutboundHeaderPolicy.ResolveInternalSecretForIngress(
             controlPlaneConfig.Auth,

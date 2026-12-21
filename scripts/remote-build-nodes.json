@@ -16,6 +16,18 @@
       "notes": "通过 env/.env.prodfordev.71.agent 最小权限 API Key 驱动 remote-build；精确 libc/osId/androidSdk/工具链由 probe 实时探测。"
     },
     {
+      "id": "pfd77",
+      "label": "ProdForDev 77 (备选构建节点)",
+      "priority": 15,
+      "enabled": false,
+      "agentEnvFile": "env/.env.prodfordev.77.agent",
+      "hostId": "lwt-pfd77-host",
+      "projectId": "webtool-for-linux",
+      "mode": "git_patch",
+      "tags": ["secondary", "prodfordev", "linux", "amd64", "glibc", "docker"],
+      "notes": "通过 env/.env.prodfordev.77.agent 最小权限 API Key 驱动该节点 remote-build；部署 remote-build、填入真实 LWT_API_KEY 并将 enabled 设为 true 后启用。"
+    },
+    {
       "id": "pfd70",
       "label": "ProdForDev 70 (备选构建节点)",
       "priority": 20,

@@ -127,12 +127,171 @@ export function loadBuildNodesConfig(configPath = DEFAULT_CONFIG) {
   return raw;
 }
 
+export function deriveAdminEnvFile(nodeOrAgentEnvFile) {
+  const node = typeof nodeOrAgentEnvFile === 'string'
+    ? { agentEnvFile: nodeOrAgentEnvFile }
+    : (nodeOrAgentEnvFile || {});
+  const explicit = String(node.adminEnvFile || '').trim();
+  if (explicit) return explicit;
+  const agent = String(node.agentEnvFile || '').trim();
+  if (!agent) return '';
+  return agent.endsWith('.agent') ? agent.slice(0, -'.agent'.length) : '';
+}
+
+export function isAutoStartEnabled({ autoStartFlag = false, env = {} } = {}) {
+  if (autoStartFlag === true) return true;
+  return String((env || {}).LWT_REMOTE_BUILD_AUTO_START || '').trim() === '1';
+}
+
+export function classifyHealthFailure({ status = 0, body = '', hostHealth = null, error = '' } = {}) {
+  const code = Number(status) || 0;
+  if (!code) {
+    return {
+      kind: 'host_unreachable',
+      reason: `连接失败: ${error || '无法连接宿主'}`,
+      pluginNotRunning: false,
+      hostHealthy: false,
+    };
+  }
+  if (code === 503) {
+    const bodyText = String(body || '');
+    const saysNotRunning = /未处于运行状态|未运行|未启动|not\s*running|not\s*started|plugin[^\n]{0,40}(stopped|inactive|disabled)|state\s*[:=]?\s*0\b/i.test(bodyText);
+    const saysHostUnreachable = /宿主不可达|host\s+unreachable|connection\s+refused|ECONNREFUSED/i.test(bodyText);
+    if (saysHostUnreachable && !(hostHealth && hostHealth.ok === true)) {
+      return {
+        kind: 'host_unreachable',
+        reason: '宿主不可达（响应体报告宿主连接失败）',
+        pluginNotRunning: false,
+        hostHealthy: false,
+      };
+    }
+    if (hostHealth && hostHealth.ok === false) {
+      const detail = hostHealth.status ? `HTTP ${hostHealth.status}` : (hostHealth.error || '无法访问');
+      return {
+        kind: 'host_unreachable',
+        reason: `宿主不可达（GET /health ${detail}）`,
+        pluginNotRunning: false,
+        hostHealthy: false,
+      };
+    }
+    if (saysNotRunning) {
+      return {
+        kind: 'plugin_not_running',
+        reason: hostHealth && hostHealth.ok === true
+          ? '宿主健康但 remote-build 插件未运行'
+          : 'remote-build 插件未运行',
+        pluginNotRunning: true,
+        hostHealthy: hostHealth ? hostHealth.ok === true : null,
+      };
+    }
+    if (hostHealth && hostHealth.ok === true) {
+      return {
+        kind: 'plugin_not_running',
+        reason: '宿主健康但 remote-build 插件未运行（HTTP 503）',
+        pluginNotRunning: true,
+        hostHealthy: true,
+      };
+    }
+    return {
+      kind: 'plugin_unavailable',
+      reason: '插件健康检查返回 HTTP 503',
+      pluginNotRunning: false,
+      hostHealthy: hostHealth ? hostHealth.ok === true : null,
+    };
+  }
+  return {
+    kind: 'http_error',
+    reason: `插件健康检查返回 HTTP ${code}`,
+    pluginNotRunning: false,
+  };
+}
+
+export function evaluateAutoStartGate({
+  autoStart = false,
+  env = {},
+  node = {},
+  adminEnvExists = false,
+  hasAdminPassword = false,
+} = {}) {
+  const requested = isAutoStartEnabled({ autoStartFlag: autoStart, env });
+  const adminEnvFile = deriveAdminEnvFile(node);
+  if (!requested) {
+    return {
+      allowed: false,
+      requested: false,
+      adminEnvFile,
+      reason: '未显式启用自动拉起（默认不执行写操作）',
+      hint: '可附加 --auto-start（或设置 LWT_REMOTE_BUILD_AUTO_START=1）一键恢复',
+    };
+  }
+  if (!adminEnvFile) {
+    return {
+      allowed: false,
+      requested: true,
+      adminEnvFile: '',
+      reason: '未找到管理员 env 文件（需提供 node.adminEnvFile 或可由 agentEnvFile 去掉 .agent 后缀推导）',
+    };
+  }
+  if (!adminEnvExists) {
+    return {
+      allowed: false,
+      requested: true,
+      adminEnvFile,
+      reason: `管理员 env 文件不存在: ${adminEnvFile}`,
+    };
+  }
+  if (!hasAdminPassword) {
+    return {
+      allowed: false,
+      requested: true,
+      adminEnvFile,
+      reason: `管理员 env 文件缺少 WEB_ADMIN_PASSWORD: ${adminEnvFile}`,
+    };
+  }
+  return { allowed: true, requested: true, adminEnvFile, reason: 'ok' };
+}
+
+export function resolveAutoStartRuntime({
+  node = {},
+  autoStart = false,
+  env = {},
+  repoRoot = REPO_ROOT,
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const adminEnvFile = deriveAdminEnvFile(node);
+  const adminEnvAbs = adminEnvFile
+    ? (path.isAbsolute(adminEnvFile) ? adminEnvFile : path.resolve(repoRoot, adminEnvFile))
+    : '';
+  const adminEnvExists = Boolean(adminEnvAbs) && existsSync(adminEnvAbs);
+  let adminEnv = {};
+  let readError = '';
+  if (adminEnvExists) {
+    try {
+      adminEnv = parseEnvFile(readFileSync(adminEnvAbs, 'utf8'));
+    } catch (err) {
+      readError = err.message;
+    }
+  }
+  const hasAdminPassword = String(adminEnv.WEB_ADMIN_PASSWORD || '').trim().length > 0;
+  const gate = evaluateAutoStartGate({ autoStart, env, node, adminEnvExists, hasAdminPassword });
+  if (readError) {
+    return { ...gate, allowed: false, reason: `读取管理员 env 文件失败: ${readError}`, adminEnvAbs };
+  }
+  return {
+    ...gate,
+    adminEnvAbs,
+    username: String(adminEnv.WEB_ADMIN_USER || 'admin').trim() || 'admin',
+  };
+}
+
 function parseArgs(argv) {
   const opts = {
     configPath: DEFAULT_CONFIG,
     lwtRb: DEFAULT_LWT_RB,
     checkOnly: false,
     dryRun: false,
+    autoStart: false,
     allowLocal: process.env.LWT_ALLOW_LOCAL_BUILD === '1',
     localReason: process.env.LWT_LOCAL_BUILD_REASON || '',
     priority: process.env.LWT_REMOTE_BUILD_PRIORITY || '',
@@ -150,6 +309,7 @@ function parseArgs(argv) {
     else if (a === '--lwt-rb') opts.lwtRb = path.resolve(argv[++i]);
     else if (a === '--check-only' || a === '--status') opts.checkOnly = true;
     else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--auto-start') opts.autoStart = true;
     else if (a === '--allow-local') opts.allowLocal = true;
     else if (a === '--local-reason') opts.localReason = argv[++i] || '';
     else if (a === '--priority') opts.priority = argv[++i] || '';
@@ -161,14 +321,69 @@ function parseArgs(argv) {
     else if (a === '--wait') opts.waitSec = Number(argv[++i]) || 300;
     else if (a === '--idempotency-key') opts.idempotencyKey = argv[++i] || '';
     else if (a === '--help' || a === '-h') {
-      console.log('用法: node scripts/build-remote-first.mjs [--check-only] [--priority pfd70,pfd71] [--node <id>] [--mode git_patch|git_remote|direct_tar] [--dir .] [--wait 300] [--allow-local --local-reason "<原因>"]');
+      console.log('用法: node scripts/build-remote-first.mjs [--check-only] [--auto-start] [--priority pfd70,pfd71] [--node <id>] [--mode git_patch|git_remote|direct_tar] [--dir .] [--wait 300] [--allow-local --local-reason "<原因>"]');
       process.exit(0);
     }
   }
   return opts;
 }
 
-async function probeNode(node, timeoutMs = 8000, requiredTags = []) {
+async function probeHostHealth(baseUrl, timeoutMs = 8000) {
+  try {
+    const res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    return { ok: res.ok, status: res.status };
+  } catch (err) {
+    return { ok: false, status: 0, error: err.message };
+  }
+}
+
+async function loginAndStartRemoteBuild(baseUrl, adminEnvAbs, timeoutMs = 8000) {
+  const adminEnv = parseEnvFile(fs.readFileSync(adminEnvAbs, 'utf8'));
+  const password = String(adminEnv.WEB_ADMIN_PASSWORD || '').trim();
+  if (!password) throw new Error('管理员 env 文件缺少 WEB_ADMIN_PASSWORD');
+  const username = String(adminEnv.WEB_ADMIN_USER || 'admin').trim() || 'admin';
+  const loginRes = await fetch(`${baseUrl}/api/Auth/Login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!loginRes.ok) throw new Error(`登录失败: HTTP ${loginRes.status}`);
+  const loginJson = await loginRes.json().catch(() => ({}));
+  const token = loginJson.token || loginJson.accessToken || '';
+  if (!token) throw new Error('登录未返回 token');
+  const startRes = await fetch(`${baseUrl}/api/Plugins/remote-build/Start`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!startRes.ok) {
+    const text = await startRes.text().catch(() => '');
+    throw new Error(`启动 remote-build 插件失败: HTTP ${startRes.status}${text ? ` ${text.slice(0, 200)}` : ''}`);
+  }
+  return true;
+}
+
+async function waitForRemoteBuildHealth(baseUrl, headers, { requestTimeoutMs = 5000, pollTimeoutMs = 15000, pollIntervalMs = 1000 } = {}) {
+  const deadline = Date.now() + pollTimeoutMs;
+  let lastStatus = 0;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${baseUrl}/plugins/remote-build/health`, {
+        headers,
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+      lastStatus = res.status;
+      if (res.ok) return { ok: true, status: res.status };
+    } catch {
+      lastStatus = 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+  }
+  return { ok: false, status: lastStatus };
+}
+
+async function probeNode(node, timeoutMs = 8000, requiredTags = [], options = {}) {
   const envAbs = path.resolve(REPO_ROOT, node.agentEnvFile || '');
   if (!node.agentEnvFile || !fs.existsSync(envAbs)) {
     return { node, ok: false, reason: `缺少环境文件: ${node.agentEnvFile || '(未配置)'}` };
@@ -182,7 +397,42 @@ async function probeNode(node, timeoutMs = 8000, requiredTags = []) {
   const headers = { 'X-Api-Key': apiKey };
   try {
     const hRes = await fetch(`${baseUrl}/plugins/remote-build/health`, { headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (!hRes.ok) return { node, ok: false, reason: `插件健康检查返回 HTTP ${hRes.status}` };
+    if (hRes.status === 503) {
+      const bodyText = await hRes.text().catch(() => '');
+      const hostHealth = await probeHostHealth(baseUrl, timeoutMs);
+      const classified = classifyHealthFailure({ status: 503, body: bodyText, hostHealth });
+      if (classified.kind !== 'plugin_not_running') {
+        return { node, ok: false, reason: classified.reason };
+      }
+      const plan = resolveAutoStartRuntime({
+        node,
+        autoStart: Boolean(options.autoStart),
+        env: options.env || process.env,
+        repoRoot: REPO_ROOT,
+      });
+      if (!plan.allowed) {
+        const hint = plan.requested
+          ? `；--auto-start 不可用: ${plan.reason}`
+          : '；可附加 --auto-start 一键拉起（或设置 LWT_REMOTE_BUILD_AUTO_START=1）';
+        return { node, ok: false, reason: `${classified.reason}${hint}` };
+      }
+      try {
+        await loginAndStartRemoteBuild(baseUrl, plan.adminEnvAbs, timeoutMs);
+        const waited = await waitForRemoteBuildHealth(baseUrl, headers, {
+          requestTimeoutMs: Math.min(timeoutMs, 5000),
+          pollTimeoutMs: Number(options.pollTimeoutMs) || 15000,
+          pollIntervalMs: Number(options.pollIntervalMs) || 1000,
+        });
+        if (!waited.ok) {
+          return { node, ok: false, reason: `${classified.reason}；已尝试 --auto-start 拉起但健康检查未恢复 (HTTP ${waited.status || 'timeout'})` };
+        }
+        console.log(`[RemoteFirst] ${node.id}: 已通过 --auto-start 拉起 remote-build 插件并恢复健康`);
+      } catch (err) {
+        return { node, ok: false, reason: `${classified.reason}；--auto-start 拉起失败: ${err.message}` };
+      }
+    } else if (!hRes.ok) {
+      return { node, ok: false, reason: `插件健康检查返回 HTTP ${hRes.status}` };
+    }
     let probeJson = null;
     if (node.hostId) {
       const pRes = await fetch(`${baseUrl}/plugins/remote-build/api/hosts/${encodeURIComponent(node.hostId)}/probe`, {
@@ -231,7 +481,7 @@ async function main() {
 
   const probeResults = [];
   for (const node of candidates) {
-    const res = await probeNode(node, 8000, requiredTags);
+    const res = await probeNode(node, 8000, requiredTags, { autoStart: opts.autoStart });
     probeResults.push(res);
     const meta = res.probe ? ` [${res.probe.os}/${res.probe.osId || '?'} ${res.probe.arch} ${res.probe.libc || '?'}]` : '';
     console.log(`[RemoteFirst] 探测 ${node.id} (priority=${node.priority}): ${res.ok ? `OK${meta}` : `UNAVAILABLE (${res.reason})`}`);

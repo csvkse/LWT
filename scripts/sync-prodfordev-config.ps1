@@ -94,6 +94,7 @@ function Parse-EnvFile([string]$path) {
         Port          = if ($map["DEPLOY_PORT"]) { [int]$map["DEPLOY_PORT"] } else { 22 }
         User          = if ($map["DEPLOY_USER"]) { $map["DEPLOY_USER"] } else { "root" }
         SshKey        = $map["DEPLOY_SSH_KEY"]
+        SshPassword   = $map["DEPLOY_SSH_PASSWORD"]
         ContainerName = if ($map["DOCKER_CONTAINER_NAME"]) { $map["DOCKER_CONTAINER_NAME"] } else { "linuxwebtool-prodfordev" }
         WebPort       = if ($map["WEB_PORT"] -and $map["WEB_PORT"] -ne "5270") { $map["WEB_PORT"] } else { "5272" }
     }
@@ -136,56 +137,106 @@ if ($DryRun) {
     exit 0
 }
 
-function New-TempSshKey([string]$content) {
-    $p = [System.IO.Path]::GetTempFileName()
-    $cleanKey = $content.Replace("\n", "`n").Trim()
-    [System.IO.File]::WriteAllText($p, ($cleanKey + "`n"), [System.Text.Encoding]::ASCII)
-    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
-        & icacls.exe $p /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+function New-NodeSshAuth($node) {
+    $cleanKey = if ($node.SshKey) { $node.SshKey.Replace("\n", "`n").Trim() } else { "" }
+    $usePassword = (-not $cleanKey) -and (-not [string]::IsNullOrEmpty($node.SshPassword))
+    $keyPath = $null
+    $askPassPath = $null
+
+    if ($cleanKey) {
+        $keyPath = [System.IO.Path]::GetTempFileName()
+        [System.IO.File]::WriteAllText($keyPath, ($cleanKey + "`n"), [System.Text.Encoding]::ASCII)
+        if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+            & icacls.exe $keyPath /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+        } else {
+            & chmod 600 $keyPath
+        }
+    } elseif ($usePassword) {
+        if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+            $askPassPath = Join-Path ([System.IO.Path]::GetTempPath()) ("lwt-askpass-" + [System.Guid]::NewGuid().ToString("N") + ".cmd")
+            $askPassBody = "@echo off`r`npowershell -NoProfile -Command `"[Console]::Out.WriteLine(`$env:LWT_SSH_PASSWORD)`"`r`n"
+            [System.IO.File]::WriteAllText($askPassPath, $askPassBody, [System.Text.Encoding]::ASCII)
+        } else {
+            $askPassPath = Join-Path ([System.IO.Path]::GetTempPath()) ("lwt-askpass-" + [System.Guid]::NewGuid().ToString("N") + ".sh")
+            $askPassBody = "#!/bin/sh`nprintf '%s\n' `"`$LWT_SSH_PASSWORD`"`n"
+            [System.IO.File]::WriteAllText($askPassPath, $askPassBody, [System.Text.UTF8Encoding]::new($false))
+            & chmod 700 $askPassPath
+        }
     } else {
-        & chmod 600 $p
+        throw "Node $($node.Host) has neither DEPLOY_SSH_KEY nor DEPLOY_SSH_PASSWORD configured in $($node.EnvFile)."
     }
-    return $p
+
+    return [PSCustomObject]@{
+        KeyPath     = $keyPath
+        AskPassPath = $askPassPath
+        Password    = $node.SshPassword
+        UsePassword = $usePassword
+    }
 }
 
-function Invoke-NodeSsh($node, [string]$keyPath, [string]$cmd) {
-    $cleanCmd = $cmd.Replace("`r`n", "`n")
-    $sshArgs = @(
-        "-i", $keyPath,
+function Get-NodeSshArgs($node, $auth) {
+    $authArgs = if ($auth.UsePassword) {
+        @(
+            "-o", "PubkeyAuthentication=no",
+            "-o", "PreferredAuthentications=password,keyboard-interactive",
+            "-o", "NumberOfPasswordPrompts=1"
+        )
+    } else {
+        @("-i", $auth.KeyPath)
+    }
+    return $authArgs + @(
         "-p", $node.Port,
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "LogLevel=ERROR",
-        "$($node.User)@$($node.Host)",
-        $cleanCmd
+        "-o", "LogLevel=ERROR"
     )
-    $out = & ssh @sshArgs
+}
+
+function Invoke-WithNodeSshEnv($auth, [scriptblock]$action) {
+    if (-not $auth.UsePassword) {
+        return (& $action)
+    }
+    $prevAskPass = $env:SSH_ASKPASS
+    $prevAskPassReq = $env:SSH_ASKPASS_REQUIRE
+    $prevDisplay = $env:DISPLAY
+    $prevPass = $env:LWT_SSH_PASSWORD
+    try {
+        $env:SSH_ASKPASS = $auth.AskPassPath
+        $env:SSH_ASKPASS_REQUIRE = "force"
+        if (-not $env:DISPLAY) { $env:DISPLAY = "lwt:0" }
+        $env:LWT_SSH_PASSWORD = $auth.Password
+        return (& $action)
+    }
+    finally {
+        $env:SSH_ASKPASS = $prevAskPass
+        $env:SSH_ASKPASS_REQUIRE = $prevAskPassReq
+        $env:DISPLAY = $prevDisplay
+        $env:LWT_SSH_PASSWORD = $prevPass
+    }
+}
+
+function Invoke-NodeSsh($node, $auth, [string]$cmd) {
+    $cleanCmd = $cmd.Replace("`r`n", "`n")
+    $sshArgs = @(Get-NodeSshArgs $node $auth) + @("$($node.User)@$($node.Host)", $cleanCmd)
+    $out = Invoke-WithNodeSshEnv $auth { & ssh @sshArgs }
     if ($LASTEXITCODE -ne 0) {
         throw "SSH failed on $($node.Host) (exit $LASTEXITCODE)"
     }
     return ($out -join "`n").Trim()
 }
 
-function Invoke-NodeScript($node, [string]$keyPath, [string]$scriptText) {
+function Invoke-NodeScript($node, $auth, [string]$scriptText) {
     $cleanScript = $scriptText.Replace("`r`n", "`n")
-    $sshArgs = @(
-        "-i", $keyPath,
-        "-p", $node.Port,
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "LogLevel=ERROR",
-        "$($node.User)@$($node.Host)",
-        "bash -s"
-    )
-    $out = $cleanScript | & ssh @sshArgs
+    $sshArgs = @(Get-NodeSshArgs $node $auth) + @("$($node.User)@$($node.Host)", "bash -s")
+    $out = Invoke-WithNodeSshEnv $auth { $cleanScript | & ssh @sshArgs }
     if ($LASTEXITCODE -ne 0) {
         throw "Remote script failed on $($node.Host) (exit $LASTEXITCODE): $($out -join "`n")"
     }
     return ($out -join "`n").Trim()
 }
 
-$srcKeyPath = New-TempSshKey $src.SshKey
-$dstKeyPath = New-TempSshKey $dst.SshKey
+$srcAuth = New-NodeSshAuth $src
+$dstAuth = New-NodeSshAuth $dst
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $localBundle = Join-Path ([System.IO.Path]::GetTempPath()) "lwt-sync-$SourceNode-to-$TargetNode-$stamp.tar.gz"
 $remoteSrcBundle = "/tmp/lwt-export-$stamp.tar.gz"
@@ -297,13 +348,13 @@ ls -lh "$OUT_TAR" | awk '{print "BUNDLE_SIZE=" $5}'
         Replace("__EXCLUDE_MOUNTS__", $excludeMountsFlag).
         Replace("__EXCLUDE_VOLS__", $excludeVolCsv)
 
-    $expOut = Invoke-NodeScript $src $srcKeyPath $exportScript
+    $expOut = Invoke-NodeScript $src $srcAuth $exportScript
     Write-Host $expOut -ForegroundColor DarkGray
     Write-Ok "Source bundle exported."
 
     # 2. Transfer bundle via local workstation (base64 over SSH, stripping ANSI/OSC control sequences)
     Write-Step "2/4 Transferring bundle ($($src.Host) -> local -> $($dst.Host))..."
-    $b64Raw = Invoke-NodeSsh $src $srcKeyPath "printf '\n__LWT_B64_BEGIN__\n'; base64 '$remoteSrcBundle'; printf '\n__LWT_B64_END__\n'"
+    $b64Raw = Invoke-NodeSsh $src $srcAuth "printf '\n__LWT_B64_BEGIN__\n'; base64 '$remoteSrcBundle'; printf '\n__LWT_B64_END__\n'"
     $b64Raw = [regex]::Replace($b64Raw, "\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "")
     $b64Raw = [regex]::Replace($b64Raw, "\x1b\[[0-9;]*[a-zA-Z]", "")
     $m = [regex]::Match($b64Raw, '(?s)__LWT_B64_BEGIN__(.+?)__LWT_B64_END__')
@@ -317,16 +368,11 @@ ls -lh "$OUT_TAR" | awk '{print "BUNDLE_SIZE=" $5}'
     }
     [System.IO.File]::WriteAllBytes($localBundle, $bytes)
 
-    $uploadArgs = @(
-        "-i", $dstKeyPath,
-        "-p", $dst.Port,
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "LogLevel=ERROR",
+    $uploadArgs = @(Get-NodeSshArgs $dst $dstAuth) + @(
         "$($dst.User)@$($dst.Host)",
         "tr -d '\r\n ' | base64 -d > '$remoteDstBundle'"
     )
-    $cleanB64 | & ssh @uploadArgs
+    Invoke-WithNodeSshEnv $dstAuth { $cleanB64 | & ssh @uploadArgs }
     if ($LASTEXITCODE -ne 0) { throw "Failed to upload bundle to target node." }
     Write-Ok "Bundle transferred to target node ($([math]::Round($bytes.Length / 1KB, 1)) KB)."
 
@@ -421,7 +467,7 @@ echo "TARGET_BACKUP=$BACKUP_TAR"
         Replace("__BACKUP_TAR__", $remoteDstBackup).
         Replace("__EXCLUDE_VOLS__", $excludeVolCsv)
 
-    $applyOut = Invoke-NodeScript $dst $dstKeyPath $applyScript
+    $applyOut = Invoke-NodeScript $dst $dstAuth $applyScript
     Write-Host $applyOut -ForegroundColor DarkGray
     Write-Ok "Target configuration applied (pre-sync backup saved on target host)."
 
@@ -510,26 +556,26 @@ exit 1
                 Replace("__CMD_B64__", $cmdB64)
 
             try {
-                $srvOut = Invoke-NodeScript $src $srcKeyPath $serverScript
+                $srvOut = Invoke-NodeScript $src $srcAuth $serverScript
                 Write-Host "  $srvOut" -ForegroundColor DarkGray
 
                 $pullCmd = "curl --noproxy '*' -fsS --connect-timeout 15 'http://$($src.Host):$streamPort/stream/$streamToken' | docker exec -i '$dstContainer' tar -xzf - -C '$dstDir'"
                 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-                Invoke-NodeSsh $dst $dstKeyPath $pullCmd | Out-Null
+                Invoke-NodeSsh $dst $dstAuth $pullCmd | Out-Null
                 $sw.Stop()
                 Write-Ok "Streamed $label in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s."
             } finally {
-                try { Invoke-NodeSsh $src $srcKeyPath "if [ -f '$pidFile' ]; then kill \$(cat '$pidFile') 2>/dev/null || true; rm -f '$pidFile'; fi; rm -f '/tmp/lwt-stream-$streamPort.py' '/tmp/lwt-stream-$streamPort.log' '/tmp/lwt-stream-$streamPort.tar.err'" | Out-Null } catch { }
+                try { Invoke-NodeSsh $src $srcAuth "if [ -f '$pidFile' ]; then kill \$(cat '$pidFile') 2>/dev/null || true; rm -f '$pidFile'; fi; rm -f '/tmp/lwt-stream-$streamPort.py' '/tmp/lwt-stream-$streamPort.log' '/tmp/lwt-stream-$streamPort.tar.err'" | Out-Null } catch { }
             }
         }
 
-        $volsListingRaw = Invoke-NodeSsh $src $srcKeyPath "docker exec $($src.ContainerName) ls -1 /app/data/plugins_data/volumes 2>/dev/null || true"
+        $volsListingRaw = Invoke-NodeSsh $src $srcAuth "docker exec $($src.ContainerName) ls -1 /app/data/plugins_data/volumes 2>/dev/null || true"
         $volsListingClean = [regex]::Replace($volsListingRaw, "\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;]*[a-zA-Z]", "")
         $presentSet = @($volsListingClean -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $existingVols = @($runtimeVolumeNames | Where-Object { $presentSet -contains $_ })
         if ($existingVols.Count -gt 0) {
             $rmPaths = ($existingVols | ForEach-Object { "/app/data/plugins_data/volumes/$_" }) -join " "
-            Invoke-NodeSsh $dst $dstKeyPath "docker exec $($dst.ContainerName) rm -rf $rmPaths" | Out-Null
+            Invoke-NodeSsh $dst $dstAuth "docker exec $($dst.ContainerName) rm -rf $rmPaths" | Out-Null
             $srcVolArgs = @("docker", "exec", $src.ContainerName, "tar", "-I", "gzip -1", "--warning=no-file-changed", "--ignore-failed-read", "-cf", "-", "-C", "/app/data/plugins_data/volumes") + $existingVols
             Invoke-LanTarStream "workbench runtime volumes ($($existingVols -join ', '))" $srcVolArgs $dst.ContainerName "/app/data/plugins_data/volumes"
         }
@@ -558,7 +604,7 @@ echo "HEALTH_TIMEOUT" >&2
 exit 1
 '@
         $restartScript = $restartScript.Replace("__CONTAINER__", $dst.ContainerName)
-        $restartOut = Invoke-NodeScript $dst $dstKeyPath $restartScript
+        $restartOut = Invoke-NodeScript $dst $dstAuth $restartScript
         Write-Host $restartOut -ForegroundColor DarkGray
         Write-Ok "Node $TargetNode ($($dst.Host):$($dst.WebPort)) is healthy!"
     } else {
@@ -587,9 +633,9 @@ exit 1
     Write-Step "ProdForDev config sync completed: Node $SourceNode -> Node $TargetNode"
 }
 finally {
-    try { Invoke-NodeSsh $src $srcKeyPath "rm -f $remoteSrcBundle" | Out-Null } catch { }
-    try { Invoke-NodeSsh $dst $dstKeyPath "rm -f $remoteDstBundle" | Out-Null } catch { }
-    foreach ($f in @($localBundle, $srcKeyPath, $dstKeyPath)) {
+    try { Invoke-NodeSsh $src $srcAuth "rm -f $remoteSrcBundle" | Out-Null } catch { }
+    try { Invoke-NodeSsh $dst $dstAuth "rm -f $remoteDstBundle" | Out-Null } catch { }
+    foreach ($f in @($localBundle, $srcAuth.KeyPath, $srcAuth.AskPassPath, $dstAuth.KeyPath, $dstAuth.AskPassPath)) {
         if ($f -and (Test-Path -LiteralPath $f)) {
             Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
         }

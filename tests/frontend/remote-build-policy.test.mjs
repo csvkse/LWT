@@ -6,6 +6,9 @@ import { test } from 'node:test';
 import {
   EXIT_ASK_USER_LOCAL,
   EXIT_OK,
+  classifyHealthFailure,
+  deriveAdminEnvFile,
+  evaluateAutoStartGate,
   evaluateRemoteBuildGate,
   filterNodesByRequiredTags,
   loadBuildNodesConfig,
@@ -145,4 +148,134 @@ test('RBF-07: --require 标签过滤与 probe 实时能力强校验（含 x86_64
   const mismatch = verifyProbeMatchesTags(realProbe, ['linux', 'arm64', 'musl', 'android']);
   assert.equal(mismatch.ok, false);
   assert.deepEqual(mismatch.missing, ['arm64', 'musl', 'android']);
+});
+
+test('RBF-08: classifyHealthFailure 区分 503 插件未运行与宿主不可达', () => {
+  const notRunning = classifyHealthFailure({
+    status: 503,
+    body: "插件 'remote-build' 未处于运行状态或未声明 HTTP 端口",
+    hostHealth: { ok: true, status: 200 },
+  });
+  assert.equal(notRunning.kind, 'plugin_not_running');
+  assert.equal(notRunning.pluginNotRunning, true);
+  assert.match(notRunning.reason, /宿主健康但 remote-build 插件未运行/);
+
+  const englishNotRunning = classifyHealthFailure({
+    status: 503,
+    body: JSON.stringify({ error: "Plugin 'remote-build' is not running" }),
+    hostHealth: { ok: true, status: 200 },
+  });
+  assert.equal(englishNotRunning.kind, 'plugin_not_running');
+
+  const hostUnhealthyWithPluginBody = classifyHealthFailure({
+    status: 503,
+    body: "插件 'remote-build' 未处于运行状态或未声明 HTTP 端口",
+    hostHealth: { ok: false, status: 502 },
+  });
+  assert.equal(hostUnhealthyWithPluginBody.kind, 'host_unreachable');
+  assert.equal(hostUnhealthyWithPluginBody.pluginNotRunning, false);
+  assert.match(hostUnhealthyWithPluginBody.reason, /宿主不可达/);
+
+  const hostUnreachableBody = classifyHealthFailure({
+    status: 503,
+    body: '宿主不可达',
+    hostHealth: null,
+  });
+  assert.equal(hostUnreachableBody.kind, 'host_unreachable');
+  assert.equal(hostUnreachableBody.pluginNotRunning, false);
+
+  const connectionFailed = classifyHealthFailure({ status: 0, error: 'fetch failed' });
+  assert.equal(connectionFailed.kind, 'host_unreachable');
+  assert.match(connectionFailed.reason, /连接失败/);
+
+  const generic503 = classifyHealthFailure({ status: 503, body: 'Service Unavailable', hostHealth: { ok: true, status: 200 } });
+  assert.equal(generic503.kind, 'plugin_not_running');
+  const otherStatus = classifyHealthFailure({ status: 500, body: 'boom' });
+  assert.equal(otherStatus.kind, 'http_error');
+});
+
+test('RBF-09: deriveAdminEnvFile 从 agentEnvFile 推导管理员 env 文件', () => {
+  assert.equal(deriveAdminEnvFile({ agentEnvFile: 'env/.env.prodfordev.71.agent' }), 'env/.env.prodfordev.71');
+  assert.equal(deriveAdminEnvFile('env/.env.dev.70.agent'), 'env/.env.dev.70');
+  assert.equal(
+    deriveAdminEnvFile({ agentEnvFile: 'env/.env.prodfordev.71.agent', adminEnvFile: 'env/custom.env' }),
+    'env/custom.env',
+  );
+  assert.equal(deriveAdminEnvFile({ agentEnvFile: 'env/.env.prodfordev.71' }), '');
+  assert.equal(deriveAdminEnvFile({}), '');
+  assert.equal(deriveAdminEnvFile(''), '');
+});
+
+test('RBF-10: --auto-start 门控默认关闭，仅显式开关且管理员 env 含密码时放行', () => {
+  const node = { id: 'pfd71', agentEnvFile: 'env/.env.prodfordev.71.agent' };
+
+  const defaultOff = evaluateAutoStartGate({
+    autoStart: false,
+    env: {},
+    node,
+    adminEnvExists: true,
+    hasAdminPassword: true,
+  });
+  assert.equal(defaultOff.allowed, false);
+  assert.equal(defaultOff.requested, false);
+  assert.match(defaultOff.hint, /--auto-start/);
+
+  const envNotOne = evaluateAutoStartGate({
+    autoStart: false,
+    env: { LWT_REMOTE_BUILD_AUTO_START: '0' },
+    node,
+    adminEnvExists: true,
+    hasAdminPassword: true,
+  });
+  assert.equal(envNotOne.allowed, false);
+
+  const envOn = evaluateAutoStartGate({
+    autoStart: false,
+    env: { LWT_REMOTE_BUILD_AUTO_START: '1' },
+    node,
+    adminEnvExists: true,
+    hasAdminPassword: true,
+  });
+  assert.equal(envOn.allowed, true);
+  assert.equal(envOn.adminEnvFile, 'env/.env.prodfordev.71');
+
+  const flagOn = evaluateAutoStartGate({
+    autoStart: true,
+    env: {},
+    node,
+    adminEnvExists: true,
+    hasAdminPassword: true,
+  });
+  assert.equal(flagOn.allowed, true);
+  assert.equal(flagOn.adminEnvFile, 'env/.env.prodfordev.71');
+
+  const missingDerived = evaluateAutoStartGate({
+    autoStart: true,
+    env: {},
+    node: { id: 'n1', agentEnvFile: 'env/.env.prodfordev.71' },
+    adminEnvExists: false,
+    hasAdminPassword: false,
+  });
+  assert.equal(missingDerived.allowed, false);
+  assert.match(missingDerived.reason, /管理员 env 文件/);
+
+  const missingFile = evaluateAutoStartGate({
+    autoStart: true,
+    env: {},
+    node,
+    adminEnvExists: false,
+    hasAdminPassword: false,
+  });
+  assert.equal(missingFile.allowed, false);
+  assert.match(missingFile.reason, /管理员 env 文件不存在/);
+
+  const missingPassword = evaluateAutoStartGate({
+    autoStart: true,
+    env: {},
+    node,
+    adminEnvExists: true,
+    hasAdminPassword: false,
+  });
+  assert.equal(missingPassword.allowed, false);
+  assert.match(missingPassword.reason, /WEB_ADMIN_PASSWORD/);
 });
