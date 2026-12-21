@@ -159,6 +159,8 @@ jobs:
             -e GOARCH="${GOARCH}" \
             -e TARGETARCH="${TARGETARCH}" \
             -e GOTOOLCHAIN=auto \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
             mcr.microsoft.com/dotnet/sdk:10.0-alpine \
             sh -euxc '
               apk add --no-cache clang build-base zlib-dev go bash tar coreutils
@@ -181,8 +183,11 @@ jobs:
                   cp "${pdir}plugin.json" "bundle/plugins/${pid}/plugin.json"
                 fi
               done
-              cd tools/lwt-launcher
-              CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -buildvcs=false -trimpath -ldflags "-s -w" -o ../../bundle/bin/lwt-launcher .
+              (
+                cd tools/lwt-launcher
+                CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -buildvcs=false -trimpath -ldflags "-s -w" -o ../../bundle/bin/lwt-launcher .
+              )
+              chown -R "${HOST_UID}:${HOST_GID}" bundle
             '
 
       - name: Generate manifest.json
