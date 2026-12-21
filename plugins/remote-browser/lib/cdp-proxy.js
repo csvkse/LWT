@@ -95,6 +95,7 @@ function createCdpProxy(opts = {}) {
   const upstreamTimeoutMs = Number(opts.upstreamTimeoutMs) || 15000;
   const configuredListenPort = Number(opts.listenPort) || 0;
   let actualListenPort = configuredListenPort;
+  const activeUpgrades = new Set();
 
   function touch() {
     if (onTouch) {
@@ -218,13 +219,14 @@ function createCdpProxy(opts = {}) {
   }
 
   async function handleHttp(req, res) {
-    touch();
     const pathname = pathOnly(req.url);
+    const state = lockState().state;
 
-    if (lockState().state === 'HUMAN' && isMutatingHttpPath(pathname)) {
+    if (state === 'HUMAN' && isMutatingHttpPath(pathname)) {
       sendJson(res, 423, { ok: false, error: LOCKED_TEXT });
       return;
     }
+    if (state !== 'HUMAN') touch();
 
     const upstreamPort = await resolveUpstreamPort();
     if (!upstreamPort) {
@@ -291,9 +293,9 @@ function createCdpProxy(opts = {}) {
   }
 
   async function handleUpgrade(req, socket, head) {
-    touch();
+    const state = lockState().state;
 
-    if (lockState().state === 'HUMAN') {
+    if (state === 'HUMAN') {
       const body = LOCKED_TEXT;
       socket.end(
         'HTTP/1.1 423 Locked\r\n'
@@ -320,13 +322,28 @@ function createCdpProxy(opts = {}) {
       }
     }
 
+    touch();
     const upstreamPort = await resolveUpstreamPort();
     if (!upstreamPort) {
       socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n');
       return;
     }
 
+    if (socket.destroyed || lockState().state === 'HUMAN') return socket.destroy();
+    activeUpgrades.add(socket);
+    socket.on('close', () => activeUpgrades.delete(socket));
     connectUpgrade(req, socket, head, upstreamPort, Boolean(recover));
+  }
+
+  /** Drop every established agent CDP WebSocket (used before human takeover). */
+  function disconnectAgentConnections() {
+    let count = 0;
+    for (const socket of Array.from(activeUpgrades)) {
+      count += 1;
+      try { socket.destroy(); } catch { /* best effort */ }
+    }
+    activeUpgrades.clear();
+    return count;
   }
 
   const server = http.createServer((req, res) => {
@@ -379,6 +396,7 @@ function createCdpProxy(opts = {}) {
     close,
     handleHttp,
     handleUpgrade,
+    disconnectAgentConnections,
     get listenPort() { return actualListenPort; }
   };
 }

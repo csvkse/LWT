@@ -72,10 +72,13 @@ const DEFAULTS = {
   blockWebRtcLeak: true,
   upstreamProxyUrl: '',
   sessionPersistence: 'persistent',
-  profileSubdir: ''
+  profileSubdir: '',
+  sharedPlaywrightMcpEnabled: false,
+  sharedPlaywrightMcpPort: 18096,
+  sharedPlaywrightMcpTokenTtlMinutes: 10080
 };
 
-const SECRET_FIELDS = ['bridgeToken'];
+const SECRET_FIELDS = ['bridgeToken', 'playwrightMcpToken'];
 
 function getVolumeDir() {
   const configured = process.env.REMOTE_BROWSER_VOLUME_DIR
@@ -210,7 +213,23 @@ function sanitizeConfig(input) {
     blockWebRtcLeak: parseBoolean(merged.blockWebRtcLeak, DEFAULTS.blockWebRtcLeak),
     upstreamProxyUrl: proxy.ok ? proxy.value : '',
     sessionPersistence: merged.sessionPersistence === 'ephemeral' ? 'ephemeral' : 'persistent',
-    profileSubdir: subdir
+    profileSubdir: subdir,
+    sharedPlaywrightMcpEnabled: parseBoolean(
+      merged.sharedPlaywrightMcpEnabled,
+      DEFAULTS.sharedPlaywrightMcpEnabled
+    ),
+    sharedPlaywrightMcpPort: parseInteger(
+      merged.sharedPlaywrightMcpPort,
+      DEFAULTS.sharedPlaywrightMcpPort,
+      1024,
+      65535
+    ),
+    sharedPlaywrightMcpTokenTtlMinutes: parseInteger(
+      merged.sharedPlaywrightMcpTokenTtlMinutes,
+      DEFAULTS.sharedPlaywrightMcpTokenTtlMinutes,
+      1,
+      525600
+    )
   };
 
   for (const field of SECRET_FIELDS) delete next[field];
@@ -245,7 +264,72 @@ function publicView(config, secrets) {
     delete redacted[field];
     redacted[`${field}Set`] = Boolean(sec[field]);
   }
+  redacted.playwrightMcpTokenIssuedAt = sec.playwrightMcpTokenIssuedAt || null;
+  redacted.playwrightMcpTokenExpiresAt = sec.playwrightMcpTokenExpiresAt || null;
   return redacted;
+}
+
+function mcpTokenTtlMs(config) {
+  const cfg = config || loadConfig();
+  const minutes = Number(cfg.sharedPlaywrightMcpTokenTtlMinutes);
+  const safe = Number.isFinite(minutes) && minutes > 0
+    ? minutes
+    : DEFAULTS.sharedPlaywrightMcpTokenTtlMinutes;
+  return safe * 60 * 1000;
+}
+
+function describeMcpToken(token, issuedAt, expiresAt) {
+  return {
+    token: token || '',
+    issuedAt: issuedAt || 0,
+    expiresAt: expiresAt || 0,
+    expiresAtIso: expiresAt ? new Date(expiresAt).toISOString() : null
+  };
+}
+
+/** Read the shared-MCP bearer token record without generating one. */
+function readMcpToken() {
+  const sec = loadSecrets();
+  return describeMcpToken(
+    sec.playwrightMcpToken,
+    sec.playwrightMcpTokenIssuedAt,
+    sec.playwrightMcpTokenExpiresAt
+  );
+}
+
+/** Issue (or return) the shared-MCP bearer token. Never log the value. */
+function ensureMcpToken(options = {}) {
+  const sec = loadSecrets();
+  if (!options.rotate && sec.playwrightMcpToken) {
+    return describeMcpToken(
+      sec.playwrightMcpToken,
+      sec.playwrightMcpTokenIssuedAt,
+      sec.playwrightMcpTokenExpiresAt
+    );
+  }
+  const nowMs = typeof options.now === 'function' ? options.now() : Date.now();
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = nowMs + mcpTokenTtlMs(options.config);
+  delete sec.playwrightMcpRevoked;
+  sec.playwrightMcpToken = token;
+  sec.playwrightMcpTokenIssuedAt = nowMs;
+  sec.playwrightMcpTokenExpiresAt = expiresAt;
+  writeJsonAtomic(secretsPath(), sec, 0o600);
+  return describeMcpToken(token, nowMs, expiresAt);
+}
+
+function rotateMcpToken(options = {}) {
+  return ensureMcpToken({ ...options, rotate: true });
+}
+
+function revokeMcpToken() {
+  const sec = loadSecrets();
+  sec.playwrightMcpRevoked = true;
+  delete sec.playwrightMcpToken;
+  delete sec.playwrightMcpTokenIssuedAt;
+  delete sec.playwrightMcpTokenExpiresAt;
+  writeJsonAtomic(secretsPath(), sec, 0o600);
+  return { revoked: true };
 }
 
 module.exports = {
@@ -257,6 +341,11 @@ module.exports = {
   saveConfig,
   loadSecrets,
   publicView,
+  mcpTokenTtlMs,
+  readMcpToken,
+  ensureMcpToken,
+  rotateMcpToken,
+  revokeMcpToken,
   sanitizeConfig,
   isSafeProfileSubdir,
   validateUpstreamProxyUrl

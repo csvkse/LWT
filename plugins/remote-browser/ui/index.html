@@ -248,6 +248,7 @@
           <button id="btn-reload">↺ 重新载入</button>
         </div>
         <p class="hint">
+          <label><input type="checkbox" id="f-shared-mcp"> 启用共享 Playwright MCP（仅本机同一信任域，需预装运行库）</label><br>
           保存通过 <code>PUT ./config</code> 非破坏性合并写入插件数据卷的 <code>config.json</code>，
           端口需落在 <code>1024-65535</code> 区间，凭据不会在控制台回显。
         </p>
@@ -431,6 +432,7 @@ function applyConfig(view) {
   $('f-external-cdp').value = cfg.externalCdpPort ?? '';
   $('f-shm').value = cfg.shmSizeMb ?? '';
   $('f-memory').value = cfg.memoryLimitMb ?? '';
+  $('f-shared-mcp').checked = cfg.sharedPlaywrightMcpEnabled === true;
   $('f-idle').value = cfg.idleTimeoutMinutes ?? '';
   $('f-container').value = cfg.containerName || '';
   $('f-autostart').checked = Boolean(cfg.autoStartBrowser);
@@ -464,6 +466,7 @@ function readForm() {
     externalCdpPort: Number($('f-external-cdp').value),
     shmSizeMb: Number($('f-shm').value),
     memoryLimitMb: Number($('f-memory').value),
+    sharedPlaywrightMcpEnabled: $('f-shared-mcp').checked,
     idleTimeoutMinutes: Number($('f-idle').value),
     containerName: $('f-container').value.trim(),
     autoStartBrowser: $('f-autostart').checked

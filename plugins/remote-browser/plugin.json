@@ -229,6 +229,11 @@
         "title": "空闲自动停止 (分钟)",
         "default": 30
       },
+      "sharedPlaywrightMcpEnabled": {
+        "type": "boolean",
+        "title": "启用本机共享 Playwright MCP（需预装运行库）",
+        "default": false
+      },
       "autoStartBrowser": {
         "type": "boolean",
         "title": "随桥接自动启动浏览器",

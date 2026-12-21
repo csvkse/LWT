@@ -25,6 +25,7 @@ const { SidecarManager } = require('./docker');
 const { ControlLock } = require('./control-lock');
 const { createWebProxy, isWebPath, MOUNT } = require('./web-proxy');
 const { createCdpProxy } = require('./cdp-proxy');
+const { createSharedPlaywrightMcp } = require('./playwright-mcp');
 
 const serverLib = configStore.resolveLib('server');
 const { json, readBody, createAuthorizer, createBridgeServer } = serverLib;
@@ -134,6 +135,7 @@ function cdpJsonRequest(port, method, requestPath, httpImpl = http) {
       });
       res.on('error', reject);
     });
+    req.setTimeout?.(5000, () => req.destroy(new Error('CDP timeout')));
     req.on('error', reject);
     req.end();
   });
@@ -157,13 +159,22 @@ async function openViaCdp(port, targetUrl, options = {}) {
 }
 
 let sidecarState = 'stopped';
+let sharedBrowserEpoch = 0;
+let sharedMcp = null;
 
 const controlLock = new ControlLock();
 
 const sidecar = new SidecarManager({
   getConfig: () => configStore.loadConfig(),
+  isBusy: () => Boolean(sharedMcp && sharedMcp.isBusy()),
   onStateChange: (info) => {
-    if (info && typeof info.state === 'string') sidecarState = info.state;
+    if (info && typeof info.state === 'string') {
+      sidecarState = info.state;
+      if (['stopped', 'restarting', 'error'].includes(info.state)) {
+        sharedBrowserEpoch += 1;
+        if (sharedMcp) sharedMcp.onBrowserEpoch(sharedBrowserEpoch).catch(() => {});
+      }
+    }
   }
 });
 
@@ -202,6 +213,28 @@ const cdpProxy = createCdpProxy({
   onTouch: () => sidecar.touchActivity(configStore.loadConfig())
 });
 
+async function wakeBrowserForMcp() {
+  const cfg = configStore.loadConfig();
+  const result = await sidecar.ensureRunning(cfg);
+  const endpoints = sidecar.getEndpoints(cfg);
+  const cdpPort = Number(endpoints && endpoints.cdpPort) || 0;
+  if (!cdpPort) throw new Error('Browser sidecar CDP endpoint unavailable');
+  const ready = cfg.mode === 'external'
+    ? (await cdpJsonRequest(cdpPort, 'GET', '/json/version').then((r) => r.statusCode >= 200 && r.statusCode < 300).catch(() => false))
+    : result && result.cdpReady !== false;
+  if (!ready) throw new Error('Browser sidecar CDP is not ready');
+  return { cdpEndpoint: `http://127.0.0.1:${cdpPort}`, epoch: sharedBrowserEpoch };
+}
+
+sharedMcp = createSharedPlaywrightMcp({
+  configStore,
+  controlLock,
+  volumeDir: configStore.getVolumeDir(),
+  wakeBrowser: wakeBrowserForMcp,
+  onActivity: () => sidecar.touchActivity(configStore.loadConfig()),
+  log: (message) => console.log(`[remote-browser-mcp] ${message}`)
+});
+
 function redirectToWebConsole(res) {
   res.writeHead(302, { Location: `${MOUNT}/?autoconnect=1&resize=scale`, 'Cache-Control': 'no-store' });
   res.end();
@@ -224,6 +257,7 @@ async function statusPayload() {
     bridge: { version: '1.0.0', pid: process.pid, port: PORT, cdpPort: CDP_PORT, host: HOST },
     sidecar: sidecarInfo,
     lock: controlLock.describe(),
+    sharedMcp: sharedMcp.status(),
     endpoints: {
       webUrl: `${MOUNT}/?autoconnect=1&resize=scale`,
       cdpEndpoint: `http://127.0.0.1:${CDP_PORT}`
@@ -267,8 +301,17 @@ const routes = {
   'PUT /config': async (req, res) => {
     const body = await readBody(req, MAX_BODY_BYTES);
     const patch = body && typeof body.config === 'object' ? body.config : body;
-    const config = configStore.saveConfig(patch || {});
-    json(res, 200, { ok: true, ...configStore.publicView(config, configStore.loadSecrets()) });
+    const previous = configStore.loadConfig();
+    const config = configStore.sanitizeConfig({...previous, ...patch});
+    let sharedMcpState;
+    try {
+      sharedMcpState = await sharedMcp.applyConfig(config);
+      configStore.saveConfig(config);
+    } catch (error) {
+      await sharedMcp.applyConfig(previous);
+      throw error;
+    }
+    json(res, 200, { ok: true, ...configStore.publicView(config, configStore.loadSecrets()), sharedMcp: sharedMcpState });
   },
 
   'POST /start': async (_req, res) => {
@@ -350,9 +393,12 @@ const routes = {
 
     let result;
     if (action === 'takeover') {
+      await sharedMcp.enterHuman();
+      cdpProxy.disconnectAgentConnections();
       result = controlLock.takeoverHuman(owner || 'human');
     } else if (action === 'handback' || action === 'release') {
       result = controlLock.handback(body && body.targetState ? body.targetState : 'IDLE');
+      sharedMcp.leaveHuman();
     } else if (action === 'agent') {
       result = controlLock.acquireAgent(owner || 'agent');
     } else {
@@ -370,7 +416,29 @@ const routes = {
 
   'GET /ui': (_req, res) => serveUi(res),
 
-  'GET /ui/index.html': (_req, res) => serveUi(res)
+  'GET /ui/index.html': (_req, res) => serveUi(res),
+
+  'GET /shared-mcp/status': (_req, res) => json(res, 200, { ok: true, ...sharedMcp.status() }),
+
+  'GET /shared-mcp/credentials': (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const creds = sharedMcp.getCredentials();
+    if (!creds) {
+      json(res, 409, { ok: false, error: 'shared MCP disabled, token unavailable or expired' });
+      return;
+    }
+    json(res, 200, { ok: true, ...creds });
+  },
+
+  'POST /shared-mcp/token/rotate': async (_req, res) => {
+    const result = await sharedMcp.rotateToken();
+    json(res, 200, { ok: true, ...result });
+  },
+
+  'POST /shared-mcp/token/revoke': async (_req, res) => {
+    const result = await sharedMcp.revokeToken();
+    json(res, 200, { ok: true, ...result });
+  }
 };
 
 function resolveRoute(method, urlPath) {
@@ -422,6 +490,12 @@ async function start() {
   }
 
   try {
+    await sharedMcp.applyConfig(configStore.loadConfig());
+  } catch (err) {
+    console.log(`[remote-browser-mcp] apply config failed: ${err && err.message}`);
+  }
+
+  try {
     const config = configStore.loadConfig();
     if (config.autoStartBrowser) {
       sidecar.start(config).catch((err) => {
@@ -452,6 +526,7 @@ async function shutdown(signal) {
   console.log(`[remote-browser-bridge] received ${signal || 'shutdown'}, shutting down`);
   try { sidecar.dispose(); } catch { /* best effort */ }
   await Promise.all([
+    sharedMcp.close().catch(() => {}),
     cdpProxy.close().catch(() => {}),
     new Promise((resolve) => {
       if (!server.listening) return resolve();
@@ -480,6 +555,7 @@ module.exports = {
   sidecar,
   controlLock,
   webProxy,
+  sharedMcp,
   start,
   shutdown,
   validateTargetUrl,

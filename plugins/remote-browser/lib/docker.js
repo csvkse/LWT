@@ -285,6 +285,7 @@ class SidecarManager {
     this.cdpReadyTimeoutMs = Number.isFinite(options.cdpReadyTimeoutMs) ? options.cdpReadyTimeoutMs : 15000;
     this.cdpPollIntervalMs = Number.isFinite(options.cdpPollIntervalMs) ? options.cdpPollIntervalMs : 250;
     this.recoverCooldownMs = Number.isFinite(options.recoverCooldownMs) ? options.recoverCooldownMs : 5000;
+    this.isBusy = typeof options.isBusy === 'function' ? options.isBusy : null;
 
     this._startPromise = null;
     this._recoverPromise = null;
@@ -728,6 +729,7 @@ class SidecarManager {
       return { ok: true, managed: false, state: 'external', running: null, endpoints };
     }
 
+    this._notifyState('restarting', endpoints);
     const containerName = resolveContainerName(cfg);
     const info = await this._inspectContainer(containerName);
     if (!info) {
@@ -953,6 +955,12 @@ class SidecarManager {
     this._idleTimer = setTimeout(() => {
       this._idleTimer = null;
       if (Date.now() - this._lastActivityAt < timeoutMs) {
+        this.touchActivity(cfg);
+        return;
+      }
+      let busy = false;
+      try { busy = Boolean(this.isBusy && this.isBusy()); } catch { busy = false; }
+      if (busy) {
         this.touchActivity(cfg);
         return;
       }
