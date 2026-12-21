@@ -182,7 +182,7 @@ jobs:
                 fi
               done
               cd tools/lwt-launcher
-              CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -trimpath -ldflags "-s -w" -o ../../bundle/bin/lwt-launcher .
+              CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -buildvcs=false -trimpath -ldflags "-s -w" -o ../../bundle/bin/lwt-launcher .
             '
 
       - name: Generate manifest.json
