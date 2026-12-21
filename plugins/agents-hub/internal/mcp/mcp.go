@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -1275,8 +1276,11 @@ func yamlQuote(value string) string {
 
 func renderTOMLServers(existing []byte, desired map[string]Server, prevSet map[string]bool, redacted bool) ([]byte, []string, []string, error) {
 	text := string(existing)
-	// Remove any existing managed block first.
-	clean, _ := stripManagedBlock(text)
+	// Remove any existing managed block first, then repair damaged remnants
+	// (orphan END markers with their preceding mcp_servers tables).
+	clean, _ := stripManagedBlocks(text)
+	clean = stripOrphanManagedEnd(clean)
+	clean = stripTOMLServerSections(clean, desired)
 	prev := previousManagedFromBlock(text)
 	for id := range prevSet {
 		prev[id] = true
@@ -1288,6 +1292,9 @@ func renderTOMLServers(existing []byte, desired map[string]Server, prevSet map[s
 		}
 	}
 	if len(desired) == 0 {
+		if err := validateTOMLDuplicateKeys(clean); err != nil {
+			return nil, nil, nil, fmt.Errorf("refusing to write Codex TOML with duplicate keys: %w", err)
+		}
 		return []byte(clean), []string{}, sortedStrings(removed), nil
 	}
 	block := strings.Builder{}
@@ -1329,6 +1336,9 @@ func renderTOMLServers(existing []byte, desired map[string]Server, prevSet map[s
 		out += "\n\n"
 	}
 	out += blockBegin + "\n" + block.String() + blockEnd + "\n"
+	if err := validateTOMLDuplicateKeys(out); err != nil {
+		return nil, nil, nil, fmt.Errorf("refusing to write Codex TOML with duplicate keys: %w", err)
+	}
 	return []byte(out), ids, sortedStrings(removed), nil
 }
 
@@ -1388,6 +1398,369 @@ func stripManagedBlock(text string) (string, bool) {
 	default:
 		return before + "\n\n" + after, true
 	}
+}
+
+// stripManagedBlocks repeatedly removes complete BEGIN..END managed blocks so
+// repeated or duplicated blocks converge to a single clean managed section.
+func stripManagedBlocks(text string) (string, bool) {
+	changed := false
+	for {
+		clean, ok := stripManagedBlock(text)
+		if !ok {
+			return text, changed
+		}
+		text = clean
+		changed = true
+	}
+}
+
+// stripOrphanManagedEnd removes stray END markers left behind when a BEGIN
+// marker was lost, together with the contiguous managed [mcp_servers.*] table
+// sections immediately preceding them. Unrelated user tables and keys stay.
+func stripOrphanManagedEnd(text string) string {
+	for {
+		lines := strings.Split(text, "\n")
+		idx := -1
+		for i, line := range lines {
+			if strings.TrimSpace(line) == blockEnd {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return text
+		}
+		removeFrom := idx
+		j := idx - 1
+		for j >= 0 {
+			for j >= 0 && strings.TrimSpace(lines[j]) == "" {
+				j--
+			}
+			if j < 0 {
+				break
+			}
+			h := j
+			for h >= 0 {
+				if _, ok := tomlSingleTableHeaderSegments(lines[h]); ok {
+					break
+				}
+				h--
+			}
+			if h < 0 {
+				break
+			}
+			segs, _ := tomlSingleTableHeaderSegments(lines[h])
+			if !isMCPServerTableSegments(segs) {
+				break
+			}
+			removeFrom = h
+			j = h - 1
+		}
+		newLines := make([]string, 0, len(lines))
+		newLines = append(newLines, lines[:removeFrom]...)
+		newLines = append(newLines, lines[idx+1:]...)
+		text = strings.Join(newLines, "\n")
+	}
+}
+
+// stripTOMLServerSections removes any table sections for the servers we are
+// about to write (both the main table and its .env/.headers subtables) that
+// live outside the managed block. This prevents duplicate TOML table keys.
+func stripTOMLServerSections(text string, desired map[string]Server) string {
+	if len(desired) == 0 {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	dropping := false
+	for _, line := range lines {
+		if segs, ok := tomlSingleTableHeaderSegments(line); ok {
+			if len(segs) >= 2 && segs[0] == "mcp_servers" {
+				if _, exists := desired[segs[1]]; exists {
+					dropping = true
+					continue
+				}
+			}
+			dropping = false
+		} else if isTOMLArrayTableHeader(line) {
+			dropping = false
+		}
+		if dropping {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+func isMCPServerTableSegments(segs []string) bool {
+	return len(segs) >= 2 && segs[0] == "mcp_servers"
+}
+
+func tomlHeaderInner(line string) (string, bool) {
+	t := strings.TrimSpace(line)
+	if strings.HasPrefix(t, "[[") {
+		if !strings.HasSuffix(t, "]]") || len(t) < 4 {
+			return "", false
+		}
+		return strings.TrimSpace(t[2 : len(t)-2]), true
+	}
+	if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") && len(t) >= 2 {
+		return strings.TrimSpace(t[1 : len(t)-1]), true
+	}
+	return "", false
+}
+
+func tomlSingleTableHeaderSegments(line string) ([]string, bool) {
+	t := strings.TrimSpace(line)
+	if strings.HasPrefix(t, "[[") {
+		return nil, false
+	}
+	inner, ok := tomlHeaderInner(line)
+	if !ok {
+		return nil, false
+	}
+	segs := parseDottedKey(inner)
+	if len(segs) == 0 {
+		return nil, false
+	}
+	return segs, true
+}
+
+func isTOMLArrayTableHeader(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, "[[") && strings.HasSuffix(t, "]]")
+}
+
+func parseDottedKey(s string) []string {
+	var out []string
+	var b strings.Builder
+	var quote byte
+	escaped := false
+	flush := func() {
+		seg := strings.TrimSpace(b.String())
+		b.Reset()
+		if seg != "" {
+			out = append(out, unquoteTOMLKey(seg))
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			b.WriteByte(c)
+			if quote == '"' && c == '\\' && !escaped {
+				escaped = true
+				continue
+			}
+			if c == quote && !escaped {
+				quote = 0
+			}
+			escaped = false
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+			b.WriteByte(c)
+		case '.':
+			flush()
+		default:
+			b.WriteByte(c)
+		}
+	}
+	flush()
+	return out
+}
+
+func unquoteTOMLKey(seg string) string {
+	if len(seg) >= 2 && seg[0] == '"' && seg[len(seg)-1] == '"' {
+		if u, err := strconv.Unquote(seg); err == nil {
+			return u
+		}
+		return seg[1 : len(seg)-1]
+	}
+	if len(seg) >= 2 && seg[0] == '\'' && seg[len(seg)-1] == '\'' {
+		return seg[1 : len(seg)-1]
+	}
+	return seg
+}
+
+func stripTOMLComment(line string) string {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if quote == '"' && c == '\\' && !escaped {
+				escaped = true
+				continue
+			}
+			if c == quote && !escaped {
+				quote = 0
+			}
+			escaped = false
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '#' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func tomlEqualsIndex(line string) int {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if quote == '"' && c == '\\' && !escaped {
+				escaped = true
+				continue
+			}
+			if c == quote && !escaped {
+				quote = 0
+			}
+			escaped = false
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '=' {
+			return i
+		}
+	}
+	return -1
+}
+
+func tomlBracketDelta(line string) int {
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if quote == '"' && c == '\\' && !escaped {
+				escaped = true
+				continue
+			}
+			if c == quote && !escaped {
+				quote = 0
+			}
+			escaped = false
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		}
+	}
+	return depth
+}
+
+// validateTOMLDuplicateKeys rejects generated TOML that defines the same table
+// header or key path more than once. It is intentionally dependency-free and
+// only guards the subset relevant to agent config files.
+func validateTOMLDuplicateKeys(text string) error {
+	lines := strings.Split(text, "\n")
+	values := map[string]bool{}
+	tables := map[string]bool{}
+	var current []string
+	arrayDepth := 0
+	inBasicMulti, inLiteralMulti := false, false
+	inArrayTable := false
+	for _, raw := range lines {
+		if inBasicMulti || inLiteralMulti {
+			if inBasicMulti && strings.Contains(raw, `"""`) {
+				inBasicMulti = false
+			}
+			if inLiteralMulti && strings.Contains(raw, `'''`) {
+				inLiteralMulti = false
+			}
+			continue
+		}
+		line := stripTOMLComment(raw)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if arrayDepth > 0 {
+			arrayDepth += tomlBracketDelta(trimmed)
+			if arrayDepth < 0 {
+				arrayDepth = 0
+			}
+			continue
+		}
+		if isTOMLArrayTableHeader(trimmed) {
+			inner, _ := tomlHeaderInner(trimmed)
+			segs := parseDottedKey(inner)
+			if len(segs) > 0 {
+				current = segs
+			}
+			inArrayTable = true
+			continue
+		}
+		if segs, ok := tomlSingleTableHeaderSegments(trimmed); ok {
+			norm := strings.Join(segs, "\x00")
+			display := strings.Join(segs, ".")
+			if tables[norm] {
+				return fmt.Errorf("duplicate table [%s]", display)
+			}
+			if values[norm] {
+				return fmt.Errorf("table [%s] conflicts with an existing key", display)
+			}
+			tables[norm] = true
+			current = segs
+			inArrayTable = false
+			continue
+		}
+		eq := tomlEqualsIndex(trimmed)
+		if eq <= 0 {
+			continue
+		}
+		keySegs := parseDottedKey(strings.TrimSpace(trimmed[:eq]))
+		if len(keySegs) == 0 {
+			continue
+		}
+		valPart := strings.TrimSpace(trimmed[eq+1:])
+		if strings.Count(valPart, `"""`)%2 == 1 {
+			inBasicMulti = true
+			continue
+		}
+		if strings.Count(valPart, `'''`)%2 == 1 {
+			inLiteralMulti = true
+			continue
+		}
+		if delta := tomlBracketDelta(valPart); delta > 0 {
+			arrayDepth = delta
+		}
+		if inArrayTable {
+			continue
+		}
+		full := make([]string, 0, len(current)+len(keySegs))
+		full = append(full, current...)
+		full = append(full, keySegs...)
+		norm := strings.Join(full, "\x00")
+		display := strings.Join(full, ".")
+		if values[norm] {
+			return fmt.Errorf("duplicate key %s", display)
+		}
+		if tables[norm] {
+			return fmt.Errorf("key %s conflicts with an existing table", display)
+		}
+		values[norm] = true
+	}
+	return nil
 }
 
 func tomlStringArray(items []string) string {

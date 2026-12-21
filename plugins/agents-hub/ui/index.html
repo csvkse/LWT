@@ -569,6 +569,31 @@
     .account-card-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
     .account-card-title strong { font-size: 13px; overflow-wrap: anywhere; }
     .account-card-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.45; }
+    .account-quota { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; min-width: 0; }
+    .account-quota-head {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      font-size: 12px; color: var(--muted); overflow-wrap: anywhere; word-break: break-word;
+    }
+    .account-quota-windows { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; }
+    .account-quota-window { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .account-quota-row {
+      display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: baseline;
+      font-size: 12px; min-width: 0;
+    }
+    .account-quota-label { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+    .account-quota-reset {
+      color: var(--muted); font-size: 11.5px; text-align: right;
+      overflow-wrap: anywhere; word-break: break-word;
+    }
+    .account-quota-bar { height: 7px; border-radius: 999px; background: rgba(148, 163, 184, 0.18); overflow: hidden; }
+    .account-quota-fill { height: 100%; border-radius: 999px; background: #10b981; transition: width 160ms ease; }
+    .account-quota-fill.warn { background: #f59e0b; }
+    .account-quota-fill.danger { background: #f43f5e; }
+    .account-quota-note {
+      font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; word-break: break-word; line-height: 1.45;
+    }
+    .account-quota-note.warn { color: var(--amber); }
+    .account-quota-note.err { color: #fecdd3; }
     .account-hint-warn, .account-recovery-bar {
       display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap;
       border-radius: 9px; padding: 8px 10px; font-size: 12px; line-height: 1.5; text-align: left;
@@ -647,6 +672,9 @@
       }
       .account-card .actions { width: 100%; }
       .account-card .actions button, .account-head .actions button { min-height: 32px; }
+      .account-quota-windows { grid-template-columns: 1fr; }
+      .account-quota-row { grid-template-columns: 1fr; }
+      .account-quota-reset { text-align: left; }
     }
   </style>
 </head>
@@ -720,6 +748,7 @@
                 <span class="help" id="accounts-summary"></span>
                 <div class="actions">
                   <button id="btn-account-probe" class="sm" title="在线探测当前账号凭据是否有效或已被撤销">检测状态</button>
+                  <button id="btn-account-quota" class="sm" title="手动查询当前账号的订阅额度（只读，不刷新凭据）">查额度</button>
                   <button id="btn-account-refresh" class="sm">刷新</button>
                   <button id="btn-account-new" class="sm primary">+ 新增账号</button>
                 </div>
@@ -1239,6 +1268,8 @@ const state = {
     loaded: false,
     loading: false,
     probing: false,
+    quotaProbing: false,
+    quota: {},
     error: '',
     inFlight: null,
   },
@@ -1335,6 +1366,8 @@ document.querySelectorAll('.nav-tab').forEach((btn) => {
     state.view = btn.dataset.view;
     document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b === btn));
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${state.view}`));
+    if (state.view !== 'providers') stopAccountQuotaTimer();
+    else ensureAccountQuotaTimer();
     ensureTabLoaded(state.view);
   });
 });
@@ -2231,15 +2264,178 @@ async function probeAccounts(agent, force = true) {
   }
 }
 
+const ACCOUNT_QUOTA_STATE_META = {
+  ok:          { label: '额度可用', cls: 'ok' },
+  unsupported: { label: '暂不支持查询', cls: '' },
+  api_key:     { label: 'API Key 无订阅额度', cls: 'warn' },
+  missing:     { label: '凭据缺失', cls: 'warn' },
+  expired:     { label: '凭据已过期', cls: 'warn' },
+  revoked:     { label: '凭据已失效', cls: 'err' },
+  rate_limited:{ label: '请求过于频繁', cls: 'warn' },
+  network_error:{ label: '网络异常', cls: 'warn' },
+  parse_error: { label: '响应无法解析', cls: 'warn' },
+};
+
+const ACCOUNT_QUOTA_DEFAULT_REASON = {
+  unsupported: '当前 Agent 暂不支持订阅额度查询',
+  api_key: '当前为 API Key，无订阅额度', // security-gate:ignore SEC-HIGH-ENTROPY-SECRET reason=static-ui-display-label
+  missing: '未找到可查询的订阅凭据',
+  expired: '本地凭据已过期，请重新登录后再查',
+  revoked: '凭据已失效，请重新登录',
+  rate_limited: '请求过于频繁，请稍后再试',
+  network_error: '网络不可用或请求超时，请稍后再试',
+  parse_error: '额度响应格式无法识别，接口可能已变更',
+};
+
+let accountQuotaTimer = null;
+
+function agentHasQuotaWindows(agent) {
+  const q = state.accounts.quota && state.accounts.quota[agent];
+  return Boolean(q && q.state === 'ok' && Array.isArray(q.windows) && q.windows.length);
+}
+
+function stopAccountQuotaTimer() {
+  if (accountQuotaTimer) {
+    clearInterval(accountQuotaTimer);
+    accountQuotaTimer = null;
+  }
+}
+
+function ensureAccountQuotaTimer() {
+  if (document.hidden || !agentHasQuotaWindows(state.selectedAgent)) {
+    stopAccountQuotaTimer();
+    return;
+  }
+  if (accountQuotaTimer) return;
+  accountQuotaTimer = setInterval(() => {
+    if (document.hidden || !agentHasQuotaWindows(state.selectedAgent)) {
+      stopAccountQuotaTimer();
+      return;
+    }
+    renderAccounts();
+  }, 60000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopAccountQuotaTimer();
+  else ensureAccountQuotaTimer();
+});
+
+function quotaNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+}
+
+function quotaFmtPct(v) {
+  const n = quotaNum(v);
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+function quotaFillClass(v) {
+  const n = quotaNum(v);
+  if (n >= 90) return 'danger';
+  if (n >= 70) return 'warn';
+  return '';
+}
+
+function quotaCountdownText(resetsAt) {
+  if (!resetsAt) return '';
+  const target = new Date(resetsAt).getTime();
+  if (Number.isNaN(target)) return '';
+  const diffSec = Math.round((target - Date.now()) / 1000);
+  if (diffSec <= 0) return '即将重置';
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  const secs = diffSec % 60;
+  if (days > 0) return `${days} 天 ${hours} 小时`;
+  if (hours > 0) return `${hours} 小时 ${mins} 分`;
+  if (mins > 0) return `${mins} 分钟`;
+  return `${secs} 秒`;
+}
+
+function renderAccountQuota(quota) {
+  if (!quota || typeof quota !== 'object') return '';
+  const stateKey = quota.state || '';
+  const meta = ACCOUNT_QUOTA_STATE_META[stateKey] || { label: stateKey || '未知状态', cls: '' };
+  const checked = quota.checkedAt ? `更新：${fmtLocalTime(quota.checkedAt)}` : '';
+  const cachedTag = quota.cached ? '<span class="tag">缓存</span>' : '';
+  const email = quota.emailMasked ? `<span class="mono">${esc(quota.emailMasked)}</span>` : '';
+  const head = `<div class="account-quota-head"><span>订阅额度</span>${cachedTag}${email}${checked ? `<span>${esc(checked)}</span>` : ''}</div>`;
+  if (stateKey !== 'ok') {
+    const text = quota.reason || ACCOUNT_QUOTA_DEFAULT_REASON[stateKey] || meta.label || '额度查询失败';
+    const cls = meta.cls === 'err' ? 'err' : (meta.cls === 'warn' ? 'warn' : '');
+    const retrySec = Number(quota.retryAfterSeconds);
+    const retry = stateKey === 'rate_limited' && retrySec > 0 ? `（建议 ${Math.ceil(retrySec)} 秒后重试）` : '';
+    return `<div class="account-quota">${head}<div class="account-quota-note ${cls}">${esc(meta.label)}：${esc(text)}${esc(retry)}</div></div>`;
+  }
+  const windows = Array.isArray(quota.windows) ? quota.windows : [];
+  if (!windows.length) {
+    return `<div class="account-quota">${head}<div class="account-quota-note">未返回可用额度窗口</div></div>`;
+  }
+  const items = windows.map((w) => {
+    const used = quotaNum(w?.usedPercent);
+    const usedText = quotaFmtPct(used);
+    const label = w?.label || w?.id || '额度窗口';
+    const fillCls = quotaFillClass(used);
+    const resetsAt = w?.resetsAt || '';
+    const countdown = quotaCountdownText(resetsAt);
+    const resetParts = [];
+    if (resetsAt) resetParts.push(fmtLocalTime(resetsAt));
+    if (countdown) resetParts.push(`${countdown}后重置`);
+    const resetText = resetParts.join(' · ');
+    const ariaLabel = `${label}已用 ${usedText}%`;
+    return `<div class="account-quota-window">
+      <div class="account-quota-row">
+        <span class="account-quota-label">${esc(label)} · 已用 ${esc(usedText)}%</span>
+        <span class="account-quota-reset">${esc(resetText || '重置时间未知')}</span>
+      </div>
+      <div class="account-quota-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${esc(usedText)}" aria-label="${esc(ariaLabel)}">
+        <div class="account-quota-fill ${fillCls}" style="width:${used}%"></div>
+      </div>
+    </div>`;
+  }).join('');
+  return `<div class="account-quota">${head}<div class="account-quota-windows">${items}</div></div>`;
+}
+
+async function quotaAccounts(agent, force = true) {
+  if (state.accounts.quotaProbing) return;
+  state.accounts.quotaProbing = true;
+  const btn = $('btn-account-quota');
+  if (btn) setButtonBusy(btn, true, '查询中...');
+  try {
+    const res = await api('/accounts/quota', { method: 'POST', body: { agent, force } });
+    const results = res?.results && typeof res.results === 'object' ? res.results : {};
+    state.accounts.quota = { ...(state.accounts.quota || {}), ...results };
+    const entry = results[agent];
+    if (entry) {
+      const meta = ACCOUNT_QUOTA_STATE_META[entry.state] || { label: entry.state };
+      const kind = entry.state === 'ok' ? 'ok' : (['revoked', 'expired', 'rate_limited', 'network_error', 'parse_error'].includes(entry.state) ? 'warn' : '');
+      toast(`${AGENT_LABELS[agent] || agent} 额度：${meta.label}`, kind);
+    } else {
+      toast('额度查询完成', 'ok');
+    }
+    ensureAccountQuotaTimer();
+  } catch (err) {
+    toast(`查额度失败：${err.message || err}`, 'err');
+  } finally {
+    state.accounts.quotaProbing = false;
+    if (btn) setButtonBusy(btn, false);
+    renderAccounts();
+  }
+}
+
 function renderAccounts() {
   const box = $('agent-accounts-section');
   if (!box) return;
   const agent = state.selectedAgent;
   if (!ACCOUNT_AGENTS.includes(agent)) {
     box.hidden = true;
+    stopAccountQuotaTimer();
     return;
   }
   box.hidden = false;
+  ensureAccountQuotaTimer();
   const tag = $('accounts-agent-tag');
   if (tag) tag.textContent = AGENT_LABELS[agent] || agent;
 
@@ -2285,7 +2481,8 @@ function renderAccounts() {
       const expected = Array.isArray(meta.expectedFiles) && meta.expectedFiles.length ? meta.expectedFiles.join(', ') : 'antigravity-oauth-token-unified';
       extra = ` · 白名单：<code class="mono">${esc(expected)}</code>`;
     }
-    agentNote.innerHTML = `<div>当前各工作台实时状态：<strong>${esc(modeText)}</strong> ${probeBadge}${probeEmail}${probeReason}${extra}</div>${homeChips}`;
+    const activeQuotaHtml = state.accounts.quota?.[agent] ? renderAccountQuota(state.accounts.quota[agent]) : '';
+    agentNote.innerHTML = `<div>当前各工作台实时状态：<strong>${esc(modeText)}</strong> ${probeBadge}${probeEmail}${probeReason}${extra}</div>${homeChips}${activeQuotaHtml}`;
     agentNote.style.display = 'block';
   }
 
@@ -2303,6 +2500,8 @@ function renderAccounts() {
 
   const btnProbe = $('btn-account-probe');
   if (btnProbe) btnProbe.disabled = state.accounts.probing;
+  const btnQuota = $('btn-account-quota');
+  if (btnQuota) btnQuota.disabled = state.accounts.quotaProbing;
 
   const listBox = $('account-list');
   if (!listBox) return;
@@ -2360,6 +2559,11 @@ function renderAccounts() {
     const syncWarnHtml = isActive && outOfSyncPaths.length
       ? `<div class="help" style="margin-top:6px;color:var(--warn, #b45309);">以下目标凭据与当前激活快照不一致：<span class="mono" style="word-break:break-all;">${esc(outOfSyncPaths.join(' · '))}</span></div>`
       : '';
+    const agentQuota = state.accounts.quota?.[agent];
+    const quotaMatch = agentQuota && (agentQuota.accountId ? agentQuota.accountId === a.id : isActive);
+    const quotaHtml = quotaMatch
+      ? renderAccountQuota(agentQuota)
+      : (isActive && !agentQuota ? '<div class="account-quota"><div class="account-quota-note">点击「查额度」查看订阅额度</div></div>' : '');
     return `<div class="account-card ${isActive ? 'is-active' : ''}" data-account-card="${esc(a.id)}">
       <div class="account-card-head">
         <div class="account-card-title">
@@ -2374,6 +2578,7 @@ function renderAccounts() {
       </div>
       <div class="account-card-meta">${esc(metaParts.join(' · ') || '暂无时间信息')}</div>
       ${reasonHtml}
+      ${quotaHtml}
       ${syncWarnHtml}
     </div>`;
   }).join('');
@@ -3239,6 +3444,7 @@ async function submitAccountDrawerCapture() {
 }
 
 $('btn-account-probe')?.addEventListener('click', () => probeAccounts(state.selectedAgent, true));
+$('btn-account-quota')?.addEventListener('click', () => quotaAccounts(state.selectedAgent, true));
 $('btn-account-refresh')?.addEventListener('click', () => loadAccounts(true));
 $('btn-account-new')?.addEventListener('click', () => openAccountDrawer(state.selectedAgent));
 $('account-drawer-close')?.addEventListener('click', closeAccountDrawer);

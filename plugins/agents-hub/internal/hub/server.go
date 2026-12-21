@@ -61,9 +61,9 @@ type Server struct {
 	// agentsCache memoizes detectAgents for agentsCacheTTL. agentsMu also
 	// guards agentsRefreshing, the single-flight flag so concurrent refreshes
 	// coalesce onto one probe pass instead of spawning one per request.
-	agentsMu         sync.Mutex
-	agentsCache      []AgentStatus
-	agentsCacheAt    time.Time
+	agentsMu          sync.Mutex
+	agentsCache       []AgentStatus
+	agentsCacheAt     time.Time
 	agentsRefreshing  bool
 	agentsRefreshDone chan struct{}
 
@@ -75,8 +75,10 @@ type Server struct {
 	reconcileStop chan struct{}
 	reconcileDone chan struct{}
 
-	// Account status probe cache / single-flight and embedded login PTY sessions.
+	// Account status probe cache / single-flight, quota cache / single-flight
+	// and embedded login PTY sessions.
 	accountProbes *accountProbeState
+	accountQuotas *accountQuotaState
 	loginPTYs     *loginPTYManager
 }
 
@@ -170,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /accounts", s.auth(s.handleAccounts))
 	mux.HandleFunc("POST /accounts/probe", s.auth(s.handleAccountProbe))
+	mux.HandleFunc("POST /accounts/quota", s.auth(s.handleAccountQuota))
 	mux.HandleFunc("PUT /accounts/{id}", s.auth(s.handlePutAccount))
 	mux.HandleFunc("DELETE /accounts/{id}", s.auth(s.handleDeleteAccount))
 	mux.HandleFunc("POST /accounts/{id}/login-session", s.auth(s.handleAccountLoginSession))

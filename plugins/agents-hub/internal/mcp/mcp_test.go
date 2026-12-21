@@ -743,6 +743,136 @@ func TestDeleteServerRemovesBindingsAndSecrets(t *testing.T) {
 	}
 }
 
+func TestSyncCodexRepairsOrphanEndMarker(t *testing.T) {
+	seed := `model = "gpt-5"
+web_search = "live"
+
+[model_providers.gateway]
+name = "Gateway"
+
+[mcp_servers.infiniweb]
+url = "https://example.com/mcp"
+
+[mcp_servers.infiniweb.headers]
+Authorization = "Bearer placeholder"
+
+[mcp_servers.lwt-browser-playwright]
+command = "npx"
+args = ["-y", "@playwright/mcp@latest"]
+
+# END LWT_AGENTS_HUB_MCP
+`
+	desired := map[string]Server{
+		"codex-a": {ID: "codex-a", Transport: transportStdio, Command: "npx", Args: []string{"-y", "codex-a-mcp"}},
+	}
+	out, _, _, err := renderTOMLServers([]byte(seed), desired, nil, false)
+	if err != nil {
+		t.Fatalf("renderTOMLServers: %v", err)
+	}
+	text := string(out)
+	for _, gone := range []string{"mcp_servers.infiniweb", "mcp_servers.lwt-browser-playwright"} {
+		if strings.Contains(text, gone) {
+			t.Fatalf("orphan managed table %q not cleaned:\n%s", gone, text)
+		}
+	}
+	if strings.Count(text, blockEnd) != 1 || !strings.Contains(text, blockBegin) {
+		t.Fatalf("expected exactly one managed block, got:\n%s", text)
+	}
+	for _, keep := range []string{`model = "gpt-5"`, `web_search = "live"`, "[model_providers.gateway]", "[mcp_servers.codex-a]"} {
+		if !strings.Contains(text, keep) {
+			t.Fatalf("expected %q to be preserved:\n%s", keep, text)
+		}
+	}
+	if err := validateTOMLDuplicateKeys(text); err != nil {
+		t.Fatalf("repaired TOML still has duplicate keys: %v\n%s", err, text)
+	}
+}
+
+func TestSyncCodexDeduplicatesTablesOutsideManagedBlock(t *testing.T) {
+	seed := `model = "gpt-5"
+
+[model_providers.gateway]
+name = "Gateway"
+
+[mcp_servers.codex-a]
+command = "old"
+
+[mcp_servers.codex-a.env]
+API_TOKEN = "old-token"
+
+[mcp_servers.manual-other]
+command = "python"
+`
+	desired := map[string]Server{
+		"codex-a": {
+			ID: "codex-a", Transport: transportStdio, Command: "npx",
+			Args: []string{"-y", "codex-a-mcp"}, Env: map[string]string{"API_TOKEN": "new-token"},
+		},
+	}
+	out, _, _, err := renderTOMLServers([]byte(seed), desired, nil, false)
+	if err != nil {
+		t.Fatalf("renderTOMLServers: %v", err)
+	}
+	text := string(out)
+	if strings.Count(text, "[mcp_servers.codex-a]") != 1 {
+		t.Fatalf("duplicate [mcp_servers.codex-a] table remains:\n%s", text)
+	}
+	if strings.Count(text, "[mcp_servers.codex-a.env]") != 1 {
+		t.Fatalf("duplicate codex-a env table remains:\n%s", text)
+	}
+	if strings.Contains(text, `command = "old"`) {
+		t.Fatalf("stale outside table content was not removed:\n%s", text)
+	}
+	if !strings.Contains(text, "[mcp_servers.manual-other]") || !strings.Contains(text, "[model_providers.gateway]") {
+		t.Fatalf("unrelated tables were removed:\n%s", text)
+	}
+	if err := validateTOMLDuplicateKeys(text); err != nil {
+		t.Fatalf("deduped TOML rejected by validator: %v\n%s", err, text)
+	}
+}
+
+func TestSyncCodexManagedBlockIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	codexPath := filepath.Join(dir, "config.toml")
+	seed := "model = \"gpt-5\"\n"
+	desired := map[string]Server{
+		"codex-a": {ID: "codex-a", Transport: transportStdio, Command: "npx", Args: []string{"-y", "codex-a-mcp"}},
+	}
+	first, _, _, err := renderTOMLServers([]byte(seed), desired, nil, false)
+	if err != nil {
+		t.Fatalf("first render: %v", err)
+	}
+	second, _, _, err := renderTOMLServers(first, desired, nil, false)
+	if err != nil {
+		t.Fatalf("second render: %v", err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("managed block update is not idempotent:\n--- first ---\n%s\n--- second ---\n%s", first, second)
+	}
+	if strings.Count(string(second), blockBegin) != 1 || strings.Count(string(second), blockEnd) != 1 ||
+		strings.Count(string(second), "[mcp_servers.codex-a]") != 1 {
+		t.Fatalf("managed block duplicated on resync:\n%s", second)
+	}
+	_ = codexPath
+}
+
+func TestRenderTOMLServersRejectsDuplicateKeys(t *testing.T) {
+	if err := validateTOMLDuplicateKeys("[mcp_servers.a]\ncommand = \"x\"\ncommand = \"y\"\n"); err == nil {
+		t.Fatalf("validator accepted duplicate key inside a table")
+	}
+	if err := validateTOMLDuplicateKeys("[mcp_servers.a]\ncommand = \"x\"\n[mcp_servers.a]\ncommand = \"y\"\n"); err == nil {
+		t.Fatalf("validator accepted duplicate table header")
+	}
+	seed := "model = \"a\"\nmodel = \"b\"\n"
+	desired := map[string]Server{
+		"codex-a": {ID: "codex-a", Transport: transportStdio, Command: "npx"},
+	}
+	out, _, _, err := renderTOMLServers([]byte(seed), desired, nil, false)
+	if err == nil || !strings.Contains(err.Error(), "duplicate keys") {
+		t.Fatalf("expected duplicate-key refusal, got out=%q err=%v", string(out), err)
+	}
+}
+
 // Sync mirrors the rendered config into every ExtraPath so all launch contexts
 // (standard HOME, CLAUDE_CONFIG_DIR, CODEX_HOME) read the same servers.
 func TestSyncRejectsPluginFormatTarget(t *testing.T) {
