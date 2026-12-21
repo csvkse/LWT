@@ -37,6 +37,7 @@ param(
     [string]$RemoteExec = "",
     [switch]$ProdForDev,
     [switch]$IncludeProdForDev,
+    [switch]$ThothDock,
     [string]$Node = "",
     [switch]$AllowSelfContainerRestart
 )
@@ -86,13 +87,33 @@ function Get-TarExe {
 }
 
 # Resolve the deployment mode before selecting its credential file.
-if ($ProdForDev) {
+if ($ProdForDev -or $ThothDock) {
     $Mode = 'Official'
 } elseif (-not $PSBoundParameters.ContainsKey('Mode') -and ($FrontendOnly -or $HotUpdatePlugin)) {
     $Mode = 'Dev'
 }
 if (-not $EnvFile) {
-    if ($ProdForDev) {
+    if ($ThothDock) {
+        $envDir = Join-Path $PSScriptRoot "../env"
+        $thothFiles = @(Get-ChildItem -Path $envDir -Filter ".env.thothdock.*" -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '\.(agent|bak|backup|example|sample|tmp)$' } |
+            Sort-Object Name)
+        if (-not [string]::IsNullOrWhiteSpace($Node)) {
+            $reqNode = $Node.Trim()
+            $candidateThoth = Join-Path $envDir ".env.thothdock.$reqNode"
+            if (Test-Path $candidateThoth) {
+                $EnvFile = $candidateThoth
+            } else {
+                $avail = ($thothFiles | ForEach-Object { $_.Name.Substring(".env.thothdock.".Length) }) -join ', '
+                throw "ThothDock node '$reqNode' config not found (expected env/.env.thothdock.$reqNode). Available: $avail"
+            }
+        } elseif ($thothFiles.Count -gt 0) {
+            $default22 = $thothFiles | Where-Object { $_.Name -eq ".env.thothdock.22" } | Select-Object -First 1
+            $EnvFile = if ($default22) { $default22.FullName } else { $thothFiles[0].FullName }
+        } else {
+            throw "No env/.env.thothdock.* config found in $envDir."
+        }
+    } elseif ($ProdForDev) {
         $envDir = Join-Path $PSScriptRoot "../env"
         $defaultProdForDevEnv = Join-Path $envDir ".env.prodfordev.70"
         $discoveredEnvFiles = @()
@@ -185,6 +206,12 @@ if (-not $resolvedEnvPath -or -not (Test-Path $resolvedEnvPath)) {
     throw "Env config not found: $EnvFile. Expected canonical env/.env.<env>.<node> naming."
 }
 
+$isThothDockConfig = ($ThothDock -or ((Split-Path -Leaf $resolvedEnvPath) -match '^\.env\.thothdock\.(.+)$'))
+if ($isThothDockConfig -and $Mode -ne 'Official') {
+    Write-Warn "ThothDock/PRoot config detected; forcing Mode=Official."
+    $Mode = 'Official'
+}
+
 Write-Step "Loading deployment config ($Mode mode) from $EnvFile..."
 
 # 2. Parse config file
@@ -231,6 +258,8 @@ $activeNode = if (-not [string]::IsNullOrWhiteSpace($Node)) {
     $Node.Trim()
 } elseif ($ProdForDev -and (Split-Path -Leaf $resolvedEnvPath) -match '^\.env\.prodfordev\.(.+)$') {
     $matches[1]
+} elseif ($isThothDockConfig -and (Split-Path -Leaf $resolvedEnvPath) -match '^\.env\.thothdock\.(.+)$') {
+    $matches[1]
 } else {
     ""
 }
@@ -246,6 +275,13 @@ $dockerImage = if ($envMap["DOCKER_IMAGE"]) { $envMap["DOCKER_IMAGE"] } else { "
 
 if (-not $deployHost) {
     throw "Missing DEPLOY_HOST configuration"
+}
+
+$deployRuntime = if ($envMap['DEPLOY_RUNTIME']) { $envMap['DEPLOY_RUNTIME'].Trim().ToLowerInvariant() } else { '' }
+$isProotRuntime = ($deployRuntime -eq 'proot' -or $deployRuntime -eq 'thothdock' -or $isThothDockConfig)
+$deployPlatform = if ($envMap['DEPLOY_PLATFORM']) { $envMap['DEPLOY_PLATFORM'].Trim() } else { '' }
+if ($isProotRuntime -and $envMap['DOCKER_DATA_VOLUME'] -and $envMap['DOCKER_DATA_VOLUME'].Trim().StartsWith('/')) {
+    Write-Warn "DOCKER_DATA_VOLUME points to a host path; ThothDock/PRoot rejects host bind mounts. Use a named volume instead."
 }
 
 # Mode-specific adjustments (Adapter Pattern)
@@ -289,7 +325,7 @@ if ($Mode -eq "Dev") {
     } elseif ($HotUpdatePlugin) {
         Write-Success "Adapter [$adapterTag - PluginHotUpdate] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName, plugin $HotUpdatePlugin"
     } else {
-        $effectiveProdSource = if ($Source -ne "Auto") { $Source } elseif ($SyncMethod -eq "Ghcr") { "Ghcr" } else { "Direct" }
+        $effectiveProdSource = if ($Source -ne "Auto") { $Source } elseif ($SyncMethod -eq "Ghcr" -or $isProotRuntime) { "Ghcr" } else { "Direct" }
         Write-Success "Adapter [$adapterTag] selected: Target $deployUser@$deployHost`:$deployPort, container $containerName (Port $webPort), Source: $effectiveProdSource"
     }
 }
@@ -312,12 +348,14 @@ if ($isDestructiveDeploy -and -not $AllowSelfContainerRestart) {
 # 3. Setup temporary SSH key file
 $tempKeyPath = [System.IO.Path]::GetTempFileName()
 try {
-    $cleanKey = $sshKeyContent.Replace("\n", "`n").Trim()
-    [System.IO.File]::WriteAllText($tempKeyPath, ($cleanKey + "`n"), [System.Text.Encoding]::ASCII)
-    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
-        & icacls.exe $tempKeyPath /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
-    } else {
-        & chmod 600 $tempKeyPath
+    $cleanKey = if ($sshKeyContent) { $sshKeyContent.Replace("\n", "`n").Trim() } else { "" }
+    if ($cleanKey) {
+        [System.IO.File]::WriteAllText($tempKeyPath, ($cleanKey + "`n"), [System.Text.Encoding]::ASCII)
+        if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+            & icacls.exe $tempKeyPath /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+        } else {
+            & chmod 600 $tempKeyPath
+        }
     }
 
     function Clean-SshOutput($val) {
@@ -422,8 +460,60 @@ try {
         }
     }
 
+    $remoteHostProxyEnvRel = if ($envMap['REMOTE_HOST_PROXY_ENV']) { $envMap['REMOTE_HOST_PROXY_ENV'].Trim() } else { '' }
+    $remoteHostId = if ($envMap['REMOTE_HOST_ID']) { $envMap['REMOTE_HOST_ID'].Trim() } else { '' }
+    $useRemoteHostApiProxy = (-not [string]::IsNullOrWhiteSpace($remoteHostProxyEnvRel) -and -not [string]::IsNullOrWhiteSpace($remoteHostId) -and [string]::IsNullOrWhiteSpace($sshKeyContent))
+    $script:ProxyAuthCache = $null
+
+    function Invoke-RemoteHostApiExec([string]$cmd, [int]$timeoutSeconds = 240) {
+        $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+        $proxyEnvPath = if ([System.IO.Path]::IsPathRooted($remoteHostProxyEnvRel)) { $remoteHostProxyEnvRel } else { Join-Path $repoRoot $remoteHostProxyEnvRel }
+        if (-not (Test-Path -LiteralPath $proxyEnvPath)) {
+            throw "Remote host proxy env file not found: $proxyEnvPath"
+        }
+        $proxyMap = @{}
+        foreach ($pline in ((Get-Content -LiteralPath $proxyEnvPath -Raw -Encoding UTF8) -split "`r?`n")) {
+            if ($pline -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$') {
+                $proxyMap[$matches[1]] = $matches[2].Trim().Trim('"', "'")
+            }
+        }
+        $proxyBase = ($proxyMap['WEB_BASE_URL']).TrimEnd('/')
+        if (-not $proxyBase) { throw "WEB_BASE_URL missing in $proxyEnvPath" }
+
+        if (-not $script:ProxyAuthCache) {
+            $loginBody = @{
+                username = if ($proxyMap['WEB_ADMIN_USER']) { $proxyMap['WEB_ADMIN_USER'] } else { 'admin' }
+                password = $proxyMap['WEB_ADMIN_PASSWORD']
+            } | ConvertTo-Json
+            $loginResp = Invoke-WebRequest -Uri "$proxyBase/api/Auth/Login" -Method Post -ContentType 'application/json' -Body $loginBody -UseBasicParsing -TimeoutSec 20
+            $loginJson = $loginResp.Content | ConvertFrom-Json
+            $hdrs = @{ 'Content-Type' = 'application/json' }
+            $tok = if ($loginJson.token) { $loginJson.token } elseif ($loginJson.accessToken) { $loginJson.accessToken } elseif ($loginJson.data -and $loginJson.data.token) { $loginJson.data.token } else { $null }
+            if ($tok) { $hdrs['Authorization'] = "Bearer $tok" }
+            if ($loginResp.Headers['Set-Cookie']) {
+                $sc = ($loginResp.Headers['Set-Cookie'] | Select-Object -First 1) -split ';' | Select-Object -First 1
+                if ($sc) { $hdrs['Cookie'] = $sc }
+            }
+            $script:ProxyAuthCache = @{ Base = $proxyBase; Headers = $hdrs }
+        }
+
+        $execBody = @{ command = $cmd; timeoutSeconds = $timeoutSeconds } | ConvertTo-Json
+        $execResp = Invoke-RestMethod -Uri "$($script:ProxyAuthCache.Base)/api/RemoteHosts/$remoteHostId/Terminal/Exec" -Method Post -Headers $script:ProxyAuthCache.Headers -Body $execBody -TimeoutSec ($timeoutSeconds + 30)
+        $outText = [string]$execResp.output
+        $errText = [string]$execResp.errorOutput
+        if ($null -ne $execResp.exitCode -and [int]$execResp.exitCode -ne 0) {
+            $detail = Clean-SshOutput (($outText, $errText) -join "`n")
+            throw "RemoteHost API command failed with exit code $($execResp.exitCode): $cmd :: $detail"
+        }
+        return (Clean-SshOutput $outText)
+    }
+
     function Invoke-RemoteSsh([string]$cmd, [switch]$NoRetry) {
         $cleanCmd = $cmd.Replace("`r`n", "`n")
+        if ($useRemoteHostApiProxy) {
+            $apiTimeout = if ($cleanCmd -match 'docker\s+pull') { 240 } else { 120 }
+            return Invoke-RemoteHostApiExec -cmd $cleanCmd -timeoutSeconds $apiTimeout
+        }
         return Invoke-SshWithRetry -label "remote ssh: $cleanCmd" -NoRetry:$NoRetry -action {
             $tempOut = [System.IO.Path]::GetTempFileName()
             $tempErr = [System.IO.Path]::GetTempFileName()
@@ -539,6 +629,10 @@ try {
     $sharedMountSources = @($hostMountSpecs | Where-Object { $_.Shared } | ForEach-Object { $_.Source })
 
     function Initialize-ContainerMounts {
+        if ($isProotRuntime) {
+            Write-Host " [i] DEPLOY_RUNTIME=$deployRuntime detected: skipping host bind-mount preparation (PRoot/ThothDock uses named volume)." -ForegroundColor DarkGray
+            return
+        }
         Invoke-ContainerStartupHelper "prepare $($sharedMountSources -join ' ')"
         Invoke-RemoteSsh "mkdir -p ${lwtDataHostDir}/works ${lwtDataHostDir}/.agents"
         if ($ProdForDev) {
@@ -597,8 +691,29 @@ try {
             $proxyEnvs += "-e NO_PROXY=$noProxyVal -e no_proxy=$noProxyVal"
         }
         $proxyEnvStr = if ($proxyEnvs.Count -gt 0) { " $($proxyEnvs -join ' ')" } else { '' }
+        $extraEnvs = @()
+        if ($envMap['DOCKER_EXTRA_ENV']) {
+            foreach ($pair in ($envMap['DOCKER_EXTRA_ENV'] -split '[,;]' | Where-Object { $_.Trim() })) {
+                $extraEnvs += "-e $($pair.Trim())"
+            }
+        } elseif ($isProotRuntime) {
+            # Safe defaults verified on Android/Termux ThothDock + PRoot for .NET 10 Native AOT
+            $extraEnvs += @(
+                '-e DOTNET_gcServer=0',
+                '-e DOTNET_GCNoAffinitize=1',
+                '-e DOTNET_EnableWriteXorExecute=0',
+                '-e DOTNET_GCHeapHardLimit=0x20000000',
+                '-e DOTNET_GCConserveMemory=9'
+            )
+        }
+        $extraEnvStr = if ($extraEnvs.Count -gt 0) { " $($extraEnvs -join ' ')" } else { '' }
         $healthTimeoutSec = if ($Mode -eq 'Dev' -or $ProdForDev) { 90 } else { 45 }
-        return "docker run -d --pull=never --name $containerName $labels --restart $RestartPolicy --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun $network -e LWT_HEALTH_TIMEOUT_SEC=${healthTimeoutSec} -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost}$proxyEnvStr -v /var/run/docker.sock:/var/run/docker.sock -v ${dataVolume}:/app/data $assets $($hostVolumes -join ' ')$extraMountStr -v /usr/local/bin:/usr/local/bin:ro $image"
+        if ($isProotRuntime) {
+            $prootLabels = if ($labels) { "$labels --label lwt.runtime=proot" } else { "--label lwt.runtime=proot" }
+            $prootPort = if ($devPort) { $devPort } else { $internalPort }
+            return "docker run -d --name $containerName $prootLabels --restart $RestartPolicy -p ${prootPort}:${internalPort} -e LWT_HEALTH_TIMEOUT_SEC=${healthTimeoutSec} -e LWT_HOST_EXTERNAL_PORT=${prootPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost}$proxyEnvStr$extraEnvStr -v ${dataVolume}:/app/data $image"
+        }
+        return "docker run -d --pull=never --name $containerName $labels --restart $RestartPolicy --privileged --pid=host --user root --device /dev/fuse --device=/dev/net/tun $network -e LWT_HEALTH_TIMEOUT_SEC=${healthTimeoutSec} -e LWT_HOST_EXTERNAL_PORT=${devPort} -e LWT_HOST_INTERNAL_PORT=${internalPort} -e LWT_HOST_PUBLIC_IP=${deployHost}$proxyEnvStr$extraEnvStr -v /var/run/docker.sock:/var/run/docker.sock -v ${dataVolume}:/app/data $assets $($hostVolumes -join ' ')$extraMountStr -v /usr/local/bin:/usr/local/bin:ro $image"
     }
 
     function Invoke-GoBuildLinuxAmd64([string]$dir, [string]$outputName, [string]$pkg) {
@@ -1455,7 +1570,7 @@ git -C "$devWorkdir" log -1 --oneline
     # =========================================================================
     # Strategy B: Official Production Pipeline (FSM & Guarded Rollback)
     # =========================================================================
-    $effectiveProdSource = if ($Source -ne "Auto") { $Source } elseif ($SyncMethod -eq "Ghcr") { "Ghcr" } else { "Direct" }
+    $effectiveProdSource = if ($Source -ne "Auto") { $Source } elseif ($SyncMethod -eq "Ghcr" -or $isProotRuntime) { "Ghcr" } else { "Direct" }
 
     Write-Step "1/5 [Official FSM] Snapshotting current production state and previous image..."
     try {
@@ -1469,12 +1584,16 @@ git -C "$devWorkdir" log -1 --oneline
 
     $prodImageTag = "${containerName}:official"
 
+    if ($isProotRuntime -and $effectiveProdSource -ne "Ghcr") {
+        throw "ThothDock/PRoot nodes do not support local docker build (-Source $effectiveProdSource); use -Source Ghcr."
+    }
     if ($ProdForDev -and $effectiveProdSource -eq "Ghcr") {
         throw "ProdForDev now uses a Debian (glibc) image built via Dockerfile.prodfordev; -Source Ghcr (Alpine/musl) is not allowed. Use -Source Direct."
     }
     if ($effectiveProdSource -eq "Ghcr") {
-        Write-Step "2/5 [Official - Ghcr] Pulling official Docker image ($dockerImage)..."
-        Invoke-RemoteSsh "docker pull $dockerImage"
+        $platformFlag = if ($deployPlatform) { "--platform $deployPlatform " } else { "" }
+        Write-Step "2/5 [Official - Ghcr] Pulling official Docker image (${platformFlag}$dockerImage)..."
+        Invoke-RemoteSsh "docker pull ${platformFlag}$dockerImage"
         $prodImageTag = $dockerImage
         Write-Success "Official Docker image pulled successfully!"
     } else {
