@@ -381,6 +381,123 @@ function copyTreeSafe(sourceDir, destDir) {
   return record;
 }
 
+async function walkStatsAsync(target) {
+  const result = { bytes: 0, files: 0, dirs: 0, symlinks: 0, others: 0 };
+  let st;
+  try { st = await fs.promises.lstat(target); } catch { return result; }
+  if (st.isSymbolicLink()) { result.symlinks += 1; return result; }
+  if (st.isDirectory()) {
+    result.dirs += 1;
+    let names = [];
+    try { names = await fs.promises.readdir(target); } catch { return result; }
+    for (const name of names) {
+      const child = await walkStatsAsync(path.join(target, name));
+      result.bytes += child.bytes;
+      result.files += child.files;
+      result.dirs += child.dirs;
+      result.symlinks += child.symlinks;
+      result.others += child.others;
+    }
+    return result;
+  }
+  if (st.isFile()) {
+    result.bytes += st.size;
+    result.files += 1;
+    return result;
+  }
+  result.others += 1;
+  return result;
+}
+
+async function safeRemoveInsideAsync(rootDir, targetPath) {
+  const target = assertPathWithinRoot(rootDir, targetPath);
+  let st;
+  try { st = await fs.promises.lstat(target); } catch (err) {
+    if (err.code === 'ENOENT') return false;
+    throw err;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    await fs.promises.unlink(target);
+    return true;
+  }
+  const mounts = mountPointsInside(rootDir, target);
+  if (mounts.length) {
+    throw new MaintenanceError(
+      'unsafe path: refusing to delete across a mount point inside the CloudCLI data volume',
+      409,
+      'MOUNT_POINT_PROTECTED',
+      { target, mounts }
+    );
+  }
+  for (const name of await fs.promises.readdir(target)) {
+    await safeRemoveInsideAsync(rootDir, path.join(target, name));
+  }
+  await fs.promises.rmdir(target);
+  return true;
+}
+
+/**
+ * Async equivalent of copyTreeSafe: yields to the event loop on every entry so
+ * timers, health checks and maintenance polling stay responsive while a large
+ * volume is backed up. Safety semantics are identical: symlinks are recreated
+ * (never followed), special files are skipped, permissions are preserved and
+ * every copied file is size-checked.
+ */
+async function copyTreeSafeAsync(sourceDir, destDir, state, onProgress) {
+  const stats = state || { bytes: 0, files: 0, dirs: 0, symlinks: 0 };
+  const record = { bytes: 0, files: 0, dirs: 0, symlinks: 0, skipped: [] };
+  const destStat = await fs.promises.lstat(destDir);
+  if (destStat.isSymbolicLink() || !destStat.isDirectory()) {
+    throw new Error('backup destination is not a directory');
+  }
+  for (const name of await fs.promises.readdir(sourceDir)) {
+    const src = path.join(sourceDir, name);
+    const dst = path.join(destDir, name);
+    const st = await fs.promises.lstat(src);
+    if (st.isSymbolicLink()) {
+      // Store the link itself, never its target (which may be outside the volume).
+      const linkTarget = await fs.promises.readlink(src);
+      await fs.promises.symlink(linkTarget, dst);
+      if (await fs.promises.readlink(dst) !== linkTarget) {
+        throw new Error(`backup symlink mismatch for ${path.basename(src)}`);
+      }
+      record.symlinks += 1;
+      stats.symlinks += 1;
+    } else if (st.isDirectory()) {
+      const mode = (st.mode & 0o777) || 0o700;
+      await fs.promises.mkdir(dst, { mode });
+      try { await fs.promises.chmod(dst, mode); } catch { /* best effort */ }
+      record.dirs += 1;
+      stats.dirs += 1;
+      const child = await copyTreeSafeAsync(src, dst, stats, onProgress);
+      record.bytes += child.bytes;
+      record.files += child.files;
+      record.dirs += child.dirs;
+      record.symlinks += child.symlinks;
+      record.skipped.push(...child.skipped);
+    } else if (st.isFile()) {
+      await fs.promises.copyFile(src, dst);
+      try { await fs.promises.chmod(dst, st.mode & 0o777); } catch { /* best effort */ }
+      const copied = (await fs.promises.stat(dst)).size;
+      if (copied !== st.size) {
+        throw new Error(`backup size mismatch for ${path.basename(src)} (${st.size} != ${copied})`);
+      }
+      record.bytes += copied;
+      record.files += 1;
+      stats.bytes += copied;
+      stats.files += 1;
+    } else {
+      record.skipped.push(path.relative(sourceDir, src));
+    }
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress({ bytesDone: stats.bytes, filesDone: stats.files, dirsDone: stats.dirs, symlinksDone: stats.symlinks });
+      } catch { /* progress callbacks must never abort a backup */ }
+    }
+  }
+  return record;
+}
+
 function defaultBackupRoot(volumeDir) {
   if (process.env.CLOUDCLI_BACKUP_DIR) return path.resolve(process.env.CLOUDCLI_BACKUP_DIR);
   const abs = path.resolve(volumeDir);
@@ -425,14 +542,14 @@ function restoreSteps(volumeDir) {
  * the volume so full-uninstall does not erase it. Any failure removes the
  * partial backup and throws, so callers can abort before mutating anything.
  */
-function backupVolume(options = {}) {
+async function backupVolume(options = {}) {
   const volumeDir = path.resolve(options.volumeDir);
   const backupRoot = path.resolve(options.backupRoot || defaultBackupRoot(volumeDir));
   const operation = options.operation || 'manual';
   assertBackupRootOutsideVolume(volumeDir, backupRoot);
 
   let volStat;
-  try { volStat = fs.lstatSync(volumeDir); } catch {
+  try { volStat = await fs.promises.lstat(volumeDir); } catch {
     throw new MaintenanceError(`CloudCLI data volume not found: ${volumeDir}`, 404, 'VOLUME_NOT_FOUND');
   }
   if (volStat.isSymbolicLink() || !volStat.isDirectory()) {
@@ -440,34 +557,62 @@ function backupVolume(options = {}) {
   }
 
   const createdAt = nowIso();
-  let sessionDir = null;
+  const stamp = safeTimestamp(createdAt);
+  const suffix = crypto.randomBytes(4).toString('hex');
+  const id = `cloudcli-${stamp}-${suffix}`;
+  const partialDir = path.join(backupRoot, `.partial-${stamp}-${suffix}`);
+  const finalDir = path.join(backupRoot, id);
+  let partialCreated = false;
+  let finalCreated = false;
+  let lastProgressAt = 0;
+  const emit = (phase, progress, force = false) => {
+    if (typeof options.onProgress !== 'function') return;
+    const now = Date.now();
+    if (!force && now - lastProgressAt < 200) return;
+    lastProgressAt = now;
+    try {
+      options.onProgress({
+        phase,
+        bytesDone: (progress && progress.bytesDone) || 0,
+        filesDone: (progress && progress.filesDone) || 0,
+        dirsDone: (progress && progress.dirsDone) || 0,
+        symlinksDone: (progress && progress.symlinksDone) || 0
+      });
+    } catch { /* progress callbacks must never abort a backup */ }
+  };
   try {
-    ensureServiceDir(backupRoot, 0o700);
-    sessionDir = fs.mkdtempSync(path.join(backupRoot, `cloudcli-${safeTimestamp(createdAt)}-`));
-    try { fs.chmodSync(sessionDir, 0o700); } catch { /* best effort */ }
-    const dataDir = path.join(sessionDir, 'data');
-    fs.mkdirSync(dataDir, { mode: 0o700 });
-    try { fs.chmodSync(dataDir, 0o700); } catch { /* best effort */ }
+    await fs.promises.mkdir(backupRoot, { recursive: true, mode: 0o700 });
+    try { await fs.promises.chmod(backupRoot, 0o700); } catch { /* best effort */ }
+    await fs.promises.mkdir(partialDir, { mode: 0o700 });
+    partialCreated = true;
+    try { await fs.promises.chmod(partialDir, 0o700); } catch { /* best effort */ }
+    const dataDir = path.join(partialDir, 'data');
+    await fs.promises.mkdir(dataDir, { mode: 0o700 });
+    try { await fs.promises.chmod(dataDir, 0o700); } catch { /* best effort */ }
 
-    const copy = copyTreeSafe(volumeDir, dataDir);
+    const copyState = { bytes: 0, files: 0, dirs: 0, symlinks: 0 };
+    emit('backing-up', copyState, true);
+    const copy = await copyTreeSafeAsync(volumeDir, dataDir, copyState, (progress) => emit('backing-up', progress));
+    emit('verifying-backup', copy, true);
     // Verify the copy is complete by walking the destination and comparing totals.
-    const verify = walkStats(dataDir);
+    const verify = await walkStatsAsync(dataDir);
     if (verify.bytes !== copy.bytes || verify.files !== copy.files || verify.symlinks !== copy.symlinks || (verify.dirs - 1) !== copy.dirs) {
       throw new Error(`backup verification failed (source ${copy.files} files/${copy.bytes} bytes/${copy.dirs} dirs/${copy.symlinks} links, backup ${verify.files} files/${verify.bytes} bytes/${verify.dirs - 1} dirs/${verify.symlinks} links)`);
     }
 
-    const entries = fs.readdirSync(volumeDir).map((name) => {
-      const st = walkStats(path.join(volumeDir, name));
-      return { name, bytes: st.bytes, files: st.files, dirs: st.dirs, symlinks: st.symlinks };
-    });
-    const id = path.basename(sessionDir);
+    const entries = [];
+    for (const name of await fs.promises.readdir(volumeDir)) {
+      const st = await walkStatsAsync(path.join(volumeDir, name));
+      entries.push({ name, bytes: st.bytes, files: st.files, dirs: st.dirs, symlinks: st.symlinks });
+    }
+    const finalDataDir = path.join(finalDir, 'data');
     const manifest = {
       version: 1,
       id,
       operation,
       createdAt,
       sourceVolume: volumeDir,
-      dataDir: path.join(sessionDir, 'data'),
+      dataDir: finalDataDir,
       containsSecrets: true,
       totalBytes: copy.bytes,
       fileCount: copy.files,
@@ -477,21 +622,27 @@ function backupVolume(options = {}) {
       entries,
       restoreSteps: restoreSteps(volumeDir)
     };
-    const manifestPath = path.join(sessionDir, 'manifest.json');
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), { encoding: 'utf8', mode: 0o600 });
-    try { fs.chmodSync(manifestPath, 0o600); } catch { /* best effort */ }
-    fs.writeFileSync(
-      path.join(sessionDir, 'RESTORE.md'),
+    const manifestPath = path.join(partialDir, 'manifest.json');
+    await fs.promises.writeFile(manifestPath, JSON.stringify(manifest, null, 2), { encoding: 'utf8', mode: 0o600 });
+    try { await fs.promises.chmod(manifestPath, 0o600); } catch { /* best effort */ }
+    const restorePath = path.join(partialDir, 'RESTORE.md');
+    await fs.promises.writeFile(
+      restorePath,
       `# CloudCLI 备份恢复说明\n\n- 备份 ID: ${id}\n- 操作: ${operation}\n- 创建时间: ${createdAt}\n- 数据卷: ${volumeDir}\n\n${restoreSteps(volumeDir).join('\n')}\n`,
       { encoding: 'utf8', mode: 0o600 }
     );
+    try { await fs.promises.chmod(restorePath, 0o600); } catch { /* best effort */ }
+    // Publish the backup atomically: readers only ever see a complete directory.
+    await fs.promises.rename(partialDir, finalDir);
+    partialCreated = false;
+    finalCreated = true;
 
     return {
       ok: true,
       id,
-      path: sessionDir,
-      dataPath: dataDir,
-      manifestPath,
+      path: finalDir,
+      dataPath: finalDataDir,
+      manifestPath: path.join(finalDir, 'manifest.json'),
       operation,
       createdAt,
       totalBytes: copy.bytes,
@@ -502,8 +653,11 @@ function backupVolume(options = {}) {
       restoreSteps: restoreSteps(volumeDir)
     };
   } catch (err) {
-    if (sessionDir) {
-      try { safeRemoveInside(backupRoot, sessionDir); } catch { /* leave failed copy for inspection if cleanup fails */ }
+    if (partialCreated) {
+      try { await safeRemoveInsideAsync(backupRoot, partialDir); } catch { /* leave failed copy for inspection if cleanup fails */ }
+    }
+    if (finalCreated) {
+      try { await safeRemoveInsideAsync(backupRoot, finalDir); } catch { /* leave failed copy for inspection if cleanup fails */ }
     }
     if (err instanceof MaintenanceError) throw err;
     throw new MaintenanceError(`backup failed, operation aborted: ${err.message}`, 500, 'BACKUP_FAILED');
@@ -541,24 +695,18 @@ function listBackups(backupRoot) {
   return items;
 }
 
-function diskStats(volumeDir) {
-  const categories = [
-    { key: 'config', label: '插件配置', names: ['config.json'] },
-    { key: 'secrets', label: '密钥凭据', names: ['secrets.json'] },
-    { key: 'runtime', label: '运行时与 Agent CLI', names: ['runtime'] },
-    { key: 'home', label: 'Home（账号/Skills/Agent 配置/历史）', names: ['home'] },
-    { key: 'workspaces', label: '工作区', names: ['workspaces'] },
-    { key: 'data', label: '插件数据与存储', names: ['data.db', 'kv.db', 'storage'] }
-  ];
-  const known = new Set(categories.flatMap((c) => c.names));
-  const byName = new Map();
-  let names = [];
-  try { names = fs.readdirSync(volumeDir); } catch { /* missing volume */ }
-  for (const name of names) {
-    const st = walkStats(path.join(volumeDir, name));
-    byName.set(name, { name, bytes: st.bytes, files: st.files, dirs: st.dirs, symlinks: st.symlinks, others: st.others });
-  }
-  const categoriesOut = categories.map((cat) => {
+const DISK_CATEGORY_DEFS = Object.freeze([
+  { key: 'config', label: '插件配置', names: ['config.json'] },
+  { key: 'secrets', label: '密钥凭据', names: ['secrets.json'] },
+  { key: 'runtime', label: '运行时与 Agent CLI', names: ['runtime'] },
+  { key: 'home', label: 'Home（账号/Skills/Agent 配置/历史）', names: ['home'] },
+  { key: 'workspaces', label: '工作区', names: ['workspaces'] },
+  { key: 'data', label: '插件数据与存储', names: ['data.db', 'kv.db', 'storage'] }
+]);
+
+function formatDiskStats(volumeDir, byName, volumeExists) {
+  const known = new Set(DISK_CATEGORY_DEFS.flatMap((c) => c.names));
+  const categoriesOut = DISK_CATEGORY_DEFS.map((cat) => {
     let bytes = 0;
     let files = 0;
     let dirs = 0;
@@ -598,7 +746,7 @@ function diskStats(volumeDir) {
   }
   return {
     path: volumeDir,
-    exists: exists(volumeDir),
+    exists: volumeExists,
     totalBytes,
     totalFiles,
     totalDirs,
@@ -606,6 +754,31 @@ function diskStats(volumeDir) {
     categories: categoriesOut,
     entries: [...byName.values()]
   };
+}
+
+function diskStats(volumeDir) {
+  const byName = new Map();
+  let names = [];
+  try { names = fs.readdirSync(volumeDir); } catch { /* missing volume */ }
+  for (const name of names) {
+    const st = walkStats(path.join(volumeDir, name));
+    byName.set(name, { name, bytes: st.bytes, files: st.files, dirs: st.dirs, symlinks: st.symlinks, others: st.others });
+  }
+  return formatDiskStats(volumeDir, byName, exists(volumeDir));
+}
+
+/** Non-blocking disk statistics scan used by the maintenance manager cache. */
+async function computeDiskStats(volumeDir) {
+  const byName = new Map();
+  let names = [];
+  try { names = await fs.promises.readdir(volumeDir); } catch { /* missing volume */ }
+  for (const name of names) {
+    const st = await walkStatsAsync(path.join(volumeDir, name));
+    byName.set(name, { name, bytes: st.bytes, files: st.files, dirs: st.dirs, symlinks: st.symlinks, others: st.others });
+  }
+  let volumeExists = false;
+  try { volumeExists = (await fs.promises.lstat(volumeDir)).isDirectory(); } catch { volumeExists = false; }
+  return formatDiskStats(volumeDir, byName, volumeExists);
 }
 
 function readFirstBytes(file, maxBytes = 1024) {
@@ -901,6 +1074,28 @@ function removeRuntimeArtifacts(volumeDir) {
   return { removed, preserved };
 }
 
+async function removeRuntimeArtifactsAsync(volumeDir) {
+  const runtimeDir = path.join(volumeDir, 'runtime');
+  const removed = [];
+  const preserved = [];
+  let st;
+  try { st = await fs.promises.lstat(runtimeDir); } catch { return { removed, preserved }; }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    await safeRemoveInsideAsync(volumeDir, runtimeDir);
+    removed.push('runtime');
+    return { removed, preserved };
+  }
+  for (const name of await fs.promises.readdir(runtimeDir)) {
+    if (name === 'node') {
+      preserved.push('runtime/node');
+      continue;
+    }
+    await safeRemoveInsideAsync(volumeDir, path.join(runtimeDir, name));
+    removed.push(path.join('runtime', name));
+  }
+  return { removed, preserved };
+}
+
 function createMaintenanceManager(options = {}) {
   const configStore = options.configStore || require('./config');
   const runtime = options.runtime || require('./runtime');
@@ -916,10 +1111,199 @@ function createMaintenanceManager(options = {}) {
   const invalidate = typeof options.invalidate === 'function' ? options.invalidate : () => {};
   const installer = options.installer || require('./installer');
   const writeGate = options.writeGate || null;
+  const backupRunner = typeof options.backupRunner === 'function' ? options.backupRunner : backupVolume;
+  const diskScanner = typeof options.diskStatsScanner === 'function' ? options.diskStatsScanner : computeDiskStats;
+  const diskStatsTtlMs = Number.isFinite(options.diskStatsTtlMs) ? options.diskStatsTtlMs : 30000;
+  const discoveryTtlMs = Number.isFinite(options.discoveryTtlMs) ? options.discoveryTtlMs : 60000;
+  const jobsFile = path.join(backupRoot, '.maintenance-jobs.json');
 
   let active = null;
   let background = null;
+  let activeJob = null;
   let lastOperation = null;
+  const jobMap = new Map();
+  const jobOrder = [];
+  let diskCache = { at: 0, value: null, refreshing: null, error: null, generation: 0 };
+  let sharedCache = { at: 0, value: null };
+  let installSourcesCache = { at: 0, value: null };
+
+  function loadPersistedJobs() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(jobsFile, 'utf8'));
+      const items = Array.isArray(raw && raw.jobs) ? raw.jobs : [];
+      for (const item of items.slice(-50)) {
+        if (!item || typeof item.id !== 'string') continue;
+        const state = item.state === 'running' || item.state === 'queued' ? 'interrupted' : item.state;
+        const job = { ...item, state, phase: state, error: state === 'interrupted' ? (item.error || 'bridge restarted during the job') : item.error };
+        jobMap.set(job.id, job);
+        jobOrder.push(job.id);
+      }
+      const latest = jobOrder.length ? jobMap.get(jobOrder[jobOrder.length - 1]) : null;
+      if (latest) {
+        lastOperation = {
+          operation: latest.operation, state: latest.state, jobId: latest.id,
+          startedAt: latest.startedAt, finishedAt: latest.finishedAt || null,
+          backupId: latest.backupId || null, installJobId: latest.installJobId || null,
+          errorCode: latest.errorCode || null, error: latest.error || null
+        };
+      }
+    } catch { /* first run or unavailable backup root */ }
+  }
+
+  function persistJobs() {
+    try {
+      ensureServiceDir(backupRoot, 0o700);
+      const tmp = `${jobsFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, jobs: jobOrder.slice(-50).map((id) => jobMap.get(id)).filter(Boolean) }, null, 2), { encoding: 'utf8', mode: 0o600 });
+      try { fs.chmodSync(tmp, 0o600); } catch { /* best effort */ }
+      fs.renameSync(tmp, jobsFile);
+    } catch { /* persistence must not break maintenance */ }
+  }
+
+  loadPersistedJobs();
+
+  function sanitizeError(err) {
+    const code = (err && err.code) ? String(err.code) : 'MAINTENANCE_FAILED';
+    const message = (err && err.message ? String(err.message) : String(err || 'maintenance operation failed'))
+      .replace(/\s+/g, ' ').trim().slice(0, 500).replace(/sk-[A-Za-z0-9._-]{6,}/g, '[REDACTED]');
+    return { code, message };
+  }
+
+  function backupSummary(b) {
+    if (!b || typeof b !== 'object') return null;
+    return {
+      id: b.id || null, path: b.path || null, dataPath: b.dataPath || null, manifestPath: b.manifestPath || null,
+      operation: b.operation || null, createdAt: b.createdAt || null, totalBytes: b.totalBytes || 0,
+      fileCount: b.fileCount || 0, dirCount: b.dirCount || 0, symlinkCount: b.symlinkCount || 0,
+      containsSecrets: b.containsSecrets !== false,
+      restoreSteps: Array.isArray(b.restoreSteps) ? b.restoreSteps : []
+    };
+  }
+
+  function safeResult(operation, result) {
+    const src = result && typeof result === 'object' ? result : {};
+    const out = { ok: src.ok !== false, operation: src.operation || operation };
+    for (const key of ['message', 'stopped', 'wasRunning', 'configPath', 'resetToDefaults', 'secretsPreserved',
+      'configKeys', 'requiresRestart', 'volumeDir', 'volumePreserved', 'bridgePreserved',
+      'pluginCodePreserved', 'sharedDependencies', 'nextSteps', 'status', 'installJobId']) {
+      if (src[key] !== undefined) out[key] = src[key];
+    }
+    if (src.backup) out.backup = backupSummary(src.backup);
+    if (Array.isArray(src.removed)) out.removed = src.removed.slice(0, 200).map(String);
+    if (Array.isArray(src.preserved)) out.preserved = src.preserved.slice(0, 200).map(String);
+    if (Array.isArray(src.externalPathsPreserved)) out.externalPathsPreserved = src.externalPathsPreserved;
+    if (src.installJobId) out.installJobId = String(src.installJobId);
+    return out;
+  }
+
+  function createJob(operation, requestId) {
+    const id = `maint-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+    const now = nowIso();
+    const job = {
+      id, kind: 'maintenance', operation, requestId: requestId || null,
+      state: 'queued', phase: 'queued', percent: 0, message: 'accepted',
+      startedAt: now, acceptedAt: now, updatedAt: now, finishedAt: null,
+      error: null, errorCode: null, backupId: null, installJobId: null, result: null, log: []
+    };
+    jobMap.set(id, job);
+    jobOrder.push(id);
+    while (jobOrder.length > 50) jobMap.delete(jobOrder.shift());
+    persistJobs();
+    return job;
+  }
+
+  function updateJob(id, patch) {
+    const job = jobMap.get(id);
+    if (!job) return null;
+    Object.assign(job, patch, { updatedAt: nowIso() });
+    persistJobs();
+    return job;
+  }
+
+  function getJob(id) {
+    const job = jobMap.get(id);
+    return job ? JSON.parse(JSON.stringify(job)) : null;
+  }
+
+  function listJobs(limit = 20) {
+    const n = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 50) : 20;
+    const out = [];
+    for (let i = jobOrder.length - 1; i >= 0 && out.length < n; i -= 1) {
+      const job = jobMap.get(jobOrder[i]);
+      if (job) out.push(JSON.parse(JSON.stringify(job)));
+    }
+    return out;
+  }
+
+  function invalidateCaches() {
+    diskCache.generation += 1;
+    diskCache.at = 0;
+    sharedCache = { at: 0, value: null };
+    installSourcesCache = { at: 0, value: null };
+  }
+
+  function startDiskRefresh() {
+    if (diskCache.refreshing) return diskCache.refreshing;
+    const gen = diskCache.generation;
+    const p = Promise.resolve().then(() => diskScanner(volumeDir)).then((value) => {
+      if (gen === diskCache.generation) {
+        diskCache.value = value;
+        diskCache.at = Date.now();
+        diskCache.error = null;
+      }
+    }).catch((err) => {
+      if (gen === diskCache.generation) diskCache.error = sanitizeError(err).message;
+    }).finally(() => { if (diskCache.refreshing === p) diskCache.refreshing = null; });
+    diskCache.refreshing = p;
+    return p;
+  }
+
+  function diskView(stale, computing) {
+    if (!diskCache.value) {
+      return {
+        path: volumeDir, exists: exists(volumeDir), computing: true, stale: true,
+        totalBytes: null, totalFiles: null, totalDirs: null, totalSymlinks: null,
+        categories: [], entries: [], computedAt: null, error: diskCache.error || null
+      };
+    }
+    return {
+      ...diskCache.value,
+      stale: Boolean(stale),
+      computing: Boolean(computing),
+      computedAt: diskCache.at ? new Date(diskCache.at).toISOString() : null,
+      error: diskCache.error || null
+    };
+  }
+
+  async function getDiskStatsForDescribe(refresh) {
+    if (refresh) { diskCache.generation += 1; diskCache.at = 0; }
+    const fresh = diskCache.value && diskCache.at > 0 && (Date.now() - diskCache.at) < diskStatsTtlMs;
+    if (fresh && !refresh) return diskView(false, false);
+    if (refresh || !diskCache.value || diskCache.at === 0) {
+      await startDiskRefresh();
+      return diskView(false, false);
+    }
+    startDiskRefresh();
+    return diskView(true, Boolean(diskCache.refreshing));
+  }
+
+  function currentSharedDependencies(fresh = false) {
+    const now = Date.now();
+    if (!fresh && sharedCache.value && (now - sharedCache.at) < discoveryTtlMs) return sharedCache.value;
+    const value = detectSharedDependencies({ pluginsRoot, selfId: 'cloudcli' });
+    sharedCache = { at: now, value };
+    return value;
+  }
+
+  function currentInstallSources() {
+    const now = Date.now();
+    if (installSourcesCache.value && (now - installSourcesCache.at) < discoveryTtlMs) return installSourcesCache.value;
+    let value;
+    try { value = detectInstallSources({ runtime, agents, homeDir, env, pluginsRoot }); }
+    catch (err) { value = { error: String(err && err.message) }; }
+    installSourcesCache = { at: now, value };
+    return value;
+  }
 
   /** A bridge write operation is in progress (maintenance requests hold the gate too). */
   function currentBridgeWrite() {
@@ -945,13 +1329,11 @@ function createMaintenanceManager(options = {}) {
   }
 
   function acquireLock(operation) {
-    if (active || background) {
-      throw new MaintenanceError(
-        `another maintenance operation is already running: ${(active && active.operation) || 'reinstall-runtime'}`,
-        409,
-        'MAINTENANCE_BUSY',
-        active ? { operation: active.operation, startedAt: active.startedAt } : null
-      );
+    if (active || background || activeJob) {
+      const jobId = activeJob ? activeJob.id : null;
+      const op = (active && active.operation) || (activeJob && activeJob.operation) || 'maintenance';
+      throw new MaintenanceError(`another maintenance operation is already running: ${op}`, 409, 'MAINTENANCE_BUSY',
+        { operation: op, ...(active && active.startedAt ? { startedAt: active.startedAt } : {}), ...(jobId ? { jobId } : {}) });
     }
     assertNoBridgeWrite();
     assertBackupRootOutsideVolume(volumeDir, backupRoot);
@@ -972,7 +1354,6 @@ function createMaintenanceManager(options = {}) {
       const started = owner && owner.startedAt ? Date.parse(owner.startedAt) : 0;
       let missingOwnerStale = false;
       if (!owner) {
-        // A creator may have just made the directory and not yet written owner.json.
         try {
           const st = fs.lstatSync(dir);
           missingOwnerStale = Date.now() - st.mtimeMs > 5000;
@@ -1033,6 +1414,7 @@ function createMaintenanceManager(options = {}) {
 
   function notifyChanged() {
     try { invalidate(); } catch { /* cache invalidation must not hide success */ }
+    try { invalidateCaches(); } catch { /* best effort */ }
   }
 
   function loadConfigSafe() {
@@ -1065,33 +1447,37 @@ function createMaintenanceManager(options = {}) {
     return { ...rest, available: true };
   }
 
-  function describe() {
+  function activeJobId() {
+    return activeJob ? activeJob.id : ((active && active.jobId) || null);
+  }
+
+  async function describe(descOptions = {}) {
     const config = loadConfigSafe();
-    const shared = detectSharedDependencies({ pluginsRoot, selfId: 'cloudcli' });
-    let installSources = null;
-    try {
-      installSources = detectInstallSources({ runtime, agents, homeDir, env, pluginsRoot });
-    } catch (err) {
-      installSources = { error: String(err && err.message) };
-    }
+    const shared = currentSharedDependencies();
+    const installSources = currentInstallSources();
     const backups = listBackups(backupRoot);
+    const disk = await getDiskStatsForDescribe(Boolean(descOptions && descOptions.refresh));
     const gateEntry = writeGate && typeof writeGate.current === 'function' ? writeGate.current() : null;
     const externalWrite = gateEntry && gateEntry.kind !== 'maintenance'
       ? { operation: gateEntry.operation, kind: gateEntry.kind, startedAt: gateEntry.startedAt, source: 'bridge-write' }
       : null;
+    const jobId = activeJobId();
     const busy = active
-      ? { operation: active.operation, startedAt: active.startedAt }
+      ? { operation: active.operation, startedAt: active.startedAt, ...(jobId ? { jobId } : {}) }
       : (externalWrite || (gateEntry ? { operation: gateEntry.operation, kind: gateEntry.kind, startedAt: gateEntry.startedAt, source: 'maintenance-request' } : null));
+    const reinstallInBackground = Boolean(activeJob && activeJob.operation === 'reinstall-runtime');
     return {
       ok: true,
       apiVersion: API_VERSION,
       busy,
+      activeJobId: jobId,
+      activeJob: jobId ? getJob(jobId) : null,
       bridgeWriteBusy: Boolean(externalWrite),
-      reinstallInBackground: Boolean(background),
-      allowed: !busy && !background,
+      reinstallInBackground,
+      allowed: !busy && !reinstallInBackground,
       volume: { dir: volumeDir, exists: exists(volumeDir) },
       backupRoot,
-      disk: diskStats(volumeDir),
+      disk,
       installSources,
       sharedDependencies: shared,
       externalPaths: classifyExternalPaths(volumeDir, config),
@@ -1106,60 +1492,138 @@ function createMaintenanceManager(options = {}) {
     };
   }
 
-  async function backupNow(body = {}) {
-    const release = acquireLock('backup');
-    try {
-      const backup = backupVolume({
-        volumeDir,
-        backupRoot,
-        operation: typeof body.note === 'string' && body.note.trim() ? `manual:${body.note.trim().slice(0, 80)}` : 'manual'
-      });
-      return { ok: true, operation: 'backup', backup };
-    } finally {
-      release();
-    }
+  function acceptedResponse(job) {
+    return {
+      ok: true,
+      accepted: true,
+      operation: job.operation,
+      jobId: job.id,
+      state: job.state,
+      phase: job.phase,
+      acceptedAt: job.acceptedAt,
+      ...(job.installJobId ? { installJobId: job.installJobId } : {}),
+      message: job.state === 'queued' ? '已受理维护任务，后台执行中；请轮询任务状态获取结果。' : (job.message || 'accepted')
+    };
   }
 
-  async function uninstallRuntime(body = {}) {
+  function startJob(operation, body, context, afterLockCheck, execute) {
+    const payload = body && typeof body === 'object' ? body : {};
+    const requestId = typeof payload.requestId === 'string' && payload.requestId.trim()
+      ? payload.requestId.trim().slice(0, 200)
+      : (typeof payload.idempotencyKey === 'string' && payload.idempotencyKey.trim() ? payload.idempotencyKey.trim().slice(0, 200) : null);
+    if (requestId) {
+      for (let i = jobOrder.length - 1; i >= 0; i -= 1) {
+        const j = jobMap.get(jobOrder[i]);
+        if (j && j.operation === operation && j.requestId === requestId) return acceptedResponse(j);
+      }
+    }
+    const releaseLock = acquireLock(operation);
+    let job;
+    try {
+      if (typeof afterLockCheck === 'function') afterLockCheck();
+      job = createJob(operation, requestId);
+      if (active) active.jobId = job.id;
+    } catch (err) { releaseLock(); throw err; }
+    let releaseGate = null;
+    if (context && typeof context.adoptWriteGate === 'function') {
+      try { releaseGate = context.adoptWriteGate(); } catch { releaseGate = null; }
+    }
+    invalidateCaches();
+    lastOperation = { operation, state: 'queued', jobId: job.id, startedAt: job.startedAt, finishedAt: null, backupId: null, installJobId: null, errorCode: null, error: null };
+    persistJobs();
+    const jobId = job.id;
+    const record = jobMap.get(jobId);
+    let jobPromise;
+    jobPromise = new Promise((r) => setImmediate(r)).then(async () => {
+      updateJob(jobId, { state: 'running', phase: 'starting', percent: 5, message: 'running' });
+      const result = await execute({ id: jobId, update: (patch) => updateJob(jobId, patch) });
+      const safe = safeResult(operation, result);
+      const finishedAt = nowIso();
+      const backupId = (safe.backup && safe.backup.id) || record.backupId || null;
+      updateJob(jobId, {
+        state: 'succeeded', phase: 'succeeded', percent: 100,
+        message: (typeof safe.message === 'string' && safe.message) || 'completed',
+        finishedAt, backupId, installJobId: safe.installJobId || record.installJobId || null,
+        result: safe, error: null, errorCode: null
+      });
+      lastOperation = { operation, state: 'succeeded', jobId, startedAt: record.startedAt, finishedAt, backupId, installJobId: record.installJobId || safe.installJobId || null, errorCode: null, error: null, result: safe, message: safe.message || null };
+      persistJobs();
+      notifyChanged();
+    }).catch((err) => {
+      const info = sanitizeError(err);
+      const finishedAt = nowIso();
+      const backupId = (err && err.details && err.details.backupId) || record.backupId || null;
+      updateJob(jobId, { state: 'failed', phase: 'failed', finishedAt, error: info.message, errorCode: info.code, backupId, message: info.message });
+      lastOperation = { operation, state: 'failed', jobId, startedAt: record.startedAt, finishedAt, backupId, installJobId: record.installJobId || null, errorCode: info.code, error: info.message };
+      persistJobs();
+      try { notifyChanged(); } catch { /* best effort */ }
+    }).finally(() => {
+      if (activeJob && activeJob.id === jobId) activeJob = null;
+      if (background === jobPromise) background = null;
+      try { releaseLock(); } catch { /* best effort */ }
+      try { if (releaseGate) releaseGate(); } catch { /* best effort */ }
+    }).catch(() => {});
+    activeJob = { id: jobId, operation, promise: jobPromise, startedAt: job.startedAt };
+    background = jobPromise;
+    return acceptedResponse(job);
+  }
+
+  async function backupForJob(jobCtx, operation) {
+    updateJob(jobCtx.id, { phase: 'backing-up', percent: 25, message: 'backing up data volume' });
+    let lastAt = 0; let lastPhase = 'backing-up';
+    const onProgress = (p) => {
+      const phase = (p && p.phase) || 'backing-up';
+      const now = Date.now();
+      if (phase === lastPhase && now - lastAt < 250) return;
+      lastPhase = phase; lastAt = now;
+      updateJob(jobCtx.id, {
+        phase, percent: phase === 'verifying-backup' ? 75 : 35,
+        message: phase === 'verifying-backup' ? 'verifying backup' : 'backing up data volume',
+        progress: { bytesDone: (p && p.bytesDone) || 0, filesDone: (p && p.filesDone) || 0, dirsDone: (p && p.dirsDone) || 0, symlinksDone: (p && p.symlinksDone) || 0 }
+      });
+    };
+    const backup = await backupRunner({ volumeDir, backupRoot, operation, onProgress });
+    if (backup && backup.id) updateJob(jobCtx.id, { backupId: backup.id });
+    updateJob(jobCtx.id, { phase: 'verifying-backup', percent: 75, message: 'verifying backup' });
+    return backup;
+  }
+
+  async function backupNow(body = {}, context = null) {
+    const payload = body && typeof body === 'object' ? body : {};
+    const label = typeof payload.note === 'string' && payload.note.trim() ? `manual:${payload.note.trim().slice(0, 80)}` : 'manual';
+    return startJob('backup', payload, context, null, async (jobCtx) => {
+      const backup = await backupForJob(jobCtx, label);
+      return { ok: true, operation: 'backup', backup, message: '安全备份已创建。' };
+    });
+  }
+
+  async function uninstallRuntime(body = {}, context = null) {
     const spec = specFor('uninstall-runtime');
     assertConfirmation(spec, body);
-    const release = acquireLock('uninstall-runtime');
-    try {
-      assertNoInstallJob();
+    return startJob('uninstall-runtime', body, context, () => { assertNoInstallJob(); }, async (jobCtx) => {
+      updateJob(jobCtx.id, { phase: 'stopping', percent: 5, message: 'stopping CloudCLI' });
       const stop = await stopSupervisor();
-      const backup = backupVolume({ volumeDir, backupRoot, operation: 'uninstall-runtime' });
-      const removed = removeRuntimeArtifacts(volumeDir);
-      notifyChanged();
+      const backup = await backupForJob(jobCtx, 'uninstall-runtime');
+      updateJob(jobCtx.id, { phase: 'mutating', percent: 85, message: 'removing runtime' });
+      const removed = await removeRuntimeArtifactsAsync(volumeDir);
       try { runtime.invalidateCache?.(); } catch { /* best effort */ }
-      if (typeof agents.cleanupLegacyShims === 'function') {
-        // Only plugin-owned marker-bearing regular files in legacy shared dirs;
-        // never touches agents-hub shims or symlinks. Skipped when dirs are absent.
-      }
-      const result = {
-        ok: true,
-        operation: 'uninstall-runtime',
-        stopped: true,
-        wasRunning: stop.wasRunning,
-        backup,
-        removed: removed.removed,
+      return {
+        ok: true, operation: 'uninstall-runtime', stopped: true, wasRunning: stop.wasRunning,
+        backup, removed: removed.removed,
         preserved: ['config.json', 'secrets.json', 'home/', 'workspaces/', ...removed.preserved],
         message: 'CloudCLI 运行时已卸载；账号、密钥、Skills/扩展、历史记录、工作区与托管 Node 均已保留。'
       };
-      lastOperation = { operation: 'uninstall-runtime', state: 'succeeded', finishedAt: nowIso(), backupId: backup.id };
-      return result;
-    } finally {
-      release();
-    }
+    });
   }
 
-  async function resetConfig(body = {}) {
+  async function resetConfig(body = {}, context = null) {
     const spec = specFor('reset-config');
     assertConfirmation(spec, body);
-    const release = acquireLock('reset-config');
-    try {
-      assertNoInstallJob();
+    return startJob('reset-config', body, context, () => { assertNoInstallJob(); }, async (jobCtx) => {
+      updateJob(jobCtx.id, { phase: 'stopping', percent: 5, message: 'stopping CloudCLI' });
       const stop = await stopSupervisor();
-      const backup = backupVolume({ volumeDir, backupRoot, operation: 'reset-config' });
+      const backup = await backupForJob(jobCtx, 'reset-config');
+      updateJob(jobCtx.id, { phase: 'resetting-config', percent: 85, message: 'resetting config' });
       const configPath = path.resolve(configStore.CONFIG_PATH || path.join(volumeDir, 'config.json'));
       assertPathWithinRoot(volumeDir, configPath);
       const secretsPath = path.resolve(configStore.SECRETS_PATH || path.join(volumeDir, 'secrets.json'));
@@ -1191,7 +1655,7 @@ function createMaintenanceManager(options = {}) {
           publicConfig = { ...configStore.publicView(savedConfig, configStore.loadSecrets()) };
         }
       } catch { /* optional redacted view */ }
-      const result = {
+      return {
         ok: true,
         operation: 'reset-config',
         stopped: true,
@@ -1206,27 +1670,23 @@ function createMaintenanceManager(options = {}) {
         requiresRestart: true,
         message: '插件配置已重置为默认值；账号密钥、Skills/扩展、历史记录与工作区均已保留。CloudCLI 进程保持停止，请按需重新启动。'
       };
-      lastOperation = { operation: 'reset-config', state: 'succeeded', finishedAt: nowIso(), backupId: backup.id };
-      return result;
-    } finally {
-      release();
-    }
+    });
   }
 
-  async function reinstallRuntime(body = {}) {
+  async function reinstallRuntime(body = {}, context = null) {
     const spec = specFor('reinstall-runtime');
     assertConfirmation(spec, body);
-    const release = acquireLock('reinstall-runtime');
-    let handedOff = false;
-    try {
+    return startJob('reinstall-runtime', body, context, () => {
       assertNoInstallJob();
       const node = typeof runtime.resolveNode === 'function' ? runtime.resolveNode() : null;
       if (!node || !node.bin) {
         throw new MaintenanceError('no Node.js runtime available; cannot reinstall CloudCLI runtime', 409, 'NO_NODE_RUNTIME');
       }
+    }, async (jobCtx) => {
+      updateJob(jobCtx.id, { phase: 'stopping', percent: 5, message: 'stopping CloudCLI' });
       const stop = await stopSupervisor();
-      const backup = backupVolume({ volumeDir, backupRoot, operation: 'reinstall-runtime' });
-
+      const backup = await backupForJob(jobCtx, 'reinstall-runtime');
+      updateJob(jobCtx.id, { phase: 'installing', percent: 80, message: 'installing runtime' });
       let started;
       if (typeof startInstallJob === 'function') {
         started = await startInstallJob();
@@ -1248,48 +1708,37 @@ function createMaintenanceManager(options = {}) {
       } else {
         throw new MaintenanceError('installer pipeline is unavailable', 503, 'INSTALLER_UNAVAILABLE');
       }
-
       if (!started || started.error || !started.jobId) {
         throw new MaintenanceError(
           (started && started.error) || 'failed to start install job',
           (started && started.status) || 409,
-          (started && started.code) || 'INSTALL_START_FAILED'
+          (started && started.code) || 'INSTALL_START_FAILED',
+          { backupId: backup.id }
         );
       }
-      const jobPromise = Promise.resolve(started.promise || Promise.resolve(started));
-      let tracked;
-      tracked = jobPromise
-        .then(() => {
-          notifyChanged();
-          lastOperation = { operation: 'reinstall-runtime', state: 'succeeded', jobId: started.jobId, finishedAt: nowIso(), backupId: backup.id };
-        })
-        .catch((err) => {
-          lastOperation = { operation: 'reinstall-runtime', state: 'failed', jobId: started.jobId, error: String(err && err.message), finishedAt: nowIso(), backupId: backup.id };
-        })
-        .finally(() => {
-          if (background === tracked) background = null;
-          release();
-        });
-      background = tracked;
-      handedOff = true;
-      lastOperation = { operation: 'reinstall-runtime', state: 'accepted', jobId: started.jobId, startedAt: nowIso(), backupId: backup.id };
+      updateJob(jobCtx.id, { installJobId: started.jobId, phase: 'installing', percent: 85, message: 'installing runtime' });
+      await Promise.resolve(started.promise || Promise.resolve(started));
+      if (jobs && typeof jobs.get === 'function') {
+        const installJob = jobs.get(started.jobId);
+        if (installJob && installJob.state === 'failed') {
+          throw new MaintenanceError(installJob.error || 'runtime install failed', 500, 'INSTALL_FAILED', { backupId: backup.id });
+        }
+      }
+      notifyChanged();
       return {
         ok: true,
-        accepted: true,
         operation: 'reinstall-runtime',
-        jobId: started.jobId,
         stopped: true,
         wasRunning: stop.wasRunning,
         backup,
-        status: 'installing',
-        message: '已停止 CloudCLI、完成安全备份，并复用现有安装管线启动运行时重新安装任务。账号、密钥、Skills/扩展、历史记录与工作区均已保留。'
+        installJobId: started.jobId,
+        status: 'installed',
+        message: 'CloudCLI 运行时已重新安装并激活；账号、密钥、Skills/扩展、历史记录与工作区均已保留。'
       };
-    } finally {
-      if (!handedOff) release();
-    }
+    });
   }
 
-  async function fullUninstall(body = {}) {
+  async function fullUninstall(body = {}, context = null) {
     const spec = specFor('full-uninstall');
     assertConfirmation(spec, body);
     const shared = detectSharedDependencies({ pluginsRoot, selfId: 'cloudcli' });
@@ -1301,10 +1750,8 @@ function createMaintenanceManager(options = {}) {
         { dependents: shared.dependents.map((d) => ({ id: d.id, name: d.name, reasons: d.reasons })) }
       );
     }
-    const release = acquireLock('full-uninstall');
-    try {
+    return startJob('full-uninstall', body, context, () => {
       assertNoInstallJob();
-      const configBefore = loadConfigSafe();
       // Refuse before any mutation if a mount point (bind mount/shared volume)
       // is nested inside the CloudCLI data volume.
       const nestedMounts = mountPointsInside(volumeDir, volumeDir);
@@ -1316,19 +1763,23 @@ function createMaintenanceManager(options = {}) {
           { mounts: nestedMounts }
         );
       }
+    }, async (jobCtx) => {
+      const configBefore = loadConfigSafe();
+      updateJob(jobCtx.id, { phase: 'stopping', percent: 5, message: 'stopping CloudCLI' });
       const stop = await stopSupervisor();
-      const backup = backupVolume({ volumeDir, backupRoot, operation: 'full-uninstall' });
+      const backup = await backupForJob(jobCtx, 'full-uninstall');
+      updateJob(jobCtx.id, { phase: 'mutating', percent: 85, message: 'removing volume data' });
       const removed = [];
       let entries = [];
-      try { entries = fs.readdirSync(volumeDir); } catch { entries = []; }
+      try { entries = await fs.promises.readdir(volumeDir); } catch { entries = []; }
       for (const name of entries) {
-        safeRemoveInside(volumeDir, path.join(volumeDir, name));
+        await safeRemoveInsideAsync(volumeDir, path.join(volumeDir, name));
         removed.push(name);
       }
       notifyChanged();
       try { runtime.invalidateCache?.(); } catch { /* best effort */ }
       const config = configBefore;
-      const result = {
+      return {
         ok: true,
         operation: 'full-uninstall',
         stopped: true,
@@ -1348,30 +1799,31 @@ function createMaintenanceManager(options = {}) {
         ],
         message: '已清空 CloudCLI 数据卷内的全部应用数据并保留 LWT 桥接；请再到插件中心卸载 CloudCLI 外壳插件。'
       };
-      lastOperation = { operation: 'full-uninstall', state: 'succeeded', finishedAt: nowIso(), backupId: backup.id };
-      return result;
-    } finally {
-      release();
-    }
+    });
   }
 
-  async function runOperation(idOrKey, body = {}) {
+  async function runOperation(idOrKey, body = {}, context = null) {
     const spec = specFor(idOrKey);
     switch (spec.id) {
-      case 'uninstall-runtime': return uninstallRuntime(body);
-      case 'reinstall-runtime': return reinstallRuntime(body);
-      case 'reset-config': return resetConfig(body);
-      case 'full-uninstall': return fullUninstall(body);
+      case 'uninstall-runtime': return uninstallRuntime(body, context);
+      case 'reinstall-runtime': return reinstallRuntime(body, context);
+      case 'reset-config': return resetConfig(body, context);
+      case 'full-uninstall': return fullUninstall(body, context);
       default: throw new MaintenanceError(`unknown maintenance operation: ${spec.id}`, 404, 'UNKNOWN_OPERATION');
     }
   }
 
   function isBusy() {
-    return Boolean(active || background);
+    return Boolean(active || background || activeJob);
   }
 
-  function waitForIdle() {
-    return background ? background.then(() => waitForIdle()) : Promise.resolve();
+  async function waitForIdle() {
+    for (;;) {
+      if (activeJob && activeJob.promise) { await activeJob.promise.catch(() => {}); continue; }
+      if (background) { await background.catch(() => {}); continue; }
+      if (active || activeJob) { await new Promise((r) => setTimeout(r, 5)); continue; }
+      return;
+    }
   }
 
   return {
@@ -1388,6 +1840,9 @@ function createMaintenanceManager(options = {}) {
     fullUninstall,
     runOperation,
     isBusy,
+    activeJobId,
+    getJob,
+    listJobs,
     waitForIdle,
     listBackups: () => listBackups(backupRoot)
   };
@@ -1411,6 +1866,7 @@ module.exports = {
   copyTreeSafe,
   walkStats,
   removeRuntimeArtifacts,
+  removeRuntimeArtifactsAsync,
   defaultBackupRoot,
   restoreSteps,
   mountPointsInside,

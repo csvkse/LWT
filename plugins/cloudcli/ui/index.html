@@ -435,6 +435,9 @@ const token = new URLSearchParams(location.search).get('token') || '';
 let pollTimer = null;
 let installPoll = null;
 let maintenancePoll = null;
+let maintenancePollJobId = null;
+let maintenancePollErrors = 0;
+let gatewayRecovery = null;
 let maintenanceInfo = null;
 let pendingOperation = null;
 
@@ -460,12 +463,27 @@ async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (token) headers['Authorization'] = `Bearer ${token}`;
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    cache: 'no-store'
-  });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutMs = options.timeoutMs === 0 ? 0 : (options.timeoutMs || 20000);
+  let timer = null;
+  if (controller && timeoutMs > 0) timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined
+    });
+  } catch (fetchErr) {
+    const err = new Error(fetchErr && fetchErr.name === 'AbortError' ? '请求超时' : '网络请求失败');
+    err.status = 0;
+    err.network = true;
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
@@ -477,6 +495,38 @@ async function api(path, options = {}) {
     throw err;
   }
   return data;
+}
+
+function isGatewayOrTimeout(err) {
+  if (!err) return false;
+  if (err.network) return true;
+  if (err.status === 502 || err.status === 503 || err.status === 504 || err.status === 408) return true;
+  return /timeout|timed out|aborted|failed to fetch|network|gateway/i.test(String(err.message || ''));
+}
+
+// Lightweight exponential backoff with jitter for polling loops (no build step / no dependency).
+// Delay sequence: base, 2x base, 4x base ... capped at POLL_MAX_MS, with +/- jitter ratio.
+const POLL_BASE_MS = 1500;
+const POLL_MAX_MS = 12000;
+const POLL_MAX_ATTEMPT = 6;
+const POLL_JITTER_RATIO = 0.2;
+
+function pollBackoffDelay(attempt, opts = {}) {
+  const base = opts.base || POLL_BASE_MS;
+  const cap = opts.cap || POLL_MAX_MS;
+  const ratio = opts.jitter === undefined ? POLL_JITTER_RATIO : opts.jitter;
+  const rand = typeof opts.random === 'function' ? opts.random() : Math.random();
+  const n = Math.max(1, Number(attempt) || 1);
+  const raw = Math.min(cap, base * Math.pow(2, n - 1));
+  const jitter = raw * ratio * (2 * rand - 1);
+  return Math.max(base, Math.min(cap, Math.round(raw + jitter)));
+}
+
+function newRequestId() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch { /* fall back below */ }
+  return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function fmtBytes(value) {
@@ -676,30 +726,59 @@ async function startInstall() {
   try {
     await api('/install', { method: 'POST', body: {} });
     toast('安装任务已启动', 'ok');
-    startInstallPoll();
+    startInstallPoll({ reset: true });
     refresh();
   } catch (err) {
     toast(`启动安装失败：${err.message}`, 'err');
   }
 }
 
-function startInstallPoll() {
-  if (installPoll) return;
-  installPoll = setInterval(async () => {
+function startInstallPoll(options = {}) {
+  if (installPoll) {
+    if (options && options.reset && typeof installPoll.resetBackoff === 'function') installPoll.resetBackoff();
+    return;
+  }
+  const state = { timer: null, inFlight: false, stopped: false, attempt: 0 };
+  installPoll = state;
+  function stop() {
+    state.stopped = true;
+    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+    if (installPoll === state) installPoll = null;
+  }
+  function schedule(delay) {
+    if (state.stopped) return;
+    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+    state.timer = setTimeout(tick, Math.max(0, delay));
+  }
+  state.resetBackoff = () => {
+    state.attempt = 0;
+    if (!state.inFlight) schedule(POLL_BASE_MS);
+  };
+  state.stop = stop;
+  async function tick() {
+    if (state.stopped || state.inFlight) return;
+    state.inFlight = true;
+    let nextDelay = POLL_BASE_MS;
     try {
       const job = await api('/install');
+      state.attempt = 0;
       if (job && job.state) renderInstall(job);
       if (job && (job.state === 'succeeded' || job.state === 'failed' || job.state === 'interrupted')) {
-        clearInterval(installPoll);
-        installPoll = null;
+        stop();
         refresh();
         loadMaintenance({ silent: true });
+        return;
       }
     } catch {
-      clearInterval(installPoll);
-      installPoll = null;
+      /* keep polling: the bridge may be briefly busy or the gateway may return 502 during install state changes */
+      state.attempt = Math.min(state.attempt + 1, POLL_MAX_ATTEMPT);
+      nextDelay = pollBackoffDelay(state.attempt);
+    } finally {
+      state.inFlight = false;
+      if (!state.stopped) schedule(nextDelay);
     }
-  }, 1500);
+  }
+  schedule(POLL_BASE_MS);
 }
 
 async function cloudcliAction(path, label) {
@@ -997,7 +1076,9 @@ function renderMaintResult(res) {
   if (!res) { box.hidden = true; return; }
   const lines = [];
   if (res.message) lines.push(res.message);
-  if (res.operation === 'reinstall-runtime' && res.jobId) lines.push(`安装任务 ID：${res.jobId}（进度见上方运行时面板）。`);
+  if (res.operation === 'reinstall-runtime' && (res.installJobId || res.jobId)) {
+    lines.push(`安装任务 ID：${res.installJobId || res.jobId}（进度见上方运行时面板）。`);
+  }
   if (Array.isArray(res.nextSteps)) lines.push(...res.nextSteps.map((s, i) => `${i + 1}. ${s}`));
   if (res.backup && res.backup.id) lines.push(`已自动创建安全备份：${res.backup.id}（${fmtBytes(res.backup.totalBytes)}，位于 ${res.backup.path}；包含敏感数据，请妥善保管）。`);
   if (!lines.length) lines.push('操作已完成。');
@@ -1005,34 +1086,176 @@ function renderMaintResult(res) {
   box.textContent = lines.join(' ');
 }
 
+function renderMaintProgress(job) {
+  const box = $('maint-result');
+  if (!box || !job) return;
+  const pct = Number.isFinite(job.percent) ? `${job.percent}%` : '';
+  const label = job.message || job.phase || job.state || 'running';
+  const extra = job.progress && Number.isFinite(job.progress.filesDone)
+    ? `（已复制 ${job.progress.filesDone} 个文件 / ${fmtBytes(job.progress.bytesDone || 0)}）`
+    : '';
+  box.hidden = false;
+  box.textContent = `维护任务进行中：${label} ${pct}${extra}`;
+}
+
+function finishMaintenancePoll() {
+  if (maintenancePoll) {
+    if (typeof maintenancePoll.stop === 'function') maintenancePoll.stop();
+    else clearTimeout(maintenancePoll);
+    maintenancePoll = null;
+  }
+  maintenancePollJobId = null;
+  maintenancePollErrors = 0;
+}
+
+function beginGatewayRecovery(operation, baseline) {
+  gatewayRecovery = {
+    operation,
+    baselineKey: JSON.stringify((baseline && baseline.lastOperation) || null),
+    baselineBackups: (baseline && Number.isFinite(baseline.backups)) ? baseline.backups : 0,
+    polls: 0,
+    startedAt: Date.now()
+  };
+  const box = $('maint-result');
+  if (box) {
+    box.hidden = false;
+    box.textContent = '请求超时或网关中断，正在查询服务端任务状态，请勿重复提交；操作可能已在后台执行…';
+  }
+  toast('请求超时/网关中断，正在查询服务端状态', 'ok');
+  startMaintenancePoll({ reset: true });
+}
+
 async function loadMaintenance(opts = {}) {
   try {
     const info = await api('/maintenance');
     renderMaintenance(info);
-    if (info && (info.busy || info.reinstallInBackground)) startMaintenancePoll();
+    if (info && info.activeJobId) startMaintenancePoll({ jobId: info.activeJobId });
+    else if (info && (info.busy || info.reinstallInBackground)) startMaintenancePoll();
   } catch (err) {
     if (!opts.silent) toast(`载入维护信息失败：${err.message}`, 'err');
   }
 }
 
-function startMaintenancePoll() {
-  if (maintenancePoll) return;
-  maintenancePoll = setInterval(async () => {
+function startMaintenancePoll(options = {}) {
+  const requestedJobId = options && options.jobId ? options.jobId : null;
+  if (requestedJobId) maintenancePollJobId = requestedJobId;
+  if (maintenancePoll) {
+    if ((requestedJobId || (options && options.reset)) && typeof maintenancePoll.resetBackoff === 'function') {
+      maintenancePollErrors = 0;
+      maintenancePoll.resetBackoff();
+    }
+    return;
+  }
+  const state = { timer: null, inFlight: false, stopped: false, attempt: 0 };
+  maintenancePoll = state;
+  maintenancePollErrors = 0;
+  function stop() {
+    state.stopped = true;
+    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+    if (maintenancePoll === state) maintenancePoll = null;
+  }
+  function schedule(delay) {
+    if (state.stopped) return;
+    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+    state.timer = setTimeout(tick, Math.max(0, delay));
+  }
+  state.resetBackoff = () => {
+    state.attempt = 0;
+    maintenancePollErrors = 0;
+    if (!state.inFlight) schedule(POLL_BASE_MS);
+  };
+  state.stop = stop;
+  async function tick() {
+    if (state.stopped || state.inFlight) return;
+    state.inFlight = true;
+    let nextDelay = POLL_BASE_MS;
     try {
+      if (maintenancePollJobId) {
+        const payload = await api(`/maintenance/jobs/${encodeURIComponent(maintenancePollJobId)}`);
+        const job = payload && payload.job;
+        if (job) {
+          maintenancePollErrors = 0;
+          state.attempt = 0;
+          if (job.state === 'queued' || job.state === 'running') {
+            renderMaintProgress(job);
+            if (job.operation === 'reinstall-runtime' || job.installJobId) {
+              const installJob = await api('/install').catch(() => null);
+              if (installJob && installJob.state) renderInstall(installJob);
+            }
+            return;
+          }
+          finishMaintenancePoll();
+          gatewayRecovery = null;
+          if (job.state === 'succeeded') {
+            renderMaintResult(job.result || { message: job.message || '操作已完成' });
+            toast((job.result && job.result.message) || '维护操作已完成', 'ok');
+            if (job.operation === 'reset-config') await loadConfig().catch(() => {});
+            await refresh();
+            await loadMaintenance({ silent: true });
+          } else {
+            renderMaintResult({ message: `操作失败：${job.error || job.state}` });
+            toast(`维护操作失败：${job.error || job.state}`, 'err');
+            await refresh();
+            await loadMaintenance({ silent: true });
+          }
+          return;
+        }
+      }
       const info = await api('/maintenance');
+      maintenancePollErrors = 0;
+      state.attempt = 0;
       renderMaintenance(info);
+      if (info && info.activeJobId && !maintenancePollJobId) {
+        maintenancePollJobId = info.activeJobId;
+        return;
+      }
+      if (gatewayRecovery) {
+        gatewayRecovery.polls += 1;
+        const lastKey = JSON.stringify((info && info.lastOperation) || null);
+        const backupsCount = info && info.backups ? info.backups.count : 0;
+        const busy = Boolean(info && (info.busy || info.reinstallInBackground || info.activeJobId));
+        if (info && info.lastOperation && lastKey !== gatewayRecovery.baselineKey && !busy) {
+          const lo = info.lastOperation;
+          finishMaintenancePoll();
+          gatewayRecovery = null;
+          renderMaintResult(lo.result || { message: lo.message || (lo.state === 'succeeded' ? '操作已完成' : `操作失败：${lo.error || lo.state}`) });
+          toast(lo.state === 'failed' ? `维护操作失败：${lo.error || lo.state}` : '维护操作已完成', lo.state === 'failed' ? 'err' : 'ok');
+          await refresh();
+          await loadMaintenance({ silent: true });
+          return;
+        }
+        if (!busy && lastKey === gatewayRecovery.baselineKey && backupsCount === gatewayRecovery.baselineBackups && gatewayRecovery.polls >= 4) {
+          finishMaintenancePoll();
+          gatewayRecovery = null;
+          renderMaintResult({ message: '未检测到新的服务端任务：请求可能未送达，请刷新状态后重试。' });
+          toast('未检测到服务端任务，请刷新后重试', 'err');
+          await loadMaintenance({ silent: true });
+        }
+        return;
+      }
       const job = await api('/install').catch(() => null);
       if (job && job.state && job.state !== 'idle') renderInstall(job);
-      if (!info.busy && !info.reinstallInBackground) {
-        clearInterval(maintenancePoll);
-        maintenancePoll = null;
-        refresh();
-        loadMaintenance({ silent: true });
+      if (!info.busy && !info.reinstallInBackground && !info.activeJobId) {
+        finishMaintenancePoll();
+        await refresh();
+        await loadMaintenance({ silent: true });
       }
     } catch {
-      /* keep polling; bridge may be briefly busy */
+      /* keep polling through transient 502/timeouts; the operation may still be running server-side */
+      maintenancePollErrors += 1;
+      state.attempt = Math.min(state.attempt + 1, POLL_MAX_ATTEMPT);
+      nextDelay = pollBackoffDelay(state.attempt);
+      const box = $('maint-result');
+      if (box && maintenancePollErrors >= 2) {
+        box.hidden = false;
+        box.textContent = '正在等待服务端响应（网关短暂重试中），操作可能仍在后台执行…';
+      }
+    } finally {
+      state.inFlight = false;
+      if (!state.stopped) schedule(nextDelay);
     }
-  }, 2000);
+  }
+  schedule(POLL_BASE_MS);
 }
 
 function updateMaintConfirmState() {
@@ -1106,7 +1329,7 @@ function showMaintDialogError(message) {
 async function submitMaintOperation() {
   const op = pendingOperation;
   if (!op || $('maint-confirm-submit').disabled) return;
-  const body = { confirm: $('maint-confirm-input').value };
+  const body = { confirm: $('maint-confirm-input').value, requestId: newRequestId() };
   if (!$('maint-dialog-dependents').hidden && $('maint-ack-dependents').checked) {
     body.acknowledgeDependents = true;
   }
@@ -1115,20 +1338,42 @@ async function submitMaintOperation() {
   submit.textContent = '执行中…';
   $('maint-dialog-error').hidden = true;
   try {
-    const res = await api(op.path || `/maintenance/${op.id}`, { method: 'POST', body });
+    const res = await api(op.path || `/maintenance/${op.id}`, { method: 'POST', body, timeoutMs: 15000 });
     closeMaintDialog();
-    renderMaintResult(res);
-    toast(res.message || '维护操作已提交', 'ok');
-    if (res.operation === 'reset-config') {
-      await loadConfig();
+    if (res && res.accepted) {
+      renderMaintResult({ message: res.message || '已受理维护任务，后台执行中；请等待完成。' });
+      toast(res.message || '维护操作已受理，后台执行中', 'ok');
+      if (res.operation === 'reinstall-runtime' || res.installJobId) startInstallPoll();
+      startMaintenancePoll({ jobId: res.jobId });
+      await loadMaintenance({ silent: true });
+      return;
     }
-    if (res.jobId) startInstallPoll();
-    startMaintenancePoll();
+    renderMaintResult(res);
+    toast((res && res.message) || '维护操作已提交', 'ok');
+    if (res && res.operation === 'reset-config') await loadConfig().catch(() => {});
+    if (res && res.jobId) startMaintenancePoll({ jobId: res.jobId });
+    else startMaintenancePoll({ reset: true });
     await refresh();
     await loadMaintenance({ silent: true });
   } catch (err) {
+    if (err && err.status === 409) {
+      const jobId = err.data && (err.data.jobId || (err.data.details && err.data.details.jobId));
+      closeMaintDialog();
+      toast('已有维护任务进行中，已切换到任务状态查询', 'err');
+      if (jobId) startMaintenancePoll({ jobId });
+      else startMaintenancePoll({ reset: true });
+      await loadMaintenance({ silent: true });
+      return;
+    }
+    if (isGatewayOrTimeout(err)) {
+      closeMaintDialog();
+      beginGatewayRecovery(op.id, {
+        lastOperation: maintenanceInfo && maintenanceInfo.lastOperation,
+        backups: maintenanceInfo && maintenanceInfo.backups ? maintenanceInfo.backups.count : 0
+      });
+      return;
+    }
     showMaintDialogError(`操作失败：${err.message}`);
-    if (err.status === 409) startMaintenancePoll();
     submit.textContent = '确认执行';
     updateMaintConfirmState();
   }
@@ -1137,9 +1382,20 @@ async function submitMaintOperation() {
 async function backupNow() {
   const btn = $('btn-maint-backup');
   if (!btn || btn.disabled) return;
+  const baseline = {
+    lastOperation: maintenanceInfo && maintenanceInfo.lastOperation,
+    backups: maintenanceInfo && maintenanceInfo.backups ? maintenanceInfo.backups.count : 0
+  };
   btn.disabled = true;
   try {
-    const res = await api('/maintenance/backup', { method: 'POST', body: { note: 'ui' } });
+    const res = await api('/maintenance/backup', { method: 'POST', body: { note: 'ui', requestId: newRequestId() }, timeoutMs: 15000 });
+    if (res && res.accepted) {
+      renderMaintResult({ message: res.message || '已受理安全备份任务，后台执行中；请等待完成。' });
+      toast('安全备份任务已受理，后台执行中', 'ok');
+      startMaintenancePoll({ jobId: res.jobId });
+      await loadMaintenance({ silent: true });
+      return;
+    }
     const bk = res && res.backup;
     const msg = bk
       ? `安全备份已创建：${bk.id}（${fmtBytes(bk.totalBytes)}，${bk.path}）。备份会额外占用磁盘空间且包含敏感数据，请妥善保管。`
@@ -1148,7 +1404,16 @@ async function backupNow() {
     toast('安全备份已创建', 'ok');
     await loadMaintenance({ silent: true });
   } catch (err) {
-    toast(`备份失败：${err.message}`, 'err');
+    if (err && err.status === 409) {
+      const jobId = err.data && (err.data.jobId || (err.data.details && err.data.details.jobId));
+      if (jobId) startMaintenancePoll({ jobId });
+      else startMaintenancePoll({ reset: true });
+      await loadMaintenance({ silent: true });
+    } else if (isGatewayOrTimeout(err)) {
+      beginGatewayRecovery('backup', baseline);
+    } else {
+      toast(`备份失败：${err.message}`, 'err');
+    }
   } finally {
     if (maintenanceInfo) renderMaintenance(maintenanceInfo);
     else loadMaintenance({ silent: true });

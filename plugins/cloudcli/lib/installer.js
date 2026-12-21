@@ -17,7 +17,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const { ensureDir, readJson, writeJsonAtomic } = require('./config');
 const runtime = require('./runtime');
 const agents = require('./agents');
@@ -100,7 +99,11 @@ function npmEnv(config) {
   });
 }
 
-async function invokeNpm(registry, jobId, config, args, cwd) {
+/**
+ * Async managed-npm invocation shared by the installer and repair paths.
+ * Streams output through `onLog` without blocking the event loop.
+ */
+async function runNpm(config, args, cwd, onLog) {
   const node = runtime.resolveNode();
   const npm = runtime.resolveNpm(node);
   const command = npm.kind === 'cli' ? node.bin : npm.path;
@@ -109,8 +112,12 @@ async function invokeNpm(registry, jobId, config, args, cwd) {
     cwd,
     env: npmEnv(config),
     timeoutMs: INSTALL_TIMEOUT_MS,
-    onLog: (text) => registry.log(jobId, text)
+    onLog: typeof onLog === 'function' ? onLog : () => {}
   });
+}
+
+async function invokeNpm(registry, jobId, config, args, cwd) {
+  return runNpm(config, args, cwd, (text) => registry.log(jobId, text));
 }
 
 /**
@@ -225,25 +232,7 @@ async function installCloudcli(registry, jobId) {
   // Agent verification runs after the rest of the tree is in place, because a
   // repair reinstalls only the agent platform packages.
   registry.update(jobId, { step: 'verify agents', percent: 88 });
-  const agentReport = verifyAndRepairAgents(registry, jobId, versionRoot, function (args) {
-    // invokeNpm is async; repair needs a synchronous exit code, so run the same
-    // managed npm through a blocking spawn.
-    const node = runtime.resolveNode();
-    const npm = runtime.resolveNpm(node);
-    const command = npm.kind === 'cli' ? node.bin : npm.path;
-    const argv = npm.kind === 'cli' ? [npm.path, ...args] : args;
-    const result = spawnSync(command, argv, {
-      cwd: versionRoot,
-      env: npmEnv(config),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: INSTALL_TIMEOUT_MS
-    });
-    const text = `${result.stdout || ''}${result.stderr || ''}`;
-    for (const line of String(text).split(/\r?\n/)) {
-      if (line.trim()) registry.log(jobId, line);
-    }
-    return result.status == null ? -1 : result.status;
-  });
+  const agentReport = await verifyAndRepairAgents(registry, jobId, versionRoot, config);
 
   registry.update(jobId, { step: 'activate', percent: 95 });
   runtime.activateVersion(version);
@@ -266,11 +255,15 @@ async function installCloudcli(registry, jobId) {
 }
 
 /** Verify bundled agents and repair any truncated binary. */
-function verifyAndRepairAgents(registry, jobId, versionRoot, runNpmSync) {
+async function verifyAndRepairAgents(registry, jobId, versionRoot, config) {
   const log = (text) => registry.log(jobId, text);
   const before = agents.verify(versionRoot, log);
   if (!before.some((a) => a.state === 'broken')) return before;
-  const outcome = agents.repair(versionRoot, runNpmSync, log);
+  const outcome = await agents.repairAsync(
+    versionRoot,
+    (args) => invokeNpm(registry, jobId, config, args, versionRoot),
+    log
+  );
   if (outcome.repaired.length) log(`[agents] repaired: ${outcome.repaired.join(', ')}`);
   if (outcome.stillBroken.length) log(`[agents] still broken after repair: ${outcome.stillBroken.join(', ')}`);
   return agents.verify(versionRoot, log);
@@ -295,5 +288,6 @@ module.exports = {
   JobRegistry,
   installCloudcli,
   npmEnv,
+  runNpm,
   publishAgents
 };

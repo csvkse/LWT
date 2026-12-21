@@ -159,3 +159,109 @@ test('maintenance rendering avoids innerHTML for dynamic values', () => {
   assert.equal(maintBlock.includes('insertAdjacentHTML'), false);
   assert.ok(maintBlock.includes('textContent'));
 });
+
+test('UI handles accepted maintenance jobs via job polling and tolerates gateway 502/timeouts', () => {
+  const script = scriptSource();
+  assert.ok(script.includes('maintenance/jobs/'), 'UI must poll GET /maintenance/jobs/:jobId');
+  assert.ok(script.includes('res.accepted'), 'UI must treat accepted responses as background jobs');
+  assert.ok(script.includes('startMaintenancePoll({ jobId: res.jobId })'), 'accepted responses must start job polling');
+  assert.ok(script.includes('isGatewayOrTimeout(err)'), 'UI must detect gateway 502/timeout/android network failures');
+  assert.ok(script.includes('beginGatewayRecovery'), 'UI must enter server-state recovery after gateway failures');
+  assert.ok(script.includes('正在查询服务端任务状态') || html.includes('正在查询服务端任务状态'), 'UI must tell the user it is querying server-side state');
+  assert.ok(script.includes('维护任务进行中') || html.includes('维护任务进行中'), 'UI must show background progress');
+  assert.ok(script.includes("job.state === 'succeeded'"), 'UI must handle terminal job success');
+  assert.ok(script.includes("job.state === 'failed'"), 'UI must handle terminal job failure');
+  assert.ok(script.includes('gatewayRecovery.polls >= 4'), 'UI must stop recovery polling when the server never accepted the request');
+  assert.ok(script.includes('keep polling'), 'polling loops must keep running through transient gateway/bridge errors');
+  assert.ok(script.includes('/maintenance/backup') && script.includes('startMaintenancePoll({ jobId: res.jobId })'), 'manual backup must use the same async job polling');
+  assert.ok(script.includes('requestId: newRequestId()'), 'UI must send an idempotency requestId with maintenance mutations');
+  assert.ok(script.includes('timeoutMs: 15000'), 'maintenance POSTs must use a bounded timeout so gateway failures transition to recovery polling');
+  assert.ok(!/localStorage|sessionStorage/.test(script), 'must not persist maintenance state in web storage');
+});
+
+function extractFunction(script, signature) {
+  const start = script.indexOf(signature);
+  assert.ok(start >= 0, `missing function ${signature}`);
+  const parenStart = script.indexOf('(', start);
+  let pDepth = 0;
+  let bodySearchFrom = start;
+  if (parenStart >= 0) {
+    for (let i = parenStart; i < script.length; i += 1) {
+      if (script[i] === '(') pDepth += 1;
+      else if (script[i] === ')') {
+        pDepth -= 1;
+        if (pDepth === 0) {
+          bodySearchFrom = i + 1;
+          break;
+        }
+      }
+    }
+  }
+  const braceStart = script.indexOf('{', bodySearchFrom);
+  assert.ok(braceStart > start, `missing body for ${signature}`);
+  let depth = 0;
+  for (let i = braceStart; i < script.length; i += 1) {
+    if (script[i] === '{') depth += 1;
+    else if (script[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return script.slice(start, i + 1);
+    }
+  }
+  throw new Error(`unbalanced braces for ${signature}`);
+}
+
+test('poll backoff helper grows exponentially, is jittered and capped', () => {
+  const script = scriptSource();
+  const constants = script.slice(script.indexOf('const POLL_BASE_MS'), script.indexOf('function pollBackoffDelay'));
+  const fn = extractFunction(script, 'function pollBackoffDelay');
+  const ctx = {};
+  vm.runInNewContext(`${constants}\n${fn}\nthis.backoff = pollBackoffDelay;`, ctx);
+  const backoff = ctx.backoff;
+  assert.equal(typeof backoff, 'function');
+  assert.ok(constants.includes('POLL_BASE_MS = 1500'));
+  assert.ok(constants.includes('POLL_MAX_MS = 12000'));
+  assert.ok(constants.includes('POLL_JITTER_RATIO = 0.2'));
+
+  const minRand = { random: () => 0 };
+  const maxRand = { random: () => 1 };
+  const midRand = { random: () => 0.5 };
+  assert.equal(backoff(1, midRand), 1500);
+  assert.equal(backoff(2, midRand), 3000);
+  assert.equal(backoff(3, midRand), 6000);
+  assert.equal(backoff(4, midRand), 12000);
+  assert.equal(backoff(9, midRand), 12000, 'must cap at POLL_MAX_MS');
+  assert.equal(backoff(1, minRand), 1500, 'jitter lower bound is clamped to base');
+  assert.equal(backoff(4, minRand), 9600);
+  assert.equal(backoff(4, maxRand), 12000, 'jitter must not exceed cap');
+  assert.equal(backoff(1, { random: () => 0, base: 1500, cap: 15000, jitter: 0 }), 1500);
+  assert.ok(backoff(2, maxRand) > backoff(1, maxRand), 'must grow with attempts');
+  assert.ok(backoff(2, { random: () => 0 }) !== backoff(2, { random: () => 1 }), 'must include jitter');
+});
+
+test('maintenance and install polls use single-flight exponential backoff with reset', () => {
+  const script = scriptSource();
+  const installBody = extractFunction(script, 'function startInstallPoll');
+  const maintBody = extractFunction(script, 'function startMaintenancePoll');
+  const finishBody = extractFunction(script, 'function finishMaintenancePoll');
+
+  for (const [name, body] of [['install', installBody], ['maintenance', maintBody]]) {
+    assert.ok(body.includes('setTimeout'), `${name} poll must schedule with setTimeout`);
+    assert.equal(body.includes('setInterval'), false, `${name} poll must not use setInterval`);
+    assert.ok(body.includes('inFlight'), `${name} poll must guard single in-flight request`);
+    assert.ok(body.includes('if (state.stopped || state.inFlight) return'), `${name} poll must be single-flight`);
+    assert.ok(body.includes('state.inFlight = true') && body.includes('state.inFlight = false'));
+    assert.ok(body.includes('pollBackoffDelay(state.attempt)'), `${name} poll must back off on transient errors`);
+    assert.ok(body.includes('POLL_MAX_ATTEMPT'), `${name} poll must cap attempt counter`);
+    assert.ok(body.includes('state.attempt = 0'), `${name} poll must reset backoff on success/progress`);
+    assert.ok(body.includes('resetBackoff'), `${name} poll must expose resetBackoff for manual operations`);
+    assert.ok(body.includes('clearTimeout'), `${name} poll must clear pending timer on stop`);
+    assert.equal(body.includes('clearInterval'), false, `${name} poll must not rely on clearInterval`);
+  }
+  assert.ok(installBody.includes('/* keep polling'), 'install poll must keep running through transient errors');
+  assert.ok(maintBody.includes('/* keep polling through transient 502/timeouts'), 'maintenance poll must keep running through transient errors');
+  assert.ok(finishBody.includes('clearTimeout'), 'finishMaintenancePoll must clear the scheduled timer');
+
+  assert.ok(script.includes('startInstallPoll({ reset: true })'), 'manual install must reset install backoff');
+  assert.ok(script.includes('startMaintenancePoll({ jobId: res.jobId })'), 'new jobs must reset maintenance backoff via jobId');
+  assert.ok(script.includes('startMaintenancePoll({ reset: true })'), 'manual/gateway recovery must reset maintenance backoff');
+});

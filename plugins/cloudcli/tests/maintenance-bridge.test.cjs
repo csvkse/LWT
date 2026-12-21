@@ -120,15 +120,109 @@ test('real bridge routes and maintenance endpoints exclude each other during asy
       assert.equal(res.body.code, 'MAINTENANCE_BUSY', `${method} ${route} code`);
     }
     const rReset = await slowReset.end(`"${m.CONFIRMATION_PHRASES.resetConfig}"}`);
-    assert.equal(rReset.status, 200);
+    assert.equal(rReset.status, 202);
     assert.equal(rReset.body.ok, true);
-    assert.equal(rReset.body.secretsPreserved, true);
+    assert.equal(rReset.body.accepted, true);
+    assert.ok(rReset.body.jobId, 'accepted maintenance response must include jobId');
+
+    // The operation runs in the background and is observable via the job endpoint.
+    let job = null;
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const rJob = await httpJson(port, 'GET', `/maintenance/jobs/${rReset.body.jobId}`, undefined);
+      if (rJob.status === 200 && rJob.body && rJob.body.job && rJob.body.job.state !== 'queued' && rJob.body.job.state !== 'running') {
+        job = rJob.body.job;
+        break;
+      }
+      await delay(25);
+    }
+    assert.ok(job, 'maintenance job must reach a terminal state');
+    assert.equal(job.state, 'succeeded', job.error || job.state);
+    assert.equal(job.result.secretsPreserved, true);
     assert.equal(fs.readFileSync(path.join(volumeDir, 'secrets.json'), 'utf8'), secretsBefore);
     assert.equal(JSON.parse(fs.readFileSync(path.join(volumeDir, 'config.json'), 'utf8')).listenHost, '0.0.0.0');
+
+    const rMissing = await httpJson(port, 'GET', '/maintenance/jobs/does-not-exist', undefined);
+    assert.equal(rMissing.status, 404);
+    assert.equal(rMissing.body.code, 'JOB_NOT_FOUND');
+    const rJobs = await httpJson(port, 'GET', '/maintenance/jobs', undefined);
+    assert.equal(rJobs.status, 200);
+    assert.ok(rJobs.body.items.some((j) => j.id === rReset.body.jobId));
+
     const info = await httpJson(port, 'GET', '/maintenance', undefined);
     assert.equal(info.status, 200);
     assert.equal(info.body.allowed, true);
     assert.equal(info.body.busy, null);
+
+    // POST /agents/repair without an installed runtime fails cleanly and releases the gate.
+    const rNotInstalled = await httpJson(port, 'POST', '/agents/repair', {});
+    assert.equal(rNotInstalled.status, 409);
+    assert.equal(rNotInstalled.body.ok, false);
+    assert.match(rNotInstalled.body.error, /not installed/i);
+    assert.equal(bridge.writeGate.isBusy(), false);
+
+    // Set up a fake managed Node/npm and a version tree with a truncated Claude binary.
+    const runtimeLib = require('../lib/runtime');
+    const agentsLib = require('../lib/agents');
+    const runtimeDir = path.join(volumeDir, 'runtime');
+    const nodeBin = path.join(runtimeDir, 'node', 'bin', 'node');
+    const npmCli = path.join(runtimeDir, 'node', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    const versionDir = path.join(runtimeDir, 'versions', '1.0.0');
+    fs.mkdirSync(path.dirname(nodeBin), { recursive: true });
+    fs.mkdirSync(path.dirname(npmCli), { recursive: true });
+    fs.writeFileSync(npmCli, '// fake npm\n');
+    const claudeSpec = agentsLib.AGENT_SPECS.find((spec) => spec.id === 'claude');
+    const codexSpec = agentsLib.AGENT_SPECS.find((spec) => spec.id === 'codex');
+    const claudeBin = path.join(versionDir, claudeSpec.candidates[0]);
+    const codexBin = path.join(versionDir, codexSpec.candidates[0]);
+    fs.mkdirSync(path.dirname(claudeBin), { recursive: true });
+    fs.writeFileSync(claudeBin, Buffer.alloc(1));
+    const marker = path.join(tmp, 'npm-repair-started');
+    const writeFakeNode = (body) => fs.writeFileSync(nodeBin, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    writeFakeNode([
+      'if [ "$1" = "--version" ]; then echo "v20.0.0"; exit 0; fi',
+      `touch '${marker}'`,
+      'sleep 1.5',
+      `mkdir -p '${path.dirname(claudeBin)}'`,
+      `head -c 1100000 /dev/zero > '${claudeBin}'`,
+      'exit 0'
+    ].join('\n'));
+    fs.symlinkSync(path.join('versions', '1.0.0'), path.join(runtimeDir, 'current'), 'dir');
+    runtimeLib.invalidateCache();
+
+    // Repair runs asynchronously: /health stays responsive while npm is running.
+    const repairPromise = httpJson(port, 'POST', '/agents/repair', {});
+    await delay(150);
+    assert.ok(fs.existsSync(marker), 'npm repair must have started');
+    const healthStarted = Date.now();
+    const health = await httpJson(port, 'GET', '/health', undefined);
+    const healthElapsed = Date.now() - healthStarted;
+    assert.equal(health.status, 200);
+    assert.ok(healthElapsed < 800, `/health blocked during repair (${healthElapsed}ms)`);
+
+    const repaired = await repairPromise;
+    assert.equal(repaired.status, 200);
+    assert.equal(repaired.body.ok, true);
+    assert.ok(repaired.body.repaired.includes('claude'), JSON.stringify(repaired.body));
+    assert.equal(fs.statSync(claudeBin).size >= claudeSpec.minBytes, true);
+    assert.equal(bridge.writeGate.isBusy(), false);
+
+    // Failure path: npm exits non-zero, the agent stays broken, and the gate is released.
+    fs.mkdirSync(path.dirname(codexBin), { recursive: true });
+    fs.writeFileSync(codexBin, Buffer.alloc(1));
+    writeFakeNode([
+      'if [ "$1" = "--version" ]; then echo "v20.0.0"; exit 0; fi',
+      `mkdir -p '${path.dirname(codexBin)}'`,
+      `head -c 1 /dev/zero > '${codexBin}'`,
+      'exit 2'
+    ].join('\n'));
+    const failed = await httpJson(port, 'POST', '/agents/repair', {});
+    assert.equal(failed.status, 200);
+    assert.equal(failed.body.ok, true);
+    assert.deepEqual(failed.body.repaired, []);
+    assert.ok(failed.body.stillBroken.includes('codex'), JSON.stringify(failed.body));
+    assert.equal(failed.body.message, '修复后仍损坏');
+    assert.equal(bridge.writeGate.isBusy(), false);
   } finally {
     if (bridge) {
       bridge.server.closeAllConnections?.();

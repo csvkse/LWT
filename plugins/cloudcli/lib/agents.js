@@ -184,6 +184,39 @@ function repair(root, invokeNpm, log) {
 }
 
 /**
+ * Async equivalent of `repair`. `invokeNpm` may return an exit code or a
+ * promise resolving to one (or to `{ code }`); awaiting it keeps the bridge
+ * event loop responsive while npm reinstalls the platform packages.
+ */
+async function repairAsync(root, invokeNpm, log) {
+  const base = treeRoot(root);
+  const before = verify(base, log);
+  const broken = before.filter((a) => a.state === 'broken');
+  if (broken.length === 0) return { repaired: [], stillBroken: [] };
+
+  const packages = new Set();
+  for (const agent of broken) {
+    const spec = AGENT_SPECS.find((s) => s.id === agent.id);
+    for (const pkg of spec.packages) {
+      const dir = path.join(base, 'node_modules', pkg);
+      try { await fs.promises.rm(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+      packages.add(pkg);
+    }
+  }
+
+  log?.(`[agents] reinstalling ${[...packages].join(', ')}`);
+  const raw = await invokeNpm([...packages, '--no-save', '--omit=dev', '--no-audit', '--no-fund', '--loglevel=warn']);
+  const result = typeof raw === 'number' ? raw : (raw && typeof raw.code === 'number' ? raw.code : -1);
+  if (result !== 0) log?.(`[agents] repair install exited with ${result}`);
+
+  const after = verify(base, log);
+  return {
+    repaired: after.filter((a) => a.state === 'ok' && broken.some((b) => b.id === a.id)).map((a) => a.id),
+    stillBroken: after.filter((a) => a.state === 'broken').map((a) => a.id)
+  };
+}
+
+/**
  * Quote a value for a POSIX shell single-quoted string.
  *
  * JSON.stringify double-quotes are unsafe here: `$`, backticks and backslashes
@@ -340,6 +373,7 @@ module.exports = {
   locate,
   verify,
   repair,
+  repairAsync,
   publishToPath,
   probeVersion
 };

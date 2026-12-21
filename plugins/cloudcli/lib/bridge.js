@@ -23,11 +23,10 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const configStore = require('./config');
 const runtime = require('./runtime');
 const agents = require('./agents');
-const { JobRegistry, installCloudcli, publishAgents, npmEnv } = require('./installer');
+const { JobRegistry, installCloudcli, publishAgents, runNpm } = require('./installer');
 const { CloudcliSupervisor } = require('./cloudcli');
 const { CloudcliApi } = require('./agent-api');
 const { createWebProxy, isWebPath, MOUNT } = require('./web-proxy');
@@ -274,18 +273,19 @@ function guardWrite(operation, handler) {
   };
 }
 
-function maintenanceRoute(handler, accepted) {
+function maintenanceRoute(handler) {
   return async (req, res) => {
     if (req.method !== 'POST') {
       try {
-        const result = await handler({});
+        const result = await handler({}, { req });
         return json(res, 200, result);
       } catch (err) {
         return sendMaintenanceError(res, err);
       }
     }
     if (maintenance.isBusy()) {
-      return json(res, 409, { ok: false, error: 'another maintenance operation is already running', code: 'MAINTENANCE_BUSY' });
+      const jobId = maintenance.activeJobId ? maintenance.activeJobId() : null;
+      return json(res, 409, { ok: false, error: 'another maintenance operation is already running', code: 'MAINTENANCE_BUSY', ...(jobId ? { jobId, details: { jobId } } : {}) });
     }
     let release;
     try {
@@ -293,17 +293,32 @@ function maintenanceRoute(handler, accepted) {
     } catch (err) {
       return sendMaintenanceError(res, err);
     }
+    let handedOff = false;
+    const context = {
+      adoptWriteGate: () => {
+        if (handedOff) return () => {};
+        handedOff = true;
+        return release;
+      }
+    };
     try {
       if (maintenance.isBusy()) {
-        return json(res, 409, { ok: false, error: 'another maintenance operation is already running', code: 'MAINTENANCE_BUSY' });
+        const jobId = maintenance.activeJobId ? maintenance.activeJobId() : null;
+        return json(res, 409, { ok: false, error: 'another maintenance operation is already running', code: 'MAINTENANCE_BUSY', ...(jobId ? { jobId, details: { jobId } } : {}) });
       }
       const body = await readBody(req, MAX_BODY_BYTES);
-      const result = await handler(body || {});
-      json(res, accepted && result && result.accepted ? 202 : 200, result);
+      const payload = body && typeof body === 'object' ? { ...body } : {};
+      const headerRequestId = req.headers && req.headers['idempotency-key'];
+      if (!payload.requestId && typeof headerRequestId === 'string' && headerRequestId.trim()) {
+        payload.requestId = headerRequestId.trim();
+      }
+      const result = await handler(payload, context);
+      const isAccepted = Boolean(result && result.accepted);
+      json(res, isAccepted ? 202 : 200, result);
     } catch (err) {
       sendMaintenanceError(res, err);
     } finally {
-      release();
+      if (!handedOff) release();
     }
   };
 }
@@ -352,20 +367,19 @@ const routes = {
     json(res, 202, { ok: true, jobId: started.jobId });
   }),
 
-  'GET /maintenance': maintenanceRoute(() => maintenance.describe()),
+  'GET /maintenance': maintenanceRoute((_body, ctx) => maintenance.describe({ refresh: Boolean(ctx && ctx.req && /[?&]refresh=1(?:&|$)/.test(String(ctx.req.url || ''))) })),
   'GET /maintenance/info': maintenanceRoute(() => maintenance.describe()),
-  'GET /maintenance/backups': maintenanceRoute(() => ({
-    ok: true,
-    backupRoot: maintenance.backupRoot,
-    items: maintenance.listBackups(),
-    restore: { instructions: maintenance.describe().restore.instructions }
-  })),
-  'POST /maintenance/backup': maintenanceRoute((body) => maintenance.backupNow(body)),
-  'POST /maintenance/uninstall-runtime': maintenanceRoute((body) => maintenance.uninstallRuntime(body)),
-  'POST /maintenance/reinstall-runtime': maintenanceRoute((body) => maintenance.reinstallRuntime(body), true),
-  'POST /maintenance/reset-config': maintenanceRoute((body) => maintenance.resetConfig(body)),
-  'POST /maintenance/full-uninstall': maintenanceRoute((body) => maintenance.fullUninstall(body)),
-  'POST /maintenance/run': maintenanceRoute((body) => maintenance.runOperation(body.operation, body), true),
+  'GET /maintenance/backups': maintenanceRoute(async () => {
+    const info = await maintenance.describe();
+    return { ok: true, backupRoot: maintenance.backupRoot, items: maintenance.listBackups(), restore: { instructions: info.restore.instructions } };
+  }),
+  'GET /maintenance/jobs': maintenanceRoute((_body) => ({ ok: true, items: maintenance.listJobs(20) })),
+  'POST /maintenance/backup': maintenanceRoute((body, context) => maintenance.backupNow(body, context)),
+  'POST /maintenance/uninstall-runtime': maintenanceRoute((body, context) => maintenance.uninstallRuntime(body, context)),
+  'POST /maintenance/reinstall-runtime': maintenanceRoute((body, context) => maintenance.reinstallRuntime(body, context)),
+  'POST /maintenance/reset-config': maintenanceRoute((body, context) => maintenance.resetConfig(body, context)),
+  'POST /maintenance/full-uninstall': maintenanceRoute((body, context) => maintenance.fullUninstall(body, context)),
+  'POST /maintenance/run': maintenanceRoute((body, context) => maintenance.runOperation(body.operation, body, context)),
 
   'GET /install': (_req, res) => {
     const job = jobs.latest();
@@ -470,19 +484,13 @@ const routes = {
       return json(res, 409, { ok: false, error: 'CloudCLI is not installed yet' });
     }
     const config = configStore.loadConfig();
-    const report = agents.repair(runtime.currentVersionRoot(), (args) => {
-      const node = runtime.resolveNode();
-      const npm = runtime.resolveNpm(node);
-      const command = npm.kind === 'cli' ? node.bin : npm.path;
-      const argv = npm.kind === 'cli' ? [npm.path, ...args] : args;
-      const result = spawnSync(command, argv, {
-        cwd: runtime.currentVersionRoot(),
-        env: npmEnv(config),
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 30 * 60 * 1000
-      });
-      return result.status == null ? -1 : result.status;
-    }, (text) => console.log(`[agents] ${text}`));
+    const versionRoot = runtime.currentVersionRoot();
+    const log = (text) => console.log(`[agents] ${text}`);
+    const report = await agents.repairAsync(
+      versionRoot,
+      (args) => runNpm(config, args, versionRoot, log),
+      log
+    );
     const published = config.exposeAgentsOnPath !== false ? publishAgents(config) : { linked: [] };
     invalidateAgentCache();
     json(res, 200, {
@@ -529,6 +537,14 @@ function resolveRoute(method, urlPath) {
     return (_req, res) => {
       const job = jobs.get(jobMatch[1]);
       return job ? json(res, 200, job) : json(res, 404, { ok: false, error: 'unknown job' });
+    };
+  }
+
+  const maintJobMatch = /^\/maintenance\/jobs\/([A-Za-z0-9_-]+)$/.exec(urlPath);
+  if (method === 'GET' && maintJobMatch) {
+    return (_req, res) => {
+      const job = maintenance.getJob(maintJobMatch[1]);
+      return job ? json(res, 200, { ok: true, job }) : json(res, 404, { ok: false, code: 'JOB_NOT_FOUND', error: 'unknown maintenance job' });
     };
   }
 

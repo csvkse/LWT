@@ -10,6 +10,16 @@ const m = require('../lib/maintenance');
 const agents = require('../lib/agents');
 
 const DEFAULTS = { cloudcliVersion: '1.37.13', listenHost: '0.0.0.0', autoStartCloudcli: true, provider: 'claude', workspacesRoot: '/tmp', claudeConfigDir: '/tmp/c', codexHome: '/tmp/x', opencodeConfigDir: '/tmp/o', claudeCliPathOverride: '' };
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(check, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return true;
+    await delay(10);
+  }
+  throw new Error('waitFor timed out');
+}
 
 function makeStore(volumeDir) {
   const CONFIG_PATH = path.join(volumeDir, 'config.json');
@@ -87,29 +97,40 @@ function setup() {
   return { tmp, volumeDir, backupRoot, pluginsRoot, external, sibling, runtime, supervisor, stopped, make };
 }
 
+async function acceptAndWait(mgr, fn, body = {}) {
+  const accepted = await fn(body);
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.accepted, true, 'write operation must be accepted asynchronously');
+  assert.ok(accepted.jobId, 'accepted response must include jobId');
+  await mgr.waitForIdle();
+  const job = mgr.getJob(accepted.jobId);
+  assert.ok(job, `job ${accepted.jobId} must be queryable`);
+  assert.equal(job.state, 'succeeded', `job failed: ${job.error || job.state}`);
+  return { accepted, job, result: job.result };
+}
+
 test('confirmation phrases are enforced and failed backup aborts', async () => {
   const d = setup();
   try {
     const mgr = d.make();
     await assert.rejects(() => mgr.resetConfig({ confirm: 'wrong' }), (e) => e.code === 'CONFIRMATION_REQUIRED' && e.status === 400);
     assert.equal(JSON.parse(fs.readFileSync(path.join(d.volumeDir, 'config.json'), 'utf8')).listenHost, '127.0.0.1');
-    // Backup root is a regular file => backup fails, operation must abort untouched.
+    // Backup root is a regular file => operation must abort untouched.
     const badRoot = path.join(d.tmp, 'not-a-dir');
     fs.writeFileSync(badRoot, 'x');
     const mgr2 = d.make({ backupRoot: badRoot });
-    await assert.rejects(() => mgr2.fullUninstall({ confirm: m.CONFIRMATION_PHRASES.fullUninstall }), (e) => e.code === 'BACKUP_FAILED' || e.status === 500);
+    await assert.rejects(() => mgr2.fullUninstall({ confirm: m.CONFIRMATION_PHRASES.fullUninstall }), (e) => e.code === 'LOCK_FAILED' || e.code === 'BACKUP_FAILED' || e.status === 500);
     assert.ok(fs.existsSync(path.join(d.volumeDir, 'secrets.json')));
     assert.ok(fs.existsSync(path.join(d.volumeDir, 'home/.cloudcli/auth.db')));
   } finally { fs.rmSync(d.tmp, { recursive: true, force: true }); }
 });
 
-test('reset-config backs up, resets config to defaults, preserves secrets/skills/workspaces', async () => {
+test('reset-config accepts asynchronously, backs up, resets config and preserves secrets/skills/workspaces', async () => {
   const d = setup();
   try {
     const secretsBefore = fs.readFileSync(path.join(d.volumeDir, 'secrets.json'), 'utf8');
     const mgr = d.make();
-    const res = await mgr.resetConfig({ confirm: m.CONFIRMATION_PHRASES.resetConfig });
-    assert.equal(res.ok, true);
+    const { result: res, job } = await acceptAndWait(mgr, (b) => mgr.resetConfig(b), { confirm: m.CONFIRMATION_PHRASES.resetConfig });
     assert.equal(res.secretsPreserved, true);
     assert.equal(res.stopped, true);
     assert.deepEqual(d.stopped, [true]);
@@ -121,10 +142,13 @@ test('reset-config backs up, resets config to defaults, preserves secrets/skills
     assert.ok(fs.existsSync(path.join(res.backup.path, 'data/secrets.json')));
     assert.ok(fs.existsSync(path.join(res.backup.path, 'manifest.json')));
     assert.ok(res.backup.restoreSteps.length >= 3);
-    const info = mgr.describe();
+    assert.equal(job.backupId, res.backup.id);
+    const info = await mgr.describe();
     assert.equal(info.backups.count, 1);
     assert.ok(info.operations.find((o) => o.id === 'reset-config').confirmPhrase);
     assert.ok(info.sharedDependencies);
+    assert.equal(info.allowed, true);
+    assert.equal(info.busy, null);
   } finally { fs.rmSync(d.tmp, { recursive: true, force: true }); }
 });
 
@@ -132,8 +156,7 @@ test('uninstall-runtime removes versions/current/agent-bin but preserves managed
   const d = setup();
   try {
     const mgr = d.make();
-    const res = await mgr.uninstallRuntime({ confirm: m.CONFIRMATION_PHRASES.uninstallRuntime });
-    assert.equal(res.ok, true);
+    const { result: res } = await acceptAndWait(mgr, (b) => mgr.uninstallRuntime(b), { confirm: m.CONFIRMATION_PHRASES.uninstallRuntime });
     assert.ok(!fs.existsSync(path.join(d.volumeDir, 'runtime/versions')));
     assert.ok(!fs.existsSync(path.join(d.volumeDir, 'runtime/agent-bin')));
     assert.ok(fs.existsSync(path.join(d.volumeDir, 'runtime/node/bin/node')));
@@ -150,15 +173,19 @@ test('reinstall-runtime reuses installer job and blocks concurrent operations', 
     let resolveJob;
     let startedCount = 0;
     const mgr = d.make({ startInstallJob: () => { startedCount += 1; return { jobId: 'install-1', promise: new Promise((r) => { resolveJob = r; }) }; } });
-    const res = await mgr.reinstallRuntime({ confirm: m.CONFIRMATION_PHRASES.reinstallRuntime });
-    assert.equal(res.accepted, true);
-    assert.equal(res.jobId, 'install-1');
-    assert.equal(startedCount, 1);
+    const accepted = await mgr.reinstallRuntime({ confirm: m.CONFIRMATION_PHRASES.reinstallRuntime });
+    assert.equal(accepted.accepted, true);
+    assert.ok(accepted.jobId);
     assert.equal(mgr.isBusy(), true);
     await assert.rejects(() => mgr.uninstallRuntime({ confirm: m.CONFIRMATION_PHRASES.uninstallRuntime }), (e) => e.status === 409 && e.code === 'MAINTENANCE_BUSY');
+    await waitFor(() => startedCount === 1);
     resolveJob();
     await mgr.waitForIdle();
+    const job = mgr.getJob(accepted.jobId);
+    assert.equal(job.state, 'succeeded');
+    assert.equal(job.result.installJobId, 'install-1');
     assert.equal(mgr.isBusy(), false);
+    assert.ok(fs.existsSync(job.result.backup.path));
   } finally { fs.rmSync(d.tmp, { recursive: true, force: true }); }
 });
 
@@ -181,7 +208,7 @@ test('full-uninstall wipes volume only, keeps bridge/external/sibling/symlink ta
     fs.writeFileSync(path.join(dep2, 'lib', 'x.js'), "process.env.LWT_VOLUME_CLOUDCLI || ''");
 
     const mgr = d.make();
-    const info = mgr.describe();
+    const info = await mgr.describe();
     const ids = info.sharedDependencies.dependents.map((x) => x.id);
     assert.ok(ids.includes('paseo'));
     assert.ok(ids.includes('web-vscode'));
@@ -191,8 +218,7 @@ test('full-uninstall wipes volume only, keeps bridge/external/sibling/symlink ta
       () => mgr.fullUninstall({ confirm: m.CONFIRMATION_PHRASES.fullUninstall }),
       (e) => e.status === 409 && e.code === 'DEPENDENTS_NOT_ACKNOWLEDGED'
     );
-    const res = await mgr.fullUninstall({ confirm: m.CONFIRMATION_PHRASES.fullUninstall, acknowledgeDependents: true });
-    assert.equal(res.ok, true);
+    const { result: res } = await acceptAndWait(mgr, (b) => mgr.fullUninstall(b), { confirm: m.CONFIRMATION_PHRASES.fullUninstall, acknowledgeDependents: true });
     assert.equal(res.bridgePreserved, true);
     assert.equal(fs.readdirSync(d.volumeDir).length, 0);
     assert.ok(fs.existsSync(d.volumeDir));
@@ -267,8 +293,9 @@ test('write gate blocks maintenance while a bridge write is active, and vice ver
     const gate = m.createWriteGate();
     const mgr = d.make({ writeGate: gate });
     const releaseWrite = gate.tryEnter('PUT /config', 'write');
-    assert.equal(mgr.describe().bridgeWriteBusy, true);
-    assert.equal(mgr.describe().allowed, false);
+    const infoBusy = await mgr.describe();
+    assert.equal(infoBusy.bridgeWriteBusy, true);
+    assert.equal(infoBusy.allowed, false);
     await assert.rejects(
       () => mgr.resetConfig({ confirm: m.CONFIRMATION_PHRASES.resetConfig }),
       (e) => e.status === 409 && e.code === 'MAINTENANCE_BUSY'
@@ -279,10 +306,117 @@ test('write gate blocks maintenance while a bridge write is active, and vice ver
     releaseWrite();
 
     const releaseMaint = gate.tryEnter('maintenance /maintenance/reset-config', 'maintenance');
-    const res = await mgr.resetConfig({ confirm: m.CONFIRMATION_PHRASES.resetConfig });
+    const accepted = await mgr.resetConfig({ confirm: m.CONFIRMATION_PHRASES.resetConfig });
+    assert.equal(accepted.accepted, true);
     releaseMaint();
-    assert.equal(res.ok, true);
+    await mgr.waitForIdle();
     assert.equal(gate.isBusy(), false);
+    assert.equal(mgr.getJob(accepted.jobId).state, 'succeeded');
+  } finally { fs.rmSync(d.tmp, { recursive: true, force: true }); }
+});
+
+test('all maintenance writes return accepted quickly and sync validation errors stay synchronous', async () => {
+  const d = setup();
+  try {
+    const mgr = d.make();
+    // Wrong confirmation phrases reject before any job or backup is created.
+    for (const [fn, body] of [
+      [mgr.resetConfig, { confirm: 'WRONG' }],
+      [mgr.uninstallRuntime, { confirm: 'WRONG' }],
+      [mgr.reinstallRuntime, { confirm: 'WRONG' }],
+      [mgr.fullUninstall, { confirm: 'WRONG' }]
+    ]) {
+      await assert.rejects(() => fn.call(mgr, body), (e) => e.status === 400 && e.code === 'CONFIRMATION_REQUIRED');
+    }
+    assert.equal(mgr.listJobs().length, 0);
+    assert.equal((await mgr.describe()).backups.count, 0);
+
+    // Manual backup and /maintenance/run also accept asynchronously.
+    const backup = await mgr.backupNow({ note: 'test' });
+    assert.equal(backup.accepted, true);
+    await mgr.waitForIdle();
+    assert.equal(mgr.getJob(backup.jobId).state, 'succeeded');
+
+    const run = await mgr.runOperation('reset-config', { confirm: m.CONFIRMATION_PHRASES.resetConfig });
+    assert.equal(run.accepted, true);
+    await mgr.waitForIdle();
+    assert.equal(mgr.getJob(run.jobId).state, 'succeeded');
+
+    // requestId idempotency reuses the completed job.
+    const first = await mgr.backupNow({ note: 'idem', requestId: 'req-1' });
+    await mgr.waitForIdle();
+    const second = await mgr.backupNow({ note: 'idem', requestId: 'req-1' });
+    assert.equal(second.jobId, first.jobId);
+    assert.equal((await mgr.describe()).backups.count, 3);
+  } finally { fs.rmSync(d.tmp, { recursive: true, force: true }); }
+});
+
+test('background failure records failed job, redacts secrets and releases locks', async () => {
+  const d = setup();
+  try {
+    const mgr = d.make({ backupRunner: async () => { throw new Error('disk full sk-test-secret-value'); } });
+    const accepted = await mgr.resetConfig({ confirm: m.CONFIRMATION_PHRASES.resetConfig });
+    assert.equal(accepted.accepted, true);
+    await mgr.waitForIdle();
+    const job = mgr.getJob(accepted.jobId);
+    assert.equal(job.state, 'failed');
+    assert.ok(!job.error.includes('sk-test-secret-value'), 'error must be redacted');
+    const info = await mgr.describe();
+    assert.equal(info.lastOperation.state, 'failed');
+    assert.equal(info.busy, null);
+    assert.equal(info.allowed, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(d.volumeDir, 'config.json'), 'utf8')).listenHost, '127.0.0.1');
+
+    // A later operation must succeed after the failed job released its lock.
+    const mgr2 = d.make();
+    const ok = await mgr2.backupNow({ note: 'after-failure' });
+    await mgr2.waitForIdle();
+    assert.equal(mgr2.getJob(ok.jobId).state, 'succeeded');
+  } finally { fs.rmSync(d.tmp, { recursive: true, force: true }); }
+});
+
+test('async backup yields to the event loop while copying', async () => {
+  const d = setup();
+  try {
+    // Create enough files that a synchronous copy would block noticeably.
+    for (let i = 0; i < 250; i += 1) {
+      fs.writeFileSync(path.join(d.volumeDir, 'workspaces/proj', `file-${i}.txt`), 'x'.repeat(2048));
+    }
+    const mgr = d.make();
+    let ticks = 0;
+    let running = true;
+    const tick = () => { if (!running) return; ticks += 1; setImmediate(tick); };
+    setImmediate(tick);
+    const accepted = await mgr.backupNow({ note: 'async' });
+    await mgr.waitForIdle();
+    running = false;
+    assert.equal(mgr.getJob(accepted.jobId).state, 'succeeded');
+    assert.ok(ticks > 0, 'event loop must keep turning during async backup');
+  } finally { fs.rmSync(d.tmp, { recursive: true, force: true }); }
+});
+
+test('diskStats is cached between polls and invalidated after mutations', async () => {
+  const d = setup();
+  try {
+    let scans = 0;
+    const scanner = async (volumeDir) => {
+      scans += 1;
+      return { path: volumeDir, exists: true, totalBytes: 42, totalFiles: 1, totalDirs: 0, totalSymlinks: 0, categories: [], entries: [] };
+    };
+    const mgr = d.make({ diskStatsScanner: scanner, diskStatsTtlMs: 60000 });
+    const first = await mgr.describe();
+    const second = await mgr.describe();
+    assert.equal(first.disk.totalBytes, 42);
+    assert.equal(second.disk.totalBytes, 42);
+    assert.equal(scans, 1, 'repeated polls within TTL must reuse cached disk stats');
+    const refreshed = await mgr.describe({ refresh: true });
+    assert.equal(refreshed.disk.totalBytes, 42);
+    assert.equal(scans, 2);
+    const accepted = await mgr.backupNow({ note: 'cache' });
+    await mgr.waitForIdle();
+    assert.equal(mgr.getJob(accepted.jobId).state, 'succeeded');
+    await mgr.describe();
+    assert.ok(scans >= 3, 'mutations must invalidate the disk stats cache');
   } finally { fs.rmSync(d.tmp, { recursive: true, force: true }); }
 });
 
