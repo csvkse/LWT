@@ -150,7 +150,16 @@
           "restart",
           "agent/run",
           "agent/capabilities",
-          "agent/session"
+          "agent/session",
+          "maintenance",
+          "maintenance/info",
+          "maintenance/backups",
+          "maintenance/backup",
+          "maintenance/uninstall-runtime",
+          "maintenance/reinstall-runtime",
+          "maintenance/reset-config",
+          "maintenance/full-uninstall",
+          "maintenance/run"
         ]
       }
     }

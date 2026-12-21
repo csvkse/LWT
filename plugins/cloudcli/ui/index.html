@@ -90,6 +90,48 @@
     a.link:hover { text-decoration: underline; }
     .secret-flag { font-size: 11px; color: var(--muted); }
     .secret-flag.set { color: var(--emerald); }
+    /* Maintenance, reset and uninstall */
+    .maint-subtitle { margin: 14px 0 7px; font-size: 11px; color: var(--cyan); letter-spacing: 0.6px; font-weight: 600; }
+    .notice { border-radius: 9px; padding: 9px 11px; font-size: 11.5px; line-height: 1.6; margin: 9px 0; border: 1px solid var(--border); background: rgba(56,189,248,0.08); }
+    .notice.warn { border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.08); color: #fde68a; }
+    .notice.err { border-color: rgba(244,63,94,0.45); background: rgba(244,63,94,0.08); color: #fecdd3; }
+    .notice.ok { border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.08); color: #a7f3d0; }
+    .maint-list { display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; line-height: 1.55; }
+    .maint-item { border: 1px solid rgba(148,163,184,0.16); border-radius: 8px; padding: 7px 9px; background: #0a1220; word-break: break-word; }
+    .maint-item strong { color: var(--text); font-weight: 600; }
+    .maint-item .muted { color: var(--muted); }
+    .maint-item .path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: #9fb3c8; }
+    .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; border: 1px solid var(--border); margin-left: 4px; }
+    .badge.bundled { color: #a7f3d0; border-color: rgba(16,185,129,0.45); }
+    .badge.global { color: #bae6fd; border-color: rgba(56,189,248,0.45); }
+    .badge.none { color: var(--muted); }
+    .badge.warn { color: #fde68a; border-color: rgba(245,158,11,0.45); }
+    .table-wrap { overflow-x: auto; border: 1px solid rgba(148,163,184,0.16); border-radius: 8px; }
+    .maint-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    .maint-table th, .maint-table td { padding: 6px 9px; text-align: left; border-bottom: 1px solid rgba(148,163,184,0.12); }
+    .maint-table th { color: var(--muted); font-weight: 500; background: rgba(148,163,184,0.06); }
+    .maint-table tr:last-child td { border-bottom: 0; }
+    .maint-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .maint-op { border: 1px solid rgba(148,163,184,0.18); border-radius: 9px; padding: 10px 11px; background: #0a1220; display: flex; flex-direction: column; gap: 6px; }
+    .maint-op p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+    .maint-op .op-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .maint-restore ol { margin: 6px 0 0; padding-left: 20px; color: var(--muted); font-size: 11.5px; line-height: 1.65; }
+    .maint-restore li { margin-bottom: 3px; word-break: break-word; }
+    dialog.maint-dialog {
+      width: min(620px, calc(100vw - 28px)); max-height: calc(100vh - 40px); overflow-y: auto;
+      border: 1px solid rgba(244,63,94,0.45); border-radius: 14px; padding: 0;
+      background: var(--panel); color: var(--text); box-shadow: 0 24px 80px rgba(0,0,0,0.6);
+    }
+    dialog.maint-dialog::backdrop { background: rgba(2, 6, 14, 0.72); backdrop-filter: blur(2px); }
+    .dialog-body { padding: 16px 18px; }
+    .dialog-body h3 { margin: 0 0 8px; font-size: 15px; }
+    .dialog-body p { margin: 0 0 8px; color: var(--muted); font-size: 12px; line-height: 1.65; }
+    .dialog-body ul { margin: 4px 0 10px; padding-left: 18px; font-size: 11.5px; line-height: 1.65; }
+    .dialog-body code { background: rgba(244,63,94,0.14); color: #fecdd3; padding: 2px 6px; border-radius: 5px; word-break: break-all; }
+    .dialog-check { display: flex; align-items: flex-start; gap: 8px; margin: 9px 0; color: var(--text); font-size: 12px; line-height: 1.55; }
+    .dialog-check input { width: auto; margin-top: 2px; flex: 0 0 auto; }
+    .dialog-risk { border: 1px solid rgba(245,158,11,0.4); background: rgba(245,158,11,0.07); border-radius: 9px; padding: 9px 11px; margin: 10px 0; font-size: 11.5px; line-height: 1.65; color: #fde68a; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
   </style>
 </head>
 <body>
@@ -145,6 +187,79 @@
       <div class="card">
         <h2>CloudCLI 日志</h2>
         <pre class="log" id="cloudcli-log">（暂无日志）</pre>
+      </div>
+
+      <div class="card" id="maintenance-card">
+        <h2>维护、重置与卸载</h2>
+        <div class="hint">
+          每次破坏性操作前会自动在整个数据卷之外创建并校验完整备份；<strong>备份会额外占用约等于当前卷大小的磁盘空间，且包含账号与密钥等敏感数据</strong>。
+          操作会先停止 CloudCLI 子进程，正在运行的工作台/Agent 会话会被中断；完全卸载还会影响读取本卷的共享插件。
+        </div>
+        <div class="notice warn" id="maint-busy" hidden></div>
+        <div class="notice ok" id="maint-result" hidden></div>
+        <dl class="kv">
+          <dt>数据卷</dt><dd id="maint-volume">—</dd>
+          <dt>备份目录</dt><dd id="maint-backup-root">—</dd>
+          <dt>卷占用</dt><dd id="maint-disk-total">—</dd>
+          <dt>最近一次操作</dt><dd id="maint-last-op">—</dd>
+        </dl>
+
+        <div class="maint-subtitle">磁盘占用明细</div>
+        <div class="table-wrap">
+          <table class="maint-table">
+            <thead><tr><th>类别</th><th class="num">大小</th><th class="num">文件数</th></tr></thead>
+            <tbody id="maint-disk-rows"><tr><td colspan="3">加载中…</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="maint-subtitle">Agent 安装来源（内置 vs 全局）</div>
+        <div id="maint-sources" class="maint-list"><div class="maint-item muted">加载中…</div></div>
+
+        <div class="maint-subtitle">共享依赖检测</div>
+        <div id="maint-dependents" class="maint-list"><div class="maint-item muted">加载中…</div></div>
+
+        <div class="maint-subtitle">外部路径（受保护，不会被删除）</div>
+        <div id="maint-external" class="maint-list"><div class="maint-item muted">加载中…</div></div>
+
+        <div class="maint-subtitle">四种维护操作</div>
+        <div class="maint-ops" id="maint-ops" style="display:flex;flex-direction:column;gap:8px">
+          <div class="maint-op">
+            <div class="op-actions">
+              <button class="danger" data-maint-op="uninstall-runtime" id="btn-maint-uninstall-runtime">仅卸载运行时</button>
+              <span class="hint" style="margin:0">保留配置、密钥、账号、Skills/扩展、历史与工作区</span>
+            </div>
+            <p>停止 CloudCLI 并自动备份后，仅删除运行时版本树、current 链接、私有 Agent shim 与缓存；保留托管 Node。</p>
+          </div>
+          <div class="maint-op">
+            <div class="op-actions">
+              <button class="primary" data-maint-op="reinstall-runtime" id="btn-maint-reinstall-runtime">重新安装运行时</button>
+              <span class="hint" style="margin:0">复用现有安装管线，保留全部用户数据</span>
+            </div>
+            <p>停止 CloudCLI 并自动备份后，复用现有安装任务重新安装运行时；账号、密钥、Skills/扩展、历史与工作区保持不变。</p>
+          </div>
+          <div class="maint-op">
+            <div class="op-actions">
+              <button class="danger" data-maint-op="reset-config" id="btn-maint-reset-config">重置插件配置（保留账号密钥）</button>
+              <span class="hint" style="margin:0">仅重置 config.json 为默认值</span>
+            </div>
+            <p>停止 CloudCLI 并自动备份后，仅删除并重写 config.json；secrets.json、账号库、Agent 密钥、Skills/扩展、历史与工作区全部保留。</p>
+          </div>
+          <div class="maint-op">
+            <div class="op-actions">
+              <button class="danger" data-maint-op="full-uninstall" id="btn-maint-full-uninstall">完全卸载本卷全部应用数据</button>
+              <span class="badge warn">高风险</span>
+            </div>
+            <p>停止 CloudCLI 并自动备份后，清空本卷全部应用数据（含 config.json、secrets.json、runtime、home/、workspaces/）。LWT 桥接保留用于后续管理；完成后请再到 LWT 插件中心卸载 CloudCLI 外壳插件。不会删除其他插件、共享库、全局 Agent 入口或卷外路径。</p>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btn-maint-refresh">↻ 刷新维护信息</button>
+          <button id="btn-maint-backup">🛡 立即创建安全备份</button>
+        </div>
+
+        <div class="maint-subtitle">备份与恢复</div>
+        <div id="maint-backups" class="maint-list"><div class="maint-item muted">加载中…</div></div>
+        <div class="maint-restore" id="maint-restore"></div>
       </div>
     </section>
 
@@ -275,6 +390,43 @@
     </section>
   </main>
 </div>
+<dialog id="maint-dialog" class="maint-dialog" aria-labelledby="maint-dialog-title">
+  <form id="maint-confirm-form" class="dialog-body" novalidate>
+    <h3 id="maint-dialog-title">确认维护操作</h3>
+    <p id="maint-dialog-desc"></p>
+    <div class="dialog-risk">
+      <strong>操作前请确认：</strong><br />
+      • 系统会先自动创建并校验一份位于数据卷之外的完整备份；<strong>备份会额外占用磁盘空间（约等于当前卷占用）且包含账号/密钥等敏感数据</strong>，请勿上传到公共位置，并按需保留或归档。<br />
+      • 操作会先停止 CloudCLI 子进程；<strong>正在运行的 CloudCLI 工作台、Agent 任务与终端会话会被中断</strong>，如当前会话由 CloudCLI/Paseo 启动，请改用 LWT 终端或跨节点操作。<br />
+      • 若备份创建或校验失败，操作会立即中止，不会修改任何数据。<br />
+      • 仅能删除本插件数据卷内部路径，拒绝路径穿越与跨挂载点删除；软链接仅解除链接不跟随，卷外路径、共享运行库、其他插件数据卷与全局 Agent 入口均受保护。
+    </div>
+    <p><strong>将删除：</strong></p>
+    <ul id="maint-dialog-deletes"></ul>
+    <p><strong>将保留：</strong></p>
+    <ul id="maint-dialog-preserves"></ul>
+    <div id="maint-dialog-dependents" hidden>
+      <div class="notice warn" id="maint-dialog-dependents-note"></div>
+      <div id="maint-dialog-dependents-list" class="maint-list"></div>
+      <label class="dialog-check">
+        <input type="checkbox" id="maint-ack-dependents" />
+        <span>我已知晓完全卸载会清空上述共享插件读取的 CloudCLI 数据卷（配置/Skills/凭据兜底），可能导致其功能退化。</span>
+      </label>
+    </div>
+    <p>请输入精确确认短语以继续：<br /><code id="maint-phrase"></code></p>
+    <input id="maint-confirm-input" type="text" autocomplete="off" spellcheck="false" placeholder="逐字输入上方确认短语" aria-label="确认短语" />
+    <label class="dialog-check">
+      <input type="checkbox" id="maint-ack-risk" />
+      <span>我已知晓：本操作将停止 CloudCLI 子进程并可能中断当前会话，已了解备份占用空间、敏感数据与外部共享影响，并已自行确认风险。</span>
+    </label>
+    <div class="notice err" id="maint-dialog-error" hidden></div>
+    <div class="dialog-actions">
+      <button type="button" id="maint-confirm-cancel">取消</button>
+      <button type="submit" id="maint-confirm-submit" class="danger" disabled>确认执行</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="toast" id="toast"></div>
 
 <script type="module">
@@ -282,6 +434,16 @@ const API_BASE = `${location.origin}/plugins/cloudcli/_control`;
 const token = new URLSearchParams(location.search).get('token') || '';
 let pollTimer = null;
 let installPoll = null;
+let maintenancePoll = null;
+let maintenanceInfo = null;
+let pendingOperation = null;
+
+const MAINTENANCE_OPERATIONS = [
+  { id: 'uninstall-runtime', path: '/maintenance/uninstall-runtime', label: '仅卸载运行时', confirmPhrase: 'UNINSTALL CLOUDCLI RUNTIME' },
+  { id: 'reinstall-runtime', path: '/maintenance/reinstall-runtime', label: '重新安装运行时', confirmPhrase: 'REINSTALL CLOUDCLI RUNTIME' },
+  { id: 'reset-config', path: '/maintenance/reset-config', label: '重置插件配置（保留账号密钥）', confirmPhrase: 'RESET CLOUDCLI PLUGIN CONFIG' },
+  { id: 'full-uninstall', path: '/maintenance/full-uninstall', label: '完全卸载本卷全部应用数据', confirmPhrase: 'DELETE ALL CLOUDCLI DATA' }
+];
 
 const $ = (id) => document.getElementById(id);
 const toastEl = $('toast');
@@ -531,6 +693,7 @@ function startInstallPoll() {
         clearInterval(installPoll);
         installPoll = null;
         refresh();
+        loadMaintenance({ silent: true });
       }
     } catch {
       clearInterval(installPoll);
@@ -600,7 +763,7 @@ async function runAgent() {
   }
 }
 
-$('btn-refresh').onclick = refresh;
+$('btn-refresh').onclick = () => { refresh(); loadMaintenance({ silent: true }); };
 $('btn-reload').onclick = loadConfig;
 $('btn-save').onclick = saveConfig;
 $('btn-install').onclick = startInstall;
@@ -626,9 +789,395 @@ window.addEventListener('message', (event) => {
   }
 });
 
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function clearNode(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function maintOpLabel(id) {
+  const op = (maintenanceInfo && maintenanceInfo.operations || []).find((o) => o.id === id)
+    || MAINTENANCE_OPERATIONS.find((o) => o.id === id);
+  return op ? op.label : id;
+}
+
+function resolveMaintOperation(id) {
+  const fromApi = maintenanceInfo && Array.isArray(maintenanceInfo.operations)
+    ? maintenanceInfo.operations.find((o) => o.id === id)
+    : null;
+  const fallback = MAINTENANCE_OPERATIONS.find((o) => o.id === id) || {};
+  return { ...fallback, ...(fromApi || {}) };
+}
+
+function renderMaintList(container, items, emptyText, renderItem) {
+  clearNode(container);
+  if (!items || !items.length) {
+    container.appendChild(el('div', 'maint-item muted', emptyText));
+    return;
+  }
+  for (const item of items) container.appendChild(renderItem(item));
+}
+
+function sourceLabel(source) {
+  if (source === 'bundled') return '内置（CloudCLI 运行时自带）';
+  if (source === 'global') return '全局入口';
+  return '未安装';
+}
+
+function sourceBadgeClass(source) {
+  if (source === 'bundled') return 'badge bundled';
+  if (source === 'global') return 'badge global';
+  return 'badge none';
+}
+
+function ownerText(owner) {
+  if (owner === 'agents-hub') return 'agents-hub 管理';
+  if (owner === 'cloudcli-legacy') return 'CloudCLI 旧版遗留';
+  if (owner === 'symlink') return '符号链接';
+  return '外部/未知来源';
+}
+
+function renderMaintenance(info) {
+  maintenanceInfo = info || {};
+  const data = maintenanceInfo;
+
+  const busy = Boolean(data.busy || data.reinstallInBackground || data.allowed === false);
+  const busyEl = $('maint-busy');
+  if (data.busy) {
+    busyEl.hidden = false;
+    busyEl.textContent = `正在执行维护操作：${maintOpLabel(data.busy.operation)}（开始于 ${data.busy.startedAt || '未知时间'}）。操作完成前请勿重复提交。`;
+  } else if (data.reinstallInBackground) {
+    busyEl.hidden = false;
+    busyEl.textContent = '运行时重新安装任务正在后台执行，请等待完成；账号、密钥、Skills/扩展、历史与工作区均已自动备份并保留。';
+  } else if (data.allowed === false) {
+    busyEl.hidden = false;
+    busyEl.textContent = '当前有维护任务占用锁，暂时无法提交新的操作。';
+  } else {
+    busyEl.hidden = true;
+  }
+
+  $('maint-volume').textContent = data.volume ? `${data.volume.dir}${data.volume.exists ? '' : '（不存在）'}` : '—';
+  $('maint-backup-root').textContent = data.backupRoot || '—';
+
+  const disk = data.disk || {};
+  $('maint-disk-total').textContent = disk.exists
+    ? `${fmtBytes(disk.totalBytes)} · ${disk.totalFiles || 0} 个文件（每次备份约额外占用同等空间）`
+    : '数据卷不存在';
+
+  const last = data.lastOperation;
+  $('maint-last-op').textContent = last
+    ? `${maintOpLabel(last.operation)} · ${last.state || '未知'}${last.finishedAt ? ` · ${last.finishedAt}` : ''}${last.error ? ` · ${last.error}` : ''}${last.backupId ? ` · 备份 ${last.backupId}` : ''}`
+    : '本会话尚未执行维护操作';
+
+  const diskBody = $('maint-disk-rows');
+  clearNode(diskBody);
+  const categories = Array.isArray(disk.categories) ? disk.categories : [];
+  if (!categories.length) {
+    const tr = el('tr');
+    const td = el('td', '', disk.exists ? '暂无分类数据' : '数据卷不存在');
+    td.colSpan = 3;
+    tr.appendChild(td);
+    diskBody.appendChild(tr);
+  } else {
+    for (const cat of categories) {
+      const tr = el('tr');
+      tr.appendChild(el('td', '', `${cat.label}${cat.exists === false ? '（不存在）' : ''}`));
+      tr.appendChild(el('td', 'num', fmtBytes(cat.bytes)));
+      tr.appendChild(el('td', 'num', String(cat.files || 0)));
+      diskBody.appendChild(tr);
+    }
+  }
+
+  const sourcesEl = $('maint-sources');
+  clearNode(sourcesEl);
+  const sources = data.installSources;
+  if (!sources || sources.error) {
+    sourcesEl.appendChild(el('div', 'maint-item muted', `安装来源检测失败：${(sources && sources.error) || '未知错误'}`));
+  } else {
+    const rt = sources.runtime || {};
+    const runtimeItem = el('div', 'maint-item');
+    runtimeItem.appendChild(el('strong', '', '运行时概览'));
+    const node = rt.node || {};
+    runtimeItem.appendChild(el('div', 'muted', `CloudCLI 版本 ${rt.cloudcliVersion || '未安装'} · Node ${node.available ? `${node.version || ''}（${node.managed ? '托管' : '系统'}）` : '不可用'}`));
+    sourcesEl.appendChild(runtimeItem);
+    for (const agent of sources.agents || []) {
+      const item = el('div', 'maint-item');
+      const head = el('div');
+      head.appendChild(el('strong', '', `${agent.label || agent.id}（${agent.id}）`));
+      head.appendChild(el('span', sourceBadgeClass(agent.activeSource), `当前生效：${sourceLabel(agent.activeSource)}`));
+      item.appendChild(head);
+      const bundled = agent.bundled || {};
+      const bundledText = bundled.installed
+        ? `内置：可用（${bundled.path || ''} · ${fmtBytes(bundled.sizeBytes)}）`
+        : bundled.state === 'broken'
+          ? '内置：二进制损坏（已截断，可在上方「校验并修复 Agent」修复）'
+          : '内置：未安装';
+      item.appendChild(el('div', 'muted', bundledText));
+      const global = agent.global || {};
+      if (global.found && global.primary) {
+        item.appendChild(el('div', 'muted', `全局：${global.primary.path}（${ownerText(global.primary.owner)}）`));
+      } else {
+        item.appendChild(el('div', 'muted', '全局：未检测到全局入口'));
+      }
+      if (agent.privateShim && agent.privateShim.exists) {
+        item.appendChild(el('div', 'muted', `私有 shim：${agent.privateShim.path}（仅注入 CloudCLI 子进程）`));
+      }
+      sourcesEl.appendChild(item);
+    }
+    const gm = sources.globalManagement;
+    if (gm) {
+      const item = el('div', 'maint-item');
+      item.appendChild(el('strong', '', '全局 Agent 入口管理'));
+      item.appendChild(el('div', 'muted', gm.note || '全局 claude / codex 入口由 agents-hub 单一管理。'));
+      if (gm.installed) {
+        item.appendChild(el('div', 'muted', '检测到 agents-hub 插件：如需安装、切换或修复全局 Agent，请前往插件中心 → Agent 配置中心；本页仅展示来源，不会修改或删除全局入口。'));
+      }
+      sourcesEl.appendChild(item);
+    }
+  }
+
+  const shared = data.sharedDependencies || {};
+  renderMaintList($('maint-dependents'), shared.dependents || [], '未检测到其他插件声明或引用 CloudCLI 数据卷。', (dep) => {
+    const item = el('div', 'maint-item');
+    const head = el('div');
+    head.appendChild(el('strong', '', `${dep.name || dep.id}（${dep.id}）`));
+    head.appendChild(el('span', 'badge warn', '依赖 CloudCLI 数据卷'));
+    item.appendChild(head);
+    item.appendChild(el('div', 'muted', `依据：${(dep.reasons || []).join('、') || '未知'}${dep.version ? ` · 版本 ${dep.version}` : ''}`));
+    if (dep.impact) item.appendChild(el('div', 'muted', dep.impact));
+    return item;
+  });
+
+  renderMaintList($('maint-external'), data.externalPaths || [], '未配置数据卷之外的外部路径。', (ext) => {
+    const item = el('div', 'maint-item');
+    const head = el('div');
+    head.appendChild(el('strong', '', ext.key || '外部路径'));
+    head.appendChild(el('span', 'badge bundled', '受保护'));
+    item.appendChild(head);
+    item.appendChild(el('div', 'path', ext.path || ''));
+    item.appendChild(el('div', 'muted', ext.note || '所有维护/卸载操作都不会删除该路径。'));
+    return item;
+  });
+
+  const backups = data.backups || {};
+  renderMaintList($('maint-backups'), backups.items || [], '尚未创建备份；每次破坏性操作前会自动创建并校验。', (bk) => {
+    const item = el('div', 'maint-item');
+    const head = el('div');
+    head.appendChild(el('strong', '', bk.id || '未知备份'));
+    head.appendChild(el('span', bk.containsSecrets === false ? 'badge' : 'badge warn', bk.containsSecrets === false ? '无敏感数据标记' : '包含敏感数据'));
+    item.appendChild(head);
+    item.appendChild(el('div', 'muted', `操作：${bk.operation || 'unknown'} · 时间：${bk.createdAt || '未知'} · 大小：${fmtBytes(bk.totalBytes)} · 文件：${bk.fileCount || 0}`));
+    item.appendChild(el('div', 'path', bk.path || ''));
+    return item;
+  });
+
+  const restoreEl = $('maint-restore');
+  clearNode(restoreEl);
+  const restore = data.restore || {};
+  if (Array.isArray(restore.instructions) && restore.instructions.length) {
+    restoreEl.appendChild(el('div', 'maint-subtitle', '恢复说明'));
+    const ol = el('ol');
+    for (const step of restore.instructions) ol.appendChild(el('li', '', step));
+    restoreEl.appendChild(ol);
+    if (restore.note) restoreEl.appendChild(el('p', 'hint', restore.note));
+  }
+
+  const opsDisabled = !data.allowed || Boolean(data.busy) || Boolean(data.reinstallInBackground);
+  document.querySelectorAll('[data-maint-op]').forEach((btn) => { btn.disabled = opsDisabled; });
+  $('btn-maint-backup').disabled = opsDisabled;
+}
+
+function renderMaintResult(res) {
+  const box = $('maint-result');
+  if (!res) { box.hidden = true; return; }
+  const lines = [];
+  if (res.message) lines.push(res.message);
+  if (res.operation === 'reinstall-runtime' && res.jobId) lines.push(`安装任务 ID：${res.jobId}（进度见上方运行时面板）。`);
+  if (Array.isArray(res.nextSteps)) lines.push(...res.nextSteps.map((s, i) => `${i + 1}. ${s}`));
+  if (res.backup && res.backup.id) lines.push(`已自动创建安全备份：${res.backup.id}（${fmtBytes(res.backup.totalBytes)}，位于 ${res.backup.path}；包含敏感数据，请妥善保管）。`);
+  if (!lines.length) lines.push('操作已完成。');
+  box.hidden = false;
+  box.textContent = lines.join(' ');
+}
+
+async function loadMaintenance(opts = {}) {
+  try {
+    const info = await api('/maintenance');
+    renderMaintenance(info);
+    if (info && (info.busy || info.reinstallInBackground)) startMaintenancePoll();
+  } catch (err) {
+    if (!opts.silent) toast(`载入维护信息失败：${err.message}`, 'err');
+  }
+}
+
+function startMaintenancePoll() {
+  if (maintenancePoll) return;
+  maintenancePoll = setInterval(async () => {
+    try {
+      const info = await api('/maintenance');
+      renderMaintenance(info);
+      const job = await api('/install').catch(() => null);
+      if (job && job.state && job.state !== 'idle') renderInstall(job);
+      if (!info.busy && !info.reinstallInBackground) {
+        clearInterval(maintenancePoll);
+        maintenancePoll = null;
+        refresh();
+        loadMaintenance({ silent: true });
+      }
+    } catch {
+      /* keep polling; bridge may be briefly busy */
+    }
+  }, 2000);
+}
+
+function updateMaintConfirmState() {
+  const op = pendingOperation;
+  const phrase = op ? (op.confirmPhrase || '') : '';
+  const typedOk = Boolean(phrase) && $('maint-confirm-input').value === phrase;
+  const riskOk = $('maint-ack-risk').checked;
+  const depVisible = !$('maint-dialog-dependents').hidden;
+  const depOk = !depVisible || $('maint-ack-dependents').checked;
+  $('maint-confirm-submit').disabled = !(typedOk && riskOk && depOk);
+}
+
+function fillMaintList(id, items) {
+  const list = $(id);
+  clearNode(list);
+  for (const text of items || []) list.appendChild(el('li', '', text));
+}
+
+function openMaintDialog(opId) {
+  if (!maintenanceInfo || maintenanceInfo.allowed === false || maintenanceInfo.busy || maintenanceInfo.reinstallInBackground) {
+    toast('当前有维护任务进行中，请等待完成后再操作', 'err');
+    return;
+  }
+  const op = resolveMaintOperation(opId);
+  if (!op || !op.id) return toast('未知的维护操作', 'err');
+  pendingOperation = op;
+  $('maint-result').hidden = true;
+  $('maint-dialog-title').textContent = `确认：${op.label || op.id}`;
+  $('maint-dialog-desc').textContent = op.description || '';
+  fillMaintList('maint-dialog-deletes', op.deletes || []);
+  fillMaintList('maint-dialog-preserves', op.preserves || []);
+  $('maint-phrase').textContent = op.confirmPhrase || '';
+
+  const deps = (maintenanceInfo.sharedDependencies && maintenanceInfo.sharedDependencies.dependents) || [];
+  const showDeps = op.id === 'full-uninstall' && deps.length > 0;
+  $('maint-dialog-dependents').hidden = !showDeps;
+  $('maint-ack-dependents').checked = false;
+  if (showDeps) {
+    $('maint-dialog-dependents-note').textContent = `检测到 ${deps.length} 个共享依赖 CloudCLI 数据卷的插件；完全卸载后其配置/Skills/凭据兜底可能失效或功能退化（不会删除这些插件本身）：`;
+    const depList = $('maint-dialog-dependents-list');
+    clearNode(depList);
+    for (const dep of deps) {
+      depList.appendChild(el('div', 'maint-item', `${dep.name || dep.id}（${dep.id}）：${(dep.reasons || []).join('、') || '依赖数据卷'}`));
+    }
+  }
+
+  $('maint-confirm-input').value = '';
+  $('maint-ack-risk').checked = false;
+  $('maint-dialog-error').hidden = true;
+  $('maint-confirm-submit').textContent = '确认执行';
+  updateMaintConfirmState();
+  const dialog = $('maint-dialog');
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+  $('maint-confirm-input').focus();
+}
+
+function closeMaintDialog() {
+  pendingOperation = null;
+  const dialog = $('maint-dialog');
+  if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+  else dialog.removeAttribute('open');
+}
+
+function showMaintDialogError(message) {
+  const box = $('maint-dialog-error');
+  box.hidden = false;
+  box.textContent = message || '操作失败';
+}
+
+async function submitMaintOperation() {
+  const op = pendingOperation;
+  if (!op || $('maint-confirm-submit').disabled) return;
+  const body = { confirm: $('maint-confirm-input').value };
+  if (!$('maint-dialog-dependents').hidden && $('maint-ack-dependents').checked) {
+    body.acknowledgeDependents = true;
+  }
+  const submit = $('maint-confirm-submit');
+  submit.disabled = true;
+  submit.textContent = '执行中…';
+  $('maint-dialog-error').hidden = true;
+  try {
+    const res = await api(op.path || `/maintenance/${op.id}`, { method: 'POST', body });
+    closeMaintDialog();
+    renderMaintResult(res);
+    toast(res.message || '维护操作已提交', 'ok');
+    if (res.operation === 'reset-config') {
+      await loadConfig();
+    }
+    if (res.jobId) startInstallPoll();
+    startMaintenancePoll();
+    await refresh();
+    await loadMaintenance({ silent: true });
+  } catch (err) {
+    showMaintDialogError(`操作失败：${err.message}`);
+    if (err.status === 409) startMaintenancePoll();
+    submit.textContent = '确认执行';
+    updateMaintConfirmState();
+  }
+}
+
+async function backupNow() {
+  const btn = $('btn-maint-backup');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const res = await api('/maintenance/backup', { method: 'POST', body: { note: 'ui' } });
+    const bk = res && res.backup;
+    const msg = bk
+      ? `安全备份已创建：${bk.id}（${fmtBytes(bk.totalBytes)}，${bk.path}）。备份会额外占用磁盘空间且包含敏感数据，请妥善保管。`
+      : '安全备份已创建';
+    renderMaintResult({ message: msg, backup: bk });
+    toast('安全备份已创建', 'ok');
+    await loadMaintenance({ silent: true });
+  } catch (err) {
+    toast(`备份失败：${err.message}`, 'err');
+  } finally {
+    if (maintenanceInfo) renderMaintenance(maintenanceInfo);
+    else loadMaintenance({ silent: true });
+  }
+}
+
+$('btn-maint-refresh').onclick = () => loadMaintenance();
+$('btn-maint-backup').onclick = backupNow;
+$('maint-ops').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-maint-op]');
+  if (!btn || btn.disabled) return;
+  openMaintDialog(btn.dataset.maintOp);
+});
+$('maint-confirm-input').addEventListener('input', updateMaintConfirmState);
+$('maint-ack-risk').addEventListener('change', updateMaintConfirmState);
+$('maint-ack-dependents').addEventListener('change', updateMaintConfirmState);
+$('maint-confirm-cancel').onclick = closeMaintDialog;
+$('maint-confirm-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  submitMaintOperation();
+});
+$('maint-dialog').addEventListener('close', () => {
+  pendingOperation = null;
+});
+
 (async function init() {
   await refresh();
   await loadConfig();
+  await loadMaintenance({ silent: true });
   const job = await api('/install').catch(() => null);
   if (job && (job.state === 'running' || job.state === 'queued')) startInstallPoll();
   pollTimer = setInterval(refresh, 5000);

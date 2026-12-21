@@ -32,6 +32,7 @@ const { CloudcliSupervisor } = require('./cloudcli');
 const { CloudcliApi } = require('./agent-api');
 const { createWebProxy, isWebPath, MOUNT } = require('./web-proxy');
 const { resolveLib } = require('./runtime-lib');
+const { createMaintenanceManager, createWriteGate } = require('./maintenance');
 
 const serverLib = resolveLib('server');
 
@@ -162,6 +163,151 @@ function describeAgents(config, nodeBin) {
   return value;
 }
 
+/** Start a CloudCLI runtime install job; shared by /install and maintenance reinstall. */
+function startInstall() {
+  if (jobs.active) {
+    return { status: 409, error: 'an install job is already running', jobId: jobs.active };
+  }
+  if (!runtime.resolveNode().bin) {
+    return { status: 409, error: 'no Node.js runtime available; restart the plugin to provision it' };
+  }
+  const job = jobs.create('install');
+  jobs.active = job.id;
+  const promise = installCloudcli(jobs, job.id)
+    .then(() => {
+      // The version tree changed: drop the shared runtime's cached resolution
+      // and the agent probe cache so /status reports the new install.
+      runtime.invalidateCache?.();
+      invalidateAgentCache();
+      const config = configStore.loadConfig();
+      // The bridge's boot-time auto-start ran before this version existed.
+      if (config.autoStartCloudcli) {
+        supervisor.start().catch((err) => {
+          console.log(`[cloudcli-bridge] post-install auto-start failed: ${err && err.message}`);
+        });
+      }
+    })
+    .catch((err) => {
+      jobs.update(job.id, {
+        state: 'failed',
+        step: 'failed',
+        error: String(err && err.message),
+        finishedAt: new Date().toISOString()
+      });
+      jobs.log(job.id, `[error] ${err && err.message}`);
+    })
+    .finally(() => { jobs.active = null; });
+  return { jobId: job.id, job, promise };
+}
+
+/**
+ * Serialises mutating bridge routes against maintenance operations. Entered
+ * synchronously before handlers await `readBody`, so a request that is still
+ * uploading its body already blocks the other side.
+ */
+const writeGate = createWriteGate();
+
+const maintenance = createMaintenanceManager({
+  volumeDir: configStore.VOLUME_DIR,
+  configStore,
+  runtime,
+  agents,
+  supervisor,
+  jobs,
+  startInstallJob: () => startInstall(),
+  writeGate,
+  invalidate: () => {
+    runtime.invalidateCache?.();
+    invalidateAgentCache();
+  },
+  pluginsRoot: process.env.CLOUDCLI_PLUGINS_ROOT || undefined,
+  homeDir: process.env.HOME || '/root',
+  env: process.env
+});
+
+function sendMaintenanceError(res, err) {
+  const status = (err && err.status) || 500;
+  json(res, status, {
+    ok: false,
+    error: err && err.message ? err.message : 'maintenance operation failed',
+    code: err && err.code ? err.code : undefined,
+    details: err && err.details ? err.details : undefined
+  });
+}
+
+function writeBusyResponse(res, err) {
+  const details = err && err.details ? err.details : null;
+  json(res, (err && err.status) || 409, {
+    ok: false,
+    error: (err && err.message) || 'another write operation is in progress',
+    code: (err && err.code) || 'WRITE_BUSY',
+    details: details || undefined
+  });
+}
+
+/**
+ * Wrap a mutating bridge route with bidirectional exclusion:
+ *   - rejects while a maintenance operation (or background reinstall) runs
+ *   - reserves the write gate synchronously, before any await such as readBody
+ */
+function guardWrite(operation, handler) {
+  return async (req, res) => {
+    if (maintenance.isBusy()) {
+      return json(res, 409, { ok: false, error: 'a maintenance operation is in progress', code: 'MAINTENANCE_BUSY' });
+    }
+    let release;
+    try {
+      release = writeGate.tryEnter(operation, 'write');
+    } catch (err) {
+      return writeBusyResponse(res, err);
+    }
+    try {
+      // Re-check after acquiring the gate: a maintenance operation started by
+      // another path may have become active between the first check and here.
+      if (maintenance.isBusy()) {
+        return json(res, 409, { ok: false, error: 'a maintenance operation is in progress', code: 'MAINTENANCE_BUSY' });
+      }
+      return await handler(req, res);
+    } finally {
+      release();
+    }
+  };
+}
+
+function maintenanceRoute(handler, accepted) {
+  return async (req, res) => {
+    if (req.method !== 'POST') {
+      try {
+        const result = await handler({});
+        return json(res, 200, result);
+      } catch (err) {
+        return sendMaintenanceError(res, err);
+      }
+    }
+    if (maintenance.isBusy()) {
+      return json(res, 409, { ok: false, error: 'another maintenance operation is already running', code: 'MAINTENANCE_BUSY' });
+    }
+    let release;
+    try {
+      release = writeGate.tryEnter(`maintenance ${req.url}`, 'maintenance');
+    } catch (err) {
+      return sendMaintenanceError(res, err);
+    }
+    try {
+      if (maintenance.isBusy()) {
+        return json(res, 409, { ok: false, error: 'another maintenance operation is already running', code: 'MAINTENANCE_BUSY' });
+      }
+      const body = await readBody(req, MAX_BODY_BYTES);
+      const result = await handler(body || {});
+      json(res, accepted && result && result.accepted ? 202 : 200, result);
+    } catch (err) {
+      sendMaintenanceError(res, err);
+    } finally {
+      release();
+    }
+  };
+}
+
 const routes = {
   'GET /health': (_req, res) => json(res, 200, {
     ok: true,
@@ -178,7 +324,7 @@ const routes = {
     json(res, 200, { ok: true, ...configStore.publicView(config, secrets) });
   },
 
-  'PUT /config': async (req, res) => {
+  'PUT /config': guardWrite('config', async (req, res) => {
     const body = await readBody(req, MAX_BODY_BYTES);
     const patch = body && typeof body.config === 'object' ? body.config : body;
     const config = configStore.saveConfig(patch || {});
@@ -196,50 +342,37 @@ const routes = {
       supervisor.restart().catch(() => { /* reported through /status */ });
     }
     json(res, 200, { ok: true, restartTriggered: needsRestart, ...configStore.publicView(config, configStore.loadSecrets()) });
-  },
+  }),
 
-  'POST /install': async (_req, res) => {
-    if (jobs.active) {
-      return json(res, 409, { ok: false, error: 'an install job is already running', jobId: jobs.active });
+  'POST /install': guardWrite('install', async (_req, res) => {
+    const started = startInstall();
+    if (!started.jobId) {
+      return json(res, started.status || 409, { ok: false, error: started.error, jobId: started.jobId });
     }
-    if (!runtime.resolveNode().bin) {
-      return json(res, 409, { ok: false, error: 'no Node.js runtime available; restart the plugin to provision it' });
-    }
-    const job = jobs.create('install');
-    jobs.active = job.id;
-    installCloudcli(jobs, job.id)
-      .then(() => {
-        // The version tree changed: drop the shared runtime's cached resolution
-        // and the agent probe cache so /status reports the new install.
-        runtime.invalidateCache?.();
-        invalidateAgentCache();
-        const config = configStore.loadConfig();
-        // The bridge's boot-time auto-start ran before this version existed.
-        if (config.autoStartCloudcli) {
-          supervisor.start().catch((err) => {
-            console.log(`[cloudcli-bridge] post-install auto-start failed: ${err && err.message}`);
-          });
-        }
-      })
-      .catch((err) => {
-        jobs.update(job.id, {
-          state: 'failed',
-          step: 'failed',
-          error: String(err && err.message),
-          finishedAt: new Date().toISOString()
-        });
-        jobs.log(job.id, `[error] ${err && err.message}`);
-      })
-      .finally(() => { jobs.active = null; });
-    json(res, 202, { ok: true, jobId: job.id });
-  },
+    json(res, 202, { ok: true, jobId: started.jobId });
+  }),
+
+  'GET /maintenance': maintenanceRoute(() => maintenance.describe()),
+  'GET /maintenance/info': maintenanceRoute(() => maintenance.describe()),
+  'GET /maintenance/backups': maintenanceRoute(() => ({
+    ok: true,
+    backupRoot: maintenance.backupRoot,
+    items: maintenance.listBackups(),
+    restore: { instructions: maintenance.describe().restore.instructions }
+  })),
+  'POST /maintenance/backup': maintenanceRoute((body) => maintenance.backupNow(body)),
+  'POST /maintenance/uninstall-runtime': maintenanceRoute((body) => maintenance.uninstallRuntime(body)),
+  'POST /maintenance/reinstall-runtime': maintenanceRoute((body) => maintenance.reinstallRuntime(body), true),
+  'POST /maintenance/reset-config': maintenanceRoute((body) => maintenance.resetConfig(body)),
+  'POST /maintenance/full-uninstall': maintenanceRoute((body) => maintenance.fullUninstall(body)),
+  'POST /maintenance/run': maintenanceRoute((body) => maintenance.runOperation(body.operation, body), true),
 
   'GET /install': (_req, res) => {
     const job = jobs.latest();
     json(res, 200, job || { state: 'idle' });
   },
 
-  'POST /start': async (_req, res) => {
+  'POST /start': guardWrite('start', async (_req, res) => {
     const result = await supervisor.start();
     json(res, result.ok ? 200 : 409, {
       ok: result.ok,
@@ -249,24 +382,24 @@ const routes = {
       error: result.error || null,
       cloudcli: supervisor.describe()
     });
-  },
+  }),
 
-  'POST /stop': async (_req, res) => {
+  'POST /stop': guardWrite('stop', async (_req, res) => {
     const result = await supervisor.stop();
     json(res, 200, { ok: true, ...result, cloudcli: supervisor.describe() });
-  },
+  }),
 
-  'POST /restart': async (_req, res) => {
+  'POST /restart': guardWrite('restart', async (_req, res) => {
     const result = await supervisor.restart();
     json(res, result.ok ? 200 : 409, { ok: result.ok, ...result, cloudcli: supervisor.describe() });
-  },
+  }),
 
   'GET /agent/capabilities': async (_req, res) => {
     const result = await api.capabilities();
     json(res, result.ok ? 200 : 502, result.ok ? result.body : { ok: false, error: result.error || `upstream ${result.status}` });
   },
 
-  'POST /agent/run': async (req, res) => {
+  'POST /agent/run': guardWrite('agent-run', async (req, res) => {
     const body = await readBody(req, MAX_BODY_BYTES);
     const message = typeof body.message === 'string' ? body.message.trim() : '';
     if (!message) {
@@ -321,7 +454,7 @@ const routes = {
       });
     }
     json(res, 200, upstream);
-  },
+  }),
 
   'GET /agent/session': async (req, res) => {
     const url = new URL(req.url, `http://${HOST}:${PORT}`);
@@ -332,7 +465,7 @@ const routes = {
   },
 
   /** Re-verify bundled agents and reinstall only the broken platform packages. */
-  'POST /agents/repair': async (_req, res) => {
+  'POST /agents/repair': guardWrite('agents-repair', async (_req, res) => {
     if (!runtime.currentVersionFromLink()) {
       return json(res, 409, { ok: false, error: 'CloudCLI is not installed yet' });
     }
@@ -361,10 +494,10 @@ const routes = {
       path: published,
       agents: describeAgents(config, runtime.resolveNode().bin).items
     });
-  },
+  }),
 
   /** Re-publish existing agents onto PATH (idempotent, no download). */
-  'POST /agents/publish': async (_req, res) => {
+  'POST /agents/publish': guardWrite('agents-publish', async (_req, res) => {
     if (!runtime.currentVersionFromLink()) {
       return json(res, 409, { ok: false, error: 'CloudCLI is not installed yet' });
     }
@@ -377,7 +510,7 @@ const routes = {
       path: published,
       agents: describeAgents(config, runtime.resolveNode().bin).items
     });
-  }
+  })
 };
 /** Normalise `/install/<jobId>` into the `/install` handler with an id. */
 function resolveRoute(method, urlPath) {
@@ -430,45 +563,69 @@ server.on('upgrade', (req, socket, head) => {
   webProxy.handleUpgrade(req, socket, head);
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`[cloudcli-bridge] listening on http://${HOST}:${PORT}`);
-  const node = runtime.resolveNode();
-  if (!node.managed) {
-    console.log(`[cloudcli-bridge] managed Node.js runtime absent; using system ${node.version} (install Node into runtime/node via the plugin UI to pin it)`);
-  }
-  if (!runtime.currentVersionFromLink()) {
-    console.log('[cloudcli-bridge] CloudCLI is not installed yet; use POST /install');
-    return;
-  }
-  // Re-publish agent shims on every start: the container filesystem can be
-  // recreated while the data volume survives, which would otherwise leave the
-  // terminal without `claude` / `codex` until the next install.
-  const config = configStore.loadConfig();
-  if (config.exposeAgentsOnPath !== false) {
-    try {
-      const published = publishAgents(config);
-      console.log(`[cloudcli-bridge] agents on PATH: ${(published.linked || []).map((l) => l.id).join(', ') || 'none'}`);
-    } catch (err) {
-      console.log(`[cloudcli-bridge] agent PATH publish failed: ${err.message}`);
-    }
-  }
-  if (config.autoStartCloudcli) {
-    supervisor.start().catch((err) => console.log(`[cloudcli-bridge] auto-start failed: ${err.message}`));
-  }
-});
-
-for (const signal of ['SIGTERM', 'SIGINT']) {
-  process.on(signal, async () => {
-    console.log(`[cloudcli-bridge] received ${signal}, shutting down`);
-    try { await supervisor.stop(); } catch { /* best effort */ }
-    // Private shims live in the plugin volume; only legacy shims this plugin
-    // previously published to shared directories (marker-bearing regular files)
-    // are removed. agents-hub owns the global entries.
-    try {
-      const removed = agents.cleanupLegacyShims({ log: (text) => console.log(`[cloudcli-bridge] ${text}`) });
-      if (removed.length) console.log(`[cloudcli-bridge] removed legacy agent shims: ${removed.join(', ')}`);
-    } catch { /* best effort */ }
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 4000).unref();
+function startListening() {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(PORT, HOST, () => {
+      server.removeListener('error', reject);
+      console.log(`[cloudcli-bridge] listening on http://${HOST}:${PORT}`);
+      const node = runtime.resolveNode();
+      if (!node.managed) {
+        console.log(`[cloudcli-bridge] managed Node.js runtime absent; using system ${node.version} (install Node into runtime/node via the plugin UI to pin it)`);
+      }
+      if (!runtime.currentVersionFromLink()) {
+        console.log('[cloudcli-bridge] CloudCLI is not installed yet; use POST /install');
+        resolve();
+        return;
+      }
+      // Re-publish agent shims on every start: the container filesystem can be
+      // recreated while the data volume survives, which would otherwise leave the
+      // terminal without `claude` / `codex` until the next install.
+      const config = configStore.loadConfig();
+      if (config.exposeAgentsOnPath !== false) {
+        try {
+          const published = publishAgents(config);
+          console.log(`[cloudcli-bridge] agents on PATH: ${(published.linked || []).map((l) => l.id).join(', ') || 'none'}`);
+        } catch (err) {
+          console.log(`[cloudcli-bridge] agent PATH publish failed: ${err.message}`);
+        }
+      }
+      if (config.autoStartCloudcli) {
+        supervisor.start().catch((err) => console.log(`[cloudcli-bridge] auto-start failed: ${err.message}`));
+      }
+      resolve();
+    });
   });
 }
+
+if (require.main === module) {
+  startListening().catch((err) => {
+    console.error(`[cloudcli-bridge] failed to listen: ${err && err.message}`);
+    process.exit(1);
+  });
+
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    process.on(signal, async () => {
+      console.log(`[cloudcli-bridge] received ${signal}, shutting down`);
+      try { await supervisor.stop(); } catch { /* best effort */ }
+      // Private shims live in the plugin volume; only legacy shims this plugin
+      // previously published to shared directories (marker-bearing regular files)
+      // are removed. agents-hub owns the global entries.
+      try {
+        const removed = agents.cleanupLegacyShims({ log: (text) => console.log(`[cloudcli-bridge] ${text}`) });
+        if (removed.length) console.log(`[cloudcli-bridge] removed legacy agent shims: ${removed.join(', ')}`);
+      } catch { /* best effort */ }
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 4000).unref();
+    });
+  }
+}
+
+module.exports = {
+  server,
+  routes,
+  resolveRoute,
+  maintenance,
+  writeGate,
+  startListening
+};
