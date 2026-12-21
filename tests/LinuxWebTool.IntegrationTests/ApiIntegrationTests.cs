@@ -93,7 +93,7 @@ public sealed class ApiIntegrationTests
 
         Assert.False(string.IsNullOrWhiteSpace(token));
         Assert.Equal("admin", userName);
-        Assert.True(expiresAt > DateTime.UtcNow.AddDays(5));
+        Assert.True(expiresAt > DateTime.UtcNow.AddHours(23));
     }
 
     [Fact]
@@ -104,15 +104,15 @@ public sealed class ApiIntegrationTests
         var issuer = app.Services.GetRequiredService<JwtIssuer>();
         var adminCred = app.Services.GetRequiredService<AdminCredentialService>();
 
-        // 1. 新鲜生成的 7 天 Token（剩余寿命 > 72h），不应触发自动续签头
-        var (freshToken, _) = issuer.Issue("admin", adminCred.Account.SecurityStamp, TimeSpan.FromDays(7));
+        // 1. 新鲜生成的 24 小时 Token（剩余寿命 > 12h 续期窗口），不应触发自动续签头
+        var (freshToken, _) = issuer.Issue("admin", adminCred.Account.SecurityStamp, TimeSpan.FromHours(24));
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", freshToken);
         var freshResponse = await client.GetAsync("/api/Auth/Check");
         Assert.Equal(HttpStatusCode.OK, freshResponse.StatusCode);
         Assert.False(freshResponse.Headers.Contains("X-Renewed-Token"));
 
-        // 2. 剩余 24 小时（<= 72h 阈值），应在响应头自动附加 X-Renewed-Token
-        var (expiringToken, _) = issuer.Issue("admin", adminCred.Account.SecurityStamp, TimeSpan.FromHours(24));
+        // 2. 剩余 6 小时（<= 12h 阈值），应在响应头自动附加 X-Renewed-Token
+        var (expiringToken, _) = issuer.Issue("admin", adminCred.Account.SecurityStamp, TimeSpan.FromHours(6));
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", expiringToken);
         var renewingResponse = await client.GetAsync("/api/Auth/Check");
         Assert.Equal(HttpStatusCode.OK, renewingResponse.StatusCode);

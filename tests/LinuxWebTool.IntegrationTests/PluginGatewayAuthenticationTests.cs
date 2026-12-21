@@ -25,7 +25,8 @@ public class PluginGatewayAuthenticationTests
                 if (cookie) request.Headers.Add("Cookie", "lwt_token=" + input);
                 using var response = await client.SendAsync(request);
                 using var json = await response.Content.ReadFromJsonAsync<JsonDocument>();
-                Assert.Equal(input == token, json!.RootElement.GetProperty("authenticated").GetBoolean());
+                // 零历史兼容认证：?token=<JWT> 查询参数已禁止，仅 HttpOnly lwt_token Cookie 通过真实验签
+                Assert.Equal(cookie && input == token, json!.RootElement.GetProperty("authenticated").GetBoolean());
             }
         }
     }

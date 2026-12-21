@@ -169,10 +169,11 @@ public sealed partial class PluginIngressMiddleware(
                 winningPlugin.InternalSecret);
 
             // 上游用一次性引导令牌保护首页时，裸访问挂载根必然 401。转换器在观察到该 401 后
-            // 完成一次入口重定向，让浏览器持令牌进入，再由上游自己换成会话 Cookie 跳回干净地址。
+            // 使用插件自身控制面密钥向 /entry 索取一次入口重定向（不向匿名上游数据面透传内部密钥）。
+            var bootstrapSecret = winningPlugin.InternalSecret;
             var bootstrapper = context.RequestServices.GetRequiredService<PluginEntryBootstrapper>();
-            Func<HttpContext, Task<bool>>? onUnauthorized = resolvedSecret is not null
-                ? (ctx) => bootstrapper.TryBootstrapAsync(ctx, subpathPolicy, port, resolvedSecret, ct)
+            Func<HttpContext, Task<bool>>? onUnauthorized = !string.IsNullOrWhiteSpace(bootstrapSecret)
+                ? (ctx) => bootstrapper.TryBootstrapAsync(ctx, subpathPolicy, port, bootstrapSecret, ct)
                 : null;
 
             var subpathForwarder = context.RequestServices.GetRequiredService<PluginSubpathForwarder>();

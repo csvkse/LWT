@@ -12,6 +12,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
     private readonly FileLoggerOptions _options;
     private readonly object _sync = new();
     private bool _dirCreated;
+    private volatile bool _disposed;
 
     public FileLoggerProvider(FileLoggerOptions options)
     {
@@ -22,27 +23,41 @@ public sealed class FileLoggerProvider : ILoggerProvider
 
     public void Dispose()
     {
+        _disposed = true;
     }
 
     internal void Write(string categoryName, LogLevel level, string message, Exception? exception)
     {
+        if (_disposed) return;
         var now = DateTime.Now;
         var line = FormatLine(now, categoryName, level, message, exception);
 
         lock (_sync)
         {
-            if (!_dirCreated)
+            if (_disposed) return;
+            try
             {
-                Directory.CreateDirectory(_options.Directory);
-                _dirCreated = true;
+                if (!_dirCreated)
+                {
+                    Directory.CreateDirectory(_options.Directory);
+                    _dirCreated = true;
+                }
+                if (level >= LogLevel.Information)
+                {
+                    File.AppendAllText(AppFilePath(now), line);
+                }
+                if (categoryName.StartsWith("LinuxWebTool", StringComparison.Ordinal) && level <= LogLevel.Debug)
+                {
+                    File.AppendAllText(DebugFilePath(now), line);
+                }
             }
-            if (level >= LogLevel.Information)
+            catch (DirectoryNotFoundException)
             {
-                File.AppendAllText(AppFilePath(now), line);
+                // 测试临时目录清理或外部删除日志目录后不应抛出未捕获异常阻断业务/停机
+                _dirCreated = false;
             }
-            if (categoryName.StartsWith("LinuxWebTool", StringComparison.Ordinal) && level <= LogLevel.Debug)
+            catch (IOException)
             {
-                File.AppendAllText(DebugFilePath(now), line);
             }
         }
     }
