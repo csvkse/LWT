@@ -32,7 +32,12 @@ public sealed class OperationLogger : IOperationLogger, IDisposable
             SingleWriter = false,
             FullMode = BoundedChannelFullMode.DropOldest,
         });
-        _drainTask = Task.Run(DrainAsync);
+        // 使用独立后台线程，避免 SQLite 同步 busy_timeout 等待占用 ThreadPool 线程导致登录等关键路径饥饿
+        _drainTask = Task.Factory.StartNew(
+            () => DrainAsync().GetAwaiter().GetResult(),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
     }
 
     public Task LogAsync(string action, string targetType, string targetName, string? detail = null, bool success = true, string? clientIp = null)

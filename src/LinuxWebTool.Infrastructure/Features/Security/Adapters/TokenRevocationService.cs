@@ -93,7 +93,7 @@ public sealed partial class TokenRevocationService
         {
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             using var db = _factory.CreateConnection();
-            db.Execute("DELETE FROM revoked_token WHERE ExpiresAtUtc <= @Now", new { Now = now });
+            // 仅执行无写锁竞争的纯查询（WAL 模式下不受审计表等写事务阻塞）；过期清理延后至后台异步执行。
             var rows = db.Query<RevokedRow>("SELECT Jti, ExpiresAtUtc FROM revoked_token WHERE ExpiresAtUtc > @Now", new { Now = now });
             foreach (var row in rows)
             {
@@ -102,7 +102,16 @@ public sealed partial class TokenRevocationService
                     _revoked[row.Jti] = row.ExpiresAtUtc;
                 }
             }
-            _lastPruneUnix = now;
+            // 不更新 _lastPruneUnix，交由后台或下次 RevokeAsync 异步清理过期记录
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var pruneDb = _factory.CreateConnection();
+                    await pruneDb.ExecuteAsync("DELETE FROM revoked_token WHERE ExpiresAtUtc <= @Now", new { Now = now });
+                }
+                catch { }
+            });
         }
         catch (Exception ex)
         {

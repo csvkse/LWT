@@ -62,8 +62,14 @@ public sealed partial class PluginsMcpToolProvider
     {
         if (!args.TryGetProperty("project_id", out var p) || string.IsNullOrWhiteSpace(p.GetString()))
             return Task.FromResult(McpToolExecutionResult.Error("缺少 project_id 参数"));
-        var body = JsonSerializer.Serialize(new Dictionary<string, string> { ["projectId"] = p.GetString()!.Trim() });
-        return CallRemoteBuildAsync(HttpMethod.Post, "/api/builds/plan", body);
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            w.WriteString("projectId", p.GetString()!.Trim());
+            w.WriteEndObject();
+        }
+        return CallRemoteBuildAsync(HttpMethod.Post, "/api/builds/plan", Encoding.UTF8.GetString(ms.ToArray()));
     }
 
     private Task<McpToolExecutionResult> HandleRemoteBuildStartAsync(JsonElement args)
@@ -120,8 +126,15 @@ public sealed partial class PluginsMcpToolProvider
             return Task.FromResult(McpToolExecutionResult.Error("缺少 job_id 参数"));
         var pinned = !args.TryGetProperty("pinned", out var p) || p.ValueKind != JsonValueKind.False;
         var note = args.TryGetProperty("note", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
-        var body = JsonSerializer.Serialize(new Dictionary<string, object> { ["pinned"] = pinned, ["note"] = note });
-        return CallRemoteBuildAsync(HttpMethod.Post, $"/api/builds/{Uri.EscapeDataString(j.GetString()!.Trim())}/pin", body);
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("pinned", pinned);
+            w.WriteString("note", note);
+            w.WriteEndObject();
+        }
+        return CallRemoteBuildAsync(HttpMethod.Post, $"/api/builds/{Uri.EscapeDataString(j.GetString()!.Trim())}/pin", Encoding.UTF8.GetString(ms.ToArray()));
     }
 
     private Task<McpToolExecutionResult> HandleRemoteBuildExecArtifactAsync(JsonElement args)

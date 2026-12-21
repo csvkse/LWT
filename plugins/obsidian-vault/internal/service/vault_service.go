@@ -112,8 +112,10 @@ type vaultIndex struct {
 	indexScanned atomic.Int64
 	indexTotal   atomic.Int64
 	indexMu      sync.Mutex
+	watcherMu    sync.Mutex
 	watcher      *fsnotify.Watcher
 	stopWatch    chan struct{}
+	watchStopped bool
 }
 
 // VaultEvent SSE 推送事件。
@@ -816,14 +818,29 @@ func (s *VaultService) buildIndex(idx *vaultIndex) error {
 }
 
 func (idx *vaultIndex) stopWatcher() {
-	if idx.watcher != nil {
-		close(idx.stopWatch)
-		_ = idx.watcher.Close()
-		idx.watcher = nil
+	idx.watcherMu.Lock()
+	idx.watchStopped = true
+	w := idx.watcher
+	idx.watcher = nil
+	stopCh := idx.stopWatch
+	idx.stopWatch = nil
+	idx.watcherMu.Unlock()
+	if stopCh != nil {
+		close(stopCh)
+	}
+	if w != nil {
+		_ = w.Close()
 	}
 }
 
 func (s *VaultService) startWatcher(idx *vaultIndex) {
+	idx.watcherMu.Lock()
+	stopped := idx.watchStopped || idx.watcher != nil
+	idx.watcherMu.Unlock()
+	if stopped {
+		return
+	}
+
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return
@@ -839,7 +856,16 @@ func (s *VaultService) startWatcher(idx *vaultIndex) {
 		_ = w.Add(p)
 		return nil
 	})
+
+	idx.watcherMu.Lock()
+	if idx.watchStopped || idx.watcher != nil {
+		idx.watcherMu.Unlock()
+		_ = w.Close()
+		return
+	}
 	idx.watcher = w
+	stopCh := idx.stopWatch
+	idx.watcherMu.Unlock()
 
 	go func() {
 		var timer *time.Timer
@@ -847,7 +873,7 @@ func (s *VaultService) startWatcher(idx *vaultIndex) {
 		lastPath := ""
 		for {
 			select {
-			case <-idx.stopWatch:
+			case <-stopCh:
 				if timer != nil {
 					timer.Stop()
 				}
