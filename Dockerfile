@@ -191,6 +191,8 @@ RUN chmod +x /opt/lwt/lib/boot.sh
 RUN test -x /app/LinuxWebTool.WebHost
 
 # 安装 lwt-launcher 并写入镜像构建标识（用于本地热更 override 仲裁与升级包兼容性校验）
+# base 阶段已切换为 appuser，涉及 /usr/local/bin、/app/plugins 的授权与拷贝需切回 root 执行，完成后再恢复 appuser。
+USER root
 COPY --from=build /tmp/lwt-launcher /usr/local/bin/lwt-launcher
 RUN chmod 0755 /usr/local/bin/lwt-launcher && \
     BUILD_ID="${IMAGE_BUILD_ID:-$(date -u +%Y%m%d%H%M%S)}" && \
@@ -216,7 +218,10 @@ RUN if [ -d /app/native-plugins ]; then \
     fi
 
 # 确保启动脚本与终端配置为 LF 纯净格式
-RUN sed -i 's/\r$//' /app/terminal-bashrc.sh 2>/dev/null || true
+RUN sed -i 's/\r$//' /app/terminal-bashrc.sh 2>/dev/null || true && \
+    chown appuser:appgroup /app/terminal-bashrc.sh 2>/dev/null || true
+
+USER appuser
 
 # appsettings.json 已将 Urls 设为 http://0.0.0.0:5270，容器内直接生效，
 # 本地开发由 launchSettings.json 的 applicationUrl 覆盖，二者互不干扰。

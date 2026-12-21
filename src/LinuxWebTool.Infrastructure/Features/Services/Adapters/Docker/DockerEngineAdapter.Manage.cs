@@ -407,7 +407,7 @@ public sealed partial class DockerEngineAdapter
             }
             var merged = MergeEnvValues(existingRaw, request.Env);
             var envArray = new JsonArray();
-            foreach (var e in merged) envArray.Add(e);
+            foreach (var e in merged) envArray.Add((JsonNode?)JsonValue.Create(e));
             config["Env"] = envArray;
         }
 
@@ -419,7 +419,7 @@ public sealed partial class DockerEngineAdapter
                 var proto = (p.Protocol ?? "tcp").Trim().ToLowerInvariant();
                 var key = $"{p.ContainerPort}/{proto}";
                 var arr = pb[key] as JsonArray ?? new JsonArray();
-                arr.Add(new JsonObject
+                arr.Add((JsonNode)new JsonObject
                 {
                     ["HostIp"] = p.HostIp ?? "",
                     ["HostPort"] = p.HostPort ?? ""
@@ -435,7 +435,7 @@ public sealed partial class DockerEngineAdapter
             foreach (var b in request.Binds)
             {
                 var s = (b ?? "").Trim();
-                if (s.Length > 0 && !s.Contains('\r') && !s.Contains('\n')) binds.Add(s);
+                if (s.Length > 0 && !s.Contains('\r') && !s.Contains('\n')) binds.Add((JsonNode?)JsonValue.Create(s));
             }
             host["Binds"] = binds;
         }
@@ -466,7 +466,7 @@ public sealed partial class DockerEngineAdapter
             {
                 var hostPath = d.PathOnHost.Trim();
                 if (hostPath.Length == 0) continue;
-                devices.Add(new JsonObject
+                devices.Add((JsonNode)new JsonObject
                 {
                     ["PathOnHost"] = hostPath,
                     ["PathInContainer"] = string.IsNullOrWhiteSpace(d.PathInContainer) ? hostPath : d.PathInContainer.Trim(),

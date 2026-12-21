@@ -346,7 +346,7 @@ public sealed partial class PluginManager
         }
 
         var tempPath = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
-        var json = JsonSerializer.Serialize(value, Adapters.PluginJsonContext.Default.Options);
+        var json = JsonSerializer.Serialize(value, Adapters.PluginJsonContext.Default.DictionaryStringJsonElement);
         try
         {
             await File.WriteAllTextAsync(tempPath, json, ct);

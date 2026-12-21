@@ -9,8 +9,15 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
+    # 仅改文档时不触发 CI（GitHub Actions 对 tags 推送自动忽略 paths-ignore）
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   pull_request:
     branches: [ main ]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   workflow_dispatch:
 
 env:
@@ -26,8 +33,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build-test:
-    name: Build & Gates
+  go-gates:
+    name: Go & Embed Gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node (运行 verify-fast 编排脚本)
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Setup Go (lwt-launcher 与插件测试)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+          cache-dependency-path: |
+            plugins/mcp-bridge/go.sum
+            plugins/notify-center/go.sum
+            plugins/obsidian-vault/go.sum
+            plugins/remote-build/go.sum
+
+      - name: Go Launcher & All Plugin Tests + Embed Freshness Gate
+        run: node scripts/verify-fast.mjs --go-only --go-race --strict-embed
+
+  dotnet-gates:
+    name: .NET Build & Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -38,23 +72,6 @@ jobs:
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
-
-      - name: Setup Node (前端门禁)
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-
-      - name: Setup Go (lwt-launcher 测试)
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
-          cache: false
-
-      - name: Security Gate (凭据安全与防泄密门禁)
-        run: node .githooks/security-gate.cjs --full
-
-      - name: Go Launcher & All Plugin Tests + Embed Freshness Gate
-        run: node scripts/verify-fast.mjs --go-only --go-race --strict-embed
 
       - name: Restore & Build
         run: dotnet build LinuxWebTool.slnx -c Release --nologo
@@ -67,6 +84,29 @@ jobs:
 
       - name: API Integration Tests (后端接口集成门禁)
         run: dotnet test tests/LinuxWebTool.IntegrationTests/LinuxWebTool.IntegrationTests.csproj -c Release --no-build --nologo --filter 'Category!=External' --logger trx --results-directory artifacts/integration
+
+      - name: Test and Coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: whitebox-reports
+          path: artifacts/
+
+  frontend-gates:
+    name: Security, Frontend & Contract Gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node (前端与安全门禁)
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Security Gate (凭据安全与防泄密门禁)
+        run: node .githooks/security-gate.cjs --full
 
       - name: Frontend Gate (前端架构门禁)
         run: node src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs
@@ -82,17 +122,10 @@ jobs:
           node --test plugins/_runtime/tests/*.test.cjs
           node scripts/verify-ui-and-agent-contracts.mjs
 
-      - name: Test and Coverage reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: whitebox-reports
-          path: artifacts/
-
   docker-build:
     name: Docker Image (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
-    needs: build-test
+    needs: [go-gates, dotnet-gates, frontend-gates]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     timeout-minutes: 30
     permissions:

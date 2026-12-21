@@ -749,6 +749,12 @@ func TestAccountAgyCaptureSyncMirrorsAndOutOfSyncDetection(t *testing.T) {
 	primaryToken := filepath.Join(home, ".gemini", "antigravity-cli", agyCredentialFilename)
 	writeCredentialFile(t, primaryToken, agyCredential("home-admin"))
 	writeCredentialFile(t, paseoToken, agyCredential("paseo-old"))
+	// Ensure paseoToken is deterministically older than primaryToken so active
+	// capture picks primaryToken even on filesystems with nanosecond mtime precision.
+	older := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(paseoToken, older, older); err != nil {
+		t.Fatal(err)
+	}
 
 	if code, body := do(t, srv, http.MethodPut, "/accounts/agy-admin", map[string]any{
 		"agent": "agy", "label": "Admin", "confirm": true,
