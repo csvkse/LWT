@@ -372,18 +372,32 @@ func TestAccountProviderMutualExclusion(t *testing.T) {
 	if job := waitTestJob(t, srv, body["jobId"].(string)); job["state"] != string(JobSucceeded) {
 		t.Fatalf("provider job = %v", job)
 	}
+	// Operations that touch live canonical paths MUST stay blocked while a Provider is active.
 	for _, tc := range []struct {
 		method string
 		path   string
 		body   map[string]any
 	}{
 		{http.MethodPost, "/accounts/b/switch", map[string]any{"confirm": true}},
-		{http.MethodPost, "/accounts/b/capture", map[string]any{"confirm": true, "source": "staging"}},
-		{http.MethodPost, "/accounts/b/login-session", map[string]any{"confirm": true}},
+		{http.MethodPost, "/accounts/b/capture", map[string]any{"confirm": true, "source": "active"}},
 	} {
 		code, body := do(t, srv, tc.method, tc.path, tc.body)
 		if code != http.StatusConflict || body["code"] != "PROVIDER_ACTIVE" {
 			t.Errorf("%s = %d: %v, want 409 PROVIDER_ACTIVE", tc.path, code, body)
+		}
+	}
+
+	// Isolated staging operations do NOT touch live credentials or provider configs,
+	// so they remain allowed while a custom Provider is active.
+	sessionCode, sessionBody := do(t, srv, http.MethodPost, "/accounts/b/login-session", map[string]any{"confirm": true})
+	if sessionCode != http.StatusOK {
+		t.Fatalf("isolated login-session while provider active = %d: %v", sessionCode, sessionBody)
+	}
+	if stagingDir, _ := sessionBody["stagingDir"].(string); stagingDir != "" {
+		writeCredentialFile(t, filepath.Join(stagingDir, ".credentials.json"), claudeCredential("b"))
+		capCode, capBody := do(t, srv, http.MethodPost, "/accounts/b/capture", map[string]any{"confirm": true, "source": "staging"})
+		if capCode != http.StatusOK {
+			t.Fatalf("isolated capture(staging) while provider active = %d: %v", capCode, capBody)
 		}
 	}
 

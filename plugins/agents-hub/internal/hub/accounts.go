@@ -1323,15 +1323,16 @@ func accountLoginEnv(agent, stagingDir string) map[string]string {
 // accountView is the safe public projection of an account. Credential bytes and
 // fingerprints are never included.
 type accountView struct {
-	ID              string `json:"id"`
-	Agent           string `json:"agent"`
-	Label           string `json:"label"`
-	Active          bool   `json:"active"`
-	HasSnapshot     bool   `json:"hasSnapshot"`
-	CapturedFrom    string `json:"capturedFrom,omitempty"`
-	SnapshotVersion int    `json:"snapshotVersion,omitempty"`
-	CreatedAt       string `json:"createdAt"`
-	UpdatedAt       string `json:"updatedAt"`
+	ID              string            `json:"id"`
+	Agent           string            `json:"agent"`
+	Label           string            `json:"label"`
+	Active          bool              `json:"active"`
+	HasSnapshot     bool              `json:"hasSnapshot"`
+	CapturedFrom    string            `json:"capturedFrom,omitempty"`
+	SnapshotVersion int               `json:"snapshotVersion,omitempty"`
+	CreatedAt       string            `json:"createdAt"`
+	UpdatedAt       string            `json:"updatedAt"`
+	Status          accountStatusInfo `json:"status"`
 }
 
 func projectAccountView(account store.Account, state store.AccountsState) accountView {
@@ -1354,6 +1355,7 @@ func (s *Server) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 	s.providerMu.Lock()
 	defer s.providerMu.Unlock()
 
+	now := time.Now()
 	cfg := s.Settings()
 	state, err := s.store.LoadAccounts()
 	if err != nil {
@@ -1370,9 +1372,19 @@ func (s *Server) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "RECOVERY_READ_FAILED", err.Error())
 		return
 	}
+	activeSnapshots := map[string]map[string][]byte{}
+	for _, agent := range accountAgents {
+		if activeID := strings.TrimSpace(state.ActiveByAgent[agent]); activeID != "" {
+			if files, _, snapErr := s.loadAccountSnapshot(agent, activeID); snapErr == nil {
+				activeSnapshots[agent] = files
+			}
+		}
+	}
 	views := make([]accountView, 0, len(state.Accounts))
 	for _, account := range state.Accounts {
-		views = append(views, projectAccountView(account, state))
+		v := projectAccountView(account, state)
+		v.Status = s.snapshotAccountStatus(account, v.Active, now)
+		views = append(views, v)
 	}
 	activeByAgent := map[string]string{}
 	for _, agent := range accountAgents {
@@ -1390,17 +1402,21 @@ func (s *Server) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 			paths = append(paths, target.Path)
 		}
 		outOfSyncPaths := s.accountOutOfSyncPathsLocked(state, agent)
+		credMode, homeStatuses := s.inspectAgentHomes(agent, activeSnapshots[agent], now)
 		entry := map[string]any{
-			"loginMode":       "isolated",
-			"targets":         paths,
-			"expectedFiles":   accountCredentialOrder(agent),
-			"providerActive":  providerActiveForAgent(cfg, agent),
-			"recoveryPending": providerRecovery[agent].Pending || accountRecovery[agent].Pending,
-			"mirrorOutOfSync": len(outOfSyncPaths) > 0,
-			"outOfSyncPaths":  outOfSyncPaths,
+			"loginMode":          "isolated",
+			"allowIsolatedLogin": true,
+			"targets":            paths,
+			"expectedFiles":      accountCredentialOrder(agent),
+			"providerActive":     providerActiveForAgent(cfg, agent),
+			"recoveryPending":    providerRecovery[agent].Pending || accountRecovery[agent].Pending,
+			"mirrorOutOfSync":    len(outOfSyncPaths) > 0,
+			"outOfSyncPaths":     outOfSyncPaths,
+			"credentialMode":     credMode,
+			"homeStatuses":       homeStatuses,
 		}
-		if agent == provider.AgentAgy {
-			entry["credentialMode"] = s.agyCredentialMode()
+		if cached, ok := s.getCachedProbe(agent + ":active"); ok {
+			entry["activeProbe"] = cached
 		}
 		agents[agent] = entry
 	}
@@ -1600,6 +1616,36 @@ func (s *Server) accountGuardsWithoutProviderActive(agent string) error {
 	return nil
 }
 
+func (s *Server) prepareIsolatedStagingDir(agent, id string) (string, error) {
+	stagingDir, err := s.stagingDirFor(agent, id)
+	if err != nil {
+		return "", err
+	}
+	root := s.accountStagingRoot()
+	if err := ensureAccountDir0700(root); err != nil {
+		return "", err
+	}
+	agentDir, err := joinAccountPath(root, agent)
+	if err != nil {
+		return "", err
+	}
+	if err := ensureAccountDir0700(agentDir); err != nil {
+		return "", err
+	}
+	if err := os.RemoveAll(stagingDir); err != nil {
+		return "", err
+	}
+	if err := ensureAccountDir0700(stagingDir); err != nil {
+		return "", err
+	}
+	if agent == provider.AgentAgy {
+		if err := ensureAccountDir0700(filepath.Join(stagingDir, "xdg")); err != nil {
+			return "", err
+		}
+	}
+	return stagingDir, nil
+}
+
 func (s *Server) handleAccountLoginSession(w http.ResponseWriter, r *http.Request) {
 	s.providerMu.Lock()
 	defer s.providerMu.Unlock()
@@ -1628,42 +1674,16 @@ func (s *Server) handleAccountLoginSession(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "no account named "+id)
 		return
 	}
-	if err := s.accountGuardsLocked(s.Settings(), account.Agent); err != nil {
+	// Isolated login only touches account-staging/, never active credentials or
+	// provider configs, so it is permitted even while a custom Provider is active.
+	if err := s.accountGuardsWithoutProviderActive(account.Agent); err != nil {
 		writeAccountError(w, err)
 		return
 	}
-	stagingDir, err := s.stagingDirFor(account.Agent, id)
+	stagingDir, err := s.prepareIsolatedStagingDir(account.Agent, id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STAGING_FAILED", err.Error())
 		return
-	}
-	root := s.accountStagingRoot()
-	if err := ensureAccountDir0700(root); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STAGING_FAILED", err.Error())
-		return
-	}
-	agentDir, err := joinAccountPath(root, account.Agent)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "STAGING_FAILED", err.Error())
-		return
-	}
-	if err := ensureAccountDir0700(agentDir); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STAGING_FAILED", err.Error())
-		return
-	}
-	if err := os.RemoveAll(stagingDir); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STAGING_FAILED", err.Error())
-		return
-	}
-	if err := ensureAccountDir0700(stagingDir); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STAGING_FAILED", err.Error())
-		return
-	}
-	if account.Agent == provider.AgentAgy {
-		if err := ensureAccountDir0700(filepath.Join(stagingDir, "xdg")); err != nil {
-			writeErr(w, http.StatusInternalServerError, "STAGING_FAILED", err.Error())
-			return
-		}
 	}
 	s.audit("account-login-session", id, "agent="+account.Agent+" mode=isolated", true)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1714,9 +1734,18 @@ func (s *Server) handleAccountCapture(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "no account named "+id)
 		return
 	}
-	if err := s.accountGuardsLocked(s.Settings(), account.Agent); err != nil {
-		writeAccountError(w, err)
-		return
+	if source == "active" {
+		if err := s.accountGuardsLocked(s.Settings(), account.Agent); err != nil {
+			writeAccountError(w, err)
+			return
+		}
+	} else {
+		// Capturing from isolated staging never writes live credential paths or
+		// provider files, so it is safe while a custom Provider is active.
+		if err := s.accountGuardsWithoutProviderActive(account.Agent); err != nil {
+			writeAccountError(w, err)
+			return
+		}
 	}
 
 	var captured map[string][]byte
@@ -1822,6 +1851,7 @@ func (s *Server) handleAccountCapture(w http.ResponseWriter, r *http.Request) {
 			_ = os.RemoveAll(stagingDir)
 		}
 	}
+	s.invalidateProbeCache(account.Agent)
 	s.audit("account-capture", id, fmt.Sprintf("agent=%s source=%s files=%d adopted=%t synced=%d",
 		account.Agent, source, len(captured), adopted, len(syncedTargets)), true)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -2080,6 +2110,7 @@ func (s *Server) switchAccount(ctx context.Context, id string, force bool) (any,
 	if s.accountMirrorHome() == "" {
 		warnings = append(warnings, "未发现 CloudCLI 镜像目录，仅更新终端配置")
 	}
+	s.invalidateProbeCache(account.Agent)
 	s.audit("account-switch", id, fmt.Sprintf("agent=%s targets=%d force=%t",
 		account.Agent, len(paths), force), true)
 	return map[string]any{
@@ -2260,6 +2291,7 @@ func (s *Server) handleAccountRecoveryRollback(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusInternalServerError, "RECOVERY_FAILED", err.Error())
 		return
 	}
+	s.invalidateProbeCache(agent)
 	s.audit("account-recovery-rollback", agent, fmt.Sprintf("targets=%d", len(restored)), true)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,

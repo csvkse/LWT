@@ -74,6 +74,10 @@ type Server struct {
 	reconcileOnce sync.Once
 	reconcileStop chan struct{}
 	reconcileDone chan struct{}
+
+	// Account status probe cache / single-flight and embedded login PTY sessions.
+	accountProbes *accountProbeState
+	loginPTYs     *loginPTYManager
 }
 
 // New builds a server and loads settings.
@@ -97,6 +101,7 @@ func New(cfg Config) (*Server, error) {
 
 // Close releases resources.
 func (s *Server) Close() error {
+	s.closeAllLoginPTYs()
 	if s.reconcileStop != nil {
 		select {
 		case <-s.reconcileStop:
@@ -164,9 +169,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /providers/{id}/deactivate", s.auth(s.handleProviderDeactivate))
 
 	mux.HandleFunc("GET /accounts", s.auth(s.handleAccounts))
+	mux.HandleFunc("POST /accounts/probe", s.auth(s.handleAccountProbe))
 	mux.HandleFunc("PUT /accounts/{id}", s.auth(s.handlePutAccount))
 	mux.HandleFunc("DELETE /accounts/{id}", s.auth(s.handleDeleteAccount))
 	mux.HandleFunc("POST /accounts/{id}/login-session", s.auth(s.handleAccountLoginSession))
+	mux.HandleFunc("GET /accounts/{id}/staging-status", s.auth(s.handleAccountStagingStatus))
+	mux.HandleFunc("POST /accounts/{id}/login-pty", s.auth(s.handleAccountLoginPTYStart))
+	mux.HandleFunc("GET /accounts/{id}/login-pty/{sessionId}", s.auth(s.handleAccountLoginPTYPoll))
+	mux.HandleFunc("POST /accounts/{id}/login-pty/{sessionId}/input", s.auth(s.handleAccountLoginPTYInput))
+	mux.HandleFunc("POST /accounts/{id}/login-pty/{sessionId}/resize", s.auth(s.handleAccountLoginPTYResize))
+	mux.HandleFunc("DELETE /accounts/{id}/login-pty/{sessionId}", s.auth(s.handleAccountLoginPTYClose))
 	mux.HandleFunc("POST /accounts/{id}/capture", s.auth(s.handleAccountCapture))
 	mux.HandleFunc("POST /accounts/{id}/switch", s.auth(s.handleAccountSwitch))
 	mux.HandleFunc("POST /accounts/{id}/preview", s.auth(s.handleAccountPreview))

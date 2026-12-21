@@ -605,6 +605,41 @@
     .account-alert.warn { border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.09); color: var(--amber); }
     .account-alert.err { border-color: rgba(244, 63, 94, 0.5); background: rgba(244, 63, 94, 0.09); color: #fecdd3; }
     .account-alert.ok { border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.08); color: #a7f3d0; }
+    .account-home-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .account-home-chip {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
+      font-size: 11px; border: 1px solid var(--border-soft); background: var(--panel-2); color: var(--muted);
+    }
+    .account-home-chip.ok { border-color: rgba(16, 185, 129, 0.4); color: #a7f3d0; }
+    .account-home-chip.warn { border-color: rgba(245, 158, 11, 0.45); color: var(--amber); }
+    .account-home-chip.err { border-color: rgba(244, 63, 94, 0.45); color: #fecdd3; }
+    .account-pty-shell {
+      border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 10px; overflow: hidden; background: #050a12;
+      display: flex; flex-direction: column;
+    }
+    .account-pty-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16); font-size: 11.5px; color: var(--muted); flex-wrap: wrap;
+    }
+    .account-pty-term { height: 220px; min-height: 160px; max-height: 320px; width: 100%; overflow: hidden; padding: 6px; background: #050a12; }
+    .account-pty-fallback {
+      margin: 0; padding: 8px; height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+      font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #dbeafe;
+    }
+    .account-oauth-box {
+      display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border-radius: 9px;
+      border: 1px solid rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.07);
+    }
+    .account-oauth-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .account-oauth-url { font-size: 11.5px; word-break: break-all; color: #bae6fd; text-decoration: none; }
+    .account-oauth-url:hover { text-decoration: underline; }
+    .account-device-code {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 8px;
+      background: #07101f; border: 1px solid rgba(16, 185, 129, 0.5); color: #a7f3d0; font-weight: 700; letter-spacing: 1px;
+    }
+    .account-paste-row { display: flex; gap: 6px; align-items: center; }
+    .account-paste-row input { flex: 1 1 auto; min-width: 0; font-size: 12px; }
+    .account-drawer .mcp-modal { width: min(720px, 100%); }
     @media (max-width: 767px) {
       .account-drawer { align-items: flex-end; padding: 0; }
       .account-drawer .mcp-modal {
@@ -684,6 +719,7 @@
               <div class="account-head">
                 <span class="help" id="accounts-summary"></span>
                 <div class="actions">
+                  <button id="btn-account-probe" class="sm" title="在线探测当前账号凭据是否有效或已被撤销">检测状态</button>
                   <button id="btn-account-refresh" class="sm">刷新</button>
                   <button id="btn-account-new" class="sm primary">+ 新增账号</button>
                 </div>
@@ -1202,6 +1238,7 @@ const state = {
     agents: {},
     loaded: false,
     loading: false,
+    probing: false,
     error: '',
     inFlight: null,
   },
@@ -1213,10 +1250,13 @@ const state = {
       mode: 'isolated',
       id: '',
       label: '',
+      relogin: false,
       session: null,
       saved: null,
       busy: false,
       error: '',
+      stagingStatus: null,
+      pty: null, // { sessionId, state, seq, urls, deviceCode, captured, autoCaptured, emailMasked, text, error, term, fitAddon }
     },
     switchTarget: null,
     switchPreview: null,
@@ -2110,6 +2150,87 @@ function fmtLocalTime(v) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+const ACCOUNT_STATE_META = {
+  valid:         { label: '有效', cls: 'ok' },
+  expiring_soon: { label: '即将过期', cls: 'warn' },
+  expired:       { label: '已过期', cls: 'err' },
+  revoked:       { label: '已失效/被撤销', cls: 'err' },
+  signed_out:    { label: '未登录', cls: 'warn' },
+  api_key:       { label: 'API Key 形态', cls: 'warn' },
+  stub:          { label: '凭据不完整', cls: 'warn' },
+  missing:       { label: '未采集', cls: 'warn' },
+  network_error: { label: '网络异常', cls: 'warn' },
+  unknown:       { label: '状态未知', cls: '' },
+};
+
+const HOME_ROLE_LABELS = {
+  primary: '终端 /root',
+  cloudcli: 'CloudCLI',
+  paseo: 'Paseo',
+  orca: 'Orca',
+  'orca-codex': 'Orca Codex',
+  mirror: '镜像',
+};
+
+function accountStateBadge(status) {
+  if (!status || !status.state) return '';
+  const meta = ACCOUNT_STATE_META[status.state] || { label: status.state, cls: '' };
+  const suffix = status.source === 'probe' ? ' · 在线' : '';
+  const tip = status.reason || '';
+  return `<span class="tag ${meta.cls}" title="${esc(tip)}">${esc(meta.label)}${suffix}</span>`;
+}
+
+function accountNeedsRelogin(status) {
+  return status && ['expired', 'revoked', 'signed_out', 'api_key', 'stub'].includes(status.state);
+}
+
+function renderHomeStatusChips(homeStatuses) {
+  if (!Array.isArray(homeStatuses) || !homeStatuses.length) return '';
+  return `<div class="account-home-chips">${homeStatuses.map((h) => {
+    const roleLabel = HOME_ROLE_LABELS[h.role] || h.role || 'HOME';
+    let cls = '';
+    let stateLabel = '缺失';
+    if (h.state === 'valid' || h.mode === 'oauth') {
+      cls = h.syncedWithActive === false ? 'warn' : 'ok';
+      stateLabel = h.syncedWithActive === false ? '未同步' : (h.state === 'expired' ? '已过期' : 'OAuth');
+      if (h.state === 'expired') cls = 'err';
+      else if (h.state === 'expiring_soon') { cls = 'warn'; stateLabel = '快过期'; }
+    } else if (h.mode === 'api-key') {
+      cls = 'warn'; stateLabel = 'API Key';
+    } else if (h.mode === 'stub') {
+      cls = 'warn'; stateLabel = '不完整';
+    } else if (h.state === 'unknown') {
+      cls = 'err'; stateLabel = '异常';
+    }
+    const tip = [h.path, h.reason, h.emailMasked].filter(Boolean).join(' · ');
+    return `<span class="account-home-chip ${cls}" title="${esc(tip)}">${esc(roleLabel)}：${esc(stateLabel)}</span>`;
+  }).join('')}</div>`;
+}
+
+async function probeAccounts(agent, force = true) {
+  if (state.accounts.probing) return;
+  state.accounts.probing = true;
+  const btn = $('btn-account-probe');
+  if (btn) setButtonBusy(btn, true, '检测中...');
+  try {
+    const res = await api('/accounts/probe', { method: 'POST', body: { agent, force, notify: true } });
+    const entry = res?.results?.[agent]?.status;
+    if (entry) {
+      const m = ACCOUNT_STATE_META[entry.state] || { label: entry.state };
+      const kind = entry.state === 'valid' ? 'ok' : (['revoked', 'expired'].includes(entry.state) ? 'err' : 'warn');
+      toast(`${AGENT_LABELS[agent] || agent} 在线状态：${m.label}${entry.reason ? `（${entry.reason}）` : ''}`, kind);
+    } else {
+      toast('状态检测完成', 'ok');
+    }
+    await loadAccounts(true);
+  } catch (err) {
+    toast(`检测状态失败：${err.message || err}`, 'err');
+  } finally {
+    state.accounts.probing = false;
+    if (btn) setButtonBusy(btn, false);
+  }
+}
+
 function renderAccounts() {
   const box = $('agent-accounts-section');
   if (!box) return;
@@ -2145,7 +2266,7 @@ function renderAccounts() {
   const providerHint = $('accounts-provider-hint');
   if (providerHint) {
     let msg = '';
-    if (providerActive) msg = '先停用当前 Provider 再切换官方订阅账号。';
+    if (providerActive) msg = '当前 Provider 生效中：切换官方账号或保存当前登录需先停用 Provider；但「+ 新增账号」支持隔离暂存登录，不影响当前网关。';
     else if (!writesAllowed) msg = '当前为只读模式（allowWrites 已关闭），账号写操作已禁用。';
     providerHint.style.display = msg ? 'flex' : 'none';
     providerHint.textContent = msg;
@@ -2153,23 +2274,19 @@ function renderAccounts() {
 
   const agentNote = $('accounts-agent-note');
   if (agentNote) {
+    const homeChips = renderHomeStatusChips(meta.homeStatuses);
+    const probeBadge = meta.activeProbe ? accountStateBadge(meta.activeProbe) : '';
+    const probeReason = meta.activeProbe?.reason ? ` · ${esc(meta.activeProbe.reason)}` : '';
+    const probeEmail = meta.activeProbe?.emailMasked ? ` · <span class="mono">${esc(meta.activeProbe.emailMasked)}</span>` : '';
+    const modeMap = { oauth: 'OAuth 凭据', 'api-key': 'API Key 形态', stub: '凭据不完整', missing: '未检测到凭据' };
+    const modeText = modeMap[meta.credentialMode] || '未检测到凭据';
+    let extra = '';
     if (agent === 'agy') {
-      const mode = meta.credentialMode || 'missing';
-      const expected = Array.isArray(meta.expectedFiles) && meta.expectedFiles.length
-        ? meta.expectedFiles.join(', ')
-        : 'antigravity-oauth-token-unified';
-      const targets = Array.isArray(meta.targets) ? meta.targets.filter(Boolean) : [];
-      const modeText = mode === 'oauth'
-        ? '当前已检测到文件型 Google OAuth 凭据。'
-        : mode === 'api-key'
-          ? '当前检测到 Gemini API Key 形态（env.sh / GEMINI_API_KEY），不支持作为官方订阅快照；请先停用 Provider 或移除 env.sh，再执行 agy login。'
-          : '当前未检测到文件型 Google OAuth 凭据；若 agy 为 API Key 形态，请先停用 Provider 并执行 agy login。';
-      agentNote.innerHTML = `agy 官方订阅凭据白名单：<code class="mono">${esc(expected)}</code>（位于各 HOME 的 <code class="mono">.gemini/antigravity-cli/</code>）。${esc(modeText)}${targets.length ? ` 目标：<span class="mono" style="word-break:break-all;">${esc(targets.join(' · '))}</span>` : ''}`;
-      agentNote.style.display = 'block';
-    } else {
-      agentNote.style.display = 'none';
-      agentNote.textContent = '';
+      const expected = Array.isArray(meta.expectedFiles) && meta.expectedFiles.length ? meta.expectedFiles.join(', ') : 'antigravity-oauth-token-unified';
+      extra = ` · 白名单：<code class="mono">${esc(expected)}</code>`;
     }
+    agentNote.innerHTML = `<div>当前各工作台实时状态：<strong>${esc(modeText)}</strong> ${probeBadge}${probeEmail}${probeReason}${extra}</div>${homeChips}`;
+    agentNote.style.display = 'block';
   }
 
   const summary = $('accounts-summary');
@@ -2180,8 +2297,12 @@ function renderAccounts() {
     else summary.textContent = `${lists.length} 个账号 · 当前生效：${activeId ? accountLabel(activeId, agent) : '未设置'}`;
   }
 
+  // Isolated login only touches account-staging/, so keep + 新增账号 enabled while Provider is active.
   const btnNew = $('btn-account-new');
-  if (btnNew) btnNew.disabled = providerActive || recoveryPending || !writesAllowed;
+  if (btnNew) btnNew.disabled = recoveryPending || !writesAllowed;
+
+  const btnProbe = $('btn-account-probe');
+  if (btnProbe) btnProbe.disabled = state.accounts.probing;
 
   const listBox = $('account-list');
   if (!listBox) return;
@@ -2194,26 +2315,36 @@ function renderAccounts() {
     return;
   }
   if (!lists.length) {
-    listBox.innerHTML = '<div class="empty">暂无官方订阅账号，点击「+ 新增账号」保存当前登录或隔离登录新账号。</div>';
+    listBox.innerHTML = '<div class="empty">暂无官方订阅账号，点击「+ 新增账号」即可在内嵌登录终端一键添加新订阅账号。</div>';
     return;
   }
 
   const disableWrite = providerActive || recoveryPending || !writesAllowed;
+  const disableStaging = recoveryPending || !writesAllowed;
   const outOfSyncPaths = Array.isArray(meta.outOfSyncPaths) ? meta.outOfSyncPaths.filter(Boolean) : [];
   const hasMirrorOutOfSync = Boolean(meta.mirrorOutOfSync || outOfSyncPaths.length > 0);
   listBox.innerHTML = lists.map((a) => {
     const isActive = activeId === a.id;
     const label = a.label || a.id;
-    const snapTag = a.hasSnapshot
-      ? `<span class="tag ok">已保存 v${esc(a.snapshotVersion || 1)}</span>`
-      : '<span class="tag warn">未采集</span>';
-    const syncTag = isActive && hasMirrorOutOfSync
-      ? '<span class="tag warn">工作台未同步</span>'
-      : '';
+    const st = a.status || {};
+    const statusBadge = a.hasSnapshot ? accountStateBadge(st) : '<span class="tag warn">未采集</span>';
+    const snapTag = a.hasSnapshot ? `<span class="tag">v${esc(a.snapshotVersion || 1)}</span>` : '';
+    const syncTag = isActive && hasMirrorOutOfSync ? '<span class="tag warn">工作台未同步</span>' : '';
     const src = a.capturedFrom === 'staging' ? '隔离登录' : (a.capturedFrom === 'active' ? '当前登录' : '');
     const updText = a.updatedAt ? fmtLocalTime(a.updatedAt) : '-';
-    const metaText = `${src ? `${src} · ` : ''}${updText !== '-' ? `最近更新：${updText}` : '暂无更新时间'}`;
+    const metaParts = [];
+    if (st.emailMasked) metaParts.push(st.emailMasked);
+    if (src) metaParts.push(src);
+    if (st.expiresAt) metaParts.push(`到期：${fmtLocalTime(st.expiresAt)}`);
+    else if (st.lastRefresh) metaParts.push(`刷新：${fmtLocalTime(st.lastRefresh)}`);
+    if (updText !== '-') metaParts.push(`更新：${updText}`);
+    const reasonHtml = st.reason && ['expired', 'revoked', 'signed_out', 'api_key', 'stub', 'network_error'].includes(st.state)
+      ? `<div class="help" style="margin-top:4px;color:${['expired', 'revoked'].includes(st.state) ? '#fecdd3' : 'var(--amber)'};">${esc(st.reason)}</div>`
+      : '';
     const actions = [];
+    if (accountNeedsRelogin(st) || !a.hasSnapshot) {
+      actions.push(`<button class="sm primary" data-account-act="relogin" data-account-id="${esc(a.id)}"${disableStaging ? ' disabled' : ''}>重新登录</button>`);
+    }
     if (!isActive) {
       const canSwitch = !disableWrite && a.hasSnapshot;
       actions.push(`<button class="sm success" data-account-act="switch" data-account-id="${esc(a.id)}"${canSwitch ? '' : ' disabled'}>设为当前</button>`);
@@ -2221,10 +2352,10 @@ function renderAccounts() {
       if (hasMirrorOutOfSync && a.hasSnapshot) {
         actions.push(`<button class="sm success" data-account-act="sync" data-account-id="${esc(a.id)}"${disableWrite ? ' disabled' : ''}>同步到工作台</button>`);
       }
-      actions.push(`<button class="sm primary" data-account-act="update" data-account-id="${esc(a.id)}"${disableWrite ? ' disabled' : ''}>更新快照</button>`);
+      actions.push(`<button class="sm" data-account-act="update" data-account-id="${esc(a.id)}"${disableWrite ? ' disabled' : ''}>更新快照</button>`);
     }
     if (!isActive) {
-      actions.push(`<button class="sm danger" data-account-act="delete" data-account-id="${esc(a.id)}"${(recoveryPending || !writesAllowed) ? ' disabled' : ''}>删除</button>`);
+      actions.push(`<button class="sm danger" data-account-act="delete" data-account-id="${esc(a.id)}"${disableStaging ? ' disabled' : ''}>删除</button>`);
     }
     const syncWarnHtml = isActive && outOfSyncPaths.length
       ? `<div class="help" style="margin-top:6px;color:var(--warn, #b45309);">以下目标凭据与当前激活快照不一致：<span class="mono" style="word-break:break-all;">${esc(outOfSyncPaths.join(' · '))}</span></div>`
@@ -2235,12 +2366,14 @@ function renderAccounts() {
           <strong>${esc(label)}</strong>
           <span class="tag mono">${esc(a.id)}</span>
           ${isActive ? '<span class="tag ok">当前生效</span>' : ''}
+          ${statusBadge}
           ${snapTag}
           ${syncTag}
         </div>
         <div class="actions">${actions.join('')}</div>
       </div>
-      <div class="account-card-meta">${esc(metaText)}</div>
+      <div class="account-card-meta">${esc(metaParts.join(' · ') || '暂无时间信息')}</div>
+      ${reasonHtml}
       ${syncWarnHtml}
     </div>`;
   }).join('');
@@ -2253,6 +2386,11 @@ function renderAccounts() {
 async function handleAccountAction(act, id, agent, btn) {
   if (act === 'switch' || act === 'sync') {
     openAccountSwitchFlow(id, agent);
+    return;
+  }
+  if (act === 'relogin') {
+    const existing = state.accounts.list.find((a) => a.id === id && a.agent === agent);
+    openAccountReloginDrawer(id, agent, existing?.label || id);
     return;
   }
   if (act === 'update') {
@@ -2489,7 +2627,92 @@ async function confirmAccountSwitch(force = false) {
   }
 }
 
-// ----- 新增 / 登录账号抽屉 -----
+// ----- 新增 / 登录账号抽屉（支持内嵌 PTY / 宿主终端 / 手动命令 + 自动采集） -----
+let xtermLoadPromise = null;
+let stagingPollTimer = null;
+let ptyPollAbort = false;
+
+function loadHostXterm() {
+  if (window.Terminal) return Promise.resolve(true);
+  if (xtermLoadPromise) return xtermLoadPromise;
+  xtermLoadPromise = new Promise((resolve) => {
+    const cssHref = `${location.origin}/app/vendor/xterm.css`;
+    if (!document.querySelector(`link[href="${cssHref}"]`)) {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = cssHref;
+      document.head.appendChild(link);
+    }
+    const loadScript = (src) => new Promise((ok) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = () => ok(true);
+      s.onerror = () => ok(false);
+      document.head.appendChild(s);
+    });
+    // Host vendor/xterm.js is an ES module; try dynamic import first to avoid
+    // triggering a global SyntaxError pageerror from a classic <script> tag.
+    (async () => {
+      try {
+        const mod = await import(`${location.origin}/app/vendor/xterm.js`);
+        if (mod?.Terminal) window.Terminal = mod.Terminal;
+        const fitMod = await import(`${location.origin}/app/vendor/xterm-addon-fit.js`).catch(() => null);
+        if (fitMod?.FitAddon) window.FitAddon = fitMod.FitAddon;
+        if (window.Terminal) { resolve(true); return; }
+      } catch {}
+      const ok = await loadScript(`${location.origin}/app/vendor/xterm.js`);
+      if (ok && window.Terminal) {
+        await loadScript(`${location.origin}/app/vendor/xterm-addon-fit.js`).catch(() => false);
+      }
+      resolve(Boolean(window.Terminal));
+    })();
+  });
+  return xtermLoadPromise;
+}
+
+function stopAccountDrawerBackground() {
+  if (stagingPollTimer) {
+    clearInterval(stagingPollTimer);
+    stagingPollTimer = null;
+  }
+  ptyPollAbort = true;
+  const d = state.accountUi.drawer;
+  if (d.pty) {
+    const sessId = d.pty.sessionId;
+    const accId = d.id;
+    try { d.pty.term?.dispose?.(); } catch {}
+    if (sessId && d.pty.state === 'running' && accId) {
+      api(`/accounts/${encodeURIComponent(accId)}/login-pty/${encodeURIComponent(sessId)}`, { method: 'DELETE' }).catch(() => {});
+    }
+    d.pty = null;
+  }
+}
+
+function startStagingStatusPolling() {
+  if (stagingPollTimer) clearInterval(stagingPollTimer);
+  stagingPollTimer = setInterval(async () => {
+    const d = state.accountUi.drawer;
+    if (!d.open || d.step !== 2 || d.pty?.sessionId) return;
+    try {
+      const st = await api(`/accounts/${encodeURIComponent(d.id)}/staging-status`);
+      if (!d.open || d.step !== 2) return;
+      const prevReady = Boolean(d.stagingStatus?.ready);
+      d.stagingStatus = st;
+      const banner = $('account-staging-banner');
+      if (banner) {
+        banner.className = `account-alert ${st.ready ? 'ok' : ''}`;
+        banner.textContent = st.ready
+          ? `✅ 检测到有效 OAuth 凭据${st.emailMasked ? `（${st.emailMasked}）` : ''}，正在或可直接保存快照！`
+          : (st.message || '等待终端完成官方登录...');
+      }
+      if (st.ready && !prevReady && !d.busy) {
+        toast('检测到登录成功，正在保存账号快照...', 'ok');
+        await submitAccountDrawerCapture();
+      }
+    } catch {}
+  }, 2000);
+}
+
 function defaultAccountId() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
@@ -2497,7 +2720,10 @@ function defaultAccountId() {
 }
 
 function openAccountDrawer(agent) {
+  stopAccountDrawerBackground();
   const ui = state.accountUi;
+  const meta = accountAgentMeta(agent) || {};
+  const providerActive = Boolean(meta.providerActive || state.activeByAgent[agent]);
   ui.drawer = {
     open: true,
     agent,
@@ -2505,10 +2731,14 @@ function openAccountDrawer(agent) {
     mode: 'isolated',
     id: defaultAccountId(),
     label: '',
+    relogin: false,
+    providerActive,
     session: null,
     saved: null,
     busy: false,
     error: '',
+    stagingStatus: null,
+    pty: null,
   };
   renderAccountDrawer();
   $('account-drawer').style.display = 'flex';
@@ -2516,14 +2746,88 @@ function openAccountDrawer(agent) {
   if (idInput) idInput.focus();
 }
 
+async function openAccountReloginDrawer(id, agent, label) {
+  stopAccountDrawerBackground();
+  const ui = state.accountUi;
+  const meta = accountAgentMeta(agent) || {};
+  const providerActive = Boolean(meta.providerActive || state.activeByAgent[agent]);
+  ui.drawer = {
+    open: true,
+    agent,
+    step: 2,
+    mode: 'isolated',
+    id,
+    label: label || id,
+    relogin: true,
+    providerActive,
+    session: null,
+    saved: null,
+    busy: true,
+    error: '',
+    stagingStatus: null,
+    pty: null,
+  };
+  renderAccountDrawer();
+  $('account-drawer').style.display = 'flex';
+  try {
+    const session = await api(`/accounts/${encodeURIComponent(id)}/login-session`, { method: 'POST', body: { confirm: true } });
+    ui.drawer.session = session || {};
+    ui.drawer.busy = false;
+    renderAccountDrawer();
+    await startEmbeddedLoginPTY();
+  } catch (err) {
+    ui.drawer.busy = false;
+    ui.drawer.error = err.message || String(err);
+    renderAccountDrawer();
+  }
+}
+
 function closeAccountDrawer() {
   const d = state.accountUi.drawer;
-  if (d.busy) return;
+  if (d.busy && !d.pty) return;
+  stopAccountDrawerBackground();
   d.open = false;
   $('account-drawer').style.display = 'none';
 }
 
-async function copyAccountCommand(text) {
+function openHostTerminalForLogin(cmdText, stagingDir, label) {
+  const singleLineCmd = String(cmdText || '').replace(/\s*\\\s*\n\s*/g, ' ').trim();
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({
+        type: 'LWT_NAVIGATE',
+        path: '/terminal',
+        query: {
+          forceNew: '1',
+          cwd: stagingDir || '/root',
+          name: `登录 ${label || ''}`.trim(),
+          exec: singleLineCmd,
+        },
+      }, window.location.origin);
+      toast('已请求在 LWT 终端打开登录命令，登录后本窗口会自动检测', 'ok');
+      return;
+    }
+  } catch {}
+  copyAccountCommand(cmdText);
+}
+
+function openRemoteBrowserForOAuth(url) {
+  copyAccountCommand(url, '授权链接已复制，可在远程浏览器中粘贴访问');
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({
+        type: 'LWT_OPEN_WORKBENCH',
+        url: `${location.origin}/plugins/remote-browser/`,
+        title: '远程浏览器',
+        auto: false,
+      }, window.location.origin);
+      return;
+    }
+  } catch {}
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+async function copyAccountCommand(text, okMsg = '登录命令已复制') {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text);
@@ -2537,9 +2841,188 @@ async function copyAccountCommand(text) {
       document.execCommand('copy');
       ta.remove();
     }
-    toast('登录命令已复制', 'ok');
+    toast(okMsg, 'ok');
   } catch (err) {
-    toast(`复制失败，请手动选择命令文本：${err.message || err}`, 'err');
+    toast(`复制失败，请手动选择文本：${err.message || err}`, 'err');
+  }
+}
+
+async function startEmbeddedLoginPTY() {
+  const d = state.accountUi.drawer;
+  if (!d.open || d.step !== 2 || d.pty?.state === 'running') return;
+  if (stagingPollTimer) { clearInterval(stagingPollTimer); stagingPollTimer = null; }
+  d.error = '';
+  d.pty = { sessionId: '', state: 'starting', seq: 0, urls: [], deviceCode: '', captured: false, autoCaptured: false, emailMasked: '', text: '', error: '', term: null, fitAddon: null };
+  renderAccountDrawer();
+  try {
+    const start = await api(`/accounts/${encodeURIComponent(d.id)}/login-pty`, {
+      method: 'POST',
+      body: { confirm: true, cols: 100, rows: 24, autoCapture: true },
+    });
+    if (!d.open || d.step !== 2) {
+      if (start?.sessionId) api(`/accounts/${encodeURIComponent(d.id)}/login-pty/${encodeURIComponent(start.sessionId)}`, { method: 'DELETE' }).catch(() => {});
+      return;
+    }
+    d.pty.sessionId = start.sessionId;
+    d.pty.state = 'running';
+    ptyPollAbort = false;
+    renderAccountDrawer();
+    await mountDrawerXterm();
+    pollEmbeddedLoginPTY();
+  } catch (err) {
+    d.pty = null;
+    d.error = `启动内嵌登录终端失败：${err.message || err}（可改用「在 LWT 终端打开」或复制命令手动执行）`;
+    renderAccountDrawer();
+    startStagingStatusPolling();
+  }
+}
+
+async function mountDrawerXterm() {
+  const d = state.accountUi.drawer;
+  if (!d.pty || !d.pty.sessionId) return;
+  const host = $('account-pty-host');
+  if (!host) return;
+  const hasXterm = await loadHostXterm();
+  if (!d.open || !d.pty) return;
+  if (hasXterm && window.Terminal) {
+    try {
+      host.innerHTML = '';
+      const term = new window.Terminal({
+        cursorBlink: true,
+        fontSize: 12,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        theme: { background: '#050a12', foreground: '#e2e8f0', cursor: '#38bdf8' },
+      });
+      const fitAddon = window.FitAddon ? new window.FitAddon() : null;
+      if (fitAddon) term.loadAddon(fitAddon);
+      term.open(host);
+      try { fitAddon?.fit?.(); } catch {}
+      d.pty.term = term;
+      d.pty.fitAddon = fitAddon;
+      term.onData((data) => {
+        if (!d.pty || d.pty.state !== 'running') return;
+        api(`/accounts/${encodeURIComponent(d.id)}/login-pty/${encodeURIComponent(d.pty.sessionId)}/input`, {
+          method: 'POST',
+          body: { data },
+        }).catch(() => {});
+      });
+      if (d.pty.text) term.write(d.pty.text);
+      if (fitAddon && term.cols && term.rows) {
+        api(`/accounts/${encodeURIComponent(d.id)}/login-pty/${encodeURIComponent(d.pty.sessionId)}/resize`, {
+          method: 'POST',
+          body: { cols: term.cols, rows: term.rows },
+        }).catch(() => {});
+      }
+      return;
+    } catch {}
+  }
+  host.innerHTML = `<pre class="account-pty-fallback" id="account-pty-fallback">${esc(stripAnsiSimple(d.pty.text || ''))}</pre>`;
+}
+
+function stripAnsiSimple(str) {
+  return String(str || '').replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, '');
+}
+
+function updateDrawerOAuthPanel() {
+  const d = state.accountUi.drawer;
+  const p = d.pty;
+  const box = $('account-oauth-panel');
+  if (!box || !p) return;
+  const urls = Array.isArray(p.urls) ? p.urls : [];
+  const code = p.deviceCode || '';
+  if (!urls.length && !code) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  box.style.display = 'flex';
+  const rows = [];
+  if (code) {
+    rows.push(`<div class="account-oauth-row"><span>设备码：</span><span class="account-device-code mono">${esc(code)}</span><button class="sm" type="button" data-copy-text="${esc(code)}">复制设备码</button></div>`);
+  }
+  urls.forEach((u) => {
+    rows.push(`<div class="account-oauth-row">
+      <a class="account-oauth-url mono" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>
+      <button class="sm primary" type="button" data-copy-text="${esc(u)}">复制链接</button>
+      <button class="sm" type="button" data-rb-url="${esc(u)}">在远程浏览器打开</button>
+    </div>`);
+  });
+  box.innerHTML = `<div style="font-size:12px;font-weight:600;color:#e0f2fe;">检测到官方授权链接</div>${rows.join('')}`;
+  box.querySelectorAll('button[data-copy-text]').forEach((b) => {
+    b.addEventListener('click', () => copyAccountCommand(b.dataset.copyText, '已复制到剪贴板'));
+  });
+  box.querySelectorAll('button[data-rb-url]').forEach((b) => {
+    b.addEventListener('click', () => openRemoteBrowserForOAuth(b.dataset.rbUrl));
+  });
+}
+
+async function pollEmbeddedLoginPTY() {
+  const d = state.accountUi.drawer;
+  while (d.open && d.step === 2 && d.pty && d.pty.sessionId && !ptyPollAbort) {
+    const p = d.pty;
+    try {
+      const res = await api(`/accounts/${encodeURIComponent(d.id)}/login-pty/${encodeURIComponent(p.sessionId)}?after=${p.seq}&waitMs=5000`);
+      if (!d.open || d.pty !== p || ptyPollAbort) return;
+      if (typeof res.seq === 'number') p.seq = res.seq;
+      if (res.data) {
+        p.text += res.data;
+        if (p.term) {
+          p.term.write(res.data);
+        } else {
+          const fb = $('account-pty-fallback');
+          if (fb) { fb.textContent = stripAnsiSimple(p.text); fb.scrollTop = fb.scrollHeight; }
+        }
+      }
+      if (Array.isArray(res.detectedUrls)) p.urls = res.detectedUrls;
+      if (res.deviceCode) p.deviceCode = res.deviceCode;
+      if (res.emailMasked) p.emailMasked = res.emailMasked;
+      p.state = res.state || p.state;
+      updateDrawerOAuthPanel();
+
+      const stLabel = $('account-pty-state');
+      if (stLabel) stLabel.textContent = p.state === 'running' ? '终端运行中' : (p.state === 'exited' ? `已退出（code ${res.exitCode ?? 0}）` : p.state);
+
+      if (res.captured) {
+        p.captured = true;
+        p.autoCaptured = Boolean(res.autoCaptured);
+        await loadAccounts(true);
+        const saved = state.accounts.list.find((a) => a.id === d.id && a.agent === d.agent) || { id: d.id, agent: d.agent, label: d.label || d.id };
+        stopAccountDrawerBackground();
+        d.saved = saved;
+        d.step = 3;
+        d.busy = false;
+        toast(res.autoCaptured ? '登录成功，已自动保存账号快照' : '已保存账号快照', 'ok');
+        renderAccountDrawer();
+        return;
+      }
+      if (p.state !== 'running') {
+        if (res.stagingReady) {
+          await submitAccountDrawerCapture();
+        }
+        return;
+      }
+    } catch (err) {
+      if (!d.open || ptyPollAbort) return;
+      p.error = err.message || String(err);
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+}
+
+async function sendPTYCodeInput() {
+  const d = state.accountUi.drawer;
+  const input = $('account-pty-code-input');
+  const val = (input?.value || '').trim();
+  if (!val || !d.pty?.sessionId || d.pty.state !== 'running') return;
+  try {
+    await api(`/accounts/${encodeURIComponent(d.id)}/login-pty/${encodeURIComponent(d.pty.sessionId)}/input`, {
+      method: 'POST',
+      body: { data: val + '\r' },
+    });
+    input.value = '';
+    toast('已提交授权码到登录终端', 'ok');
+  } catch (err) {
+    toast(`提交失败：${err.message || err}`, 'err');
   }
 }
 
@@ -2549,37 +3032,42 @@ function renderAccountDrawer() {
   const body = $('account-drawer-body');
   if (!body) return;
   const agentLabel = AGENT_LABELS[d.agent] || d.agent;
+  const meta = accountAgentMeta(d.agent) || {};
+  const providerActive = Boolean(meta.providerActive || state.activeByAgent[d.agent]);
   const writesAllowed = state.settings ? Boolean(state.settings.allowWrites) : false;
   const title = $('account-drawer-title');
-  if (title) title.textContent = d.step === 3 ? '账号已保存' : `新增官方订阅账号 · ${agentLabel}`;
+  if (title) title.textContent = d.step === 3 ? '账号已保存' : (d.relogin ? `重新登录 · ${d.label || d.id}` : `新增官方订阅账号 · ${agentLabel}`);
   const errHtml = d.error ? `<div class="account-alert err">${esc(d.error)}</div>` : '';
 
   if (d.step === 1) {
+    const activeModeDisabled = providerActive ? ' disabled' : '';
+    const effectiveMode = providerActive ? 'isolated' : d.mode;
+    d.mode = effectiveMode;
     body.innerHTML = `
       <div class="account-mode-list" role="radiogroup" aria-label="登录方式">
-        <label class="account-mode ${d.mode === 'isolated' ? 'active' : ''}">
-          <input type="radio" name="account-mode" value="isolated"${d.mode === 'isolated' ? ' checked' : ''} />
-          <span><strong>隔离登录新账号</strong><br />在独立暂存目录完成官方登录，不触碰当前生效账号；随后在 LWT 在线终端执行生成的命令。</span>
+        <label class="account-mode ${effectiveMode === 'isolated' ? 'active' : ''}">
+          <input type="radio" name="account-mode" value="isolated"${effectiveMode === 'isolated' ? ' checked' : ''} />
+          <span><strong>一键隔离登录新账号（推荐）</strong><br />在独立暂存目录启动内嵌登录终端，自动识别授权链接与完成状态，不触碰当前生效账号与 Provider。</span>
         </label>
-        <label class="account-mode ${d.mode === 'active' ? 'active' : ''}">
-          <input type="radio" name="account-mode" value="active"${d.mode === 'active' ? ' checked' : ''} />
-          <span><strong>保存当前登录</strong><br />把该 Agent 规范路径上现有的官方登录态保存为账号快照；若当前无激活账号会自动设为当前。</span>
+        <label class="account-mode ${effectiveMode === 'active' ? 'active' : ''}"${providerActive ? ' style="opacity:0.55;"' : ''}>
+          <input type="radio" name="account-mode" value="active"${effectiveMode === 'active' ? ' checked' : ''}${activeModeDisabled} />
+          <span><strong>保存当前登录</strong><br />把该 Agent 规范路径上现有的官方登录态保存为账号快照${providerActive ? '（需先停用当前 Provider）' : '；若当前无激活账号会自动设为当前。'}</span>
         </label>
       </div>
       <div class="account-form-grid">
         <div class="field">
-          <label for="account-d-id">账号 ID（小写字母/数字/-/_，最长 32）</label>
+          <label for="account-d-id">账号 ID（已自动生成，可按需修改）</label>
           <input id="account-d-id" type="text" value="${esc(d.id)}" placeholder="例如 personal" autocomplete="off" />
         </div>
         <div class="field">
-          <label for="account-d-label">显示标签</label>
-          <input id="account-d-label" type="text" value="${esc(d.label)}" placeholder="例如 个人订阅" autocomplete="off" />
+          <label for="account-d-label">显示标签（可选）</label>
+          <input id="account-d-label" type="text" value="${esc(d.label)}" placeholder="例如 个人订阅 / 工作账号" autocomplete="off" />
         </div>
       </div>
       ${errHtml}
       <div class="actions">
         <button id="btn-account-drawer-cancel"${d.busy ? ' disabled' : ''}>取消</button>
-        <button id="btn-account-drawer-next" class="primary"${(d.busy || !writesAllowed) ? ' disabled' : ''}>${d.busy ? '处理中...' : (d.mode === 'active' ? '保存当前登录' : '下一步：生成登录命令')}</button>
+        <button id="btn-account-drawer-next" class="primary"${(d.busy || !writesAllowed) ? ' disabled' : ''}>${d.busy ? '处理中...' : (effectiveMode === 'active' ? '保存当前登录' : '下一步：一键登录')}</button>
       </div>`;
     body.querySelectorAll('input[name="account-mode"]').forEach((el) => {
       el.addEventListener('change', () => {
@@ -2599,51 +3087,91 @@ function renderAccountDrawer() {
     const s = d.session || {};
     const envLines = Object.entries(s.env || {}).map(([k, v]) => `${k}='${String(v).replace(/'/g, `'\\''`)}'`);
     const cmdText = [...envLines, s.command || ''].filter(Boolean).join(' \\\n  ');
+    const p = d.pty;
     const tips = [];
-    if (d.agent === 'cmdc') tips.push('cmdc login 为交互式 TUI，必须在 LWT 在线终端（PTY）中运行，不支持普通非交互 Shell。');
-    if (d.agent === 'agy') tips.push('agy 必须使用下方带 HOME / XDG_CONFIG_HOME 前缀的命令，避免写入共享 XDG 目录；完成后 OAuth token 应位于暂存目录 .gemini/antigravity-cli/antigravity-oauth-token-unified（API Key 形态不支持作为官方订阅快照）。');
-    if (d.agent === 'claude') tips.push('复制终端打印的授权 URL 到任意浏览器完成授权，在 Paste code here 处粘贴授权码或回调 URL。');
-    if (d.agent === 'codex') tips.push('优先 device-auth：在任意浏览器输入设备码即可，无需回调端口。');
-    body.innerHTML = `
-      <div class="account-alert">登录过程只写入隔离暂存目录，不会修改当前生效账号。请在 <strong>LWT 在线终端（PTY）</strong> 执行以下命令：</div>
-      <pre class="account-cmd-box" id="account-login-command">${esc(cmdText)}</pre>
-      <div class="actions">
-        <button id="btn-account-copy-cmd" class="sm">复制命令</button>
-        <span class="help mono" style="word-break:break-all;">暂存目录：${esc(s.stagingDir || '—')}</span>
+    if (d.agent === 'cmdc') tips.push('cmdc login 为交互式 TUI，推荐直接点击下方「启动内嵌登录终端」。');
+    if (d.agent === 'agy') tips.push('agy 必须隔离 HOME 与 XDG_CONFIG_HOME（已自动注入）；登录后会检测到 antigravity-oauth-token-unified 并自动保存快照。');
+    if (d.agent === 'claude') tips.push('打开终端打印的授权链接完成授权，再把授权码或完整回调 URL 粘贴到下方输入框提交。');
+    if (d.agent === 'codex') tips.push('使用 --device-auth：打开链接并输入设备码即可，无需回调端口。');
+    const ptyHtml = p ? `
+      <div class="account-pty-shell">
+        <div class="account-pty-bar">
+          <span>内嵌登录终端 · <strong id="account-pty-state">${esc(p.state === 'starting' ? '启动中...' : (p.state === 'running' ? '终端运行中' : p.state))}</strong></span>
+          <button class="sm" id="btn-account-pty-stop" type="button">关闭终端</button>
+        </div>
+        <div class="account-pty-term" id="account-pty-host"><div class="help">正在初始化交互终端...</div></div>
       </div>
+      <div class="account-oauth-box" id="account-oauth-panel" style="display:none;"></div>
+      <div class="account-paste-row">
+        <input id="account-pty-code-input" type="text" placeholder="粘贴授权码或回调 URL 后点「提交」发送到终端" autocomplete="off" />
+        <button class="sm primary" id="btn-account-pty-send-code" type="button">提交</button>
+      </div>` : '';
+    const stagingText = d.stagingStatus?.ready
+      ? `✅ 检测到有效 OAuth 凭据${d.stagingStatus.emailMasked ? `（${d.stagingStatus.emailMasked}）` : ''}，可保存快照`
+      : (d.stagingStatus?.message || '登录仅写入隔离暂存目录，不会修改当前生效账号。点击「启动内嵌登录终端」或在 LWT 终端执行后自动检测保存。');
+    body.innerHTML = `
+      <div class="account-alert ${d.stagingStatus?.ready ? 'ok' : ''}" id="account-staging-banner">${esc(stagingText)}</div>
+      ${ptyHtml}
+      ${!p ? `<div class="actions">
+        <button id="btn-account-pty-start" class="primary"${d.busy ? ' disabled' : ''}>▶ 启动内嵌登录终端（推荐）</button>
+        <button id="btn-account-open-term" class="sm"${!cmdText ? ' disabled' : ''}>在 LWT 终端打开</button>
+        <button id="btn-account-copy-cmd" class="sm"${!cmdText ? ' disabled' : ''}>复制命令</button>
+      </div>` : ''}
+      ${cmdText ? `<details ${p ? '' : 'open'}><summary class="help" style="cursor:pointer;">手动命令与暂存目录（${esc(s.stagingDir || '—')}）</summary>
+        <pre class="account-cmd-box" id="account-login-command" style="margin-top:6px;">${esc(cmdText)}</pre>
+      </details>` : ''}
       ${tips.map((t) => `<div class="help">• ${esc(t)}</div>`).join('')}
-      <div class="help">完成后回到此处点击「我已登录，保存账号」，服务端将从暂存目录采集白名单认证文件并清理暂存。</div>
       ${errHtml}
       <div class="actions">
-        <button id="btn-account-drawer-back"${d.busy ? ' disabled' : ''}>返回</button>
-        <button id="btn-account-drawer-capture" class="primary"${d.busy ? ' disabled' : ''}>${d.busy ? '保存中...' : '我已登录，保存账号'}</button>
+        <button id="btn-account-drawer-back"${d.busy ? ' disabled' : ''}>${d.relogin ? '关闭' : '返回'}</button>
+        <button id="btn-account-drawer-capture" class="sm"${d.busy ? ' disabled' : ''}>${d.busy ? '保存中...' : '我已登录，保存账号'}</button>
       </div>`;
+    $('btn-account-pty-start')?.addEventListener('click', startEmbeddedLoginPTY);
+    $('btn-account-pty-stop')?.addEventListener('click', () => {
+      stopAccountDrawerBackground();
+      renderAccountDrawer();
+      startStagingStatusPolling();
+    });
+    $('btn-account-pty-send-code')?.addEventListener('click', sendPTYCodeInput);
+    $('account-pty-code-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendPTYCodeInput(); });
+    $('btn-account-open-term')?.addEventListener('click', () => openHostTerminalForLogin(cmdText, s.stagingDir, d.label || d.id));
     $('btn-account-copy-cmd')?.addEventListener('click', () => copyAccountCommand(cmdText));
     $('btn-account-drawer-back')?.addEventListener('click', () => {
+      stopAccountDrawerBackground();
+      if (d.relogin) { closeAccountDrawer(); return; }
       d.step = 1;
       d.error = '';
       d.session = null;
+      d.stagingStatus = null;
       renderAccountDrawer();
     });
     $('btn-account-drawer-capture')?.addEventListener('click', submitAccountDrawerCapture);
+    if (p) updateDrawerOAuthPanel();
+    else startStagingStatusPolling();
     return;
   }
 
   const saved = d.saved || {};
   const activeNow = (state.accounts.activeByAgent[d.agent] || '') === saved.id;
-  const meta = accountAgentMeta(d.agent) || {};
-  const canActivate = !activeNow && !meta.providerActive && !meta.recoveryPending && writesAllowed;
+  const canActivate = !activeNow && !providerActive && !meta.recoveryPending && writesAllowed;
   body.innerHTML = `
     <div class="account-alert ok">已保存账号「${esc(saved.label || saved.id)}」（<span class="mono">${esc(saved.id)}</span>）的凭据快照。</div>
-    ${activeNow ? '<div class="help">该账号当前已是生效账号。</div>' : ''}
-    ${!activeNow && !canActivate ? '<div class="help">当前无法立即切换（Provider 生效中、恢复待处理或只读模式）；稍后可在账号卡片点击「设为当前」。</div>' : ''}
+    ${activeNow ? '<div class="help">该账号当前已是生效账号。如刚完成重新登录，点击下方「同步到工作台」即可更新终端与 CloudCLI/Paseo/Orca。</div>' : ''}
+    ${!activeNow && !canActivate ? '<div class="help">快照已安全保存；当前 Provider 生效中、恢复待处理或只读模式，停用 Provider 后即可在账号卡片点击「设为当前」。</div>' : ''}
     ${!activeNow && canActivate ? '<div class="help">是否立即把该账号设为当前生效账号？切换后请新开终端或新会话。</div>' : ''}
     ${errHtml}
     <div class="actions">
       <button id="btn-account-drawer-done"${d.busy ? ' disabled' : ''}>${canActivate ? '稍后' : '完成'}</button>
+      ${activeNow && !providerActive && !meta.recoveryPending && writesAllowed ? `<button id="btn-account-drawer-sync" class="success"${d.busy ? ' disabled' : ''}>同步到工作台</button>` : ''}
       ${canActivate ? `<button id="btn-account-drawer-activate" class="success"${d.busy ? ' disabled' : ''}>设为当前</button>` : ''}
     </div>`;
   $('btn-account-drawer-done')?.addEventListener('click', closeAccountDrawer);
+  $('btn-account-drawer-sync')?.addEventListener('click', () => {
+    const savedId = saved.id;
+    const savedAgent = d.agent;
+    closeAccountDrawer();
+    openAccountSwitchFlow(savedId, savedAgent);
+  });
   $('btn-account-drawer-activate')?.addEventListener('click', () => {
     const savedId = saved.id;
     const savedAgent = d.agent;
@@ -2698,6 +3226,7 @@ async function submitAccountDrawerCapture() {
   renderAccountDrawer();
   try {
     const res = await api(`/accounts/${encodeURIComponent(d.id)}/capture`, { method: 'POST', body: { confirm: true, source: 'staging' } });
+    stopAccountDrawerBackground();
     await loadAccounts(true);
     d.busy = false;
     d.saved = res?.account || { id: d.id, agent: d.agent, label: d.label || d.id };
@@ -2709,6 +3238,7 @@ async function submitAccountDrawerCapture() {
   renderAccountDrawer();
 }
 
+$('btn-account-probe')?.addEventListener('click', () => probeAccounts(state.selectedAgent, true));
 $('btn-account-refresh')?.addEventListener('click', () => loadAccounts(true));
 $('btn-account-new')?.addEventListener('click', () => openAccountDrawer(state.selectedAgent));
 $('account-drawer-close')?.addEventListener('click', closeAccountDrawer);
