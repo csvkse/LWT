@@ -156,7 +156,7 @@ public class HostTargetAndPrivilegedExecutionTests
             .GetMethod("ResolveShell", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert.NotNull(resolveShellMethod);
 
-        var result = resolveShellMethod.Invoke(null, [null, null, "host", "/var/log"]);
+        var result = resolveShellMethod.Invoke(null, [null, null, "host", "/var/log", null]);
         Assert.NotNull(result);
         Assert.True(result is ValueTuple<string, IReadOnlyList<string>>);
     }

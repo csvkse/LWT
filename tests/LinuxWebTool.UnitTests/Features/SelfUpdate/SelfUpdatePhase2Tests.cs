@@ -34,13 +34,28 @@ public sealed class SelfUpdatePhase2Tests
         var secret = "phase2-internal-secret";
         var startedAt = new DateTime(2026, 12, 18, 1, 2, 3, DateTimeKind.Utc);
 
+        // On Linux, IsDetachedProcessAlive verifies /proc/<pid>/cmdline contains pluginId/pluginDir to guard against PID reuse.
+        System.Diagnostics.Process? dummyProc = null;
+        var adoptedPid = Environment.ProcessId;
+        if (OperatingSystem.IsLinux())
+        {
+            dummyProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "/bin/sh",
+                ArgumentList = { "-c", "sleep 30", "_", pluginId },
+                UseShellExecute = false,
+            });
+            Assert.NotNull(dummyProc);
+            adoptedPid = dummyProc!.Id;
+        }
+
         var detachedPath = Path.Combine(runtimeDir, "detached-plugins.json");
         File.WriteAllText(detachedPath, JsonSerializer.Serialize(new[]
         {
             new
             {
                 pluginId,
-                pid = Environment.ProcessId,
+                pid = adoptedPid,
                 allocatedPort = port,
                 internalSecret = secret,
                 startedAtUtc = startedAt.ToString("O"),
@@ -56,7 +71,7 @@ public sealed class SelfUpdatePhase2Tests
             var dto = await manager.GetByIdAsync(pluginId);
             Assert.NotNull(dto);
             Assert.Equal(PluginState.Running, dto!.State);
-            Assert.Equal(Environment.ProcessId, dto.ProcessId);
+            Assert.Equal(adoptedPid, dto.ProcessId);
             Assert.Equal(port, dto.AllocatedPort);
             Assert.Equal(secret, dto.InternalSecret);
             Assert.Equal(secret, manager.GetInternalSecret(pluginId));
@@ -76,15 +91,20 @@ public sealed class SelfUpdatePhase2Tests
             using var doc = JsonDocument.Parse(File.ReadAllText(detachedPath));
             var entry = Assert.Single(doc.RootElement.EnumerateArray());
             Assert.Equal(pluginId, entry.GetProperty("pluginId").GetString());
-            Assert.Equal(Environment.ProcessId, entry.GetProperty("pid").GetInt32());
+            Assert.Equal(adoptedPid, entry.GetProperty("pid").GetInt32());
             Assert.Equal(port, entry.GetProperty("allocatedPort").GetInt32());
             Assert.Equal(secret, entry.GetProperty("internalSecret").GetString());
             Assert.True(DateTime.TryParse(entry.GetProperty("startedAtUtc").GetString(), out var parsed));
             Assert.Equal(startedAt, parsed.ToUniversalTime());
-            Assert.False(System.Diagnostics.Process.GetProcessById(Environment.ProcessId).HasExited);
+            Assert.False(System.Diagnostics.Process.GetProcessById(adoptedPid).HasExited);
         }
         finally
         {
+            if (dummyProc is not null)
+            {
+                try { if (!dummyProc.HasExited) dummyProc.Kill(entireProcessTree: true); } catch { }
+                dummyProc.Dispose();
+            }
             if (Directory.Exists(root))
             {
                 try { Directory.Delete(root, recursive: true); } catch { }
