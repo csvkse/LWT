@@ -6,6 +6,39 @@ namespace LinuxWebTool.UnitTests;
 public sealed class PasswordHasherTests
 {
     [Fact]
+    public void LegacyAdmin_MigratesOnlyAfterValidLogin()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var config = new Microsoft.Extensions.Configuration.ConfigurationManager();
+        config["Data:Directory"] = dir.FullName;
+        var paths = new LinuxWebTool.Infrastructure.Shared.Support.DataPaths(config, null!);
+        var file = paths.PathFor("admin.json");
+        var password = Guid.NewGuid().ToString("N");
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes("LinuxWebTool::v1::" + password))).ToLowerInvariant();
+        var original = $$"""{"userName":"owner","passwordHash":"{{hash}}","securityStamp":"existing"}""";
+        AdminCredentialService Load() => new(config, paths,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<AdminCredentialService>.Instance);
+        try
+        {
+            File.WriteAllText(file, original);
+            var service = Load();
+            Assert.False(service.Validate("owner", "wrong"));
+            Assert.Equal(original, File.ReadAllText(file));
+            Assert.True(service.Validate("owner", password));
+            var restarted = Load();
+            Assert.Equal("existing", restarted.Account.SecurityStamp);
+            Assert.True(PasswordHasher.IsValidPhcHash(restarted.Account.PasswordHash));
+            Assert.True(restarted.Validate("owner", password));
+        }
+        finally
+        {
+            File.Delete(file);
+            dir.Delete();
+        }
+    }
+
+    [Fact]
     public void Hash_GeneratesSaltedPhcPbkdf2Sha256String()
     {
         var hash1 = PasswordHasher.Hash("StrongPassword!2026");

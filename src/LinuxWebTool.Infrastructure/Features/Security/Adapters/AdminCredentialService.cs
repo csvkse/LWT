@@ -17,8 +17,7 @@ public sealed record AdminAccount(
 }
 
 /// <summary>
-/// 单管理员账户服务（零历史兼容）：
-/// - 仅接受 PHC 格式 PBKDF2-SHA256 哈希；
+/// 单管理员账户服务，旧版 SHA256 在首次成功认证时升级到 PBKDF2-SHA256。
 /// - 不可变快照 + Interlocked 原子切换，杜绝读写竞态；
 /// - admin.json 原子落盘且收敛 POSIX 0600 权限。
 /// </summary>
@@ -27,6 +26,7 @@ public sealed class AdminCredentialService
     private readonly string _filePath;
     private readonly ILogger<AdminCredentialService> _logger;
     private AdminAccount _account = AdminAccount.Empty;
+    private readonly Lock _writeLock = new();
 
     public AdminCredentialService(IConfiguration configuration, DataPaths dataPaths, ILogger<AdminCredentialService> logger)
     {
@@ -40,9 +40,27 @@ public sealed class AdminCredentialService
     public bool Validate(string userName, string password)
     {
         var snap = Account;
-        return string.Equals(userName, snap.UserName, StringComparison.Ordinal)
-            && PasswordHasher.Verify(password, snap.PasswordHash);
+        if (!string.Equals(userName, snap.UserName, StringComparison.Ordinal)) return false;
+        if (!IsLegacyHash(snap.PasswordHash)) return PasswordHasher.Verify(password, snap.PasswordHash);
+
+        var candidate = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("LinuxWebTool::v1::" + password));
+        if (!CryptographicOperations.FixedTimeEquals(candidate, Convert.FromHexString(snap.PasswordHash)))
+            return false;
+
+        lock (_writeLock)
+        {
+            if (!ReferenceEquals(Account, snap))
+                return Validate(userName, password);
+
+            var upgraded = snap with { PasswordHash = PasswordHasher.Hash(password) };
+            Persist(upgraded, generatedPassword: null);
+            Volatile.Write(ref _account, upgraded);
+            return true;
+        }
     }
+
+    private static bool IsLegacyHash(string? hash) =>
+        hash is { Length: 64 } && hash.All(char.IsAsciiHexDigit);
 
     public bool ValidateSecurityStamp(string? stamp)
     {
@@ -59,6 +77,11 @@ public sealed class AdminCredentialService
 
     public void RestoreSecurityStamp(string stamp)
     {
+        lock (_writeLock) RestoreSecurityStampCore(stamp);
+    }
+
+    private void RestoreSecurityStampCore(string stamp)
+    {
         if (string.IsNullOrWhiteSpace(stamp))
         {
             return;
@@ -73,6 +96,11 @@ public sealed class AdminCredentialService
     /// <summary>轮换安全戳记，立即使全部已签发管理员会话与资源票据失效。</summary>
     public string RotateSecurityStamp()
     {
+        lock (_writeLock) return RotateSecurityStampCore();
+    }
+
+    private string RotateSecurityStampCore()
+    {
         var snap = Account;
         var newStamp = Guid.NewGuid().ToString("N");
         var updated = snap with { SecurityStamp = newStamp };
@@ -84,6 +112,11 @@ public sealed class AdminCredentialService
 
     /// <summary>修改管理员用户名与/或密码，自动轮换 SecurityStamp 并清除初始明文密码字段。</summary>
     public void UpdateCredential(string? newUserName, string? newPassword)
+    {
+        lock (_writeLock) UpdateCredentialCore(newUserName, newPassword);
+    }
+
+    private void UpdateCredentialCore(string? newUserName, string? newPassword)
     {
         var snap = Account;
         var userName = snap.UserName;
@@ -194,9 +227,9 @@ public sealed class AdminCredentialService
             var userName = obj["userName"]?.GetValue<string>();
             var hash = obj["passwordHash"]?.GetValue<string>();
 
-            if (string.IsNullOrEmpty(userName) || !PasswordHasher.IsValidPhcHash(hash))
+            if (string.IsNullOrEmpty(userName) || !(PasswordHasher.IsValidPhcHash(hash) || IsLegacyHash(hash)))
             {
-                _logger.LogWarning("检测到 {File} 中存在非 PHC 格式的旧版/损坏密码哈希，按零历史兼容策略重新初始化", _filePath);
+                _logger.LogWarning("{File} 中管理员用户名或密码哈希无效", _filePath);
                 return false;
             }
 
