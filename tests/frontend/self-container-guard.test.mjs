@@ -128,15 +128,16 @@ test('SELF-GUARD-03: CLI 在当前真实容器环境正确返回退出码 2（�
   }
 });
 
-test('SELF-GUARD-04: deploy-remote.ps1、verify-fast.ps1 与 AGENTS.md 已接入硬门禁契约', async () => {
-  const [deploy, verify, agents] = await Promise.all([
+test('SELF-GUARD-04: deploy-remote.ps1、verify-fast.mjs 与 AGENTS.md 已接入硬门禁契约', async () => {
+  const verifyMjsUrl = new URL('../../scripts/verify-fast.mjs', import.meta.url);
+  const [deploy, verifyMjs, agents] = await Promise.all([
     readFile(DEPLOY_URL, 'utf8'),
-    readFile(VERIFY_URL, 'utf8'),
+    readFile(verifyMjsUrl, 'utf8'),
     readFile(AGENTS_URL, 'utf8'),
   ]);
   assert.match(deploy, /AllowSelfContainerRestart/);
   assert.match(deploy, /check-self-container-guard\.cjs/);
-  assert.match(verify, /self-container-guard\.test\.mjs/);
+  assert.match(verifyMjs, /self-container-guard\.test\.mjs/);
   assert.match(agents, /自宿主容器防自杀门禁/);
   assert.match(agents, /check-self-container-guard\.cjs/);
 });

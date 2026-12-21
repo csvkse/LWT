@@ -60,7 +60,7 @@ test('SETTINGS-SSE-01: streamPost parses SSE event/data frames and always target
     const result = await client.streamPost('/api/Nodes/scan/stream', { ports: [5271] }, { onEvent: (type, data) => events.push([type, data]) });
     assert.equal(result.ok, true);
     assert.equal(requests[0].url, '/api/Nodes/scan/stream');
-    assert.equal(requests[0].options.headers.Authorization, 'Bearer admin-token');
+    assert.equal(requests[0].options.credentials, 'same-origin');
     assert.deepEqual(events.map(([type]) => type), ['stage', 'discovered']);
     assert.equal(JSON.stringify(events[0][1]), JSON.stringify({ stage: 'udp' }));
   } finally { config.setActiveNodeRoute(null); }

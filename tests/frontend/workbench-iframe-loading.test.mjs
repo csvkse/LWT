@@ -174,27 +174,32 @@ async function bootWorkbench({
       return syntheticModule('workbenchTray', {
         openOrActivate: (input) => {
           const id = String(input?.pluginId || '');
-          const cur = trayMap.get(id) || { pluginId: id, activePane: 'console', consoleUrl: '', workbenchUrl: '', consoleReady: false, workbenchReady: false, iframeLoading: false, iframeLoadError: '', colorPreset: 'follow', sampledColor: null, enhanceStatus: { status: 'idle' }, minimized: false };
-          Object.assign(cur, input || {}, { minimized: false });
+          const cur = {
+            ...(trayMap.get(id) || { pluginId: id, activePane: 'console', consoleUrl: '', workbenchUrl: '', consoleReady: false, workbenchReady: false, iframeLoading: false, iframeLoadError: '', colorPreset: 'follow', sampledColor: null, enhanceStatus: { status: 'idle' }, minimized: false, reloadKey: 0 }),
+            ...(input || {}),
+            minimized: false,
+          };
           trayMap.set(id, cur);
           sync();
           return cur;
         },
         updateEntry: (id, patch = {}) => {
-          const cur = trayMap.get(String(id || ''));
-          if (!cur) return null;
-          Object.assign(cur, patch);
+          const key = String(id || '');
+          const prev = trayMap.get(key);
+          if (!prev) return null;
+          const next = { ...prev, ...patch };
+          trayMap.set(key, next);
           sync();
-          return cur;
+          return next;
         },
-        minimize: (id) => { const cur = trayMap.get(String(id || '')); if (cur) { cur.minimized = true; sync(); } },
-        minimizeAll: () => { trayMap.forEach((v) => { v.minimized = true; }); sync(); },
+        minimize: (id) => { const key = String(id || ''); const cur = trayMap.get(key); if (cur) { trayMap.set(key, { ...cur, minimized: true }); sync(); } },
+        minimizeAll: () => { for (const [k, v] of trayMap) trayMap.set(k, { ...v, minimized: true }); sync(); },
         close: (id) => { trayMap.delete(String(id || '')); sync(); },
         refresh: () => {},
-        restore: (id) => { const cur = trayMap.get(String(id || '')); if (cur) { cur.minimized = false; sync(); } return cur || null; },
-        activateFromRoute: (id) => trayMap.get(String(id || '')) || null,
-        getEntry: (id) => trayMap.get(String(id || '')) || null,
-        hasEntry: (id) => trayMap.has(String(id || '')),
+        restore: (id) => { const key = String(id || ''); const cur = trayMap.get(key); if (cur) { const next = { ...cur, minimized: false }; trayMap.set(key, next); sync(); return next; } return null; },
+        activateFromRoute: (id) => entriesRef.value.find((e) => e.pluginId === String(id || '')) || null,
+        getEntry: (id) => entriesRef.value.find((e) => e.pluginId === String(id || '')) || null,
+        hasEntry: (id) => entriesRef.value.some((e) => e.pluginId === String(id || '')),
         getLastNonWorkbenchPath: () => '/plugins',
         trayEntries: entriesRef,
         minimizedEntries: ref([]),
@@ -215,6 +220,7 @@ async function bootWorkbench({
       useWorkbenchToolbarState: () => ({
         state: { collapsed: false, compact: false, floatPos: null },
         barHeight: ref(40),
+        frameTopFor: (collapsed) => (collapsed ? 0 : 40),
         setCollapsed() {},
         toggleCollapsed() {},
         setCompact() {},
@@ -231,12 +237,56 @@ async function bootWorkbench({
     return deps[specifier];
   });
   await module.evaluate();
+
+  const hostDeps = {
+    ...deps,
+    './WorkbenchTrayPopover.js': syntheticModule('WorkbenchTrayPopover', { default: {} }, context),
+    '../composables/usePluginIframeBridge.js': syntheticModule('usePluginIframeBridgeHost', {
+      postPluginEnvToFrame: () => true,
+    }, context),
+    '../composables/useVisualViewport.js': syntheticModule('useVisualViewport', {
+      useVisualViewport: () => ({ height: ref(720), top: ref(0) }),
+    }, context),
+    '../utils/workbenchFrameRegistry.js': syntheticModule('workbenchFrameRegistryHost', {
+      disposeAllFrameControllers() {},
+      getFrameController: () => null,
+      getFrameElement: () => null,
+      registerFrameController() {},
+      setFrameElement() {},
+      unregisterFrameController() {},
+    }, context),
+    '../store/workbenchTray.js': deps['../store/workbenchTray.js'],
+  };
+  const trayMod = deps['../store/workbenchTray.js'];
+  const trayStoreRef = {
+    activeEntry: trayMod.namespace.activeEntry,
+    activateFromRoute: trayMod.namespace.activateFromRoute,
+    clearOnAuthChange() {},
+    getEntry: trayMod.namespace.getEntry,
+    minimizeAll: trayMod.namespace.minimizeAll,
+    registerTrayFloatingAction() {},
+    setLastNonWorkbenchPath() {},
+    setTrayNotifier() {},
+    trayEntries: trayMod.namespace.trayEntries,
+    trayOpen: trayMod.namespace.trayOpen,
+    updateEntry: trayMod.namespace.updateEntry,
+  };
+  hostDeps['../store/workbenchTray.js'] = syntheticModule('workbenchTrayHost', trayStoreRef, context);
+  const hostSource = await readFile(new URL('components/WorkbenchTrayHost.js', appRoot), 'utf8');
+  const hostModule = new vm.SourceTextModule(hostSource, { context, identifier: 'WorkbenchTrayHost.js' });
+  await hostModule.link((specifier) => {
+    if (!hostDeps[specifier]) throw new Error(`unexpected WorkbenchTrayHost import ${specifier}`);
+    return hostDeps[specifier];
+  });
+  await hostModule.evaluate();
+  const hostVm = hostModule.namespace.default.setup({ trayHosted: true });
+
   const component = module.namespace.default;
   const setupResult = component.setup();
   const mountPromise = typeof hooks.mount === 'function' ? hooks.mount() : Promise.resolve();
   if (awaitMount) await mountPromise;
   await nextTick();
-  return { vm: setupResult, hooks, timers, bridgeOptions, storage, mountPromise };
+  return { vm: setupResult, hostVm, hooks, timers, bridgeOptions, storage, mountPromise };
 }
 
 function fakeFrame({ href, contentType = 'text/html', title = '', text = '' } = {}) {
@@ -254,8 +304,8 @@ test('WB-01: 运行中的工作台插件首次打开直达工作台，不挂载�
   const { vm: view } = await bootWorkbench({ plugin });
   assert.equal(view.activePane.value, 'workbench');
   assert.equal(view.workbenchUrl.value, '/plugins/web-vscode/');
-  assert.equal(view.workbenchMounted.value, true);
-  assert.equal(view.consoleMounted.value, false, '不得先挂载控制台 iframe');
+  assert.equal(view.activeEntry.value.workbenchMounted, true);
+  assert.equal(view.activeEntry.value.consoleMounted, false, '不得先挂载控制台 iframe');
   assert.equal(view.iframeLoading.value, true);
 });
 
@@ -263,33 +313,32 @@ test('WB-02: 插件未运行时仍落到控制台，不强行进入工作台', a
   const plugin = makePlugin('dsh', { state: 1 });
   const { vm: view } = await bootWorkbench({ plugin });
   assert.equal(view.activePane.value, 'console');
-  assert.equal(view.consoleMounted.value, true);
-  assert.equal(view.workbenchMounted.value, false);
+  assert.equal(view.activeEntry.value.consoleMounted, true);
+  assert.equal(view.activeEntry.value.workbenchMounted, false);
 });
 
 test('WB-03: 仅控制台 Webview 的普通插件（无独立 web 端口）保持控制台行为', async () => {
   const plugin = makePlugin('ai-gateway', { state: 2, extraWebPort: false });
   const { vm: view } = await bootWorkbench({ plugin });
   assert.equal(view.activePane.value, 'console');
-  assert.equal(view.consoleMounted.value, true);
+  assert.equal(view.activeEntry.value.consoleMounted, true);
   assert.equal(view.workbenchUrl.value, '');
 });
 
 test('WB-04: 工作台 URL 加载失败（502/503/未运行）自动回退控制台', async () => {
   const plugin = makePlugin('web-vscode');
-  const { vm: view } = await bootWorkbench({ plugin });
+  const { vm: view, hostVm } = await bootWorkbench({ plugin });
   assert.equal(view.activePane.value, 'workbench');
-  view.workbenchIframeRef.value = fakeFrame({
+  const frame = fakeFrame({
     href: 'http://localhost/plugins/web-vscode/',
     contentType: 'application/json',
     text: '{"message":"插件后端服务访问失败"}',
   });
-  const frame = view.workbenchIframeRef.value;
-  view.handleIframeLoad('workbench', { currentTarget: frame });
+  hostVm.handleIframeLoad(view.activeEntry.value, 'workbench', { currentTarget: frame });
   await nextTick();
   assert.equal(view.activePane.value, 'console');
-  assert.equal(view.consoleMounted.value, true);
-  assert.equal(view.workbenchMounted.value, false);
+  assert.equal(view.activeEntry.value.consoleMounted, true);
+  assert.equal(view.activeEntry.value.workbenchMounted, false);
   assert.equal(view.workbenchUrl.value, '/plugins/web-vscode/');
 });
 
@@ -302,13 +351,13 @@ test('WB-05: 工作台加载超时自动回退控制台，不无限 loading', as
   timeoutCallbacks[timeoutCallbacks.length - 1]();
   await nextTick();
   assert.equal(view.activePane.value, 'console');
-  assert.equal(view.consoleMounted.value, true);
+  assert.equal(view.activeEntry.value.consoleMounted, true);
 });
 
 test('WB-06: 手动切到控制台不被自动跳转抢回，切回工作台保活不刷新', async () => {
   const plugin = makePlugin('dsh');
   const { vm: view, bridgeOptions } = await bootWorkbench({ plugin });
-  const initialKey = view.workbenchIframeKey.value;
+  const initialReloadKey = view.activeEntry.value.reloadKey;
   view.switchToConsole();
   await nextTick();
   assert.equal(view.activePane.value, 'console');
@@ -323,7 +372,7 @@ test('WB-06: 手动切到控制台不被自动跳转抢回，切回工作台保�
   view.switchToWorkbench();
   await nextTick();
   assert.equal(view.activePane.value, 'workbench');
-  assert.equal(view.workbenchIframeKey.value, initialKey, '切回工作台不得重建 iframe');
+  assert.equal(view.activeEntry.value.reloadKey, initialReloadKey, '切回工作台不得重建 iframe');
 });
 
 test('WB-07: 动态工作台 URL 经 readUiStorage/writeUiStorage 持久化，刷新后一步直达', async () => {
@@ -343,7 +392,7 @@ test('WB-07: 动态工作台 URL 经 readUiStorage/writeUiStorage 持久化，�
   const second = await bootWorkbench({ plugin, storage });
   assert.equal(second.vm.activePane.value, 'workbench');
   assert.equal(second.vm.workbenchUrl.value, '/plugins/ai-gateway/custom/');
-  assert.equal(second.vm.consoleMounted.value, false);
+  assert.equal(second.vm.activeEntry.value.consoleMounted, false);
 });
 
 test('WB-08: 已持久化工作台 URL（/plugins/paseo/web/）优先于静态推导 /plugins/paseo/', async () => {
@@ -356,7 +405,7 @@ test('WB-08: 已持久化工作台 URL（/plugins/paseo/web/）优先于静态�
   assert.equal(view.activePane.value, 'workbench');
   assert.equal(view.workbenchUrl.value, '/plugins/paseo/web/');
   assert.equal(view.workbenchTitle.value, 'Paseo 工作台');
-  assert.equal(view.consoleMounted.value, false);
+  assert.equal(view.activeEntry.value.consoleMounted, false);
 });
 
 test('WB-09: 首帧插件信息未就绪时保持中性加载态，不闪现“插件控制台”文案或空态', async () => {

@@ -150,12 +150,19 @@ test('HOTPLUGIN-01: hot-update-plugin 复用共享 SSH/容器助手、无 bash -
   assert.doesNotMatch(src, /JSON\.stringify\(remoteCmd\)/);
   assert.match(src, /预检登录失败/);
 
-  const out = execFileSync('node', [pluginScriptUrl.pathname, '--plugin', 'remote-build', '--target', 'dev', '--dry-run'], {
-    encoding: 'utf8',
-  });
-  const parsed = JSON.parse(out);
-  assert.equal(parsed.container, 'linuxwebtool-dev');
-  assert.equal(parsed.envFile, 'env/.env.dev.70');
+  const tempEnvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwt-hotplugin-test-'));
+  const fakeEnvPath = path.join(tempEnvDir, '.env.dev.70');
+  fs.writeFileSync(fakeEnvPath, 'DEPLOY_HOST=127.0.0.1\nLWT_HOST_EXTERNAL_PORT=5271\nSSH_PRIVATE_KEY="DUMMY"\n', 'utf8');
+  try {
+    const out = execFileSync('node', [pluginScriptUrl.pathname, '--plugin', 'remote-build', '--target', 'dev', '--env', fakeEnvPath, '--dry-run'], {
+      encoding: 'utf8',
+    });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.container, 'linuxwebtool-dev');
+    assert.equal(parsed.envFile, fakeEnvPath);
+  } finally {
+    fs.rmSync(tempEnvDir, { recursive: true, force: true });
+  }
 });
 
 test('HOTBUNDLE-08: withSshKey 同时兼容同步与异步回调，且 Promise 结束后必定清理私钥', async () => {

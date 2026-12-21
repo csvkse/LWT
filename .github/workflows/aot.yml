@@ -39,7 +39,7 @@ jobs:
           push: false
           tags: linuxwebtool:aot
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=min
       - name: Verify all API routes in AOT container
         shell: pwsh
         run: ./scripts/smoke-aot.ps1 -ImageTag linuxwebtool:aot

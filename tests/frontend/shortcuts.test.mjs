@@ -168,7 +168,7 @@ test('SHORTCUTS-04: 消费者单一真相源与设置页签契约', async () => 
     'components/CommandPalette.js',
     'store/pluginPrefs.js',
   ].map((p) => readFile(new URL(p, root), 'utf8')).concat([
-    readFile(new URL('../../src/LinuxWebTool.WebHost/Features/Plugins/Routes/PluginsController.cs', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/LinuxWebTool.WebHost/Features/Plugins/Routes/PluginsController.Preferences.cs', import.meta.url), 'utf8'),
   ]));
 
   // 设置页移除快捷按钮、新增 shortcuts 页签

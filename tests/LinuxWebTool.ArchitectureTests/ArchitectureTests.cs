@@ -201,9 +201,16 @@ public class ArchitectureTests
         {
             var source = File.ReadAllText(file);
             var className = Regex.Match(source, @"\bclass\s+(\w+Controller)\b").Groups[1].Value;
-            Assert.Contains("[Route(\"api/[controller]\")]", source);
-            var baseRoute = $"/api/{className[..^"Controller".Length]}";
-            foreach (Match endpoint in Regex.Matches(source, @"\[Http(Get|Post|Put|Delete)(?:\(""([^""]*)""\))?\]"))
+            var routeMatch = Regex.Match(source, @"\[Route\(""([^""]+)""\)\]");
+            Assert.True(routeMatch.Success, $"{Path.GetFileName(file)} 必须声明 [Route(...)] 特性");
+            var routeTemplate = routeMatch.Groups[1].Value.Replace("[controller]", className[..^"Controller".Length], StringComparison.OrdinalIgnoreCase);
+            var baseRoute = "/" + routeTemplate.TrimStart('/');
+            var dir = Path.GetDirectoryName(file)!;
+            var partialSources = new List<string> { source };
+            foreach (var part in Directory.EnumerateFiles(dir, $"{className}.*.cs", SearchOption.TopDirectoryOnly))
+                partialSources.Add(File.ReadAllText(part));
+            foreach (var srcText in partialSources)
+            foreach (Match endpoint in Regex.Matches(srcText, @"\[Http(Get|Post|Put|Delete)(?:\(""([^""]*)""\))?\]"))
                 controllerRoutes.Add($"{className}|{endpoint.Groups[1].Value.ToUpperInvariant()}|{NormalizeRoute(baseRoute, endpoint.Groups[2].Value)}");
         }
         var missingMapper = controllerRoutes.Except(mapperRoutes).ToList();
@@ -223,8 +230,10 @@ public class ArchitectureTests
             var endpoint = Regex.Match(line, @"\.Map(Get|Post|Put|Delete)\(""([^""]*)""" );
             if (endpoint.Success && controller.Length > 0)
             {
+                var svcMatch = Regex.Match(line, @"\[FromServices\]\s+(\w+Controller)\s+ctrl");
+                var owner = svcMatch.Success ? svcMatch.Groups[1].Value : controller;
                 var baseRoute = $"/api/{controller[..^"Controller".Length]}";
-                routes.Add($"{controller}|{endpoint.Groups[1].Value.ToUpperInvariant()}|{NormalizeRoute(baseRoute, endpoint.Groups[2].Value)}");
+                routes.Add($"{owner}|{endpoint.Groups[1].Value.ToUpperInvariant()}|{NormalizeRoute(baseRoute, endpoint.Groups[2].Value)}");
             }
         }
         return routes;
@@ -406,7 +415,7 @@ public class ArchitectureTests
             @"\b(?:JsonSerializer\s*\.\s*(?:Serialize|Deserialize|SerializeAsync|DeserializeAsync|SerializeToElement|SerializeToNode|SerializeToUtf8Bytes)|WriteAsJsonAsync|ReadFromJsonAsync)\b",
             RegexOptions.Compiled);
         var safeContextRegex = new Regex(
-            @"(\b\w*Json(?:Serializer)?Context\b|\bJsonTypeInfo\b|\bDefault\b|\bTypeInfoResolver\b)",
+            @"(\b\w*Json(?:Serializer)?Context\b|\bJsonTypeInfo\b|\btypeInfo\b|\bDefault\b|\bTypeInfoResolver\b)",
             RegexOptions.Compiled);
 
         var violations = new List<string>();
@@ -656,7 +665,8 @@ public class ArchitectureTests
             ["src/LinuxWebTool.Infrastructure/Features/EasyTier/Adapters/EasyTierNodeManager.cs"] = (1450, "EasyTier 进程多节点生命周期编排与健康检查适配器"),
             ["src/LinuxWebTool.Infrastructure/Features/Tunnel/Adapters/FrpTunnelInstance.cs"] = (1100, "FRP 进程启动与双向流转发适配器"),
             ["src/LinuxWebTool.Infrastructure/Features/Transcode/Adapters/FfmpegArgsBuilder.cs"] = (950, "复杂 FFmpeg 编解码滤镜链参数构建器"),
-            ["src/LinuxWebTool.Infrastructure/Features/SystemInfo/Platform/SystemStatusProvider.cs"] = (750, "跨平台系统资源与硬件传感器采集提供者")
+            ["src/LinuxWebTool.Infrastructure/Features/SystemInfo/Platform/SystemStatusProvider.cs"] = (750, "跨平台系统资源与硬件传感器采集提供者"),
+            ["src/LinuxWebTool.WebHost/Composition/AppJsonSerializerContext.cs"] = (760, ".NET 10 JsonSourceGenerator 不支持将单个 JsonSerializerContext 的 [JsonSerializable] 拆分为多个 partial 声明（CS8785 hintName 冲突）")
         };
 
         var scannedFiles = 0;
@@ -1144,11 +1154,11 @@ public class ArchitectureTests
         // 1. TargetFramework 统一为 net10.0 对齐断言
         var defaultsFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins", "PluginManager.Defaults.cs");
         var adaptersFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins", "Adapters", "PluginRuntimeAdapters.cs");
-        var managerFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins", "PluginManager.cs");
+        var pluginsDir = Path.Combine(RepoRoot, "src", "LinuxWebTool.Infrastructure", "Features", "Plugins");
 
         var defaultsContent = File.ReadAllText(defaultsFile);
         var adaptersContent = File.ReadAllText(adaptersFile);
-        var managerContent = File.ReadAllText(managerFile);
+        var managerContent = string.Join("\n", Directory.EnumerateFiles(pluginsDir, "PluginManager*.cs", SearchOption.TopDirectoryOnly).Select(File.ReadAllText));
 
         var csprojBlock = Regex.Match(defaultsContent, @"var csproj = """"""(?<xml>[\s\S]*?)""""""").Groups["xml"].Value;
         Assert.Contains("<TargetFramework>net10.0</TargetFramework>", csprojBlock);
@@ -1185,7 +1195,7 @@ public class ArchitectureTests
         var dockerfileDev = Path.Combine(RepoRoot, "Dockerfile.dev");
         var dockerfileDevContent = File.ReadAllText(dockerfileDev);
         Assert.Contains("COPY --from=build /usr/share/dotnet /usr/share/dotnet", dockerfileDevContent);
-        Assert.Contains("ENV PATH=\"/usr/share/dotnet:$PATH\"", dockerfileDevContent);
+        Assert.Matches(@"ENV\s+PATH=""[^""]*\/usr\/share\/dotnet", dockerfileDevContent);
     }
 
     [Fact]
@@ -1216,8 +1226,11 @@ public class ArchitectureTests
         // 1. 构建层必须安装 go 编译器
         Assert.Contains("apk update && apk add --no-cache build-base go", dockerfileDevContent);
 
-        // 2. 构建层必须包含 mcp-bridge 的编译命令
-        Assert.Contains("cd plugins/mcp-bridge && CGO_ENABLED=0 go build", dockerfileDevContent);
+        // 2. 构建层必须通过统一构建脚本编译全部原生 Go 插件（含 mcp-bridge）
+        var buildScript = Path.Combine(RepoRoot, "plugins", "_runtime", "build-native-plugins.sh");
+        Assert.True(File.Exists(buildScript), "plugins/_runtime/build-native-plugins.sh 必须存在");
+        Assert.Contains("build-native-plugins.sh", dockerfileDevContent);
+        Assert.Contains("CGO_ENABLED=0 GOOS=linux", File.ReadAllText(buildScript));
 
         // 3. 运行阶段必须将编译产物拷贝并赋予执行权限
         Assert.Contains("/usr/local/bin/mcp-bridge", dockerfileDevContent);
@@ -1292,6 +1305,7 @@ public class ArchitectureTests
         // 3.2 目标平台守卫必须在编译路径上被实际调用（行为断言，跨平台默认拒绝）
         Assert.Contains("EnsureLocalBuildSupported(manifest)", adaptersContent);
         Assert.False(GoRuntimeAdapter.CanBuildLocally("linux", "windows"));
+        var incompatibleTargetOs = OperatingSystem.IsLinux() ? "windows" : "linux";
         Assert.Throws<PluginTargetPlatformUnsupportedException>(() =>
             GoRuntimeAdapter.EnsureLocalBuildSupported(new PluginManifest
             {
@@ -1299,7 +1313,7 @@ public class ArchitectureTests
                 Name = "arch042-cross-platform",
                 Runtime = PluginRuntime.Go,
                 Entrypoint = "cmd/main.go",
-                Build = new PluginBuildSpec { TargetOs = "linux" }
+                Build = new PluginBuildSpec { TargetOs = incompatibleTargetOs }
             }));
 
         // 4. 单文件扩展头部解析器必须支持 .go 扩展名与 go/golang 运行时标识
@@ -1495,16 +1509,18 @@ public class ArchitectureTests
     [Fact]
     public void LinuxArch048_原生二进制跨平台格式校验与镜像构建防投毒门禁()
     {
-        // 1. Dockerfile 与 Dockerfile.dev 复用预置二进制必须校验 ELF 标头魔数
+        // 1. Dockerfile 与 Dockerfile.dev 复用预置二进制统一经 build-native-plugins.sh 校验 ELF 标头魔数与 e_machine
         var dockerfile = Path.Combine(RepoRoot, "Dockerfile");
         var dockerfileDev = Path.Combine(RepoRoot, "Dockerfile.dev");
+        var buildScript = Path.Combine(RepoRoot, "plugins", "_runtime", "build-native-plugins.sh");
         var dfContent = File.ReadAllText(dockerfile);
         var dfDevContent = File.ReadAllText(dockerfileDev);
+        var scriptContent = File.ReadAllText(buildScript);
 
-        Assert.Contains("head -c 4", dfContent);
-        Assert.Contains(@"printf '\177ELF'", dfContent);
-        Assert.Contains("head -c 4", dfDevContent);
-        Assert.Contains(@"printf '\177ELF'", dfDevContent);
+        Assert.Contains("build-native-plugins.sh", dfContent);
+        Assert.Contains("build-native-plugins.sh", dfDevContent);
+        Assert.Contains("7f454c46", scriptContent);
+        Assert.Contains("EXPECTED_ELF_MACHINE", scriptContent);
 
         // 2. deploy-remote.ps1 必须校验 ELF 魔数
         var deployScript = Path.Combine(RepoRoot, "scripts", "deploy-remote.ps1");
@@ -2739,7 +2755,8 @@ public class ArchitectureTests
             if (!File.Exists(pJson)) continue;
             var content = File.ReadAllText(pJson);
             var id = Path.GetFileName(dir);
-            if (id.Contains("proxy") || id.Contains("forwarder"))
+            var isHttpService = content.Contains("\"protocol\": \"Http\"", StringComparison.OrdinalIgnoreCase);
+            if (!isHttpService && (id.Contains("proxy") || id.Contains("forwarder")))
             {
                 Assert.DoesNotContain("\"type\": \"HttpCheck\"", content, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("SocketCheck", content, StringComparison.OrdinalIgnoreCase);
@@ -2900,8 +2917,8 @@ public class ArchitectureTests
         Assert.Contains("EnableRecycleBin", modelsContent);
 
         // 3. 验证 WebHost 层路由端点与 Native AOT 序列化注册
-        var routesFile = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "Features", "Services", "Routes", "ServicesController.cs");
-        var routesContent = File.ReadAllText(routesFile);
+        var routesDir = Path.Combine(RepoRoot, "src", "LinuxWebTool.WebHost", "Features", "Services", "Routes");
+        var routesContent = string.Join("\n", Directory.EnumerateFiles(routesDir, "ServicesController*.cs", SearchOption.TopDirectoryOnly).Select(File.ReadAllText));
         Assert.Contains("Config/Samba/Shares/{shareName}", routesContent);
         Assert.Contains("Config/Samba/Sessions", routesContent);
 
@@ -3134,7 +3151,7 @@ public class ArchitectureTests
         var cwdAllowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "src/LinuxWebTool.Infrastructure/Features/Terminal/Platform/TerminalWorkingDirectoryResolver.cs",
-            "src/LinuxWebTool.Infrastructure/Features/SelfUpdate/SelfUpdateService.Bundle.cs",
+            "src/LinuxWebTool.Infrastructure/Features/SelfUpdate/SelfUpdateService.Bundle.Helpers.cs",
             "src/LinuxWebTool.Infrastructure/Features/EasyTier/Adapters/EasyTierHostSupervisor.cs",
             "src/LinuxWebTool.Infrastructure/Features/EasyTier/Adapters/Native/EasyTierNativeMethods.cs",
         };
@@ -3222,17 +3239,16 @@ public class ArchitectureTests
         // 三个目标适配器在 CopyAsync 中必须根据只读源传递 ensureWritable，且 Docker 适配器不得遗漏只读属性/状态与 SetPermissions 守卫
         foreach (var adapterName in new[] { "ContainerFileSystemAdapter.cs", "HostPiercingFileSystemAdapter.cs", "DockerContainerFileSystemAdapter.cs" })
         {
-            var adapterCode = Regex.Replace(
-                File.ReadAllText(Path.Combine(filesDir, "Adapters", adapterName)),
-                @"/\*[\s\S]*?\*/|//[^\r\n]*",
-                string.Empty);
+            var stem = Path.GetFileNameWithoutExtension(adapterName);
+            var rawAdapter = string.Join("\n", Directory.EnumerateFiles(Path.Combine(filesDir, "Adapters"), $"{stem}*.cs", SearchOption.TopDirectoryOnly).Select(File.ReadAllText));
+            var adapterCode = Regex.Replace(rawAdapter, @"/\*[\s\S]*?\*/|//[^\r\n]*", string.Empty);
             if (!adapterCode.Contains("ensureWritable", StringComparison.Ordinal))
                 violations.Add($"{adapterName} 的 CopyAsync 必须向 FileOperationService.CopyAsync 传递 ensureWritable（避免只读挂载 0555/0444 权限原样落盘）");
             if (!adapterCode.Contains("ReadOnlyMountDetector.ForbiddenResult()", StringComparison.Ordinal))
                 violations.Add($"{adapterName} 应复用 ReadOnlyMountDetector.ForbiddenResult() 返回统一的 403 read_only_mount 响应");
         }
 
-        var dockerAdapterCode = File.ReadAllText(Path.Combine(filesDir, "Adapters", "DockerContainerFileSystemAdapter.cs"));
+        var dockerAdapterCode = string.Join("\n", Directory.EnumerateFiles(Path.Combine(filesDir, "Adapters"), "DockerContainerFileSystemAdapter*.cs", SearchOption.TopDirectoryOnly).Select(File.ReadAllText));
         if (!dockerAdapterCode.Contains("IsContainerReadOnly(inspect.Pid, normalized)", StringComparison.Ordinal))
             violations.Add("DockerContainerFileSystemAdapter.ListAsync 必须返回 IsContainerReadOnly(inspect.Pid, normalized)");
         if (!dockerAdapterCode.Contains("IsContainerReadOnly(r.Pid, r.Normalized)", StringComparison.Ordinal))

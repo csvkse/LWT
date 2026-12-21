@@ -24,8 +24,8 @@ public sealed record PackageListQuery
 {
     public string? Query { get; init; }
     public string? Filter { get; init; } = "all";
-    public int Limit { get; init; } = 100;
-    public int Offset { get; init; }
+    public int? Limit { get; init; } = 100;
+    public int? Offset { get; init; }
 }
 
 public sealed record PackageListResponse

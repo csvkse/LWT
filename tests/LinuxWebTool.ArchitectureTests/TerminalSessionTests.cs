@@ -46,6 +46,7 @@ public sealed class TerminalSessionTests
         {
             Assert.False(info.HasUserInput);
         }
+        await WaitUntilAsync(() => session.IsShellIdle == true);
         Assert.True(session.IsShellIdle, $"The shell must be recognized as idle after its first prompt (value: {session.IsShellIdle}, children: {string.Join(",", ProcessChildren.GetChildren(session.ProcessId) ?? [])}).");
         await WaitUntilAsync(() => manager.GetSessionInfo(session.SessionId) is null);
     }
