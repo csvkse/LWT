@@ -4,9 +4,10 @@
  * 在不离开当前页面的前提下，以右下浮动面板 / 移动端底部抽屉快速打开「终端」或「文件管理」，
  * 采用同源嵌入式视图（?embed=1）并保留当前目录记忆；支持展开全屏、切至完整页面与关闭。
  */
-import { computed, defineComponent, onBeforeUnmount, onMounted, watch } from 'vue';
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import AppIcon from './AppIcon.js';
+import { attachKeyboardInset } from '../utils/visualViewport.js';
 import {
   closeGlobalOverlay,
   globalOverlay,
@@ -23,6 +24,22 @@ export default defineComponent({
     const router = useRouter();
     const kind = globalOverlay;
     const expanded = globalOverlayExpanded;
+    const overlayRootEl = ref(null);
+    let stopViewportObserver = null;
+
+    function detachViewportObserver() {
+      if (stopViewportObserver) {
+        stopViewportObserver();
+        stopViewportObserver = null;
+      }
+    }
+
+    async function attachViewportObserver() {
+      detachViewportObserver();
+      await nextTick();
+      if (!kind.value) return;
+      stopViewportObserver = attachKeyboardInset(overlayRootEl.value);
+    }
 
     const title = computed(() => (kind.value === 'terminal' ? '快捷终端' : (kind.value === 'files' ? '快捷文件' : '')));
     const icon = computed(() => (kind.value === 'terminal' ? 'terminal' : 'folder'));
@@ -44,6 +61,7 @@ export default defineComponent({
         if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
       }
       params.set('embed', '1');
+      if (target.path === '/terminal') params.set('overlay', '1');
       const qs = params.toString();
       return `/app/#${target.path}${qs ? '?' + qs : ''}`;
     });
@@ -68,13 +86,20 @@ export default defineComponent({
     }
 
     watch(kind, (val) => {
-      if (!val) setGlobalOverlayExpanded(false);
+      if (!val) {
+        setGlobalOverlayExpanded(false);
+        detachViewportObserver();
+      } else {
+        void attachViewportObserver();
+      }
     });
 
     onMounted(() => {
       if (typeof window !== 'undefined') window.addEventListener('keydown', onKeydown);
+      if (kind.value) void attachViewportObserver();
     });
     onBeforeUnmount(() => {
+      detachViewportObserver();
       if (typeof window !== 'undefined') window.removeEventListener('keydown', onKeydown);
     });
 
@@ -84,6 +109,7 @@ export default defineComponent({
       title,
       icon,
       iframeSrc,
+      overlayRootEl,
       closeGlobalOverlay,
       openFullPage,
       toggleExpand,
@@ -93,16 +119,20 @@ export default defineComponent({
     <Teleport to="body">
       <div
         v-if="kind"
+        ref="overlayRootEl"
         class="fixed inset-0 z-modal pointer-events-none flex items-end justify-end sm:p-4"
+        :style="{ paddingBottom: 'var(--kb-inset, 0px)' }"
         role="dialog"
         aria-modal="true"
         :aria-label="title"
         data-global-overlay="true"
+        :data-global-overlay-kind="kind"
         data-assistant-fab="true"
         data-backdrop-dismiss="locked"
       >
         <section
           class="pointer-events-auto panel panel-raised bg-surface-0 border border-line-strong shadow-2xl flex flex-col overflow-hidden"
+          :style="{ maxHeight: 'calc(var(--vv-height, 100dvh) - env(safe-area-inset-bottom, 0px) - 0.5rem)' }"
           :class="expanded ? 'w-full h-[94dvh] sm:w-[94vw] sm:h-[90dvh] rounded-t-xl sm:rounded-xl' : 'w-full h-[68dvh] sm:w-[min(52rem,78vw)] sm:h-[min(36rem,72dvh)] rounded-t-xl sm:rounded-xl'"
         >
           <header class="flex items-center justify-between gap-2 px-3 py-2 border-b border-line-subtle bg-surface-1 shrink-0">

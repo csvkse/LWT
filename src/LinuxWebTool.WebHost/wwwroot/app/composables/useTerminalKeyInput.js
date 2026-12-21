@@ -1,6 +1,6 @@
 import { reactive, ref } from 'vue';
-import { applyModifiers } from '../utils/terminalKeys.js';
-import { observeKeyboardInset } from '../utils/visualViewport.js';
+import { applyModifiers, shouldConsumeModifiers } from '../utils/terminalKeys.js';
+import { attachKeyboardInset as attachViewportInset } from '../utils/visualViewport.js';
 
 /** 触屏设备判定：粗指针或无 hover 能力时展示软键栏。 */
 export function isCoarsePointer() {
@@ -15,14 +15,15 @@ export function isCoarsePointer() {
  *
  * - 修饰键为一次性语义：组合生效后立即清零，避免污染后续输入；
  * - DECCKM 在按键瞬间经 getTerminal() 实时读取，vim/tmux 切换程序后立即生效；
- * - 软键盘遮挡高度写入 CSS 变量 --kb-inset，由 .terminal-keybar 消费。
+ * - 软键盘遮挡高度与可视化视口写入 CSS 变量 --kb-inset / --vv-height / --kb-visible-top。
  *
  * @param {object} options
  * @param {(sequence: string) => boolean} options.send 发送普通按键序列，返回是否已送达
  * @param {() => object|null} options.getTerminal 返回当前 xterm 实例
  * @param {() => void} [options.onBlocked] 终端未连接时的提示回调
+ * @param {(metrics: { inset: number, height: number, offsetTop: number }) => void} [options.onViewportChange] 视口变化回调
  */
-export function useTerminalKeyInput({ send, getTerminal, onBlocked }) {
+export function useTerminalKeyInput({ send, getTerminal, onBlocked, onViewportChange }) {
   const modifiers = reactive({ ctrl: false, alt: false, shift: false });
   const showKeyBar = ref(isCoarsePointer());
   let stopKeyboardObserver = null;
@@ -37,7 +38,7 @@ export function useTerminalKeyInput({ send, getTerminal, onBlocked }) {
   function applyKeyModifiers(data) {
     if (!(modifiers.ctrl || modifiers.alt || modifiers.shift)) return data;
     const mapped = applyModifiers(data, modifiers);
-    if (mapped !== data) resetModifiers();
+    if (shouldConsumeModifiers(modifiers, data, mapped)) resetModifiers();
     return mapped;
   }
 
@@ -72,16 +73,31 @@ export function useTerminalKeyInput({ send, getTerminal, onBlocked }) {
     try { terminal.paste(text); terminal.focus(); } catch { /* 终端可能已销毁 */ }
   }
 
-  function attachKeyboardInset() {
+  function clearViewportVars() {
+    try {
+      const style = typeof document !== 'undefined' ? document.documentElement?.style : null;
+      if (!style || typeof style.removeProperty !== 'function') return;
+      style.removeProperty('--kb-inset');
+      style.removeProperty('--vv-height');
+      style.removeProperty('--kb-visible-top');
+    } catch { /* 无文档环境 */ }
+  }
+
+  function attachKeyboardInset(viewportCallback) {
     detachKeyboardInset();
-    stopKeyboardObserver = observeKeyboardInset((inset) => {
-      try { document.documentElement.style.setProperty('--kb-inset', `${inset}px`); } catch { /* 无文档环境 */ }
+    const callback = typeof viewportCallback === 'function' ? viewportCallback : onViewportChange;
+    const target = typeof document !== 'undefined' ? document.documentElement : null;
+    stopKeyboardObserver = attachViewportInset(target, {
+      onChange: typeof callback === 'function' ? callback : undefined,
     });
   }
 
   function detachKeyboardInset() {
-    if (stopKeyboardObserver) { stopKeyboardObserver(); stopKeyboardObserver = null; }
-    try { document.documentElement.style.setProperty('--kb-inset', '0px'); } catch { /* 无文档环境 */ }
+    if (stopKeyboardObserver) {
+      stopKeyboardObserver();
+      stopKeyboardObserver = null;
+    }
+    clearViewportVars();
   }
 
   return {
@@ -89,6 +105,7 @@ export function useTerminalKeyInput({ send, getTerminal, onBlocked }) {
     showKeyBar,
     applyKeyModifiers,
     toggleModifier,
+    resetModifiers,
     applicationCursorKeysActive,
     sendKey,
     paste,

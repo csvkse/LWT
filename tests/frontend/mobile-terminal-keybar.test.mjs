@@ -11,6 +11,7 @@ import {
   applyModifiers,
   ctrlSequence,
   isModifierItem,
+  shouldConsumeModifiers,
 } from '../../src/LinuxWebTool.WebHost/wwwroot/app/utils/terminalKeys.js';
 import { computeKeyboardInset } from '../../src/LinuxWebTool.WebHost/wwwroot/app/utils/visualViewport.js';
 
@@ -107,6 +108,47 @@ test('KEYBAR-14: 软键盘遮挡高度计算忽略捏合缩放并设置阈值', 
   assert.equal(computeKeyboardInset({ height: 600, offsetTop: 0, scale: 2 }, 800), 0);
   assert.equal(computeKeyboardInset({ height: 790, offsetTop: 0, scale: 1 }, 800), 0, '小于阈值视为浏览器工具栏');
   assert.equal(computeKeyboardInset(null, 800), 0);
+});
+
+test('KEYBAR-16: Shift 与扩展行标签改为清晰文字并保留 title', () => {
+  const shift = key('shift');
+  assert.equal(shift.label, 'Shift');
+  assert.equal(shift.title, 'Shift');
+  assert.equal(key('home').label, 'Home');
+  assert.equal(key('home').title, 'Home');
+  assert.equal(key('end').label, 'End');
+  assert.equal(key('end').title, 'End');
+  assert.equal(key('pgup').label, 'PgUp');
+  assert.equal(key('pgup').title, 'Page Up');
+  assert.equal(key('pgdn').label, 'PgDn');
+  assert.equal(key('pgdn').title, 'Page Down');
+});
+
+test('KEYBAR-17: 扩展行包含空格键且不占用主行', () => {
+  const space = key('space');
+  assert.deepEqual(space, {
+    id: 'space',
+    label: '空格',
+    title: 'Space',
+    kind: 'key',
+    sequence: ' ',
+  });
+  assert.equal(KEY_ROWS[0].some((item) => item.id === 'space'), false);
+  assert.equal(KEY_ROWS[1].some((item) => item.id === 'space'), true);
+  assert.equal(resolveKeySequence(space), ' ');
+  assert.equal(ctrlSequence(' '), '\x00');
+});
+
+test('KEYBAR-18: shouldConsumeModifiers 在单字符含空格时消费任意激活修饰键', () => {
+  assert.equal(shouldConsumeModifiers({ shift: true }, ' ', ' '), true, 'Shift+Space 即使映射相同也需复位');
+  assert.equal(shouldConsumeModifiers({ ctrl: true }, ' ', '\x00'), true, 'Ctrl+Space 需复位');
+  assert.equal(shouldConsumeModifiers({ alt: true }, 'a', `${ESC}a`), true);
+  assert.equal(shouldConsumeModifiers({ shift: true }, 'a', 'A'), true);
+  assert.equal(shouldConsumeModifiers({}, ' ', ' '), false, '无修饰键不消费');
+  assert.equal(shouldConsumeModifiers({ shift: true }, 'ab', 'ab'), false, '多字符不消费');
+  assert.equal(shouldConsumeModifiers({ shift: true }, '你好', '你好'), false);
+  assert.equal(shouldConsumeModifiers(null, 'a', 'a'), false);
+  assert.equal(shouldConsumeModifiers({ shift: false, ctrl: false, alt: false }, 'a', 'a'), false);
 });
 
 test('KEYBAR-15: TerminalKeyBar 默认单行显示常用键 + 更多/收起详情开关，扩展键与粘贴收纳在详情区', () => {

@@ -15,7 +15,7 @@ export const KEY_ROWS = [
     { id: 'tab', label: 'Tab', kind: 'key', sequence: '\t' },
     { id: 'ctrl', label: 'Ctrl', kind: 'modifier', modifier: 'ctrl' },
     { id: 'alt', label: 'Alt', kind: 'modifier', modifier: 'alt' },
-    { id: 'shift', label: '\u21e7', title: 'Shift', kind: 'modifier', modifier: 'shift' },
+    { id: 'shift', label: 'Shift', title: 'Shift', kind: 'modifier', modifier: 'shift' },
     { id: 'left', label: '←', kind: 'cursor', cursor: 'left' },
     { id: 'up', label: '↑', kind: 'cursor', cursor: 'up' },
     { id: 'down', label: '↓', kind: 'cursor', cursor: 'down' },
@@ -23,10 +23,11 @@ export const KEY_ROWS = [
     { id: 'enter', label: '\u23ce', title: 'Enter', kind: 'key', sequence: '\r' },
   ],
   [
-    { id: 'home', label: '\u21e4', title: 'Home', kind: 'homeend', target: 'home' },
-    { id: 'end', label: '\u21e5', title: 'End', kind: 'homeend', target: 'end' },
-    { id: 'pgup', label: '\u21de', title: 'Page Up', kind: 'key', sequence: `${ESC}[5~` },
-    { id: 'pgdn', label: '\u21df', title: 'Page Down', kind: 'key', sequence: `${ESC}[6~` },
+    { id: 'home', label: 'Home', title: 'Home', kind: 'homeend', target: 'home' },
+    { id: 'end', label: 'End', title: 'End', kind: 'homeend', target: 'end' },
+    { id: 'pgup', label: 'PgUp', title: 'Page Up', kind: 'key', sequence: `${ESC}[5~` },
+    { id: 'pgdn', label: 'PgDn', title: 'Page Down', kind: 'key', sequence: `${ESC}[6~` },
+    { id: 'space', label: '\u7a7a\u683c', title: 'Space', kind: 'key', sequence: ' ' },
     { id: 'del', label: 'Del', title: 'Delete', kind: 'key', sequence: `${ESC}[3~` },
     { id: 'slash', label: '/', kind: 'text', text: '/' },
     { id: 'dash', label: '-', kind: 'text', text: '-' },
@@ -125,6 +126,16 @@ export function applyModifiers(data, options = {}) {
   if (shift && /[a-z]/.test(result)) result = result.toUpperCase();
   if (alt) result = ESC + result;
   return result;
+}
+
+/**
+ * 判断调用方是否应消费（复位）粘滞修饰键。
+ * 只要任一修饰键激活且 data 为单字符（含空格），即使映射结果与原始字符相同
+ * （例如 Shift+Space），也必须复位修饰键，避免残留影响后续输入。
+ */
+export function shouldConsumeModifiers(modifiers, data, _mapped) {
+  if (!modifiers || typeof data !== 'string' || data.length !== 1) return false;
+  return Boolean(modifiers.ctrl || modifiers.alt || modifiers.shift);
 }
 
 /** 该键项是否为一次性修饰键。 */

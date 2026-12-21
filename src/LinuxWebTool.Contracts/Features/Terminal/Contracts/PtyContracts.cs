@@ -42,7 +42,7 @@ public interface IPtySessionManager
     Task<bool> CloseSessionAsync(string sessionId, CancellationToken cancellationToken = default);
     IReadOnlyList<TerminalSessionInfo> ListSessions();
     TerminalSessionInfo? GetSessionInfo(string sessionId);
-    IPtyAttachment? Attach(string sessionId, long afterSequence = 0);
+    IPtyAttachment? Attach(string sessionId, long afterSequence = 0, bool takeover = false, bool readOnly = false);
     Task WriteInputAsync(string sessionId, ReadOnlyMemory<byte> input, CancellationToken cancellationToken = default);
     Task<bool> TryChangeDirectoryAsync(string sessionId, string workingDirectory, CancellationToken cancellationToken = default);
     bool UpdateSession(string sessionId, TerminalSessionUpdateRequest request);
@@ -80,6 +80,9 @@ public interface IPtyAttachment : IAsyncDisposable
     IAsyncEnumerable<TerminalOutputFrame> ReadAllAsync(CancellationToken cancellationToken = default);
     Task WriteInputAsync(ReadOnlyMemory<byte> input, CancellationToken cancellationToken = default);
     Task ResizeAsync(int columns, int rows, CancellationToken cancellationToken = default);
+    bool IsReadOnly => false;
+    bool WasReplaced => false;
+    bool IsCurrentWriter => true;
 }
 
 /// <summary>终端会话创建请求。</summary>

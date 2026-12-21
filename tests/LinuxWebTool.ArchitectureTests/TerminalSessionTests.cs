@@ -158,6 +158,65 @@ public sealed class TerminalSessionTests
         Assert.False(manager.ConsumeAttachmentTicket("other", manager.IssueAttachmentTicket(pty.SessionId)!));
     }
 
+    [Fact]
+    public async Task Takeover_atomically_replaces_existing_writer_attachment()
+    {
+        await using var pty = new TestPty();
+        await using var manager = new PtySessionManager(new TestEngine(pty));
+        await manager.CreateSessionAsync(new());
+
+        await using var oldAttachment = manager.Attach(pty.SessionId)!;
+        await using var newAttachment = manager.Attach(pty.SessionId, 0, takeover: true)!;
+
+        Assert.True(oldAttachment.WasReplaced);
+        Assert.False(oldAttachment.IsCurrentWriter);
+        Assert.True(newAttachment.IsCurrentWriter);
+        Assert.False(newAttachment.WasReplaced);
+        await Assert.ThrowsAsync<IOException>(async () => await oldAttachment.WriteInputAsync(Encoding.UTF8.GetBytes("stale")));
+    }
+
+    [Fact]
+    public async Task Disposing_replaced_attachment_does_not_clear_new_writer()
+    {
+        await using var pty = new TestPty();
+        await using var manager = new PtySessionManager(new TestEngine(pty));
+        await manager.CreateSessionAsync(new());
+
+        var oldAttachment = manager.Attach(pty.SessionId)!;
+        await using var newAttachment = manager.Attach(pty.SessionId, 0, takeover: true)!;
+        await oldAttachment.DisposeAsync();
+
+        Assert.True(newAttachment.IsCurrentWriter);
+        await newAttachment.WriteInputAsync(Encoding.UTF8.GetBytes("still-current"));
+        Assert.Throws<InvalidOperationException>(() => manager.Attach(pty.SessionId));
+    }
+
+    [Fact]
+    public async Task Readonly_attachment_coexists_with_writer_and_receives_replay_and_live_output()
+    {
+        await using var pty = new TestPty();
+        await using var manager = new PtySessionManager(new TestEngine(pty));
+        await manager.CreateSessionAsync(new());
+        await using var writer = manager.Attach(pty.SessionId)!;
+
+        pty.Output.Writer.TryWrite(Encoding.UTF8.GetBytes("history-1\n"));
+        await WaitUntilAsync(() => manager.GetSessionInfo(pty.SessionId)!.LastSequence >= 1);
+
+        await using var observer = manager.Attach(pty.SessionId, 0, readOnly: true)!;
+        Assert.True(observer.IsReadOnly);
+        Assert.True(writer.IsCurrentWriter);
+        await Assert.ThrowsAsync<IOException>(async () => await observer.WriteInputAsync(Encoding.UTF8.GetBytes("ignored")));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var reader = observer.ReadAllAsync(timeout.Token).GetAsyncEnumerator();
+        Assert.True(await reader.MoveNextAsync());
+        Assert.Equal("history-1\n", reader.Current.Data);
+
+        pty.Output.Writer.TryWrite(Encoding.UTF8.GetBytes("live-1\n"));
+        Assert.True(await reader.MoveNextAsync());
+        Assert.Equal("live-1\n", reader.Current.Data);
+    }
+
     // Real shells need more than a few seconds: PowerShell's first prompt alone
     // can take several seconds on a cold machine, and the interrupt test has to
     // wait for the prompt to be redrawn after Ctrl+C before the directory report

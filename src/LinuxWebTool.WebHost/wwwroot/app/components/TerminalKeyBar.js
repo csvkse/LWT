@@ -19,11 +19,12 @@ export default defineComponent({
     applicationCursorKeysGetter: { type: Function, default: null },
     disabled: { type: Boolean, default: false },
   },
-  emits: ['key', 'toggle-modifier', 'paste'],
+  emits: ['key', 'toggle-modifier', 'paste', 'copy', 'open-text-view'],
   setup(props, { emit }) {
     const showPaste = ref(false);
     const expanded = ref(false);
     const pasteDraft = ref('');
+    const pasteHint = ref('');
     const rootEl = ref(null);
     let sizeObserver = null;
 
@@ -97,14 +98,36 @@ export default defineComponent({
       if (!expanded.value) {
         showPaste.value = false;
         pasteDraft.value = '';
+        pasteHint.value = '';
       }
       nextTick(publishHeight);
     }
 
     function togglePaste() {
       showPaste.value = !showPaste.value;
-      if (!showPaste.value) pasteDraft.value = '';
+      if (showPaste.value) {
+        attemptReadClipboard();
+      } else {
+        pasteDraft.value = '';
+        pasteHint.value = '';
+      }
       nextTick(publishHeight);
+    }
+
+    // HTTP 非安全上下文下 Clipboard API 不可用，失败时给出可操作回退提示。
+    async function attemptReadClipboard() {
+      pasteHint.value = '';
+      try {
+        const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null;
+        if (clipboard && typeof clipboard.readText === 'function') {
+          const text = await clipboard.readText();
+          if (text && !pasteDraft.value) {
+            pasteDraft.value = text;
+            return;
+          }
+        }
+      } catch { /* 权限被拒绝或非安全上下文 */ }
+      pasteHint.value = 'HTTP 连接下浏览器可能禁止读取剪贴板，请长按输入框手动粘贴，或用原生输入法直接输入后点「发送」';
     }
 
     function commitPaste() {
@@ -112,7 +135,18 @@ export default defineComponent({
       if (!text) { togglePaste(); return; }
       emit('paste', text);
       pasteDraft.value = '';
+      pasteHint.value = '';
       showPaste.value = false;
+    }
+
+    function emitCopy() {
+      if (props.disabled) return;
+      emit('copy');
+    }
+
+    function emitOpenTextView() {
+      if (props.disabled) return;
+      emit('open-text-view');
     }
 
     // 把键栏实际占用高度写入 CSS 变量，宿主用 .terminal-keybar-space 预留底部空间，
@@ -144,6 +178,7 @@ export default defineComponent({
       expanded,
       showPaste,
       pasteDraft,
+      pasteHint,
       isActive,
       press,
       onKeyDown,
@@ -151,21 +186,28 @@ export default defineComponent({
       toggleExpanded,
       togglePaste,
       commitPaste,
+      emitCopy,
+      emitOpenTextView,
     };
   },
   template: `
     <div ref="rootEl" class="terminal-keybar" :data-expanded="expanded ? 'true' : 'false'">
       <div v-if="showPaste" class="terminal-keybar-paste">
-        <textarea
-          v-model="pasteDraft"
-          class="input terminal-keybar-textarea"
-          rows="2"
-          placeholder="长按此处，使用系统菜单粘贴，然后点“插入”"
-          aria-label="粘贴内容"
-        ></textarea>
+        <div class="flex-1 min-w-0 flex flex-col gap-1">
+          <textarea
+            v-model="pasteDraft"
+            class="input terminal-keybar-textarea"
+            rows="2"
+            placeholder="原生输入法输入含空格的任意文本（或长按粘贴），再点「发送」写入终端"
+            aria-label="输入或粘贴内容"
+          ></textarea>
+          <p class="text-xs opacity-70 leading-snug">
+            输入 / 粘贴：iOS 第三方中文 IME 无法输入空格时，可用原生输入法输入含空格文本后点「发送」写入终端。<template v-if="pasteHint">{{ pasteHint }}</template>
+          </p>
+        </div>
         <div class="flex items-center gap-1.5 shrink-0">
-          <button type="button" class="btn btn-xs btn-primary" @mousedown.prevent @click="commitPaste()">插入</button>
-          <button type="button" class="btn btn-xs" @click="togglePaste()">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" @pointerdown.prevent @mousedown.prevent @click="commitPaste()">发送</button>
+          <button type="button" class="btn btn-xs" @pointerdown.prevent @mousedown.prevent @click="togglePaste()">取消</button>
         </div>
       </div>
 
@@ -238,12 +280,38 @@ export default defineComponent({
             <button
               v-if="rowIndex === detailRows.length - 1"
               type="button"
+              class="terminal-key !min-w-0 w-full"
+              :disabled="disabled"
+              title="复制终端选区"
+              aria-label="复制"
+              @pointerdown.prevent
+              @mousedown.prevent
+              @click="emitCopy()"
+            >复制</button>
+            <button
+              v-if="rowIndex === detailRows.length - 1"
+              type="button"
+              class="terminal-key !min-w-0 w-full"
+              :disabled="disabled"
+              title="打开终端文本视图"
+              aria-label="文本"
+              @pointerdown.prevent
+              @mousedown.prevent
+              @click="emitOpenTextView()"
+            >文本</button>
+            <button
+              v-if="rowIndex === detailRows.length - 1"
+              type="button"
               class="terminal-key col-span-2 !min-w-0 w-full"
               :class="{ 'terminal-key-active': showPaste }"
               :disabled="disabled"
+              :aria-expanded="showPaste ? 'true' : 'false'"
+              title="输入或粘贴文本并发送到终端"
+              aria-label="输入 / 粘贴"
+              @pointerdown.prevent
               @mousedown.prevent
               @click="togglePaste()"
-            >粘贴</button>
+            >输入 / 粘贴</button>
             <slot v-if="rowIndex === detailRows.length - 1" name="extra"></slot>
           </div>
         </div>

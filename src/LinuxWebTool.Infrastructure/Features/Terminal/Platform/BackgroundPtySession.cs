@@ -17,6 +17,7 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
     private int? exitCode;
     private Task pump = Task.CompletedTask;
     private Attachment? attachment;
+    private readonly List<Attachment> readOnlyAttachments = [];
     private string name = (string.Equals(target, "host", StringComparison.OrdinalIgnoreCase) ? "[宿主] " : "") + "终端 " + pty.SessionId[..Math.Min(8, pty.SessionId.Length)];
     private int buffered;
     private long sequence;
@@ -54,23 +55,46 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
         }
     }
 
-    public IPtyAttachment? Attach(long after)
+    public IPtyAttachment? Attach(long after) => Attach(after, takeover: false, readOnly: false);
+
+    public IPtyAttachment? Attach(long after, bool takeover = false, bool readOnly = false)
     {
         lock (gate)
         {
             if (closing || ended || pty.HasExited) return null;
-            if (attachment is not null) throw new InvalidOperationException("会话已连接，请先在原窗口断开");
-            attachment = new Attachment(this);
+            if (readOnly)
+            {
+                var mirror = new Attachment(this, readOnly: true);
+                readOnlyAttachments.Add(mirror);
+                EnqueueReplay(mirror, after);
+                return mirror;
+            }
+            if (attachment is not null)
+            {
+                if (!takeover) throw new InvalidOperationException("会话已连接，请先在原窗口断开");
+                var replacedAttachment = attachment;
+                attachment = null;
+                replacedAttachment.MarkReplaced();
+            }
+            attachment = new Attachment(this, readOnly: false);
             detached = null;
-            if (history.TryPeek(out var oldest) && after < oldest.Sequence - 1)
-                attachment.Channel.Writer.TryWrite(new TerminalOutputFrame(oldest.Sequence - 1, "", true));
-            foreach (var frame in history)
-                if (frame.Sequence > after) attachment.Channel.Writer.TryWrite(frame);
+            EnqueueReplay(attachment, after);
             return attachment;
         }
     }
 
-    public async Task WriteInputAsync(ReadOnlyMemory<byte> input, CancellationToken token)
+    private void EnqueueReplay(Attachment target, long after)
+    {
+        if (history.TryPeek(out var oldest) && after < oldest.Sequence - 1)
+            target.Channel.Writer.TryWrite(new TerminalOutputFrame(oldest.Sequence - 1, "", true));
+        foreach (var frame in history)
+            if (frame.Sequence > after) target.Channel.Writer.TryWrite(frame);
+    }
+
+    public async Task WriteInputAsync(ReadOnlyMemory<byte> input, CancellationToken token) =>
+        await WriteInputAsync(input, null, token).ConfigureAwait(false);
+
+    private async Task WriteInputAsync(ReadOnlyMemory<byte> input, Attachment? source, CancellationToken token)
     {
         if (input.IsEmpty) return;
         var userInput = !TerminalInputClassifier.IsProtocolReply(input.Span);
@@ -80,6 +104,8 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
             lock (gate)
             {
                 if (closing || ended) throw new InvalidOperationException("会话已结束");
+                if (source is not null && (!ReferenceEquals(attachment, source) || source.IsReplaced || source.IsReadOnly || source.WasRevoked))
+                    throw new IOException("终端连接已失效");
                 if (userInput)
                 {
                     atPrompt = false;
@@ -155,6 +181,8 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
                 ended = true;
                 exited = DateTimeOffset.UtcNow;
                 attachment?.Channel.Writer.TryComplete();
+                foreach (var mirror in readOnlyAttachments) mirror.Channel.Writer.TryComplete();
+                readOnlyAttachments.Clear();
             }
         }
     }
@@ -181,6 +209,16 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
                 attachment = null;
                 detached = DateTimeOffset.UtcNow;
             }
+            if (readOnlyAttachments.Count > 0)
+            {
+                for (var index = readOnlyAttachments.Count - 1; index >= 0; index--)
+                {
+                    var mirror = readOnlyAttachments[index];
+                    if (mirror.Channel.Writer.TryWrite(frame)) continue;
+                    mirror.Revoke();
+                    readOnlyAttachments.RemoveAt(index);
+                }
+            }
         }
     }
 
@@ -202,7 +240,13 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
 
     public async ValueTask DisposeAsync()
     {
-        lock (gate) { closing = true; attachment?.Revoke(); }
+        lock (gate)
+        {
+            closing = true;
+            attachment?.Revoke();
+            foreach (var mirror in readOnlyAttachments) mirror.Revoke();
+            readOnlyAttachments.Clear();
+        }
         try { await pty.TerminateAsync().ConfigureAwait(false); }
         finally
         {
@@ -212,29 +256,46 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
         }
     }
 
-    private sealed class Attachment(BackgroundPtySession owner) : IPtyAttachment
+    private sealed class Attachment(BackgroundPtySession owner, bool readOnly) : IPtyAttachment
     {
         private readonly CancellationTokenSource revoked = new();
+        private volatile bool replaced;
         public Channel<TerminalOutputFrame> Channel { get; } = System.Threading.Channels.Channel.CreateBounded<TerminalOutputFrame>(512);
+        public bool IsReadOnly => readOnly;
+        public bool WasReplaced => replaced;
+        public bool IsReplaced => replaced;
+        public bool WasRevoked => revoked.IsCancellationRequested;
+        public bool IsCurrentWriter
+        {
+            get
+            {
+                lock (owner.gate)
+                    return !readOnly && !replaced && ReferenceEquals(owner.attachment, this) && !revoked.IsCancellationRequested;
+            }
+        }
         public async IAsyncEnumerable<TerminalOutputFrame> ReadAllAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, revoked.Token);
             await foreach (var frame in Channel.Reader.ReadAllAsync(linked.Token).ConfigureAwait(false)) yield return frame;
         }
         public void Revoke() { Channel.Writer.TryComplete(); revoked.Cancel(); }
+        public void MarkReplaced() { replaced = true; Revoke(); }
         public Task WriteInputAsync(ReadOnlyMemory<byte> input, CancellationToken cancellationToken = default)
         {
             lock (owner.gate)
             {
-                if (owner.attachment != this || revoked.IsCancellationRequested) throw new IOException("终端连接已失效");
-                return owner.WriteInputAsync(input, cancellationToken);
+                if (readOnly || !ReferenceEquals(owner.attachment, this) || replaced || revoked.IsCancellationRequested)
+                    throw new IOException("终端连接已失效");
+                return owner.WriteInputAsync(input, this, cancellationToken);
             }
         }
         public Task ResizeAsync(int columns, int rows, CancellationToken cancellationToken = default)
         {
             lock (owner.gate)
             {
-                if (owner.attachment != this || revoked.IsCancellationRequested) throw new IOException("终端连接已失效");
+                if (readOnly || !ReferenceEquals(owner.attachment, this) || replaced || revoked.IsCancellationRequested)
+                    throw new IOException("终端连接已失效");
+                if (owner.closing || owner.ended) throw new InvalidOperationException("会话已结束");
                 return owner.Pty.ResizeAsync(columns, rows, cancellationToken);
             }
         }
@@ -242,7 +303,8 @@ internal sealed class BackgroundPtySession(IPtySession pty, string? cwd, int lim
         {
             lock (owner.gate)
             {
-                if (owner.attachment == this) { owner.attachment = null; owner.detached = DateTimeOffset.UtcNow; }
+                if (readOnly) owner.readOnlyAttachments.Remove(this);
+                else if (ReferenceEquals(owner.attachment, this)) { owner.attachment = null; owner.detached = DateTimeOffset.UtcNow; }
                 Revoke();
             }
             return ValueTask.CompletedTask;

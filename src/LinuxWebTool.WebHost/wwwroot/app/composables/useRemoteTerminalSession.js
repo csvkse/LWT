@@ -3,10 +3,14 @@ import { Terminal } from 'xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { http } from '../api/client.js';
 import { API } from '../config.js';
-import { auth } from '../store/auth.js';
 import { toast } from '../store/toast.js';
 import { useTerminalKeyInput } from './useTerminalKeyInput.js';
 import { TERMINAL_THEME } from '../utils/terminalTheme.js';
+import {
+  attachOsc52Handler,
+  copyTextWithFallback,
+  extractTerminalBufferText,
+} from '../utils/terminalClipboard.js';
 
 // Windows Terminal Campbell 高对比度配色（与主终端保持一致）
 export const QUICK_COMMANDS = [
@@ -17,6 +21,8 @@ export const QUICK_COMMANDS = [
   { label: 'Docker 容器', cmd: 'docker ps\n' },
   { label: '清屏', cmd: 'clear\n' },
 ];
+
+const TERMINAL_SIZE = { minCols: 20, maxCols: 500, minRows: 8, maxRows: 200 };
 
 /**
  * SSH 远程交互终端的会话生命周期与移动端输入（组合式函数）。
@@ -38,6 +44,9 @@ export function useRemoteTerminalSession() {
   let fitAddonInstance = null;
   let wsInstance = null;
   let resizeObserverInstance = null;
+  let osc52Disposable = null;
+  let lastCols = 0;
+  let lastRows = 0;
 
   const keyInput = useTerminalKeyInput({
     send: (sequence) => {
@@ -58,20 +67,83 @@ export function useRemoteTerminalSession() {
     }
   }
 
+  function getBufferText() {
+    return extractTerminalBufferText(termInstance);
+  }
+
+  async function copyTextFeedback(text) {
+    if (!text) return false;
+    const result = await copyTextWithFallback(text);
+    if (result.ok) {
+      toast.success('已复制');
+      return true;
+    }
+    toast.error('复制失败，请打开文本视图长按复制');
+    return false;
+  }
+
+  // 优先复制 xterm 选区（不立即清除选区），无选区时回退复制缓冲区尾部文本。
+  async function copySelectionOrHint() {
+    const term = termInstance;
+    if (!term) {
+      toast.info('终端尚未就绪');
+      return false;
+    }
+    let text = '';
+    if (typeof term.hasSelection === 'function' && term.hasSelection()) {
+      text = term.getSelection() || '';
+    }
+    if (!text) text = getBufferText();
+    if (!text) {
+      toast.info('无可复制内容，请先选中终端文本');
+      return false;
+    }
+    return copyTextFeedback(text);
+  }
+
+  // 安全尺寸夹取：cols 20..500、rows 8..200，仅在尺寸变化时执行 resize。
+  function safeFit() {
+    if (!fitAddonInstance || !termInstance || !terminalContainer.value) return null;
+    const el = terminalContainer.value;
+    if (!(el.clientWidth > 0) || !(el.clientHeight > 0)) return null;
+    try {
+      fitAddonInstance.fit();
+    } catch {
+      return null;
+    }
+    const cols = Math.min(TERMINAL_SIZE.maxCols, Math.max(TERMINAL_SIZE.minCols, Math.round(termInstance.cols || 0)));
+    const rows = Math.min(TERMINAL_SIZE.maxRows, Math.max(TERMINAL_SIZE.minRows, Math.round(termInstance.rows || 0)));
+    if (cols !== lastCols || rows !== lastRows) {
+      lastCols = cols;
+      lastRows = rows;
+      if (cols !== termInstance.cols || rows !== termInstance.rows) {
+        try { termInstance.resize(cols, rows); } catch { /* 终端可能已销毁 */ }
+      }
+    }
+    return { cols, rows };
+  }
+
   function cleanupTerminal() {
     if (resizeObserverInstance) {
       resizeObserverInstance.disconnect();
       resizeObserverInstance = null;
     }
+    if (osc52Disposable) {
+      try { osc52Disposable.dispose(); } catch { /* 已释放 */ }
+      osc52Disposable = null;
+    }
     if (wsInstance) {
-      try { wsInstance.close(); } catch { /* 已关闭 */ }
+      const ws = wsInstance;
       wsInstance = null;
+      try { ws.close(); } catch { /* 已关闭 */ }
     }
     if (termInstance) {
       try { termInstance.dispose(); } catch { /* 已销毁 */ }
       termInstance = null;
     }
     fitAddonInstance = null;
+    lastCols = 0;
+    lastRows = 0;
 
     if (terminalHost.value && terminalSessionId.value) {
       const hid = terminalHost.value.id;
@@ -100,7 +172,12 @@ export function useRemoteTerminalSession() {
       fitAddonInstance = new FitAddon();
       termInstance.loadAddon(fitAddonInstance);
       termInstance.open(terminalContainer.value);
-      fitAddonInstance.fit();
+      safeFit();
+
+      osc52Disposable = attachOsc52Handler(termInstance, {
+        onCopied: () => toast.success('已复制'),
+        onFailed: () => toast.warning('终端复制请求失败，可打开文本视图手动复制'),
+      });
 
       termInstance.writeln('\x1b[36m>>> 正在建立安全远程终端会话 (' + terminalHost.value.host + ':' + terminalHost.value.port + ')...\x1b[0m');
 
@@ -119,32 +196,45 @@ export function useRemoteTerminalSession() {
       terminalSessionId.value = sessionRes.data.sessionId;
 
       const wsUrl = API.remoteHosts.ws(terminalHost.value.id, terminalSessionId.value);
-      wsInstance = new WebSocket(wsUrl);
+      const socket = new WebSocket(wsUrl);
+      wsInstance = socket;
 
-      wsInstance.onopen = () => {
+      socket.onopen = () => {
+        if (wsInstance !== socket || !termInstance) return;
         terminalStatus.value = 'connected';
+        terminalError.value = '';
         termInstance.writeln('\x1b[32m>>> 远程会话已就绪。\x1b[0m\r\n');
         termInstance.focus();
       };
 
-      wsInstance.onmessage = (event) => {
-        if (termInstance && event.data) {
+      socket.onmessage = (event) => {
+        if (wsInstance === socket && termInstance && event.data) {
           termInstance.write(event.data);
         }
       };
 
-      wsInstance.onerror = () => {
+      socket.onerror = () => {
+        if (wsInstance !== socket) return;
         terminalStatus.value = 'error';
         terminalError.value = 'WebSocket 终端流连接异常';
-        if (termInstance) {
-          termInstance.writeln('\r\n\x1b[31m>>> 终端网络通道发生异常。\x1b[0m');
-        }
       };
 
-      wsInstance.onclose = () => {
-        terminalStatus.value = 'disconnected';
+      socket.onclose = (event) => {
+        if (wsInstance !== socket) return;
+        wsInstance = null;
+        const failed = terminalStatus.value === 'error' || (typeof event?.code === 'number' && event.code !== 1000);
+        const codeText = event?.code ? ` (${event.code}${event.reason ? ': ' + event.reason : ''})` : '';
+        const summary = failed
+          ? `远程终端连接异常断开${codeText}。`
+          : '远程终端会话已断开连接。';
+        if (failed) {
+          terminalStatus.value = 'error';
+          if (!terminalError.value) terminalError.value = summary;
+        } else {
+          terminalStatus.value = 'disconnected';
+        }
         if (termInstance) {
-          termInstance.writeln('\r\n\x1b[33m>>> 远程终端会话已断开连接。\x1b[0m');
+          termInstance.writeln(`\r\n\x1b[${failed ? 31 : 33}m>>> ${summary}\x1b[0m`);
         }
       };
 
@@ -154,19 +244,15 @@ export function useRemoteTerminalSession() {
         }
       });
 
-      // 桌面端剪贴板：Ctrl/Cmd+C 复制选中，Ctrl/Cmd+V 粘贴。
-      // 移动端非安全上下文无 navigator.clipboard，由软键栏的粘贴兜底。
+      // 桌面端剪贴板：Ctrl/Cmd+C 复制选中（保留选区），Ctrl/Cmd+V 粘贴。
+      // 移动端非安全上下文无 navigator.clipboard，由软键栏的复制/粘贴兜底。
       termInstance.attachCustomKeyEventHandler((event) => {
         const mod = event.ctrlKey || event.metaKey;
         const key = event.key ? event.key.toLowerCase() : '';
 
         if (mod && key === 'c') {
           if (termInstance.hasSelection()) {
-            const selectedText = termInstance.getSelection();
-            if (navigator.clipboard && selectedText) {
-              navigator.clipboard.writeText(selectedText).catch(() => {});
-            }
-            termInstance.clearSelection();
+            void copySelectionOrHint();
             event.preventDefault();
             return false;
           }
@@ -188,11 +274,7 @@ export function useRemoteTerminalSession() {
       });
 
       resizeObserverInstance = new ResizeObserver(() => {
-        if (fitAddonInstance && termInstance && terminalContainer.value?.clientWidth > 0) {
-          try {
-            fitAddonInstance.fit();
-          } catch { /* 隐藏时无尺寸 */ }
-        }
+        safeFit();
       });
       resizeObserverInstance.observe(terminalContainer.value);
     } catch (err) {
@@ -265,6 +347,8 @@ export function useRemoteTerminalSession() {
     suspendTerminal,
     resumeTerminal,
     QUICK_COMMANDS,
+    copySelectionOrHint,
+    getBufferText,
     // 移动端软键栏
     keyModifiers: keyInput.modifiers,
     showKeyBar: keyInput.showKeyBar,

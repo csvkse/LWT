@@ -88,7 +88,31 @@ export default defineComponent({
       applicationCursorKeysActive,
       sendKeySequence,
       pasteToTerminal,
+      copySelectionOrHint,
+      getBufferText,
     } = useRemoteTerminalSession();
+
+    const showTerminalTextView = ref(false);
+    const terminalTextViewText = ref('');
+
+    async function handleKeyBarCopy() {
+      await copySelectionOrHint();
+    }
+
+    function openTerminalTextView() {
+      const text = getBufferText();
+      if (!text) {
+        toast.info('终端暂无输出内容');
+        return;
+      }
+      terminalTextViewText.value = text;
+      showTerminalTextView.value = true;
+    }
+
+    function closeTerminalTextView() {
+      showTerminalTextView.value = false;
+      terminalTextViewText.value = '';
+    }
 
     // 快捷命令执行状态
     const showExecModal = ref(false);
@@ -908,6 +932,11 @@ export default defineComponent({
       sendKeySequence,
       pasteToTerminal,
       applicationCursorKeysActive,
+      handleKeyBarCopy,
+      openTerminalTextView,
+      showTerminalTextView,
+      terminalTextViewText,
+      closeTerminalTextView,
 
       // 非交互执行
       showExecModal,
@@ -1463,9 +1492,22 @@ export default defineComponent({
             @toggle-modifier="toggleKeyModifier"
             @key="sendKeySequence"
             @paste="pasteToTerminal"
+            @copy="handleKeyBarCopy"
+            @open-text-view="openTerminalTextView"
           />
         </div>
       </div>
+      <Teleport to="body">
+        <div v-if="showTerminalTextView" class="fixed inset-0 z-modal bg-scrim-strong backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="终端文本视图">
+          <div class="panel w-full max-w-4xl max-h-[85vh] flex flex-col gap-3 p-4 border-line-strong">
+            <div class="flex items-center justify-between shrink-0">
+              <h3 class="font-semibold text-fg-primary text-sm">终端文本视图</h3>
+              <button type="button" class="text-fg-secondary hover:text-fg-primary text-lg px-2 cursor-pointer" @click="closeTerminalTextView()">×</button>
+            </div>
+            <textarea readonly :value="terminalTextViewText" class="w-full min-h-0 flex-1 bg-surface-1 text-fg-primary border border-line-subtle rounded-lg p-3 font-mono text-xs leading-relaxed resize-none focus:outline-none" rows="16"></textarea>
+          </div>
+        </div>
+      </Teleport>
       <!-- ==================== 弹窗 3: 远程指令非交互式执行 ==================== -->
       <div v-if="showExecModal" class="fixed inset-0 z-dropdown flex items-center justify-center bg-scrim-strong backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="远程运维脚本执行">
         <div class="panel w-full max-w-2xl p-5 flex flex-col gap-4 border-line-strong max-h-[90vh] overflow-y-auto">

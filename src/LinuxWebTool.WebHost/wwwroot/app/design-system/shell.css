@@ -116,15 +116,31 @@
   );
 }
 
+/* 终端路由与快捷终端浮窗内隐藏悬浮坞，避免右下角浮动球遮挡终端字符区 */
+html:has([data-terminal-route]) .floating-dock,
+html:has([data-global-overlay-kind="terminal"]) .floating-dock {
+  display: none;
+}
+
 /* 移动端终端主画布动态填满至软键栏正上方，消除底部黑边；悬浮坞同步抬升避让软键栏 */
 @media (max-width: 767px) {
   .terminal-stage-mobile {
-    height: max(
-      240px,
-      calc(
-        100dvh - var(--nav-height, 0px) - var(--tabbar-height, 0px) - var(--kb-bar-height, 0px)
-        - var(--kb-inset, 0px) - env(safe-area-inset-bottom, 0px) - 3.75rem
-      )
+    /* --vv-height 已剔除软键盘高度，仅在未挂载 visualViewport 时回退 100dvh - --kb-inset，避免双重扣减 */
+    height: calc(
+      var(--vv-height, calc(100dvh - var(--kb-inset, 0px))) - var(--nav-height, 0px) - var(--tabbar-height, 0px)
+      - var(--kb-bar-height, 0px) - env(safe-area-inset-bottom, 0px) - 3.75rem
+    );
+    min-height: 120px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  /* 键栏详情展开态：不再被固定高度挤压，允许外层滚动并保留可读下限 */
+  html:has(.terminal-keybar[data-expanded="true"]) .terminal-stage-mobile {
+    height: auto;
+    max-height: calc(
+      var(--vv-height, calc(100dvh - var(--kb-inset, 0px))) - var(--kb-bar-height, 0px)
+      - env(safe-area-inset-bottom, 0px)
     );
   }
   html:has(.terminal-keybar) .app-main.app-main.app-main {
@@ -174,6 +190,7 @@
   font-family: "JetBrains Mono", Consolas, monospace;
   font-size: 0.8rem;
   line-height: 1;
+  white-space: nowrap;
   user-select: none;
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
@@ -356,11 +373,15 @@ html:has([data-fullscreen-overlay="true"]) .terminal-keybar {
   .terminal-keybar-rows {
     gap: 0.2rem;
   }
+  .terminal-keybar-row {
+    gap: 0.15rem;
+  }
   .terminal-key {
-    min-width: 1.65rem;
+    min-width: 1.7rem;
     height: 1.95rem;
-    padding: 0 0.12rem;
-    font-size: 0.72rem;
+    padding: 0 0.1rem;
+    font-size: 0.7rem;
+    letter-spacing: -0.01em;
   }
   .fab {
     width: 48px;

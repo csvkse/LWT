@@ -2,7 +2,7 @@ import { defineComponent, ref, computed, nextTick, onMounted, onBeforeUnmount, o
 import { useRoute, useRouter } from 'vue-router';
 import { Terminal } from 'xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { http, readTerminalTabs, saveTerminalTabs } from '../api/client.js';
+import { http, readTerminalTabs, saveTerminalTabs, readTerminalLastSequence, saveTerminalLastSequence, clearTerminalLastSequence } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { auth } from '../store/auth.js';
@@ -10,6 +10,7 @@ import { openConfirm } from '../store/modal.js';
 import TerminalKeyBar from '../components/TerminalKeyBar.js';
 import { useTerminalKeyInput } from '../composables/useTerminalKeyInput.js';
 import { TERMINAL_THEME } from '../utils/terminalTheme.js';
+import { attachOsc52Handler, copyTextWithFallback, extractTerminalBufferText } from '../utils/terminalClipboard.js';
 import { createSessionListCache, createTerminalSessionsPoller } from '../utils/terminalSessionsPoller.js';
 import { normalizeTerminalTarget, normalizeTerminalPath, sanitizeRestoredTerminalDirectory, planTerminalOpen } from '../utils/terminalLocation.js';
 import { setTerminalLocation } from '../store/terminalLocation.js';
@@ -46,6 +47,32 @@ function detectAwaitingInput(term) {
 
   return { awaiting: false, hint: '' };
 }
+
+const TERMINAL_SIZE = { minCols: 20, maxCols: 500, minRows: 8, maxRows: 200, minHeight: 60 };
+const clampTerminalSize = (value, min, max) => Math.min(max, Math.max(min, Math.round(Number(value) || 0)));
+const normalizeTerminalSize = (cols, rows) => ({
+  cols: clampTerminalSize(cols, TERMINAL_SIZE.minCols, TERMINAL_SIZE.maxCols),
+  rows: clampTerminalSize(rows, TERMINAL_SIZE.minRows, TERMINAL_SIZE.maxRows),
+});
+const WS_CLOSE_HINTS = {
+  4401: '登录已失效，请重新登录',
+  4404: '终端会话不存在或已结束，可新建会话',
+  4409: '终端会话正被其他窗口占用，可尝试接管控制',
+  4410: '终端进程已结束，可新建会话',
+  4411: '终端会话已被其他窗口接管',
+  1000: '终端会话已正常关闭',
+  1001: '终端服务已重启或连接已离开',
+  1006: '网络连接中断',
+  1011: '终端服务内部异常',
+  1012: '终端服务正在重启',
+  1013: '终端服务暂时不可用',
+};
+function describeTerminalClose(code, reason) {
+  const hint = WS_CLOSE_HINTS[code] || (code >= 4000 ? `终端连接被拒绝（${code}）` : '网络连接已断开');
+  return reason && code >= 4400 ? `${hint}（${reason}）` : hint;
+}
+const STOP_RETRY_CLOSE_CODES = new Set([4401, 4404, 4410, 4411]);
+const MAX_RECONNECT_RETRIES = 3;
 
 const isWindowsClient = typeof navigator !== 'undefined' && (/win/i.test(navigator.platform || '') || /windows/i.test(navigator.userAgent || ''));
 
@@ -89,6 +116,9 @@ export default defineComponent({
     const showMobileTools = ref(false);
     const editingSessionId = ref(null);
     const terminalHost = ref(null);
+    const showTextView = ref(false);
+    const textViewText = ref('');
+    const textViewArea = ref(null);
 
     function startRename(session) {
       if (!session?.sessionId) return;
@@ -243,6 +273,99 @@ export default defineComponent({
     // tabRuntimes: Map<string, { term, fitAddon, ws, sessionId, containerEl, resizeObserver, awaitingTimer }>
     const tabRuntimes = new Map();
 
+    function scheduleSaveSequence(runtime) {
+      if (!runtime?.sessionId) return;
+      if (runtime.seqSaveTimer) clearTimeout(runtime.seqSaveTimer);
+      runtime.seqSaveTimer = setTimeout(() => {
+        runtime.seqSaveTimer = null;
+        if (runtime.sessionId) saveTerminalLastSequence(runtime.sessionId, runtime.lastSequence);
+      }, 500);
+    }
+
+    function sendSafeResize(runtime) {
+      if (!runtime?.ws || runtime.ws.readyState !== WebSocket.OPEN) return;
+      if (runtime.containerEl && runtime.containerEl.clientHeight < TERMINAL_SIZE.minHeight) return;
+      const { cols, rows } = normalizeTerminalSize(runtime.term.cols, runtime.term.rows);
+      if (cols === runtime.lastCols && rows === runtime.lastRows) return;
+      runtime.lastCols = cols;
+      runtime.lastRows = rows;
+      runtime.ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+    }
+
+    function scheduleViewportFit() {
+      const runtime = tabRuntimes.get(activeTabId.value);
+      if (!runtime) return;
+      if (runtime.viewportFitTimer) clearTimeout(runtime.viewportFitTimer);
+      runtime.viewportFitTimer = setTimeout(() => {
+        runtime.viewportFitTimer = null;
+        if (!tabRuntimes.has(runtime.tabId)) return;
+        try { runtime.fitAddon.fit(); } catch { /* Ignore fit during terminal disposal. */ }
+        sendSafeResize(runtime);
+      }, 150);
+    }
+
+    async function copyTextToClipboard(text) {
+      const value = text == null ? '' : String(text);
+      if (!value) return false;
+      const result = await copyTextWithFallback(value);
+      if (result.ok) {
+        toast.success('已复制');
+        return true;
+      }
+      toast.error('复制失败，请打开文本视图长按复制');
+      return false;
+    }
+
+    function openTextView() {
+      const runtime = tabRuntimes.get(activeTabId.value);
+      textViewText.value = extractTerminalBufferText(runtime?.term);
+      showTextView.value = true;
+    }
+
+    function closeTextView() {
+      showTextView.value = false;
+    }
+
+    async function copyAllTextView() {
+      await copyTextToClipboard(textViewText.value);
+    }
+
+    function selectAllTextView() {
+      nextTick(() => {
+        const el = textViewArea.value;
+        if (!el) return;
+        try {
+          el.focus();
+          el.select?.();
+          el.setSelectionRange?.(0, el.value.length);
+        } catch { /* Ignore selection errors. */ }
+      });
+    }
+
+    function handleKeyBarCopy() {
+      const runtime = tabRuntimes.get(activeTabId.value);
+      const term = runtime?.term;
+      if (term && term.hasSelection()) {
+        const selected = term.getSelection();
+        if (selected) {
+          void copyTextToClipboard(selected);
+          return;
+        }
+      }
+      openTextView();
+    }
+
+    function takeOverControl() {
+      const runtime = tabRuntimes.get(activeTabId.value);
+      const tab = activeTab.value;
+      if (!runtime) return;
+      runtime.takeoverRequested = true;
+      runtime.isReadOnly = false;
+      if (tab) tab.isReadOnly = false;
+      runtime.retries = 0;
+      initTabSession(activeTabId.value);
+    }
+
     // 移动端软键栏：修饰键状态、DECCKM 实时判定与软键盘遮挡联动
     const {
       modifiers: keyModifiers,
@@ -254,6 +377,7 @@ export default defineComponent({
       paste: pasteToTerminal,
       attachKeyboardInset,
       detachKeyboardInset,
+      resetModifiers,
     } = useTerminalKeyInput({
       send: (sequence) => {
         const runtime = tabRuntimes.get(activeTabId.value);
@@ -263,6 +387,7 @@ export default defineComponent({
       },
       getTerminal: () => tabRuntimes.get(activeTabId.value)?.term || null,
       onBlocked: () => toast.warning('当前终端未连接，无法发送按键'),
+      onViewportChange: () => scheduleViewportFit(),
     });
 
     const activeTab = computed(() => {
@@ -320,11 +445,8 @@ export default defineComponent({
         if (mod && key === 'c') {
           if (term.hasSelection()) {
             const selectedText = term.getSelection();
-            if (navigator.clipboard && selectedText) {
-              navigator.clipboard.writeText(selectedText).catch(() => {});
-            }
-            term.clearSelection();
             event.preventDefault();
+            void copyTextToClipboard(selectedText);
             return false;
           }
           return true; // 无选中时透传为 SIGINT 中断信号
@@ -344,6 +466,7 @@ export default defineComponent({
       });
 
       const runtime = {
+        tabId,
         term,
         fitAddon,
         ws: null,
@@ -352,12 +475,26 @@ export default defineComponent({
         resizeObserver: null,
         resizeTimer: null,
         awaitingTimer: null,
+        viewportFitTimer: null,
+        seqSaveTimer: null,
         isConnecting: false,
         isExited: false,
+        isReadOnly: false,
+        takeoverRequested: false,
+        hadSocketError: false,
+        connectionEpoch: 0,
         lastSequence: 0,
         retries: 0,
         reconnectTimer: null,
+        lastCols: 0,
+        lastRows: 0,
+        osc52Disposable: null,
       };
+
+      runtime.osc52Disposable = attachOsc52Handler(term, {
+        onCopied: () => toast.success('已复制'),
+        onFailed: () => toast.warning('终端复制请求失败，可打开文本视图手动复制'),
+      });
 
       // 单例绑定用户键盘输入，避免重连时重复注册导致按键重复发送
       term.onData((dataChunk) => {
@@ -381,6 +518,7 @@ export default defineComponent({
       if (!tab) return;
       if (runtime.isConnecting) return;
       runtime.isConnecting = true;
+      const epoch = ++runtime.connectionEpoch;
 
       try {
         if (runtime.ws) {
@@ -406,6 +544,7 @@ export default defineComponent({
         const rows = runtime.term.rows > 0 ? runtime.term.rows : (isFullscreen.value ? 36 : 28);
 
         let res;
+        let createdNew = false;
         if (runtime.sessionId) {
           res = await http(API.terminal.session(runtime.sessionId), { method: 'GET' });
           if (!res.ok && (res.status === 404 || !res.data)) {
@@ -419,6 +558,7 @@ export default defineComponent({
               method: 'POST',
               body: { columns: cols, rows, workingDirectory: fallbackDir, target: tab.target || "container" },
             });
+            createdNew = true;
             if (!res.ok && res.status === 400 && fallbackDir) {
               tab.workingDirectory = undefined;
               res = await http(API.terminal.sessions, {
@@ -434,17 +574,18 @@ export default defineComponent({
             method: 'POST',
             body: { columns: cols, rows, workingDirectory: requestedDir, target: tab.target || "container" },
           });
+          createdNew = true;
         }
 
+        if (disposed || !tabRuntimes.has(tabId) || runtime.connectionEpoch !== epoch) return;
         if (!res.ok || !res.data) {
-          runtime.retries = 3;
+          runtime.retries = MAX_RECONNECT_RETRIES;
           throw new Error(res.message || '终端会话创建失败，请稍后重试');
         }
-        if (disposed || !tabRuntimes.has(tabId)) return;
 
         const data = res.data;
         if (data.state === 'Exited') {
-          runtime.retries = 3;
+          runtime.retries = MAX_RECONNECT_RETRIES;
           runtime.isExited = true;
           runtime.term.writeln(`\r\n\x1b[90m[终端进程已结束，退出码：${data.exitCode ?? 0}]\x1b[0m`);
           tab.isConnected = false;
@@ -459,19 +600,38 @@ export default defineComponent({
         runtime.sessionId = sessionId;
         tab.sessionId = sessionId;
         tab.workingDirectory = data.workingDirectory;
+        if (createdNew) {
+          runtime.lastSequence = 0;
+          runtime.lastCols = 0;
+          runtime.lastRows = 0;
+        } else {
+          const savedSequence = readTerminalLastSequence(sessionId);
+          if (savedSequence > runtime.lastSequence) runtime.lastSequence = savedSequence;
+        }
 
         rememberTabs();
         const ticketResponse = await http(API.terminal.attachment(runtime.sessionId), { method: 'POST' });
+        if (disposed || !tabRuntimes.has(tabId) || runtime.connectionEpoch !== epoch) return;
         if (!ticketResponse.ok || !ticketResponse.data?.ticket) throw new Error(ticketResponse.message || '无法取得连接凭据');
-        if (disposed || !tabRuntimes.has(tabId)) return;
         await new Promise(resolve => runtime.term.write('', resolve));
-        const wsUrl = API.terminal.ws(runtime.sessionId, ticketResponse.data.ticket, runtime.lastSequence);
+        if (disposed || !tabRuntimes.has(tabId) || runtime.connectionEpoch !== epoch) return;
+
+        const overlay = route.query?.overlay === '1';
+        const readOnly = overlay && !runtime.takeoverRequested;
+        let wsUrl = API.terminal.ws(runtime.sessionId, ticketResponse.data.ticket, runtime.lastSequence);
+        const wsParams = [];
+        if (!createdNew && !readOnly) wsParams.push('takeover=1');
+        if (readOnly) wsParams.push('readonly=1');
+        if (wsParams.length) wsUrl += (wsUrl.includes('?') ? '&' : '?') + wsParams.join('&');
+        runtime.isReadOnly = readOnly;
+        tab.isReadOnly = readOnly;
 
         const ws = new WebSocket(wsUrl);
         runtime.ws = ws;
+        runtime.hadSocketError = false;
 
         ws.onopen = () => {
-          if (runtime.ws !== ws) return;
+          if (runtime.connectionEpoch !== epoch || runtime.ws !== ws) return;
           tab.isConnected = true;
           runtime.retries = 0;
           if (!isCompactTerminalViewport()) {
@@ -481,13 +641,15 @@ export default defineComponent({
             }
           }
           nextTick(() => {
+            if (runtime.connectionEpoch !== epoch || runtime.ws !== ws) return;
             try { runtime.fitAddon.fit(); } catch { /* The terminal can be hidden during navigation. */ }
-            ws.send(JSON.stringify({ type: 'resize', cols: runtime.term.cols, rows: runtime.term.rows }));
+            sendSafeResize(runtime);
             runtime.term.focus();
             if (tab.initialCommand) {
               const cmdToRun = tab.initialCommand;
               tab.initialCommand = null;
               setTimeout(() => {
+                if (runtime.connectionEpoch !== epoch || runtime.ws !== ws) return;
                 sendInput(runtime, cmdToRun + '\r');
               }, 400);
             }
@@ -496,12 +658,16 @@ export default defineComponent({
         };
 
         ws.onmessage = (event) => {
-          if (runtime.ws !== ws) return;
+          if (runtime.connectionEpoch !== epoch || runtime.ws !== ws) return;
           let frame;
           try { frame = JSON.parse(event.data); } catch { return; }
           if (frame.truncated) runtime.term.writeln('\r\n\x1b[33m[较早的输出已截断，全屏程序可能需要重新绘制]\x1b[0m');
           if (typeof frame.data === 'string' && frame.sequence > runtime.lastSequence) {
-            runtime.term.write(frame.data, () => { runtime.lastSequence = frame.sequence; });
+            runtime.term.write(frame.data, () => {
+              if (runtime.connectionEpoch !== epoch) return;
+              runtime.lastSequence = frame.sequence;
+              scheduleSaveSequence(runtime);
+            });
           }
 
           // 防抖检测交互式提示输入（如确认、密码、[y/n]等）
@@ -512,31 +678,38 @@ export default defineComponent({
           }, 200);
         };
 
-        ws.onclose = () => {
-          if (runtime.ws !== ws) return;
+        ws.onerror = () => {
+          if (runtime.connectionEpoch !== epoch || runtime.ws !== ws) return;
+          runtime.hadSocketError = true;
           tab.isConnected = false;
           tab.awaitingInput = null;
-          runtime.term.writeln('\r\n\x1b[38;2;244;63;94m[终端会话已断开]\x1b[0m');
-          syncSessionsAfterEvent();
-          if (!disposed && !runtime.isExited && runtime.retries < 3 && tabRuntimes.has(tabId)) {
-            const delay = 1000 * (2 ** runtime.retries++);
-            runtime.reconnectTimer = setTimeout(() => initTabSession(tabId), delay);
-          }
         };
 
-        ws.onerror = () => {
-          if (runtime.ws !== ws) return;
+        ws.onclose = (ev) => {
+          if (runtime.connectionEpoch !== epoch || runtime.ws !== ws) return;
           tab.isConnected = false;
           tab.awaitingInput = null;
-          runtime.term.writeln('\r\n\x1b[38;2;244;63;94m[终端通信异常]\x1b[0m');
+          if (runtime.sessionId && runtime.lastSequence > 0) {
+            saveTerminalLastSequence(runtime.sessionId, runtime.lastSequence);
+          }
+          runtime.term.writeln(`\r\n\x1b[38;2;244;63;94m[${describeTerminalClose(ev.code, ev.reason)}]\x1b[0m`);
+          syncSessionsAfterEvent();
+          const refused = STOP_RETRY_CLOSE_CODES.has(ev.code) || (runtime.isReadOnly && ev.code >= 4400);
+          if (!disposed && !runtime.isExited && !refused && runtime.retries < MAX_RECONNECT_RETRIES && tabRuntimes.has(tabId)) {
+            const delay = 1000 * (2 ** runtime.retries++);
+            runtime.reconnectTimer = setTimeout(() => initTabSession(tabId), delay);
+          } else if (!disposed && !runtime.isExited && !refused) {
+            runtime.term.writeln('\x1b[90m[自动重连已达上限，请点击「重连」或「新建」]\x1b[0m');
+          }
         };
       } catch (err) {
+        if (disposed || !tabRuntimes.has(tabId) || runtime.connectionEpoch !== epoch) return;
         tab.isConnected = false;
         tab.awaitingInput = null;
         runtime.term.writeln(`\x1b[38;2;244;63;94m[会话建立失败: ${err.message}]\x1b[0m`);
         toast.error(`终端初始化失败: ${err.message}`);
       } finally {
-        runtime.isConnecting = false;
+        if (runtime.connectionEpoch === epoch) runtime.isConnecting = false;
       }
     }
 
@@ -554,13 +727,7 @@ export default defineComponent({
           runtime.resizeTimer = setTimeout(() => {
             try {
               runtime.fitAddon.fit();
-              if (runtime.ws && runtime.ws.readyState === WebSocket.OPEN) {
-                runtime.ws.send(JSON.stringify({
-                  type: 'resize',
-                  cols: runtime.term.cols,
-                  rows: runtime.term.rows,
-                }));
-              }
+              sendSafeResize(runtime);
             } catch { /* Ignore resize during terminal disposal. */ }
           }, 80);
         });
@@ -582,6 +749,7 @@ export default defineComponent({
     }
 
     function switchTab(tabId) {
+      resetModifiers();
       activeTabId.value = tabId;
       mountTab(tabId);
     }
@@ -613,11 +781,18 @@ export default defineComponent({
       const runtime = tabRuntimes.get(tabId);
       if (runtime) {
         tabRuntimes.delete(tabId);
+        runtime.connectionEpoch += 1;
         if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer);
         if (runtime.awaitingTimer) clearTimeout(runtime.awaitingTimer);
         if (runtime.resizeTimer) clearTimeout(runtime.resizeTimer);
+        if (runtime.viewportFitTimer) clearTimeout(runtime.viewportFitTimer);
+        if (runtime.seqSaveTimer) clearTimeout(runtime.seqSaveTimer);
         if (runtime.ws) {
           try { runtime.ws.close(); } catch { /* Detach is idempotent. */ }
+        }
+        if (runtime.osc52Disposable) {
+          try { runtime.osc52Disposable.dispose(); } catch { /* OSC handler may already be disposed. */ }
+          runtime.osc52Disposable = null;
         }
         if (runtime.resizeObserver) {
           runtime.resizeObserver.disconnect();
@@ -626,6 +801,7 @@ export default defineComponent({
         if (runtime.containerEl && runtime.containerEl.parentElement) {
           runtime.containerEl.parentElement.removeChild(runtime.containerEl);
         }
+        if (runtime.sessionId) clearTerminalLastSequence(runtime.sessionId);
       }
 
       tabs.value.splice(index, 1);
@@ -681,13 +857,7 @@ export default defineComponent({
         if (runtime) {
           try {
             runtime.fitAddon.fit();
-            if (runtime.ws && runtime.ws.readyState === WebSocket.OPEN) {
-              runtime.ws.send(JSON.stringify({
-                type: 'resize',
-                cols: runtime.term.cols,
-                rows: runtime.term.rows,
-              }));
-            }
+            sendSafeResize(runtime);
           } catch { /* Ignore resize during fullscreen transitions. */ }
           runtime.term.focus();
         }
@@ -864,6 +1034,26 @@ export default defineComponent({
       }
     }
 
+    function handleVisibilityChange() {
+      if (typeof document === 'undefined') return;
+      if (document.visibilityState === 'visible') {
+        resetModifiers();
+        const runtime = tabRuntimes.get(activeTabId.value);
+        const tab = activeTab.value;
+        if (!runtime || !tab) return;
+        if (!runtime.isConnecting && !runtime.isExited && (!runtime.ws || runtime.ws.readyState === WebSocket.CLOSED)) {
+          runtime.retries = 0;
+          initTabSession(activeTabId.value);
+        }
+      } else {
+        resetModifiers();
+      }
+    }
+
+    function handleWindowBlur() {
+      resetModifiers();
+    }
+
     onMounted(async () => {
       pageActive = true;
       mountedOnce = true;
@@ -890,6 +1080,8 @@ export default defineComponent({
       if (!disposed) sessionsPoller.start();
       // 软键盘遮挡高度写入 CSS 变量，供 .terminal-keybar 定位；组件卸载时自动解绑。
       attachKeyboardInset();
+      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibilityChange);
+      if (typeof window !== 'undefined') window.addEventListener('blur', handleWindowBlur);
       if (intent) await handleTerminalRouteIntent();
     });
 
@@ -921,14 +1113,24 @@ export default defineComponent({
     onBeforeUnmount(() => {
       disposed = true;
       pageActive = false;
+      resetModifiers();
       rememberTabs();
       sessionsPoller.dispose();
       detachKeyboardInset();
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (typeof window !== 'undefined') window.removeEventListener('blur', handleWindowBlur);
       for (const [, runtime] of tabRuntimes.entries()) {
+        runtime.connectionEpoch += 1;
         if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer);
         if (runtime.awaitingTimer) clearTimeout(runtime.awaitingTimer);
+        if (runtime.viewportFitTimer) clearTimeout(runtime.viewportFitTimer);
+        if (runtime.seqSaveTimer) clearTimeout(runtime.seqSaveTimer);
         if (runtime.ws) {
           try { runtime.ws.close(); } catch { /* The socket may already be closed. */ }
+        }
+        if (runtime.osc52Disposable) {
+          try { runtime.osc52Disposable.dispose(); } catch { /* OSC handler may already be disposed. */ }
+          runtime.osc52Disposable = null;
         }
         if (runtime.resizeObserver) {
           runtime.resizeObserver.disconnect();
@@ -970,10 +1172,14 @@ export default defineComponent({
       // 移动端软键栏
       showKeyBar, keyModifiers,
       toggleKeyModifier, sendKeySequence, pasteToTerminal, applicationCursorKeysActive,
+      // 文本视图与接管控制
+      showTextView, textViewText, textViewArea,
+      openTextView, closeTextView, copyAllTextView, selectAllTextView,
+      handleKeyBarCopy, takeOverControl,
     };
   },
   template: `
-    <div class="space-y-1.5 sm:space-y-3" :data-fullscreen-overlay="isFullscreen ? 'true' : undefined" :class="{ 'fixed inset-0 z-dropdown p-1.5 sm:p-3 bg-surface-0 flex flex-col space-y-1.5 sm:space-y-2': isFullscreen }">
+    <div class="space-y-1.5 sm:space-y-3" data-terminal-route="1" :data-fullscreen-overlay="isFullscreen ? 'true' : undefined" :class="{ 'fixed inset-0 z-dropdown p-1.5 sm:p-3 bg-surface-0 flex flex-col space-y-1.5 sm:space-y-2': isFullscreen }">
       <!-- 顶部控制栏与标签页（移动端收口为单行：标签 + 全屏 + 工具折叠，消除三行边框堆叠） -->
       <div class="flex items-center justify-between gap-1.5 sm:flex-wrap sm:gap-2 bg-transparent border-0 p-0 sm:bg-surface-1/90 sm:border sm:border-line-subtle sm:p-2.5 sm:rounded-lg">
         <!-- 标签页列表 -->
@@ -1070,6 +1276,7 @@ export default defineComponent({
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="sendCtrlC()" title="发送 SIGINT 中断信号">^C</button>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="clearOutput()" title="清屏">清屏</button>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" :disabled="!activeTab" @click="reconnectCurrent()" title="接回同一个终端会话">重连</button>
+          <button v-if="activeTab && activeTab.isReadOnly" type="button" class="btn btn-xs btn-primary shrink-0 whitespace-nowrap" @click="takeOverControl()" title="接管终端控制权">接管控制</button>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="showBackground = !showBackground; refreshSessions(true)">后台终端 ({{ backgroundSessions.length }})</button>
           <button v-if="activeTab && activeTab.sessionId" type="button" class="btn btn-xs btn-danger shrink-0 whitespace-nowrap" @click="endSession(activeTab.sessionId, activeTab.id)">结束会话</button>
           <button v-if="activeTab && activeTab.isConnected" type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="closeTab(activeTab.id)">仅断开</button>
@@ -1096,6 +1303,7 @@ export default defineComponent({
           <button type="button" class="btn btn-xs" @click="sendCtrlC(); showMobileTools = false">^C</button>
           <button type="button" class="btn btn-xs" @click="clearOutput(); showMobileTools = false">清屏</button>
           <button type="button" class="btn btn-xs" :disabled="!activeTab" @click="reconnectCurrent(); showMobileTools = false">重连</button>
+          <button v-if="activeTab && activeTab.isReadOnly" type="button" class="btn btn-xs btn-primary" @click="takeOverControl(); showMobileTools = false">接管控制</button>
           <button type="button" class="btn btn-xs" @click="showBackground = !showBackground; refreshSessions(true); showMobileTools = false">后台 ({{ backgroundSessions.length }})</button>
           <button v-if="activeTab && activeTab.isConnected" type="button" class="btn btn-xs" @click="closeTab(activeTab.id); showMobileTools = false">仅断开</button>
           <button v-if="activeTab && activeTab.sessionId" type="button" class="btn btn-xs btn-danger" @click="endSession(activeTab.sessionId, activeTab.id); showMobileTools = false">结束会话</button>
@@ -1237,7 +1445,7 @@ export default defineComponent({
       <!-- 终端主显示区域 -->
       <div
         class="border border-line-subtle/80 rounded-lg overflow-hidden p-1.5 sm:p-2 bg-terminal shadow-inner cursor-text"
-        :class="[isFullscreen ? 'flex-1 w-full min-h-0' : 'terminal-stage-mobile sm:h-[min(650px,65dvh)]']"
+        :class="[isFullscreen ? 'flex-1 w-full min-h-0' : 'terminal-stage-mobile sm:h-[min(650px,65dvh)]', (showKeyBar && isFullscreen) ? 'terminal-keybar-space' : '']"
         @click="focusCurrentTerm()"
       >
         <div ref="terminalHost" class="w-full h-full"></div>
@@ -1251,7 +1459,43 @@ export default defineComponent({
         @toggle-modifier="toggleKeyModifier"
         @key="sendKeySequence"
         @paste="pasteToTerminal"
+        @copy="handleKeyBarCopy"
+        @open-text-view="openTextView"
       />
+
+      <!-- 终端文本视图（暗色只读，用于长按全选复制与回退场景） -->
+      <Teleport to="body">
+        <div
+          v-if="showTextView"
+          class="fixed inset-0 z-modal bg-scrim-strong backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          data-scroll-lock="true"
+          role="dialog"
+          aria-modal="true"
+          aria-label="终端文本视图"
+          @click.self="closeTextView()"
+        >
+          <div class="w-full sm:max-w-2xl max-h-[85dvh] bg-surface-0 border-t sm:border border-line-subtle sm:rounded-xl shadow-2xl flex flex-col overflow-hidden">
+            <div class="px-3.5 py-2.5 bg-surface-1 border-b border-line-subtle/60 flex items-center justify-between gap-2 shrink-0">
+              <span class="font-semibold text-sm text-fg-primary truncate">终端文本视图</span>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" class="btn btn-xs" @click="copyAllTextView()">复制全部</button>
+                <button type="button" class="btn btn-xs" @click="selectAllTextView()">全选</button>
+                <button type="button" class="btn btn-xs" @click="closeTextView()">关闭</button>
+              </div>
+            </div>
+            <div class="p-3 flex-1 min-h-0 overflow-y-auto overscroll-contain">
+              <textarea
+                ref="textViewArea"
+                class="w-full h-[60dvh] max-h-[60dvh] bg-surface-1 text-fg-primary border border-line-subtle rounded-lg p-3 font-mono text-xs leading-relaxed resize-none focus:outline-none"
+                readonly
+                spellcheck="false"
+                aria-label="终端文本内容"
+                :value="textViewText"
+              ></textarea>
+            </div>
+          </div>
+        </div>
+      </Teleport>
     </div>
   `,
 });

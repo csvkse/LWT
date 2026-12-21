@@ -47,6 +47,40 @@ export function saveTerminalTabs(tabs) {
   } catch { /* Session storage can be disabled by the browser. */ }
 }
 
+const TERMINAL_SEQUENCE_KEY = 'linuxwebtool.terminalSequences';
+function readTerminalSequenceMap() {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(TERMINAL_SEQUENCE_KEY) || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+export function readTerminalLastSequence(sessionId) {
+  if (!sessionId) return 0;
+  const value = Number(readTerminalSequenceMap()[sessionId]);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+export function saveTerminalLastSequence(sessionId, sequence) {
+  const value = Number(sequence);
+  if (!sessionId || !Number.isFinite(value) || value < 0) return false;
+  try {
+    const map = readTerminalSequenceMap();
+    map[sessionId] = Math.floor(value);
+    for (const key of Object.keys(map).slice(0, -32)) delete map[key];
+    sessionStorage.setItem(TERMINAL_SEQUENCE_KEY, JSON.stringify(map));
+    return true;
+  } catch { return false; }
+}
+export function clearTerminalLastSequence(sessionId) {
+  if (!sessionId) return false;
+  try {
+    const map = readTerminalSequenceMap();
+    if (!(sessionId in map)) return true;
+    delete map[sessionId];
+    sessionStorage.setItem(TERMINAL_SEQUENCE_KEY, JSON.stringify(map));
+    return true;
+  } catch { return false; }
+}
+
 let sessionExpiredListener = null;
 
 export function onSessionExpired(listener) {
