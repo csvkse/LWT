@@ -24,6 +24,7 @@ case "$ARCH" in
 esac
 
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 is_matching_linux_elf() {
     bin_path="$1"
@@ -87,7 +88,7 @@ for dir in "$PLUGINS_ROOT"/*/; do
         echo "[build-native-plugins] [$plugin_id] Building from source ($cmd_pkg -> linux/$ARCH)"
         (
             cd "$dir"
-            CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -ldflags "-s -w" -o "$dest_bin" "$cmd_pkg"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -buildvcs=false -ldflags "-s -w" -o "$dest_bin" "$cmd_pkg"
         )
         chmod +x "$dest_bin"
     fi
