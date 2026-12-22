@@ -7,6 +7,7 @@
  *   2. RT-PLUGIN-MANIFEST-PLACEHOLDER — 全仓扫描 plugins/<id>/plugin.json 占位符白名单（防 {STERAGE} 类拼写错误）
  *   3. RT-PLUGIN-CONFIG-CONTRACT      — 校验 worker.py 读取 LWT_DATA_DIR/LWT_STORAGE_DIR config.json，且后端公开配置接口绝不回传明文 token
  *   4. RT-HW-FALLBACK-AND-SSRF        — 校验 worker.py 具备多平台硬编探测、libx264 自动回退与 allow_hosts 非空门禁
+ *   5. RT-NO-REFLECTION-JSON          — 禁止 VideoHlsStreamService.cs / TranscodeQueueService.cs 使用无上下文反射版 JsonSerializer.Serialize（防 AOT 静默回退）
  */
 
 import fs from 'node:fs';
@@ -147,6 +148,40 @@ function fail(id, detail) {
     fail('RT-HW-FALLBACK-AND-SSRF', errs.join('; '));
   } else {
     pass('RT-HW-FALLBACK-AND-SSRF', '多平台硬编试编（mediacodec/vaapi/qsv/nvenc）、libx264 回退与 SSRF 白名单拦截校验通过');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 5: RT-NO-REFLECTION-JSON
+// ---------------------------------------------------------------------------
+{
+  const targets = [
+    'src/LinuxWebTool.WebHost/Features/Files/Services/VideoHlsStreamService.cs',
+    'src/LinuxWebTool.Infrastructure/Features/Transcode/Adapters/TranscodeQueueService.cs',
+  ];
+  const errs = [];
+  const re = /JsonSerializer\.Serialize\s*\(/;
+  for (const rel of targets) {
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs)) {
+      errs.push(`缺少 ${rel}`);
+      continue;
+    }
+    const lines = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      if (re.test(line)) {
+        // 合法形式必须显式携带 JsonSerializerContext / JsonTypeInfo 上下文（AOT 源生成）
+        const safe = /(JsonSerializerContext|JsonTypeInfo|JsonSourceGenerationOptions|\.Default\b)/.test(line);
+        if (!safe) {
+          errs.push(`${path.basename(rel)}:${idx + 1} 使用了无上下文反射版 JsonSerializer.Serialize`);
+        }
+      }
+    });
+  }
+  if (errs.length > 0) {
+    fail('RT-NO-REFLECTION-JSON', errs.join('; '));
+  } else {
+    pass('RT-NO-REFLECTION-JSON', 'VideoHlsStreamService.cs 与 TranscodeQueueService.cs 未使用无上下文反射版 JsonSerializer.Serialize');
   }
 }
 
