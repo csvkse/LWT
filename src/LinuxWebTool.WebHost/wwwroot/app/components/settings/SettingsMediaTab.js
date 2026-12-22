@@ -29,6 +29,8 @@ export default defineComponent({
     const error = ref('');
     const detection = ref(null);
     const systemStatus = ref(null);
+    const remoteConfig = ref(null);
+    const remoteTest = ref(null);
 
     const recommendation = computed(() => evaluateTranscodeRecommendation({
       detection: detection.value,
@@ -60,6 +62,19 @@ export default defineComponent({
       return '未检测到独立/直通 GPU（仅 CPU 软编）';
     });
 
+    const remoteSummary = computed(() => {
+      if (!remoteConfig.value) return '探测中…';
+      if (!remoteConfig.value.enabled) return '未启用（可在「媒体转码 → 远程节点」一键配置）';
+      const url = remoteConfig.value.workerUrl || '';
+      if (remoteTest.value && remoteTest.value.ok) {
+        return `已启用 · ${remoteTest.value.hardwareEncoder || 'libx264'}（${url} · ${remoteTest.value.latencyMs} ms）`;
+      }
+      if (remoteTest.value && !remoteTest.value.ok) {
+        return `已启用（${url} · 探测异常：${remoteTest.value.message || '不可达'}）`;
+      }
+      return `已启用（${url}）`;
+    });
+
     function savePrefs(patch, message = '已保存媒体转码设置') {
       prefs.value = writeMediaTranscodePrefs({ ...prefs.value, ...patch });
       if (message) toast.success(message);
@@ -83,12 +98,22 @@ export default defineComponent({
       loading.value = true;
       error.value = '';
       try {
-        const [detRes, sysRes] = await Promise.all([
+        const [detRes, sysRes, remRes] = await Promise.all([
           http(API.transcode.detectFfmpeg, { method: 'GET' }),
           http(API.systemStatus.current, { method: 'GET' }),
+          http(API.transcode.remoteConfig, { method: 'GET' }),
         ]);
         if (detRes && detRes.ok) detection.value = detRes.data;
         if (sysRes && sysRes.ok) systemStatus.value = sysRes.data;
+        if (remRes && remRes.ok) {
+          remoteConfig.value = remRes.data;
+          if (remRes.data && remRes.data.enabled) {
+            const tr = await http(API.transcode.remoteConfigTest, { method: 'POST', body: {} });
+            if (tr && tr.ok) remoteTest.value = tr.data;
+          } else {
+            remoteTest.value = null;
+          }
+        }
         if ((!detRes || !detRes.ok) && (!sysRes || !sysRes.ok)) {
           error.value = (detRes && detRes.message) || (sysRes && sysRes.message) || '读取硬件信息失败';
         }
@@ -103,7 +128,7 @@ export default defineComponent({
 
     return {
       prefs, loading, error, detection, recommendation, badgeClass,
-      cpuSummary, memSummary, gpuSummary,
+      cpuSummary, memSummary, gpuSummary, remoteConfig, remoteTest, remoteSummary,
       savePrefs, applyRecommended, resetDefaults, loadHardware,
     };
   },
@@ -133,6 +158,10 @@ export default defineComponent({
           <div class="min-w-0"><dt class="text-fg-muted">内存</dt><dd class="text-fg-primary mt-0.5 tabular-nums">{{ memSummary }}</dd></div>
           <div class="min-w-0 sm:col-span-2"><dt class="text-fg-muted">GPU / 硬编设备</dt><dd class="text-fg-primary mt-0.5 break-words">{{ gpuSummary }}</dd></div>
           <div class="min-w-0 sm:col-span-2"><dt class="text-fg-muted">ffmpeg</dt><dd class="text-fg-primary mt-0.5 break-words">{{ detection ? (detection.available ? (detection.version || '可用') : '未检测到') : '探测中…' }}</dd></div>
+          <div class="min-w-0 sm:col-span-2">
+            <dt class="text-fg-muted">远程转码节点</dt>
+            <dd class="mt-0.5 break-words" :class="remoteConfig && remoteConfig.enabled ? (remoteTest && remoteTest.ok ? 'text-success font-medium' : 'text-warning') : 'text-fg-secondary'">{{ remoteSummary }}</dd>
+          </div>
         </dl>
         <ul v-if="recommendation.reasons.length" class="space-y-1 text-xs text-fg-secondary border-t border-line-subtle pt-2 max-h-40 overflow-y-auto">
           <li v-for="(reason, idx) in recommendation.reasons" :key="idx">· {{ reason }}</li>
