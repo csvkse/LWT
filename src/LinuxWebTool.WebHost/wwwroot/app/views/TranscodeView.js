@@ -128,6 +128,11 @@ export default defineComponent({
           remoteForm.source = res.data.source || 'none';
           remoteForm.token = '';
           remoteForm.clearToken = false;
+          if (remoteForm.enabled && remoteForm.workerUrl && !remoteTestResult.value) {
+            http(API.transcode.remoteConfigTest, { method: 'POST', body: {} }).then((tr) => {
+              if (tr.ok && tr.data) remoteTestResult.value = tr.data;
+            }).catch(() => {});
+          }
         }
       } finally {
         remoteLoading.value = false;
@@ -804,11 +809,18 @@ export default defineComponent({
         <h2 class="text-sm text-fg-secondary">FFmpeg 媒体转码</h2>
         <span v-if="ffmpeg.available" class="badge border-success/50 text-success">● ffmpeg 可用</span>
         <span v-else class="badge border-danger/50 text-danger">○ ffmpeg 不可用</span>
-        <span v-if="ffmpeg.available && ffmpeg.hardwareReady"
+        <span v-if="remoteForm.enabled"
+              class="badge border-success/50 text-success inline-flex items-center gap-1 cursor-pointer"
+              :title="remoteTestResult && remoteTestResult.ok ? '远端节点：' + remoteForm.workerUrl + '（' + remoteTestResult.latencyMs + ' ms）' : '远端节点：' + remoteForm.workerUrl"
+              @click="tab = 'remote'">
+          <AppIcon name="zap" :size="12" />
+          {{ remoteTestResult && remoteTestResult.ok ? '远程转码 · ' + remoteTestResult.hardwareEncoder : '远程转码已启用' }}
+        </span>
+        <span v-else-if="ffmpeg.available && ffmpeg.hardwareReady"
               class="badge border-action/50 text-action-soft inline-flex items-center gap-1" title="已通过真实编码探针验证"><AppIcon name="zap" :size="12" /> 硬件加速可用</span>
-        <span v-if="ffmpeg.available && (!ffmpeg.hwEncoders || !ffmpeg.hwEncoders.length)"
-              class="badge border-line-control/40 text-fg-secondary inline-flex items-center gap-1" title="未检测到可用的硬件视频编码器（需 GPU 直通，见文档）"><AppIcon name="info" :size="12" /> 未检测到硬件加速</span>
-        <span v-if="ffmpeg.available && !ffmpeg.hardwareReady && ffmpeg.hwEncoders && ffmpeg.hwEncoders.length"
+        <span v-else-if="ffmpeg.available && (!ffmpeg.hwEncoders || !ffmpeg.hwEncoders.length)"
+              class="badge border-line-control/40 text-fg-secondary inline-flex items-center gap-1" title="未检测到可用的硬件视频编码器（可前往「远程节点」配置远端硬编）"><AppIcon name="info" :size="12" /> 本地无硬件加速</span>
+        <span v-else-if="ffmpeg.available && !ffmpeg.hardwareReady && ffmpeg.hwEncoders && ffmpeg.hwEncoders.length"
               class="badge border-warning/50 text-warning inline-flex items-center gap-1" title="编码器存在，但真实编码探针未通过"><AppIcon name="alert" :size="12" /> 硬件驱动异常</span>
         <div class="ml-auto flex gap-1">
           <button v-for="t in TABS" :key="t.key" class="btn btn-xs"
