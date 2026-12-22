@@ -301,7 +301,12 @@ def _kill_process_group(proc, grace=1.5):
     if proc is None or proc.poll() is not None:
         return
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        pgid = os.getpgid(proc.pid)
+        try:
+            os.killpg(pgid, signal.SIGCONT)
+        except OSError:
+            pass
+        os.killpg(pgid, signal.SIGTERM)
     except OSError:
         try:
             proc.terminate()
@@ -351,6 +356,8 @@ class HlsSession:
         self.finished = False
         self.returncode = None
         self.error = ""
+        self.last_served_seg = -1
+        self.paused = False
         self._lock = threading.Lock()
 
 
@@ -473,11 +480,59 @@ class Manager:
         sess = HlsSession(sid, directory, url, preset, start, segment_seconds)
         prefer_hw = bool(body.get("prefer_hw", True))
         plan_v, plan_a, kind, used_hw, fb_reason = self.encode_plan(preset, allow_transcode, prefer_hw)
+        if plan_a != "copy" and self._probe_audio_aac_stereo(url):
+            plan_a = "copy"
         with self._lock:
             self.sessions[sid] = sess
         self._start_hls(sess, plan_v, plan_a, kind)
         sess.last_access = time.time()
         return self._hls_snapshot(sess)
+
+    def _probe_audio_aac_stereo(self, source_url):
+        if not self.opts.ffprobe_bin:
+            return False
+        cmd = [self.opts.ffprobe_bin, "-v", "error", "-select_streams", "a:0",
+               "-show_entries", "stream=codec_name,channels", "-of", "json"]
+        if self.opts.source_header:
+            cmd += ["-headers", self.opts.source_header]
+        cmd += [source_url]
+        rc, out, _ = _run_capture(cmd, timeout=4)
+        if rc != 0 or not out:
+            return False
+        try:
+            streams = json.loads(out).get("streams") or []
+            if not streams:
+                return False
+            s0 = streams[0]
+            return s0.get("codec_name") == "aac" and int(s0.get("channels") or 2) <= 2
+        except Exception:
+            return False
+
+    def _update_throttle(self, sess):
+        if sess.finished or sess.proc is None or sess.proc.poll() is not None or not hasattr(signal, "SIGSTOP"):
+            return
+        try:
+            max_seg = -1
+            for name in os.listdir(sess.dir):
+                if name.startswith("seg_") and name.endswith(".ts"):
+                    try:
+                        n = int(name[4:-3])
+                        if n > max_seg:
+                            max_seg = n
+                    except ValueError:
+                        pass
+            if max_seg < 0:
+                return
+            ahead = max_seg - max(0, sess.last_served_seg)
+            pgid = os.getpgid(sess.proc.pid)
+            if ahead >= 6 and not sess.paused:
+                os.killpg(pgid, signal.SIGSTOP)
+                sess.paused = True
+            elif ahead <= 3 and sess.paused:
+                os.killpg(pgid, signal.SIGCONT)
+                sess.paused = False
+        except OSError:
+            pass
 
     def _hls_cmd(self, sess, video_enc, audio_enc):
         p = PRESETS[sess.preset]
@@ -578,7 +633,7 @@ class Manager:
             _kill_process_group(sess.proc)
             sess.finished = True
             return
-        if not self._first_segment_ready(sess) and sess._vid_enc == "h264_mediacodec" and sess.proc.poll() is not None:
+        if not self._first_segment_ready(sess) and sess._vid_enc not in ("copy", "libx264") and sess.proc.poll() is not None:
             # Hardware encoder failed before first segment: retry with libx264
             _kill_process_group(sess.proc)
             self._clean_dir(sess.dir)
@@ -652,13 +707,21 @@ class Manager:
             path = os.path.join(sess.dir, "index.m3u8")
             if not os.path.isfile(path):
                 raise ApiError(404, "playlist_not_ready", "playlist not ready")
-            data = open(path, "rb").read()
+            self._update_throttle(sess)
+            with open(path, "rb") as f:
+                data = f.read()
             return "application/vnd.apple.mpegurl", data
         if not SEGMENT_RE.match(name):
             raise ApiError(400, "invalid_segment", "invalid segment name")
         path = os.path.join(sess.dir, name)
         if not os.path.isfile(path):
             raise ApiError(404, "segment_not_found", "segment not found")
+        if name.startswith("seg_") and name.endswith(".ts"):
+            try:
+                sess.last_served_seg = max(sess.last_served_seg, int(name[4:-3]))
+            except ValueError:
+                pass
+        self._update_throttle(sess)
         with open(path, "rb") as f:
             return "video/mp2t", f.read()
 

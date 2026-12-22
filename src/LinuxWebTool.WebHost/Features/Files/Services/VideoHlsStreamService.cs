@@ -48,8 +48,8 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
     private static readonly TimeSpan SessionRetentionAfter = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan SessionHardTimeout = TimeSpan.FromMinutes(20);
     private static readonly Regex SessionIdRegex = new("^[a-f0-9]{24}$", RegexOptions.Compiled);
-    private static readonly Regex SegmentFileRegex = new(@"^(index\.m3u8|seg_\d{4,6}\.ts)$", RegexOptions.Compiled);
-    private static readonly Regex RemoteSegmentLineRegex = new(@"^(?:segments/)?(seg_\d{4,6}\.ts)$", RegexOptions.Compiled);
+    private static readonly Regex SegmentFileRegex = new(@"^(index\.m3u8|init\.mp4|seg_\d{4,6}\.(?:ts|m4s))$", RegexOptions.Compiled);
+    private static readonly Regex RemoteSegmentLineRegex = new(@"^(?:segments/)?(init\.mp4|seg_\d{4,6}\.(?:ts|m4s))$", RegexOptions.Compiled);
 
     private readonly FfmpegLocator _locator;
     private readonly ResourceTicketService _ticketService;
@@ -520,27 +520,28 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             {
                 return Results.Text(RewritePlaylist(cached, session.Id, authToken), "application/vnd.apple.mpegurl", Encoding.UTF8);
             }
-            try
+            return Results.Stream(async outStream =>
             {
-                using var req = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}/playlist.m3u8");
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
-                cts.CancelAfter(TimeSpan.FromSeconds(8));
-                using var resp = _remoteHttp.Send(req, HttpCompletionOption.ResponseContentRead, cts.Token);
-                if (!resp.IsSuccessStatusCode)
+                try
                 {
-                    return Results.NotFound(new MessageResponse("远程 HLS 播放列表尚未生成"));
+                    using var req = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}/playlist.m3u8");
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
+                    cts.CancelAfter(TimeSpan.FromSeconds(8));
+                    using var resp = await _remoteHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token);
+                    if (!resp.IsSuccessStatusCode) return;
+                    var raw = await resp.Content.ReadAsStringAsync(cts.Token);
+                    session.CachedPlaylist = raw;
+                    session.CachedPlaylistTicks = DateTime.UtcNow.Ticks;
+                    var rewritten = RewritePlaylist(raw, session.Id, authToken);
+                    var bytes = Encoding.UTF8.GetBytes(rewritten);
+                    await outStream.WriteAsync(bytes, cts.Token);
+                    await outStream.FlushAsync(cts.Token);
                 }
-                using var reader = new StreamReader(resp.Content.ReadAsStream(cts.Token), Encoding.UTF8);
-                var raw = reader.ReadToEnd();
-                session.CachedPlaylist = raw;
-                session.CachedPlaylistTicks = nowTicks;
-                var rewritten = RewritePlaylist(raw, session.Id, authToken);
-                return Results.Text(rewritten, "application/vnd.apple.mpegurl", Encoding.UTF8);
-            }
-            catch
-            {
-                return Results.Json(new MessageResponse("远程转码节点暂不可用"), statusCode: StatusCodes.Status502BadGateway);
-            }
+                catch
+                {
+                    // 上游不可用或客户端中断
+                }
+            }, "application/vnd.apple.mpegurl");
         }
 
         return Results.Stream(async outStream =>
