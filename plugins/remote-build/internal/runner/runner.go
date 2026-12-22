@@ -1286,6 +1286,7 @@ func (m *Manager) finalizeSuccess(
 			fmt.Sprintf("rb:regress:%s:%s", proj.ID, host.ID),
 			[]string{"remote-build", "regression", proj.ID}, false)
 	}
+	m.saveJobAudit(job, appendLog)
 }
 
 func (m *Manager) finalizeFailure(
@@ -1361,6 +1362,24 @@ func (m *Manager) finalizeFailure(
 		Line:       fmt.Sprintf("构建结束: %s (%s, exit=%d)", job.State, job.ErrorClass, exitCode),
 		ErrorClass: job.ErrorClass,
 	})
+	m.saveJobAudit(job, appendLog)
+}
+
+func (m *Manager) saveJobAudit(job *model.BuildJob, appendLog func(stream, line string)) {
+	if job == nil || m.store == nil {
+		return
+	}
+	rec := BuildJobAuditRecord(job, nil, nil)
+	if rec == nil {
+		return
+	}
+	if err := m.store.SaveBuildAudit(rec); err != nil {
+		if appendLog != nil {
+			appendLog("sys", fmt.Sprintf("⚠ 审计记录写入失败（已降级，不影响构建结果）: %v", err))
+		}
+		return
+	}
+	_, _ = m.store.CleanupBuildAudits(200, 30)
 }
 
 // BuildDigest returns a compact, token-efficient summary for AI Agents.

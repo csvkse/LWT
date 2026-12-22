@@ -82,6 +82,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/builds", s.handleListBuilds)
 	s.mux.HandleFunc("GET /api/builds/{id}", s.handleGetBuild)
 	s.mux.HandleFunc("GET /api/builds/{id}/digest", s.handleGetBuildDigest)
+	s.mux.HandleFunc("GET /api/builds/{id}/audit", s.handleGetBuildAudit)
 	s.mux.HandleFunc("GET /api/builds/{id}/wait", s.handleWaitBuild)
 	s.mux.HandleFunc("GET /api/builds/{id}/events", s.handleGetBuildEvents)
 	s.mux.HandleFunc("GET /api/builds/{id}/stream", s.handleStreamBuild)
@@ -446,6 +447,15 @@ func (s *Server) handleGetBuildDigest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.runner.BuildDigest(j, false))
+}
+
+func (s *Server) handleGetBuildAudit(w http.ResponseWriter, r *http.Request) {
+	rec, err := s.store.LoadBuildAudit(r.PathValue("id"))
+	if err != nil || rec == nil {
+		writeError(w, http.StatusNotFound, "审计记录不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
 }
 
 func (s *Server) handleWaitBuild(w http.ResponseWriter, r *http.Request) {

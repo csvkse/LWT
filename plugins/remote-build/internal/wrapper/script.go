@@ -216,12 +216,18 @@ func LaunchScript(job model.BuildJob, proj model.ProjectConfig, cacheEnv map[str
 		preStep = fmt.Sprintf(`
 set_phase "PreparingEnv" "running"
 echo "[LWT-RB] >>> 阶段: PreBuild" >> "$LOG"
-( %s ) >> "$LOG" 2>&1
-RC=$?
+if start_log_reader; then
+  ( %s ) >> "$LOG_FIFO" 2>&1
+  RC=$?
+  stop_log_reader
+else
+  ( %s ) >> "$LOG" 2>&1
+  RC=$?
+fi
 if [ "$RC" -ne 0 ]; then
   finish_fail "PreparingEnv" "$RC"
 fi
-`, proj.PreBuildCommand)
+`, proj.PreBuildCommand, proj.PreBuildCommand)
 	}
 
 	testStep := ""
@@ -229,12 +235,26 @@ fi
 		testStep = fmt.Sprintf(`
 set_phase "Testing" "running"
 echo "[LWT-RB] >>> 阶段: Testing" >> "$LOG"
-( %s ) >> "$LOG" 2>&1
-RC=$?
+TEST_STARTED="$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"
+if start_log_reader; then
+  ( %s ) >> "$LOG_FIFO" 2>&1
+  RC=$?
+  stop_log_reader
+else
+  ( %s ) >> "$LOG" 2>&1
+  RC=$?
+fi
+TEST_FINISHED="$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"
+TEST_STATE="Succeeded"
+if [ "$RC" -ne 0 ]; then
+  TEST_STATE="Failed"
+fi
+printf '{"phase":"Testing","startedAt":"%%s","finishedAt":"%%s","exitCode":%%s,"state":"%%s"}\n' "$TEST_STARTED" "$TEST_FINISHED" "$RC" "$TEST_STATE" > "$JOB_DIR/test_timing.json.tmp"
+mv -f "$JOB_DIR/test_timing.json.tmp" "$JOB_DIR/test_timing.json"
 if [ "$RC" -ne 0 ]; then
   finish_fail "Testing" "$RC"
 fi
-`, proj.TestCommand)
+`, proj.TestCommand, proj.TestCommand)
 	}
 
 	var artifactCollect strings.Builder
@@ -290,7 +310,8 @@ EXITFILE="$JOB_DIR/exit.code"
 PGIDFILE="$JOB_DIR/pgid"
 RUNNER="$JOB_DIR/run.sh"
 : > "$LOG"
-rm -f "$EXITFILE" "$PGIDFILE"
+rm -f "$EXITFILE" "$PGIDFILE" "$LOGDIR/.build.log.truncated" "$LOGDIR/build.log.meta.json" "$LOGDIR/.build.log.pipe"
+rm -f "$JOB_DIR/test_timing.json" "$JOB_DIR/test_timing.json.tmp"
 
 cat > "$RUNNER" <<'LWT_WRAPPER_EOF'
 #!/bin/sh
@@ -304,6 +325,198 @@ WORKDIR=%s
 LOG="$LOGDIR/build.log"
 STATUS="$JOB_DIR/status.json"
 EXITFILE="$JOB_DIR/exit.code"
+LOG_MAX="${LWT_BUILD_LOG_MAX_BYTES:-10485760}"
+case "$LOG_MAX" in ''|*[!0-9]*) LOG_MAX=10485760 ;; esac
+LOG_TRUNC_MARK="$LOGDIR/.build.log.truncated"
+LOG_META="$LOGDIR/build.log.meta.json"
+LOG_FIFO="$LOGDIR/.build.log.pipe"
+LOGGER_PID=""
+SAMPLE_PID=""
+
+log_tee() {
+  cur=$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')
+  [ -n "$cur" ] || cur=0
+  if [ "$cur" -ge "$LOG_MAX" ]; then
+    cat >/dev/null 2>&1 || true
+    printf 'true\n' > "$LOG_TRUNC_MARK" 2>/dev/null || true
+    return 0
+  fi
+  remain=$((LOG_MAX - cur))
+  head -c "$remain" >> "$LOG" 2>/dev/null || true
+  cat >/dev/null 2>&1 || true
+  end=$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')
+  [ -n "$end" ] || end=0
+  if [ "$end" -ge "$LOG_MAX" ]; then
+    printf 'true\n' > "$LOG_TRUNC_MARK" 2>/dev/null || true
+  fi
+}
+
+start_log_reader() {
+  rm -f "$LOG_FIFO"
+  if command -v mkfifo >/dev/null 2>&1 && mkfifo "$LOG_FIFO" 2>/dev/null; then
+    log_tee < "$LOG_FIFO" &
+    LOGGER_PID=$!
+    return 0
+  fi
+  return 1
+}
+
+stop_log_reader() {
+  if [ -n "$LOGGER_PID" ]; then
+    i=0
+    while [ "$i" -lt 20 ] && kill -0 "$LOGGER_PID" 2>/dev/null; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill "$LOGGER_PID" 2>/dev/null || true
+    wait "$LOGGER_PID" 2>/dev/null || true
+    LOGGER_PID=""
+  fi
+  rm -f "$LOG_FIFO"
+}
+
+write_log_meta() {
+  if [ ! -f "$LOG" ]; then
+    return 0
+  fi
+  bytes=$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')
+  [ -n "$bytes" ] || bytes=0
+  sha=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha=$(sha256sum "$LOG" 2>/dev/null | awk '{print $1}')
+  elif command -v shasum >/dev/null 2>&1; then
+    sha=$(shasum -a 256 "$LOG" 2>/dev/null | awk '{print $1}')
+  fi
+  truncated=false
+  if [ -f "$LOG_TRUNC_MARK" ]; then
+    truncated=true
+  fi
+  tmp="$LOGDIR/.build.log.meta.$$.tmp"
+  if printf '{"buildLogBytes":%%s,"buildLogSha256":"%%s","truncated":%%s,"maxBytes":%%s,"updatedAt":"%%s"}\n' "$bytes" "$sha" "$truncated" "$LOG_MAX" "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$LOG_META" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  fi
+}
+
+stop_sampler() {
+  if [ -n "$SAMPLE_PID" ]; then
+    kill "$SAMPLE_PID" 2>/dev/null || true
+    wait "$SAMPLE_PID" 2>/dev/null || true
+    SAMPLE_PID=""
+  fi
+}
+
+start_sampler() {
+  [ "${LWT_AUDIT_RESOURCES:-0}" = "1" ] || return 0
+  AUDIT_DIR="$JOB_DIR/audit"
+  mkdir -p "$AUDIT_DIR" 2>/dev/null || return 0
+  SAMPLE_FILE="$AUDIT_DIR/resources.ndjson"
+  (
+    trap - EXIT 2>/dev/null || true
+    trap 'exit 0' TERM INT HUP
+    interval="${LWT_AUDIT_SAMPLE_SEC:-2}"
+    case "$interval" in ''|*[!0-9]*) interval=2 ;; esac
+    if [ "$interval" -lt 1 ]; then interval=1; fi
+    cap=5242880
+    seq=0
+    prev_total=""
+    prev_idle=""
+    out="$SAMPLE_FILE"
+    if [ -r /proc/stat ]; then
+      set -- $(awk '/^cpu /{print $2,$3,$4,$5,$6,$7,$8,$9,$10}' /proc/stat 2>/dev/null)
+      if [ "$#" -ge 4 ]; then
+        prev_total=$(( ${1:-0} + ${2:-0} + ${3:-0} + ${4:-0} + ${5:-0} + ${6:-0} + ${7:-0} + ${8:-0} + ${9:-0} ))
+        prev_idle=$(( ${4:-0} + ${5:-0} ))
+      fi
+    fi
+    while :; do
+      sleep "$interval" || true
+      total=""
+      idle=""
+      if [ -r /proc/stat ]; then
+        set -- $(awk '/^cpu /{print $2,$3,$4,$5,$6,$7,$8,$9,$10}' /proc/stat 2>/dev/null)
+        if [ "$#" -ge 4 ]; then
+          total=$(( ${1:-0} + ${2:-0} + ${3:-0} + ${4:-0} + ${5:-0} + ${6:-0} + ${7:-0} + ${8:-0} + ${9:-0} ))
+          idle=$(( ${4:-0} + ${5:-0} ))
+        fi
+      fi
+      cpu_pct="0.0"
+      if [ -n "$prev_total" ] && [ -n "$total" ] && [ "$total" -gt "$prev_total" ]; then
+        dt=$((total - prev_total))
+        di=$((idle - prev_idle))
+        cpu_pct=$(awk -v dt="$dt" -v di="$di" 'BEGIN{v=(dt-di)*100/dt; if(v<0)v=0; if(v>100)v=100; printf "%%.1f", v}')
+      fi
+      if [ -n "$total" ]; then
+        prev_total="$total"
+        prev_idle="$idle"
+      fi
+      mem_used=0
+      mem_avail=0
+      if [ -r /proc/meminfo ]; then
+        set -- $(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{if(a=="")a=f+b+c; printf "%%d %%d", int((t-a)/1024), int(a/1024)}' /proc/meminfo 2>/dev/null)
+        mem_used=${1:-0}
+        mem_avail=${2:-0}
+      fi
+      cg_used=""
+      if [ -r /sys/fs/cgroup/memory.current ]; then
+        cg_used=$(tr -cd '0-9' < /sys/fs/cgroup/memory.current 2>/dev/null || true)
+      elif [ -r /sys/fs/cgroup/memory/memory.usage_in_bytes ]; then
+        cg_used=$(tr -cd '0-9' < /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || true)
+      fi
+      if [ -n "$cg_used" ]; then
+        mem_used=$((cg_used / 1048576))
+      fi
+      load1=0
+      if [ -r /proc/loadavg ]; then
+        load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null)
+        if [ -z "$load1" ]; then load1=0; fi
+      fi
+      disk_free=0
+      df_line=$(df -Pk "$JOB_DIR" 2>/dev/null | tail -n 1 || true)
+      if [ -n "$df_line" ]; then
+        disk_free=$(printf '%%s\n' "$df_line" | awk '{print int($4/1024)}')
+        if [ -z "$disk_free" ]; then disk_free=0; fi
+      fi
+      io_r=0
+      io_w=0
+      if [ -r /sys/fs/cgroup/io.stat ]; then
+        set -- $(awk '{for(i=1;i<=NF;i++){if($i ~ /^rbytes=/){split($i,a,"=");r+=a[2]} if($i ~ /^wbytes=/){split($i,a,"=");w+=a[2]}}} END{printf "%%d %%d", r+0, w+0}' /sys/fs/cgroup/io.stat 2>/dev/null)
+        io_r=${1:-0}
+        io_w=${2:-0}
+      elif [ -r "/proc/$$/io" ]; then
+        set -- $(awk '/^read_bytes:/{r=$2} /^write_bytes:/{w=$2} END{printf "%%d %%d", r+0, w+0}' "/proc/$$/io" 2>/dev/null)
+        io_r=${1:-0}
+        io_w=${2:-0}
+      fi
+      sz=0
+      if [ -f "$out" ]; then
+        sz=$(wc -c < "$out" 2>/dev/null | tr -d ' ')
+        if [ -z "$sz" ]; then sz=0; fi
+      fi
+      if [ "$sz" -ge "$cap" ]; then
+        exit 0
+      fi
+      next_seq=$((seq + 1))
+      ts=$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)
+      line=$(printf '{"seq":%%s,"ts":"%%s","cpuPct":%%s,"memUsedMB":%%s,"memAvailMB":%%s,"load1":%%s,"diskFreeMB":%%s,"ioReadBytes":%%s,"ioWriteBytes":%%s}' "$next_seq" "$ts" "$cpu_pct" "$mem_used" "$mem_avail" "$load1" "$disk_free" "$io_r" "$io_w")
+      line_len=${#line}
+      if [ $((sz + line_len + 1)) -gt "$cap" ]; then
+        exit 0
+      fi
+      if printf '%%s\n' "$line" >> "$out" 2>/dev/null; then
+        seq=$next_seq
+      else
+        exit 0
+      fi
+    done
+  ) &
+  SAMPLE_PID=$!
+}
+
+finalize_job_exit() {
+  stop_sampler
+  stop_log_reader
+  write_log_meta
+}
 
 set_phase() {
   ph="$1"; st="$2"

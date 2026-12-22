@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +38,7 @@ func New(stateDir string) (*Store, error) {
 		filepath.Join(stateDir, "jobs"),
 		filepath.Join(stateDir, "logs"),
 		filepath.Join(stateDir, "artifacts"),
+		filepath.Join(stateDir, "audits"),
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -83,6 +85,209 @@ func (s *Store) jobPath(id string) string {
 }
 func (s *Store) logPath(id string) string {
 	return filepath.Join(s.stateDir, "logs", sanitize(id)+".ndjson")
+}
+
+// --- Build Audits (audits/<jobId>.json) ---
+
+// validateJobIDForAudit rejects empty IDs, traversal segments, separators and
+// unexpected characters before any path is derived from caller-supplied input.
+func validateJobIDForAudit(jobID string) error {
+	if jobID == "" {
+		return fmt.Errorf("无效的 jobId: 不能为空")
+	}
+	if len(jobID) > 128 {
+		return fmt.Errorf("无效的 jobId: 长度超限")
+	}
+	if jobID == "." || jobID == ".." || strings.Contains(jobID, "..") {
+		return fmt.Errorf("无效的 jobId: 禁止路径穿越")
+	}
+	for i := 0; i < len(jobID); i++ {
+		c := jobID[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+		if !ok {
+			return fmt.Errorf("无效的 jobId: 包含非法字符")
+		}
+	}
+	return nil
+}
+
+func (s *Store) auditDir() string { return filepath.Join(s.stateDir, "audits") }
+
+func (s *Store) auditPath(jobID string) (string, error) {
+	if err := validateJobIDForAudit(jobID); err != nil {
+		return "", err
+	}
+	base := s.auditDir()
+	p := filepath.Join(base, jobID+".json")
+	if filepath.Dir(p) != filepath.Clean(base) {
+		return "", fmt.Errorf("无效的 jobId: 路径越界")
+	}
+	return p, nil
+}
+
+// SaveBuildAudit atomically writes one audit record to audits/<jobId>.json (0600).
+func (s *Store) SaveBuildAudit(rec *model.BuildAuditRecord) error {
+	if rec == nil {
+		return fmt.Errorf("审计记录不能为空")
+	}
+	path, err := s.auditPath(rec.JobID)
+	if err != nil {
+		return err
+	}
+	if rec.SchemaVersion == 0 {
+		rec.SchemaVersion = 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(s.auditDir(), 0o700); err != nil {
+		return err
+	}
+	return s.saveJSON(path, rec)
+}
+
+// LoadBuildAudit reads audits/<jobId>.json.
+func (s *Store) LoadBuildAudit(jobID string) (*model.BuildAuditRecord, error) {
+	path, err := s.auditPath(jobID)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var rec model.BuildAuditRecord
+	if err := s.loadJSON(path, &rec); err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// ListBuildAudits scans audits/*.json and returns records newest-first.
+// Corrupt files are skipped so one bad audit never breaks listings.
+func (s *Store) ListBuildAudits(limit int) []model.BuildAuditRecord {
+	entries, err := os.ReadDir(s.auditDir())
+	if err != nil {
+		return nil
+	}
+	type item struct {
+		rec  model.BuildAuditRecord
+		when time.Time
+	}
+	items := make([]item, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+			continue
+		}
+		var rec model.BuildAuditRecord
+		if err := s.loadJSON(filepath.Join(s.auditDir(), e.Name()), &rec); err != nil {
+			continue
+		}
+		when := time.Time{}
+		if rec.FinishedAt != nil {
+			when = *rec.FinishedAt
+		} else if rec.StartedAt != nil {
+			when = *rec.StartedAt
+		} else if info, err := e.Info(); err == nil {
+			when = info.ModTime()
+		}
+		items = append(items, item{rec: rec, when: when})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].when.Equal(items[j].when) {
+			return items[i].when.After(items[j].when)
+		}
+		return items[i].rec.JobID > items[j].rec.JobID
+	})
+	out := make([]model.BuildAuditRecord, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.rec)
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+// CleanupBuildAudits enforces retention: it always keeps the newest keepLastN
+// records (when keepLastN > 0) and removes records older than maxAgeDays when
+// maxAgeDays > 0. Returns the number of removed audit files.
+func (s *Store) CleanupBuildAudits(keepLastN int, maxAgeDays int) (int, error) {
+	if keepLastN <= 0 && maxAgeDays <= 0 {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(s.auditDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	type item struct {
+		name string
+		when time.Time
+	}
+	items := make([]item, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		when := info.ModTime()
+		var rec model.BuildAuditRecord
+		if err := s.loadJSON(filepath.Join(s.auditDir(), e.Name()), &rec); err == nil {
+			if rec.FinishedAt != nil {
+				when = *rec.FinishedAt
+			} else if rec.StartedAt != nil {
+				when = *rec.StartedAt
+			}
+		}
+		items = append(items, item{name: e.Name(), when: when})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].when.Equal(items[j].when) {
+			return items[i].when.After(items[j].when)
+		}
+		return items[i].name > items[j].name
+	})
+	cutoff := time.Time{}
+	if maxAgeDays > 0 {
+		cutoff = time.Now().UTC().Add(-time.Duration(maxAgeDays) * 24 * time.Hour)
+	}
+	removed := 0
+	var firstErr error
+	for idx, it := range items {
+		if keepLastN > 0 && idx < keepLastN {
+			continue
+		}
+		if maxAgeDays > 0 && it.when.After(cutoff) {
+			continue
+		}
+		if maxAgeDays <= 0 && keepLastN <= 0 {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.auditDir(), it.name)); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		removed++
+	}
+	return removed, firstErr
+}
+
+// DeleteBuildAudit deletes one audit record if present.
+func (s *Store) DeleteBuildAudit(jobID string) bool {
+	path, err := s.auditPath(jobID)
+	if err != nil {
+		return false
+	}
+	if err := os.Remove(path); err != nil {
+		return false
+	}
+	return true
 }
 
 // --- Secret encryption (AES-256-GCM) ---

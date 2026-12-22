@@ -26,7 +26,7 @@ RUN sed -i 's#archive.ubuntu.com#mirrors.tuna.tsinghua.edu.cn#g; s#security.ubun
     apt-get update && \
     apt-get install -y --no-install-recommends \
       bash procps usbutils pciutils kmod util-linux cifs-utils rclone fuse3 nethogs findutils \
-      openssh-client git curl wget ca-certificates gnupg xz-utils tzdata locales \
+      openssh-client openssh-server git curl wget ca-certificates gnupg xz-utils tzdata locales \
       iproute2 net-tools dnsutils jq vim-tiny \
       ffmpeg libva-dev vainfo \
       caddy python3 python3-pip python3-venv \
@@ -87,6 +87,33 @@ RUN set -e; \
     fi; \
     if [ -x /usr/local/go/bin/go ]; then ln -sf /usr/local/go/bin/go /usr/bin/go; ln -sf /usr/local/go/bin/gofmt /usr/bin/gofmt; fi; \
     node -v && npm -v && go version
+
+# 安装静态 docker CLI 客户端（通过挂载的 /var/run/docker.sock 复用宿主机 Docker，不含 daemon）
+ARG DOCKER_CLI_VERSION=28.5.2
+RUN set -e; \
+    ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "${ARCH}" in \
+      arm64|aarch64) DOCKER_ARCH="aarch64" ;; \
+      *)             DOCKER_ARCH="x86_64" ;; \
+    esac; \
+    docker_ok=0; \
+    for url in \
+      "https://mirrors.aliyun.com/docker-ce/linux/static/stable/${DOCKER_ARCH}/docker-${DOCKER_CLI_VERSION}.tgz" \
+      "https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable/${DOCKER_ARCH}/docker-${DOCKER_CLI_VERSION}.tgz" \
+      "https://download.docker.com/linux/static/stable/${DOCKER_ARCH}/docker-${DOCKER_CLI_VERSION}.tgz"; do \
+      if curl -fsSL --connect-timeout 15 --max-time 180 "$url" -o /tmp/docker.tgz; then \
+        rm -rf /opt/docker-cli && mkdir -p /opt/docker-cli && \
+        tar -xzf /tmp/docker.tgz --strip-components=1 -C /opt/docker-cli docker/docker && \
+        chmod 755 /opt/docker-cli/docker && ln -sf /opt/docker-cli/docker /usr/bin/docker && \
+        rm -f /tmp/docker.tgz && docker_ok=1 && break; \
+      fi; \
+      rm -f /tmp/docker.tgz; \
+    done; \
+    if [ "$docker_ok" -ne 1 ]; then \
+      echo "Fallback: installing docker.io via apt-get"; \
+      apt-get update && apt-get install -y --no-install-recommends docker.io && rm -rf /var/lib/apt/lists/*; \
+    fi; \
+    docker --version
 
 # ---------- 阶段 2：极速 JIT 构建 (Ubuntu glibc) ----------
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build

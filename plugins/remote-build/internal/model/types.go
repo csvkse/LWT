@@ -510,11 +510,164 @@ type BrokerNodeSummary struct {
 
 // WatchProjectStatus summarizes file-watch auto-build status.
 type WatchProjectStatus struct {
-	ProjectID   string     `json:"projectId"`
-	ProjectName string     `json:"projectName"`
-	Enabled     bool       `json:"enabled"`
-	DebounceMs  int        `json:"debounceMs"`
-	LastHash    string     `json:"lastHash,omitempty"`
-	LastTrigger *time.Time `json:"lastTrigger,omitempty"`
-	TriggerCount int       `json:"triggerCount"`
+	ProjectID    string     `json:"projectId"`
+	ProjectName  string     `json:"projectName"`
+	Enabled      bool       `json:"enabled"`
+	DebounceMs   int        `json:"debounceMs"`
+	LastHash     string     `json:"lastHash,omitempty"`
+	LastTrigger  *time.Time `json:"lastTrigger,omitempty"`
+	TriggerCount int        `json:"triggerCount"`
+}
+
+// --- Per-job build audit schema (stateDir/audits/<jobId>.json) ---
+
+// BuildAuditRecord is the authoritative immutable-ish audit record written atomically
+// when a build job reaches a terminal state. New optional fields must use omitempty
+// so older records remain readable.
+type BuildAuditRecord struct {
+	SchemaVersion int                   `json:"schemaVersion"`
+	JobID         string                `json:"jobId"`
+	ProjectID     string                `json:"projectId,omitempty"`
+	HostID        string                `json:"hostId,omitempty"`
+	State         string                `json:"state,omitempty"`
+	ExitCode      *int                  `json:"exitCode,omitempty"`
+	ErrorClass    string                `json:"errorClass,omitempty"`
+	StartedAt     *time.Time            `json:"startedAt,omitempty"`
+	FinishedAt    *time.Time            `json:"finishedAt,omitempty"`
+	DurationMs    BuildAuditTiming      `json:"durationMs"`
+	Source        BuildAuditSource      `json:"source"`
+	Environment   BuildAuditEnvironment `json:"environment"`
+	Artifacts     []BuildAuditArtifact  `json:"artifacts,omitempty"`
+	Tests         BuildAuditTests       `json:"tests"`
+	Resources     *ResourceSummary      `json:"resources,omitempty"`
+	Logs          *BuildLogAuditMeta    `json:"logs,omitempty"`
+	Audit         BuildAuditAccuracy    `json:"audit"`
+}
+
+// BuildAuditTiming captures total and per-phase elapsed milliseconds.
+type BuildAuditTiming struct {
+	Total   int64            `json:"total"`
+	ByPhase map[string]int64 `json:"byPhase,omitempty"`
+}
+
+// BuildAuditSource summarizes the synchronized source tree identity.
+type BuildAuditSource struct {
+	GitCommit    string `json:"gitCommit,omitempty"`
+	GitBranch    string `json:"gitBranch,omitempty"`
+	GitDirty     bool   `json:"gitDirty,omitempty"`
+	SourceDigest string `json:"sourceDigest,omitempty"`
+	SourceFiles  int    `json:"sourceFiles,omitempty"`
+	SourceBytes  int64  `json:"sourceBytes,omitempty"`
+}
+
+// BuildAuditDocker summarizes Docker/BuildKit capability on the build host.
+type BuildAuditDocker struct {
+	DaemonOK   bool   `json:"daemonOk"`
+	Rootless   bool   `json:"rootless,omitempty"`
+	Buildx     string `json:"buildx,omitempty"`
+	BuildKitGC bool   `json:"buildkitGc,omitempty"`
+}
+
+// BuildAuditEnvironment captures remote environment and toolchain fingerprints.
+type BuildAuditEnvironment struct {
+	OS               string            `json:"os,omitempty"`
+	OsID             string            `json:"osId,omitempty"`
+	Kernel           string            `json:"kernel,omitempty"`
+	Arch             string            `json:"arch,omitempty"`
+	Libc             string            `json:"libc,omitempty"`
+	CPUCores         int               `json:"cpuCores,omitempty"`
+	MemTotalMB       int64             `json:"memTotalMB,omitempty"`
+	DiskTotalMB      int64             `json:"diskTotalMB,omitempty"`
+	DiskFreeMBBefore int64             `json:"diskFreeMBBefore,omitempty"`
+	DiskFreeMBAfter  int64             `json:"diskFreeMBAfter,omitempty"`
+	HostFingerprint  string            `json:"hostFingerprint,omitempty"`
+	Tools            map[string]string `json:"tools,omitempty"`
+	Docker           BuildAuditDocker  `json:"docker"`
+}
+
+// BuildAuditArtifact records one verified build artifact.
+type BuildAuditArtifact struct {
+	Name     string `json:"name"`
+	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256,omitempty"`
+	Exists   bool   `json:"exists"`
+	Verified bool   `json:"verified"`
+}
+
+// BuildAuditTests records the optional test-step outcome.
+type BuildAuditTests struct {
+	Configured bool  `json:"configured"`
+	ExitCode   int   `json:"exitCode,omitempty"`
+	ElapsedMs  int64 `json:"elapsedMs,omitempty"`
+	Passed     bool  `json:"passed,omitempty"`
+}
+
+// ResourceSample is one line of audits/<jobId>.resources.ndjson.
+type ResourceSample struct {
+	Seq          int64     `json:"seq"`
+	TS           time.Time `json:"ts"`
+	CPUPct       float64   `json:"cpuPct,omitempty"`
+	MemUsedMB    int64     `json:"memUsedMB,omitempty"`
+	MemAvailMB   int64     `json:"memAvailMB,omitempty"`
+	Load1        float64   `json:"load1,omitempty"`
+	DiskFreeMB   int64     `json:"diskFreeMB,omitempty"`
+	IOReadBytes  int64     `json:"ioReadBytes,omitempty"`
+	IOWriteBytes int64     `json:"ioWriteBytes,omitempty"`
+}
+
+// ResourceCPU summarizes CPU utilization samples.
+type ResourceCPU struct {
+	Cores             int     `json:"cores,omitempty"`
+	PeakUtilizationPct float64 `json:"peakUtilizationPct,omitempty"`
+	Load1Peak         float64 `json:"load1Peak,omitempty"`
+}
+
+// ResourceMemory summarizes memory pressure samples.
+type ResourceMemory struct {
+	PeakUsedMB      int64 `json:"peakUsedMB,omitempty"`
+	PeakAvailableMB int64 `json:"peakAvailableMB,omitempty"`
+}
+
+// ResourceDisk summarizes disk usage and I/O samples.
+type ResourceDisk struct {
+	UsedPctPeak  float64 `json:"usedPctPeak,omitempty"`
+	ReadBytes    int64   `json:"readBytes,omitempty"`
+	WriteBytes   int64   `json:"writeBytes,omitempty"`
+	FreeMBStart  int64   `json:"freeMBStart,omitempty"`
+	FreeMBEnd    int64   `json:"freeMBEnd,omitempty"`
+}
+
+// ResourceCGroup summarizes cgroup peak counters when available.
+type ResourceCGroup struct {
+	Version         string `json:"version,omitempty"`
+	MemoryPeakBytes int64  `json:"memoryPeakBytes,omitempty"`
+}
+
+// ResourceSummary aggregates the resource sampling stream for a job.
+type ResourceSummary struct {
+	Available        bool           `json:"available"`
+	SampleIntervalMs int64          `json:"sampleIntervalMs,omitempty"`
+	Note             string         `json:"note,omitempty"`
+	CPU              ResourceCPU    `json:"cpu"`
+	Memory           ResourceMemory `json:"memory"`
+	Disk             ResourceDisk   `json:"disk"`
+	CGroup           ResourceCGroup `json:"cgroup"`
+}
+
+// BuildLogAuditMeta summarizes the redacted build log artifact without copying it.
+type BuildLogAuditMeta struct {
+	BuildLogBytes  int64  `json:"buildLogBytes,omitempty"`
+	BuildLogSha256 string `json:"buildLogSha256,omitempty"`
+	TailLines      int    `json:"tailLines,omitempty"`
+	Redacted       bool   `json:"redacted"`
+	Truncated      bool   `json:"truncated,omitempty"`
+	RedactionState string `json:"redactionStatus,omitempty"`
+}
+
+// BuildAuditAccuracy reports whether the audit record itself is complete or degraded.
+type BuildAuditAccuracy struct {
+	Status         string   `json:"status"` // complete | partial | degraded
+	Degraded       bool     `json:"degraded,omitempty"`
+	MissingFields  []string `json:"missingFields,omitempty"`
+	Warnings       []string `json:"warnings,omitempty"`
 }
