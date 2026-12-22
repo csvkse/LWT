@@ -29,6 +29,11 @@
    | `plocate` / `mlocate` | ~30-50 MiB | < 10 ms | ~50-150 ms | 依赖 cron 定时全量扫 | 宿主系统级工具，难以按 API Key / 容器目标做细粒度权限隔离 | 缺乏租户与作用域隔离 |
 
    - **复用评估**：直接复用 LWT 现有 SQLite 存储底座、`PathScopeGuard` 权限守卫与前端 ESM 无打包架构（`useFileSearch.js` + `fileSearch.js`），不引入独立搜索引擎侧车进程。
+   - **子目录索引复用（提交 `e7700ef`）**：子目录查询不重复建库，而是复用覆盖它的父目录索引，查询时再做前缀裁剪。
+     - `FileIndexStore.GetCoveringState(target_key, scope_key, path)`：按 `instr($p, root_path || '/') = 1` 找出覆盖当前路径的最深索引（精确匹配优先，其次 `ready` > `building` > 其他）。
+     - `FileIndexSearchSpec.SubtreeRoot`：`QueryAsync` 追加 `AND (dir=$sub OR instr(dir,$subPfx)=1)`（其中 `$subPfx = SubtreeRoot + "/"`），精确隔离父索引中的兄弟目录，防止越界返回。
+     - `FileIndexCoordinator.EnsureAsync`：子目录无独立索引时，普通请求直接复用已覆盖的父索引（状态 `ready`/`building` 直接返回覆盖信息，不新建索引）；强制重建（`force`）或 `IncludeHidden` 不满足时，合并触发父索引刷新——`MarkChanged(target, root + "/.")` 标脏子目录，配合 `CarryForward` 增量刷新父索引（其余目录 `generation=$old` 且 `instr(dir,$d||'/')<>1` 的行原样继承），避免父子双份索引占满磁盘。
+     - **业界对比**：macOS Spotlight / Git index 等采用分层路径前缀索引 + 查询期前缀裁剪，而非为每个被访问子树独立建库；独立子树建库虽查询简单，但写放大和存储放大随目录层级线性叠加（同一批文件在父/子/孙索引中重复存多份），增量更新成本也叠加。LWT 属于单容器自包含、百万级条目场景，复用父索引 + 前缀裁剪是空间与写放大的更优权衡。
 
    #### （B）插件跨卷配置隔离：现有设施复用与业界主流方案对比
 
@@ -73,6 +78,15 @@
 5. **77 节点远端 Go 测试与 SSH 密码安全传递**
    - `.env` 文件中的密码可能含引号或特殊字符，直接在 `cat <<EOF` 中展开会因转义导致 `Permission denied`。
    - **技巧**：用 `sed` 去除首尾引号后通过环境变量 `_LWT_PASS` + 单引号定界符 `cat <<'EOF'` 的 `SSH_ASKPASS` 传递；若宿主机未装 `go` 且无法拉取 Docker Hub 镜像，可直接复用远端 `linuxwebtool-prodfordev` 容器内的 `/usr/local/go/bin/go` 在 `/tmp` 隔离目录执行测试。
+
+6. **子目录搜索必须带前缀裁剪，合并刷新用 `/.` 标记脏目录**
+   - 复用父索引后，若 `QueryAsync` 不加 `SubtreeRoot` 过滤，会返回父目录下兄弟目录/兄弟文件，属于信息越界；过滤条件须同时覆盖目录本身与其子项（`dir=$sub OR instr(dir,$subPfx)=1`）。
+   - 强制重建子树时不要新建子索引，而是对父索引调用 `MarkChanged(target, root + "/.")` 标脏子目录并走 `CarryForward` 增量刷新，未变更兄弟目录直接继承旧 generation。
+
+7. **零停机双轨热更新实战（pfd70）**
+   - **主程序免重建容器热更**：`node scripts/hot-update-bundle.mjs --target pfd70`（JIT Release 增量发布 + 全量 `wwwroot` 同步 + 常驻插件保活，0 容器重建）。
+   - **插件零停机热更**：`node scripts/hot-update-plugin.mjs --plugin <id> --target pfd70 [--build]`（静态 ELF 预编译 + 原子 Inode 替换 + 平台 API Restart/Start + SHA256 校验与容器内 HTTP 200 探活）。
+   - **原则**：主程序改动走 HotBundle，插件改动走插件热更，禁止为局部改动整镜像重建或重启开发容器（遵守第 6 节自宿主防自杀红线）。
 
 ---
 
@@ -126,6 +140,16 @@ node src/LinuxWebTool.WebHost/wwwroot/frontend-gate.cjs
 node --experimental-vm-modules --test tests/frontend/file-search.test.mjs
 ```
 
+### 3.3 pfd70 零停机双轨热更速查
+
+```bash
+# 主程序热更（JIT Release 增量发布 + 全量 wwwroot 同步 + 常驻插件保活）
+node scripts/hot-update-bundle.mjs --target pfd70
+
+# 插件热更（静态 ELF 预编译 + 原子 Inode 替换 + 平台 API 重启 + SHA256/HTTP 探活）
+node scripts/hot-update-plugin.mjs --plugin <id> --target pfd70 --build
+```
+
 ---
 
 ## 四、典型问题与解法（按共性根因合并与门禁治理）
@@ -147,9 +171,10 @@ node --experimental-vm-modules --test tests/frontend/file-search.test.mjs
 - **典型现象**：
   - 文件管理新增跨目录索引与搜索后，若后续重构误删 API Key 允许路径检查、受保护目录过滤或软链/子挂载跳过逻辑，会引发越权探测敏感文件或扫描网络挂载导致 I/O 卡死。
   - 性能实测发现 100 万文件普通 `LIKE` 包含搜索耗时 292.83 ms（10 万文件 18.04 ms），需保留 FTS5 加速与后台增量刷新机制，并在无索引时平滑降级。
+  - 子目录索引复用后，若丢失 `SubtreeRoot` 前缀裁剪会越界返回父索引中的兄弟文件；若 `EnsureAsync` 丢失覆盖复用/合并刷新逻辑，则静默退化回为每个子目录重复建库，导致磁盘与写放大失控。
 - **根治解法**：
   1. 在 `FileIndexCoordinator` 与 `FileIndexCrawler` 中串联 API Key 作用域、受保护目录、伪文件系统、子挂载与软链守卫，并在 `tests/FileSearchSmoke` 补齐拒绝用例。
-  2. **新增门禁 G14**（`scripts/verify-ui-and-agent-contracts.mjs`）：静态校验 `FilesController`、`FileIndexCoordinator` 与 `FileIndexCrawler` 必须同时保留 `[Authorize]`、`FileSearchKeys.ScopeKey`、`CheckFileAccessAsync`、`allowRoot`/`IsSafePath`、`IsPseudoPath`/`IsProtectedRoot`/`IsExcludedFsType` 以及 `LinkTarget`/`ReparsePoint`/`IsChildMountPoint` 守卫链，防止任一安全环在后续迭代中静默脱落。
+  2. **新增门禁 G14**（`scripts/verify-ui-and-agent-contracts.mjs`）：静态校验 `FilesController`、`FileIndexCoordinator` 与 `FileIndexCrawler` 必须同时保留 `[Authorize]`、`FileSearchKeys.ScopeKey`、`CheckFileAccessAsync`、`allowRoot`/`IsSafePath`、`IsPseudoPath`/`IsProtectedRoot`/`IsExcludedFsType` 以及 `LinkTarget`/`ReparsePoint`/`IsChildMountPoint` 守卫链，防止任一安全环在后续迭代中静默脱落；同时校验子目录索引复用闭环：`FileIndexStore.GetCoveringState`、`QueryAsync` 对 `spec.SubtreeRoot` 的 `instr(dir, ...)` 前缀过滤、`EnsureAsync` 覆盖复用与 `MarkChanged(... "/.")` 合并刷新以及 `CarryForward` 增量继承必须同时存在，阻止越界返回或静默退化回重复建库。
 
 ### 77 节点文件搜索实测基线速查
 

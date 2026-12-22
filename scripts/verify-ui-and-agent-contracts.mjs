@@ -997,8 +997,26 @@ function verifyRepoWidePluginGates() {
     || !crawlerSrc.includes('IsExcludedFsType')) {
     missingSearchGuards.push('FileIndexCrawler 缺少软链/受保护目录/子挂载/网络文件系统跳过守卫');
   }
+  const indexStoreSrc = fs.readFileSync(path.join(filesServicesDir, 'FileIndexStore.cs'), 'utf8');
+  if (!indexStoreSrc.includes('GetCoveringState')) {
+    missingSearchGuards.push('FileIndexStore 缺少 GetCoveringState 父目录覆盖索引查询');
+  }
+  // Subtree reuse of a parent index must filter by dir prefix, otherwise sibling
+  // files leak into subtree results.
+  if (!indexStoreSrc.includes('spec.SubtreeRoot') || !/instr\(\s*dir\s*,\s*\$subPfx\s*\)\s*=\s*1/.test(indexStoreSrc)) {
+    missingSearchGuards.push('FileIndexStore.QueryAsync 缺少 SubtreeRoot 的 dir 前缀过滤（会越界返回父索引兄弟目录）');
+  }
+  // EnsureAsync must reuse the covering parent index and merge-refresh it instead
+  // of silently creating a duplicate index per subdirectory.
+  const ensureBody = (coordinatorSrc.match(/EnsureAsync\s*\([^)]*\)[\s\S]*?(?=\n    public |\n    private |\n    internal )/) || [''])[0];
+  if (!ensureBody.includes('GetCoveringState') || !/MarkChanged\([^)]*"\//.test(ensureBody) && !ensureBody.includes('+ "/."')) {
+    missingSearchGuards.push('FileIndexCoordinator.EnsureAsync 缺少覆盖父索引复用或 MarkChanged(root + "/.") 合并刷新（会重复建库）');
+  }
+  if (!coordinatorSrc.includes('CarryForward') || !indexStoreSrc.includes('instr(dir,$d||\'/\')<>1')) {
+    missingSearchGuards.push('父索引合并刷新缺少 CarryForward 增量继承（未变更兄弟目录会被全量重扫）');
+  }
   check(
-    'G14 文件搜索/索引保留 API Key 作用域、受保护目录、挂载与软链路径守卫',
+    'G14 文件搜索/索引保留 API Key 作用域、受保护目录、挂载与软链路径守卫及子目录覆盖索引复用闭环',
     missingSearchGuards.length === 0,
     missingSearchGuards.join('; '),
   );
