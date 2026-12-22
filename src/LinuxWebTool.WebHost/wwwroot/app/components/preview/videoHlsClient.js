@@ -12,7 +12,10 @@ export function canPlayNativeHls(videoEl) {
     const el = videoEl || (typeof document !== 'undefined' && typeof document.createElement === 'function' ? document.createElement('video') : null);
     if (!el || typeof el.canPlayType !== 'function') return false;
     const res = String(el.canPlayType('application/vnd.apple.mpegurl') || el.canPlayType('application/x-mpegURL') || '').trim().toLowerCase();
-    return res === 'probably' || res === 'maybe';
+    // Chromium may report 'maybe' yet fail to demux our authenticated EVENT playlists.
+    const mse = typeof window !== 'undefined' && window.MediaSource;
+    const preferMse = mse && mse.isTypeSupported?.('video/mp4; codecs="avc1.42E01E"');
+    return res === 'probably' || (res === 'maybe' && !preferMse);
   } catch {
     return false;
   }
@@ -124,7 +127,8 @@ export async function attachHlsSource(videoEl, playlistUrl, { onFatalError } = {
   const hls = new Hls({
     lowLatencyMode: false, enableWorker: true, backBufferLength: 30,
     maxBufferLength: 30, maxMaxBufferLength: 60, maxBufferSize: 40 * 1000 * 1000,
-    liveSyncDurationCount: 1, liveMaxLatencyDurationCount: 6,
+    // The growing EVENT playlist starts at the requested file offset, not the live edge.
+    startPosition: 0, liveSyncDurationCount: 3, liveMaxLatencyDurationCount: Infinity,
     manifestLoadingMaxRetry: 4, fragLoadingMaxRetry: 4, fragLoadingTimeOut: 20000,
   });
 

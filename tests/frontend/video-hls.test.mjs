@@ -17,8 +17,8 @@ function syntheticModule(name, values, context) {
   }, { identifier: name, context });
 }
 
-async function loadHlsClient() {
-  const context = vm.createContext({ console, URL, document: undefined, window: undefined, location: undefined });
+async function loadHlsClient(window = undefined) {
+  const context = vm.createContext({ console, URL, document: undefined, window, location: undefined });
   const vue = syntheticModule('vue', { computed, nextTick, ref }, context);
   const client = syntheticModule('client', { http: async () => ({ ok: true, data: {} }) }, context);
   const config = syntheticModule('config', { API: { files: { hlsSession: '/Files/Hls/Session', hlsStream: '/Files/Hls/Stream' } } }, context);
@@ -99,4 +99,24 @@ test('HLS-02: 前后端路由、API 归属、AOT 序列化与文件行数契约'
   assert.match(client, /resetPlaybackClock/, '切换 HLS 分片会话时应归零底层播放时钟');
   assert.ok(pane.split('\n').length <= 400);
   assert.ok(client.split('\n').length <= 400);
+});
+
+test('HLS-03: 原生支持不确定时优先 MSE，从请求的首片开始播放', async () => {
+  const el = { canPlayType: () => 'maybe' };
+  assert.equal((await loadHlsClient()).canPlayNativeHls(el), true);
+  class Hls {
+    static isSupported() { return true; }
+    static Events = {};
+    constructor(options) { this.options = options; }
+    on() {}
+    attachMedia() {}
+    loadSource() {}
+  }
+  const client = await loadHlsClient({ Hls, MediaSource: { isTypeSupported: () => true } });
+  assert.equal(client.canPlayNativeHls(el), false);
+  const result = await client.attachHlsSource(el, 'https://example.com/media.m3u8');
+  assert.equal(result.engine, 'hls.js');
+  assert.equal(result.instance.options.startPosition, 0);
+  assert.equal(result.instance.options.liveMaxLatencyDurationCount, Infinity);
+  assert.ok(result.instance.options.liveSyncDurationCount > 0);
 });
