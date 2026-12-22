@@ -21,6 +21,8 @@ func NewStdioAcpAdapter() *StdioAcpAdapter { return &StdioAcpAdapter{} }
 
 func (a *StdioAcpAdapter) Name() string { return "stdio-acp" }
 
+func (a *StdioAcpAdapter) SupportsEphemeralEnv() bool { return false }
+
 func (a *StdioAcpAdapter) ReadOnlySupport(cfg model.AgentConfig) (bool, string) {
 	if cfg.AllowUnenforcedReadOnly {
 		return true, "explicit allowUnenforcedReadOnly override enabled"
@@ -35,6 +37,9 @@ func (a *StdioAcpAdapter) Execute(ctx context.Context, req PromptRequest, sink E
 	}
 	cmd := exec.CommandContext(ctx, bin, req.Agent.Args...)
 	cmd.Dir = req.Cwd
+	if len(req.Env) > 0 {
+		cmd.Env = req.Env
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return PromptResult{}, err

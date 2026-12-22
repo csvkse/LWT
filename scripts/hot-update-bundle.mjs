@@ -80,12 +80,47 @@ export function withSshKey(env, fn) {
   }
 }
 
+export function withSshAuth(env, fn) {
+  if (env?._PRIVATE_KEY) {
+    return withSshKey(env, (keyPath) => fn(
+      ['-i', keyPath, '-p', env.DEPLOY_PORT || '22', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', `${env.DEPLOY_USER || 'root'}@${env.DEPLOY_HOST}`],
+      process.env,
+    ));
+  }
+  const pw = String(env?.DEPLOY_SSH_PASSWORD || '');
+  if (!pw) throw new Error('环境文件缺少 SSH 私钥或 DEPLOY_SSH_PASSWORD');
+  const askPath = path.join(os.tmpdir(), `lwt-askpass-${process.pid}-${Date.now()}.sh`);
+  fs.writeFileSync(askPath, '#!/bin/sh\nprintf "%s\\n" "$LWT_SSH_PW"\n', { mode: 0o700 });
+  const sshEnv = { ...process.env, LWT_SSH_PW: pw, SSH_ASKPASS: askPath, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: process.env.DISPLAY || ':0' };
+  const sshArgs = [
+    '-p', env.DEPLOY_PORT || '22',
+    '-o', 'StrictHostKeyChecking=no',
+    '-o', 'UserKnownHostsFile=/dev/null',
+    '-o', 'PubkeyAuthentication=no',
+    '-o', 'PreferredAuthentications=password,keyboard-interactive',
+    '-o', 'NumberOfPasswordPrompts=1',
+    '-o', 'ConnectTimeout=10',
+    `${env.DEPLOY_USER || 'root'}@${env.DEPLOY_HOST}`,
+  ];
+  const cleanup = () => fs.rmSync(askPath, { force: true });
+  try {
+    const result = fn(sshArgs, sshEnv);
+    if (result && typeof result.finally === 'function') return result.finally(cleanup);
+    cleanup();
+    return result;
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
+
 export function streamFileToSsh(filePath, sshArgs, remoteCmd, opts = {}) {
   const fd = fs.openSync(filePath, 'r');
   try {
     return spawnSync('ssh', [...sshArgs, remoteCmd], {
       stdio: [fd, opts.stdout || 'inherit', opts.stderr || 'inherit'],
       encoding: opts.encoding,
+      env: opts.env || process.env,
     });
   } finally {
     fs.closeSync(fd);
@@ -368,13 +403,12 @@ async function main() {
       remoteStageDir = `/tmp/lwt-hotbundle/${candidateId}`;
       try {
         runCommand('tar', ['-czf', tarPath, '-C', stageRoot, '.']);
-        withSshKey(env, (keyPath) => {
-          const sshArgs = ['-i', keyPath, '-p', env.DEPLOY_PORT || '22', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10', `${env.DEPLOY_USER || 'root'}@${env.DEPLOY_HOST}`];
-          runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'rm -rf ${remoteStageDir} && mkdir -p ${remoteStageDir}'`]);
+        withSshAuth(env, (sshArgs, sshEnv) => {
+          runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'rm -rf ${remoteStageDir} && mkdir -p ${remoteStageDir}'`], { env: sshEnv });
           remoteUploaded = true;
-          const push = streamFileToSsh(tarPath, sshArgs, `docker exec -i ${containerName} tar -xzf - -C ${remoteStageDir}`);
+          const push = streamFileToSsh(tarPath, sshArgs, `docker exec -i ${containerName} tar -xzf - -C ${remoteStageDir}`, { env: sshEnv });
           if (push.status !== 0) throw new Error('推送 HotBundle 失败');
-          runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'if [ -d ${remoteStageDir}/bin ] && [ ! -f ${remoteStageDir}/bin/liblinuxwebtool_pty.so ] && [ -f /app/liblinuxwebtool_pty.so ]; then cp -f /app/liblinuxwebtool_pty.so ${remoteStageDir}/bin/liblinuxwebtool_pty.so; fi'`]);
+          runCommand('ssh', [...sshArgs, `docker exec ${containerName} sh -c 'if [ -d ${remoteStageDir}/bin ] && [ ! -f ${remoteStageDir}/bin/liblinuxwebtool_pty.so ] && [ -f /app/liblinuxwebtool_pty.so ]; then cp -f /app/liblinuxwebtool_pty.so ${remoteStageDir}/bin/liblinuxwebtool_pty.so; fi'`], { env: sshEnv });
         });
       } finally {
         fs.rmSync(tarPath, { force: true });

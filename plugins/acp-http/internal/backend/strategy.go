@@ -16,6 +16,7 @@ type PromptRequest struct {
 	Mode      string // "plan" | "workspace-write"
 	SessionID string
 	Agent     model.AgentConfig
+	Env       []string
 }
 
 // EventSink receives streaming output from a backend execution.
@@ -35,6 +36,7 @@ type PromptResult struct {
 // Adapter is the Strategy interface implemented by each execution backend.
 type Adapter interface {
 	Name() string
+	SupportsEphemeralEnv() bool
 	ReadOnlySupport(cfg model.AgentConfig) (enforced bool, rationale string)
 	Execute(ctx context.Context, req PromptRequest, sink EventSink) (PromptResult, error)
 }

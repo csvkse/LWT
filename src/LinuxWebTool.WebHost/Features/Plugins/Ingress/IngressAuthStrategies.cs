@@ -208,6 +208,30 @@ public sealed class BearerTokenAuthStrategy(IIngressTokenExtractor? extractor = 
 }
 
 /// <summary>
+/// 插件自校验 Bearer Token 鉴权策略（<c>auth: "plugin_bearer"</c>）。
+/// 仅校验请求携带非空 <c>Authorization: Bearer &lt;token&gt;</c> 头并放行，
+/// 由上游插件使用自身 <c>secrets.json</c> 中的 Token 执行常量时间校验，
+/// 原始 <c>Authorization</c> 头保持透传。
+/// </summary>
+public sealed class PluginBearerAuthStrategy(IIngressTokenExtractor? extractor = null) : IIngressAuthStrategy
+{
+    private readonly IIngressTokenExtractor _extractor = extractor ?? new BearerAuthorizationTokenExtractor();
+
+    public bool CanHandle(string authMode) => string.Equals(authMode, "plugin_bearer", StringComparison.OrdinalIgnoreCase);
+
+    public (bool IsAllowed, string? Reason) Evaluate(HttpContext context, PluginInstanceDto plugin, IngressSecurityConfig security)
+    {
+        var providedToken = _extractor.Extract(context, plugin, security);
+        if (string.IsNullOrWhiteSpace(providedToken))
+        {
+            return (false, "缺少必需的 Bearer 访问令牌");
+        }
+
+        return (true, null);
+    }
+}
+
+/// <summary>
 /// 复合密钥令牌鉴权策略（<c>auth: "secret_token"</c>），通过可插拔令牌提取器链支持 Header / Bearer / Query / WS 子协议。
 /// </summary>
 public sealed class SecretTokenAuthStrategy : IIngressAuthStrategy
@@ -306,6 +330,7 @@ public sealed class IngressAuthStrategyRegistry(
         [
             new AnonymousAuthStrategy(),
             new BearerTokenAuthStrategy(),
+            new PluginBearerAuthStrategy(),
             new SecretTokenAuthStrategy(),
             new PlatformSessionAuthStrategy(),
             new InheritAuthStrategy()

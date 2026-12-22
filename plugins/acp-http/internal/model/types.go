@@ -25,6 +25,9 @@ type Config struct {
 	PublicEndpointUrl      string        `json:"publicEndpointUrl"`
 	AuthEnvName            string        `json:"authEnvName"`
 	DefaultRemoteCwd       string        `json:"defaultRemoteCwd"`
+	EphemeralConfigEnabled bool          `json:"ephemeralConfigEnabled,omitempty"`
+	MaxConcurrentEphemeral int           `json:"maxConcurrentEphemeral,omitempty"`
+	AgentsHubStateDir      string        `json:"agentsHubStateDir,omitempty"`
 	Agents                 []AgentConfig `json:"agents"`
 }
 
@@ -68,13 +71,17 @@ type AgentProbe struct {
 
 // AuditEvent captures RPC & config operations with secrets redacted.
 type AuditEvent struct {
-	At         time.Time `json:"at"`
-	Action     string    `json:"action"`
-	Agent      string    `json:"agent,omitempty"`
-	Mode       string    `json:"mode,omitempty"`
-	DurationMs int64     `json:"durationMs,omitempty"`
-	Success    bool      `json:"success"`
-	Detail     string    `json:"detail"`
+	At                time.Time `json:"at"`
+	Action            string    `json:"action"`
+	Agent             string    `json:"agent,omitempty"`
+	Mode              string    `json:"mode,omitempty"`
+	DurationMs        int64     `json:"durationMs,omitempty"`
+	Success           bool      `json:"success"`
+	Detail            string    `json:"detail"`
+	EnvKeys           []string  `json:"envKeys,omitempty"`
+	CredentialMode    string    `json:"credentialMode,omitempty"`
+	RemoteProfile     string    `json:"remoteProfile,omitempty"`
+	EphemeralIsolated bool      `json:"ephemeralIsolated,omitempty"`
 }
 
 // ExportBundle provides ready-to-paste config snippets for agent-orchestration acp-http.

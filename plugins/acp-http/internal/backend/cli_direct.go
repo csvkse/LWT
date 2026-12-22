@@ -21,6 +21,8 @@ func NewCliDirectAdapter() *CliDirectAdapter { return &CliDirectAdapter{} }
 
 func (a *CliDirectAdapter) Name() string { return "cli-direct" }
 
+func (a *CliDirectAdapter) SupportsEphemeralEnv() bool { return true }
+
 func (a *CliDirectAdapter) ReadOnlySupport(cfg model.AgentConfig) (bool, string) {
 	switch strings.ToLower(cfg.Kind) {
 	case "claude":
@@ -115,6 +117,9 @@ func (a *CliDirectAdapter) Execute(ctx context.Context, req PromptRequest, sink 
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = req.Cwd
+	if len(req.Env) > 0 {
+		cmd.Env = req.Env
+	}
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

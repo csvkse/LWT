@@ -50,7 +50,7 @@
           "stripPrefix": false
         },
         "security": {
-          "auth": "bearer_token"
+          "auth": "plugin_bearer"
         },
         "transport": {
           "mode": "sse",

@@ -10,7 +10,7 @@ namespace LinuxWebTool.WebHost.Shared.Middleware;
 
 /// <summary>
 /// API Key 认证与细粒度权限矩阵检查中间件。
-/// 仅接受请求头凭据（X-Api-Key 或 Authorization: Bearer lwt_...），禁止 URL Query 传递密钥。
+/// 仅接受请求头凭据（X-Api-Key 或 Authorization: Bearer lwt_live_...），禁止 URL Query 传递密钥。
 /// </summary>
 public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddleware> logger)
 {
@@ -295,7 +295,7 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             && !string.IsNullOrWhiteSpace(authHeader))
         {
             var authStr = authHeader.ToString().Trim();
-            if (authStr.StartsWith("Bearer lwt_", StringComparison.OrdinalIgnoreCase))
+            if (authStr.StartsWith("Bearer lwt_live_", StringComparison.OrdinalIgnoreCase))
             {
                 return authStr["Bearer ".Length..].Trim();
             }

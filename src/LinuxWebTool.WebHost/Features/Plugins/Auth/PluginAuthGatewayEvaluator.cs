@@ -83,7 +83,7 @@ public sealed class PluginAuthGatewayEvaluator(
         if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
         {
             var token = authHeader["Bearer ".Length..].Trim();
-            if (token.StartsWith("lwt_", StringComparison.OrdinalIgnoreCase))
+            if (token.StartsWith("lwt_live_", StringComparison.OrdinalIgnoreCase))
             {
                 return token;
             }

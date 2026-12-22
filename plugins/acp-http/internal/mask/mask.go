@@ -7,7 +7,9 @@ import (
 
 var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._\-]{8,}`),
+	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_\-]{8,}\b`),
 	regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{12,}\b`),
+	regexp.MustCompile(`\blwt_acp_[A-Za-z0-9_\-]{8,}\b`),
 	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{12,}\b`),
 }
 

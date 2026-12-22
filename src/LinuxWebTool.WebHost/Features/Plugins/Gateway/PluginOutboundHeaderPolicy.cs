@@ -24,7 +24,9 @@ public static class PluginOutboundHeaderPolicy
             return null;
         }
 
-        if (string.Equals(routeAuthMode?.Trim(), "none", StringComparison.OrdinalIgnoreCase))
+        var normalizedMode = routeAuthMode?.Trim();
+        if (string.Equals(normalizedMode, "none", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalizedMode, "plugin_bearer", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }

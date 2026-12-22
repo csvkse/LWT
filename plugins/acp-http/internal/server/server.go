@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -25,12 +27,14 @@ import (
 const maxRequestBodyBytes = 1024 * 1024
 
 type Server struct {
-	store          *store.Store
-	registry       *backend.Registry
-	internalSecret string
-	mu             sync.Mutex
-	activeCancels  map[string]context.CancelFunc
-	mux            *http.ServeMux
+	stateDir        string
+	store           *store.Store
+	registry        *backend.Registry
+	internalSecret  string
+	mu              sync.Mutex
+	activeCancels   map[string]context.CancelFunc
+	activeEphemeral int
+	mux             *http.ServeMux
 }
 
 func New(stateDir string, reg *backend.Registry) (*Server, error) {
@@ -42,6 +46,7 @@ func New(stateDir string, reg *backend.Registry) (*Server, error) {
 		reg = backend.DefaultRegistry()
 	}
 	s := &Server{
+		stateDir:       stateDir,
 		store:          st,
 		registry:       reg,
 		internalSecret: os.Getenv("LWT_INTERNAL_SECRET"),
@@ -174,7 +179,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"activeRuns":   active,
 		"tokenPreview": mask.Preview(sec.BearerToken),
 		"tokenRotated": sec.RotatedAt,
-		"config":       cfg,
+		"capabilities": map[string]any{
+			"ephemeralEnv":    true,
+			"ephemeralConfig": cfg.EphemeralConfigEnabled,
+			"remoteProfile":   true,
+			"credentialModes": []string{"ephemeral", "remote-default", "remote-profile"},
+		},
+		"config": cfg,
 	})
 }
 
@@ -250,7 +261,7 @@ func (s *Server) handleExport(w http.ResponseWriter, _ *http.Request) {
 		"endpointUrl":       "https://<lwt-host>/plugins/acp-http/acp",
 		"remoteCwd":         cfg.DefaultRemoteCwd,
 		"remoteAgent":       cfg.DefaultAgent,
-		"authEnv":           "LWT_ACP_INTERNAL_SECRET",
+		"authEnv":           "LWT_INTERNAL_SECRET",
 		"tlsVerify":         true,
 		"readonlyEnforced":  true,
 		"executionLocality": "remote-repo",
@@ -262,7 +273,7 @@ func (s *Server) handleExport(w http.ResponseWriter, _ *http.Request) {
 			DirectProfile:  direct,
 			IngressProfile: ingress,
 			TunnelCommand:  "ssh -N -L 18104:127.0.0.1:18104 -p 2222 root@<host>",
-			EnvHint:        fmt.Sprintf("将轮换得到的 Bearer Token 写入 ~/.agent-skills-data/shared/credentials.env：%s=<token>", envName),
+			EnvHint:        fmt.Sprintf("直连/SSH 隧道请使用 secrets.json 的 %s=<lwt_acp_...>；经 LWT Ingress 校验的是平台级 LWT_INTERNAL_SECRET（非管理员 API Key、非插件内部 token）", envName),
 		},
 	})
 }
@@ -329,11 +340,16 @@ func (s *Server) handleAcpRPC(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request, req rpcRequest) {
 	var p struct {
-		Cwd       string `json:"cwd"`
-		Agent     string `json:"agent"`
-		Mode      string `json:"mode"`
-		SessionID string `json:"sessionId"`
-		Prompt    []struct {
+		Cwd             string                   `json:"cwd"`
+		Agent           string                   `json:"agent"`
+		Mode            string                   `json:"mode"`
+		SessionID       string                   `json:"sessionId"`
+		CredentialMode  string                   `json:"credentialMode,omitempty"`
+		RemoteProfile   string                   `json:"remoteProfile,omitempty"`
+		EphemeralEnv    map[string]string        `json:"ephemeralEnv,omitempty"`
+		AcpxEnv         map[string]string        `json:"acpxEnv,omitempty"`
+		EphemeralConfig *backend.EphemeralConfig `json:"ephemeralConfig,omitempty"`
+		Prompt          []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"prompt"`
@@ -394,6 +410,168 @@ func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request, req
 		}
 	}
 
+	// Merge ephemeralEnv and compatible alias acpxEnv (reject conflicting values).
+	mergedEnv := map[string]string{}
+	for k, v := range p.EphemeralEnv {
+		mergedEnv[k] = v
+	}
+	for k, v := range p.AcpxEnv {
+		if prev, exists := mergedEnv[k]; exists && prev != v {
+			writeJSON(w, http.StatusBadRequest, rpcError(req.ID, backend.ErrCodeInvalidParams, fmt.Sprintf("conflicting values for %q in ephemeralEnv and acpxEnv", k)))
+			return
+		}
+		mergedEnv[k] = v
+	}
+	hasEphemeralEnv := len(mergedEnv) > 0
+	wantsIsolate := p.EphemeralConfig != nil && p.EphemeralConfig.Isolate
+	hasEphemeralCfg := p.EphemeralConfig != nil && (p.EphemeralConfig.Isolate || len(p.EphemeralConfig.Files) > 0)
+	hasEphemeral := hasEphemeralEnv || hasEphemeralCfg
+
+	reqCredMode := strings.ToLower(strings.TrimSpace(p.CredentialMode))
+	remoteProfileName := strings.TrimSpace(p.RemoteProfile)
+	if reqCredMode == "" {
+		switch {
+		case remoteProfileName != "":
+			reqCredMode = "remote-profile"
+		case hasEphemeral:
+			reqCredMode = "ephemeral"
+		default:
+			reqCredMode = "remote-default"
+		}
+	}
+	switch reqCredMode {
+	case "remote-default":
+		if hasEphemeralEnv || remoteProfileName != "" {
+			writeJSON(w, http.StatusBadRequest, rpcError(req.ID, backend.ErrCodeInvalidParams, "credentialMode='remote-default' cannot be combined with ephemeralEnv/acpxEnv or remoteProfile"))
+			return
+		}
+	case "ephemeral":
+		if remoteProfileName != "" {
+			writeJSON(w, http.StatusBadRequest, rpcError(req.ID, backend.ErrCodeInvalidParams, "credentialMode='ephemeral' cannot be combined with remoteProfile"))
+			return
+		}
+	case "remote-profile":
+		if hasEphemeralEnv {
+			writeJSON(w, http.StatusBadRequest, rpcError(req.ID, backend.ErrCodeInvalidParams, "credentialMode='remote-profile' cannot be combined with ephemeralEnv/acpxEnv"))
+			return
+		}
+		if remoteProfileName == "" {
+			writeJSON(w, http.StatusBadRequest, rpcError(req.ID, backend.ErrCodeInvalidParams, "credentialMode='remote-profile' requires remoteProfile name"))
+			return
+		}
+	default:
+		writeJSON(w, http.StatusBadRequest, rpcError(req.ID, backend.ErrCodeInvalidParams, "credentialMode must be 'ephemeral', 'remote-default', or 'remote-profile'"))
+		return
+	}
+
+	var childEnv []string
+	var secretValues []string
+	var envKeys []string
+	credMode := reqCredMode
+	if credMode == "remote-default" && !hasEphemeralCfg {
+		credMode = ""
+	}
+	isolated := false
+	cleanupCfg := func() {}
+
+	if hasEphemeral || reqCredMode == "remote-profile" {
+		if hasEphemeral {
+			isIngress := s.hasInternalSecret(r)
+			forwardedProto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
+			isLoopback := isLoopbackRemoteAddr(r.RemoteAddr)
+			transportOK := (isIngress && forwardedProto != "http") || isLoopback
+			if !transportOK {
+				writeJSON(w, http.StatusForbidden, rpcError(req.ID, backend.ErrCodeInsufficientTransport, "insufficient_transport_security: ephemeral credentials require HTTPS Ingress or loopback/SSH tunnel"))
+				return
+			}
+		}
+		if (hasEphemeralEnv || reqCredMode == "remote-profile") && !adapter.SupportsEphemeralEnv() {
+			writeJSON(w, http.StatusForbidden, rpcError(req.ID, backend.ErrCodeUnsupportedBackend, "backend_does_not_support_ephemeral_env: "+agentCfg.Backend))
+			return
+		}
+		if wantsIsolate && !cfg.EphemeralConfigEnabled {
+			writeJSON(w, http.StatusForbidden, rpcError(req.ID, backend.ErrCodeEphemeralConfigDisabled, "ephemeral_config_disabled"))
+			return
+		}
+		if cfg.MaxConcurrentEphemeral > 0 {
+			s.mu.Lock()
+			if s.activeEphemeral >= cfg.MaxConcurrentEphemeral {
+				s.mu.Unlock()
+				writeJSON(w, http.StatusTooManyRequests, rpcError(req.ID, backend.ErrCodeTooManyEphemeral, "too_many_ephemeral_requests"))
+				return
+			}
+			s.activeEphemeral++
+			s.mu.Unlock()
+			defer func() {
+				s.mu.Lock()
+				s.activeEphemeral--
+				s.mu.Unlock()
+			}()
+		}
+
+		isLoopback := isLoopbackRemoteAddr(r.RemoteAddr)
+		overrides := map[string]string{}
+		if reqCredMode == "remote-profile" {
+			resolved, code, rerr := backend.ResolveRemoteProfile(cfg.AgentsHubStateDir, remoteProfileName, agentCfg.Kind)
+			if rerr != nil {
+				status := http.StatusBadRequest
+				if code == backend.ErrCodeRemoteProfileNotFound {
+					status = http.StatusNotFound
+				}
+				writeJSON(w, status, rpcError(req.ID, code, rerr.Error()))
+				return
+			}
+			validated, secrets, vcode, verr := backend.ValidateEphemeralEnv(resolved, true)
+			if verr != nil {
+				writeJSON(w, http.StatusBadRequest, rpcError(req.ID, vcode, verr.Error()))
+				return
+			}
+			for k, v := range validated {
+				overrides[k] = v
+				envKeys = append(envKeys, k)
+			}
+			sort.Strings(envKeys)
+			secretValues = append(secretValues, secrets...)
+			credMode = "remote-profile"
+		} else if hasEphemeralEnv {
+			validated, secrets, code, verr := backend.ValidateEphemeralEnv(mergedEnv, isLoopback)
+			if verr != nil {
+				writeJSON(w, http.StatusBadRequest, rpcError(req.ID, code, verr.Error()))
+				return
+			}
+			for k, v := range validated {
+				overrides[k] = v
+				envKeys = append(envKeys, k)
+			}
+			sort.Strings(envKeys)
+			secretValues = append(secretValues, secrets...)
+			credMode = "ephemeral"
+		}
+		if hasEphemeralCfg {
+			_, cfgEnv, cleanup, code, cerr := backend.PrepareEphemeralConfigDir(s.stateDir, agentCfg.Kind, *p.EphemeralConfig)
+			if cerr != nil {
+				status := http.StatusBadRequest
+				if code == backend.ErrCodeOAuthNotSupported {
+					status = http.StatusForbidden
+				}
+				writeJSON(w, status, rpcError(req.ID, code, cerr.Error()))
+				return
+			}
+			cleanupCfg = cleanup
+			defer cleanupCfg()
+			for k, v := range cfgEnv {
+				overrides[k] = v
+			}
+			if wantsIsolate {
+				isolated = true
+			}
+			if credMode == "" {
+				credMode = "ephemeral"
+			}
+		}
+		childEnv = backend.BuildChildEnv(os.Environ(), overrides)
+	}
+
 	timeout := time.Duration(cfg.RequestTimeoutSeconds) * time.Second
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
@@ -416,6 +594,12 @@ func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request, req
 		maxBytes = 8 * 1024 * 1024
 	}
 	bearerSecret := s.store.GetSecrets().BearerToken
+	redactList := make([]string, 0, len(secretValues)+2)
+	redactList = append(redactList, secretValues...)
+	redactList = append(redactList, bearerSecret, s.internalSecret)
+	redact := func(txt string) string {
+		return mask.Redact(txt, redactList...)
+	}
 	wantSSE := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") &&
 		r.URL.Query().Get("stream") != "0"
 
@@ -437,20 +621,28 @@ func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request, req
 			sessionID: p.SessionID,
 			maxBytes:  maxBytes,
 			emitted:   &emitted,
+			redact:    redact,
 		}
 		res, execErr := adapter.Execute(ctx, backend.PromptRequest{
-			Cwd: cwd, Prompt: promptText, Mode: mode, SessionID: p.SessionID, Agent: agentCfg,
+			Cwd: cwd, Prompt: promptText, Mode: mode, SessionID: p.SessionID, Agent: agentCfg, Env: childEnv,
 		}, sink)
 		dur := time.Since(started).Milliseconds()
 		if execErr != nil {
-			safeErr := mask.Redact(execErr.Error(), bearerSecret, s.internalSecret)
-			s.store.RecordAudit(model.AuditEvent{Action: "session/prompt", Agent: agentID, Mode: mode, DurationMs: dur, Success: false, Detail: safeErr})
+			safeErr := redact(execErr.Error())
+			s.store.RecordAudit(model.AuditEvent{
+				Action: "session/prompt", Agent: agentID, Mode: mode, DurationMs: dur, Success: false, Detail: safeErr,
+				EnvKeys: envKeys, CredentialMode: credMode, RemoteProfile: remoteProfileName, EphemeralIsolated: isolated,
+			})
 			_ = writeSSE(w, flusher, rpcError(req.ID, -32000, safeErr))
 			_, _ = io.WriteString(w, "data: [DONE]\n\n")
 			flusher.Flush()
 			return
 		}
-		s.store.RecordAudit(model.AuditEvent{Action: "session/prompt", Agent: agentID, Mode: mode, DurationMs: dur, Success: true, Detail: fmt.Sprintf("bytes=%d stop=%s", emitted, res.Stop)})
+		s.store.RecordAudit(model.AuditEvent{
+			Action: "session/prompt", Agent: agentID, Mode: mode, DurationMs: dur, Success: true,
+			Detail:  fmt.Sprintf("bytes=%d stop=%s", emitted, res.Stop),
+			EnvKeys: envKeys, CredentialMode: credMode, RemoteProfile: remoteProfileName, EphemeralIsolated: isolated,
+		})
 		_ = writeSSE(w, flusher, map[string]any{
 			"jsonrpc": "2.0",
 			"id":      req.ID,
@@ -470,27 +662,37 @@ func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request, req
 	emitted := 0
 	var buf strings.Builder
 	sink := funcSink(func(text string) error {
-		emitted += len(text)
+		safe := redact(text)
+		emitted += len(safe)
 		if emitted > maxBytes {
 			return errors.New("response exceeded 8 MiB limit")
 		}
-		buf.WriteString(text)
+		buf.WriteString(safe)
 		return nil
 	})
 	res, execErr := adapter.Execute(ctx, backend.PromptRequest{
-		Cwd: cwd, Prompt: promptText, Mode: mode, SessionID: p.SessionID, Agent: agentCfg,
+		Cwd: cwd, Prompt: promptText, Mode: mode, SessionID: p.SessionID, Agent: agentCfg, Env: childEnv,
 	}, sink)
 	dur := time.Since(started).Milliseconds()
 	if execErr != nil {
-		safeErr := mask.Redact(execErr.Error(), bearerSecret, s.internalSecret)
-		s.store.RecordAudit(model.AuditEvent{Action: "session/prompt", Agent: agentID, Mode: mode, DurationMs: dur, Success: false, Detail: safeErr})
+		safeErr := redact(execErr.Error())
+		s.store.RecordAudit(model.AuditEvent{
+			Action: "session/prompt", Agent: agentID, Mode: mode, DurationMs: dur, Success: false, Detail: safeErr,
+			EnvKeys: envKeys, CredentialMode: credMode, RemoteProfile: remoteProfileName, EphemeralIsolated: isolated,
+		})
 		writeJSON(w, http.StatusBadGateway, rpcError(req.ID, -32000, safeErr))
 		return
 	}
-	s.store.RecordAudit(model.AuditEvent{Action: "session/prompt", Agent: agentID, Mode: mode, DurationMs: dur, Success: true, Detail: fmt.Sprintf("bytes=%d stop=%s", emitted, res.Stop)})
+	s.store.RecordAudit(model.AuditEvent{
+		Action: "session/prompt", Agent: agentID, Mode: mode, DurationMs: dur, Success: true,
+		Detail:  fmt.Sprintf("bytes=%d stop=%s", emitted, res.Stop),
+		EnvKeys: envKeys, CredentialMode: credMode, RemoteProfile: remoteProfileName, EphemeralIsolated: isolated,
+	})
 	finalText := res.Text
 	if finalText == "" {
 		finalText = strings.TrimSpace(buf.String())
+	} else {
+		finalText = redact(finalText)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jsonrpc": "2.0",
@@ -515,11 +717,15 @@ type sseSink struct {
 	sessionID string
 	maxBytes  int
 	emitted   *int
+	redact    func(string) string
 }
 
 func (s *sseSink) OnChunk(text string) error {
 	if text == "" {
 		return nil
+	}
+	if s.redact != nil {
+		text = s.redact(text)
 	}
 	ev := map[string]any{
 		"jsonrpc": "2.0",
@@ -595,6 +801,18 @@ func rpcError(id any, code int, message string) map[string]any {
 		"id":      id,
 		"error":   map[string]any{"code": code, "message": message},
 	}
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
