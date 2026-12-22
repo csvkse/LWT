@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 namespace LinuxWebTool.Infrastructure.Features.Transcode.Adapters;
 
@@ -17,7 +19,8 @@ public sealed class TranscodeQueueService(
     FfmpegLocator locator,
     TranscodeOptions options,
     DataPaths dataPaths,
-    ILogger<TranscodeQueueService> logger) : BackgroundService
+    ILogger<TranscodeQueueService> logger,
+    IRemoteTranscodeSourceProvider? remoteSourceProvider = null) : BackgroundService
 {
     private readonly Channel<Guid> _queue = Channel.CreateUnbounded<Guid>();
     private readonly SemaphoreSlim _gate = new(Math.Clamp(options.MaxConcurrent, 1, 4));
@@ -268,6 +271,19 @@ public sealed class TranscodeQueueService(
         }
         await jobStore.UpdateAsync(job);
 
+        // 远程转码优先（仅限 MP4 固定预设）；不可用 / 失败时自动回退本地 ffmpeg。
+        if (await TryRunRemoteJobAsync(job, preset, finalPath, tempPath, mode, logPath, jobStopping))
+        {
+            return;
+        }
+        job.Status = (int)TranscodeJobStatus.Running;
+        job.Progress = 0;
+        job.SpeedText = null;
+        job.UsedHardwareAccel = false;
+        job.FallbackReason = null;
+        job.FallbackFromCommand = null;
+        job.CommandLine = null;
+
         // 时长探测（失败不阻断，仅无百分比）
         var totalSeconds = await ProbeDurationAsync(job.SourcePath, detection.FfprobePath);
 
@@ -361,6 +377,315 @@ public sealed class TranscodeQueueService(
         await jobStore.UpdateAsync(job);
         OutputCompleted?.Invoke(finalPath, outputSize);
         logger.LogInformation("转码成功：{Source} → {Output}（{DurationMs}ms）", job.SourcePath, finalPath, job.DurationMs);
+    }
+
+    // ---------- 远程转码（固定 MP4 预设） ----------
+
+    private static readonly HttpClient RemoteHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
+
+    private static readonly Regex RemoteJobPresetRegex = new(@"^mp4-(h264(-hd)?|remux)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// 按预设名匹配 Worker 固定 MP4 预设：预设名须显式包含 mp4-h264 / mp4-h264-hd / mp4-remux；容器必须是 mp4，
+    /// 禁止完整命令模式与自定义参数。返回 null 表示不走远程。
+    /// </summary>
+    private static string? ResolveRemotePreset(TranscodeJob job, TranscodePreset? preset)
+    {
+        if (preset is null || job.IsFullCommand || !string.IsNullOrWhiteSpace(job.CustomArgs))
+        {
+            return null;
+        }
+        if (!string.Equals(preset.Container?.Trim(), "mp4", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        var match = Regex.Match(preset.Name ?? string.Empty, @"mp4-(?:h264-hd|h264|remux)", RegexOptions.IgnoreCase);
+        if (!match.Success || !RemoteJobPresetRegex.IsMatch(match.Value))
+        {
+            return null;
+        }
+        if (!string.IsNullOrWhiteSpace(preset.AudioCodec) && preset.AudioCodec is not ("copy" or "aac"))
+        {
+            return null;
+        }
+        return match.Value.ToLowerInvariant();
+    }
+
+    private static HttpRequestMessage CreateRemoteRequest(string baseUrl, string token, HttpMethod method, string path, string? json = null)
+    {
+        var req = new HttpRequestMessage(method, baseUrl.TrimEnd('/') + path);
+        req.Headers.TryAddWithoutValidation("X-LWT-Internal-Secret", token);
+        req.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+        if (json is not null)
+        {
+            req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        }
+        return req;
+    }
+
+    private static async Task<JsonDocument?> SendRemoteAsync(HttpRequestMessage req, HttpCompletionOption option, CancellationToken ct, int timeoutSeconds)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        using var resp = await RemoteHttp.SendAsync(req, option, cts.Token);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return null;
+        }
+        var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+        return await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+    }
+
+    private static bool TryGetRemoteJob(JsonDocument doc, out string state, out double progress, out string speed, out string encoder, out string fallback, out string error)
+    {
+        state = string.Empty;
+        progress = 0;
+        speed = string.Empty;
+        encoder = string.Empty;
+        fallback = string.Empty;
+        error = string.Empty;
+        if (!doc.RootElement.TryGetProperty("job", out var j) || j.ValueKind != JsonValueKind.Object)
+        {
+            state = string.Empty;
+            return false;
+        }
+        state = j.TryGetProperty("state", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() ?? string.Empty : string.Empty;
+        progress = j.TryGetProperty("progress", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetDouble() : 0;
+        speed = j.TryGetProperty("speed", out var sp) && sp.ValueKind == JsonValueKind.String ? sp.GetString() ?? string.Empty : string.Empty;
+        encoder = j.TryGetProperty("encoder", out var en) && en.ValueKind == JsonValueKind.String ? en.GetString() ?? string.Empty : string.Empty;
+        fallback = j.TryGetProperty("fallbackReason", out var fb) && fb.ValueKind == JsonValueKind.String ? fb.GetString() ?? string.Empty : string.Empty;
+        error = j.TryGetProperty("error", out var er) && er.ValueKind == JsonValueKind.String ? er.GetString() ?? string.Empty : string.Empty;
+        return state.Length > 0;
+    }
+
+    private static void TryCancelRemoteJob(string baseUrl, string token, string remoteId)
+    {
+        try
+        {
+            using var req = CreateRemoteRequest(baseUrl, token, HttpMethod.Post, $"/v1/jobs/{remoteId}/cancel");
+            req.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var _ = RemoteHttp.Send(req, HttpCompletionOption.ResponseContentRead, cts.Token);
+        }
+        catch
+        {
+            // Worker 超时 TTL 会自动回收
+        }
+    }
+
+    private static void TryDeleteRemoteJob(string baseUrl, string token, string remoteId)
+    {
+        try
+        {
+            using var req = CreateRemoteRequest(baseUrl, token, HttpMethod.Delete, $"/v1/jobs/{remoteId}");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var _ = RemoteHttp.Send(req, HttpCompletionOption.ResponseContentRead, cts.Token);
+        }
+        catch
+        {
+            // Worker 超时 TTL 会自动回收
+        }
+    }
+
+    /// <summary>
+    /// 尝试通过远程 Worker 执行离线 MP4 转码。返回 true 表示任务已终态处理（成功 / 取消 / 失败已落库）；
+    /// 返回 false 表示未走远程或远程失败，调用方回退本地 ffmpeg（临时文件已清理）。
+    /// </summary>
+    private async Task<bool> TryRunRemoteJobAsync(TranscodeJob job, TranscodePreset? preset, string finalPath, string? tempPath,
+        TranscodeOutputMode mode, string logPath, CancellationToken jobStopping)
+    {
+        var remotePreset = ResolveRemotePreset(job, preset);
+        if (remotePreset is null || remoteSourceProvider is null)
+        {
+            return false;
+        }
+
+        string? remoteId = null;
+        string? workerBase = null;
+        string? token = null;
+        var log = new StringBuilder();
+        try
+        {
+            var source = await remoteSourceProvider.CreateRemoteSourceAsync(job.SourcePath, 600, jobStopping);
+            if (source is null)
+            {
+                return false;
+            }
+            workerBase = source.WorkerBaseUrl;
+            token = source.AuthToken;
+
+            var body = $"{{\"source_url\":{JsonSerializer.Serialize(source.SourceUrl)},\"preset\":{JsonSerializer.Serialize(remotePreset)},\"prefer_hw\":{(job.UseHardwareAccel ? "true" : "false")}}}";
+            using var createReq = CreateRemoteRequest(workerBase, token, HttpMethod.Post, "/v1/jobs", body);
+            using var createdDoc = await SendRemoteAsync(createReq, HttpCompletionOption.ResponseContentRead, jobStopping, 15);
+            if (createdDoc is null || !createdDoc.RootElement.TryGetProperty("job", out var jobEl)
+                || !jobEl.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String)
+            {
+                logger.LogInformation("远程转码不可用，回退本地：{Source}", job.SourcePath);
+                return false;
+            }
+            remoteId = idEl.GetString() ?? string.Empty;
+            if (remoteId.Length == 0)
+            {
+                return false;
+            }
+
+            job.CommandLine = $"remote-transcode worker={workerBase} preset={remotePreset} job={remoteId}";
+            await jobStore.UpdateAsync(job);
+
+            var lastWrite = DateTime.MinValue;
+            while (true)
+            {
+                await Task.Delay(1000, jobStopping);
+                using var pollReq = CreateRemoteRequest(workerBase, token, HttpMethod.Get, $"/v1/jobs/{remoteId}");
+                using var pollDoc = await SendRemoteAsync(pollReq, HttpCompletionOption.ResponseContentRead, jobStopping, 10);
+                if (pollDoc is null || !TryGetRemoteJob(pollDoc, out var state, out var progress, out var speed, out var encoder, out var fallback, out var error))
+                {
+                    // 轮询异常：有限次数后回退本地
+                    log.AppendLine("remote poll failed");
+                    break;
+                }
+                if (encoder.Length > 0)
+                {
+                    job.UsedHardwareAccel = encoder.Contains("mediacodec", StringComparison.OrdinalIgnoreCase);
+                }
+                if (fallback.Length > 0)
+                {
+                    job.FallbackReason = fallback;
+                }
+                if (string.Equals(state, "completed", StringComparison.OrdinalIgnoreCase))
+                {
+                    return await DownloadRemoteOutputAsync(job, workerBase, token, remoteId, finalPath, tempPath, mode, logPath, log, jobStopping);
+                }
+                if (string.Equals(state, "failed", StringComparison.OrdinalIgnoreCase))
+                {
+                    log.AppendLine($"remote failed: {error}");
+                    break;
+                }
+                if (string.Equals(state, "cancelled", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new OperationCanceledException(jobStopping);
+                }
+                if (string.Equals(state, "cancelling", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var now = DateTime.Now;
+                if ((now - lastWrite).TotalSeconds >= 2)
+                {
+                    lastWrite = now;
+                    job.Progress = Math.Clamp(progress * 100.0, 0, 99.5);
+                    job.SpeedText = string.IsNullOrEmpty(speed) ? null : speed;
+                    await jobStore.UpdateProgressAsync(job.Id, job.Progress, job.SpeedText);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (jobStopping.IsCancellationRequested)
+        {
+            if (remoteId is not null && workerBase is not null && token is not null)
+            {
+                TryCancelRemoteJob(workerBase, token, remoteId);
+            }
+            throw;
+        }
+        catch (Exception ex)
+        {
+            log.AppendLine($"remote error: {ex.Message}");
+        }
+
+        // 远程失败 → 清理远端与临时文件，回退本地
+        if (remoteId is not null && workerBase is not null && token is not null)
+        {
+            TryDeleteRemoteJob(workerBase, token, remoteId);
+        }
+        OutputPathPlanner.CleanupTemp(tempPath);
+        try
+        {
+            if (File.Exists(logPath))
+            {
+                await File.AppendAllTextAsync(logPath, log.ToString(), jobStopping);
+            }
+        }
+        catch { /* ignore */ }
+        logger.LogWarning("远程转码失败，回退本地：{Source}", job.SourcePath);
+        return false;
+    }
+
+    private async Task<bool> DownloadRemoteOutputAsync(TranscodeJob job, string workerBase, string token, string remoteId,
+        string finalPath, string? tempPath, TranscodeOutputMode mode, string logPath, StringBuilder log, CancellationToken jobStopping)
+    {
+        var targetPath = tempPath ?? finalPath;
+        try
+        {
+            using var dlReq = CreateRemoteRequest(workerBase, token, HttpMethod.Get, $"/v1/jobs/{remoteId}/download");
+            dlReq.Headers.Accept.Clear();
+            using var dlCts = CancellationTokenSource.CreateLinkedTokenSource(jobStopping);
+            dlCts.CancelAfter(TimeSpan.FromMinutes(30));
+            using var dlResp = await RemoteHttp.SendAsync(dlReq, HttpCompletionOption.ResponseHeadersRead, dlCts.Token);
+            if (!dlResp.IsSuccessStatusCode)
+            {
+                log.AppendLine($"remote download HTTP {(int)dlResp.StatusCode}");
+                throw new InvalidOperationException($"远程产物下载失败：HTTP {(int)dlResp.StatusCode}");
+            }
+            var expected = dlResp.Content.Headers.ContentLength;
+            Directory.CreateDirectory(Path.GetDirectoryName(finalPath)!);
+            await using (var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                await using var src = await dlResp.Content.ReadAsStreamAsync(dlCts.Token);
+                await src.CopyToAsync(fs, dlCts.Token);
+            }
+            var size = new FileInfo(targetPath).Length;
+            if (size <= 0 || (expected is > 0 && size != expected.Value))
+            {
+                OutputPathPlanner.CleanupTemp(targetPath);
+                throw new InvalidOperationException($"远程产物校验失败：size={size}, expected={expected}");
+            }
+            job.Progress = 100;
+            await jobStore.UpdateAsync(job);
+        }
+        catch (OperationCanceledException) when (jobStopping.IsCancellationRequested)
+        {
+            TryCancelRemoteJob(workerBase, token, remoteId);
+            OutputPathPlanner.CleanupTemp(targetPath);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (!(ex is InvalidOperationException))
+            {
+                log.AppendLine($"remote download error: {ex.Message}");
+            }
+            OutputPathPlanner.CleanupTemp(targetPath);
+            TryDeleteRemoteJob(workerBase, token, remoteId);
+            logger.LogWarning("远程产物下载/校验失败，回退本地：{Source}", job.SourcePath);
+            return false;
+        }
+
+        try
+        {
+            OutputPathPlanner.FinalizeOutput(finalPath, tempPath, job.SourcePath, mode);
+        }
+        catch (Exception ex)
+        {
+            OutputPathPlanner.CleanupTemp(tempPath);
+            TryDeleteRemoteJob(workerBase, token, remoteId);
+            await SetTerminalAsync(job, TranscodeJobStatus.Failed, ex.Message, null);
+            return true;
+        }
+
+        long outputSize = 0;
+        try { outputSize = new FileInfo(finalPath).Length; } catch { }
+        job.Status = (int)TranscodeJobStatus.Success;
+        job.Progress = 100;
+        job.SpeedText = null;
+        job.OutputSizeBytes = outputSize;
+        job.DurationMs = (long)(DateTime.Now - (job.StartTime ?? DateTime.Now)).TotalMilliseconds;
+        job.EndTime = DateTime.Now;
+        await jobStore.UpdateAsync(job);
+        OutputCompleted?.Invoke(finalPath, outputSize);
+        TryDeleteRemoteJob(workerBase, token, remoteId);
+        logger.LogInformation("远程转码成功：{Source} → {Output}（{DurationMs}ms）", job.SourcePath, finalPath, job.DurationMs);
+        return true;
     }
 
     /// <summary>

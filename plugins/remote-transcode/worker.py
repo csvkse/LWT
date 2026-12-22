@@ -1,0 +1,1321 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""LWT Remote Transcode Worker (standard library only).
+
+Standalone HTTP worker: runs inside the LWT `remote-transcode` plugin container
+AND directly in Android/Termux (`python3 worker.py --host 127.0.0.1 --port 18120 ...`).
+
+Security model:
+  * Every /v1/* request requires a constant-time verified secret header
+    (`X-LWT-Internal-Secret` or `X-RT-Token`).
+  * Source URLs must be http/https, contain no credentials, and match the
+    `--allow-host` whitelist. Loopback/link-local/metadata addresses are denied
+    unless `--allow-loopback` is explicitly given (tests/local dev only).
+  * Only fixed presets are accepted; no arbitrary ffmpeg arguments, filters,
+    protocols or file paths from clients.
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, urlsplit
+
+PROTOCOL_VERSION = 1
+MAX_BODY_BYTES = 64 * 1024
+DEFAULT_SEGMENT_SECONDS = 2
+
+# Fixed, restricted presets. Clients pass only the preset id.
+PRESETS = {
+    "remux": {
+        "mode": "hls", "video": "copy", "audio": "copy",
+        "description": "Remux H.264<=1080p + AAC without re-encoding",
+    },
+    "remux-audio": {
+        "mode": "hls", "video": "copy", "audio": "aac",
+        "audio_bitrate": "128k", "description": "Video copy, AAC audio",
+    },
+    "smooth": {
+        "mode": "hls", "video": "h264", "width": 1280, "height": 720,
+        "fps": 30, "video_bitrate": "2500k", "audio": "aac", "audio_bitrate": "128k",
+        "description": "HLS 720p/30fps H.264 + AAC",
+    },
+    "hd": {
+        "mode": "hls", "video": "h264", "width": 1920, "height": 1080,
+        "fps": 30, "video_bitrate": "5000k", "audio": "aac", "audio_bitrate": "160k",
+        "description": "HLS 1080p/30fps H.264 + AAC",
+    },
+    "mp4-h264": {
+        "mode": "mp4", "video": "h264", "width": 1280, "height": 720,
+        "fps": 30, "video_bitrate": "2500k", "audio": "aac", "audio_bitrate": "128k",
+        "description": "MP4 H.264 720p + AAC (faststart)",
+    },
+    "mp4-h264-hd": {
+        "mode": "mp4", "video": "h264", "width": 1920, "height": 1080,
+        "fps": 30, "video_bitrate": "5000k", "audio": "aac", "audio_bitrate": "160k",
+        "description": "MP4 H.264 1080p + AAC (faststart)",
+    },
+    "mp4-remux": {
+        "mode": "mp4", "video": "copy", "audio": "copy",
+        "description": "MP4 remux without re-encoding",
+    },
+}
+
+HLS_PRESETS = ("remux", "remux-audio", "smooth", "hd")
+MP4_PRESETS = ("mp4-h264", "mp4-h264-hd", "mp4-remux")
+
+SEGMENT_RE = re.compile(r"^seg_\d{5}\.ts$")
+ID_RE = re.compile(r"^[0-9a-f]{12,32}$")
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str = ""):
+        super().__init__(message or code)
+        self.status = status
+        self.code = code
+        self.message = message or code
+
+
+# --------------------------------------------------------------------------- #
+# URL / SSRF validation
+# --------------------------------------------------------------------------- #
+
+def _ip_is_forbidden(ip: str, allow_loopback: bool) -> bool:
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return True
+    if addr.is_unspecified or addr.is_multicast or addr.is_reserved:
+        return True
+    if addr.is_link_local:
+        return True
+    # IPv4 cloud metadata endpoint
+    if addr.version == 4 and str(addr) == "169.254.169.254":
+        return True
+    if allow_loopback and (addr.is_loopback or addr.is_private):
+        return False
+    if addr.is_private or addr.is_loopback:
+        return True
+    return False
+
+
+def validate_source_url(raw: str, allow_hosts, allow_loopback: bool = False) -> str:
+    """Validate and return normalized source URL. Raises ApiError(400/403)."""
+    if not isinstance(raw, str) or not raw or len(raw) > 8192:
+        raise ApiError(400, "invalid_source_url", "source_url is required")
+    if any(ord(c) < 0x20 for c in raw):
+        raise ApiError(400, "invalid_source_url", "control characters not allowed")
+    try:
+        parts = urlsplit(raw)
+    except Exception:
+        raise ApiError(400, "invalid_source_url", "unparseable URL")
+    if parts.scheme not in ("http", "https"):
+        raise ApiError(403, "source_scheme_denied", "only http/https sources are allowed")
+    if not parts.hostname or parts.username or parts.password:
+        raise ApiError(403, "source_credentials_denied", "credentials/hostless URL rejected")
+    if parts.fragment:
+        raise ApiError(400, "invalid_source_url", "fragment not allowed")
+    host = parts.hostname.lower().rstrip(".")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    host_port = "%s:%d" % (host if ":" not in host else "[%s]" % host, port)
+    allowed = set()
+    for entry in (allow_hosts or []):
+        entry = str(entry).strip().lower()
+        if entry:
+            allowed.add(entry)
+    if host_port not in allowed and host not in allowed:
+        raise ApiError(403, "source_host_denied", "source host is not in allowlist")
+    # Resolve and reject forbidden IPs (SSRF). If resolution fails, reject.
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        raise ApiError(403, "source_host_unresolvable", "source host cannot be resolved")
+    for info in infos:
+        ip = info[4][0]
+        if _ip_is_forbidden(ip, allow_loopback):
+            raise ApiError(403, "source_ip_denied", "resolved source address is not allowed")
+    return raw
+
+
+# --------------------------------------------------------------------------- #
+# FFmpeg helpers
+# --------------------------------------------------------------------------- #
+
+def _run_capture(cmd, timeout=15, env=None):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=timeout, env=env)
+        return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, "", ""
+
+
+class Capabilities:
+    """Probes ffmpeg / ffprobe / MediaCodec with real short trial encodes (cached)."""
+
+    def __init__(self, ffmpeg_bin: str, ffprobe_bin: str, work_dir: str, ttl: float = 300.0):
+        self.ffmpeg_bin = ffmpeg_bin
+        self.ffprobe_bin = ffprobe_bin
+        self.work_dir = work_dir
+        self.ttl = ttl
+        self._lock = threading.Lock()
+        self._cached = None
+        self._cached_at = 0.0
+
+    def _probe_uncached(self) -> dict:
+        caps = {
+            "protocolVersion": PROTOCOL_VERSION,
+            "ffmpeg": {"available": False, "version": "", "path": self.ffmpeg_bin},
+            "ffprobe": {"available": False},
+            "encoders": {"h264": [], "hevc": [], "audio": []},
+            "hwaccels": [],
+            "mediaCodec": {"requested": False, "available": False, "encoders": {}, "fallback": "libx264", "reason": ""},
+            "hardware": {"backend": "none", "encoder": "", "device": "", "available": False, "fallback": "libx264", "reason": ""},
+            "presets": sorted(PRESETS.keys()),
+            "hlsPresets": list(HLS_PRESETS),
+            "mp4Presets": list(MP4_PRESETS),
+        }
+        rc, out, err = _run_capture([self.ffmpeg_bin, "-hide_banner", "-version"], timeout=5)
+        if rc != 0:
+            caps["ffmpeg"]["reason"] = "ffmpeg not executable"
+            return caps
+        caps["ffmpeg"]["available"] = True
+        first = (out or err).splitlines()[0] if (out or err) else ""
+        caps["ffmpeg"]["version"] = first.strip()
+        rc, out, _ = _run_capture([self.ffmpeg_bin, "-hide_banner", "-encoders"], timeout=8)
+        enc_video, enc_audio = [], []
+        hw_suffixes = ("_mediacodec", "_vaapi", "_qsv", "_nvenc")
+        for line in out.splitlines():
+            m = re.match(r"^\s*[VAS][.F][.S][.X][.B][.D]\s+(\S+)", line)
+            if m:
+                name = m.group(1)
+                if any(name.endswith(sfx) for sfx in hw_suffixes) or name.startswith("libx26") or name in ("h264", "hevc", "mpeg4", "vp9", "av1"):
+                    enc_video.append(name)
+                elif name in ("aac", "aac_at", "libfdk_aac", "mp3", "libopus"):
+                    enc_audio.append(name)
+        caps["encoders"]["h264"] = [e for e in enc_video if "264" in e]
+        caps["encoders"]["hevc"] = [e for e in enc_video if "265" in e or "hevc" in e]
+        caps["encoders"]["audio"] = enc_audio
+        rc, out, _ = _run_capture([self.ffmpeg_bin, "-hide_banner", "-hwaccels"], timeout=5)
+        if rc == 0:
+            caps["hwaccels"] = [x.strip() for x in out.splitlines()[1:] if x.strip()]
+        # Audio encoder lib: prefer native aac, then libfdk_aac
+        audio_enc = "aac" if "aac" in enc_audio else (enc_audio[0] if enc_audio else "aac")
+        caps["audioEncoder"] = audio_enc
+        trial_dir = os.path.join(self.work_dir, "_probe")
+        os.makedirs(trial_dir, exist_ok=True)
+        # 1. MediaCodec real trial encode (Android/Termux fast path)
+        if "h264_mediacodec" in enc_video:
+            caps["mediaCodec"]["requested"] = True
+            out_file = os.path.join(trial_dir, "mc_%s.mp4" % uuid.uuid4().hex[:8])
+            cmd = [self.ffmpeg_bin, "-hide_banner", "-y", "-f", "lavfi",
+                   "-i", "testsrc2=size=640x360:rate=30:duration=1",
+                   "-c:v", "h264_mediacodec", "-b:v", "1500k", "-g", "30", "-pix_fmt", "yuv420p",
+                   "-an", "-movflags", "+faststart", out_file]
+            rc, _, err = _run_capture(cmd, timeout=20)
+            ok = rc == 0 and os.path.isfile(out_file) and os.path.getsize(out_file) > 0
+            try:
+                os.remove(out_file)
+            except OSError:
+                pass
+            caps["mediaCodec"]["available"] = ok
+            caps["mediaCodec"]["encoders"] = {"h264": "h264_mediacodec" if ok else ""}
+            if ok:
+                caps["hardware"] = {"backend": "mediacodec", "encoder": "h264_mediacodec", "device": "", "available": True, "fallback": "libx264", "reason": ""}
+            else:
+                caps["mediaCodec"]["reason"] = "trial encode failed"
+        else:
+            caps["mediaCodec"]["reason"] = "h264_mediacodec not compiled in"
+        # 2. Linux GPU hardware encoders (nvenc -> vaapi -> qsv) if MediaCodec not active
+        if not caps["hardware"]["available"]:
+            vaapi_dev = os.environ.get("RT_VAAPI_DEVICE", "/dev/dri/renderD128")
+            candidates = []
+            if "h264_nvenc" in enc_video:
+                candidates.append(("nvenc", "h264_nvenc", "", [
+                    self.ffmpeg_bin, "-hide_banner", "-y", "-f", "lavfi",
+                    "-i", "testsrc2=size=640x360:rate=30:duration=1",
+                    "-c:v", "h264_nvenc", "-b:v", "1500k", "-pix_fmt", "yuv420p", "-an", "-f", "mp4",
+                ]))
+            if "h264_vaapi" in enc_video and os.path.exists(vaapi_dev):
+                candidates.append(("vaapi", "h264_vaapi", vaapi_dev, [
+                    self.ffmpeg_bin, "-hide_banner", "-y", "-vaapi_device", vaapi_dev, "-f", "lavfi",
+                    "-i", "testsrc2=size=640x360:rate=30:duration=1",
+                    "-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-b:v", "1500k", "-an", "-f", "mp4",
+                ]))
+            if "h264_qsv" in enc_video and os.path.exists(vaapi_dev):
+                candidates.append(("qsv", "h264_qsv", vaapi_dev, [
+                    self.ffmpeg_bin, "-hide_banner", "-y", "-f", "lavfi",
+                    "-i", "testsrc2=size=640x360:rate=30:duration=1",
+                    "-c:v", "h264_qsv", "-b:v", "1500k", "-pix_fmt", "nv12", "-an", "-f", "mp4",
+                ]))
+            reasons = []
+            for backend, enc_name, dev_path, base_cmd in candidates:
+                out_file = os.path.join(trial_dir, "hw_%s_%s.mp4" % (backend, uuid.uuid4().hex[:8]))
+                rc, _, _ = _run_capture(base_cmd + [out_file], timeout=15)
+                ok = rc == 0 and os.path.isfile(out_file) and os.path.getsize(out_file) > 0
+                try:
+                    os.remove(out_file)
+                except OSError:
+                    pass
+                if ok:
+                    caps["hardware"] = {"backend": backend, "encoder": enc_name, "device": dev_path, "available": True, "fallback": "libx264", "reason": ""}
+                    break
+                reasons.append("%s trial encode failed" % enc_name)
+            if not caps["hardware"]["available"]:
+                caps["hardware"]["reason"] = "; ".join(reasons) if reasons else "no usable hardware encoder detected"
+        rc, _, _ = _run_capture([self.ffprobe_bin, "-version"], timeout=5)
+        caps["ffprobe"]["available"] = rc == 0
+        return caps
+
+    def get(self, refresh: bool = False) -> dict:
+        with self._lock:
+            now = time.time()
+            if not refresh and self._cached is not None and now - self._cached_at < self.ttl:
+                return self._cached
+            self._cached = self._probe_uncached()
+            self._cached_at = time.time()
+            return self._cached
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _kill_process_group(proc, grace=1.5):
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            return
+    deadline = time.time() + grace
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=1)
+    except Exception:
+        pass
+
+
+def _spawn(cmd, cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=None):
+    return subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL,
+                            stdout=stdout, stderr=stderr,
+                            start_new_session=True, env=env)
+
+
+# --------------------------------------------------------------------------- #
+# Session / Job managers
+# --------------------------------------------------------------------------- #
+
+class HlsSession:
+    def __init__(self, sid, directory, source_url, preset, start, segment_seconds):
+        self.id = sid
+        self.dir = directory
+        self.source_url = source_url
+        self.preset = preset
+        self.start = start
+        self.segment_seconds = segment_seconds
+        self.proc = None
+        self.encoder = ""
+        self.fallback_reason = ""
+        self.created_at = time.time()
+        self.last_access = time.time()
+        self.finished = False
+        self.returncode = None
+        self.error = ""
+        self._lock = threading.Lock()
+
+
+class Job:
+    def __init__(self, jid, directory, source_url, preset):
+        self.id = jid
+        self.dir = directory
+        self.source_url = source_url
+        self.preset = preset
+        self.output_name = "output.mp4" if PRESETS[preset]["video"] != "copy" or preset == "mp4-remux" else "output.mp4"
+        self.proc = None
+        self.state = "queued"
+        self.progress = 0.0
+        self.out_time_ms = 0
+        self.duration_ms = 0
+        self.speed = ""
+        self.encoder = ""
+        self.fallback_reason = ""
+        self.error = ""
+        self.created_at = time.time()
+        self.started_at = 0.0
+        self.finished_at = 0.0
+        self.size = 0
+        self._lock = threading.Lock()
+
+    def snapshot(self):
+        with self._lock:
+            elapsed = 0.0
+            if self.started_at:
+                elapsed = (self.finished_at or time.time()) - self.started_at
+            return {
+                "id": self.id, "state": self.state,
+                "preset": self.preset, "encoder": self.encoder,
+                "fallbackReason": self.fallback_reason,
+                "progress": round(self.progress, 4),
+                "outTimeMs": self.out_time_ms,
+                "durationMs": self.duration_ms,
+                "speed": self.speed,
+                "processedBytes": self.size,
+                "elapsedSeconds": round(elapsed, 3),
+                "error": self.error,
+                "createdAt": self.created_at,
+                "downloadUrl": "/v1/jobs/%s/download" % self.id if self.state == "completed" else None,
+            }
+
+
+class Manager:
+    def __init__(self, opts):
+        self.opts = opts
+        self.work_dir = os.path.abspath(opts.work_dir)
+        os.makedirs(os.path.join(self.work_dir, "hls"), exist_ok=True)
+        os.makedirs(os.path.join(self.work_dir, "jobs"), exist_ok=True)
+        self.caps = Capabilities(opts.ffmpeg_bin, opts.ffprobe_bin, self.work_dir)
+        self._lock = threading.RLock()
+        self.sessions = {}
+        self.jobs = {}
+        self._stop = threading.Event()
+        self._janitor = threading.Thread(target=self._janitor_loop, daemon=True)
+        self._janitor.start()
+
+    # ---------------- URL validation ----------------
+    def validate_url(self, raw):
+        return validate_source_url(raw, self.opts.allow_hosts, self.opts.allow_loopback)
+
+    def encode_plan(self, preset, allow_transcode=True, prefer_hw=True):
+        """Return (video_encoder, audio_encoder, params, used_hw, fallback_reason)."""
+        p = PRESETS[preset]
+        caps = self.caps.get()
+        if p["video"] == "copy":
+            return "copy", ("copy" if p["audio"] == "copy" else self._audio_enc(caps)), "copy", False, ""
+        if not allow_transcode:
+            raise ApiError(403, "transcode_disabled", "transcode not allowed for this request")
+        hw = caps.get("hardware") or {}
+        if hw.get("available") and hw.get("encoder") and prefer_hw:
+            return hw["encoder"], self._audio_enc(caps), "hw", True, ""
+        if caps["mediaCodec"]["available"] and prefer_hw:
+            # Android MediaCodec parameters: bitrate based, explicit GOP; no CRF/preset.
+            return "h264_mediacodec", self._audio_enc(caps), "hw", True, ""
+        return "libx264", self._audio_enc(caps), "sw", False, (
+            hw.get("reason") or caps["mediaCodec"].get("reason") or "hardware encoder unavailable")
+
+    def _audio_enc(self, caps):
+        return caps.get("audioEncoder") or "aac"
+
+    # ---------------- HLS ----------------
+    def create_hls(self, body):
+        url = self.validate_url(body.get("source_url"))
+        start = body.get("start", 0)
+        try:
+            start = float(start)
+        except (TypeError, ValueError):
+            raise ApiError(400, "invalid_start", "start must be a number")
+        if start < 0 or start > 24 * 3600:
+            raise ApiError(400, "invalid_start", "start out of range")
+        preset = body.get("preset") or "remux"
+        if preset not in PRSETS_OK:
+            raise ApiError(400, "invalid_preset", "unknown preset")
+        p = PRESETS[preset]
+        if p["mode"] != "hls":
+            raise ApiError(400, "invalid_preset", "preset is not an HLS preset")
+        allow_remux = bool(body.get("allow_remux", True))
+        allow_transcode = bool(body.get("allow_transcode", True))
+        if p["video"] == "copy" and not allow_remux:
+            raise ApiError(403, "remux_disabled", "remux not allowed for this request")
+        replace = body.get("replace")
+        segment_seconds = int(body.get("segment_seconds", DEFAULT_SEGMENT_SECONDS))
+        if segment_seconds not in (2, 4, 6):
+            raise ApiError(400, "invalid_segment_seconds", "segment_seconds must be 2, 4 or 6")
+        if replace:
+            try:
+                self.delete_hls(replace)
+            except ApiError as e:
+                if e.status != 404:
+                    raise
+        # Single playback priority: cancel any existing session.
+        self._cancel_all_hls()
+        sid = uuid.uuid4().hex[:16]
+        directory = os.path.join(self.work_dir, "hls", sid)
+        os.makedirs(directory, exist_ok=True)
+        sess = HlsSession(sid, directory, url, preset, start, segment_seconds)
+        prefer_hw = bool(body.get("prefer_hw", True))
+        plan_v, plan_a, kind, used_hw, fb_reason = self.encode_plan(preset, allow_transcode, prefer_hw)
+        with self._lock:
+            self.sessions[sid] = sess
+        self._start_hls(sess, plan_v, plan_a, kind)
+        sess.last_access = time.time()
+        return self._hls_snapshot(sess)
+
+    def _hls_cmd(self, sess, video_enc, audio_enc):
+        p = PRESETS[sess.preset]
+        o = self.opts
+        cmd = [o.ffmpeg_bin, "-hide_banner", "-y", "-nostdin", "-loglevel", "error"]
+        # HTTP input hardening: no redirects/protocol explosion, timeouts
+        cmd += ["-rw_timeout", "%d" % (o.io_timeout_seconds * 1000)]
+        if o.source_header:
+            # optional extra header for platform resource ticket (never logged)
+            cmd += ["-headers", o.source_header]
+        if video_enc == "h264_vaapi":
+            vaapi_dev = (self.caps.get().get("hardware") or {}).get("device") or os.environ.get("RT_VAAPI_DEVICE", "/dev/dri/renderD128")
+            cmd += ["-vaapi_device", vaapi_dev]
+        if sess.start > 0:
+            cmd += ["-noaccurate_seek", "-ss", ("%.3f" % sess.start)]
+        cmd += ["-i", sess.source_url]
+        if video_enc == "copy":
+            cmd += ["-c:v", "copy"]
+        else:
+            cmd += ["-c:v", video_enc]
+            fps = p.get("fps", 30)
+            vf_parts = []
+            if p.get("width"):
+                vf_parts.append("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2" % (p["width"], p["height"]))
+            if video_enc == "libx264":
+                cmd += ["-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p"]
+            elif video_enc == "h264_vaapi":
+                cmd += ["-b:v", p.get("video_bitrate", "2500k")]
+                vf_parts.append("format=nv12,hwupload")
+            else:  # h264_mediacodec / h264_nvenc / h264_qsv
+                cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-pix_fmt", "yuv420p"]
+            if vf_parts:
+                cmd += ["-vf", ",".join(vf_parts)]
+            if p.get("width"):
+                cmd += ["-r", str(fps)]
+            cmd += ["-g", str(int(fps * sess.segment_seconds)),
+                    "-keyint_min", str(int(fps * sess.segment_seconds)),
+                    "-sc_threshold", "0",
+                    "-force_key_frames", "expr:gte(t,n_forced*%d)" % sess.segment_seconds]
+        if audio_enc == "copy":
+            cmd += ["-c:a", "copy"]
+        else:
+            cmd += ["-c:a", audio_enc, "-b:a", p.get("audio_bitrate", "128k")] if audio_enc != "aac" else \
+                   ["-c:a", "aac", "-b:a", p.get("audio_bitrate", "128k")]
+        cmd += [
+            "-f", "hls",
+            "-hls_time", str(sess.segment_seconds),
+            "-hls_list_size", "0",
+            "-hls_flags", "independent_segments+temp_file",
+            "-hls_segment_type", "mpegts",
+            "-hls_segment_filename", os.path.join(sess.dir, "seg_%05d.ts"),
+            "-hls_base_url", "segments/",
+            os.path.join(sess.dir, "index.m3u8"),
+        ]
+        return cmd
+
+    def _start_hls(self, sess, video_enc, audio_enc, kind):
+        cmd = self._hls_cmd(sess, video_enc, audio_enc)
+        sess.encoder = video_enc
+        try:
+            sess.proc = _spawn(cmd, sess.dir, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            sess.finished = True
+            sess.error = "spawn_failed: %s" % e
+            return
+        sess._cmd = cmd
+        sess._audio_enc = audio_enc
+        sess._kind = kind
+        sess._vid_enc = video_enc
+        t = threading.Thread(target=self._watch_hls, args=(sess,), daemon=True)
+        t.start()
+
+    def _first_segment_ready(self, sess):
+        try:
+            if os.path.isfile(os.path.join(sess.dir, "index.m3u8")):
+                with open(os.path.join(sess.dir, "index.m3u8"), "r", encoding="utf-8", errors="ignore") as f:
+                    txt = f.read()
+                if ".ts" in txt:
+                    for name in os.listdir(sess.dir):
+                        if SEGMENT_RE.match(name) and os.path.getsize(os.path.join(sess.dir, name)) > 0:
+                            return True
+        except OSError:
+            return False
+        return False
+
+    def _watch_hls(self, sess):
+        # Wait a short window for first segment; if MediaCodec fails early, fall back to x264.
+        deadline = time.time() + self.opts.first_segment_timeout
+        while time.time() < deadline:
+            if sess.proc.poll() is not None:
+                break
+            if self._first_segment_ready(sess):
+                break
+            if self._stop.is_set():
+                break
+            time.sleep(0.1)
+        if self._stop.is_set():
+            _kill_process_group(sess.proc)
+            sess.finished = True
+            return
+        if not self._first_segment_ready(sess) and sess._vid_enc == "h264_mediacodec" and sess.proc.poll() is not None:
+            # Hardware encoder failed before first segment: retry with libx264
+            _kill_process_group(sess.proc)
+            self._clean_dir(sess.dir)
+            os.makedirs(sess.dir, exist_ok=True)
+            sess.fallback_reason = "mediacodec_failed_fallback_x264"
+            sess.encoder = "libx264"
+            cmd = self._hls_cmd(sess, "libx264", sess._audio_enc)
+            try:
+                sess.proc = _spawn(cmd, sess.dir, stderr=subprocess.DEVNULL)
+            except OSError as e:
+                sess.finished = True
+                sess.error = "spawn_failed: %s" % e
+                return
+            sess._cmd = cmd
+            sess._vid_enc = "libx264"
+            deadline = time.time() + self.opts.first_segment_timeout
+            while time.time() < deadline:
+                if sess.proc.poll() is not None:
+                    break
+                if self._first_segment_ready(sess):
+                    break
+                time.sleep(0.1)
+        if sess.proc is not None:
+            sess.returncode = sess.proc.wait()
+        sess.finished = True
+        with sess._lock:
+            if not self._first_segment_ready(sess) and not sess.error:
+                if sess.returncode not in (0, None):
+                    sess.error = "ffmpeg_exit_%s" % sess.returncode
+                else:
+                    sess.error = "no_segments"
+
+    def _hls_snapshot(self, sess):
+        ready = self._first_segment_ready(sess)
+        state = "ready" if ready else ("failed" if (sess.finished and not ready) else "preparing")
+        return {
+            "id": sess.id,
+            "state": state,
+            "preset": sess.preset,
+            "start": sess.start,
+            "segmentSeconds": sess.segment_seconds,
+            "encoder": sess.encoder,
+            "fallbackReason": sess.fallback_reason,
+            "playlistUrl": "/v1/hls/sessions/%s/playlist.m3u8" % sess.id,
+            "error": sess.error,
+            "expiresInSeconds": self.opts.hls_idle_ttl,
+        }
+
+    def get_hls(self, sid, touch=True):
+        with self._lock:
+            sess = self.sessions.get(sid)
+        if not sess:
+            raise ApiError(404, "session_not_found", "session not found")
+        if touch:
+            sess.last_access = time.time()
+        return self._hls_snapshot(sess)
+
+    def list_hls(self):
+        with self._lock:
+            return [self._hls_snapshot(s) for s in self.sessions.values()]
+
+    def hls_file(self, sid, name):
+        if not ID_RE.match(sid):
+            raise ApiError(400, "invalid_session_id", "invalid session id")
+        with self._lock:
+            sess = self.sessions.get(sid)
+        if not sess:
+            raise ApiError(404, "session_not_found", "session not found")
+        sess.last_access = time.time()
+        if name == "index.m3u8":
+            path = os.path.join(sess.dir, "index.m3u8")
+            if not os.path.isfile(path):
+                raise ApiError(404, "playlist_not_ready", "playlist not ready")
+            data = open(path, "rb").read()
+            return "application/vnd.apple.mpegurl", data
+        if not SEGMENT_RE.match(name):
+            raise ApiError(400, "invalid_segment", "invalid segment name")
+        path = os.path.join(sess.dir, name)
+        if not os.path.isfile(path):
+            raise ApiError(404, "segment_not_found", "segment not found")
+        with open(path, "rb") as f:
+            return "video/mp2t", f.read()
+
+    def delete_hls(self, sid):
+        if not ID_RE.match(str(sid or "")):
+            raise ApiError(400, "invalid_session_id", "invalid session id")
+        with self._lock:
+            sess = self.sessions.pop(sid, None)
+        if not sess:
+            raise ApiError(404, "session_not_found", "session not found")
+        self._terminate_session(sess)
+        return {"ok": True, "id": sid}
+
+    def _terminate_session(self, sess):
+        _kill_process_group(sess.proc)
+        sess.finished = True
+        self._clean_dir(sess.dir)
+
+    def _cancel_all_hls(self):
+        with self._lock:
+            items = list(self.sessions.values())
+            self.sessions.clear()
+        for s in items:
+            self._terminate_session(s)
+
+    # ---------------- MP4 jobs ----------------
+    def create_job(self, body):
+        url = self.validate_url(body.get("source_url"))
+        preset = body.get("preset") or "mp4-h264"
+        if preset not in PRSETS_OK or PRESETS[preset]["mode"] != "mp4":
+            raise ApiError(400, "invalid_preset", "unknown or non-MP4 preset")
+        running = [j for j in self.jobs.values() if j.state in ("queued", "running")]
+        if len(running) >= self.opts.max_jobs:
+            raise ApiError(429, "queue_full", "too many active jobs")
+        jid = uuid.uuid4().hex[:16]
+        directory = os.path.join(self.work_dir, "jobs", jid)
+        os.makedirs(directory, exist_ok=True)
+        job = Job(jid, directory, url, preset)
+        job._allow_hw = bool(body.get("prefer_hw", True))
+        with self._lock:
+            self.jobs[jid] = job
+        threading.Thread(target=self._run_job, args=(job,), daemon=True).start()
+        return job.snapshot()
+
+    def _job_cmd(self, job, video_enc, audio_enc, out_path):
+        p = PRESETS[job.preset]
+        o = self.opts
+        cmd = [o.ffmpeg_bin, "-hide_banner", "-y", "-nostdin", "-loglevel", "error",
+               "-rw_timeout", "%d" % (o.io_timeout_seconds * 1000)]
+        if o.source_header:
+            cmd += ["-headers", o.source_header]
+        cmd += ["-i", job.source_url]
+        if video_enc == "copy":
+            cmd += ["-c:v", "copy"]
+        else:
+            if video_enc == "h264_vaapi":
+                vaapi_dev = (self.caps.get().get("hardware") or {}).get("device") or os.environ.get("RT_VAAPI_DEVICE", "/dev/dri/renderD128")
+                idx_i = cmd.index("-i")
+                cmd[idx_i:idx_i] = ["-vaapi_device", vaapi_dev]
+            cmd += ["-c:v", video_enc]
+            fps = p.get("fps", 30)
+            vf_parts = []
+            if p.get("width"):
+                vf_parts.append("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2" % (p["width"], p["height"]))
+            if video_enc == "libx264":
+                cmd += ["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
+            elif video_enc == "h264_vaapi":
+                cmd += ["-b:v", p.get("video_bitrate", "2500k")]
+                vf_parts.append("format=nv12,hwupload")
+            else:
+                cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-pix_fmt", "yuv420p"]
+            if vf_parts:
+                cmd += ["-vf", ",".join(vf_parts)]
+            if p.get("width"):
+                cmd += ["-r", str(fps)]
+            cmd += ["-g", str(int(fps * 2))]
+        if audio_enc == "copy":
+            cmd += ["-c:a", "copy"]
+        else:
+            cmd += ["-c:a", "aac", "-b:a", p.get("audio_bitrate", "128k")]
+        cmd += ["-progress", "pipe:1", "-nostats", "-movflags", "+faststart", "-f", "mp4", out_path]
+        return cmd
+
+    def _run_job(self, job):
+        with job._lock:
+            job.state = "running"
+            job.started_at = time.time()
+        p = PRESETS[job.preset]
+        caps = self.caps.get()
+        if p["video"] == "copy":
+            v_enc, a_enc = "copy", ("copy" if p["audio"] == "copy" else self._audio_enc(caps))
+        else:
+            hw = caps.get("hardware") or {}
+            if hw.get("available") and hw.get("encoder") and job._allow_hw:
+                v_enc, a_enc = hw["encoder"], self._audio_enc(caps)
+            elif caps["mediaCodec"]["available"] and job._allow_hw:
+                v_enc, a_enc = "h264_mediacodec", self._audio_enc(caps)
+            else:
+                v_enc, a_enc = "libx264", self._audio_enc(caps)
+                job.fallback_reason = hw.get("reason") or caps["mediaCodec"].get("reason") or ""
+        job.encoder = v_enc
+        tmp_out = os.path.join(job.dir, "output.tmp.mp4")
+        final_out = os.path.join(job.dir, "output.mp4")
+        try:
+            self._exec_job(job, v_enc, a_enc, tmp_out, final_out)
+        except Exception as e:  # pragma: no cover - defensive
+            with job._lock:
+                job.state = "failed"
+                job.error = "internal_error: %s" % e
+                job.finished_at = time.time()
+
+    def _exec_job(self, job, v_enc, a_enc, tmp_out, final_out):
+        with job._lock:
+            if job.state == "cancelling":
+                job.state = "cancelled"
+                job.finished_at = time.time()
+                self._clean_dir(job.dir)
+                return
+        cmd = self._job_cmd(job, v_enc, a_enc, tmp_out)
+        try:
+            proc = _spawn(cmd, job.dir, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            with job._lock:
+                job.state = "failed"
+                job.error = "spawn_failed"
+                job.finished_at = time.time()
+            return
+        job.proc = proc
+        with job._lock:
+            if job.state == "cancelling":
+                _kill_process_group(proc)
+        duration_ms = self._probe_duration_ms(job.source_url) if self.opts.ffprobe_bin else 0
+        with job._lock:
+            job.duration_ms = duration_ms
+        last_flush = 0.0
+        for raw in proc.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k == "out_time_ms" or k == "out_time_us":
+                try:
+                    us = int(v)
+                except ValueError:
+                    continue
+                with job._lock:
+                    job.out_time_ms = us // 1000
+                    if job.duration_ms > 0:
+                        job.progress = max(0.0, min(1.0, (us / 1000.0) / job.duration_ms))
+            elif k == "speed":
+                with job._lock:
+                    job.speed = v.strip()
+            elif k == "progress" and v.strip() == "end":
+                with job._lock:
+                    job.progress = 1.0
+            now = time.time()
+            if now - last_flush > 0.2:
+                last_flush = now
+                try:
+                    with job._lock:
+                        job.size = os.path.getsize(tmp_out) if os.path.isfile(tmp_out) else 0
+                except OSError:
+                    pass
+            if job.state == "cancelling":
+                _kill_process_group(proc)
+                break
+        rc = proc.wait()
+        # Hardware encode failure -> automatic software fallback (only if not cancelled)
+        if rc != 0 and v_enc not in ("copy", "libx264") and job.state != "cancelling":
+            with job._lock:
+                if job.state == "cancelling":
+                    job.state = "cancelled"
+                    job.finished_at = time.time()
+                    self._clean_dir(job.dir)
+                    return
+            try:
+                os.remove(tmp_out)
+            except OSError:
+                pass
+            with job._lock:
+                job.fallback_reason = "mediacodec_failed_fallback_x264"
+                job.encoder = "libx264"
+                job.progress = 0.0
+                job.out_time_ms = 0
+            proc2 = _spawn(self._job_cmd(job, "libx264", a_enc, tmp_out), job.dir,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            job.proc = proc2
+            for raw in proc2.stdout:
+                line = raw.decode("utf-8", "replace").strip()
+                if "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k in ("out_time_ms", "out_time_us"):
+                    try:
+                        us = int(v)
+                    except ValueError:
+                        continue
+                    with job._lock:
+                        job.out_time_ms = us // 1000
+                        if job.duration_ms > 0:
+                            job.progress = max(0.0, min(1.0, (us / 1000.0) / job.duration_ms))
+                elif k == "speed":
+                    with job._lock:
+                        job.speed = v.strip()
+                elif k == "progress" and v.strip() == "end":
+                    with job._lock:
+                        job.progress = 1.0
+                if job.state == "cancelling":
+                    _kill_process_group(proc2)
+                    break
+            rc = proc2.wait()
+        with job._lock:
+            if job.state == "cancelling":
+                job.state = "cancelled"
+                job.finished_at = time.time()
+                self._clean_dir(job.dir)
+                return
+            if rc == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 0:
+                os.replace(tmp_out, final_out)
+                job.state = "completed"
+                job.progress = 1.0
+                job.size = os.path.getsize(final_out)
+                job.finished_at = time.time()
+            else:
+                job.state = "failed"
+                job.error = "ffmpeg_exit_%s" % rc
+                job.finished_at = time.time()
+
+    def _probe_duration_ms(self, url):
+        try:
+            cmd = [self.opts.ffprobe_bin, "-v", "error", "-show_entries", "format=duration",
+                   "-of", "default=nw=1:nk=1"]
+            if self.opts.source_header:
+                cmd += ["-headers", self.opts.source_header]
+            cmd += [url]
+            rc, out, _ = _run_capture(cmd, timeout=min(8, self.opts.io_timeout_seconds))
+            if rc == 0 and out.strip():
+                return int(float(out.strip().splitlines()[0]) * 1000)
+        except Exception:
+            pass
+        return 0
+
+    def get_job(self, jid):
+        job = self._require_job(jid)
+        return job.snapshot()
+
+    def list_jobs(self):
+        with self._lock:
+            return [j.snapshot() for j in self.jobs.values()]
+
+    def _require_job(self, jid):
+        if not ID_RE.match(str(jid or "")):
+            raise ApiError(400, "invalid_job_id", "invalid job id")
+        with self._lock:
+            job = self.jobs.get(jid)
+        if not job:
+            raise ApiError(404, "job_not_found", "job not found")
+        return job
+
+    def cancel_job(self, jid):
+        job = self._require_job(jid)
+        with job._lock:
+            if job.state in ("queued", "running"):
+                job.state = "cancelling"
+                proc = job.proc
+            else:
+                proc = None
+        if proc is not None:
+            _kill_process_group(proc)
+        return job.snapshot()
+
+    def delete_job(self, jid):
+        job = self._require_job(jid)
+        if job.state in ("queued", "running", "cancelling"):
+            self.cancel_job(jid)
+        with self._lock:
+            self.jobs.pop(jid, None)
+        _kill_process_group(job.proc)
+        self._clean_dir(job.dir)
+        return {"ok": True, "id": jid}
+
+    def job_output_path(self, jid):
+        job = self._require_job(jid)
+        path = os.path.join(job.dir, "output.mp4")
+        if job.state != "completed" or not os.path.isfile(path):
+            raise ApiError(409, "job_not_ready", "job output not ready")
+        return job, path
+
+    # ---------------- cleanup ----------------
+    def _clean_dir(self, path):
+        try:
+            shutil.rmtree(path, ignore_errors=True)
+        except Exception:
+            pass
+
+    def _janitor_loop(self):
+        while not self._stop.wait(1.0):
+            try:
+                self.cleanup_once()
+            except Exception:
+                pass
+
+    def cleanup_once(self):
+        now = time.time()
+        self._expire_sessions(now)
+        self._expire_jobs(now)
+
+    def _expire_sessions(self, now):
+        expired = []
+        with self._lock:
+            for sid, sess in list(self.sessions.items()):
+                if now - sess.last_access > self.opts.hls_idle_ttl:
+                    expired.append(self.sessions.pop(sid))
+        for sess in expired:
+            self._terminate_session(sess)
+        # Remove orphan directories from previous crashes
+        hls_root = os.path.join(self.work_dir, "hls")
+        if os.path.isdir(hls_root):
+            for name in os.listdir(hls_root):
+                if not ID_RE.match(name):
+                    continue
+                with self._lock:
+                    active = name in self.sessions
+                if active:
+                    continue
+                full = os.path.join(hls_root, name)
+                try:
+                    if now - os.path.getmtime(full) > self.opts.hls_idle_ttl:
+                        self._clean_dir(full)
+                except OSError:
+                    pass
+
+    def _expire_jobs(self, now):
+        expired = []
+        with self._lock:
+            for jid, job in list(self.jobs.items()):
+                done = job.state in ("completed", "failed", "cancelled")
+                ref = job.finished_at or job.created_at
+                if done and now - ref > self.opts.job_ttl:
+                    expired.append((jid, self.jobs.pop(jid)))
+        for _, job in expired:
+            self._clean_dir(job.dir)
+
+    def shutdown(self):
+        self._stop.set()
+        self._cancel_all_hls()
+        with self._lock:
+            jobs = list(self.jobs.values())
+        for j in jobs:
+            _kill_process_group(j.proc)
+
+
+PRSETS_OK = set(PRESETS.keys())
+
+
+# --------------------------------------------------------------------------- #
+# HTTP server
+# --------------------------------------------------------------------------- #
+
+def _extract_secret(handler):
+    got = handler.headers.get("X-LWT-Internal-Secret") or ""
+    if not got:
+        auth = handler.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            got = auth[7:].strip()
+    if not got:
+        got = handler.headers.get("X-RT-Token") or ""
+    return got
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "LWT-RemoteTranscode/1.0"
+    protocol_version = "HTTP/1.1"
+    manager: Manager = None  # type: ignore
+
+    def log_message(self, fmt, *args):  # silence default logging (no URLs/tokens)
+        pass
+
+    def _send_json(self, status, obj):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _send_bytes(self, status, ctype, data, cache=False):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=30" if cache else "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _authorized(self):
+        secret = self.manager.opts.secret
+        if not secret:
+            return False
+        got = _extract_secret(self)
+        if not got:
+            return False
+        return hmac.compare_digest(got.encode("utf-8"), secret.encode("utf-8"))
+
+    def _read_body(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ApiError(400, "invalid_content_length", "invalid content-length")
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise ApiError(413, "body_too_large", "request body too large")
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8") or "{}")
+        except Exception:
+            raise ApiError(400, "invalid_json", "invalid JSON body")
+        if not isinstance(body, dict):
+            raise ApiError(400, "invalid_json", "JSON object expected")
+        return body
+
+    def _dispatch(self, method):
+        path = urlsplit(self.path).path
+        # Strip optional plugin mount prefix
+        for prefix in ("/plugins/remote-transcode",):
+            if path.startswith(prefix):
+                path = path[len(prefix):] or "/"
+        if path == "/health" and method == "GET":
+            caps = self.manager.caps.get()
+            return self._send_json(200, {
+                "ok": True, "service": "remote-transcode",
+                "protocolVersion": PROTOCOL_VERSION,
+                "ffmpegAvailable": caps["ffmpeg"]["available"],
+                "mediaCodecAvailable": caps["mediaCodec"]["available"],
+            })
+        if not path.startswith("/v1"):
+            raise ApiError(404, "not_found", "not found")
+        if not self._authorized():
+            self.send_response(401)
+            body = json.dumps({"ok": False, "error": "unauthorized"}).encode()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("WWW-Authenticate", "Bearer")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        m = self.manager
+        if path == "/v1/capabilities" and method == "GET":
+            return self._send_json(200, {"ok": True, **m.caps.get()})
+        if path == "/v1/capabilities/refresh" and method == "POST":
+            return self._send_json(200, {"ok": True, **m.caps.get(refresh=True)})
+        if path == "/v1/hls/sessions" and method == "GET":
+            return self._send_json(200, {"ok": True, "sessions": m.list_hls()})
+        if path == "/v1/hls/sessions" and method == "POST":
+            body = self._read_body()
+            return self._send_json(201, {"ok": True, "session": m.create_hls(body)})
+        if path == "/v1/hls/session" and method == "POST":
+            body = self._read_body()
+            return self._send_json(201, {"ok": True, "session": m.create_hls(body)})
+        mm = re.match(r"^/v1/hls/sessions/([0-9a-fA-F]{1,32})$", path)
+        if mm:
+            sid = mm.group(1).lower()
+            if method == "GET":
+                return self._send_json(200, {"ok": True, "session": m.get_hls(sid)})
+            if method == "DELETE":
+                return self._send_json(200, m.delete_hls(sid))
+        mm = re.match(r"^/v1/hls/sessions/([0-9a-fA-F]{1,32})/(playlist\.m3u8|segments/[^/]+)$", path)
+        if mm and method == "GET":
+            sid = mm.group(1).lower()
+            rest = mm.group(2)
+            name = "index.m3u8" if rest == "playlist.m3u8" else rest.split("/", 1)[1]
+            ctype, data = m.hls_file(sid, name)
+            return self._send_bytes(200, ctype, data, cache=(name != "index.m3u8"))
+        if path == "/v1/jobs" and method == "GET":
+            return self._send_json(200, {"ok": True, "jobs": m.list_jobs()})
+        if path == "/v1/jobs" and method == "POST":
+            body = self._read_body()
+            return self._send_json(202, {"ok": True, "job": m.create_job(body)})
+        mm = re.match(r"^/v1/jobs/([0-9a-fA-F]{1,32})$", path)
+        if mm:
+            jid = mm.group(1).lower()
+            if method == "GET":
+                return self._send_json(200, {"ok": True, "job": m.get_job(jid)})
+            if method == "DELETE":
+                return self._send_json(200, m.delete_job(jid))
+        mm = re.match(r"^/v1/jobs/([0-9a-fA-F]{1,32})/cancel$", path)
+        if mm and method == "POST":
+            return self._send_json(200, {"ok": True, "job": m.cancel_job(mm.group(1).lower())})
+        mm = re.match(r"^/v1/jobs/([0-9a-fA-F]{1,32})/download$", path)
+        if mm and method in ("GET", "HEAD"):
+            job, file_path = m.job_output_path(mm.group(1).lower())
+            size = os.path.getsize(file_path)
+            rng = self.headers.get("Range")
+            start, end = 0, size - 1
+            status = 200
+            if rng and rng.startswith("bytes=") and size > 0:
+                spec = rng[6:].split(",")[0].strip()
+                try:
+                    a, b = (spec.split("-", 1) + [""])[:2]
+                    if a == "":
+                        n = int(b)
+                        start, end = max(0, size - n), size - 1
+                    else:
+                        start = int(a)
+                        end = int(b) if b else size - 1
+                    if start > end or start >= size:
+                        raise ValueError
+                    end = min(end, size - 1)
+                    status = 206
+                except ValueError:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            length = end - start + 1 if size else 0
+            self.send_response(status)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Disposition", 'attachment; filename="%s.mp4"' % job.id)
+            self.send_header("Content-Length", str(length))
+            if status == 206:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            self.end_headers()
+            if method == "HEAD":
+                return
+            with open(file_path, "rb") as f:
+                f.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = f.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+                    remaining -= len(chunk)
+            return
+        raise ApiError(404, "not_found", "not found")
+
+    def _handle(self, method):
+        try:
+            self._dispatch(method)
+        except ApiError as e:
+            self._send_json(e.status, {"ok": False, "error": e.code, "message": e.message})
+        except Exception:
+            self._send_json(500, {"ok": False, "error": "internal_error"})
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_HEAD(self):
+        self._handle("HEAD")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def do_DELETE(self):
+        self._handle("DELETE")
+
+
+def build_server(opts):
+    manager = Manager(opts)
+    handler = type("BoundHandler", (Handler,), {"manager": manager})
+    server = ThreadingHTTPServer((opts.host, opts.port), handler)
+    server.daemon_threads = True
+    return server, manager
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="LWT remote transcode worker")
+    p.add_argument("--host", default=os.environ.get("RT_HOST", "127.0.0.1"))
+    p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "18120")))
+    p.add_argument("--secret", default=os.environ.get("LWT_INTERNAL_SECRET") or os.environ.get("RT_SECRET", ""))
+    p.add_argument("--allow-host", action="append", default=[],
+                   help="Allowed source host or host:port (env RT_ALLOW_HOSTS comma separated)")
+    p.add_argument("--allow-loopback", action="store_true", default=os.environ.get("RT_ALLOW_LOOPBACK", "") == "1")
+    p.add_argument("--work-dir", default=os.environ.get("RT_WORK_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "run", "work")))
+    p.add_argument("--ffmpeg", dest="ffmpeg_bin", default=os.environ.get("RT_FFMPEG_BIN", "ffmpeg"))
+    p.add_argument("--ffprobe", dest="ffprobe_bin", default=os.environ.get("RT_FFPROBE_BIN", "ffprobe"))
+    p.add_argument("--source-header", default=os.environ.get("RT_SOURCE_HEADER", ""),
+                   help="Optional HTTP header line injected for source requests (e.g. Authorization)")
+    p.add_argument("--hls-idle-ttl", type=float, default=float(os.environ.get("RT_HLS_IDLE_TTL", "60")))
+    p.add_argument("--job-ttl", type=float, default=float(os.environ.get("RT_JOB_TTL", "1800")))
+    p.add_argument("--max-jobs", type=int, default=int(os.environ.get("RT_MAX_JOBS", "1")))
+    p.add_argument("--first-segment-timeout", type=float, default=float(os.environ.get("RT_FIRST_SEGMENT_TIMEOUT", "25")))
+    p.add_argument("--io-timeout-seconds", type=int, default=int(os.environ.get("RT_IO_TIMEOUT_SECONDS", "30")))
+    opts = p.parse_args(argv)
+    # Load LWT declarative plugin config.json if present (fallback when RT_* env vars are not set)
+    cfg_data = {}
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    for cand in (
+        os.path.join(os.environ.get("LWT_DATA_DIR", ""), "config.json"),
+        os.path.join(os.environ.get("LWT_STORAGE_DIR", ""), "config.json"),
+        os.path.join(opts.work_dir, "config.json"),
+        os.path.join(base_dir, "config.json"),
+        os.path.join(base_dir, "storage", "config.json"),
+    ):
+        if cand and os.path.isfile(cand):
+            try:
+                with open(cand, "r", encoding="utf-8") as cf:
+                    loaded = json.load(cf)
+                if isinstance(loaded, dict):
+                    cfg_data = loaded
+                    break
+            except Exception:
+                pass
+    env_hosts = [h.strip() for h in os.environ.get("RT_ALLOW_HOSTS", "").split(",") if h.strip()]
+    cfg_hosts = [h.strip() for h in str(cfg_data.get("allowHosts") or "").split(",") if h.strip()]
+    opts.allow_hosts = list(opts.allow_host or []) + env_hosts + [h for h in cfg_hosts if h not in env_hosts]
+    if not opts.allow_loopback and cfg_data.get("allowLoopback") is True:
+        opts.allow_loopback = True
+    if "RT_HLS_IDLE_TTL" not in os.environ and cfg_data.get("hlsIdleTtlSeconds"):
+        try:
+            opts.hls_idle_ttl = float(cfg_data["hlsIdleTtlSeconds"])
+        except (TypeError, ValueError):
+            pass
+    if "RT_JOB_TTL" not in os.environ and cfg_data.get("jobTtlSeconds"):
+        try:
+            opts.job_ttl = float(cfg_data["jobTtlSeconds"])
+        except (TypeError, ValueError):
+            pass
+    if "RT_MAX_JOBS" not in os.environ and cfg_data.get("maxJobs"):
+        try:
+            opts.max_jobs = max(1, int(cfg_data["maxJobs"]))
+        except (TypeError, ValueError):
+            pass
+    return opts
+
+
+def main(argv=None):
+    opts = parse_args(argv)
+    if not opts.secret:
+        sys.stderr.write("remote-transcode worker: secret is required (--secret or LWT_INTERNAL_SECRET)\n")
+        return 2
+    if not opts.allow_hosts:
+        sys.stderr.write("remote-transcode worker: at least one --allow-host is required\n")
+        return 2
+    server, manager = build_server(opts)
+    sys.stderr.write("remote-transcode worker listening on %s:%d (protocol v%d)\n" % (opts.host, opts.port, PROTOCOL_VERSION))
+    try:
+        server.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        manager.shutdown()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

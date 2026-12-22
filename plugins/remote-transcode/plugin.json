@@ -1,0 +1,116 @@
+{
+  "manifestVersion": 3,
+  "id": "remote-transcode",
+  "name": "远程实时转码",
+  "category": "Media",
+  "version": "1.0.0",
+  "description": "远程 FFmpeg 转码节点：按需 HLS 会话（单路播放优先、seek 重建、MediaCodec 失败回退 libx264）与异步 MP4 队列任务；标准库 Python worker 可直接在 Termux 运行",
+  "icon": "🎞️",
+  "profile": "Resident",
+  "runtime": "Python",
+  "entrypoint": "worker.py",
+  "source": "package",
+  "target": "container",
+  "arguments": ["--work-dir", "{STORAGE}"],
+  "network": {
+    "mode": "path",
+    "port": 18120,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "pathPrefix": "/plugins/remote-transcode",
+    "requireInternalSecret": true
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "remote-transcode-api",
+        "purpose": "api",
+        "match": { "path": "/", "pathType": "Prefix", "aliases": [], "headers": {} },
+        "target": { "type": "allocatedPort", "destination": "127.0.0.1:{port}", "stripPrefix": true },
+        "security": { "auth": "platform_session" },
+        "transport": { "mode": "subpath_proxy", "bufferPolicy": "default" },
+        "rewrite": { "cookiePath": false, "location": true },
+        "fallback": { "onUnauthorized": "reject_json", "onFailure": "status_code_502" }
+      }
+    ]
+  },
+  "storage": { "enableKv": true },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "dependencies": [
+    {
+      "id": "python",
+      "name": "Python 3 运行时",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "仅使用 Python 标准库",
+      "probe": { "command": "python3", "args": ["--version"] },
+      "installGuide": {
+        "alpine": "apk add --no-cache python3",
+        "debian": "apt update && apt install -y python3",
+        "rhel": "dnf install -y python3",
+        "windows": "winget install Python.Python.3.12"
+      }
+    },
+    {
+      "id": "ffmpeg",
+      "name": "FFmpeg / FFprobe",
+      "scope": "container",
+      "kind": "tool",
+      "required": false,
+      "recommended": true,
+      "description": "转码执行器；缺失时 /health 仍可用，/v1/capabilities 报告不可用",
+      "probe": { "command": "ffmpeg", "args": ["-hide_banner", "-version"] },
+      "installGuide": {
+        "alpine": "apk add --no-cache ffmpeg",
+        "debian": "apt update && apt install -y ffmpeg",
+        "rhel": "dnf install -y ffmpeg",
+        "windows": "winget install Gyan.FFmpeg",
+        "termux": "pkg install -y ffmpeg python"
+      }
+    }
+  ],
+  "archetype": { "profile": "Resident", "lifecycle": "Interpreted", "protocol": "Http", "language": "python" },
+  "layout": { "sourceEntry": "worker.py", "targetArtifact": "worker.py", "storageDir": "storage", "runtimeDir": "run" },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "remote-transcode-worker": {
+        "description": "受控远程转码节点 API（/v1/capabilities、/v1/hls/sessions、/v1/jobs）",
+        "operations": ["capabilities", "hls-session-create", "hls-session-delete", "hls-playlist", "hls-segment", "job-create", "job-get", "job-cancel", "job-download"]
+      }
+    }
+  },
+  "resources": {
+    "limits": { "cpu": "1000m", "memory": "512Mi", "pids": 120 },
+    "requests": { "cpu": "100m", "memory": "64Mi" }
+  },
+  "probes": {
+    "liveness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 },
+    "readiness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 }
+  },
+  "permissions": ["network:listen", "process:spawn"],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "enabled": { "type": "boolean", "title": "启用远程转码（默认关闭，前端仅在此开关开启时露出入口）", "default": false },
+      "allowHosts": { "type": "string", "title": "允许的来源主机白名单（逗号分隔 host 或 host:port，防 SSRF，例如 10.126.1.70:5272）", "default": "" },
+      "allowLoopback": { "type": "boolean", "title": "允许回环/私网源（仅测试/本地开发，默认关闭）", "default": false },
+      "hlsIdleTtlSeconds": { "type": "integer", "title": "HLS 空闲回收 TTL（秒）", "default": 60 },
+      "jobTtlSeconds": { "type": "integer", "title": "任务产物保留 TTL（秒）", "default": 1800 },
+      "maxJobs": { "type": "integer", "title": "MP4 并发任务上限", "default": 1 },
+      "preferHardware": { "type": "boolean", "title": "优先 MediaCodec 硬件编码（失败自动回退 libx264）", "default": true }
+    }
+  }
+}

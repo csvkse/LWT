@@ -158,7 +158,7 @@ export const API = {
     watchRules: '/Transcode/WatchRules',
     watchRuleItem: (id) => `/Transcode/WatchRules/${id}`,
     watchRuleToggle: (id) => `/Transcode/WatchRules/${id}/Toggle`,
-    detectFfmpeg: '/Transcode/DetectFfmpeg',
+    detectFfmpeg: '/Transcode/DetectFfmpeg', remoteConfig: '/Transcode/RemoteConfig', remoteConfigTest: '/Transcode/RemoteConfig/Test', remoteConfigAutoSetup: '/Transcode/RemoteConfig/AutoSetup',
   },
   nodes: {
     list: '/Nodes', self: '/Nodes/self', selfAgentConfig: '/Nodes/self/agent-config', selfMode: '/Nodes/self/mode', selfMaintenance: '/Nodes/self/maintenance', selfToken: '/Nodes/self/token', selfTokenRotate: '/Nodes/self/token/rotate', scan: '/Nodes/scan', scanStream: '/api/Nodes/scan/stream', probeAll: '/Nodes/probe-all',
