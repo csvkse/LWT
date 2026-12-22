@@ -106,7 +106,7 @@ test('FS-06: 空查询清空结果、截断游标与父目录定位/样式文本
   assert.deepEqual(cleared, ['cleared']);
   assert.equal(ns.parentPathOf('/a/b/c.txt'), '/a/b');
   assert.equal(ns.parentPathOf('/a'), '/');
-  assert.equal(ns.partial && true, true);
+  assert.equal(ns.normalizeSearchResponse({ partial: true }).partial, true);
   const r = ns.normalizeSearchResponse({ entries: [], truncated: true, nextCursor: 'o:100', index: { state: 'stale' } });
   assert.equal(r.nextCursor, 'o:100');
   assert.equal(r.partial, true);
@@ -114,7 +114,7 @@ test('FS-06: 空查询清空结果、截断游标与父目录定位/样式文本
 });
 
 test('FS-07: FilesView 保留当前目录过滤并接入跨目录搜索、取消、索引状态与结果定位', async () => {
-  const src = await readFile(filesViewUrl, 'utf8');
+  const src = await readFile(filesViewUrl, 'utf8') + await readFile(new URL('../composables/useFileSearch.js', filesViewUrl), 'utf8');
   assert.match(src, /const filteredEntries = computed/, '必须保留现有当前目录过滤');
   assert.match(src, /_nameLower \|\| ''\)\.includes\(q\)/, '现有当前目录包含过滤语义不得回退');
   assert.match(src, /createFileSearchController/);

@@ -23,7 +23,7 @@ public sealed record FileIndexSearchSpec(
 /// </summary>
 public sealed class FileIndexStore : IDisposable
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 4;
     private readonly FileSearchOptions _options;
     private readonly string _dbPath;
     private readonly SemaphoreSlim _querySlots;
@@ -55,7 +55,7 @@ public sealed class FileIndexStore : IDisposable
         var conn = new SqliteConnection(cs);
         conn.Open();
         using var pragma = conn.CreateCommand();
-        pragma.CommandText = $"PRAGMA busy_timeout=5000;PRAGMA cache_size=-{Math.Max(512, _options.SqliteCacheKiB)};PRAGMA temp_store=MEMORY;";
+        pragma.CommandText = $"PRAGMA busy_timeout=5000;PRAGMA cache_size=-{Math.Max(512, _options.SqliteCacheKiB)};PRAGMA temp_store=FILE;PRAGMA case_sensitive_like=ON;";
         pragma.ExecuteNonQuery();
         return conn;
     }
@@ -70,22 +70,22 @@ public sealed class FileIndexStore : IDisposable
         if (version != SchemaVersion.ToString())
         {
             using var drop = conn.CreateCommand();
-            drop.CommandText = "DROP TABLE IF EXISTS path_entry;DROP TABLE IF EXISTS index_state;DROP TABLE IF EXISTS path_entry_fts;DROP TABLE IF EXISTS meta;";
+            drop.CommandText = "DROP TABLE IF EXISTS path_entry;DROP TABLE IF EXISTS search_dir;DROP TABLE IF EXISTS index_state;DROP TABLE IF EXISTS path_entry_fts;DROP TABLE IF EXISTS meta;";
             drop.ExecuteNonQuery();
         }
         using (var ddl = conn.CreateCommand())
         {
             ddl.CommandText = """
                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS search_dir(
+                    id INTEGER PRIMARY KEY, target_key TEXT,scope_key TEXT,root_path TEXT,generation INTEGER,
+                    dir TEXT,dir_lower TEXT, UNIQUE(target_key,scope_key,root_path,generation,dir));
                 CREATE TABLE IF NOT EXISTS path_entry(
-                    target_key TEXT NOT NULL, scope_key TEXT NOT NULL, root_path TEXT NOT NULL,
-                    name_lower TEXT NOT NULL, dir TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL,
-                    path_lower TEXT NOT NULL, is_dir INTEGER NOT NULL, size INTEGER NOT NULL,
-                    mtime_utc TEXT NOT NULL, is_symlink INTEGER NOT NULL, extension TEXT NOT NULL,
-                    is_textual INTEGER NOT NULL, generation INTEGER NOT NULL,
-                    PRIMARY KEY(target_key, scope_key, root_path, name_lower, dir, name, generation)
+                    dir_id INTEGER NOT NULL, name_lower TEXT NOT NULL, original TEXT NOT NULL,
+                    name TEXT GENERATED ALWAYS AS (coalesce(nullif(original,''),name_lower)) VIRTUAL,
+                    is_dir INTEGER, size INTEGER, mtime_utc INTEGER, is_textual INTEGER,
+                    PRIMARY KEY(name_lower,dir_id,original)
                 ) WITHOUT ROWID;
-                CREATE INDEX IF NOT EXISTS idx_path_entry_path ON path_entry(target_key, scope_key, root_path, generation, path);
                 CREATE TABLE IF NOT EXISTS index_state(
                     target_key TEXT NOT NULL, scope_key TEXT NOT NULL, root_path TEXT NOT NULL,
                     physical_root TEXT NOT NULL DEFAULT '', target_kind TEXT NOT NULL DEFAULT 'container',
@@ -94,14 +94,14 @@ public sealed class FileIndexStore : IDisposable
                     building_generation INTEGER NOT NULL DEFAULT 0, indexed_entries INTEGER NOT NULL DEFAULT 0,
                     scanned_entries INTEGER NOT NULL DEFAULT 0, excluded_entries INTEGER NOT NULL DEFAULT 0,
                     built_at_utc TEXT, last_error TEXT, include_hidden INTEGER NOT NULL DEFAULT 1,
-                    fts_enabled INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+                    fts_enabled INTEGER NOT NULL DEFAULT 0, dirty_dir TEXT, updated_at TEXT NOT NULL,
                     PRIMARY KEY(target_key, scope_key, root_path)
                 ) WITHOUT ROWID;
-                INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', '1');
+                INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', '4');
                 """;
             ddl.ExecuteNonQuery();
         }
-        try { File.SetUnixFileMode(_dbPath, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+        if (!OperatingSystem.IsWindows()) try { File.SetUnixFileMode(_dbPath, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
         if (_options.EnableFts5 && FtsAvailable)
         {
             using var fts = conn.CreateCommand();
@@ -199,12 +199,69 @@ public sealed class FileIndexStore : IDisposable
         cmd.Parameters.AddWithValue("$fts", s.FtsEnabled ? 1 : 0); cmd.Parameters.AddWithValue("$up", DateTime.UtcNow.ToString("O"));
     }
 
+    public void MarkChanged(string target, string path)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE index_state SET state='stale',last_error='目录有变更',
+                dirty_dir=CASE WHEN state='ready' OR dirty_dir=$d THEN $d ELSE NULL END
+            WHERE target_key=$t AND state IN ('ready','building','stale') AND
+              (root_path='/' OR root_path=$p OR instr($p,root_path||'/')=1 OR instr(root_path,$p||'/')=1)
+            """;
+        cmd.Parameters.AddWithValue("$t", target);
+        cmd.Parameters.AddWithValue("$p", path);
+        cmd.Parameters.AddWithValue("$d", FileBrowserPath.Parent(path) ?? "/");
+        cmd.ExecuteNonQuery();
+    }
+
+    // 只复用已索引的子目录。多个写入目录、FTS 或未建过的目录统一回退完整扫描。
+    public string? DirtyDirectory(FileIndexStateRow state)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT dirty_dir FROM index_state i WHERE target_key=$t AND scope_key=$s AND root_path=$r
+            AND dirty_dir<>root_path AND state='stale' AND EXISTS (
+                SELECT 1 FROM search_dir d WHERE d.target_key=i.target_key AND d.scope_key=i.scope_key
+                AND d.root_path=i.root_path AND d.generation=i.active_generation AND d.dir=i.dirty_dir)
+            """;
+        cmd.Parameters.AddWithValue("$t",state.TargetKey);
+        cmd.Parameters.AddWithValue("$s",state.ScopeKey);
+        cmd.Parameters.AddWithValue("$r",state.RootPath);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    public long CarryForward(FileIndexStateRow state, string dirty, long generation)
+    {
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE search_dir SET generation=$new WHERE target_key=$t AND scope_key=$s AND root_path=$r
+              AND generation=$old AND dir<>$d AND instr(dir,$d||'/')<>1;
+            SELECT count(*) FROM search_dir JOIN path_entry ON dir_id=search_dir.id
+              WHERE target_key=$t AND scope_key=$s AND root_path=$r AND generation=$new;
+            """;
+        cmd.Parameters.AddWithValue("$t",state.TargetKey);
+        cmd.Parameters.AddWithValue("$s",state.ScopeKey);
+        cmd.Parameters.AddWithValue("$r",state.RootPath);
+        cmd.Parameters.AddWithValue("$d",dirty);
+        cmd.Parameters.AddWithValue("$old",state.ActiveGeneration);
+        cmd.Parameters.AddWithValue("$new",generation);
+        var count = Convert.ToInt64(cmd.ExecuteScalar());
+        tx.Commit();
+        return count;
+    }
+
     public void DeleteAll(string targetKey, string scopeKey, string root)
     {
         using var conn = Open();
         using var tx = conn.BeginTransaction();
         foreach (var sql in new[] {
-            "DELETE FROM path_entry WHERE target_key=$t AND scope_key=$s AND root_path=$r",
+            "DELETE FROM path_entry WHERE dir_id IN (SELECT id FROM search_dir WHERE target_key=$t AND scope_key=$s AND root_path=$r)",
+            "DELETE FROM search_dir WHERE target_key=$t AND scope_key=$s AND root_path=$r",
             "DELETE FROM index_state WHERE target_key=$t AND scope_key=$s AND root_path=$r" })
         {
             using var cmd = conn.CreateCommand(); cmd.Transaction = tx; cmd.CommandText = sql;
@@ -227,19 +284,27 @@ public sealed class FileIndexStore : IDisposable
         using var conn = Open();
         using var tx = conn.BeginTransaction();
         using var cmd = conn.CreateCommand(); cmd.Transaction = tx;
-        cmd.CommandText = """
-            INSERT OR REPLACE INTO path_entry(target_key,scope_key,root_path,name_lower,dir,name,path,path_lower,
-                is_dir,size,mtime_utc,is_symlink,extension,is_textual,generation)
-            VALUES($t,$s,$r,$nl,$d,$n,$p,$pl,$id,$sz,$mt,$sl,$ex,$it,$g)
+        using var directory = conn.CreateCommand();
+        directory.Transaction = tx;
+        directory.CommandText = """
+            INSERT INTO search_dir(target_key,scope_key,root_path,generation,dir,dir_lower)
+            VALUES($t,$s,$r,$g,$d,$dl) ON CONFLICT DO UPDATE SET dir_lower=excluded.dir_lower RETURNING id
             """;
-        var pT = cmd.Parameters.Add("$t", SqliteType.Text); var pS = cmd.Parameters.Add("$s", SqliteType.Text);
-        var pR = cmd.Parameters.Add("$r", SqliteType.Text); var pNL = cmd.Parameters.Add("$nl", SqliteType.Text);
-        var pD = cmd.Parameters.Add("$d", SqliteType.Text); var pN = cmd.Parameters.Add("$n", SqliteType.Text);
-        var pP = cmd.Parameters.Add("$p", SqliteType.Text); var pPL = cmd.Parameters.Add("$pl", SqliteType.Text);
-        var pI = cmd.Parameters.Add("$id", SqliteType.Integer); var pZ = cmd.Parameters.Add("$sz", SqliteType.Integer);
-        var pM = cmd.Parameters.Add("$mt", SqliteType.Text); var pSL = cmd.Parameters.Add("$sl", SqliteType.Integer);
-        var pE = cmd.Parameters.Add("$ex", SqliteType.Text); var pIt = cmd.Parameters.Add("$it", SqliteType.Integer);
-        var pG = cmd.Parameters.Add("$g", SqliteType.Integer);
+        directory.Parameters.AddWithValue("$t",state.TargetKey);
+        directory.Parameters.AddWithValue("$s",state.ScopeKey);
+        directory.Parameters.AddWithValue("$r",state.RootPath);
+        directory.Parameters.AddWithValue("$g",generation);
+        var dir = directory.Parameters.Add("$d",SqliteType.Text);
+        var lower = directory.Parameters.Add("$dl",SqliteType.Text);
+        string? previous = null;
+        cmd.CommandText = "INSERT OR REPLACE INTO path_entry VALUES($d,$nl,$n,$id,$sz,$mt,$it)";
+        var pD = cmd.Parameters.Add("$d", SqliteType.Integer);
+        var pNL = cmd.Parameters.Add("$nl",SqliteType.Text);
+        var pN = cmd.Parameters.Add("$n",SqliteType.Text);
+        var pI = cmd.Parameters.Add("$id", SqliteType.Integer);
+        var pZ = cmd.Parameters.Add("$sz", SqliteType.Integer);
+        var pM = cmd.Parameters.Add("$mt", SqliteType.Integer);
+        var pIt = cmd.Parameters.Add("$it", SqliteType.Integer);
         var fts = _options.EnableFts5 && state.FtsEnabled && FtsAvailable;
         SqliteCommand? fcmd = null; SqliteParameter? fT = null, fS = null, fR = null, fNL = null, fPL = null, fP = null, fG = null;
         if (fts)
@@ -250,20 +315,28 @@ public sealed class FileIndexStore : IDisposable
             fNL = fcmd.Parameters.Add("$nl", SqliteType.Text); fPL = fcmd.Parameters.Add("$pl", SqliteType.Text); fP = fcmd.Parameters.Add("$p", SqliteType.Text);
             fG = fcmd.Parameters.Add("$g", SqliteType.Integer);
         }
-        pT.Value = state.TargetKey; pS.Value = state.ScopeKey; pR.Value = state.RootPath; pG.Value = generation;
         foreach (var e in entries)
         {
-            pNL.Value = e.Name.ToLowerInvariant(); pD.Value = e.Dir; pN.Value = e.Name; pP.Value = e.Path; pPL.Value = e.Path.ToLowerInvariant();
-            pI.Value = e.IsDirectory ? 1 : 0; pZ.Value = e.Size; pM.Value = e.ModifiedUtc.ToString("O"); pSL.Value = e.IsSymlink ? 1 : 0;
-            pE.Value = e.Extension; pIt.Value = e.IsTextual ? 1 : 0;
+            if (e.IsSymlink) continue;
+            if (e.Dir != previous)
+            {
+                previous = e.Dir;
+                dir.Value = e.Dir;
+                lower.Value = e.Dir.ToLowerInvariant();
+                pD.Value = directory.ExecuteScalar()!;
+            }
+            pNL.Value = e.Name.ToLowerInvariant(); pN.Value = e.Name == (string)pNL.Value ? "" : e.Name;
+            pI.Value = e.IsDirectory ? 1 : 0; pZ.Value = e.Size; pM.Value = e.ModifiedUtc.Ticks;
+            pIt.Value = e.IsTextual ? 1 : 0;
             cmd.ExecuteNonQuery();
             if (fcmd is not null)
             {
                 fT!.Value = state.TargetKey; fS!.Value = state.ScopeKey; fR!.Value = state.RootPath;
-                fNL!.Value = pNL.Value; fPL!.Value = pPL.Value; fP!.Value = e.Path; fG!.Value = generation;
+                fNL!.Value = pNL.Value; fPL!.Value = e.Path.ToLowerInvariant(); fP!.Value = e.Path; fG!.Value = generation;
                 fcmd.ExecuteNonQuery();
             }
         }
+        fcmd?.Dispose();
         tx.Commit();
     }
 
@@ -274,7 +347,7 @@ public sealed class FileIndexStore : IDisposable
         using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
-            cmd.CommandText = "DELETE FROM path_entry WHERE target_key=$t AND scope_key=$s AND root_path=$r AND generation<>$g";
+            cmd.CommandText = "DELETE FROM path_entry WHERE dir_id IN (SELECT id FROM search_dir WHERE target_key=$t AND scope_key=$s AND root_path=$r AND generation<>$g); DELETE FROM search_dir WHERE target_key=$t AND scope_key=$s AND root_path=$r AND generation<>$g";
             cmd.Parameters.AddWithValue("$t", targetKey); cmd.Parameters.AddWithValue("$s", scopeKey);
             cmd.Parameters.AddWithValue("$r", root); cmd.Parameters.AddWithValue("$g", keepGeneration);
             cmd.ExecuteNonQuery();
@@ -286,26 +359,6 @@ public sealed class FileIndexStore : IDisposable
             f.Parameters.AddWithValue("$t", targetKey); f.Parameters.AddWithValue("$s", scopeKey);
             f.Parameters.AddWithValue("$r", root); f.Parameters.AddWithValue("$g", keepGeneration);
             f.ExecuteNonQuery();
-        }
-        tx.Commit();
-    }
-
-    public void DeletePaths(string targetKey, string scopeKey, string root, long generation, IReadOnlyList<string> paths, bool recursive)
-    {
-        if (paths.Count == 0) return;
-        using var conn = Open();
-        using var tx = conn.BeginTransaction();
-        foreach (var path in paths)
-        {
-            using var cmd = conn.CreateCommand(); cmd.Transaction = tx;
-            cmd.CommandText = recursive
-                ? "DELETE FROM path_entry WHERE target_key=$t AND scope_key=$s AND root_path=$r AND generation=$g AND (path=$p OR path LIKE $pfx ESCAPE '\\')"
-                : "DELETE FROM path_entry WHERE target_key=$t AND scope_key=$s AND root_path=$r AND generation=$g AND path=$p";
-            cmd.Parameters.AddWithValue("$t", targetKey); cmd.Parameters.AddWithValue("$s", scopeKey);
-            cmd.Parameters.AddWithValue("$r", root); cmd.Parameters.AddWithValue("$g", generation);
-            cmd.Parameters.AddWithValue("$p", path);
-            if (recursive) cmd.Parameters.AddWithValue("$pfx", EscapeLike(path) + "/%");
-            cmd.ExecuteNonQuery();
         }
         tx.Commit();
     }
@@ -323,41 +376,32 @@ public sealed class FileIndexStore : IDisposable
             cmd.Parameters.AddWithValue("$t", spec.TargetKey); cmd.Parameters.AddWithValue("$s", spec.ScopeKey);
             cmd.Parameters.AddWithValue("$r", spec.RootPath); cmd.Parameters.AddWithValue("$g", spec.Generation);
 
-            var col = spec.CaseSensitive ? (spec.QueryIsPath ? "path" : "name") : (spec.QueryIsPath ? "path_lower" : "name_lower");
+            var source = "path_entry CROSS JOIN search_dir ON dir_id=search_dir.id";
+            const string path = "(rtrim(dir,'/') || '/' || name)";
+            const string folded = "(rtrim(dir_lower,'/') || '/' || name_lower)";
+            var col = spec.CaseSensitive ? (spec.QueryIsPath ? path : "name") : (spec.QueryIsPath ? folded : "name_lower");
             var q = spec.CaseSensitive ? spec.Query : spec.Query.ToLowerInvariant();
-            if (!spec.IncludeHidden) where.Append(" AND name NOT LIKE '.%' ESCAPE '\\' AND path NOT LIKE '%/.%' ESCAPE '\\'");
-
-            string order = " CASE WHEN " + col + " = $q THEN 0 WHEN " + col + " LIKE $qpfx ESCAPE '\\' THEN 1 ELSE 2 END, is_dir DESC, " + col + ", path";
+            string order = " CASE WHEN " + col + " = $q THEN 0 WHEN " + col + " LIKE $qpfx ESCAPE '\\' THEN 1 ELSE 2 END, is_dir DESC, " + col + ", dir_id, name";
+            cmd.Parameters.AddWithValue("$q", q);
+            cmd.Parameters.AddWithValue("$qpfx", EscapeLike(q) + "%");
             if (spec.MatchMode == "exact")
-            {
-                where.Append(" AND ").Append(col).Append(" = $q"); cmd.Parameters.AddWithValue("$q", q);
-                cmd.Parameters.AddWithValue("$qpfx", q + "%");
-            }
+                where.Append($" AND {col} = $q");
             else if (spec.MatchMode == "prefix")
-            {
-                where.Append(" AND ").Append(col).Append(" LIKE $qpfx ESCAPE '\\'");
-                cmd.Parameters.AddWithValue("$q", q); cmd.Parameters.AddWithValue("$qpfx", EscapeLike(q) + "%");
-            }
-            else if (spec.UseFts && q.Length >= 3)
-            {
-                var ftsTerm = "\"" + q.Replace("\"", "\"\"") + "\"";
-                where.Append(" AND EXISTS (SELECT 1 FROM path_entry_fts f WHERE f.target_key=path_entry.target_key AND f.scope_key=path_entry.scope_key AND f.root_path=path_entry.root_path AND f.path=path_entry.path AND f.generation=path_entry.generation AND path_entry_fts MATCH $fts)");
-                cmd.Parameters.AddWithValue("$fts", ftsTerm);
-                cmd.Parameters.AddWithValue("$q", q); cmd.Parameters.AddWithValue("$qpfx", EscapeLike(q) + "%");
-            }
+                where.Append($" AND {col} LIKE $qpfx ESCAPE '\\'");
             else
+                where.Append($" AND instr({col},$q)>0");
+
+            if (spec.UseFts && spec.MatchMode == "contains" && q.EnumerateRunes().Count() >= 3)
             {
-                where.Append(" AND ").Append(col).Append(" LIKE $qlike ESCAPE '\\'");
-                cmd.Parameters.AddWithValue("$q", q); cmd.Parameters.AddWithValue("$qpfx", EscapeLike(q) + "%");
-                cmd.Parameters.AddWithValue("$qlike", "%" + EscapeLike(q) + "%");
+                where.Append(" AND name_lower IN (SELECT name_lower FROM path_entry_fts WHERE target_key=$t AND scope_key=$s AND root_path=$r AND generation=$g AND path_entry_fts MATCH $fts)");
+                var field = spec.QueryIsPath ? "path_lower" : "name_lower";
+                cmd.Parameters.AddWithValue("$fts", field + " : \"" + q.ToLowerInvariant().Replace("\"", "\"\"") + "\"");
             }
+            if (!spec.IncludeHidden) where.Append(" AND name_lower NOT LIKE '.%' ESCAPE '\\' AND dir NOT LIKE '%/.%' ESCAPE '\\'");
 
-            using var countCmd = conn.CreateCommand();
-            countCmd.CommandText = $"SELECT COUNT(*) FROM (SELECT 1 FROM path_entry WHERE {where} LIMIT 10001)";
-            foreach (SqliteParameter p in cmd.Parameters) countCmd.Parameters.AddWithValue(p.ParameterName, p.Value);
-            var total = Convert.ToInt32(countCmd.ExecuteScalar() ?? 0);
-
-            cmd.CommandText = $"SELECT name,path,dir,is_dir,size,mtime_utc,is_symlink,extension,is_textual FROM path_entry WHERE {where} ORDER BY {order} LIMIT $limit OFFSET $offset";
+            ct.ThrowIfCancellationRequested();
+            using var registration = ct.Register(() => SQLitePCL.raw.sqlite3_interrupt(conn.Handle));
+            cmd.CommandText = $"SELECT name,{path},dir,is_dir,size,mtime_utc,is_textual FROM {source} WHERE {where} ORDER BY {order} LIMIT $limit OFFSET $offset";
             cmd.Parameters.AddWithValue("$limit", spec.Limit + 1);
             cmd.Parameters.AddWithValue("$offset", spec.Offset);
             var rows = new List<FileIndexQueryRow>();
@@ -365,13 +409,15 @@ public sealed class FileIndexStore : IDisposable
             while (rd.Read())
             {
                 rows.Add(new FileIndexQueryRow(rd.GetString(0), rd.GetString(1), rd.GetString(2), rd.GetInt64(3) != 0,
-                    rd.GetInt64(4), DateTime.TryParse(rd.GetString(5), out var dt) ? dt : DateTime.MinValue,
-                    rd.GetInt64(6) != 0, rd.GetString(7), rd.GetInt64(8) != 0));
+                    rd.GetInt64(4), new DateTime(rd.GetInt64(5), DateTimeKind.Utc), false,
+                    rd.GetInt64(3) != 0 ? "" : Path.GetExtension(rd.GetString(0)), rd.GetInt64(6) != 0));
             }
-            var truncated = rows.Count > spec.Limit || total > 10000;
-            if (rows.Count > spec.Limit) rows.RemoveAt(rows.Count - 1);
-            return (rows, Math.Min(total, 10000), truncated);
+            var truncated = rows.Count > spec.Limit;
+            var total = spec.Offset + rows.Count;
+            if (truncated) rows.RemoveAt(rows.Count - 1);
+            return (rows, total, truncated);
         }
+        catch (SqliteException) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
         finally { _querySlots.Release(); }
     }
 

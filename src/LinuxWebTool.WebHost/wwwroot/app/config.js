@@ -4,7 +4,6 @@ export const LS_KEYS = {
   user: 'lwt_user',
   activeNode: 'lwt_active_node',
 };
-
 // 当前操作节点路由态（由 store/activeNode.js 同步），供请求层与 WebSocket URL 透明改写复用。
 let activeNodeRoute = null;
 export const setActiveNodeRoute = (node) => {
@@ -16,7 +15,6 @@ export const setActiveNodeRoute = (node) => {
 };
 export const getActiveNodeRoute = () => activeNodeRoute;
 export const isLocalOnlyApiPath = (originalPath) => /^\/api\/(?:Auth|Nodes)(?:\/|$)/i.test(String(originalPath || ''));
-
 // 业务路径解析：本机模式返回 null 保留 API_BASE 拼接；远程模式将业务 /api/... 与 /plugins/...
 // 重写为 /api/Nodes/{id}/proxy{originalPath}；Local-Only 白名单（含代理路径本身）永不再改写。
 export const resolveRequestPath = (url, node) => {
@@ -37,7 +35,6 @@ export const buildActiveNodeWsUrl = (fullPath) => {
   const target = resolved === null ? fullPath : resolved;
   return protocol + '//' + window.location.host + target;
 };
-
 export const API = {
   auth: {
     login: '/Auth/Login',

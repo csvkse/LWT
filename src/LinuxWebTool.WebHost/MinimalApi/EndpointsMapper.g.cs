@@ -103,6 +103,10 @@ namespace LinuxWebTool.WebHost.MinimalApi
 
             var group_FilesController = app.MapGroup("/api/Files");
             group_FilesController.RequireAuthorization();
+            group_FilesController.MapDelete("Index", ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path = "/", [FromQuery] string target = "container") => { ctrl.HttpContext = ctx; return ctrl.IndexClear(path, target); });
+            group_FilesController.MapGet("Index/Status", ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path = "/", [FromQuery] string target = "container") => { ctrl.HttpContext = ctx; return ctrl.IndexStatus(path, target); });
+            group_FilesController.MapPost("Index/Ensure", ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] LinuxWebTool.WebHost.Features.Files.Routes.FileIndexEnsureRequest request) => { ctrl.HttpContext = ctx; return ctrl.IndexEnsure(request); });
+            group_FilesController.MapGet("Search", ([FromServices] FilesController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.Search(); });
             group_FilesController.MapGet("", ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container", [FromQuery] bool dirsOnly = false) => { ctrl.HttpContext = ctx; return ctrl.List(path, target, dirsOnly); });
             group_FilesController.MapGet("Content", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromQuery] string path, [FromQuery] string target = "container", [FromQuery] string mode = "auto", [FromQuery] long offset = 0, [FromQuery] int maxBytes = 262144, [FromQuery] string encoding = "auto") => { ctrl.HttpContext = ctx; return await ctrl.ReadContent(path, target, mode, offset, maxBytes, encoding); });
             group_FilesController.MapPost("Content", async ([FromServices] FilesController ctrl, HttpContext ctx, [FromBody] SaveTextRequest request) => { ctrl.HttpContext = ctx; return await ctrl.WriteContent(request); });

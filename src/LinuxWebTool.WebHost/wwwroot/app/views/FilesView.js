@@ -7,7 +7,7 @@ import { toast } from '../store/toast.js';
 import { buildFileBreadcrumbs, shouldShowBreadcrumbSeparator } from '../utils/filePaths.js';
 import { formatTime as fmtLocalTime } from '../utils/format.js';
 import { createFileListWindow, createSearchDebouncer, FILE_LIST_WINDOW_DEFAULTS } from '../utils/fileListWindow.js';
-import { buildFileSearchParams, createFileSearchController, FILE_SEARCH_DEFAULTS, normalizeSearchQuery, parentPathOf, searchStatusText } from '../utils/fileSearch.js';
+import { useFileSearch, searchPanel } from '../composables/useFileSearch.js';
 import FilePreviewModal from '../components/FilePreviewModal.js';
 import FileFavoritesBar from '../components/FileFavoritesBar.js';
 import MobileBreadcrumbSheet from '../components/files/MobileBreadcrumbSheet.js';
@@ -29,7 +29,6 @@ import {
 import Fab from '../components/Fab.js';
 import PageHeader from '../components/PageHeader.js';
 import { openSheet } from '../store/sheet.js';
-
 const TABS_STORAGE_KEY = 'lwt_files_tabs_v1';
 const LARGE_DOWNLOAD_BYTES = 50 * 1024 * 1024;
 const FILTER_DEBOUNCE_MS = FILE_LIST_WINDOW_DEFAULTS.searchDebounceMs;
@@ -40,7 +39,6 @@ const VIRTUAL_THRESHOLD = FILE_LIST_WINDOW_DEFAULTS.virtualThreshold;
 const INITIAL_RENDER_COUNT = FILE_LIST_WINDOW_DEFAULTS.initialCount;
 const BATCH_RENDER_COUNT = FILE_LIST_WINDOW_DEFAULTS.batchSize;
 const fileCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-
 // 会话级内存记忆状态（保持 SPA 路由切换时记忆，且遵守 FE-STORAGE 架构门禁）
 const targetMemory = {
   container: '/',
@@ -48,24 +46,20 @@ const targetMemory = {
 };
 let lastActiveTarget = 'container';
 let tabSeed = 1;
-
 function nextTabId() {
   return `ftab-${Date.now().toString(36)}-${tabSeed++}`;
 }
-
 function labelForPath(path) {
   if (!path || path === '/') return '/';
   const parts = String(path).split('/').filter(Boolean);
   return parts.length ? parts[parts.length - 1] : '/';
 }
-
 export default defineComponent({
   name: 'FilesView',
   components: { FilePreviewModal, FileFavoritesBar, MobileBreadcrumbSheet, FileOpsModals, FilePropertiesModal, FileClipboardBar, FileRowMenu, CopyPathButton, AppIcon, Fab, PageHeader },
   setup() {
     const route = useRoute();
     const router = useRouter();
-
     const currentPath = ref('/');
     const attemptedPath = ref('/');
     const entries = shallowRef([]);
@@ -76,23 +70,19 @@ export default defineComponent({
     const directoryReady = ref(false);
     const virtualRoot = ref(false);
     const isReadOnly = ref(false);
-
     // 目标环境源调度状态机
     const isPrivilegedContainer = ref(false);
     const activeTarget = ref(lastActiveTarget || 'container');
     const focusedItem = ref(typeof route.query.focus === 'string' ? route.query.focus : '');
-
     // 多路径多标签 + 可选持久化
     const tabs = ref([{ id: nextTabId(), target: activeTarget.value, path: '/', label: '/' }]);
     const activeTabId = ref(tabs.value[0].id);
     const persistTabs = ref(false);
-
     // 路径直达输入
     const editingPath = ref(false);
     const showMobileBreadcrumbs = ref(false);
     const pathInput = ref('/');
     const pathInputRef = ref(null);
-
     // 筛选、隐藏文件与排序
     const filterText = ref('');
     const debouncedFilter = ref('');
@@ -102,24 +92,8 @@ export default defineComponent({
     const showHidden = ref(true);
     const sortKey = ref('name'); // 'name' | 'size' | 'modified'
     const sortAsc = ref(true);
-
     // 跨目录快速搜索（保留当前目录过滤，独立结果面板与索引状态）
-    const globalSearchOpen = ref(false);
-    const searchQuery = ref('');
-    const searchMode = ref('name');
-    const searchCaseSensitive = ref(false);
-    const searchIncludeHidden = ref(false);
-    const searchResults = ref([]);
-    const searchLoading = ref(false);
-    const searchError = ref('');
-    const searchStatus = ref('');
-    const searchIndex = ref(null);
-    const searchTookMs = ref(0);
-    const searchTruncated = ref(false);
-    const searchNextCursor = ref(null);
-    const searchSource = ref('index');
-    let searchRequestSeq = 0;
-
+    const fileSearch = useFileSearch({activeTarget, currentPath, focusedItem, goPath, applyFocus, enrichEntries});
     // 虚拟滚动视口状态 + 大目录渐进渲染窗口控制器
     const listViewportRef = ref(null);
     const scrollTop = ref(0);
@@ -136,15 +110,12 @@ export default defineComponent({
     const windowState = shallowRef(listWindow.snapshot());
     let scrollRaf = null;
     let pendingScrollTop = 0;
-
     // 移动端紧凑工具条折叠态与操作展开行
     const showMobileTools = ref(false);
     const showMobileMoreTools = ref(false);
     const expandedEntryPath = ref('');
-
     // 上传状态
     const uploadingCount = ref(0);
-
     // 统一文件预览弹窗
     const showPreview = ref(false);
     const previewEntry = ref(null);
@@ -355,12 +326,7 @@ export default defineComponent({
       filterDebouncer.schedule(val);
     });
 
-    watch(searchQuery, () => {
-      if (globalSearchOpen.value) scheduleGlobalSearch();
-    });
-    watch([searchMode, searchCaseSensitive, searchIncludeHidden], () => {
-      if (globalSearchOpen.value) scheduleGlobalSearch();
-    });
+
 
     watch([debouncedFilter, showHidden, sortKey, sortAsc], () => {
       expandedEntryPath.value = '';
@@ -588,187 +554,7 @@ export default defineComponent({
       return false;
     }
 
-    // 跨目录搜索编排：请求防抖 + AbortController 取消旧请求 + 丢弃迟到响应
-    const globalSearchController = createFileSearchController({
-      debounceMs: FILE_SEARCH_DEFAULTS.debounceMs,
-      request: ({ target, path, query, mode, limit, cursor, includeHidden, caseSensitive, refresh, liveFallback, timeoutMs, signal }) => http(API.files.search, {
-        method: 'GET',
-        params: buildFileSearchParams({ target, path, query, mode, limit, cursor, includeHidden, caseSensitive, refresh, liveFallback, timeoutMs }),
-        signal,
-        suppressErrorToast: true,
-      }),
-      onLoading: (value) => { searchLoading.value = value; },
-      onResult: (result, meta) => {
-        if (meta?.cleared || !result) {
-          searchResults.value = [];
-          searchStatus.value = '';
-          searchIndex.value = null;
-          searchTruncated.value = false;
-          searchNextCursor.value = null;
-          searchTookMs.value = 0;
-          searchError.value = '';
-          return;
-        }
-        searchResults.value = enrichEntries(result.entries);
-        searchIndex.value = result.index;
-        searchTruncated.value = result.truncated;
-        searchNextCursor.value = result.nextCursor;
-        searchTookMs.value = result.tookMs;
-        searchSource.value = result.source;
-        searchStatus.value = searchStatusText(result);
-        searchError.value = '';
-      },
-      onError: (error) => {
-        searchError.value = error?.message || '跨目录搜索失败';
-        searchResults.value = [];
-        searchStatus.value = '';
-      },
-    });
 
-    function currentSearchOptions(overrides = {}) {
-      return {
-        target: activeTarget.value,
-        path: currentPath.value || '/',
-        query: normalizeSearchQuery(searchQuery.value),
-        mode: searchMode.value,
-        limit: FILE_SEARCH_DEFAULTS.limit,
-        includeHidden: searchIncludeHidden.value,
-        caseSensitive: searchCaseSensitive.value,
-        liveFallback: true,
-        timeoutMs: 2000,
-        ...overrides,
-      };
-    }
-
-    function scheduleGlobalSearch() {
-      globalSearchController.schedule(currentSearchOptions());
-    }
-
-    function onSearchCompositionStart() {
-      globalSearchController.setComposing(true);
-    }
-
-    function onSearchCompositionEnd(event) {
-      globalSearchController.setComposing(false);
-      searchQuery.value = event?.target?.value ?? searchQuery.value;
-      scheduleGlobalSearch();
-    }
-
-    async function refreshSearchIndexStatus() {
-      if (!globalSearchOpen.value) return;
-      const result = await http(API.files.indexStatus, {
-        method: 'GET',
-        params: { target: activeTarget.value, path: currentPath.value || '/' },
-        suppressErrorToast: true,
-      });
-      if (result.ok && result.data?.index) {
-        searchIndex.value = result.data.index;
-        if (!searchQuery.value.trim()) {
-          const normalized = { index: result.data.index, source: 'index', entries: [], query: '' };
-          searchStatus.value = searchStatusText({ ...normalized, partial: false, timedOut: false, truncated: false, source: 'index' });
-        }
-      }
-    }
-
-    async function toggleGlobalSearch() {
-      globalSearchOpen.value = !globalSearchOpen.value;
-      if (globalSearchOpen.value) {
-        await refreshSearchIndexStatus();
-        if (normalizeSearchQuery(searchQuery.value)) scheduleGlobalSearch();
-      } else {
-        globalSearchController.cancel();
-      }
-    }
-
-    function closeGlobalSearch() {
-      globalSearchController.cancel();
-      globalSearchOpen.value = false;
-    }
-
-    async function buildSearchIndex() {
-      const root = currentPath.value || '/';
-      const run = async () => {
-        const result = await http(API.files.indexEnsure, {
-          method: 'POST',
-          body: {
-            path: root,
-            target: activeTarget.value,
-            force: true,
-            includeHidden: searchIncludeHidden.value,
-            allowRoot: root === '/',
-          },
-          suppressErrorToast: true,
-        });
-        if (result.ok && result.data) {
-          searchIndex.value = result.data.index || searchIndex.value;
-          searchStatus.value = result.data.message || (result.data.accepted ? '已开始后台建立索引' : '索引任务已处理');
-          toast.info(result.data.message || (result.data.accepted ? '已开始后台建立索引' : '索引任务已处理'));
-        } else {
-          toast.error(result.message || '建立索引失败');
-        }
-      };
-      if (root === '/') {
-        openConfirm({
-          title: '显式授权根目录索引',
-          message: '你正在为根目录 / 建立后台文件名索引，可能遍历大量文件并占用磁盘与 IO。确定继续？',
-          confirmText: '授权并建立索引',
-          onConfirm: run,
-        });
-        return;
-      }
-      await run();
-    }
-
-    async function clearSearchIndex() {
-      const result = await http(API.files.indexClear, {
-        method: 'DELETE',
-        params: { target: activeTarget.value, path: currentPath.value || '/' },
-        suppressErrorToast: true,
-      });
-      if (result.ok) {
-        globalSearchController.cancel();
-        searchResults.value = [];
-        searchNextCursor.value = null;
-        searchTruncated.value = false;
-        searchStatus.value = '索引已清除';
-        searchIndex.value = null;
-        toast.info('已清除该目录索引');
-      } else {
-        toast.error(result.message || '清除索引失败');
-      }
-    }
-
-    async function loadMoreSearchResults() {
-      const cursor = searchNextCursor.value;
-      if (!cursor || searchLoading.value) return;
-      const seq = ++searchRequestSeq;
-      searchLoading.value = true;
-      try {
-        const result = await http(API.files.search, {
-          method: 'GET',
-          params: buildFileSearchParams(currentSearchOptions({ cursor })),
-          suppressErrorToast: true,
-        });
-        if (seq !== searchRequestSeq || !result.ok || !result.data) return;
-        const entries = Array.isArray(result.data.entries) ? result.data.entries : [];
-        searchResults.value = searchResults.value.concat(enrichEntries(entries));
-        searchNextCursor.value = result.data.nextCursor || null;
-        searchTruncated.value = Boolean(result.data.truncated);
-        searchStatus.value = searchStatusText(result.data);
-      } finally {
-        if (seq === searchRequestSeq) searchLoading.value = false;
-      }
-    }
-
-    async function openSearchResult(entry) {
-      if (!entry?.path) return;
-      const target = entry.isDirectory ? entry.path : parentPathOf(entry.path);
-      const focusName = entry.isDirectory ? '' : entry.name;
-      closeGlobalSearch();
-      if (focusName) focusedItem.value = focusName;
-      await goPath(target);
-      if (focusName && currentPath.value === target) applyFocus(focusName);
-    }
 
     // 路径收藏夹：本地缓存首屏，后端持久化跨设备一致
     const favorites = ref(loadFavorites());
@@ -1417,10 +1203,7 @@ export default defineComponent({
       tabs, activeTabId, persistTabs, selectTab, openInNewTab, closeTab, togglePersistTabs,
       editingPath, pathInput, pathInputRef, startEditPath, cancelEditPath, submitPathInput, showMobileBreadcrumbs, openMobileBreadcrumbs, onMobileBreadcrumbNavigate,
       filterText, showHidden, sortKey, sortAsc, toggleSort, toggleHidden,
-      globalSearchOpen, searchQuery, searchMode, searchCaseSensitive, searchIncludeHidden, searchResults,
-      searchLoading, searchError, searchStatus, searchIndex, searchTookMs, searchTruncated, searchNextCursor, searchSource,
-      toggleGlobalSearch, closeGlobalSearch, scheduleGlobalSearch, onSearchCompositionStart, onSearchCompositionEnd,
-      refreshSearchIndexStatus, buildSearchIndex, clearSearchIndex, loadMoreSearchResults, openSearchResult,
+      ...fileSearch,
       listViewportRef, onListScroll, visibleEntries, isVirtualized, topPad, bottomPad, rowHeight,
       totalEntryCount, renderedEntryCount, loadedEntryCount, remainingEntryCount, hasMoreEntries,
       loadMoreEntries, showAllEntries, scrollListToTop, onFilterCompositionStart, onFilterCompositionEnd,
@@ -1931,65 +1714,7 @@ export default defineComponent({
         </div>
       </div>
 
-      <div v-if="globalSearchOpen" id="files-search-panel" class="panel p-2.5 flex flex-col gap-2" data-testid="files-search-panel">
-        <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-          <span class="text-xs font-medium text-fg-secondary shrink-0">跨目录搜索</span>
-          <span class="font-mono text-xs text-fg-muted truncate min-w-0" :title="currentPath">{{ activeTarget }}:{{ currentPath }}</span>
-          <button type="button" class="btn btn-ghost btn-xs ml-auto shrink-0" aria-label="关闭跨目录搜索" @click="closeGlobalSearch()">
-            <AppIcon name="x" :size="13" />
-          </button>
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <input
-            v-model="searchQuery"
-            type="text"
-            class="input flex-1 min-w-[10rem]"
-            placeholder="搜索文件名或路径（支持子串）…"
-            aria-label="跨目录搜索"
-            data-testid="files-search-input"
-            @compositionstart="onSearchCompositionStart()"
-            @compositionend="onSearchCompositionEnd($event)"
-          />
-          <select v-model="searchMode" class="input w-auto" aria-label="搜索模式" data-testid="files-search-mode">
-            <option value="name">文件名</option>
-            <option value="path">路径</option>
-          </select>
-          <button type="button" class="btn btn-xs shrink-0" :class="searchCaseSensitive ? '!border-action/50 text-action-soft' : ''" :aria-pressed="searchCaseSensitive ? 'true' : 'false'" @click="searchCaseSensitive = !searchCaseSensitive">区分大小写</button>
-          <button type="button" class="btn btn-xs shrink-0" :class="searchIncludeHidden ? '!border-action/50 text-action-soft' : ''" :aria-pressed="searchIncludeHidden ? 'true' : 'false'" @click="searchIncludeHidden = !searchIncludeHidden">含隐藏</button>
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
-          <button type="button" class="btn btn-xs shrink-0" :disabled="loading || searchLoading" @click="buildSearchIndex()">建立索引</button>
-          <button type="button" class="btn btn-xs shrink-0" @click="refreshSearchIndexStatus()">索引状态</button>
-          <button type="button" class="btn btn-xs shrink-0" @click="clearSearchIndex()">清除索引</button>
-          <span v-if="searchIndex" class="shrink-0">状态：{{ searchIndex.state }}<span v-if="searchIndex.indexedEntries"> · {{ searchIndex.indexedEntries }} 条</span></span>
-          <span v-if="searchTookMs" class="shrink-0 tabular-nums">{{ searchTookMs }} ms</span>
-          <span v-if="searchSource === 'live'" class="badge border-warning/50 text-warning !text-[0.65rem] shrink-0">实时受限</span>
-        </div>
-        <div v-if="searchLoading || searchStatus || searchError" class="text-xs min-w-0 truncate" :class="searchError ? 'text-danger' : 'text-fg-muted'" data-testid="files-search-status">
-          {{ searchError || (searchLoading ? '搜索中…' : searchStatus) }}
-        </div>
-        <div v-if="searchResults.length" class="flex flex-col divide-y divide-line-subtle/40 max-h-[50dvh] overflow-y-auto" data-testid="files-search-results">
-          <button
-            v-for="entry in searchResults"
-            :key="'sr-' + entry.path"
-            type="button"
-            class="flex items-center gap-2 px-1.5 py-1.5 text-left hover:bg-action/5 min-w-0"
-            :title="entry.path"
-            data-testid="files-search-result-item"
-            @click="openSearchResult(entry)"
-          >
-            <AppIcon :name="entry._icon" :size="14" class="shrink-0" :class="entry.isDirectory ? 'text-warning' : 'text-fg-muted'" />
-            <span class="min-w-0 flex-1">
-              <span class="block font-mono text-xs truncate" :class="entry.isDirectory ? 'text-action-soft' : 'text-fg-secondary'">{{ entry.name }}</span>
-              <span class="block font-mono text-[0.65rem] text-fg-muted truncate">{{ entry.path }}</span>
-            </span>
-            <span class="text-xs text-fg-muted shrink-0">{{ entry.isDirectory ? '目录' : entry._sizeText }}</span>
-          </button>
-        </div>
-        <div v-if="searchTruncated && searchNextCursor" class="flex items-center justify-end gap-1.5">
-          <button type="button" class="btn btn-xs" :disabled="searchLoading" data-testid="files-search-more" @click="loadMoreSearchResults()">加载更多</button>
-        </div>
-      </div>
+      ${searchPanel}
 
       <div v-if="loadError" class="panel !border-danger/40 bg-danger/5 text-danger text-xs px-4 py-3 flex items-center gap-3">
         <span>{{ loadError }}</span>

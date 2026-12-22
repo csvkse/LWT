@@ -6,7 +6,6 @@ import { describeApiError, describeRemoteProxyFailure, isNodeMissingResponse, lo
 import { buildUrl, isProxiedRequest } from './requestUrl.js';
 import { normalizeTerminalTarget, sanitizeRestoredTerminalDirectory } from '../utils/terminalLocation.js';
 export { describeApiError } from './requestErrors.js';
-
 /** @typedef {{ ok: boolean, status: number, data: *, message?: string }} HttpResult */
 /** @typedef {{ method?: 'GET'|'POST'|'PUT'|'DELETE'|'PATCH', params?: Record<string, *>, body?: *, timeoutMs?: number, suppressErrorToast?: boolean, skipUnauthorizedRedirect?: boolean }} HttpRequestOptions */
 /** @typedef {{ ok: boolean, status: number, data?: *, message?: string, aborted?: boolean }} StreamPostResult */
@@ -19,12 +18,10 @@ export function writeUiStorage(key, value) {
 export function removeUiStorage(key) {
   try { localStorage.removeItem(key); return true; } catch { return false; }
 }
-
 // 同源资源（<img>/<video>/<audio>/<iframe>/HLS）由浏览器自动携带 HttpOnly Cookie，不再向 URL 拼接 ?token=。
 export function buildAuthorizedUrl(apiPath, params = {}) {
   return buildUrl(apiPath, { ...(params || {}) });
 }
-
 export function readTerminalTabs() {
   try {
     const value = JSON.parse(sessionStorage.getItem('linuxwebtool.terminalTabs') || '[]');
@@ -40,7 +37,6 @@ export function readTerminalTabs() {
       : [];
   } catch { return []; }
 }
-
 export function saveTerminalTabs(tabs) {
   try {
     sessionStorage.setItem('linuxwebtool.terminalTabs', JSON.stringify((Array.isArray(tabs) ? tabs : []).map(t => ({
@@ -49,7 +45,6 @@ export function saveTerminalTabs(tabs) {
     }))));
   } catch { /* Session storage can be disabled by the browser. */ }
 }
-
 const TERMINAL_SEQUENCE_KEY = 'linuxwebtool.terminalSequences';
 function readTerminalSequenceMap() {
   try {

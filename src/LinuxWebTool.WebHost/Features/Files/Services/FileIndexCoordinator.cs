@@ -1,6 +1,6 @@
+using LinuxWebTool.WebHost.Composition;
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text;
 using LinuxWebTool.Contracts.Features.Services.Contracts;
 using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
@@ -13,7 +13,7 @@ using LinuxWebTool.WebHost.Shared.Routes;
 namespace LinuxWebTool.WebHost.Features.Files.Services;
 
 /// <summary>上下文：一次搜索/索引请求经鉴权与根目录校验后的结果。</summary>
-public sealed record FileSearchContext(
+internal sealed record FileSearchContext(
     string Target,
     string TargetKey,
     string ScopeKey,
@@ -26,7 +26,7 @@ public sealed record FileSearchContext(
 
 /// <summary>
 /// 文件搜索索引协调器：鉴权与根/子项复核（防软链越界、敏感挂载隔离）、按需后台单写限流构建、
-/// 增量刷新（degraded/stale）、实时受限降级、结果缓存与单页游标。
+/// 增量刷新（degraded/stale）、实时受限降级、分页游标。
 /// </summary>
 public sealed class FileIndexCoordinator : IDisposable
 {
@@ -36,9 +36,9 @@ public sealed class FileIndexCoordinator : IDisposable
     private readonly FileSystemAdapterFactory _adapters;
     private readonly IDockerEngineAdapter _docker;
     private readonly ILogger<FileIndexCoordinator> _logger;
+    private readonly SemaphoreSlim _liveSlots;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly ConcurrentDictionary<string, BuildJob> _jobs = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, (DateTime At, FileSearchResponse Response)> _cache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _refreshDue = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _shutdown = new();
 
@@ -47,7 +47,7 @@ public sealed class FileIndexCoordinator : IDisposable
         public required string JobKey { get; init; }
         public required CancellationTokenSource Cts { get; init; }
         public Task? Task { get; set; }
-        public bool RestartRequested { get; set; }
+
     }
 
     public FileIndexCoordinator(
@@ -58,6 +58,7 @@ public sealed class FileIndexCoordinator : IDisposable
         ILogger<FileIndexCoordinator> logger)
     {
         _options = options;
+        _liveSlots = new(Math.Max(1, options.LiveConcurrency));
         _store = new FileIndexStore(options, dataPaths);
         _crawler = new FileIndexCrawler(options);
         _adapters = adapters;
@@ -80,7 +81,7 @@ public sealed class FileIndexCoordinator : IDisposable
     /// 校验目标、根路径、API Key 作用域与安全策略、以及挂载/敏感目录/软链物理越界。
     /// 无法安全支持的目标（非 Linux、无挂载信息、伪文件系统、特权缺失、容器未运行等）一律拒绝。
     /// </summary>
-    public async Task<FileSearchContext> ResolveContextAsync(string? target, string? path, HttpContext ctx, bool allowRoot, CancellationToken ct)
+    internal async Task<FileSearchContext> ResolveContextAsync(string? target, string? path, HttpContext ctx, bool allowRoot, CancellationToken ct)
     {
         var rawTarget = string.IsNullOrWhiteSpace(target) ? "container" : target.Trim();
         var kind = FileSearchKeys.TargetKind(rawTarget);
@@ -93,6 +94,8 @@ public sealed class FileIndexCoordinator : IDisposable
         var scopeKey = FileSearchKeys.ScopeKey(ctx);
         IResult Fail(int status, string message) => Results.Json(new MessageResponse(message), statusCode: status);
 
+        if (kind == "container" && !rawTarget.Equals("container", StringComparison.OrdinalIgnoreCase))
+            return Invalid(Fail(400, "未知搜索目标"));
         if (kind == "host" && !HostPathResolver.CanPierceHost())
             return Invalid(Fail(403, "当前环境非特权容器，不支持宿主搜索与索引"));
         if (kind == "docker" && string.IsNullOrWhiteSpace(FileSearchKeys.ContainerId(rawTarget)))
@@ -107,9 +110,6 @@ public sealed class FileIndexCoordinator : IDisposable
         {
             return Invalid(Fail(400, ex.Message));
         }
-        if (normalized != "/" && !string.IsNullOrEmpty(Path.GetFileName(normalized)) && Path.GetExtension(normalized).Length > 0 && File.Exists(normalized) && kind == "container")
-            normalized = FileBrowserPath.Parent(normalized) ?? "/";
-
         if (normalized == "/" && !allowRoot)
             return Invalid(Fail(403, "根目录搜索/索引需要显式授权 allowRoot=true"));
 
@@ -121,7 +121,7 @@ public sealed class FileIndexCoordinator : IDisposable
             return Invalid(Fail(403, authError ?? "无权限访问该路径"));
 
         // 额外保护路径：数据目录内敏感文件（如 env/、admin.json 所在数据目录保持可索引性之下的敏感目录）
-        var extraProtected = BuildExtraProtected();
+        string[] extraProtected = [Path.GetDirectoryName(_store.DatabasePath)!];
 
         int pid = kind switch { "host" => 1, "docker" => 0, _ => Environment.ProcessId };
         if (kind == "docker")
@@ -138,21 +138,7 @@ public sealed class FileIndexCoordinator : IDisposable
         if (!mounts.Available)
             return Invalid(Fail(503, mounts.Error ?? "无法读取挂载信息，已关闭搜索与索引能力"));
 
-        string physical;
-        try
-        {
-            physical = kind switch
-            {
-                "host" => HostPathResolver.ResolvePhysicalPath(normalized),
-                "docker" => $"/proc/{pid}/root{(normalized == "/" ? "" : normalized)}",
-                _ => normalized,
-            };
-        }
-        catch
-        {
-            return Invalid(Fail(400, "无法解析目标路径"));
-        }
-
+        var physical = PhysicalPath(kind, pid, normalized);
         if (FileIndexCrawler.IsPseudoPath(normalized))
             return Invalid(Fail(403, "伪文件系统 /proc /sys /dev /run 不支持搜索与索引"));
         if (FileIndexCrawler.IsProtectedRoot(normalized, extraProtected))
@@ -163,177 +149,61 @@ public sealed class FileIndexCoordinator : IDisposable
             return Invalid(Fail(403, $"目标挂载文件系统（{containing?.FsType ?? "未知"}）不支持安全索引"));
 
         // 根必须为目录；解析物理真实路径并防止软链接逃逸
-        string physicalReal;
-        try
-        {
-            if (!Directory.Exists(physical))
-            {
-                // 虚拟路径下的文件：取父目录
-                var parentVirtual = FileBrowserPath.Parent(normalized);
-                if (parentVirtual is null) return Invalid(Fail(404, $"目录不存在：{normalized}"));
-                normalized = parentVirtual;
-                physical = kind switch
-                {
-                    "host" => HostPathResolver.ResolvePhysicalPath(normalized),
-                    "docker" => $"/proc/{pid}/root{(normalized == "/" ? "" : normalized)}",
-                    _ => normalized,
-                };
-                if (!Directory.Exists(physical)) return Invalid(Fail(404, $"目录不存在：{normalized}"));
-            }
-            physicalReal = ResolveRealPath(physical);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return Invalid(Fail(403, "无权限访问该目录"));
-        }
-        catch (IOException ex)
-        {
-            return Invalid(Fail(400, $"无法安全解析目录：{ex.Message}"));
-        }
-
-        if (!IsPhysicalWithinRoot(physicalReal, kind, pid, normalized))
-            return Invalid(Fail(403, "目录经软链接解析后越过预期根边界，已拒绝"));
-
+        if (!IsSafePath(kind, pid, normalized))
+            return Invalid(Fail(403, "目录含符号链接或越过目标边界"));
+        if (!Directory.Exists(physical)) return Invalid(Fail(404, "搜索目录不存在"));
         // 敏感挂载隔离：根不可是敏感目录，且若根自身位于另一受限挂载也应不接受
-        if (IsSensitivePath(normalized, physicalReal, extraProtected))
+        if (IsSensitivePath(normalized, extraProtected))
             return Invalid(Fail(403, "敏感目录或受保护挂载不支持搜索与索引"));
 
-        var c = new FileSearchContext(rawTarget, targetKey, scopeKey, normalized, physicalReal, pid, mounts, extraProtected, null);
+        var c = new FileSearchContext(rawTarget, targetKey, scopeKey, normalized, physical, pid, mounts, extraProtected, null);
         return c;
     }
 
     private FileSearchContext Invalid(IResult failure) =>
         new("", "", "", "", "", 0, new MountTable(), [], failure);
 
-    private IReadOnlyList<string> BuildExtraProtected()
-    {
-        var list = new List<string>();
-        // 数据目录本身不应被整库索引（存放 admin.json / 数据库等凭据）；但子目录允许由用户显式授权遍历
-        return list;
-    }
+    // 保留 /proc/<pid>/root 魔术链接，不能解引用成当前进程的 /。
+    private static string PhysicalPath(string kind, int pid, string path) =>
+        kind == "container" ? path : $"/proc/{pid}/root" + (path == "/" ? "" : path);
 
-    private static bool IsPhysicalWithinRoot(string physicalReal, string kind, int pid, string virtualRoot)
+    internal static bool IsSafePath(string kind, int pid, string path)
     {
-        if (string.IsNullOrEmpty(physicalReal)) return false;
-        string expectedBase = kind switch
+        try
         {
-            "host" => ResolveRealSafe("/proc/1/root"),
-            "docker" => ResolveRealSafe($"/proc/{pid}/root"),
-            _ => "/",
-        };
-        if (!FileSearchKeys.IsUnder(physicalReal, expectedBase)) return false;
-        if (virtualRoot == "/")
-        {
-            return kind switch
+            var current = PhysicalPath(kind, pid, "/");
+            foreach (var part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
             {
-                "host" => physicalReal == expectedBase || physicalReal == "/",
-                "docker" => physicalReal == expectedBase,
-                _ => physicalReal == "/",
-            };
-        }
-        // 物理真实路径需与期望虚拟路径拼接的物理前缀一致（防止根内软链接逃逸）
-        var expectedPhysical = kind switch
-        {
-            "host" => ResolveRealPrefix(expectedBase, virtualRoot),
-            "docker" => expectedBase + virtualRoot,
-            _ => virtualRoot,
-        };
-        return physicalReal == expectedPhysical;
-    }
-
-    private static string ResolveRealSafe(string path)
-    {
-        try { return ResolveRealPath(path); } catch { return path; }
-    }
-
-    private static string ResolveRealPrefix(string baseReal, string virtualRoot)
-    {
-        var combined = baseReal == "/" ? virtualRoot : baseReal + virtualRoot;
-        // 若中间段不存在，仍以组合路径为期望；已存在路径必须解析后等于组合（或指向内部）
-        try { return ResolveRealPath(combined); } catch { return combined; }
-    }
-
-    /// <summary>逐段解析符号链接，得到真实物理路径（Linux realpath 语义）。</summary>
-    private static string ResolveRealPath(string path)
-    {
-        if (!OperatingSystem.IsLinux()) return Path.GetFullPath(path);
-        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        var current = "/";
-        int hops = 0;
-        var queue = new Queue<string>(parts);
-        while (queue.Count > 0)
-        {
-            var seg = queue.Dequeue();
-            if (seg == ".") continue;
-            if (seg == "..") { current = FileBrowserPath.Parent(current) ?? "/"; continue; }
-            var next = current == "/" ? "/" + seg : current + "/" + seg;
-            FileSystemInfo info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
-            string? link = null;
-            try { link = info.LinkTarget; } catch { }
-            if (link is not null)
-            {
-                if (++hops > 40) throw new IOException("符号链接层级过深");
-                var target = link.StartsWith('/') ? link : (current == "/" ? "/" + link : current + "/" + link);
-                var rest = queue.ToArray();
-                queue.Clear();
-                foreach (var s in target.Split('/', StringSplitOptions.RemoveEmptyEntries).Concat(rest)) queue.Enqueue(s);
-                current = "/";
-                continue;
+                if (part is "." or "..") return false;
+                current = Path.Join(current, part);
+                if (new FileInfo(current).LinkTarget is not null) return false;
             }
-            current = next;
+            return true;
         }
-        return current;
+        catch { return false; }
     }
 
-    private bool IsSensitivePath(string virtualPath, string physicalReal, IReadOnlyList<string> extraProtected)
+    private bool IsSensitivePath(string virtualPath, IReadOnlyList<string> extraProtected)
     {
         var segments = virtualPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (segments.Any(s => _crawler.IsSensitiveName(s))) return true;
-        if (extraProtected.Any(p => FileSearchKeys.IsUnder(virtualPath, p) || FileSearchKeys.IsUnder(p, virtualPath))) return true;
+        if (extraProtected.Any(p => FileSearchKeys.IsUnder(virtualPath, p))) return true;
         return false;
     }
 
     /// <summary>子项复核：确认结果项仍在索引根内、非敏感目录、且物理真实路径未越界。</summary>
-    private bool VerifyEntrySafe(string indexPath, FileIndexStateRow state)
+    private async Task<List<FileEntryResponse>> VerifyResultsAsync(IEnumerable<FileIndexQueryRow> rows, FileSearchContext c, HttpContext ctx)
     {
-        if (!FileSearchKeys.IsUnder(indexPath, state.RootPath)) return false;
-        var segments = indexPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Any(s => _crawler.IsSensitiveName(s))) return false;
-        if (FileIndexCrawler.IsPseudoPath(indexPath)) return false;
-        if (state.TargetKind == "container" || state.TargetKind == "host" || state.TargetKind == "docker")
+        var entries = new List<FileEntryResponse>();
+        var adapter = _adapters.GetAdapter(c.Target);
+        foreach (var row in rows)
         {
-            // 针对根下直接项的物理复核（反软链越界），仅在存在时检查
-            try
-            {
-                var physical = state.TargetKind switch
-                {
-                    "host" => HostPathResolver.ResolvePhysicalPath(indexPath),
-                    "docker" => $"/proc/{state.TargetPid}/root{(indexPath == "/" ? "" : indexPath)}",
-                    _ => indexPath,
-                };
-                if (!Directory.Exists(physical) && !File.Exists(physical)) return true;
-                var info = Directory.Exists(physical) ? (FileSystemInfo)new DirectoryInfo(physical) : new FileInfo(physical);
-                if (info.LinkTarget is not null)
-                {
-                    var real = ResolveRealPath(physical);
-                    var rootReal = state.PhysicalRoot;
-                    if (!FileSearchKeys.IsUnder(real, rootReal) && !state.RootPath.Contains("/", 1))
-                        return FileSearchKeys.IsUnder(real, rootReal);
-                    return FileSearchKeys.IsUnder(real, rootReal);
-                }
-                if (!state.RootPath.Contains("/", 1))
-                {
-                    var real = ResolveRealPath(physical);
-                    return FileSearchKeys.IsUnder(real, state.PhysicalRoot);
-                }
-                return true;
-            }
-            catch { return false; }
+            ctx.RequestAborted.ThrowIfCancellationRequested();
+            if (row.IsSymlink || !VerifyLiveSafe(row, c)) continue;
+            if ((await adapter.CheckFileAccessAsync(row.Path, false, ctx)).Allowed) entries.Add(ToEntry(row));
         }
-        return true;
+        return entries;
     }
-
-    // ---------- 索引状态与映射 ----------
 
     private FileSearchIndexInfo ToInfo(FileIndexStateRow? row, string coverage = "complete")
     {
@@ -357,7 +227,7 @@ public sealed class FileIndexCoordinator : IDisposable
     }
 
     private static string Fingerprint(FileSearchContext c) =>
-        $"{c.TargetKey}|{c.PhysicalRoot}|{c.TargetPid}|{c.Mounts.Mounts.Count}";
+        $"{c.TargetKey}|{c.PhysicalRoot}|{c.TargetPid}|{c.Mounts.Mounts.Count}|{Directory.GetLastWriteTimeUtc(c.PhysicalRoot).Ticks}";
 
     private FileIndexStateRow NewState(FileSearchContext c, bool includeHidden, string state, long active, long building, bool fts) => new(
         c.TargetKey, c.ScopeKey, c.Root, c.PhysicalRoot, FileSearchKeys.TargetKind(c.Target),
@@ -370,7 +240,7 @@ public sealed class FileIndexCoordinator : IDisposable
         var c = await ResolveContextAsync(target, path, ctx, allowRoot: true, ct);
         if (c.Failure is not null) return c.Failure;
         var row = _store.GetState(c.TargetKey, c.ScopeKey, c.Root);
-        row ??= await DetectStaleOrRefreshAsync(c, null, ct);
+        row = await DetectStaleOrRefreshAsync(c, row, ct);
         var info = ToInfo(row);
         var resp = new FileIndexStatusResponse(c.Target, c.Root, info);
         return Results.Json(resp, AppJsonSerializerContext.Default.FileIndexStatusResponse);
@@ -407,17 +277,28 @@ public sealed class FileIndexCoordinator : IDisposable
         var c = await ResolveContextAsync(target, path, ctx, allowRoot: true, ct);
         if (c.Failure is not null) return c.Failure;
         var jobKey = FileSearchKeys.JobKey(c.TargetKey, c.ScopeKey, c.Root);
-        if (_jobs.TryRemove(jobKey, out var job))
+        if (_jobs.TryGetValue(jobKey, out var job))
         {
             try { job.Cts.Cancel(); } catch { }
+            if (job.Task is not null) await job.Task.WaitAsync(ct);
         }
         await _writeGate.WaitAsync(ct);
         try { _store.DeleteAll(c.TargetKey, c.ScopeKey, c.Root); }
         finally { _writeGate.Release(); }
         _refreshDue.TryRemove(jobKey, out _);
-        foreach (var k in _cache.Keys.Where(k => k.StartsWith(c.TargetKey + "|" + c.ScopeKey + "|" + c.Root + "|", StringComparison.Ordinal)).ToArray())
-            _cache.TryRemove(k, out _);
         return Results.Json(new MessageResponse("已清除该目录索引"));
+    }
+
+    public void NotifyWrites(string? target, params string?[] paths)
+    {
+        var kind = FileSearchKeys.TargetKind(target);
+        var key = kind == "docker" ? "docker:" + FileSearchKeys.ContainerId(target).ToLowerInvariant() : kind;
+        try
+        {
+            foreach (var path in paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct())
+                _store.MarkChanged(key, NormalizeVirtual(path, kind));
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "文件索引失效标记失败"); }
     }
 
     private static string NormalizeVirtualSafe(string? path, string? target)
@@ -426,16 +307,17 @@ public sealed class FileIndexCoordinator : IDisposable
     }
 
     /// <summary>按需触发受控后台构建：单写者（_writeGate），每目标最多一个在途任务，新请求合并/重启。</summary>
-    public bool RequestBuild(FileSearchContext c, bool includeHidden, bool force, bool refresh)
+    internal bool RequestBuild(FileSearchContext c, bool includeHidden, bool force, bool refresh)
     {
         var jobKey = FileSearchKeys.JobKey(c.TargetKey, c.ScopeKey, c.Root);
+        if (_jobs.Count >= 16) return false;
         if (_jobs.TryGetValue(jobKey, out var running))
         {
             lock (running)
             {
-                if (running.Task is not null && !running.Task.IsCompleted)
+                if (running.Task is null || !running.Task.IsCompleted)
                 {
-                    running.RestartRequested = true;
+
                     return false;
                 }
             }
@@ -451,6 +333,8 @@ public sealed class FileIndexCoordinator : IDisposable
         // 同步写入 building 状态，保证前端立刻可见
         var prev = _store.GetState(c.TargetKey, c.ScopeKey, c.Root);
         var fts = _options.EnableFts5 && _store.FtsAvailable;
+        var dirty = refresh && !fts && prev is { State: "stale", FtsEnabled: false } && prev.Fingerprint == Fingerprint(c)
+            ? _store.DirtyDirectory(prev) : null;
         var buildingGen = Math.Max(1, (prev?.BuildingGeneration ?? 0) + 1);
         var stateRow = NewState(c, includeHidden, "building", prev?.ActiveGeneration ?? 0, buildingGen, fts);
         stateRow = stateRow with
@@ -461,11 +345,11 @@ public sealed class FileIndexCoordinator : IDisposable
             BuiltAtUtc = prev?.BuiltAtUtc,
         };
         _store.UpsertState(stateRow);
-        build.Task = Task.Run(() => RunBuildAsync(c, build, includeHidden, force, refresh));
+        build.Task = Task.Run(() => RunBuildAsync(c, build, includeHidden, dirty));
         return true;
     }
 
-    private async Task RunBuildAsync(FileSearchContext c, BuildJob job, bool includeHidden, bool force, bool refresh)
+    private async Task RunBuildAsync(FileSearchContext c, BuildJob job, bool includeHidden, string? dirty)
     {
         var ct = job.Cts.Token;
         var jobKey = job.JobKey;
@@ -504,38 +388,46 @@ public sealed class FileIndexCoordinator : IDisposable
                 }
 
                 _store.UpsertState(stateRow);
+                var kind = FileSearchKeys.TargetKind(c.Target);
+                if (dirty is not null && (!FileSearchKeys.IsUnder(dirty, c.Root) ||
+                    c.Mounts.FindContaining(dirty) != c.Mounts.FindContaining(c.Root) ||
+                    !IsSafePath(kind, c.TargetPid, dirty) || !Directory.Exists(PhysicalPath(kind, c.TargetPid, dirty))))
+                    dirty = null;
+                var scanRoot = dirty ?? c.Root;
                 var summary = await _crawler.CrawlAsync(
-                    new RootValidation(true, false, null, c.TargetKey, c.ScopeKey, FileSearchKeys.TargetKind(c.Target), c.Root, c.PhysicalRoot, c.TargetPid),
+                    new RootValidation(true, false, null, c.TargetKey, c.ScopeKey, kind, scanRoot, PhysicalPath(kind, c.TargetPid, scanRoot), c.TargetPid),
                     c.Mounts, includeHidden, c.ExtraProtected,
-                    async (indexed, scanned, excludedCount) =>
+                    (indexed, scanned, excludedCount) =>
                     {
                         var cur = stateRow with { IndexedEntries = indexed, ScannedEntries = scanned, ExcludedEntries = excludedCount };
                         _store.UpsertState(cur);
+                        return Task.CompletedTask;
                     },
-                    async batch =>
+                    batch =>
                     {
+                        if (!HasFreeSpace(Path.GetDirectoryName(_store.DatabasePath)!, _options.MinFreeBytes)) throw new IOException("索引磁盘空间不足");
                         _store.InsertBatch(stateRow, batch, generation);
+                        return Task.CompletedTask;
                     },
                     ct);
 
-                _store.DeleteGenerationsExcept(c.TargetKey, c.ScopeKey, c.Root, generation);
-                var latest = _store.GetState(c.TargetKey, c.ScopeKey, c.Root);
-                var finalState = summary.Truncated ? "stale" : "ready";
+                ct.ThrowIfCancellationRequested();
+
+                var count = dirty == null ? summary.Indexed : _store.CarryForward(stateRow, dirty, generation);
+                var finalState = summary.Truncated || count > _options.MaxIndexEntries ? "stale" : "ready";
                 var done = stateRow with
                 {
                     State = finalState,
                     ActiveGeneration = generation,
                     BuildingGeneration = generation,
-                    IndexedEntries = summary.Indexed,
+                    IndexedEntries = count,
                     ScannedEntries = summary.Scanned,
                     ExcludedEntries = summary.Excluded,
                     BuiltAtUtc = DateTime.UtcNow,
                     LastError = summary.Message,
                 };
                 _store.UpsertState(done);
-                // 失效缓存
-                foreach (var k in _cache.Keys.Where(k => k.StartsWith(c.TargetKey + "|" + c.ScopeKey + "|" + c.Root + "|", StringComparison.Ordinal)).ToArray())
-                    _cache.TryRemove(k, out _);
+                _store.DeleteGenerationsExcept(c.TargetKey, c.ScopeKey, c.Root, generation);
             }
             finally { _writeGate.Release(); }
         }
@@ -563,12 +455,7 @@ public sealed class FileIndexCoordinator : IDisposable
         }
         finally
         {
-            lock (job)
-            {
-                bool restart = job.RestartRequested;
-                job.RestartRequested = false;
-                if (!restart) _jobs.TryRemove(new KeyValuePair<string, BuildJob>(jobKey, job));
-            }
+            _jobs.TryRemove(new KeyValuePair<string, BuildJob>(jobKey, job));
             try { job.Cts.Dispose(); } catch { }
         }
     }
@@ -589,9 +476,19 @@ public sealed class FileIndexCoordinator : IDisposable
     {
         var jobKey = FileSearchKeys.JobKey(c.TargetKey, c.ScopeKey, c.Root);
         if (row is null) return null;
-        if (row.TargetPid != c.TargetPid || row.Fingerprint != Fingerprint(c) || !Directory.Exists(c.PhysicalRoot))
+        if ((row.State == "stale" && row.LastError == "目录有变更") || (row.State == "building" && !_jobs.ContainsKey(jobKey)))
         {
-            if (row.PhysicalRoot != c.PhysicalRoot || !Directory.Exists(c.PhysicalRoot))
+            if (row.State == "building")
+            {
+                row = row with { State = "stale", LastError = "目录有变更" };
+                _store.UpsertState(row);
+            }
+            ScheduleRefresh(jobKey, c, row.IncludeHidden);
+            return row;
+        }
+        if (row.State == "ready" && (row.TargetPid != c.TargetPid || row.Fingerprint != Fingerprint(c) || !Directory.Exists(c.PhysicalRoot)))
+        {
+            if (row.State != "building")
             {
                 var stale = row with { State = "stale", LastError = "根目录状态已变更，正在刷新" };
                 _store.UpsertState(stale);
@@ -599,28 +496,6 @@ public sealed class FileIndexCoordinator : IDisposable
                 return stale;
             }
         }
-        // 根目录 mtime 变化 → 标记 stale 并防抖增量刷新
-        try
-        {
-            var rootMtime = Directory.GetLastWriteTimeUtc(c.PhysicalRoot);
-            var mtimePath = Path.Combine(Path.GetDirectoryName(_store.DatabasePath)!, "file-search-" + Hash(jobKey)[..12] + ".mtime");
-            if (row.State == "ready")
-            {
-                if (File.Exists(mtimePath) && DateTime.TryParse(File.ReadAllText(mtimePath), out var last) && last != rootMtime)
-                {
-                    var stale = row with { State = "stale", LastError = "目录有变更，正在增量刷新" };
-                    _store.UpsertState(stale);
-                    ScheduleRefresh(jobKey, c, row.IncludeHidden);
-                    return stale;
-                }
-                if (!File.Exists(mtimePath)) File.WriteAllText(mtimePath, rootMtime.ToString("O"));
-            }
-            else if (row.State == "building" && rootMtime > DateTime.MinValue)
-            {
-                try { File.WriteAllText(mtimePath, rootMtime.ToString("O")); } catch { }
-            }
-        }
-        catch { }
         await Task.CompletedTask;
         return row;
     }
@@ -637,13 +512,13 @@ public sealed class FileIndexCoordinator : IDisposable
             try
             {
                 await Task.Delay(Math.Max(0, _options.IncrementalDebounceMs), _shutdown.Token);
-                if (!_jobs.ContainsKey(jobKey)) RequestBuild(c, includeHidden, force: true, refresh: true);
+                if (_refreshDue.TryRemove(jobKey, out _) && !_jobs.ContainsKey(jobKey) && _store.GetState(c.TargetKey, c.ScopeKey, c.Root)?.State == "stale") RequestBuild(c, includeHidden, force: true, refresh: true);
             }
             catch { }
         });
     }
 
-    private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
 
     // ---------- 搜索 ----------
 
@@ -654,6 +529,7 @@ public sealed class FileIndexCoordinator : IDisposable
         var path = q["path"].FirstOrDefault() ?? "/";
         var query = NormalizeQuery(q["q"].FirstOrDefault());
         var mode = string.Equals(q["mode"].FirstOrDefault(), "path", StringComparison.OrdinalIgnoreCase) ? "path" : "name";
+        var match = q["match"].FirstOrDefault() switch { "prefix" => "prefix", "exact" => "exact", _ => "contains" };
         var limit = ClampInt(q["limit"].FirstOrDefault(), _options.DefaultLimit, 1, Math.Max(1, _options.MaxLimit));
         var includeHidden = ParseBool(q["includeHidden"].FirstOrDefault(), false);
         var caseSensitive = ParseBool(q["caseSensitive"].FirstOrDefault(), false);
@@ -680,15 +556,7 @@ public sealed class FileIndexCoordinator : IDisposable
             return Results.Json(empty, AppJsonSerializerContext.Default.FileSearchResponse);
         }
 
-        var canUseIndex = row is not null && row.State == "ready" && row.ActiveGeneration > 0;
-
-        var cacheKey = $"{c.TargetKey}|{c.ScopeKey}|{c.Root}|{row?.ActiveGeneration ?? 0}|{row?.State}|{query}|{mode}|{limit}|{offset}|{includeHidden}|{caseSensitive}";
-        if (!refresh && _options.CacheTtlSeconds > 0 && _cache.TryGetValue(cacheKey, out var cached) &&
-            (DateTime.UtcNow - cached.At).TotalSeconds <= _options.CacheTtlSeconds)
-        {
-            var cachedResp = cached.Response with { TookMs = sw.ElapsedMilliseconds, Index = indexInfo };
-            return Results.Json(cachedResp, AppJsonSerializerContext.Default.FileSearchResponse);
-        }
+        var canUseIndex = row is not null && row.State == "ready" && row.ActiveGeneration > 0 && (!includeHidden || row.IncludeHidden);
 
         if (canUseIndex && row is not null)
         {
@@ -698,15 +566,14 @@ public sealed class FileIndexCoordinator : IDisposable
             {
                 var spec = new FileIndexSearchSpec(c.TargetKey, c.ScopeKey, c.Root, row!.ActiveGeneration,
                     mode == "path" ? NormalizePathQuery(query) : query, mode == "path", caseSensitive,
-                    "contains", includeHidden, limit, offset, _options.EnableFts5 && _store.FtsAvailable && row.FtsEnabled);
+                    match, includeHidden, limit, offset, _options.EnableFts5 && _store.FtsAvailable && row.FtsEnabled);
                 var (rows, total, truncated) = await _store.QueryAsync(spec, timeout.Token);
-                var verified = rows.Where(r => VerifyEntrySafe(r.Path, row!)).ToList();
-                var entries = verified.Select(ToEntry).ToList();
+                var entries = await VerifyResultsAsync(rows, c, ctx);
                 var next = rows.Count >= limit && offset + rows.Count < total ? EncodeCursor(offset + rows.Count) : null;
                 if (next is not null && total - offset <= limit) next = null;
                 var resp = new FileSearchResponse(c.Target, c.Root, query, mode, entries, total, truncated || next is not null, next,
                     sw.ElapsedMilliseconds, indexInfo, "index", row.State == "stale");
-                CacheSet(cacheKey, resp);
+
                 return Results.Json(resp, AppJsonSerializerContext.Default.FileSearchResponse);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -722,12 +589,17 @@ public sealed class FileIndexCoordinator : IDisposable
             return Results.Json(unavailable, AppJsonSerializerContext.Default.FileSearchResponse);
         }
 
-        var live = await LiveSearchAsync(c, query, mode, limit, includeHidden, caseSensitive, timeoutMs, indexInfo, ct);
-        live = live with { TookMs = sw.ElapsedMilliseconds };
-        return Results.Json(live, AppJsonSerializerContext.Default.FileSearchResponse);
+        if (!await _liveSlots.WaitAsync(0, ct)) return Results.StatusCode(429);
+        try
+        {
+            var live = await LiveSearchAsync(ctx, c, query, mode, match, limit, includeHidden, caseSensitive,
+                Math.Min(timeoutMs, _options.LiveTimeoutMs), indexInfo, ct);
+            return Results.Json(live with { TookMs = sw.ElapsedMilliseconds }, AppJsonSerializerContext.Default.FileSearchResponse);
+        }
+        finally { _liveSlots.Release(); }
     }
 
-    private async Task<FileSearchResponse> LiveSearchAsync(FileSearchContext c, string query, string mode,
+    private async Task<FileSearchResponse> LiveSearchAsync(HttpContext ctx, FileSearchContext c, string query, string mode, string match,
         int limit, bool includeHidden, bool caseSensitive, int timeoutMs, FileSearchIndexInfo indexInfo, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
@@ -748,11 +620,12 @@ public sealed class FileIndexCoordinator : IDisposable
             {
                 token.ThrowIfCancellationRequested();
                 var (virtualDir, physicalDir, depth) = stack.Pop();
-                FileSystemInfo[] infos;
+                if (!IsSafePath(FileSearchKeys.TargetKind(c.Target), c.TargetPid, virtualDir)) continue;
+                IEnumerable<FileSystemInfo> infos;
                 try
                 {
                     token.ThrowIfCancellationRequested();
-                    infos = new DirectoryInfo(physicalDir).EnumerateFileSystemInfos().ToArray();
+                    infos = FileIndexCrawler.Enumerate(physicalDir);
                 }
                 catch (OperationCanceledException) { throw; }
                 catch { continue; }
@@ -763,9 +636,9 @@ public sealed class FileIndexCoordinator : IDisposable
                     var name = info.Name;
                     if (string.IsNullOrEmpty(name)) continue;
                     if (!includeHidden && name.StartsWith('.')) continue;
-                    if (_crawler.IsSensitiveName(name)) continue;
+                    if (_crawler.IsSensitiveName(name) || (_options.SkipNoiseDirectories && _crawler.IsNoiseName(name))) continue;
                     var indexVirtual = virtualDir == "/" ? "/" + name : virtualDir + "/" + name;
-                    if (FileIndexCrawler.IsPseudoPath(indexVirtual)) continue;
+                    if (FileIndexCrawler.IsProtectedRoot(indexVirtual, c.ExtraProtected)) continue;
                     if (!FileSearchKeys.IsUnder(indexVirtual, c.Root)) continue;
                     var isSymlink = false;
                     try { isSymlink = info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0; } catch { isSymlink = true; }
@@ -775,18 +648,9 @@ public sealed class FileIndexCoordinator : IDisposable
                         if (c.Mounts.IsChildMountPoint(indexVirtual, c.Root)) continue;
                         if (depth >= _options.LiveMaxDepth) { truncated = true; continue; }
                     }
-                    // 物理复核防软链越界
-                    if (isSymlink || !isDirectory)
-                    {
-                        try
-                        {
-                            var real = ResolveRealPath(info.FullName);
-                            if (!FileSearchKeys.IsUnder(real, c.PhysicalRoot)) continue;
-                        }
-                        catch { continue; }
-                    }
+                    if (isSymlink) continue;
                     var haystack = mode == "path" ? indexVirtual : name;
-                    if (haystack.Contains(query, comparer))
+                    if (match switch { "prefix" => haystack.StartsWith(query, comparer), "exact" => haystack.Equals(query, comparer), _ => haystack.Contains(query, comparer) })
                     {
                         long size = 0; DateTime modified = DateTime.MinValue;
                         try { modified = info.LastWriteTimeUtc; if (!isDirectory) size = (info as FileInfo)?.Length ?? 0; } catch { }
@@ -804,8 +668,8 @@ public sealed class FileIndexCoordinator : IDisposable
             timedOut = true;
             truncated = true;
         }
-        var stateInfo = new FileSearchIndexInfo("idle", 0, null, 0, "live", "实时受限搜索（未建索引或索引不可用）", visited, 0, null, false);
-        var entries = results.Where(r => VerifyLiveSafe(r, c)).Select(ToEntry).ToList();
+        var stateInfo = indexInfo with { Coverage = "live", ScannedEntries = visited };
+        var entries = await VerifyResultsAsync(results, c, ctx);
         return new FileSearchResponse(c.Target, c.Root, query, mode, entries, entries.Count,
             truncated || timedOut, null, sw.ElapsedMilliseconds, stateInfo, "live", timedOut, true);
     }
@@ -817,15 +681,11 @@ public sealed class FileIndexCoordinator : IDisposable
         if (segments.Any(s => _crawler.IsSensitiveName(s))) return false;
         try
         {
-            var physical = c.TargetKind switch
-            {
-                "host" => HostPathResolver.ResolvePhysicalPath(row.Path),
-                "docker" => $"/proc/{c.TargetPid}/root{(row.Path == "/" ? "" : row.Path)}",
-                _ => row.Path,
-            };
-            if (!Directory.Exists(physical) && !File.Exists(physical)) return false;
-            var real = ResolveRealPath(physical);
-            return FileSearchKeys.IsUnder(real, c.PhysicalRoot);
+            var kind = FileSearchKeys.TargetKind(c.Target);
+            if (!IsSafePath(kind, c.TargetPid, row.Path)) return false;
+            var physical = PhysicalPath(kind, c.TargetPid, row.Path);
+            return (Directory.Exists(physical) || File.Exists(physical)) &&
+                c.Mounts.FindContaining(row.Path) == c.Mounts.FindContaining(c.Root);
         }
         catch { return false; }
     }
@@ -833,17 +693,6 @@ public sealed class FileIndexCoordinator : IDisposable
     private static FileEntryResponse ToEntry(FileIndexQueryRow row) =>
         new(row.Name, row.Path, row.IsDirectory, row.Size, row.ModifiedUtc.ToLocalTime(),
             row.Extension, row.IsTextual, row.IsSymlink);
-
-    private void CacheSet(string key, FileSearchResponse response)
-    {
-        if (_options.CacheMaxEntries <= 0) return;
-        while (_cache.Count >= _options.CacheMaxEntries && !_cache.IsEmpty)
-        {
-            var oldest = _cache.OrderBy(kv => kv.Value.At).First();
-            _cache.TryRemove(oldest.Key, out _);
-        }
-        _cache[key] = (DateTime.UtcNow, response);
-    }
 
     private static string NormalizeQuery(string? raw)
     {

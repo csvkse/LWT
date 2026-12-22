@@ -13,7 +13,7 @@ namespace LinuxWebTool.WebHost.Features.Files.Routes;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavoriteStore favoriteStore, FileIndexCoordinator indexCoordinator) : MinimalApi.ControllerBase
+public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavoriteStore favoriteStore) : MinimalApi.ControllerBase
 {
     private IFileSystemTargetAdapter ResolveAdapter(string? target)
     {
@@ -24,8 +24,21 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return adapterFactory.GetAdapter(target);
     }
 
-    private static IResult? GuardReadOnly(string? target, params string?[] writePaths) =>
-        ReadOnlyMountDetector.GuardWritePaths(target, writePaths);
+    private IResult? GuardReadOnly(string? target, params string?[] writePaths)
+    {
+        var failure = ReadOnlyMountDetector.GuardWritePaths(target, writePaths);
+        if (failure is null && HttpContext.RequestServices?.GetService<DataPaths>() is { } paths
+            && System.IO.File.Exists(paths.PathFor("file-search.db")))
+        {
+            HttpContext.Response.OnCompleted(() =>
+            {
+                if (HttpContext.Response.StatusCode is >= 200 and < 300)
+                    IndexCoordinator.NotifyWrites(target, writePaths);
+                return Task.CompletedTask;
+            });
+        }
+        return failure;
+    }
 
     // ---------- 目录列表 ----------
 
@@ -438,18 +451,20 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return await adapter.SetPermissionsAsync(request, HttpContext, HttpContext.RequestAborted);
     }
 
+    private FileIndexCoordinator IndexCoordinator => HttpContext.RequestServices.GetRequiredService<FileIndexCoordinator>();
+
     // ---------- 跨目录搜索与按需文件名索引 ----------
 
     /// <summary>跨目录文件名/路径搜索：优先独立 SQLite 索引，不可用时实时受限降级。</summary>
     [HttpGet("Search")]
-    public async Task<IResult> Search() => await indexCoordinator.SearchAsync(HttpContext, HttpContext.RequestAborted);
+    public async Task<IResult> Search() => await IndexCoordinator.SearchAsync(HttpContext, HttpContext.RequestAborted);
 
     /// <summary>读取指定目录的索引状态（只读）。</summary>
     [HttpGet("Index/Status")]
     public async Task<IResult> IndexStatus([FromQuery] string path = "/", [FromQuery] string target = "container")
     {
         ResolveAdapter(target);
-        return await indexCoordinator.StatusAsync(HttpContext, target, path, HttpContext.RequestAborted);
+        return await IndexCoordinator.StatusAsync(HttpContext, target, path, HttpContext.RequestAborted);
     }
 
     /// <summary>按需触发后台单写限流索引构建/增量刷新（根目录需显式 allowRoot=true）。</summary>
@@ -458,7 +473,7 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
     {
         if (request is null) return Results.BadRequest(new MessageResponse("缺少请求体"));
         ResolveAdapter(request.Target);
-        return await indexCoordinator.EnsureAsync(HttpContext, request, HttpContext.RequestAborted);
+        return await IndexCoordinator.EnsureAsync(HttpContext, request, HttpContext.RequestAborted);
     }
 
     /// <summary>清除指定目录的索引数据并取消在途构建。</summary>
@@ -466,7 +481,7 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
     public async Task<IResult> IndexClear([FromQuery] string path = "/", [FromQuery] string target = "container")
     {
         ResolveAdapter(target);
-        return await indexCoordinator.DeleteAsync(HttpContext, target, path, HttpContext.RequestAborted);
+        return await IndexCoordinator.DeleteAsync(HttpContext, target, path, HttpContext.RequestAborted);
     }
 
     // ---------- 请求模型 ----------

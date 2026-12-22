@@ -10,12 +10,13 @@ export function normalizeSearchQuery(value) {
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, FILE_SEARCH_DEFAULTS.maxQueryLength);
 }
 
-export function buildFileSearchParams({ target = 'container', path = '/', query = '', mode = 'name', limit = FILE_SEARCH_DEFAULTS.limit, cursor = null, includeHidden = false, caseSensitive = false, refresh = false, liveFallback = true, timeoutMs = 2000 } = {}) {
+export function buildFileSearchParams({ target = 'container', path = '/', query = '', mode = 'name', match = 'contains', limit = FILE_SEARCH_DEFAULTS.limit, cursor = null, includeHidden = false, caseSensitive = false, refresh = false, liveFallback = true, timeoutMs = 2000 } = {}) {
   const q = normalizeSearchQuery(query);
   const params = {
     target: target || 'container',
     path: path || '/',
     q,
+    match: ['exact', 'prefix'].includes(match) ? match : 'contains',
     mode: mode === 'path' ? 'path' : 'name',
     limit: Math.max(1, Math.min(500, Number(limit) || FILE_SEARCH_DEFAULTS.limit)),
     includeHidden: Boolean(includeHidden),
@@ -127,7 +128,7 @@ export function createFileSearchController({ request, onResult, onError, onLoadi
   }
 
   function schedule(options) {
-    if (timer !== null) clearTimeout(timer);
+    cancel();
     const q = normalizeSearchQuery(options?.query);
     if (!q) { cancel(); if (typeof onResult === 'function') onResult(null, { query: '', cleared: true }); return; }
     if (composing) return;

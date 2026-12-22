@@ -126,6 +126,21 @@ internal sealed class FileIndexCrawler(FileSearchOptions options)
         return TextExtensions.Contains(ext);
     }
 
+    internal static IEnumerable<FileSystemInfo> Enumerate(string path)
+    {
+        using var iterator = new DirectoryInfo(path).EnumerateFileSystemInfos("*", new EnumerationOptions
+        {
+            IgnoreInaccessible = true, AttributesToSkip = 0
+        }).GetEnumerator();
+        while (true)
+        {
+            try { if (!iterator.MoveNext()) break; }
+            catch (IOException) { break; }
+            catch (UnauthorizedAccessException) { break; }
+            yield return iterator.Current;
+        }
+    }
+
     public async Task<CrawlSummary> CrawlAsync(
         RootValidation root,
         MountTable mounts,
@@ -172,10 +187,11 @@ internal sealed class FileIndexCrawler(FileSearchOptions options)
             }
 
             var (virtualDir, physicalDir, depth) = stack.Pop();
-            FileSystemInfo[] infos;
+            if (!FileIndexCoordinator.IsSafePath(root.TargetKind, root.TargetPid, virtualDir)) { excluded++; continue; }
+            IEnumerable<FileSystemInfo> infos;
             try
             {
-                infos = new DirectoryInfo(physicalDir).EnumerateFileSystemInfos().ToArray();
+                infos = Enumerate(physicalDir);
             }
             catch
             {
@@ -211,6 +227,7 @@ internal sealed class FileIndexCrawler(FileSearchOptions options)
                 try { isSymlink = info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0; }
                 catch { isSymlink = true; }
 
+                if (isSymlink) { excluded++; continue; }
                 var virtualPath = JoinVirtual(virtualDir, name);
                 if (IsUnderProtectedChild(virtualPath, extraProtected)) { excluded++; continue; }
                 if (!FileSearchKeys.IsUnder(virtualPath, root.NormalizedRoot)) { excluded++; continue; }
