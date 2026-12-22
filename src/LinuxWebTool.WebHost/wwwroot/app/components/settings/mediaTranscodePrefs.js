@@ -52,7 +52,7 @@ export function extractGpuDevices(hardware) {
     });
 }
 
-export function evaluateTranscodeRecommendation({ detection = null, systemStatus = null, loading = false, error = '' } = {}) {
+export function evaluateTranscodeRecommendation({ detection = null, systemStatus = null, loading = false, error = '', remoteConfig = null, remoteTest = null } = {}) {
   const gpus = extractGpuDevices(systemStatus?.hardware);
   if (!detection && loading) {
     return {
@@ -98,6 +98,28 @@ export function evaluateTranscodeRecommendation({ detection = null, systemStatus
   const hasHighCpuLoad = Number.isFinite(cpuUsage) && cpuUsage >= 80;
 
   const reasons = [];
+  const remoteHwReady = Boolean(remoteConfig?.enabled && remoteTest?.ok);
+  if (remoteHwReady) {
+    const enc = remoteTest.hardwareEncoder || 'libx264';
+    const backend = remoteTest.hardwareBackend || 'remote';
+    reasons.push(`已启用远程转码节点（${remoteConfig.workerUrl}），实测延迟 ${remoteTest.latencyMs} ms，编码器 ${enc}（${backend}）。`);
+    if (!hwReady) {
+      reasons.push('本机未启用本地硬件加速，远端离线或异常时将自动回退本机 FFmpeg 兜底。');
+    }
+    return {
+      level: 'optimal',
+      badge: '远程硬编就绪',
+      headline: '已由远程转码节点接管，推荐开启切片与 1080p 实时转码',
+      suggestedAllowRemux: true,
+      suggestedAllowTranscode: true,
+      suggestedEnabled: true,
+      suggestedProfile: 'hd',
+      gpus,
+      onlyVirtualGpu,
+      hasHighCpuLoad,
+      reasons,
+    };
+  }
   if (!ffmpegAvailable) {
     reasons.push('未检测到可用的 ffmpeg，切片（Remux）与实时转码均不可用。');
     reasons.push('建议保持关闭，直接使用浏览器直连播放或一键唤起外部播放器（Infuse / VLC / PotPlayer）。');

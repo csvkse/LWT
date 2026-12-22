@@ -38,6 +38,8 @@ export default defineComponent({
       systemStatus: systemStatus.value,
       loading: loading.value,
       error: error.value,
+      remoteConfig: remoteConfig.value,
+      remoteTest: remoteTest.value,
     }));
     const badgeClass = computed(() => LEVEL_BADGE_CLASS[recommendation.value.level] || LEVEL_BADGE_CLASS.balanced);
     const cpuSummary = computed(() => {

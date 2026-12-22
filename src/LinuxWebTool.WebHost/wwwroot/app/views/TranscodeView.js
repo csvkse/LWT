@@ -847,9 +847,12 @@ export default defineComponent({
           data-testid="transcode-hw-summary"
           @click="showHardwareDetails = !showHardwareDetails"
         >
-          <span v-if="ffmpeg.hardwareReady" class="inline-flex items-center gap-1 text-action-soft"><AppIcon name="checkCircle" :size="14" />硬件加速可用</span>
-          <span v-else-if="ffmpeg.hwEncoders && ffmpeg.hwEncoders.length" class="inline-flex items-center gap-1 text-warning"><AppIcon name="alert" :size="14" />硬件加速未就绪（回退软件编码）</span>
-          <span v-else class="inline-flex items-center gap-1 text-fg-muted"><AppIcon name="info" :size="14" />未检测到硬件加速（使用软件编码）</span>
+          <span v-if="remoteForm.enabled" class="inline-flex items-center gap-1 text-success">
+            <AppIcon name="zap" :size="14" />{{ remoteTestResult && remoteTestResult.ok ? '远程硬编已接管（' + remoteTestResult.hardwareEncoder + '，本机仅作离线兜底）' : '远程转码已启用（本机仅作离线兜底）' }}
+          </span>
+          <span v-else-if="ffmpeg.hardwareReady" class="inline-flex items-center gap-1 text-action-soft"><AppIcon name="checkCircle" :size="14" />硬件加速可用</span>
+          <span v-else-if="ffmpeg.hwEncoders && ffmpeg.hwEncoders.length" class="inline-flex items-center gap-1 text-warning"><AppIcon name="alert" :size="14" />本机硬件加速未就绪（回退软件编码）</span>
+          <span v-else class="inline-flex items-center gap-1 text-fg-muted"><AppIcon name="info" :size="14" />本机无硬件加速（使用软件编码）</span>
           <span class="ml-auto shrink-0 inline-flex items-center gap-1 text-fg-muted">
             <span>{{ showHardwareDetails ? '收起' : '详情' }}</span>
             <AppIcon :name="showHardwareDetails ? 'chevron-up' : 'chevron-down'" :size="14" />
