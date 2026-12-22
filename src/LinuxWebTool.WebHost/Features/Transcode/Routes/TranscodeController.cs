@@ -679,7 +679,17 @@ public class TranscodeController(
         if (workerPath is null)
             return BadRequest(new MessageResponse("本机未找到 plugins/remote-transcode/worker.py，请先确认插件文件存在"));
 
-        var workerB64 = Convert.ToBase64String(await System.IO.File.ReadAllBytesAsync(workerPath, ct));
+        byte[] workerGzBytes;
+        using (var ms = new MemoryStream())
+        {
+            using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            {
+                var rawBytes = await System.IO.File.ReadAllBytesAsync(workerPath, ct);
+                await gz.WriteAsync(rawBytes, ct);
+            }
+            workerGzBytes = ms.ToArray();
+        }
+        var workerB64 = Convert.ToBase64String(workerGzBytes);
         var secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
         var allowHostEntry = srcUri.IsDefaultPort ? srcUri.Host : $"{srcUri.Host}:{srcUri.Port}";
 
@@ -688,7 +698,7 @@ set -e
 command -v python3 >/dev/null 2>&1 || { echo "MISSING_PYTHON3" >&2; exit 11; }
 mkdir -p ~/remote-transcode/work
 umask 077
-printf '%s' '{{workerB64}}' | base64 -d > ~/remote-transcode/worker.py
+printf '%s' '{{workerB64}}' | python3 -c 'import base64,gzip,os,sys; open(os.path.expanduser("~/remote-transcode/worker.py"),"wb").write(gzip.decompress(base64.b64decode(sys.stdin.read())))'
 printf '%s' '{{secret}}' > ~/remote-transcode/.secret
 touch ~/remote-transcode/.allow_hosts
 if ! grep -Fxq '{{allowHostEntry}}' ~/remote-transcode/.allow_hosts 2>/dev/null; then
