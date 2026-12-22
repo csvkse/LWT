@@ -514,7 +514,13 @@ public sealed class TranscodeQueueService(
             workerBase = source.WorkerBaseUrl;
             token = source.AuthToken;
 
-            var body = $"{{\"source_url\":{JsonSerializer.Serialize(source.SourceUrl)},\"preset\":{JsonSerializer.Serialize(remotePreset)},\"prefer_hw\":{(job.UseHardwareAccel ? "true" : "false")}}}";
+            var bodyObj = new System.Text.Json.Nodes.JsonObject
+            {
+                ["source_url"] = source.SourceUrl,
+                ["preset"] = remotePreset,
+                ["prefer_hw"] = job.UseHardwareAccel,
+            };
+            var body = bodyObj.ToJsonString();
             using var createReq = CreateRemoteRequest(workerBase, token, HttpMethod.Post, "/v1/jobs", body);
             using var createdDoc = await SendRemoteAsync(createReq, HttpCompletionOption.ResponseContentRead, jobStopping, 15);
             if (createdDoc is null || !createdDoc.RootElement.TryGetProperty("job", out var jobEl)

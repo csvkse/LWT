@@ -708,18 +708,18 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             if (source is null) return null;
 
             var preset = PresetForMode(mode, profile);
-            var body = new StringBuilder();
-            body.Append('{')
-                .Append("\"source_url\":").Append(JsonSerializer.Serialize(source.SourceUrl))
-                .Append(",\"preset\":").Append(JsonSerializer.Serialize(preset))
-                .Append(",\"start\":").Append(safeStart.ToString("0.###", CultureInfo.InvariantCulture))
-                .Append(",\"segment_seconds\":4")
-                .Append(",\"allow_remux\":").Append(allowRemux ? "true" : "false")
-                .Append(",\"allow_transcode\":").Append(allowTranscode ? "true" : "false")
-                .Append(",\"prefer_hw\":true")
-                .Append('}');
+            var bodyObj = new System.Text.Json.Nodes.JsonObject
+            {
+                ["source_url"] = source.SourceUrl,
+                ["preset"] = preset,
+                ["start"] = safeStart,
+                ["segment_seconds"] = 4,
+                ["allow_remux"] = allowRemux,
+                ["allow_transcode"] = allowTranscode,
+                ["prefer_hw"] = true,
+            };
 
-            using var createReq = CreateWorkerRequest(HttpMethod.Post, "/v1/hls/sessions", body.ToString());
+            using var createReq = CreateWorkerRequest(HttpMethod.Post, "/v1/hls/sessions", bodyObj.ToJsonString());
             using var createCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             createCts.CancelAfter(TimeSpan.FromSeconds(10));
             using var createResp = await _remoteHttp.SendAsync(createReq, HttpCompletionOption.ResponseContentRead, createCts.Token);
