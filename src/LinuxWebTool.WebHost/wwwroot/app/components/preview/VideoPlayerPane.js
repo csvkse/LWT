@@ -118,9 +118,21 @@ export default defineComponent({
       stallWatchdog.cleanup();
       exitHlsMode({ restoreOriginal: false });
     });
+    const fullDiagnosticsText = computed(() => {
+      const base = player.diagnosticsText.value || '';
+      const lines = [
+        '--- HLS / 远程转码状态 ---',
+        `HLS 模式: ${hlsActive.value ? '已启用' : '未启用（原生直连）'}`,
+        `转码模式: ${hls.hlsMode.value || '—'} · 清晰档: ${hls.hlsProfile.value || '—'}`,
+        `会话 ID: ${hlsSessionId.value || '—'}`,
+        `允许切片/转码: ${hls.transcodeEnabled.value ? '已开启' : '未开启'}`,
+      ];
+      return base ? `${base}\n\n${lines.join('\n')}` : lines.join('\n');
+    });
     return {
       ...player,
       ...hls,
+      diagnosticsText: fullDiagnosticsText,
       playlistOpen,
       playlistBtnRef,
       stallState,

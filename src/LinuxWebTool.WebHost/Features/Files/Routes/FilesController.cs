@@ -319,7 +319,7 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
             ? "no-store"
             : "private, max-age=3600";
         var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
-        return hls.ServeSegment(session, file, ExtractResourceTicket());
+        return hls.ServeSegment(session, file, ExtractResourceTicket(), HttpContext.RequestAborted);
     }
 
     /// <summary>主动释放 HLS 切片会话并终止 ffmpeg 子进程。</summary>

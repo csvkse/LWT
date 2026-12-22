@@ -280,6 +280,8 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         public required MediaProbeInfo Probe { get; init; }
         public Process? Process { get; set; }
         public string? RemoteSessionId { get; set; }
+        public string? CachedPlaylist { get; set; }
+        public long CachedPlaylistTicks { get; set; }
         public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
         public long LastAccessTicks { get; set; } = DateTime.UtcNow.Ticks;
         public bool Exited { get; set; }
@@ -470,7 +472,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         }
     }
 
-    public IResult ServeSegment(string sessionId, string fileName, string? authToken)
+    public IResult ServeSegment(string sessionId, string fileName, string? authToken, CancellationToken requestAborted = default)
     {
         if (string.IsNullOrWhiteSpace(sessionId) || !SessionIdRegex.IsMatch(sessionId))
         {
@@ -488,7 +490,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         session.Touch();
         if (session.IsRemote)
         {
-            return ServeRemote(session, fileName, authToken);
+            return ServeRemote(session, fileName, authToken, requestAborted);
         }
 
         var fullPath = Path.Combine(session.DirectoryPath, fileName);
@@ -507,15 +509,22 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         return Results.File(fullPath, "video/mp2t", enableRangeProcessing: false);
     }
 
-    private IResult ServeRemote(HlsSession session, string fileName, string? authToken)
+    private IResult ServeRemote(HlsSession session, string fileName, string? authToken, CancellationToken requestAborted)
     {
         var remoteId = session.RemoteSessionId!;
         if (string.Equals(fileName, "index.m3u8", StringComparison.Ordinal))
         {
+            var nowTicks = DateTime.UtcNow.Ticks;
+            if (session.CachedPlaylist is { Length: > 0 } cached
+                && (nowTicks - session.CachedPlaylistTicks) < TimeSpan.FromMilliseconds(350).Ticks)
+            {
+                return Results.Text(RewritePlaylist(cached, session.Id, authToken), "application/vnd.apple.mpegurl", Encoding.UTF8);
+            }
             try
             {
                 using var req = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}/playlist.m3u8");
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
+                cts.CancelAfter(TimeSpan.FromSeconds(8));
                 using var resp = _remoteHttp.Send(req, HttpCompletionOption.ResponseContentRead, cts.Token);
                 if (!resp.IsSuccessStatusCode)
                 {
@@ -523,6 +532,8 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 }
                 using var reader = new StreamReader(resp.Content.ReadAsStream(cts.Token), Encoding.UTF8);
                 var raw = reader.ReadToEnd();
+                session.CachedPlaylist = raw;
+                session.CachedPlaylistTicks = nowTicks;
                 var rewritten = RewritePlaylist(raw, session.Id, authToken);
                 return Results.Text(rewritten, "application/vnd.apple.mpegurl", Encoding.UTF8);
             }
@@ -537,7 +548,8 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             try
             {
                 using var req = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}/segments/{fileName}");
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
+                cts.CancelAfter(TimeSpan.FromSeconds(30));
                 using var resp = await _remoteHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 if (!resp.IsSuccessStatusCode) return;
                 await using var upstream = await resp.Content.ReadAsStreamAsync(cts.Token);
@@ -1107,7 +1119,8 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             var age = now - session.CreatedUtc;
             if (session.IsRemote)
             {
-                if (idle > IdleKillAfter || age > SessionHardTimeout)
+                // 远端会话按活跃访问续期，仅在空闲超时后回收，避免长视频播放到 20 分钟被强制截断
+                if (idle > IdleKillAfter)
                 {
                     StopSession(kv.Key, deleteDir: false);
                 }
