@@ -96,7 +96,8 @@
   "storage": {
     "enableKv": false,
     "volumeRefs": [
-      "cloudcli"
+      "cloudcli",
+      "agents-hub"
     ]
   },
   "supervision": {

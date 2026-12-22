@@ -908,6 +908,100 @@ function verifyRepoWidePluginGates() {
     dupIds.length === 0,
     `acceptance-cases.json 存在重复用例 ID: ${dupIds.join(', ')}`,
   );
+
+  // G13: Cross-volume env references in plugin sources must be declared in
+  // storage.volumeRefs. PluginStandardEnvBuilder only projects LWT_VOLUME_<ID>
+  // for declared refs, so an undeclared read silently falls back or fails.
+  // Normalise '-' and '_' because platform projection preserves either form.
+  const normalizeVolumeToken = (value) => value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const missingVolumeRefs = [];
+  const walkVolumeSources = (dir, onFile) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'vendor') continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === 'tests' || ent.name === '__tests__') continue;
+        walkVolumeSources(full, onFile);
+      } else if (
+        /\.(?:go|js|cjs|mjs|sh|py|cs|ts)$/.test(ent.name)
+        && !/(?:_test\.go|\.test\.[cm]?js|\.spec\.[cm]?js|^test_.*\.py|_test\.py)$/.test(ent.name)
+      ) {
+        onFile(full);
+      }
+    }
+  };
+  for (const id of pluginEntries) {
+    const pluginDir = path.join(pluginsDir, id);
+    const manifestFile = path.join(pluginDir, 'plugin.json');
+    if (!fs.existsSync(manifestFile)) continue;
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { continue; }
+    const declared = new Set();
+    const selfId = normalizeVolumeToken(manifest.id || id);
+    if (selfId) declared.add(selfId);
+    for (const refId of (manifest.storage?.volumeRefs || [])) {
+      const norm = normalizeVolumeToken(String(refId));
+      if (norm) declared.add(norm);
+    }
+    const seen = new Set();
+    walkVolumeSources(pluginDir, (full) => {
+      const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        // Uppercase token boundaries keep prose such as "LWT_VOLUME_DSH-projected"
+        // from being mistaken for a new hyphenated plugin id.
+        for (const m of line.matchAll(/\bLWT_VOLUME_([A-Z][A-Z0-9]*(?:[_-][A-Z0-9]+)*)\b/g)) {
+          const token = m[1];
+          if (/^(?:DIR|ROOT)$/.test(token)) continue;
+          const norm = normalizeVolumeToken(token);
+          if (!norm || declared.has(norm)) continue;
+          const key = `${path.relative(ROOT, full)}:${idx + 1}:${token}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            missingVolumeRefs.push(`${id} <- ${key}`);
+          }
+        }
+      });
+    });
+  }
+  check(
+    'G13 插件源码引用的 LWT_VOLUME_<ID> 均已在 plugin.json storage.volumeRefs 声明',
+    missingVolumeRefs.length === 0,
+    `未声明的跨卷引用: ${missingVolumeRefs.join(', ')}`,
+  );
+
+  // G14: File search/index must keep auth, protected-root, mount and symlink
+  // guards wired together; dropping any one reopens path escape or silent
+  // indexing of sensitive/network mounts.
+  const filesServicesDir = path.join(ROOT, 'src', 'LinuxWebTool.WebHost', 'Features', 'Files', 'Services');
+  const filesRoutesFile = path.join(ROOT, 'src', 'LinuxWebTool.WebHost', 'Features', 'Files', 'Routes', 'FilesController.cs');
+  const coordinatorSrc = fs.readFileSync(path.join(filesServicesDir, 'FileIndexCoordinator.cs'), 'utf8');
+  const crawlerSrc = fs.readFileSync(path.join(filesServicesDir, 'FileIndexCrawler.cs'), 'utf8');
+  const controllerSrc = fs.readFileSync(filesRoutesFile, 'utf8');
+  const missingSearchGuards = [];
+  if (!/\[Authorize\]/.test(controllerSrc)) missingSearchGuards.push('FilesController 缺少 [Authorize]');
+  if (!/\[Http(?:Get|Post|Delete)\(\s*"Search"|"Index\/Ensure"/.test(controllerSrc)) {
+    missingSearchGuards.push('FilesController 缺少搜索/索引端点');
+  }
+  if (!coordinatorSrc.includes('FileSearchKeys.ScopeKey') || !coordinatorSrc.includes('CheckFileAccessAsync')) {
+    missingSearchGuards.push('FileIndexCoordinator 未做 API Key 作用域与允许路径鉴权');
+  }
+  if (!coordinatorSrc.includes('allowRoot') || !coordinatorSrc.includes('IsSafePath')) {
+    missingSearchGuards.push('FileIndexCoordinator 缺少根目录显式授权或物理路径安全校验');
+  }
+  if (!coordinatorSrc.includes('IsPseudoPath') || !coordinatorSrc.includes('IsProtectedRoot')
+    || !coordinatorSrc.includes('IsExcludedFsType') || !coordinatorSrc.includes('LinkTarget')) {
+    missingSearchGuards.push('FileIndexCoordinator 缺少伪文件系统/受保护目录/挂载/软链守卫');
+  }
+  if (!crawlerSrc.includes('LinkTarget') || !crawlerSrc.includes('ReparsePoint')
+    || !crawlerSrc.includes('IsUnderProtectedChild') || !crawlerSrc.includes('IsChildMountPoint')
+    || !crawlerSrc.includes('IsExcludedFsType')) {
+    missingSearchGuards.push('FileIndexCrawler 缺少软链/受保护目录/子挂载/网络文件系统跳过守卫');
+  }
+  check(
+    'G14 文件搜索/索引保留 API Key 作用域、受保护目录、挂载与软链路径守卫',
+    missingSearchGuards.length === 0,
+    missingSearchGuards.join('; '),
+  );
 }
 
 verifyPopoverPersistence();

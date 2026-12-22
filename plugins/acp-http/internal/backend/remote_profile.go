@@ -12,9 +12,47 @@ import (
 const (
 	// ErrCodeRemoteProfileNotFound indicates the requested named remote profile does not exist.
 	ErrCodeRemoteProfileNotFound = -32015
-	// DefaultAgentsHubStateDir is the standard in-container read-only state path for agents-hub.
-	DefaultAgentsHubStateDir = "/app/data/plugins_data/volumes/agents-hub/state"
 )
+
+// ResolveAgentsHubStateDir locates the agents-hub state directory using the
+// standard LWT sibling-volume precedence:
+//  1. explicit stateDir setting (when non-empty)
+//  2. platform-projected env var (LWT_VOLUME_AGENTS_HUB / LWT_VOLUME_AGENTS-HUB)
+//  3. LWT_VOLUMES_ROOT/agents-hub/state (marks explicitRoot to enforce isolation)
+//  4. sibling next to LWT_VOLUME_DIR (or its parent)
+//  5. legacy default /app/data/plugins_data/volumes/agents-hub/state only when !explicitRoot
+func ResolveAgentsHubStateDir(explicit string) string {
+	if v := strings.TrimSpace(explicit); v != "" {
+		return v
+	}
+	explicitRoot := false
+	var candidates []string
+	for _, envKey := range []string{"LWT_VOLUME_AGENTS_HUB", "LWT_VOLUME_AGENTS-HUB"} {
+		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+			candidates = append(candidates, filepath.Join(v, "state"))
+			explicitRoot = true
+		}
+	}
+	if root := strings.TrimSpace(os.Getenv("LWT_VOLUMES_ROOT")); root != "" {
+		candidates = append(candidates, filepath.Join(root, "agents-hub", "state"))
+		explicitRoot = true
+	}
+	if volDir := strings.TrimSpace(os.Getenv("LWT_VOLUME_DIR")); volDir != "" {
+		candidates = append(candidates,
+			filepath.Join(filepath.Dir(volDir), "agents-hub", "state"),
+			filepath.Join(filepath.Dir(filepath.Dir(volDir)), "agents-hub", "state"),
+		)
+	}
+	if !explicitRoot {
+		candidates = append(candidates, "/app/data/plugins_data/volumes/agents-hub/state")
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
 
 var validRemoteProfileID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -40,9 +78,9 @@ func ResolveRemoteProfile(stateDir, profileID, agentKind string) (map[string]str
 	if !validRemoteProfileID.MatchString(id) {
 		return nil, ErrCodeInvalidParams, fmt.Errorf("invalid remoteProfile id %q", id)
 	}
-	dir := strings.TrimSpace(stateDir)
+	dir := ResolveAgentsHubStateDir(stateDir)
 	if dir == "" {
-		dir = DefaultAgentsHubStateDir
+		return nil, ErrCodeRemoteProfileNotFound, fmt.Errorf("remote profile store unavailable")
 	}
 
 	settingsBytes, err := os.ReadFile(filepath.Join(dir, "settings.json"))

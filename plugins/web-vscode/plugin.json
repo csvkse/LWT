@@ -65,7 +65,10 @@
     ]
   },
   "storage": {
-    "enableKv": true
+    "enableKv": true,
+    "volumeRefs": [
+      "cloudcli"
+    ]
   },
   "envRefs": ["claude-gateway"],
   "supervision": {

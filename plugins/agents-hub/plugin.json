@@ -61,7 +61,10 @@
     "enableKv": true,
     "volumeRefs": [
       "cloudcli",
-      "dsh"
+      "dsh",
+      "paseo",
+      "orca",
+      "web-vscode"
     ]
   },
   "supervision": {
