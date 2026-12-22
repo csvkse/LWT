@@ -13,7 +13,7 @@ namespace LinuxWebTool.WebHost.Features.Files.Routes;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavoriteStore favoriteStore) : MinimalApi.ControllerBase
+public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavoriteStore favoriteStore, FileIndexCoordinator indexCoordinator) : MinimalApi.ControllerBase
 {
     private IFileSystemTargetAdapter ResolveAdapter(string? target)
     {
@@ -436,6 +436,37 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         var readOnly = GuardReadOnly(request.Target, request.Path); if (readOnly is not null) return readOnly;
         var adapter = ResolveAdapter(request.Target);
         return await adapter.SetPermissionsAsync(request, HttpContext, HttpContext.RequestAborted);
+    }
+
+    // ---------- 跨目录搜索与按需文件名索引 ----------
+
+    /// <summary>跨目录文件名/路径搜索：优先独立 SQLite 索引，不可用时实时受限降级。</summary>
+    [HttpGet("Search")]
+    public async Task<IResult> Search() => await indexCoordinator.SearchAsync(HttpContext, HttpContext.RequestAborted);
+
+    /// <summary>读取指定目录的索引状态（只读）。</summary>
+    [HttpGet("Index/Status")]
+    public async Task<IResult> IndexStatus([FromQuery] string path = "/", [FromQuery] string target = "container")
+    {
+        ResolveAdapter(target);
+        return await indexCoordinator.StatusAsync(HttpContext, target, path, HttpContext.RequestAborted);
+    }
+
+    /// <summary>按需触发后台单写限流索引构建/增量刷新（根目录需显式 allowRoot=true）。</summary>
+    [HttpPost("Index/Ensure")]
+    public async Task<IResult> IndexEnsure([FromBody] FileIndexEnsureRequest request)
+    {
+        if (request is null) return Results.BadRequest(new MessageResponse("缺少请求体"));
+        ResolveAdapter(request.Target);
+        return await indexCoordinator.EnsureAsync(HttpContext, request, HttpContext.RequestAborted);
+    }
+
+    /// <summary>清除指定目录的索引数据并取消在途构建。</summary>
+    [HttpDelete("Index")]
+    public async Task<IResult> IndexClear([FromQuery] string path = "/", [FromQuery] string target = "container")
+    {
+        ResolveAdapter(target);
+        return await indexCoordinator.DeleteAsync(HttpContext, target, path, HttpContext.RequestAborted);
     }
 
     // ---------- 请求模型 ----------

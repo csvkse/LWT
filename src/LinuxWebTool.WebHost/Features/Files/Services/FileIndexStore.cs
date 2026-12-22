@@ -3,16 +3,16 @@ using Microsoft.Data.Sqlite;
 
 namespace LinuxWebTool.WebHost.Features.Files.Services;
 
-internal sealed record FileIndexStateRow(
+public sealed record FileIndexStateRow(
     string TargetKey, string ScopeKey, string RootPath, string PhysicalRoot, string TargetKind, int TargetPid,
     string Fingerprint, string State, long ActiveGeneration, long BuildingGeneration, long IndexedEntries,
     long ScannedEntries, long ExcludedEntries, DateTime? BuiltAtUtc, string? LastError, bool IncludeHidden, bool FtsEnabled);
 
-internal sealed record FileIndexQueryRow(string Name, string Path, string Dir, bool IsDirectory, long Size, DateTime ModifiedUtc, bool IsSymlink, string Extension, bool IsTextual);
+public sealed record FileIndexQueryRow(string Name, string Path, string Dir, bool IsDirectory, long Size, DateTime ModifiedUtc, bool IsSymlink, string Extension, bool IsTextual);
 
-internal sealed record CrawledEntry(string Name, string Dir, string Path, bool IsDirectory, long Size, DateTime ModifiedUtc, bool IsSymlink, string Extension, bool IsTextual);
+public sealed record CrawledEntry(string Name, string Dir, string Path, bool IsDirectory, long Size, DateTime ModifiedUtc, bool IsSymlink, string Extension, bool IsTextual);
 
-internal sealed record FileIndexSearchSpec(
+public sealed record FileIndexSearchSpec(
     string TargetKey, string ScopeKey, string RootPath, long Generation, string Query, bool QueryIsPath,
     bool CaseSensitive, string MatchMode, bool IncludeHidden, int Limit, int Offset, bool UseFts);
 

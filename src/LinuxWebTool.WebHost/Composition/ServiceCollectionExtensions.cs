@@ -120,6 +120,11 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Adapters.DockerContainerFileSystemAdapter>();
         builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Factories.FileSystemAdapterFactory>();
 
+        // 文件搜索按需索引（独立 SQLite B-tree，单写者协调器）
+        var fileSearchOptions = configuration.GetSection(FileSearchOptions.SectionName).Get<FileSearchOptions>() ?? new FileSearchOptions();
+        builder.Services.AddSingleton(fileSearchOptions);
+        builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Services.FileIndexCoordinator>();
+
         // FFmpeg 转码：预设 / 队列执行 / 监听自动转码
         TranscodePresetSeeder.Seed(dbFactory); // 内置预设播种（表为空时）
         builder.Services.AddSingleton<TranscodePresetStore>();
