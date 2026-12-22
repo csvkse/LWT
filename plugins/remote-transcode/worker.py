@@ -173,6 +173,43 @@ class Capabilities:
         self._lock = threading.Lock()
         self._cached = None
         self._cached_at = 0.0
+        self._battery_cached = None
+        self._battery_at = 0.0
+        self._battery_lock = threading.Lock()
+
+    def battery(self):
+        """Lightweight read-only battery/thermal probe (Termux only, cached 60s).
+
+        Returns None when termux-battery-status is unavailable or fails. Never raises.
+        Marks draining=True when percentage < 20 or temperature > 45.
+        """
+        with self._battery_lock:
+            now = time.time()
+            if self._battery_cached is not None and now - self._battery_at < 60.0:
+                return self._battery_cached
+            self._battery_at = now
+            cmd = shutil.which("termux-battery-status")
+            if not cmd:
+                self._battery_cached = None
+                return None
+            rc, out, _ = _run_capture([cmd], timeout=2)
+            if rc != 0 or not out:
+                self._battery_cached = None
+                return None
+            try:
+                data = json.loads(out)
+                percentage = float(data.get("percentage"))
+                temp = data.get("temperature")
+                temperature = float(temp) if temp is not None else None
+                draining = percentage < 20.0 or (temperature is not None and temperature > 45.0)
+                info = {"percentage": percentage, "draining": draining}
+                if temperature is not None:
+                    info["temperature"] = temperature
+                self._battery_cached = info
+                return info
+            except Exception:
+                self._battery_cached = None
+                return None
 
     def _probe_uncached(self) -> dict:
         caps = {
@@ -370,6 +407,7 @@ class HlsSession:
         self.error = ""
         self.last_served_seg = -1
         self.paused = False
+        self.client_id = ""
         self._lock = threading.Lock()
 
 
@@ -484,12 +522,25 @@ class Manager:
             except ApiError as e:
                 if e.status != 404:
                     raise
-        # Single playback priority: cancel any existing session.
-        self._cancel_all_hls()
+        # Multi-client isolation: only preempt sessions from the same client_id,
+        # then evict the least-recently-used session when the concurrency cap is reached.
+        client_id = str(body.get("client_id") or "").strip()[:128]
+        max_sessions = max(1, int(getattr(self.opts, "max_hls_sessions", 2) or 2))
+        victims = []
+        with self._lock:
+            for other_sid, other in list(self.sessions.items()):
+                if other.client_id == client_id:
+                    victims.append(self.sessions.pop(other_sid))
+            while len(self.sessions) >= max_sessions:
+                oldest_sid = min(self.sessions.keys(), key=lambda k: self.sessions[k].last_access)
+                victims.append(self.sessions.pop(oldest_sid))
+        for victim in victims:
+            self._terminate_session(victim)
         sid = uuid.uuid4().hex[:16]
         directory = os.path.join(self.work_dir, "hls", sid)
         os.makedirs(directory, exist_ok=True)
         sess = HlsSession(sid, directory, url, preset, start, segment_seconds)
+        sess.client_id = client_id
         prefer_hw = bool(body.get("prefer_hw", True))
         plan_v, plan_a, kind, used_hw, fb_reason = self.encode_plan(preset, allow_transcode, prefer_hw)
         src_info = self._probe_source_info(url)
@@ -1220,12 +1271,17 @@ class Handler(BaseHTTPRequestHandler):
                 path = path[len(prefix):] or "/"
         if path == "/health" and method == "GET":
             caps = self.manager.caps.get()
-            return self._send_json(200, {
+            battery = self.manager.caps.battery()
+            resp = {
                 "ok": True, "service": "remote-transcode",
                 "protocolVersion": PROTOCOL_VERSION,
                 "ffmpegAvailable": caps["ffmpeg"]["available"],
                 "mediaCodecAvailable": caps["mediaCodec"]["available"],
-            })
+                "draining": bool(battery and battery.get("draining")),
+            }
+            if battery is not None:
+                resp["battery"] = battery
+            return self._send_json(200, resp)
         if not path.startswith("/v1"):
             raise ApiError(404, "not_found", "not found")
         if not self._authorized():
@@ -1377,9 +1433,12 @@ def parse_args(argv=None):
     p.add_argument("--hls-idle-ttl", type=float, default=float(os.environ.get("RT_HLS_IDLE_TTL", "60")))
     p.add_argument("--job-ttl", type=float, default=float(os.environ.get("RT_JOB_TTL", "1800")))
     p.add_argument("--max-jobs", type=int, default=int(os.environ.get("RT_MAX_JOBS", "1")))
+    p.add_argument("--max-hls-sessions", type=int,
+                   default=int(os.environ.get("RT_MAX_HLS_SESSIONS", "2")))
     p.add_argument("--first-segment-timeout", type=float, default=float(os.environ.get("RT_FIRST_SEGMENT_TIMEOUT", "25")))
     p.add_argument("--io-timeout-seconds", type=int, default=int(os.environ.get("RT_IO_TIMEOUT_SECONDS", "30")))
     opts = p.parse_args(argv)
+    opts.max_hls_sessions = max(1, int(opts.max_hls_sessions))
     # Load LWT declarative plugin config.json if present (fallback when RT_* env vars are not set)
     cfg_data = {}
     base_dir = os.path.dirname(os.path.abspath(__file__))

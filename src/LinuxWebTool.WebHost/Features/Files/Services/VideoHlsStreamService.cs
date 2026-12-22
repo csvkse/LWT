@@ -40,6 +40,8 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
 {
     private const int MaxConcurrentSessions = 2;
     private const long MaxCacheBytes = 1536L * 1024 * 1024; // 1.5 GB
+    private const long MaxRemoteSegmentCacheBytes = 64L * 1024 * 1024; // 64 MB
+    private const long MaxCachedSegmentBytes = 8L * 1024 * 1024; // 8 MB / segment
     private const string RemoteUrlEnv = "LWT_REMOTE_TRANSCODE_URL";
     private const string RemoteTokenEnv = "LWT_REMOTE_TRANSCODE_TOKEN";
     private const string RemoteSourceBaseEnv = "LWT_REMOTE_TRANSCODE_SOURCE_BASE";
@@ -64,6 +66,10 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
     private string _remoteSource = "none";
     private readonly HttpClient _remoteHttp;
     private readonly ConcurrentDictionary<string, HlsSession> _sessions = new(StringComparer.Ordinal);
+    private readonly object _segmentCacheLock = new();
+    private readonly Dictionary<string, LinkedListNode<(string SessionId, string FileName, byte[] Data, long Bytes)>> _segmentCacheIndex = new(StringComparer.Ordinal);
+    private readonly LinkedList<(string SessionId, string FileName, byte[] Data, long Bytes)> _segmentCacheOrder = new();
+    private long _segmentCacheBytes;
     private readonly ConcurrentDictionary<string, MediaProbeInfo> _probeCache = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _startGate = new(1, 1);
     private readonly Timer _reaperTimer;
@@ -280,6 +286,8 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         public required MediaProbeInfo Probe { get; init; }
         public Process? Process { get; set; }
         public string? RemoteSessionId { get; set; }
+        public string RemoteEncoder { get; set; } = string.Empty;
+        public string RemoteDecoder { get; set; } = string.Empty;
         public string? CachedPlaylist { get; set; }
         public long CachedPlaylistTicks { get; set; }
         public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
@@ -512,6 +520,10 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
     private IResult ServeRemote(HlsSession session, string fileName, string? authToken, CancellationToken requestAborted)
     {
         var remoteId = session.RemoteSessionId!;
+        if (fileName != "index.m3u8" && TryGetCachedSegment(session.Id, fileName, out var cachedSegment))
+        {
+            return Results.Bytes(cachedSegment, "video/mp2t");
+        }
         if (string.Equals(fileName, "index.m3u8", StringComparison.Ordinal))
         {
             var nowTicks = DateTime.UtcNow.Ticks;
@@ -553,9 +565,40 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 cts.CancelAfter(TimeSpan.FromSeconds(30));
                 using var resp = await _remoteHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 if (!resp.IsSuccessStatusCode) return;
-                await using var upstream = await resp.Content.ReadAsStreamAsync(cts.Token);
-                await upstream.CopyToAsync(outStream, cts.Token);
-                await outStream.FlushAsync(cts.Token);
+                var declaredLength = resp.Content.Headers.ContentLength;
+                if (declaredLength is > MaxCachedSegmentBytes)
+                {
+                    await using var upstream = await resp.Content.ReadAsStreamAsync(cts.Token);
+                    await upstream.CopyToAsync(outStream, cts.Token);
+                    await outStream.FlushAsync(cts.Token);
+                    return;
+                }
+                await using var source = await resp.Content.ReadAsStreamAsync(cts.Token);
+                using var buffer = new MemoryStream(declaredLength is > 0 and <= MaxCachedSegmentBytes ? (int)declaredLength : 64 * 1024);
+                var chunk = new byte[64 * 1024];
+                var buffered = true;
+                while (true)
+                {
+                    var read = await source.ReadAsync(chunk, cts.Token);
+                    if (read <= 0) break;
+                    if (buffer.Length + read > MaxCachedSegmentBytes)
+                    {
+                        buffered = false;
+                        await outStream.WriteAsync(buffer.GetBuffer().AsMemory(0, (int)buffer.Length), cts.Token);
+                        await outStream.WriteAsync(chunk.AsMemory(0, read), cts.Token);
+                        await source.CopyToAsync(outStream, cts.Token);
+                        await outStream.FlushAsync(cts.Token);
+                        return;
+                    }
+                    buffer.Write(chunk, 0, read);
+                }
+                if (buffered && buffer.Length > 0)
+                {
+                    var data = buffer.ToArray();
+                    PutCachedSegment(session.Id, fileName, data);
+                    await outStream.WriteAsync(data, cts.Token);
+                    await outStream.FlushAsync(cts.Token);
+                }
             }
             catch
             {
@@ -572,6 +615,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         session.Killed = true;
         if (session.IsRemote)
         {
+            PurgeSegmentCache(session.Id);
             TryDeleteRemoteSession(session.RemoteSessionId!);
         }
         TryKillProcess(session.Process);
@@ -646,6 +690,12 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             "remux-audio" => "视频无损 + 音频转 AAC 流畅流",
             _ => "实时转码流畅流",
         };
+        if (session.IsRemote && !string.IsNullOrWhiteSpace(session.RemoteEncoder))
+        {
+            var enc = session.RemoteEncoder.Trim();
+            var dec = (session.RemoteDecoder ?? string.Empty).Trim();
+            message = dec.Length > 0 ? $"远程转码 ({dec} → {enc})" : $"远程转码 ({enc})";
+        }
         return new HlsSessionResponse(
             SessionId: session.Id,
             PlaylistUrl: url,
@@ -749,6 +799,8 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                         StartOffset = safeStart,
                         Probe = probe,
                         RemoteSessionId = remoteId,
+                        RemoteEncoder = created.Value.Encoder,
+                        RemoteDecoder = created.Value.Decoder,
                     };
                 }
                 if (string.Equals(created.Value.State, "failed", StringComparison.OrdinalIgnoreCase))
@@ -779,7 +831,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         }
     }
 
-    private readonly record struct RemoteHlsState(string Id, string State);
+    private readonly record struct RemoteHlsState(string Id, string State, string Encoder = "", string Decoder = "");
 
     private static RemoteHlsState? ParseHlsSession(string json)
     {
@@ -792,7 +844,13 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             }
             var id = sessionEl.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
             var state = sessionEl.TryGetProperty("state", out var stateEl) ? stateEl.GetString() ?? string.Empty : string.Empty;
-            return new RemoteHlsState(id, state);
+            var encoder = sessionEl.TryGetProperty("encoder", out var encEl) && encEl.ValueKind == JsonValueKind.String
+                ? encEl.GetString() ?? string.Empty
+                : string.Empty;
+            var decoder = sessionEl.TryGetProperty("decoder", out var decEl) && decEl.ValueKind == JsonValueKind.String
+                ? decEl.GetString() ?? string.Empty
+                : string.Empty;
+            return new RemoteHlsState(id, state, encoder, decoder);
         }
         catch
         {
@@ -816,6 +874,69 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         catch
         {
             return false;
+        }
+    }
+
+    private static string SegmentCacheKey(string sessionId, string fileName) => sessionId + "|" + fileName;
+
+    private bool TryGetCachedSegment(string sessionId, string fileName, out byte[] data)
+    {
+        var key = SegmentCacheKey(sessionId, fileName);
+        lock (_segmentCacheLock)
+        {
+            if (_segmentCacheIndex.TryGetValue(key, out var node))
+            {
+                _segmentCacheOrder.Remove(node);
+                _segmentCacheOrder.AddFirst(node);
+                data = node.Value.Data;
+                return true;
+            }
+        }
+        data = Array.Empty<byte>();
+        return false;
+    }
+
+    private void PutCachedSegment(string sessionId, string fileName, byte[] data)
+    {
+        if (data.Length == 0 || data.Length > MaxCachedSegmentBytes) return;
+        var key = SegmentCacheKey(sessionId, fileName);
+        lock (_segmentCacheLock)
+        {
+            if (_segmentCacheIndex.TryGetValue(key, out var existing))
+            {
+                _segmentCacheBytes -= existing.Value.Bytes;
+                _segmentCacheOrder.Remove(existing);
+                _segmentCacheIndex.Remove(key);
+            }
+            while (_segmentCacheBytes + data.Length > MaxRemoteSegmentCacheBytes && _segmentCacheOrder.Last is { } tail)
+            {
+                _segmentCacheOrder.RemoveLast();
+                _segmentCacheIndex.Remove(SegmentCacheKey(tail.Value.SessionId, tail.Value.FileName));
+                _segmentCacheBytes -= tail.Value.Bytes;
+            }
+            var node = new LinkedListNode<(string, string, byte[], long)>((sessionId, fileName, data, data.Length));
+            _segmentCacheOrder.AddFirst(node);
+            _segmentCacheIndex[key] = node;
+            _segmentCacheBytes += data.Length;
+        }
+    }
+
+    private void PurgeSegmentCache(string sessionId)
+    {
+        lock (_segmentCacheLock)
+        {
+            var node = _segmentCacheOrder.First;
+            while (node is not null)
+            {
+                var next = node.Next;
+                if (string.Equals(node.Value.SessionId, sessionId, StringComparison.Ordinal))
+                {
+                    _segmentCacheOrder.Remove(node);
+                    _segmentCacheIndex.Remove(SegmentCacheKey(node.Value.SessionId, node.Value.FileName));
+                    _segmentCacheBytes -= node.Value.Bytes;
+                }
+                node = next;
+            }
         }
     }
 
