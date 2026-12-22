@@ -74,11 +74,12 @@ export default defineComponent({
           ? API.nodes.configSyncLocalCatalog
           : API.nodes.configSyncRemoteCatalog(nodeId.value);
         const [catRes, snapRes] = await Promise.all([
-          http.get(catUrl),
-          http.get(API.nodes.configSyncSnapshots(nodeId.value, direction.value)).catch(() => []),
+          http(catUrl, { method: 'GET', suppressErrorToast: true }),
+          http(API.nodes.configSyncSnapshots(nodeId.value, direction.value), { method: 'GET', suppressErrorToast: true }),
         ]);
-        catalog.value = catRes || null;
-        snapshots.value = Array.isArray(snapRes) ? snapRes : [];
+        if (!catRes.ok) throw new Error(catRes.message || '读取配置同步目录失败');
+        catalog.value = catRes.data || null;
+        snapshots.value = snapRes.ok && Array.isArray(snapRes.data) ? snapRes.data : [];
       } catch (err) {
         toast.error('读取配置同步目录失败: ' + err.message);
       } finally {
@@ -107,17 +108,17 @@ export default defineComponent({
       previewing.value = true;
       resultMsg.value = null;
       try {
-        const res = await http.post(API.nodes.configSyncPreview(nodeId.value), {
-          direction: direction.value,
-          mode: mode.value,
-          scopes: selectedScopes.value,
-          pluginIds: selectedPluginIds.value.length > 0 ? selectedPluginIds.value : null,
-          includeSecrets: includeSecrets.value,
-          includeNetworkIdentity: includeNetworkIdentity.value,
-          includeAdmin: includeAdmin.value,
-          conflictDecisions: buildConflictDecisions(),
+        const res = await http(API.nodes.configSyncPreview(nodeId.value), {
+          method: 'POST',
+          body: {
+            direction: direction.value, mode: mode.value, scopes: selectedScopes.value,
+            pluginIds: selectedPluginIds.value.length > 0 ? selectedPluginIds.value : null,
+            includeSecrets: includeSecrets.value, includeNetworkIdentity: includeNetworkIdentity.value,
+            includeAdmin: includeAdmin.value, conflictDecisions: buildConflictDecisions(),
+          },
         });
-        preview.value = res;
+        if (!res.ok) throw new Error(res.message || '预检失败');
+        preview.value = res.data;
       } catch (err) {
         toast.error('预检失败: ' + err.message);
         resultMsg.value = { type: 'error', text: '预检失败: ' + err.message };
@@ -171,42 +172,54 @@ export default defineComponent({
       resultMsg.value = null;
       try {
         if (dangerAction.value === 'config-sync-rollback') {
-          const res = await http.post(API.nodes.configSyncRollback(nodeId.value), {
-            snapshotId: pendingRollbackSnapshot.value,
-            direction: direction.value,
-            confirmToken,
-            restartAffectedPlugins: restartAffectedPlugins.value,
+          const res = await http(API.nodes.configSyncRollback(nodeId.value), {
+            method: 'POST',
+            body: {
+              snapshotId: pendingRollbackSnapshot.value,
+              direction: direction.value,
+              confirmToken,
+              restartAffectedPlugins: restartAffectedPlugins.value,
+            },
           });
-          resultMsg.value = { type: 'success', text: res.message || '回滚完成' };
+          if (!res.ok) throw new Error(res.message || '执行失败');
+          resultMsg.value = { type: 'success', text: res.data?.message || '回滚完成' };
           toast.success(resultMsg.value.text);
           preview.value = null;
         } else if (dangerAction.value === 'config-sync-runtime') {
-          const res = await http.post(API.nodes.configSyncRuntimeStream(nodeId.value), {
-            direction: direction.value,
-            includeRuntime: includeRuntime.value,
-            includeRootAgents: includeRootAgents.value,
-            runtimePluginIds: selectedPluginIds.value.length > 0 ? selectedPluginIds.value : null,
-            confirmToken,
+          const res = await http(API.nodes.configSyncRuntimeStream(nodeId.value), {
+            method: 'POST',
+            body: {
+              direction: direction.value,
+              includeRuntime: includeRuntime.value,
+              includeRootAgents: includeRootAgents.value,
+              runtimePluginIds: selectedPluginIds.value.length > 0 ? selectedPluginIds.value : null,
+              confirmToken,
+            },
           });
-          resultMsg.value = { type: 'success', text: res.message || '流式同步完成' };
+          if (!res.ok) throw new Error(res.message || '执行失败');
+          resultMsg.value = { type: 'success', text: res.data?.message || '流式同步完成' };
           toast.success(resultMsg.value.text);
         } else {
-          const res = await http.post(API.nodes.configSyncApply(nodeId.value), {
-            direction: direction.value,
-            mode: mode.value,
-            scopes: selectedScopes.value,
-            pluginIds: selectedPluginIds.value.length > 0 ? selectedPluginIds.value : null,
-            includeSecrets: includeSecrets.value,
-            includeNetworkIdentity: includeNetworkIdentity.value,
-            includeAdmin: includeAdmin.value,
-            includeRuntime: includeRuntime.value,
-            includeRootAgents: includeRootAgents.value,
-            restartAffectedPlugins: restartAffectedPlugins.value,
-            expectedPlanDigest: preview.value?.planDigest || '',
-            confirmToken,
-            conflictDecisions: buildConflictDecisions(),
+          const res = await http(API.nodes.configSyncApply(nodeId.value), {
+            method: 'POST',
+            body: {
+              direction: direction.value,
+              mode: mode.value,
+              scopes: selectedScopes.value,
+              pluginIds: selectedPluginIds.value.length > 0 ? selectedPluginIds.value : null,
+              includeSecrets: includeSecrets.value,
+              includeNetworkIdentity: includeNetworkIdentity.value,
+              includeAdmin: includeAdmin.value,
+              includeRuntime: includeRuntime.value,
+              includeRootAgents: includeRootAgents.value,
+              restartAffectedPlugins: restartAffectedPlugins.value,
+              expectedPlanDigest: preview.value?.planDigest || '',
+              confirmToken,
+              conflictDecisions: buildConflictDecisions(),
+            },
           });
-          resultMsg.value = { type: 'success', text: res.message || '配置同步完成' };
+          if (!res.ok) throw new Error(res.message || '执行失败');
+          resultMsg.value = { type: 'success', text: res.data?.message || '配置同步完成' };
           toast.success(resultMsg.value.text);
           preview.value = null;
         }
@@ -332,7 +345,7 @@ export default defineComponent({
         <div v-if="(preview.warnings || []).length" class="max-h-24 overflow-y-auto flex flex-col gap-0.5">
           <div v-for="w in (preview.warnings || [])" :key="w" class="text-warning">{{ w }}</div>
         </div>
-        <div v-if="preview.affectedPlugins?.length" class="text-fg-muted">受影响插件：{{ preview.affectedPlugins.join(', ') }}</div>
+        <div v-if="preview.affectedPlugins?.length" class="max-h-20 overflow-y-auto text-fg-muted">受影响插件：{{ preview.affectedPlugins.join(', ') }}</div>
 
         <div class="max-h-40 overflow-y-auto flex flex-col gap-1">
           <div v-for="d in preview.domains" :key="d.domain" class="flex items-center justify-between border-b border-line-subtle/40 pb-1">
@@ -342,15 +355,17 @@ export default defineComponent({
         </div>
 
         <div v-if="conflictItems.length > 0" class="flex flex-col gap-1.5 border-t border-line-subtle/60 pt-2">
-          <span class="text-warning font-semibold">冲突裁决（点击切换并刷新摘要）</span>
-          <div v-for="item in conflictItems" :key="item.itemKey" class="flex flex-wrap items-center justify-between gap-1.5 panel p-1.5">
-            <div class="min-w-0">
-              <div class="font-mono text-fg-primary break-all">{{ item.displayName }}</div>
-              <div class="text-fg-muted">{{ item.kind }}<span v-if="item.secretChanged"> · 凭据变更（已脱敏）</span><span v-if="item.changedFields?.length"> · {{ item.changedFields.join(', ') }}</span></div>
-            </div>
-            <div class="flex gap-1 shrink-0">
-              <button type="button" class="btn btn-xs" :class="item.resolution !== 'target' ? 'btn-primary' : ''" @click="setConflictResolution(item.itemKey, 'source')">以源覆盖</button>
-              <button type="button" class="btn btn-xs" :class="item.resolution === 'target' ? 'btn-primary' : ''" @click="setConflictResolution(item.itemKey, 'target')">保留目标</button>
+          <span class="text-warning font-semibold">冲突裁决（{{ conflictItems.length }} · 点击切换并刷新摘要）</span>
+          <div class="max-h-72 overflow-y-auto pr-1 flex flex-col gap-1.5">
+            <div v-for="item in conflictItems" :key="item.itemKey" class="flex flex-wrap items-center justify-between gap-1.5 panel p-1.5">
+              <div class="min-w-0">
+                <div class="font-mono text-fg-primary break-all">{{ item.displayName }}</div>
+                <div class="text-fg-muted">{{ item.kind }}<span v-if="item.secretChanged"> · 凭据变更（已脱敏）</span><span v-if="item.changedFields?.length"> · {{ item.changedFields.join(', ') }}</span></div>
+              </div>
+              <div class="flex gap-1 shrink-0">
+                <button type="button" class="btn btn-xs" :class="item.resolution !== 'target' ? 'btn-primary' : ''" @click="setConflictResolution(item.itemKey, 'source')">以源覆盖</button>
+                <button type="button" class="btn btn-xs" :class="item.resolution === 'target' ? 'btn-primary' : ''" @click="setConflictResolution(item.itemKey, 'target')">保留目标</button>
+              </div>
             </div>
           </div>
         </div>

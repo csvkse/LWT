@@ -17,6 +17,14 @@ export default [
       'prefer-const': 'warn',
       eqeqeq: ['error', 'smart'],
       'no-unused-vars': ['warn', { argsIgnorePattern: '^_' }],
+      'no-restricted-properties': [
+        'error',
+        ...['get', 'post', 'put', 'delete', 'patch'].map((property) => ({
+          object: 'http',
+          property,
+          message: `禁止 axios 风格调用 http.${property}（api/client.js 的 http 是函数导出）；请改用 http(url, { method, body }) 或 httpGet/httpPost，返回值为 { ok, data, status, message } 信封。`,
+        })),
+      ],
       'no-restricted-syntax': [
         'error',
         {

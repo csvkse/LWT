@@ -12,6 +12,7 @@
  *  FE-IMPORT-EXPORT   ESM 模块导入导出完整性检查（禁止导入目标模块未导出的符号）
  *  FE-TEMPLATE-REF    模板事件绑定必须使用内联调用（method()），避免运行时编译提升裸标识符导致 handler 丢失
  *  FE-API-METHOD      前端 HTTP 动词必须匹配 EndpointsMapper.g.cs 声明的后端路由
+ *  FE-API-CLIENT-SHAPE 禁止对 api/client.js 导入符号使用 axios 风格成员方法（http.get/post/…、方括号/解构），统一 http(url, { method, body }) 或 httpGet/httpPost，并解包 {ok,data,status,message} 信封
  *  FE-TAILWIND-CLASS  禁止使用非标 Tailwind 边距/尺寸类名（如 p-4.5、gap-4.5），防止 padding 归零导致元素贴边与圆角内容剪切
  *  FE-OVERFLOW-CONFLICT 同一元素禁止混用 truncate 与 overflow-(auto|scroll)，防止横向滚动失效导致子项省略/截断冲突
  *  FE-TEMPLATE-WINDOW Vue 模板禁止直接访问全局 window.*，必须通过 setup 显式 return 暴露
@@ -126,6 +127,47 @@ function getExportsOfFile(filePath) {
 
   exportCache.set(filePath, exported);
   return exported;
+}
+
+// 去除 JS 注释但保留字符串/模板与换行位置（供正则门禁避免注释误报）
+function maskJsComments(source) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === '\\') {
+        out += next ?? '';
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      const end = source.indexOf('\n', i);
+      const stop = end === -1 ? source.length : end;
+      out += ' '.repeat(stop - i);
+      i = stop - 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      out += source.slice(i, stop).replace(/[^\n]/g, ' ');
+      i = stop - 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 function findCallEnd(source, start) {
@@ -341,6 +383,52 @@ for (const file of files) {
     // FE-NO-FETCH
     if (!rel.endsWith('client.js') && /\bfetch\s*\(/.test(content)) {
       add('FE-NO-FETCH', file, 'fetch() 只允许在 api/client.js 中调用');
+    }
+    // FE-API-CLIENT-SHAPE：禁止把 api/client.js 的函数导出当作 axios 实例访问成员方法
+    if (rel !== 'api/client.js') {
+      const clientFile = path.normalize(path.join(appDir, 'api', 'client.js'));
+      const aliases = new Map();
+      const namedClientImports = content.matchAll(/import\s*\{([^{};]*?)\}\s*from\s*["']([^"']+)["']/g);
+      for (const [, namesBlock, spec] of namedClientImports) {
+        const target = path.normalize(path.join(path.dirname(file), spec));
+        if (target !== clientFile) continue;
+        for (let rawName of namesBlock.split(',')) {
+          rawName = rawName.trim();
+          if (!rawName) continue;
+          const parts = rawName.split(/\s+as\s+/);
+          const importedName = parts[0].trim();
+          const alias = (parts[1] || importedName).trim();
+          if (importedName && alias) aliases.set(alias, importedName);
+        }
+      }
+      const namespaceClientImports = content.matchAll(/import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*["']([^"']+)["']/g);
+      for (const [, alias, spec] of namespaceClientImports) {
+        const target = path.normalize(path.join(path.dirname(file), spec));
+        if (target === clientFile && alias) aliases.set(alias, '*');
+      }
+      const maskedContent = maskJsComments(content);
+      const shapeHint = '请改用 http(url, { method, body }) 或 httpGet/httpPost，并注意返回值是 { ok, data, status, message } 信封（需判 ok 并解包 data）';
+      for (const [alias, importedName] of aliases) {
+        const escAlias = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const methodList = 'get|post|put|delete|patch|head|options';
+        const dotRe = new RegExp(`\\b${escAlias}\\s*\\.\\s*(${methodList})\\s*\\(`, 'g');
+        for (const m of maskedContent.matchAll(dotRe)) {
+          const line = content.slice(0, m.index).split('\n').length;
+          add('FE-API-CLIENT-SHAPE', file, `第 ${line} 行对 ${alias}.${m[1]} 进行了 axios 风格成员方法调用（api/client.js 的 ${importedName} 为函数导出，无该成员）；${shapeHint}`);
+        }
+        const bracketRe = new RegExp(`\\b${escAlias}\\s*\\[\\s*['"\`](${methodList})['"\`]\\s*\\]`, 'g');
+        for (const m of maskedContent.matchAll(bracketRe)) {
+          const line = content.slice(0, m.index).split('\n').length;
+          add('FE-API-CLIENT-SHAPE', file, `第 ${line} 行通过 ${alias}['${m[1]}'] 访问 api/client.js 未导出的成员方法；${shapeHint}`);
+        }
+        const destructureRe = new RegExp(`\\b(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*${escAlias}\\b`, 'g');
+        for (const m of maskedContent.matchAll(destructureRe)) {
+          const verb = m[1].match(new RegExp(`\\b(${methodList})\\b`));
+          if (!verb) continue;
+          const line = content.slice(0, m.index).split('\n').length;
+          add('FE-API-CLIENT-SHAPE', file, `第 ${line} 行通过解构 { ${verb[1]} } = ${alias} 获取 api/client.js 未导出的成员方法；${shapeHint}`);
+        }
+      }
     }
     // FE-NO-RAW-DOWNLOAD: 文件下载禁止在业务视图中直接创建 <a> 标签绕过认证，必须统一使用 api/client.js 的 httpDownload
     if (rel !== 'api/client.js' && rel !== 'utils/format.js' && /document\.createElement\s*\(\s*['"]a['"]\s*\)/.test(content) && /\.(download|href)\b/.test(content)) {
@@ -867,7 +955,7 @@ try {
   for (const file of files) {
     if (!file.endsWith('.js') || path.relative(appDir, file).replace(/\\/g, '/') === 'api/client.js') continue;
     const content = fs.readFileSync(file, 'utf8');
-    const callPattern = /\b(httpUpload|httpDownload|http)\s*\(/g;
+    const callPattern = /\b(httpUpload|httpDownload|httpGet|httpPost|http)\s*\(/g;
     let callMatch;
     while ((callMatch = callPattern.exec(content))) {
       const openParen = callMatch.index + callMatch[0].length - 1;
@@ -885,9 +973,10 @@ try {
       }
 
       const explicitMethod = call.match(/\bmethod\s*:\s*(['"])([A-Za-z]+)\1/)?.[2];
-      const actualMethod = callMatch[1] === 'httpUpload'
+      const callee = callMatch[1];
+      const actualMethod = callee === 'httpUpload' || callee === 'httpPost'
         ? 'POST'
-        : callMatch[1] === 'httpDownload'
+        : callee === 'httpDownload' || callee === 'httpGet'
           ? 'GET'
           : (explicitMethod || 'GET').toUpperCase();
       const route = normalizeRoute(configuredPath);
@@ -897,7 +986,7 @@ try {
         add('FE-API-METHOD', file, `${configuredPath} 在后端路由表中不存在`);
       } else if (!allowedMethods.has(actualMethod)) {
         add('FE-API-METHOD', file, `${actualMethod} ${configuredPath} 不匹配后端 ${[...allowedMethods].sort().join('/')} ${configuredPath}`);
-      } else if (allowedMethods.size > 1 && !explicitMethod) {
+      } else if (allowedMethods.size > 1 && !explicitMethod && callee === 'http') {
         add('FE-API-METHOD', file, `${configuredPath} 支持多个方法（${[...allowedMethods].sort().join('/')}），必须显式声明 method`);
       }
     }
@@ -1185,6 +1274,16 @@ if (apiSigResult.error || apiSigResult.status !== 0) {
   process.exit(1);
 }
 console.log('✅ FE-API-SIGNATURE：API 签名与 callable 契约行为门禁通过');
+const apiClientShapeTests = path.resolve(__dirname, '../../../tests/frontend/api-client-shape.test.mjs');
+const apiClientShapeResult = spawnSync(process.execPath, ['--test', apiClientShapeTests], {
+  encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,
+});
+if (apiClientShapeResult.error || apiClientShapeResult.status !== 0) {
+  console.error('[FE-API-CLIENT-SHAPE] API 客户端调用形状（禁止 http.get/post 等）行为门禁失败');
+  console.error(apiClientShapeResult.stdout || apiClientShapeResult.stderr || apiClientShapeResult.error?.message);
+  process.exit(1);
+}
+console.log('✅ FE-API-CLIENT-SHAPE：API 客户端调用形状与信封契约行为门禁通过');
 const esmIntegrityTests = path.resolve(__dirname, '../../../tests/frontend/esm-import-integrity.test.mjs');
 const esmIntegrityResult = spawnSync(process.execPath, ['--test', esmIntegrityTests], {
   encoding: 'utf8', timeout: GATE_SUBTEST_TIMEOUT_MS, windowsHide: true,

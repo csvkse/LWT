@@ -7,6 +7,9 @@ import { buildUrl, isProxiedRequest } from './requestUrl.js';
 import { normalizeTerminalTarget, sanitizeRestoredTerminalDirectory } from '../utils/terminalLocation.js';
 export { describeApiError } from './requestErrors.js';
 
+/** @typedef {{ ok: boolean, status: number, data: *, message?: string }} HttpResult */
+/** @typedef {{ method?: 'GET'|'POST'|'PUT'|'DELETE'|'PATCH', params?: Record<string, *>, body?: *, timeoutMs?: number, suppressErrorToast?: boolean, skipUnauthorizedRedirect?: boolean }} HttpRequestOptions */
+/** @typedef {{ ok: boolean, status: number, data?: *, message?: string, aborted?: boolean }} StreamPostResult */
 export function readUiStorage(key, fallback = null) {
   try { const raw = localStorage.getItem(key); return raw === null ? fallback : JSON.parse(raw); } catch { return fallback; }
 }
@@ -98,6 +101,7 @@ function clearSession() {
   }
 }
 
+/** @param {string} url @param {HttpRequestOptions} [options={}] @returns {Promise<HttpResult>} 始终 resolve 为 { ok, data, status, message } 信封。 */
 export async function http(url, {
   method = 'GET',
   params,
@@ -184,14 +188,17 @@ export async function http(url, {
   return { ok: true, status: response.status, data };
 }
 
+/** @param {string} url @param {Omit<HttpRequestOptions, 'method'>} [options={}] @returns {Promise<HttpResult>} */
 export async function httpGet(url, options = {}) {
   return http(url, { ...options, method: 'GET' });
 }
 
+/** @param {string} url @param {*} [body=undefined] @param {Omit<HttpRequestOptions, 'method'|'body'>} [options={}] @returns {Promise<HttpResult>} */
 export async function httpPost(url, body = undefined, options = {}) {
   return http(url, { ...options, method: 'POST', body });
 }
 
+/** @param {string} url @param {*} body @param {{ onEvent?: (eventType: string, data: *) => void, signal?: AbortSignal }} [options={}] @returns {Promise<StreamPostResult>} */
 export async function streamPost(url, body, { onEvent = () => {}, signal } = {}) {
   const headers = { Accept: 'text/event-stream', 'Content-Type': 'application/json; charset=utf-8' };
   let response;
