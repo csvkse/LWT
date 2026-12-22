@@ -1,5 +1,5 @@
 import { computed, defineComponent, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { http, httpDownload } from '../api/client.js';
 import { API } from '../config.js';
 import { openConfirm } from '../store/modal.js';
@@ -15,7 +15,6 @@ const TABS = [
   { key: 'queue', label: '任务队列' },
   { key: 'presets', label: '转码预设' },
   { key: 'watch', label: '监听规则' },
-  { key: 'remote', label: '远程节点' },
 ];
 
 // 源为文件夹时的常用媒体扩展
@@ -26,6 +25,10 @@ export default defineComponent({
   components: { AppIcon, FilePicker },
   setup() {
     const route = useRoute();
+    const router = useRouter();
+    function openRemoteSettings() {
+      router.push({ path: '/settings', query: { tab: 'media' } });
+    }
     const tab = ref('submit');
     const showMobileTools = ref(false);
     const showHardwareDetails = ref(false);
@@ -787,7 +790,7 @@ export default defineComponent({
       exportPresets, triggerImport, onImportFile, importInput,
       watchRules, showWatchEditor, editingWatchId, watchSaving, watchForm, openWatchCreate, openWatchEdit, saveWatch, toggleWatch, removeWatch,
       remoteForm, remoteLoading, remoteSaving, remoteTesting, remoteTestResult, loadRemoteConfig, saveRemoteConfig, testRemoteConfig, fillCurrentOrigin,
-      managedHosts, autoSetupForm, autoSettingUp, autoSetupRemote,
+      managedHosts, autoSetupForm, autoSettingUp, autoSetupRemote, openRemoteSettings,
       presetById, isPathActive, watchStatus,
       formatBytes, formatDuration, formatTime, transcodeStatusMeta, transcodeModeLabel, transcodeTriggerLabel, loading, loadError,
     };
@@ -811,8 +814,8 @@ export default defineComponent({
         <span v-else class="badge border-danger/50 text-danger">○ ffmpeg 不可用</span>
         <span v-if="remoteForm.enabled"
               class="badge border-success/50 text-success inline-flex items-center gap-1 cursor-pointer"
-              :title="remoteTestResult && remoteTestResult.ok ? '远端节点：' + remoteForm.workerUrl + '（' + remoteTestResult.latencyMs + ' ms）' : '远端节点：' + remoteForm.workerUrl"
-              @click="tab = 'remote'">
+              :title="remoteTestResult && remoteTestResult.ok ? '远端节点：' + remoteForm.workerUrl + '（' + remoteTestResult.latencyMs + ' ms）· 点击前往系统设置' : '远端节点：' + remoteForm.workerUrl + ' · 点击前往系统设置'"
+              @click="openRemoteSettings()">
           <AppIcon name="zap" :size="12" />
           {{ remoteTestResult && remoteTestResult.ok ? '远程转码 · ' + remoteTestResult.hardwareEncoder : '远程转码已启用' }}
         </span>

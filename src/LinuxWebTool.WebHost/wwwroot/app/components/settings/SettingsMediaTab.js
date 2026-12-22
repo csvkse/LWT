@@ -5,6 +5,7 @@ import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
 import { formatBytes } from '../../utils/format.js';
 import AppIcon from '../AppIcon.js';
+import RemoteTranscodeConfigCard from './RemoteTranscodeConfigCard.js';
 import {
   DEFAULT_MEDIA_TRANSCODE_PREFS,
   evaluateTranscodeRecommendation,
@@ -22,7 +23,7 @@ const LEVEL_BADGE_CLASS = {
 
 export default defineComponent({
   name: 'SettingsMediaTab',
-  components: { AppIcon },
+  components: { AppIcon, RemoteTranscodeConfigCard },
   setup() {
     const prefs = ref(readMediaTranscodePrefs());
     const loading = ref(true);
@@ -167,6 +168,8 @@ export default defineComponent({
           <li v-for="(reason, idx) in recommendation.reasons" :key="idx">· {{ reason }}</li>
         </ul>
       </div>
+
+      <RemoteTranscodeConfigCard @updated="loadHardware()" />
 
       <div class="border-t border-line-subtle pt-3 flex flex-col gap-3">
         <div class="flex items-start justify-between gap-3">
