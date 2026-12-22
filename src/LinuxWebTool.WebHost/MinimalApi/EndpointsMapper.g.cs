@@ -250,6 +250,10 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_TranscodeController.MapDelete("WatchRules/{id:guid}", async ([FromServices] TranscodeController ctrl, HttpContext ctx, Guid id) => { ctrl.HttpContext = ctx; return await ctrl.DeleteWatchRule(id); });
             group_TranscodeController.MapPost("WatchRules/{id:guid}/Toggle", async ([FromServices] TranscodeController ctrl, HttpContext ctx, Guid id) => { ctrl.HttpContext = ctx; return await ctrl.ToggleWatchRule(id); });
             group_TranscodeController.MapGet("DetectFfmpeg", async ([FromServices] TranscodeController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.DetectFfmpeg(); });
+            group_TranscodeController.MapGet("RemoteConfig", ([FromServices] TranscodeController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.GetRemoteConfig(); });
+            group_TranscodeController.MapPut("RemoteConfig", async ([FromServices] TranscodeController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.SaveRemoteConfig(ct); });
+            group_TranscodeController.MapPost("RemoteConfig/Test", async ([FromServices] TranscodeController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.TestRemoteConfig(ct); });
+            group_TranscodeController.MapPost("RemoteConfig/AutoSetup", async ([FromServices] TranscodeController ctrl, HttpContext ctx, CancellationToken ct) => { ctrl.HttpContext = ctx; return await ctrl.AutoSetupRemoteConfig(ct); });
 
             var group_TerminalController = app.MapGroup("/api/Terminal");
             group_TerminalController.RequireAuthorization();

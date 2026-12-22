@@ -15,6 +15,7 @@ const TABS = [
   { key: 'queue', label: '任务队列' },
   { key: 'presets', label: '转码预设' },
   { key: 'watch', label: '监听规则' },
+  { key: 'remote', label: '远程节点' },
 ];
 
 // 源为文件夹时的常用媒体扩展
@@ -68,6 +69,119 @@ export default defineComponent({
     });
     const presetCodecOptions = ['libx264', 'libx265', 'copy', ''];
     const presetAudioOptions = ['aac', 'libmp3lame', 'copy', ''];
+
+    // ---- 远程转码节点配置 ----
+    const remoteForm = reactive({
+      enabled: false, workerUrl: '', token: '', sourceBaseUrl: '', hasToken: false, source: 'none', clearToken: false,
+    });
+    const remoteLoading = ref(false);
+    const remoteSaving = ref(false);
+    const remoteTesting = ref(false);
+    const remoteTestResult = ref(null);
+    const managedHosts = ref([]);
+    const autoSetupForm = reactive({ remoteHostId: '', port: 18120 });
+    const autoSettingUp = ref(false);
+
+    async function loadManagedHosts() {
+      const res = await http(API.remoteHosts.list, { method: 'GET' });
+      if (res.ok && Array.isArray(res.data)) {
+        managedHosts.value = res.data;
+        if (!autoSetupForm.remoteHostId && res.data.length > 0) {
+          autoSetupForm.remoteHostId = res.data[0].id;
+        }
+      }
+    }
+
+    async function autoSetupRemote() {
+      if (!autoSetupForm.remoteHostId) return toast.error('请选择一个远程纳管节点');
+      if (!remoteForm.sourceBaseUrl.trim()) fillCurrentOrigin();
+      autoSettingUp.value = true;
+      remoteTestResult.value = null;
+      try {
+        const res = await http(API.transcode.remoteConfigAutoSetup, {
+          method: 'POST',
+          body: {
+            remoteHostId: autoSetupForm.remoteHostId,
+            port: Number(autoSetupForm.port) || 18120,
+            sourceBaseUrl: remoteForm.sourceBaseUrl.trim(),
+          },
+        });
+        if (res.ok && res.data) {
+          toast.success(res.data.message || '远程转码节点一键部署成功');
+          if (res.data.test) remoteTestResult.value = res.data.test;
+          await loadRemoteConfig();
+        }
+      } finally {
+        autoSettingUp.value = false;
+      }
+    }
+
+    async function loadRemoteConfig() {
+      remoteLoading.value = true;
+      try {
+        const res = await http(API.transcode.remoteConfig, { method: 'GET' });
+        if (res.ok && res.data) {
+          remoteForm.enabled = Boolean(res.data.enabled);
+          remoteForm.workerUrl = res.data.workerUrl || '';
+          remoteForm.sourceBaseUrl = res.data.sourceBaseUrl || '';
+          remoteForm.hasToken = Boolean(res.data.hasToken);
+          remoteForm.source = res.data.source || 'none';
+          remoteForm.token = '';
+          remoteForm.clearToken = false;
+        }
+      } finally {
+        remoteLoading.value = false;
+      }
+    }
+
+    function fillCurrentOrigin() {
+      if (typeof window !== 'undefined' && window.location?.origin) {
+        remoteForm.sourceBaseUrl = window.location.origin;
+      }
+    }
+
+    async function saveRemoteConfig() {
+      remoteSaving.value = true;
+      try {
+        const res = await http(API.transcode.remoteConfig, {
+          method: 'PUT',
+          body: {
+            enabled: remoteForm.enabled,
+            workerUrl: remoteForm.workerUrl.trim(),
+            token: remoteForm.token.trim(),
+            clearToken: remoteForm.clearToken,
+            sourceBaseUrl: remoteForm.sourceBaseUrl.trim(),
+          },
+        });
+        if (res.ok) {
+          toast.success(res.data?.message || '远程转码配置已保存并立即生效');
+          await loadRemoteConfig();
+        }
+      } finally {
+        remoteSaving.value = false;
+      }
+    }
+
+    async function testRemoteConfig() {
+      remoteTesting.value = true;
+      remoteTestResult.value = null;
+      try {
+        const res = await http(API.transcode.remoteConfigTest, {
+          method: 'POST',
+          body: {
+            workerUrl: remoteForm.workerUrl.trim(),
+            token: remoteForm.token.trim(),
+          },
+        });
+        if (res.ok && res.data) {
+          remoteTestResult.value = res.data;
+          if (res.data.ok) toast.success(`远端节点连接成功（${res.data.latencyMs} ms）`);
+          else toast.error(res.data.message || '远端节点连接失败');
+        }
+      } finally {
+        remoteTesting.value = false;
+      }
+    }
 
     // ---- 监听规则 ----
     const watchRules = ref([]);
@@ -647,6 +761,8 @@ export default defineComponent({
       const initialTarget = typeof route.query?.target === 'string' ? route.query.target : '';
       if (initialTarget.startsWith('docker:')) picker.target = initialTarget;
       loadAll();
+      loadRemoteConfig();
+      loadManagedHosts();
       jobPollingActive = true;
       scheduleJobRefresh();
     });
@@ -665,6 +781,8 @@ export default defineComponent({
       presetCodecOptions, presetAudioOptions,
       exportPresets, triggerImport, onImportFile, importInput,
       watchRules, showWatchEditor, editingWatchId, watchSaving, watchForm, openWatchCreate, openWatchEdit, saveWatch, toggleWatch, removeWatch,
+      remoteForm, remoteLoading, remoteSaving, remoteTesting, remoteTestResult, loadRemoteConfig, saveRemoteConfig, testRemoteConfig, fillCurrentOrigin,
+      managedHosts, autoSetupForm, autoSettingUp, autoSetupRemote,
       presetById, isPathActive, watchStatus,
       formatBytes, formatDuration, formatTime, transcodeStatusMeta, transcodeModeLabel, transcodeTriggerLabel, loading, loadError,
     };
@@ -1030,6 +1148,76 @@ export default defineComponent({
               <button class="btn btn-xs hit-target btn-danger" @click="removeWatch(rule)">删除</button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- ============ 远程转码节点配置 ============ -->
+      <div v-if="tab === 'remote'" class="panel p-4 flex flex-col gap-4 max-w-2xl">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-medium text-fg-primary">远程转码节点（实时播放 + 离线队列热生效）</h3>
+            <p class="text-xs text-fg-muted mt-0.5">启用后，本机无硬件编码器时自动将视频转码路由至远端节点（如安卓 MediaCodec / 独立 GPU 主机），远端离线自动回退本地。</p>
+          </div>
+          <span class="badge shrink-0" :class="remoteForm.enabled ? 'border-success/50 text-success' : 'border-line-control/40 text-fg-muted'">
+            {{ remoteForm.enabled ? '已启用' : '未启用' }}
+          </span>
+        </div>
+
+        <!-- 从远程纳管节点一键自动部署 -->
+        <div class="p-3 rounded-lg border border-action/30 bg-action/5 flex flex-col gap-2.5">
+          <div class="text-xs font-medium text-action-soft">从远程纳管节点一键自动部署（自动同步 Worker、密钥与白名单）</div>
+          <div class="flex flex-wrap items-center gap-2">
+            <select class="input flex-1 min-w-44" v-model="autoSetupForm.remoteHostId">
+              <option value="" disabled>{{ managedHosts.length ? '选择远程纳管节点…' : '暂无已纳管的远程节点' }}</option>
+              <option v-for="h in managedHosts" :key="h.id" :value="h.id">{{ h.name }} ({{ h.host }})</option>
+            </select>
+            <input class="input w-24 font-mono" type="number" min="1024" max="65535" v-model="autoSetupForm.port" title="远端 Worker 端口" />
+            <button type="button" class="btn btn-primary shrink-0" :disabled="autoSettingUp || !autoSetupForm.remoteHostId" @click="autoSetupRemote()">
+              {{ autoSettingUp ? '自动部署中…' : '一键部署并启用' }}
+            </button>
+          </div>
+        </div>
+
+        <label class="flex items-center gap-2 text-sm text-fg-primary">
+          <input type="checkbox" v-model="remoteForm.enabled" class="accent-action" />
+          启用远程转码（保存后立即生效，无需重启容器）
+        </label>
+
+        <div class="flex flex-col gap-3">
+          <label class="block">
+            <span class="text-xs text-fg-muted mb-1 block">远程节点地址（Worker URL）</span>
+            <input class="input font-mono" v-model="remoteForm.workerUrl" placeholder="例如：http://10.126.1.22:18120" />
+          </label>
+          <label class="block">
+            <span class="text-xs text-fg-muted mb-1 block">内部密钥（X-LWT-Internal-Secret）</span>
+            <input class="input font-mono" type="password" v-model="remoteForm.token"
+                   :placeholder="remoteForm.hasToken ? '已保存密钥（留空保持不变）' : '填写远端节点密钥'" />
+          </label>
+          <label class="block">
+            <span class="text-xs text-fg-muted mb-1 flex items-center justify-between">
+              <span>本机回调地址（供远端拉取本地媒体文件）</span>
+              <button type="button" class="text-action-soft hover:underline text-xs" @click="fillCurrentOrigin()">填入当前地址</button>
+            </span>
+            <input class="input font-mono" v-model="remoteForm.sourceBaseUrl" placeholder="例如：http://10.126.1.60:5270" />
+          </label>
+        </div>
+
+        <div v-if="remoteTestResult" class="px-3 py-2 rounded-lg border text-xs flex flex-col gap-1"
+             :class="remoteTestResult.ok ? 'border-success/40 bg-success/10 text-success' : 'border-danger/40 bg-danger/10 text-danger'">
+          <div class="font-medium">{{ remoteTestResult.message }}（{{ remoteTestResult.latencyMs }} ms）</div>
+          <div v-if="remoteTestResult.ok" class="text-fg-secondary font-mono">
+            编码器：{{ remoteTestResult.hardwareEncoder }} · 后端：{{ remoteTestResult.hardwareBackend }} · {{ remoteTestResult.ffmpegVersion }}
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+          <button type="button" class="btn btn-primary" :disabled="remoteSaving" @click="saveRemoteConfig()">
+            {{ remoteSaving ? '保存中…' : '保存并立即生效' }}
+          </button>
+          <button type="button" class="btn" :disabled="remoteTesting || !remoteForm.workerUrl.trim()" @click="testRemoteConfig()">
+            {{ remoteTesting ? '探测中…' : '测试连接与硬编能力' }}
+          </button>
+          <span class="text-xs text-fg-muted ml-auto">配置来源：{{ remoteForm.source === 'config' ? '页面持久化' : (remoteForm.source === 'env' ? '环境变量' : '未配置') }}</span>
         </div>
       </div>
 

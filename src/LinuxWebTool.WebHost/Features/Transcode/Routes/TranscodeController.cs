@@ -18,7 +18,10 @@ public class TranscodeController(
     TranscodeQueueService queueService,
     FfmpegLocator locator,
     TranscodeOptions transcodeOptions,
-    IOperationLogger operationLogger) : MinimalApi.ControllerBase
+    IOperationLogger operationLogger,
+    LinuxWebTool.WebHost.Features.Files.Services.VideoHlsStreamService hlsStreamService,
+    LinuxWebTool.Infrastructure.Shared.Persistence.RemoteHostStore remoteHostStore,
+    LinuxWebTool.Infrastructure.Features.RemoteHost.Adapters.RemoteHostClientFactory remoteHostFactory) : MinimalApi.ControllerBase
 {
     // ---------- 转码任务 ----------
 
@@ -615,6 +618,135 @@ public class TranscodeController(
     {
         var detection = await locator.DetectAsync();
         return Ok(detection);
+    }
+
+    // ---------- 远程转码节点配置（热生效） ----------
+
+    [HttpGet("RemoteConfig")]
+    public IResult GetRemoteConfig()
+    {
+        return Results.Content(hlsStreamService.GetRemoteConfigPublic().ToJsonString(), "application/json");
+    }
+
+    [HttpPut("RemoteConfig")]
+    public async Task<IResult> SaveRemoteConfig(CancellationToken ct)
+    {
+        var body = await System.Text.Json.Nodes.JsonNode.ParseAsync(HttpContext.Request.Body, cancellationToken: ct) as System.Text.Json.Nodes.JsonObject
+            ?? new System.Text.Json.Nodes.JsonObject();
+        var (ok, message, cfg) = await hlsStreamService.SaveRemoteConfigAsync(body, ct);
+        if (!ok) return BadRequest(new MessageResponse(message));
+        await operationLogger.LogAsync("更新配置", "远程转码", "RemoteConfig", message, clientIp: HttpContext.GetClientIp());
+        var res = new System.Text.Json.Nodes.JsonObject { ["ok"] = true, ["message"] = message, ["config"] = cfg };
+        return Results.Content(res.ToJsonString(), "application/json");
+    }
+
+    [HttpPost("RemoteConfig/Test")]
+    public async Task<IResult> TestRemoteConfig(CancellationToken ct)
+    {
+        System.Text.Json.Nodes.JsonObject? body = null;
+        try { body = await System.Text.Json.Nodes.JsonNode.ParseAsync(HttpContext.Request.Body, cancellationToken: ct) as System.Text.Json.Nodes.JsonObject; } catch { }
+        var res = await hlsStreamService.TestRemoteConfigAsync(body, ct);
+        return Results.Content(res.ToJsonString(), "application/json");
+    }
+
+    [HttpPost("RemoteConfig/AutoSetup")]
+    public async Task<IResult> AutoSetupRemoteConfig(CancellationToken ct)
+    {
+        var body = await System.Text.Json.Nodes.JsonNode.ParseAsync(HttpContext.Request.Body, cancellationToken: ct) as System.Text.Json.Nodes.JsonObject
+            ?? new System.Text.Json.Nodes.JsonObject();
+        var remoteHostId = (body["remoteHostId"]?.GetValue<string>() ?? string.Empty).Trim();
+        var sourceBaseUrl = (body["sourceBaseUrl"]?.GetValue<string>() ?? string.Empty).Trim().TrimEnd('/');
+        var port = body["port"]?.GetValue<int>() ?? 18120;
+        if (string.IsNullOrWhiteSpace(remoteHostId))
+            return BadRequest(new MessageResponse("请选择一个远程纳管节点"));
+        if (port is < 1024 or > 65535)
+            return BadRequest(new MessageResponse("端口范围必须在 1024~65535 之间"));
+        if (!Uri.TryCreate(sourceBaseUrl, UriKind.Absolute, out var srcUri)
+            || (srcUri.Scheme != Uri.UriSchemeHttp && srcUri.Scheme != Uri.UriSchemeHttps))
+            return BadRequest(new MessageResponse("请先填写合法的本机回调地址（http:// 或 https://）"));
+
+        var entity = await remoteHostStore.GetByIdAsync(remoteHostId);
+        if (entity is null)
+            return NotFound(new MessageResponse("所选远程纳管节点不存在"));
+
+        var workerCandidates = new[]
+        {
+            "/app/data/plugins/remote-transcode/worker.py",
+            Path.Combine(AppContext.BaseDirectory, "plugins", "remote-transcode", "worker.py"),
+            Path.Combine(Directory.GetCurrentDirectory(), "plugins", "remote-transcode", "worker.py"),
+        };
+        var workerPath = workerCandidates.FirstOrDefault(System.IO.File.Exists);
+        if (workerPath is null)
+            return BadRequest(new MessageResponse("本机未找到 plugins/remote-transcode/worker.py，请先确认插件文件存在"));
+
+        var workerB64 = Convert.ToBase64String(await System.IO.File.ReadAllBytesAsync(workerPath, ct));
+        var secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        var allowHostEntry = srcUri.IsDefaultPort ? srcUri.Host : $"{srcUri.Host}:{srcUri.Port}";
+
+        var setupCmd = $$"""
+set -e
+command -v python3 >/dev/null 2>&1 || { echo "MISSING_PYTHON3" >&2; exit 11; }
+mkdir -p ~/remote-transcode/work
+umask 077
+printf '%s' '{{workerB64}}' | base64 -d > ~/remote-transcode/worker.py
+printf '%s' '{{secret}}' > ~/remote-transcode/.secret
+touch ~/remote-transcode/.allow_hosts
+if ! grep -Fxq '{{allowHostEntry}}' ~/remote-transcode/.allow_hosts 2>/dev/null; then
+  printf '%s\n' '{{allowHostEntry}}' >> ~/remote-transcode/.allow_hosts
+fi
+ALLOW_CSV=$(tr '\n' ',' < ~/remote-transcode/.allow_hosts | sed 's/,$//')
+if [ -f ~/remote-transcode/worker.pid ]; then kill $(cat ~/remote-transcode/worker.pid) 2>/dev/null || true; sleep 0.4; fi
+export LWT_INTERNAL_SECRET="$(cat ~/remote-transcode/.secret)"
+export RT_ALLOW_HOSTS="$ALLOW_CSV"
+export RT_PREFER_HARDWARE="1"
+export RT_MAX_JOBS="1"
+export RT_HLS_IDLE_TTL="60"
+export RT_JOB_TTL="1800"
+setsid python3 ~/remote-transcode/worker.py --host 0.0.0.0 --port {{port}} --allow-loopback --work-dir ~/remote-transcode/work >~/remote-transcode/worker.log 2>&1 </dev/null &
+echo $! > ~/remote-transcode/worker.pid
+sleep 1.5
+curl -fsS -m 5 http://127.0.0.1:{{port}}/health
+""";
+
+        try
+        {
+            await using var adapter = remoteHostFactory.CreateAdapter(entity);
+            var execRes = await adapter.ExecuteCommandAsync(setupCmd, TimeSpan.FromSeconds(45), ct);
+            if (execRes.ExitCode != 0)
+            {
+                var detail = string.IsNullOrWhiteSpace(execRes.ErrorOutput) ? execRes.Output : execRes.ErrorOutput;
+                if (detail.Contains("MISSING_PYTHON3", StringComparison.Ordinal))
+                    return BadRequest(new MessageResponse($"远端节点 {entity.Name} 未安装 python3"));
+                return BadRequest(new MessageResponse($"远端部署失败（exit={execRes.ExitCode}）：{detail.Trim()}"));
+            }
+            await remoteHostStore.TouchConnectedAsync(remoteHostId);
+        }
+        catch (Exception ex)
+        {
+            return BadRequest(new MessageResponse($"连接远端节点 {entity.Name} 失败：{ex.Message}"));
+        }
+
+        var workerUrl = $"http://{entity.Host}:{port}";
+        var saveBody = new System.Text.Json.Nodes.JsonObject
+        {
+            ["enabled"] = true,
+            ["workerUrl"] = workerUrl,
+            ["token"] = secret,
+            ["sourceBaseUrl"] = sourceBaseUrl,
+        };
+        var (ok, message, cfg) = await hlsStreamService.SaveRemoteConfigAsync(saveBody, ct);
+        if (!ok) return BadRequest(new MessageResponse(message));
+
+        var testRes = await hlsStreamService.TestRemoteConfigAsync(null, ct);
+        await operationLogger.LogAsync("一键配置", "远程转码", entity.Name, $"{workerUrl} (allow={allowHostEntry})", clientIp: HttpContext.GetClientIp());
+        var outObj = new System.Text.Json.Nodes.JsonObject
+        {
+            ["ok"] = true,
+            ["message"] = $"已在 {entity.Name} ({workerUrl}) 自动部署并启用远程转码",
+            ["config"] = cfg,
+            ["test"] = testRes,
+        };
+        return Results.Content(outObj.ToJsonString(), "application/json");
     }
 }
 

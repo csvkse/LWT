@@ -1,10 +1,14 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LinuxWebTool.Contracts.Features.Security.Contracts;
+using LinuxWebTool.Infrastructure.Features.Security.Adapters;
 using LinuxWebTool.Infrastructure.Features.Transcode.Adapters;
 
 namespace LinuxWebTool.WebHost.Features.Files.Services;
@@ -29,34 +33,233 @@ public sealed record HlsSessionResponse(
 /// - 对 MKV / 4K60 VP9 WebM / 高码率视频在独立 /tmp 缓存目录生成 2s 切片与强制 IDR 关键帧；
 /// - 源为 1080p 以内 H.264 + AAC 时自动走 -c copy 秒级重封装（remux），零重编码损耗；
 /// - 拖动至任意时间点时以 ffmpeg -ss 输入端快跳新起会话，并自动终止旧进程避免泄露；
+/// - 可选远程转码 Worker（LWT_REMOTE_TRANSCODE_URL/TOKEN/SOURCE_BASE 均配置时启用），失败自动回退本地；
 /// - 只读挂载盘零写入，带并发上限、空闲回收与缓存上限保护。
 /// </summary>
-public sealed class VideoHlsStreamService : IDisposable
+public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDisposable
 {
     private const int MaxConcurrentSessions = 2;
     private const long MaxCacheBytes = 1536L * 1024 * 1024; // 1.5 GB
+    private const string RemoteUrlEnv = "LWT_REMOTE_TRANSCODE_URL";
+    private const string RemoteTokenEnv = "LWT_REMOTE_TRANSCODE_TOKEN";
+    private const string RemoteSourceBaseEnv = "LWT_REMOTE_TRANSCODE_SOURCE_BASE";
+    private const int RemoteTicketTtlSeconds = 600;
     private static readonly TimeSpan IdleKillAfter = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan SessionRetentionAfter = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan SessionHardTimeout = TimeSpan.FromMinutes(20);
     private static readonly Regex SessionIdRegex = new("^[a-f0-9]{24}$", RegexOptions.Compiled);
     private static readonly Regex SegmentFileRegex = new(@"^(index\.m3u8|seg_\d{4,6}\.ts)$", RegexOptions.Compiled);
+    private static readonly Regex RemoteSegmentLineRegex = new(@"^(?:segments/)?(seg_\d{4,6}\.ts)$", RegexOptions.Compiled);
 
     private readonly FfmpegLocator _locator;
+    private readonly ResourceTicketService _ticketService;
+    private readonly AdminCredentialService _adminCredential;
     private readonly string _cacheRoot;
+    private readonly string _remoteConfigPath;
+    private readonly object _remoteCfgLock = new();
+    private string _remoteWorkerBase;
+    private string _remoteToken;
+    private string _remoteSourceBase;
+    private bool _remoteEnabled;
+    private string _remoteSource = "none";
+    private readonly HttpClient _remoteHttp;
     private readonly ConcurrentDictionary<string, HlsSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, MediaProbeInfo> _probeCache = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _startGate = new(1, 1);
     private readonly Timer _reaperTimer;
     private bool _disposed;
 
-    public VideoHlsStreamService(FfmpegLocator locator, IHostApplicationLifetime lifetime)
+    public VideoHlsStreamService(
+        FfmpegLocator locator,
+        IHostApplicationLifetime lifetime,
+        ResourceTicketService ticketService,
+        AdminCredentialService adminCredential)
     {
         _locator = locator;
+        _ticketService = ticketService;
+        _adminCredential = adminCredential;
         _cacheRoot = OperatingSystem.IsLinux()
             ? "/tmp/lwt-hls-cache"
             : Path.Combine(Path.GetTempPath(), "lwt-hls-cache");
+        var dataDir = Environment.GetEnvironmentVariable("LWT_DATA_DIR");
+        if (string.IsNullOrWhiteSpace(dataDir))
+        {
+            dataDir = OperatingSystem.IsLinux() ? "/app/data" : Path.Combine(Path.GetTempPath(), "lwt-data");
+        }
+        _remoteConfigPath = Path.Combine(dataDir, "remote-transcode-config.json");
+        _remoteWorkerBase = string.Empty;
+        _remoteToken = string.Empty;
+        _remoteSourceBase = string.Empty;
+        LoadRemoteConfigLocked();
+        _remoteHttp = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         _reaperTimer = new Timer(_ => ReapExpiredSessions(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         lifetime.ApplicationStopping.Register(StopAllSessions);
+    }
+
+    private void LoadRemoteConfigLocked()
+    {
+        if (System.IO.File.Exists(_remoteConfigPath))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(System.IO.File.ReadAllText(_remoteConfigPath));
+                var root = doc.RootElement;
+                _remoteEnabled = root.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+                _remoteWorkerBase = root.TryGetProperty("workerUrl", out var wu) ? NormalizeBaseUrl(wu.GetString()) : string.Empty;
+                _remoteToken = root.TryGetProperty("token", out var tk) ? (tk.GetString() ?? string.Empty).Trim() : string.Empty;
+                _remoteSourceBase = root.TryGetProperty("sourceBaseUrl", out var sb) ? NormalizeBaseUrl(sb.GetString()) : string.Empty;
+                _remoteSource = "config";
+                return;
+            }
+            catch
+            {
+                // fall through to env
+            }
+        }
+
+        _remoteWorkerBase = NormalizeBaseUrl(Environment.GetEnvironmentVariable(RemoteUrlEnv));
+        _remoteToken = (Environment.GetEnvironmentVariable(RemoteTokenEnv) ?? string.Empty).Trim();
+        _remoteSourceBase = NormalizeBaseUrl(Environment.GetEnvironmentVariable(RemoteSourceBaseEnv));
+        _remoteEnabled = _remoteWorkerBase.Length > 0 && _remoteToken.Length > 0 && _remoteSourceBase.Length > 0;
+        _remoteSource = _remoteEnabled ? "env" : "none";
+    }
+
+    private (bool Enabled, string WorkerBase, string Token, string SourceBase, string Source) GetRemoteConfigSnapshotInternal()
+    {
+        lock (_remoteCfgLock)
+        {
+            return (_remoteEnabled, _remoteWorkerBase, _remoteToken, _remoteSourceBase, _remoteSource);
+        }
+    }
+
+    public System.Text.Json.Nodes.JsonObject GetRemoteConfigPublic()
+    {
+        var cfg = GetRemoteConfigSnapshotInternal();
+        return new System.Text.Json.Nodes.JsonObject
+        {
+            ["enabled"] = cfg.Enabled,
+            ["workerUrl"] = cfg.WorkerBase,
+            ["sourceBaseUrl"] = cfg.SourceBase,
+            ["hasToken"] = cfg.Token.Length > 0,
+            ["source"] = cfg.Source,
+        };
+    }
+
+    public async Task<(bool Ok, string Message, System.Text.Json.Nodes.JsonObject? Config)> SaveRemoteConfigAsync(
+        System.Text.Json.Nodes.JsonObject body, CancellationToken ct = default)
+    {
+        var enabled = body["enabled"]?.GetValue<bool>() ?? false;
+        var workerUrl = NormalizeBaseUrl(body["workerUrl"]?.GetValue<string>());
+        var sourceBaseUrl = NormalizeBaseUrl(body["sourceBaseUrl"]?.GetValue<string>());
+        var incomingToken = (body["token"]?.GetValue<string>() ?? string.Empty).Trim();
+        var clearToken = body["clearToken"]?.GetValue<bool>() ?? false;
+
+        if (!string.IsNullOrWhiteSpace(body["workerUrl"]?.GetValue<string>()) && workerUrl.Length == 0)
+            return (false, "远程节点地址格式无效（需以 http:// 或 https:// 开头）", null);
+        if (!string.IsNullOrWhiteSpace(body["sourceBaseUrl"]?.GetValue<string>()) && sourceBaseUrl.Length == 0)
+            return (false, "本机回调地址格式无效（需以 http:// 或 https:// 开头）", null);
+
+        string effectiveToken;
+        lock (_remoteCfgLock)
+        {
+            effectiveToken = clearToken ? string.Empty : (incomingToken.Length > 0 ? incomingToken : _remoteToken);
+            if (enabled && (workerUrl.Length == 0 || sourceBaseUrl.Length == 0 || effectiveToken.Length == 0))
+                return (false, "启用远程转码需填写远程节点地址、内部密钥与本机回调地址", null);
+
+            _remoteEnabled = enabled;
+            _remoteWorkerBase = workerUrl;
+            _remoteToken = effectiveToken;
+            _remoteSourceBase = sourceBaseUrl;
+            _remoteSource = "config";
+        }
+
+        var dir = Path.GetDirectoryName(_remoteConfigPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var persisted = new System.Text.Json.Nodes.JsonObject
+        {
+            ["enabled"] = enabled,
+            ["workerUrl"] = workerUrl,
+            ["token"] = effectiveToken,
+            ["sourceBaseUrl"] = sourceBaseUrl,
+        };
+        var tmpPath = _remoteConfigPath + ".tmp";
+        await System.IO.File.WriteAllTextAsync(tmpPath, persisted.ToJsonString(), ct);
+        if (OperatingSystem.IsLinux())
+        {
+            try { System.IO.File.SetUnixFileMode(tmpPath, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+        }
+        System.IO.File.Move(tmpPath, _remoteConfigPath, overwrite: true);
+        return (true, "远程转码配置已保存并立即生效", GetRemoteConfigPublic());
+    }
+
+    public async Task<System.Text.Json.Nodes.JsonObject> TestRemoteConfigAsync(
+        System.Text.Json.Nodes.JsonObject? body, CancellationToken ct = default)
+    {
+        var saved = GetRemoteConfigSnapshotInternal();
+        var workerUrl = NormalizeBaseUrl(body?["workerUrl"]?.GetValue<string>());
+        if (workerUrl.Length == 0) workerUrl = saved.WorkerBase;
+        var token = (body?["token"]?.GetValue<string>() ?? string.Empty).Trim();
+        if (token.Length == 0) token = saved.Token;
+
+        if (workerUrl.Length == 0)
+            return new System.Text.Json.Nodes.JsonObject { ["ok"] = false, ["message"] = "请先填写远程节点地址" };
+
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(10));
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{workerUrl}/v1/capabilities");
+            if (token.Length > 0) req.Headers.TryAddWithoutValidation("X-LWT-Internal-Secret", token);
+            using var resp = await _remoteHttp.SendAsync(req, cts.Token);
+            sw.Stop();
+            var text = await resp.Content.ReadAsStringAsync(cts.Token);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new System.Text.Json.Nodes.JsonObject
+                {
+                    ["ok"] = false,
+                    ["latencyMs"] = sw.ElapsedMilliseconds,
+                    ["message"] = $"远端返回 HTTP {(int)resp.StatusCode}",
+                };
+            }
+            using var doc = JsonDocument.Parse(text);
+            var root = doc.RootElement;
+            var ffmpegVer = root.TryGetProperty("ffmpeg", out var ff) && ff.TryGetProperty("version", out var fv) ? (fv.GetString() ?? "") : "";
+            var mcAvail = root.TryGetProperty("mediaCodec", out var mc) && mc.TryGetProperty("available", out var ma) && ma.ValueKind == JsonValueKind.True;
+            var hwBackend = root.TryGetProperty("hardware", out var hw) && hw.TryGetProperty("backend", out var hb) ? (hb.GetString() ?? "none") : (mcAvail ? "mediacodec" : "none");
+            var hwEncoder = root.TryGetProperty("hardware", out var hw2) && hw2.TryGetProperty("encoder", out var he) ? (he.GetString() ?? "") : (mcAvail ? "h264_mediacodec" : "");
+            return new System.Text.Json.Nodes.JsonObject
+            {
+                ["ok"] = true,
+                ["latencyMs"] = sw.ElapsedMilliseconds,
+                ["message"] = "连接成功",
+                ["ffmpegVersion"] = ffmpegVer,
+                ["hardwareBackend"] = hwBackend,
+                ["hardwareEncoder"] = string.IsNullOrEmpty(hwEncoder) ? "libx264 (软编)" : hwEncoder,
+                ["mediaCodecAvailable"] = mcAvail,
+            };
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            return new System.Text.Json.Nodes.JsonObject
+            {
+                ["ok"] = false,
+                ["latencyMs"] = sw.ElapsedMilliseconds,
+                ["message"] = $"连接失败：{ex.Message}",
+            };
+        }
+    }
+
+    /// <summary>远程转码是否已启用且三项配置均完整；缺任一项即关闭远程路径。</summary>
+    public bool IsRemoteConfigured
+    {
+        get
+        {
+            var cfg = GetRemoteConfigSnapshotInternal();
+            return cfg.Enabled && cfg.WorkerBase.Length > 0 && cfg.Token.Length > 0 && cfg.SourceBase.Length > 0;
+        }
     }
 
     public sealed record MediaProbeInfo(
@@ -76,12 +279,57 @@ public sealed class VideoHlsStreamService : IDisposable
         public required double StartOffset { get; init; }
         public required MediaProbeInfo Probe { get; init; }
         public Process? Process { get; set; }
+        public string? RemoteSessionId { get; set; }
         public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
         public long LastAccessTicks { get; set; } = DateTime.UtcNow.Ticks;
         public bool Exited { get; set; }
         public bool Killed { get; set; }
         public string? LastError { get; set; }
+        public bool IsRemote => !string.IsNullOrEmpty(RemoteSessionId);
         public void Touch() => LastAccessTicks = DateTime.UtcNow.Ticks;
+    }
+
+    /// <summary>
+    /// 为本地容器文件签发受限的短时 windowed 源票据，返回远程 Worker 可读取的源描述。
+    /// 供实时 HLS 与后续离线转码队列复用；未配置远程转码或文件不存在时返回 null。
+    /// </summary>
+    public async Task<RemoteTranscodeSource?> CreateRemoteSourceAsync(
+        string physicalPath,
+        int ttlSeconds = RemoteTicketTtlSeconds,
+        CancellationToken ct = default)
+    {
+        var cfg = GetRemoteConfigSnapshotInternal();
+        if (!cfg.Enabled || cfg.WorkerBase.Length == 0 || cfg.Token.Length == 0 || cfg.SourceBase.Length == 0
+            || string.IsNullOrWhiteSpace(physicalPath) || !System.IO.File.Exists(physicalPath))
+        {
+            return null;
+        }
+
+        var account = _adminCredential.Account;
+        if (string.IsNullOrEmpty(account.SecurityStamp))
+        {
+            return null;
+        }
+
+        var caller = new CallerIdentity(
+            CallerKind.AdminSession,
+            account.UserName,
+            account.UserName,
+            account.SecurityStamp,
+            null,
+            null,
+            false,
+            FrozenSet<string>.Empty,
+            ResourceBoundary.Unrestricted);
+        var issued = _ticketService.Issue(
+            caller,
+            "/api/Files/Download",
+            scopeKey: physicalPath,
+            windowed: true,
+            ttlSeconds: Math.Clamp(ttlSeconds, 10, RemoteTicketTtlSeconds));
+        var sourceUrl = $"{cfg.SourceBase}/api/Files/Download?path={Uri.EscapeDataString(physicalPath)}&target=container&ticket={Uri.EscapeDataString(issued.Ticket)}";
+        await Task.CompletedTask;
+        return new RemoteTranscodeSource(sourceUrl, cfg.WorkerBase, cfg.Token, issued.ExpiresAtUtc);
     }
 
     public async Task<(HlsSessionResponse? Response, string? Error, int StatusCode)> StartOrReuseSessionAsync(
@@ -100,11 +348,6 @@ public sealed class VideoHlsStreamService : IDisposable
         }
 
         var detection = await _locator.DetectAsync();
-        if (!detection.Available)
-        {
-            return (null, detection.Message.Length > 0 ? detection.Message : "未检测到 ffmpeg，无法开启流畅模式", StatusCodes.Status503ServiceUnavailable);
-        }
-
         var normProfile = string.Equals(profile, "hd", StringComparison.OrdinalIgnoreCase) ? "hd" : "smooth";
         var safeStart = double.IsFinite(startSeconds) && startSeconds > 0 ? Math.Floor(startSeconds * 10) / 10.0 : 0.0;
         var fi = new FileInfo(physicalPath);
@@ -136,16 +379,46 @@ public sealed class VideoHlsStreamService : IDisposable
 
             if (_sessions.TryGetValue(sessionId, out var existing))
             {
-                var playlist = Path.Combine(existing.DirectoryPath, "index.m3u8");
-                if (HasPlayableSegment(playlist))
+                if (existing.IsRemote)
                 {
-                    existing.Touch();
-                    return (BuildResponse(existing, authToken), null, StatusCodes.Status200OK);
+                    var alive = await IsRemoteSessionReadyAsync(existing.RemoteSessionId!, ct);
+                    if (alive)
+                    {
+                        existing.Touch();
+                        return (BuildResponse(existing, authToken), null, StatusCodes.Status200OK);
+                    }
+                    StopSession(sessionId, deleteDir: false);
                 }
-                if (existing.Exited)
+                else
                 {
-                    StopSession(sessionId, deleteDir: true);
+                    var playlist = Path.Combine(existing.DirectoryPath, "index.m3u8");
+                    if (HasPlayableSegment(playlist))
+                    {
+                        existing.Touch();
+                        return (BuildResponse(existing, authToken), null, StatusCodes.Status200OK);
+                    }
+                    if (existing.Exited)
+                    {
+                        StopSession(sessionId, deleteDir: true);
+                    }
                 }
+            }
+
+            if (IsRemoteConfigured)
+            {
+                var remoteSession = await TryStartRemoteSessionAsync(
+                    physicalPath, sourceKey, sessionId, mode, normProfile, safeStart, allowRemux, allowTranscode, probe, ct);
+                if (remoteSession is not null)
+                {
+                    _sessions[sessionId] = remoteSession;
+                    remoteSession.Touch();
+                    return (BuildResponse(remoteSession, authToken), null, StatusCodes.Status200OK);
+                }
+            }
+
+            if (!detection.Available)
+            {
+                return (null, detection.Message.Length > 0 ? detection.Message : "未检测到 ffmpeg，无法开启流畅模式", StatusCodes.Status503ServiceUnavailable);
             }
 
             EnsureConcurrencyLimit(sessionId);
@@ -213,6 +486,11 @@ public sealed class VideoHlsStreamService : IDisposable
         }
 
         session.Touch();
+        if (session.IsRemote)
+        {
+            return ServeRemote(session, fileName, authToken);
+        }
+
         var fullPath = Path.Combine(session.DirectoryPath, fileName);
         if (!System.IO.File.Exists(fullPath))
         {
@@ -229,12 +507,60 @@ public sealed class VideoHlsStreamService : IDisposable
         return Results.File(fullPath, "video/mp2t", enableRangeProcessing: false);
     }
 
+    private IResult ServeRemote(HlsSession session, string fileName, string? authToken)
+    {
+        var remoteId = session.RemoteSessionId!;
+        if (string.Equals(fileName, "index.m3u8", StringComparison.Ordinal))
+        {
+            try
+            {
+                using var req = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}/playlist.m3u8");
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                using var resp = _remoteHttp.Send(req, HttpCompletionOption.ResponseContentRead, cts.Token);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    return Results.NotFound(new MessageResponse("远程 HLS 播放列表尚未生成"));
+                }
+                using var reader = new StreamReader(resp.Content.ReadAsStream(cts.Token), Encoding.UTF8);
+                var raw = reader.ReadToEnd();
+                var rewritten = RewritePlaylist(raw, session.Id, authToken);
+                return Results.Text(rewritten, "application/vnd.apple.mpegurl", Encoding.UTF8);
+            }
+            catch
+            {
+                return Results.Json(new MessageResponse("远程转码节点暂不可用"), statusCode: StatusCodes.Status502BadGateway);
+            }
+        }
+
+        return Results.Stream(async outStream =>
+        {
+            try
+            {
+                using var req = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}/segments/{fileName}");
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var resp = await _remoteHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                if (!resp.IsSuccessStatusCode) return;
+                await using var upstream = await resp.Content.ReadAsStreamAsync(cts.Token);
+                await upstream.CopyToAsync(outStream, cts.Token);
+                await outStream.FlushAsync(cts.Token);
+            }
+            catch
+            {
+                // 上游不可用或客户端中断：保持连接优雅结束，由前端/播放器决定是否重建会话。
+            }
+        }, "video/mp2t");
+    }
+
     public bool StopSession(string sessionId, bool deleteDir = false)
     {
         if (string.IsNullOrWhiteSpace(sessionId) || !SessionIdRegex.IsMatch(sessionId)) return false;
         if (!_sessions.TryRemove(sessionId, out var session)) return false;
 
         session.Killed = true;
+        if (session.IsRemote)
+        {
+            TryDeleteRemoteSession(session.RemoteSessionId!);
+        }
         TryKillProcess(session.Process);
         session.Process?.Dispose();
         session.Process = null;
@@ -251,6 +577,20 @@ public sealed class VideoHlsStreamService : IDisposable
         foreach (var rawLine in content.Split('\n'))
         {
             var line = rawLine.TrimEnd('\r');
+            if (line.Length > 0 && !line.StartsWith('#'))
+            {
+                var m = RemoteSegmentLineRegex.Match(line.Trim());
+                if (m.Success)
+                {
+                    sb.Append("/api/Files/Hls/Stream?session=")
+                      .Append(sessionId)
+                      .Append("&file=")
+                      .Append(Uri.EscapeDataString(m.Groups[1].Value))
+                      .Append(ticketSuffix)
+                      .Append('\n');
+                    continue;
+                }
+            }
             if (line.Length > 0 && !line.StartsWith('#') && SegmentFileRegex.IsMatch(line))
             {
                 sb.Append("/api/Files/Hls/Stream?session=")
@@ -306,6 +646,178 @@ public sealed class VideoHlsStreamService : IDisposable
             StartOffset: session.StartOffset,
             Ready: true,
             Message: message);
+    }
+
+    // ---------- 远程转码 Worker 接入（实时 HLS） ----------
+
+    private static string NormalizeBaseUrl(string? raw)
+    {
+        var value = (raw ?? string.Empty).Trim();
+        if (value.Length == 0) return string.Empty;
+        return value.TrimEnd('/');
+    }
+
+    private static string PresetForMode(string mode, string profile) => mode switch
+    {
+        "remux" => "remux",
+        "remux-audio" => "remux-audio",
+        _ => string.Equals(profile, "hd", StringComparison.OrdinalIgnoreCase) ? "hd" : "smooth",
+    };
+
+    private HttpRequestMessage CreateWorkerRequest(HttpMethod method, string pathAndQuery, string? jsonBody = null)
+    {
+        var req = new HttpRequestMessage(method, _remoteWorkerBase + pathAndQuery);
+        req.Headers.TryAddWithoutValidation("X-LWT-Internal-Secret", _remoteToken);
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (jsonBody is not null)
+        {
+            req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+        }
+        return req;
+    }
+
+    private async Task<HlsSession?> TryStartRemoteSessionAsync(
+        string physicalPath,
+        string sourceKey,
+        string sessionId,
+        string mode,
+        string profile,
+        double safeStart,
+        bool allowRemux,
+        bool allowTranscode,
+        MediaProbeInfo probe,
+        CancellationToken ct)
+    {
+        string? remoteId = null;
+        try
+        {
+            var source = await CreateRemoteSourceAsync(physicalPath, RemoteTicketTtlSeconds, ct);
+            if (source is null) return null;
+
+            var preset = PresetForMode(mode, profile);
+            var body = new StringBuilder();
+            body.Append('{')
+                .Append("\"source_url\":").Append(JsonSerializer.Serialize(source.SourceUrl))
+                .Append(",\"preset\":").Append(JsonSerializer.Serialize(preset))
+                .Append(",\"start\":").Append(safeStart.ToString("0.###", CultureInfo.InvariantCulture))
+                .Append(",\"segment_seconds\":2")
+                .Append(",\"allow_remux\":").Append(allowRemux ? "true" : "false")
+                .Append(",\"allow_transcode\":").Append(allowTranscode ? "true" : "false")
+                .Append(",\"prefer_hw\":true")
+                .Append('}');
+
+            using var createReq = CreateWorkerRequest(HttpMethod.Post, "/v1/hls/sessions", body.ToString());
+            using var createCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            createCts.CancelAfter(TimeSpan.FromSeconds(10));
+            using var createResp = await _remoteHttp.SendAsync(createReq, HttpCompletionOption.ResponseContentRead, createCts.Token);
+            if (!createResp.IsSuccessStatusCode) return null;
+            var createJson = await createResp.Content.ReadAsStringAsync(createCts.Token);
+            var created = ParseHlsSession(createJson);
+            if (created is null || string.IsNullOrWhiteSpace(created.Value.Id)) return null;
+            remoteId = created.Value.Id;
+            if (string.Equals(created.Value.State, "failed", StringComparison.OrdinalIgnoreCase))
+            {
+                TryDeleteRemoteSession(remoteId);
+                return null;
+            }
+
+            var deadline = DateTime.UtcNow.AddSeconds(26);
+            while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+            {
+                if (string.Equals(created.Value.State, "ready", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new HlsSession
+                    {
+                        Id = sessionId,
+                        SourceKey = sourceKey,
+                        DirectoryPath = string.Empty,
+                        Mode = mode,
+                        Profile = profile,
+                        StartOffset = safeStart,
+                        Probe = probe,
+                        RemoteSessionId = remoteId,
+                    };
+                }
+                if (string.Equals(created.Value.State, "failed", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteRemoteSession(remoteId);
+                    return null;
+                }
+
+                await Task.Delay(250, ct);
+                using var pollReq = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}");
+                using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                pollCts.CancelAfter(TimeSpan.FromSeconds(8));
+                using var pollResp = await _remoteHttp.SendAsync(pollReq, HttpCompletionOption.ResponseContentRead, pollCts.Token);
+                if (!pollResp.IsSuccessStatusCode) break;
+                var pollJson = await pollResp.Content.ReadAsStringAsync(pollCts.Token);
+                var polled = ParseHlsSession(pollJson);
+                if (polled is null) break;
+                created = polled;
+            }
+
+            if (remoteId is not null) TryDeleteRemoteSession(remoteId);
+            return null;
+        }
+        catch
+        {
+            if (remoteId is not null) TryDeleteRemoteSession(remoteId);
+            return null;
+        }
+    }
+
+    private readonly record struct RemoteHlsState(string Id, string State);
+
+    private static RemoteHlsState? ParseHlsSession(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("session", out var sessionEl) || sessionEl.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+            var id = sessionEl.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
+            var state = sessionEl.TryGetProperty("state", out var stateEl) ? stateEl.GetString() ?? string.Empty : string.Empty;
+            return new RemoteHlsState(id, state);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<bool> IsRemoteSessionReadyAsync(string remoteId, CancellationToken ct)
+    {
+        try
+        {
+            using var req = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}");
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(4));
+            using var resp = await _remoteHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token);
+            if (!resp.IsSuccessStatusCode) return false;
+            var json = await resp.Content.ReadAsStringAsync(cts.Token);
+            var state = ParseHlsSession(json);
+            return state is { State: var s } && string.Equals(s, "ready", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void TryDeleteRemoteSession(string remoteId)
+    {
+        try
+        {
+            using var req = CreateWorkerRequest(HttpMethod.Delete, $"/v1/hls/sessions/{remoteId}");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var _ = _remoteHttp.Send(req, HttpCompletionOption.ResponseContentRead, cts.Token);
+        }
+        catch
+        {
+            // Worker 单路抢占与空闲 TTL 会自动回收，删除失败不影响本地会话清理。
+        }
     }
 
     private bool StartFfmpegProcess(string ffmpegPath, string sourcePath, HlsSession session)
@@ -593,6 +1105,14 @@ public sealed class VideoHlsStreamService : IDisposable
             var session = kv.Value;
             var idle = now - new DateTime(session.LastAccessTicks, DateTimeKind.Utc);
             var age = now - session.CreatedUtc;
+            if (session.IsRemote)
+            {
+                if (idle > IdleKillAfter || age > SessionHardTimeout)
+                {
+                    StopSession(kv.Key, deleteDir: false);
+                }
+                continue;
+            }
             if (!session.Exited && (idle > IdleKillAfter || age > SessionHardTimeout))
             {
                 session.Killed = true;
@@ -674,6 +1194,7 @@ public sealed class VideoHlsStreamService : IDisposable
         _disposed = true;
         _reaperTimer.Dispose();
         StopAllSessions();
+        _remoteHttp.Dispose();
         _startGate.Dispose();
     }
 }
