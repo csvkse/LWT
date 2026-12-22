@@ -191,7 +191,8 @@ export function useVideoHls({ props, player, onResetStall }) {
 
   const transcodeEnabled = computed(() => Boolean(transcodePrefs.value.allowRemux || transcodePrefs.value.allowTranscode));
   const hlsProfile = computed(() => (transcodePrefs.value.profile === 'hd' ? 'hd' : 'smooth'));
-  const showStallHls = computed(() => Boolean((transcodePrefs.value.allowRemux || transcodePrefs.value.allowTranscode) && transcodePrefs.value.autoFallbackOnStall));
+  // 卡顿提示中的流畅模式按钮仅作为用户手动入口展示。
+  const showStallHls = computed(() => Boolean(transcodePrefs.value.allowRemux || transcodePrefs.value.allowTranscode));
   function refreshTranscodePrefs() {
     transcodePrefs.value = readMediaTranscodePrefs();
   }

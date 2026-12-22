@@ -24,7 +24,7 @@ async function loadHlsClient(window = undefined, request = null) {
   const config = syntheticModule('config', { API: { files: { hlsSession: '/Files/Hls/Session', hlsStream: '/Files/Hls/Stream' } } }, context);
   const toast = syntheticModule('toast', { toast: { success() {}, error() {} } }, context);
   const prefs = syntheticModule('prefs', {
-    readMediaTranscodePrefs: () => ({ enabled: true, allowTranscode: true, profile: 'smooth', autoFallbackOnStall: true }),
+    readMediaTranscodePrefs: () => ({ enabled: true, allowTranscode: true, profile: 'smooth', autoFallbackOnStall: false }),
   }, context);
   const mod = new vm.SourceTextModule(await readFile(HLS_CLIENT_URL, 'utf8'), { context, identifier: 'hlsClient' });
   await mod.link((s) => {
@@ -91,6 +91,9 @@ test('HLS-02: 前后端路由、API 归属、AOT 序列化与文件行数契约'
   assert.match(pane, /data-testid="video-stall-hls"/);
   assert.match(pane, /data-testid="video-quality-toggle"/);
   assert.match(pane, /data-testid="video-more-hls"/);
+  assert.doesNotMatch(pane, /autoHlsTried/, '禁止自动识别失败后自动启动 HLS');
+  assert.doesNotMatch(pane, /autoFallbackOnStall/, '播放器不再依赖自动卡顿切换开关');
+  assert.match(pane, /@click="enterHlsMode\(0\)"[\s\S]*data-testid="video-hls-unsupported"|data-testid="video-hls-unsupported"[\s\S]*@click="enterHlsMode\(0\)"/, '不支持提示页仅保留手动点击入口');
   assert.doesNotMatch(pane, /backdrop-blur|backdrop-filter/);
   assert.doesNotMatch(client, /\bfetch\(/, '禁止绕过 api/client.js 调用 fetch');
   assert.match(pane, /@seeked="onPaneSeeked\(\$event\)"/, 'HLS 模式必须经 onPaneSeeked 维护全局进度条坐标');
@@ -104,21 +107,36 @@ test('HLS-02: 前后端路由、API 归属、AOT 序列化与文件行数契约'
 test('HLS-03: 原生支持不确定时优先 MSE，从请求的首片开始播放', async () => {
   const el = { canPlayType: () => 'maybe' };
   assert.equal((await loadHlsClient()).canPlayNativeHls(el), true);
+  const probed = [];
   class Hls {
     static isSupported() { return true; }
     static Events = {};
-    constructor(options) { this.options = options; }
+    constructor(options) { this.options = options; this.source = ''; }
     on() {}
     attachMedia() {}
-    loadSource() {}
+    loadSource(url) { this.source = url; }
   }
-  const client = await loadHlsClient({ Hls, MediaSource: { isTypeSupported: () => true } });
+  const client = await loadHlsClient({
+    Hls,
+    MediaSource: { isTypeSupported: (mime) => { probed.push(mime); return true; } },
+  });
   assert.equal(client.canPlayNativeHls(el), false);
+  assert.ok(probed.some((m) => m.includes('video/mp4') && m.includes('avc1')), 'MSE 能力探测应检查 H.264/MP4 编解码器');
   const result = await client.attachHlsSource(el, 'https://example.com/media.m3u8');
   assert.equal(result.engine, 'hls.js');
+  assert.equal(result.instance.source, 'https://example.com/media.m3u8');
   assert.equal(result.instance.options.startPosition, 0);
   assert.equal(result.instance.options.liveMaxLatencyDurationCount, Infinity);
-  assert.ok(result.instance.options.liveSyncDurationCount > 0);
+  assert.ok(result.instance.options.liveSyncDurationCount >= 3);
+  assert.equal(result.instance.options.lowLatencyMode, false);
+
+  class UnsupportedHls {
+    static isSupported() { return false; }
+    static Events = {};
+    constructor() { throw new Error('MSE 不可用时不得构造 Hls 实例'); }
+  }
+  const unsupported = await loadHlsClient({ Hls: UnsupportedHls, MediaSource: { isTypeSupported: () => true } });
+  await assert.rejects(() => unsupported.attachHlsSource(el, 'https://example.com/media.m3u8'), /MSE 不可用/);
 });
 
 test('HLS-04: 重建前停止旧会话请求并保留 replace 参数', async () => {
@@ -134,4 +152,30 @@ test('HLS-04: 重建前停止旧会话请求并保留 replace 参数', async () 
   await hls.enterHlsMode(30);
   assert.deepEqual(events, ['start', 'stop', 'old']);
   assert.equal(hls.hlsSessionId.value, 'new');
+});
+
+test('HLS-05: 初始化及播放失败/不支持不会自动建立 HLS 会话，仅手动调用生效', async () => {
+  let calls = 0;
+  const client = await loadHlsClient(undefined, async () => {
+    calls += 1;
+    return { ok: true, data: { sessionId: 'manual', playlistUrl: '/playlist', duration: 200 } };
+  });
+  const video = { canPlayType: () => 'probably', load() {}, play() {}, pause() {} };
+  const player = {
+    videoRef: ref(video), progressElRef: ref(null),
+    mediaFailed: ref(false), unsupported: ref(false), errorMessage: ref(''),
+  };
+  const hls = client.useVideoHls({ props: { filePath: '/example.webm' }, player });
+  assert.equal(calls, 0, '初始化不得自动启动转码会话');
+  player.mediaFailed.value = true;
+  player.unsupported.value = true;
+  await nextTick();
+  assert.equal(calls, 0, '原画失败/不支持不得自动切换到 HLS');
+  player.mediaFailed.value = false;
+  player.unsupported.value = false;
+  await nextTick();
+  assert.equal(calls, 0);
+  await hls.enterHlsMode(0);
+  assert.equal(calls, 1, '用户手动触发仍可启动 HLS');
+  assert.equal(hls.hlsActive.value, true);
 });

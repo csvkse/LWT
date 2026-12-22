@@ -7,7 +7,8 @@ export const DEFAULT_MEDIA_TRANSCODE_PREFS = Object.freeze({
   allowRemux: true,
   allowTranscode: true,
   profile: 'smooth',
-  autoFallbackOnStall: true,
+  // 已取消自动识别/卡顿自动切换流畅播放，保留字段以兼容历史本地持久化配置。
+  autoFallbackOnStall: false,
 });
 
 const VIRTUAL_GPU_RE = /\b(qxl|vmware|virtualbox|bochs|cirrus|virtio|llvmpipe|hyper-v|microsoft basic)\b/i;
@@ -22,9 +23,8 @@ export function normalizeMediaTranscodePrefs(raw) {
     ? src.allowTranscode
     : (hasLegacyEnabled ? src.enabled : DEFAULT_MEDIA_TRANSCODE_PREFS.allowTranscode);
   const profile = src.profile === 'hd' ? 'hd' : 'smooth';
-  const autoFallbackOnStall = typeof src.autoFallbackOnStall === 'boolean'
-    ? src.autoFallbackOnStall
-    : DEFAULT_MEDIA_TRANSCODE_PREFS.autoFallbackOnStall;
+  // 自动切换已移除：无论历史配置为何值，均归一化为 false，不抛错。
+  const autoFallbackOnStall = false;
   return { allowRemux, allowTranscode, enabled: Boolean(allowRemux || allowTranscode), profile, autoFallbackOnStall };
 }
 

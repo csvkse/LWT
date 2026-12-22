@@ -92,19 +92,11 @@ export default defineComponent({
     watch(() => [player.locked.value, player.mini.value, props.siblingTotal], ([isLocked, isMini, total]) => {
       if (isLocked || isMini || total <= 1) playlistOpen.value = false;
     });
-    let autoHlsTried = false;
     watch(() => [props.filePath, props.target], () => {
-      autoHlsTried = false;
       stallWatchdog.reset();
       if (hlsActive.value || hlsSessionId.value) exitHlsMode({ restoreOriginal: false });
     });
-    watch(() => [player.unsupported.value, player.mediaFailed.value], ([isUnsupported, isFailed]) => {
-      if ((isUnsupported || isFailed) && !autoHlsTried && !hlsActive.value && !hls.hlsLoading.value
-        && hls.transcodeEnabled.value && props.filePath && (!props.target || props.target === 'container')) {
-        autoHlsTried = true;
-        enterHlsMode(0);
-      }
-    });
+    // 流畅播放（HLS）仅允许用户手动触发，禁止在 unsupported/mediaFailed 时自动启动转码会话。
     let unbindZoomGuard = () => {};
     watch(() => player.stageRef.value, (el) => {
       unbindZoomGuard();

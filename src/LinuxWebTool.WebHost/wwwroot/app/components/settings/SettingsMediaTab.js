@@ -89,7 +89,7 @@ export default defineComponent({
         allowRemux: rec.suggestedAllowRemux,
         allowTranscode: rec.suggestedAllowTranscode,
         profile: rec.suggestedProfile,
-        autoFallbackOnStall: Boolean(rec.suggestedAllowRemux || rec.suggestedAllowTranscode),
+        autoFallbackOnStall: false,
       }, `已应用推荐：切片${rec.suggestedAllowRemux ? '开' : '关'} · 转码${rec.suggestedAllowTranscode ? '开' : '关'} · ${rec.suggestedProfile === 'hd' ? '1080p' : '720p30'}`);
     }
 
@@ -202,14 +202,12 @@ export default defineComponent({
           </div>
         </div>
 
-        <div class="flex items-start justify-between gap-3" :class="(!prefs.allowRemux && !prefs.allowTranscode) ? 'opacity-60' : ''">
+        <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
-            <div class="text-sm font-medium text-fg-primary">卡顿提示优先推荐流畅模式</div>
-            <p class="text-xs text-fg-muted mt-0.5">当检测到画面冻帧或加载停滞时，在救生卡片首位置顶「切换流畅模式」。</p>
+            <div class="text-sm font-medium text-fg-primary">不自动切换流畅模式</div>
+            <p class="text-xs text-fg-muted mt-0.5">已取消自动识别与卡顿自动切换，仅在用户手动点击「流畅播放 (HLS)」或画质按钮时启动转码，避免不必要的硬件编码消耗。</p>
           </div>
-          <button type="button" class="btn btn-sm shrink-0" :disabled="!prefs.allowRemux && !prefs.allowTranscode" :class="prefs.autoFallbackOnStall ? 'btn-primary' : ''" role="switch" :aria-checked="prefs.autoFallbackOnStall ? 'true' : 'false'" data-testid="media-auto-fallback" @click="savePrefs({ autoFallbackOnStall: !prefs.autoFallbackOnStall })">
-            {{ prefs.autoFallbackOnStall ? '已开启' : '已关闭' }}
-          </button>
+          <span class="badge shrink-0" data-testid="media-auto-fallback">仅手动触发</span>
         </div>
 
         <div class="flex justify-end border-t border-line-subtle pt-3 pr-14 sm:pr-16">

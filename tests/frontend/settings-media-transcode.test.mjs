@@ -35,15 +35,19 @@ test('MEDIA-SET-01: 切片与转码独立配置、旧版 enabled 字段向后兼
   const plain = (v) => JSON.parse(JSON.stringify(v));
 
   assert.deepEqual(plain(readMediaTranscodePrefs()), {
-    allowRemux: true, allowTranscode: true, enabled: true, profile: 'smooth', autoFallbackOnStall: true,
+    allowRemux: true, allowTranscode: true, enabled: true, profile: 'smooth', autoFallbackOnStall: false,
   });
   // 旧版仅含 enabled: false 自动映射为双关
   assert.deepEqual(plain(normalizeMediaTranscodePrefs({ enabled: false, profile: 'hd' })), {
-    allowRemux: false, allowTranscode: false, enabled: false, profile: 'hd', autoFallbackOnStall: true,
+    allowRemux: false, allowTranscode: false, enabled: false, profile: 'hd', autoFallbackOnStall: false,
+  });
+  // 历史 localStorage 中的 autoFallbackOnStall: true 兼容读取但归一化为 false（不再自动切换）
+  assert.deepEqual(plain(normalizeMediaTranscodePrefs({ allowRemux: true, allowTranscode: true, autoFallbackOnStall: true })), {
+    allowRemux: true, allowTranscode: true, enabled: true, profile: 'smooth', autoFallbackOnStall: false,
   });
   // 允许只开切片、关闭转码
   const saved = plain(writeMediaTranscodePrefs({ allowRemux: true, allowTranscode: false, profile: 'smooth', autoFallbackOnStall: true }));
-  assert.deepEqual(saved, { allowRemux: true, allowTranscode: false, enabled: true, profile: 'smooth', autoFallbackOnStall: true });
+  assert.deepEqual(saved, { allowRemux: true, allowTranscode: false, enabled: true, profile: 'smooth', autoFallbackOnStall: false });
   assert.deepEqual(plain(readMediaTranscodePrefs()), saved);
 });
 

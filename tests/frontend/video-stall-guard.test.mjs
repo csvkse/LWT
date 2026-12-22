@@ -95,6 +95,8 @@ test('STALL-04: 移动端音量/时间戳防重叠契约、playInFlight 超时�
   assert.match(paneSource, /data-testid="video-stall-reload"/);
   assert.match(paneSource, /data-testid="video-stall-external"/);
   assert.match(paneSource, /data-testid="video-stall-transcode"/);
+  assert.doesNotMatch(paneSource, /autoHlsTried/, '看门狗/播放器不得自动触发 HLS 切换');
+  assert.doesNotMatch(paneSource, /autoFallbackOnStall/, '不再存在自动卡顿切换流畅流路径');
   assert.match(paneSource, /class="lwt-vp-time shrink-0 tabular-nums whitespace-nowrap"/);
   const mobileMuteMatches = paneSource.match(/lwt-vp-more-item sm:hidden[\s\S]*?toggleMute\(\)/g) || [];
   assert.equal(mobileMuteMatches.length, 1, '移动端更多菜单内仅允许保留一个静音项');
