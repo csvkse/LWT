@@ -407,6 +407,10 @@ class HlsSession:
         self.error = ""
         self.last_served_seg = -1
         self.paused = False
+        self.mux = None
+        self.cancelled = threading.Event()
+        self.progress = {}
+        self.attempts = []
         self.client_id = ""
         self._lock = threading.Lock()
 
@@ -462,6 +466,7 @@ class Manager:
         os.makedirs(os.path.join(self.work_dir, "jobs"), exist_ok=True)
         self.caps = Capabilities(opts.ffmpeg_bin, opts.ffprobe_bin, self.work_dir)
         self._lock = threading.RLock()
+        self.cooldown = {}
         self.sessions = {}
         self.jobs = {}
         self._stop = threading.Event()
@@ -552,7 +557,9 @@ class Manager:
             candidate = "%s_mediacodec" % vcodec if vcodec in ("vp9", "hevc", "h264", "av1") else ""
             if candidate and candidate in (self.caps.get().get("decoders") or []):
                 hw_decoder = candidate
+        sess.shape = (src_info.get("video_codec"), src_info.get("shape"), preset)
         sess.decoder = hw_decoder
+        sess.fallback_reason = fb_reason or ""
         with self._lock:
             self.sessions[sid] = sess
         self._start_hls(sess, plan_v, plan_a, kind)
@@ -565,7 +572,7 @@ class Manager:
         if not self.opts.ffprobe_bin:
             return info
         cmd = [self.opts.ffprobe_bin, "-v", "error",
-               "-show_entries", "stream=codec_type,codec_name,channels", "-of", "json"]
+               "-show_entries", "stream=codec_type,codec_name,channels,width,height,r_frame_rate", "-of", "json"]
         if self.opts.source_header:
             cmd += ["-headers", self.opts.source_header]
         cmd += [source_url]
@@ -577,6 +584,7 @@ class Manager:
             for st in streams:
                 ctype = st.get("codec_type")
                 if ctype == "video" and not info["video_codec"]:
+                    info["shape"] = tuple(st.get(k) for k in ("width", "height", "r_frame_rate"))
                     info["video_codec"] = str(st.get("codec_name") or "").lower()
                 elif ctype == "audio" and not info["audio_codec"]:
                     info["audio_codec"] = str(st.get("codec_name") or "").lower()
@@ -619,25 +627,25 @@ class Manager:
         o = self.opts
         cmd = [o.ffmpeg_bin, "-hide_banner", "-y", "-nostdin", "-loglevel", "error"]
         # HTTP input hardening: no redirects/protocol explosion, timeouts, clean timestamps
-        cmd += ["-fflags", "+genpts", "-avoid_negative_ts", "make_zero", "-rw_timeout", "%d" % (o.io_timeout_seconds * 1000)]
+        cmd += ["-fflags", "+genpts", "-avoid_negative_ts", "make_zero", "-rw_timeout", "%d" % (o.io_timeout_seconds * 1000000)]
         if o.source_header:
             # optional extra header for platform resource ticket (never logged)
             cmd += ["-headers", o.source_header]
         if video_enc == "h264_vaapi":
             vaapi_dev = (self.caps.get().get("hardware") or {}).get("device") or os.environ.get("RT_VAAPI_DEVICE", "/dev/dri/renderD128")
             cmd += ["-vaapi_device", vaapi_dev]
-        hw_decoder = getattr(sess, "_decoder", "") or ""
+        hw_decoder = sess.decoder
         if hw_decoder and video_enc != "copy":
             cmd += ["-c:v", hw_decoder]
         if sess.start > 0:
-            cmd += ["-noaccurate_seek", "-ss", ("%.3f" % sess.start)]
+            cmd += ["-ss", ("%.3f" % sess.start)]
         cmd += ["-i", sess.source_url]
         if video_enc == "copy":
             cmd += ["-c:v", "copy"]
         else:
             cmd += ["-c:v", video_enc]
             fps = p.get("fps", 30)
-            vf_parts = []
+            vf_parts = ["fps=%d" % fps] if p.get("width") else []
             if p.get("width"):
                 vf_parts.append("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2" % (p["width"], p["height"]))
             if video_enc == "libx264":
@@ -673,21 +681,45 @@ class Manager:
         return cmd
 
     def _start_hls(self, sess, video_enc, audio_enc, kind):
-        cmd = self._hls_cmd(sess, video_enc, audio_enc)
-        sess.encoder = video_enc
-        try:
-            sess.proc = _spawn(cmd, sess.dir, stderr=subprocess.DEVNULL)
-        except OSError as e:
-            sess.finished = True
-            sess.error = "spawn_failed: %s" % e
+        plans = [(sess.decoder, video_enc)]
+        if video_enc not in ("copy", "libx264"):
+            if sess.decoder:
+                plans.extend([(sess.decoder, "libx264"), ("", video_enc)])
+            plans.append(("", "libx264"))
+        with self._lock:
+            self.cooldown = {k: v for k, v in self.cooldown.items() if v > time.monotonic()}
+            available = [pair for pair in plans if (sess.shape, pair) not in self.cooldown]
+        if available != plans:
+            sess.fallback_reason = "path_cooldown"
+        if not available:
+            sess.finished, sess.error = True, "paths_cooling_down"
             return
-        sess._cmd = cmd
-        sess._audio_enc = audio_enc
-        sess._kind = kind
-        sess._vid_enc = video_enc
-        sess._decoder = sess.decoder
-        t = threading.Thread(target=self._watch_hls, args=(sess,), daemon=True)
-        t.start()
+        sess.decoder, sess.encoder = available[0]
+        threading.Thread(target=self._watch_hls, args=(sess, available, audio_enc), daemon=True).start()
+
+    @staticmethod
+    def _drain(stream, stats, errors):
+        with stream:
+            for raw in stream:
+                if errors:
+                    line = raw.lower()
+                    if b"read error" in line or b"unknown element" in line:
+                        stats["errorClass"] = "input"
+                        continue
+                    if stats.get("errorClass") in ("input", "http", "timeout"):
+                        continue
+                    stats["errorClass"] = next((tag for tag in ("mediacodec", "http", "timeout",
+                        "decoder", "encoder", "filter", "mux") if tag.encode() in line), "ffmpeg")
+                    continue
+                key, _, val = raw.decode("ascii", "ignore").strip().partition("=")
+                if key in ("frame", "out_time_us") and val.strip().isdigit():
+                    value = int(val)
+                    if key == "frame" and value > stats.get(key, 0):
+                        stats["last"] = time.monotonic()
+                        stats.setdefault("firstFrameMs", int((stats["last"] - stats["start"]) * 1000))
+                    stats[key] = value
+                elif key == "speed" and re.fullmatch(r"[0-9.]+x", val.strip()):
+                    stats[key] = val.strip()
 
     def _first_segment_ready(self, sess):
         try:
@@ -702,84 +734,99 @@ class Manager:
             return False
         return False
 
-    def _watch_hls(self, sess):
-        # Wait a short window for first segment; hw decode/encode failure falls back in two steps.
-        deadline = time.time() + self.opts.first_segment_timeout
-        while time.time() < deadline:
-            if sess.proc.poll() is not None:
-                break
-            if self._first_segment_ready(sess):
-                break
-            if self._stop.is_set():
-                break
-            time.sleep(0.1)
-        if self._stop.is_set():
-            _kill_process_group(sess.proc)
-            sess.finished = True
-            return
-
-        def _failed_before_first_segment():
-            return (not self._first_segment_ready(sess)
-                    and sess._vid_enc not in ("copy", "libx264")
-                    and sess.proc.poll() is not None)
-
-        def _retry(video_enc, decoder, reason):
-            _kill_process_group(sess.proc)
-            self._clean_dir(sess.dir)
-            os.makedirs(sess.dir, exist_ok=True)
-            sess.fallback_reason = reason
-            sess.encoder = video_enc
-            sess.decoder = decoder
-            sess._vid_enc = video_enc
-            sess._decoder = decoder
-            cmd = self._hls_cmd(sess, video_enc, sess._audio_enc)
-            try:
-                sess.proc = _spawn(cmd, sess.dir, stderr=subprocess.DEVNULL)
-            except OSError as e:
-                sess.finished = True
-                sess.error = "spawn_failed: %s" % e
-                return False
-            sess._cmd = cmd
-            deadline = time.time() + self.opts.first_segment_timeout
-            while time.time() < deadline:
-                if sess.proc.poll() is not None:
+    def _watch_hls(self, sess, plans, audio):
+        deadline = time.monotonic() + min(24, self.opts.first_segment_timeout)
+        # A remote seek may need multiple Range reads before the first frame.
+        startup_grace = 18 if sess.start > 0 else 6
+        attempt_limit = 21 if sess.start > 0 else 10
+        try:
+            for index, pair in enumerate(plans):
+                now = time.monotonic()
+                if index and deadline - now < 4:
+                    sess.error = "insufficient_budget"
                     break
-                if self._first_segment_ready(sess):
-                    break
-                if self._stop.is_set():
-                    break
-                time.sleep(0.1)
-            return True
-
-        if _failed_before_first_segment():
-            if sess._decoder:
-                # Level 1: hardware decode failed -> software decode + h264_mediacodec
-                caps = self.caps.get()
-                mc_enc_ok = "h264_mediacodec" in (caps.get("encoders", {}).get("h264") or [])
-                if mc_enc_ok and sess._vid_enc != "h264_mediacodec":
-                    if not _retry("h264_mediacodec", "", "mediacodec_decode_failed_fallback_h264_mediacodec"):
+                with sess._lock:
+                    if sess.cancelled.is_set() or self._stop.is_set():
                         return
-                # Level 2: still failed -> software decode + libx264
-                if (sess._vid_enc != "libx264" and not self._first_segment_ready(sess)
-                        and sess.proc.poll() is not None):
-                    if not _retry("libx264", "", "mediacodec_failed_fallback_x264"):
+                    sess.decoder, sess.encoder = pair
+                    stats = sess.progress = {"start": now, "last": now}
+                    cmd = self._hls_cmd(sess, sess.encoder, audio)
+                    # Reparse Annex B IDRs before HLS: Android encoders can
+                    # omit AV_PKT_FLAG_KEY even when the bitstream has IDRs.
+                    sess.mux = None
+                    if sess.encoder == "h264_mediacodec":
+                        split = cmd.index("-f")
+                        mux = [cmd[0], "-nostdin", "-loglevel", "error", "-f", "mpegts",
+                               "-analyzeduration", "200000", "-probesize", "256k",
+                               "-i", "pipe:0", "-c", "copy"] + cmd[split:]
+                        proc = sess.proc = _spawn(cmd[:split] + ["-f", "mpegts", "pipe:1"],
+                                                  sess.dir, stdout=subprocess.PIPE)
+                        try:
+                            mux[1:1] = ["-progress", "pipe:1", "-nostats"]
+                            sess.mux = subprocess.Popen(mux, cwd=sess.dir, stdin=proc.stdout,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                        finally:
+                            proc.stdout.close()
+                        pipes = [(proc.stderr, True), (sess.mux.stderr, True), (sess.mux.stdout, False)]
+                    else:
+                        cmd[1:1] = ["-progress", "pipe:1", "-nostats"]
+                        proc = sess.proc = _spawn(cmd, sess.dir, stdout=subprocess.PIPE)
+                        pipes = [(proc.stdout, False), (proc.stderr, True)]
+                    for stream, errors in pipes:
+                        threading.Thread(target=self._drain, args=(stream, stats, errors), daemon=True).start()
+                    output = sess.mux or proc
+                while not sess.cancelled.is_set() and not self._stop.is_set():
+                    exited = output.poll() is not None
+                    if self._first_segment_ready(sess):
+                        stats["readyMs"] = int((time.monotonic() - now) * 1000)
+                        sess.returncode = output.wait()
                         return
-            else:
-                # Hardware encoder failed before first segment: retry with libx264
-                if not _retry("libx264", "", "mediacodec_failed_fallback_x264"):
-                    return
-        if sess.proc is not None:
-            sess.returncode = sess.proc.wait()
-        sess.finished = True
-        with sess._lock:
-            if not self._first_segment_ready(sess) and not sess.error:
-                if sess.returncode not in (0, None):
-                    sess.error = "ffmpeg_exit_%s" % sess.returncode
+                    elapsed = time.monotonic() - now
+                    if exited:
+                        reason = "ffmpeg_exit"
+                    elif time.monotonic() - stats["last"] > (6 if stats.get("frame") else startup_grace):
+                        reason = "no_progress"
+                    elif time.monotonic() >= deadline or (index + 1 < len(plans) and elapsed >= attempt_limit):
+                        reason = "no_segment"
+                    else:
+                        sess.cancelled.wait(0.1)
+                        continue
+                    break
                 else:
-                    sess.error = "no_segments"
+                    return
+                _kill_process_group(proc, grace=0.35)
+                _kill_process_group(sess.mux, grace=0.35)
+                if sess.cancelled.is_set() or self._stop.is_set():
+                    return
+                if self._first_segment_ready(sess) and not exited:
+                    # SIGTERM can flush a truncated playlist. Never publish it as complete.
+                    reason = "late_flush"
+                sess.fallback_reason = reason
+                sess.attempts.append(dict(decoder=pair[0], encoder=pair[1], reason=reason,
+                    frames=stats.get("frame", 0), errorClass=stats.get("errorClass", "")))
+                # Do not penalize a codec for a slow seek or transport failure.
+                if (pair[1] != "copy" and deadline - now >= 6 and
+                        stats.get("errorClass") not in ("http", "timeout", "input") and
+                        (stats.get("frame") or not sess.start or exited)):
+                    with self._lock:
+                        if len(self.cooldown) >= 128:
+                            self.cooldown.pop(next(iter(self.cooldown)))
+                        self.cooldown[(sess.shape, pair)] = time.monotonic() + 120
+                with sess._lock:
+                    if sess.cancelled.is_set():
+                        return
+                    self._clean_dir(sess.dir)
+                    os.makedirs(sess.dir, exist_ok=True)
+            sess.error = sess.error or sess.fallback_reason or "no_segments"
+        except OSError:
+            sess.error = "io_or_spawn_failed"
+        finally:
+            _kill_process_group(sess.proc)
+            _kill_process_group(sess.mux)
+            sess.finished = True
 
     def _hls_snapshot(self, sess):
-        ready = self._first_segment_ready(sess)
+        ready = "readyMs" in sess.progress and self._first_segment_ready(sess)
         state = "ready" if ready else ("failed" if (sess.finished and not ready) else "preparing")
         return {
             "id": sess.id,
@@ -789,6 +836,8 @@ class Manager:
             "segmentSeconds": sess.segment_seconds,
             "encoder": sess.encoder,
             "decoder": sess.decoder,
+            "progress": {k: v for k, v in sess.progress.copy().items() if k not in ("start", "last")},
+            "attempts": list(sess.attempts),
             "fallbackReason": sess.fallback_reason,
             "playlistUrl": "/v1/hls/sessions/%s/playlist.m3u8" % sess.id,
             "error": sess.error,
@@ -849,9 +898,12 @@ class Manager:
         return {"ok": True, "id": sid}
 
     def _terminate_session(self, sess):
-        _kill_process_group(sess.proc)
-        sess.finished = True
-        self._clean_dir(sess.dir)
+        sess.cancelled.set()
+        with sess._lock:
+            _kill_process_group(sess.proc)
+            _kill_process_group(sess.mux)
+            sess.finished = True
+            self._clean_dir(sess.dir)
 
     def _cancel_all_hls(self):
         with self._lock:
@@ -883,7 +935,7 @@ class Manager:
         p = PRESETS[job.preset]
         o = self.opts
         cmd = [o.ffmpeg_bin, "-hide_banner", "-y", "-nostdin", "-loglevel", "error",
-               "-rw_timeout", "%d" % (o.io_timeout_seconds * 1000)]
+               "-rw_timeout", "%d" % (o.io_timeout_seconds * 1000000)]
         if o.source_header:
             cmd += ["-headers", o.source_header]
         cmd += ["-i", job.source_url]
@@ -1001,6 +1053,7 @@ class Manager:
             if job.state == "cancelling":
                 _kill_process_group(proc)
                 break
+        proc.stdout.close()
         rc = proc.wait()
         # Hardware encode failure -> automatic software fallback (only if not cancelled)
         if rc != 0 and v_enc not in ("copy", "libx264") and job.state != "cancelling":
@@ -1045,6 +1098,7 @@ class Manager:
                 if job.state == "cancelling":
                     _kill_process_group(proc2)
                     break
+            proc2.stdout.close()
             rc = proc2.wait()
         with job._lock:
             if job.state == "cancelling":

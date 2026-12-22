@@ -53,6 +53,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
     private static readonly Regex SegmentFileRegex = new(@"^(index\.m3u8|init\.mp4|seg_\d{4,6}\.(?:ts|m4s))$", RegexOptions.Compiled);
     private static readonly Regex RemoteSegmentLineRegex = new(@"^(?:segments/)?(init\.mp4|seg_\d{4,6}\.(?:ts|m4s))$", RegexOptions.Compiled);
 
+    private readonly ILogger<VideoHlsStreamService> _logger;
     private readonly FfmpegLocator _locator;
     private readonly ResourceTicketService _ticketService;
     private readonly AdminCredentialService _adminCredential;
@@ -79,9 +80,10 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         FfmpegLocator locator,
         IHostApplicationLifetime lifetime,
         ResourceTicketService ticketService,
-        AdminCredentialService adminCredential)
+        AdminCredentialService adminCredential, ILogger<VideoHlsStreamService> logger)
     {
         _locator = locator;
+        _logger = logger;
         _ticketService = ticketService;
         _adminCredential = adminCredential;
         _cacheRoot = OperatingSystem.IsLinux()
@@ -752,6 +754,9 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         CancellationToken ct)
     {
         string? remoteId = null;
+        var timer = Stopwatch.StartNew();
+        var reason = "create_error";
+        var accepted = false;
         try
         {
             var source = await CreateRemoteSourceAsync(physicalPath, RemoteTicketTtlSeconds, ct);
@@ -780,15 +785,18 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             remoteId = created.Value.Id;
             if (string.Equals(created.Value.State, "failed", StringComparison.OrdinalIgnoreCase))
             {
-                TryDeleteRemoteSession(remoteId);
+                reason = "worker_failed";
                 return null;
             }
 
-            var deadline = DateTime.UtcNow.AddSeconds(26);
-            while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(26));
+            reason = "poll_error";
+            while (true)
             {
                 if (string.Equals(created.Value.State, "ready", StringComparison.OrdinalIgnoreCase))
                 {
+                    accepted = true;
                     return new HlsSession
                     {
                         Id = sessionId,
@@ -805,15 +813,24 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 }
                 if (string.Equals(created.Value.State, "failed", StringComparison.OrdinalIgnoreCase))
                 {
-                    TryDeleteRemoteSession(remoteId);
+                    reason = "worker_failed";
                     return null;
                 }
 
-                await Task.Delay(250, ct);
+                if (budget.IsCancellationRequested) { reason = "ready_timeout"; break; }
+                try { await Task.Delay(250, budget.Token); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { reason = "ready_timeout"; break; }
                 using var pollReq = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}");
-                using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                 pollCts.CancelAfter(TimeSpan.FromSeconds(8));
-                using var pollResp = await _remoteHttp.SendAsync(pollReq, HttpCompletionOption.ResponseContentRead, pollCts.Token);
+                HttpResponseMessage response;
+                try { response = await _remoteHttp.SendAsync(pollReq, HttpCompletionOption.ResponseContentRead, pollCts.Token); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    reason = budget.IsCancellationRequested ? "ready_timeout" : "poll_timeout";
+                    break;
+                }
+                using var pollResp = response;
                 if (!pollResp.IsSuccessStatusCode) break;
                 var pollJson = await pollResp.Content.ReadAsStringAsync(pollCts.Token);
                 var polled = ParseHlsSession(pollJson);
@@ -821,13 +838,29 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 created = polled;
             }
 
-            if (remoteId is not null) TryDeleteRemoteSession(remoteId);
             return null;
         }
-        catch
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            if (remoteId is not null) TryDeleteRemoteSession(remoteId);
+            reason = "cancelled";
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            reason = remoteId is null ? "create_timeout" : "poll_timeout";
             return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            if (!accepted)
+            {
+                if (remoteId is not null) TryDeleteRemoteSession(remoteId);
+                _logger.LogInformation("Remote HLS {Reason} after {ElapsedMs} ms", reason, timer.ElapsedMilliseconds);
+            }
         }
     }
 

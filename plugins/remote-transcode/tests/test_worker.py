@@ -337,12 +337,12 @@ class RemoteTranscodeWorkerTests(unittest.TestCase):
                               desc="HLS playlist with %d segments" % min_segments)
 
     def test_hls_multisegment_and_seek(self):
-        h = self._create_worker(self.short_host)
-        with self.short_lock:
-            self.short_log.clear()
+        h = self._create_worker(self.long_host)
+        with self.long_lock:
+            self.long_log.clear()
 
         r = h.call("POST", "/v1/hls/sessions", body={
-            "source_url": self.short_url,
+            "source_url": self.long_url,
             "preset": "remux",
             "segment_seconds": 2,
         })
@@ -359,7 +359,7 @@ class RemoteTranscodeWorkerTests(unittest.TestCase):
         self.assertFalse(s1["error"])
         self.assertGreater(s1["expiresInSeconds"], 0)
 
-        # Wait for multiple segments (6s source / 2s segments => >= 2 segments)
+        # Wait for multiple segments (45s source / 2s segments => >= 2 segments)
         text, segs = self._wait_playlist_segments(h, sid1, min_segments=2)
         self.assertIn("#EXTM3U", text)
         self.assertIn("segments/seg_00000.ts", segs)
@@ -382,11 +382,14 @@ class RemoteTranscodeWorkerTests(unittest.TestCase):
         self.assertEqual(r.status, 400)
         self.assertEqual(r.json()["error"], "invalid_segment")
 
-        # Seek: rebuild session at 3.0s with replace=<old>, old session disappears
+        # Seek past FFmpeg read-ahead and count only requests after replacement.
+        with self.long_lock:
+            self.long_log.clear()
+        # Seek: rebuild session at 30.0s with replace=<old>, old session disappears
         r = h.call("POST", "/v1/hls/sessions", body={
-            "source_url": self.short_url,
+            "source_url": self.long_url,
             "preset": "remux",
-            "start": 3.0,
+            "start": 30.0,
             "segment_seconds": 2,
             "replace": sid1,
         })
@@ -394,7 +397,7 @@ class RemoteTranscodeWorkerTests(unittest.TestCase):
         s2 = r.json()["session"]
         sid2 = s2["id"]
         self.assertNotEqual(sid2, sid1)
-        self.assertEqual(s2["start"], 3.0)
+        self.assertEqual(s2["start"], 30.0)
         self.assertEqual(s2["state"], "preparing")
 
         s2 = self._wait_hls_ready(h, sid2)
@@ -413,8 +416,8 @@ class RemoteTranscodeWorkerTests(unittest.TestCase):
         # Seek output differs from the beginning of the source playback
         self.assertNotEqual(first_seg2.body, first_seg1.body)
 
-        with self.short_lock:
-            ranges = [e["range"] for e in self.short_log if e["range"]]
+        with self.long_lock:
+            ranges = [e["range"] for e in self.long_log if e["range"]]
         self.assertTrue(ranges, "FFmpeg should read the source via HTTP Range requests")
         nonzero = False
         for rng in ranges:
@@ -614,6 +617,73 @@ class RemoteTranscodeWorkerTests(unittest.TestCase):
         self.assertNotEqual(jid2, jid)
         done = self._wait_job(h, jid2, ("completed", "failed"), timeout=20.0)
         self.assertEqual(done["state"], "completed", done)
+
+
+class StartupRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self.patch = patch
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.manager = worker.Manager(worker.parse_args(["--work-dir", tmp.name]))
+        self.addCleanup(self.manager.shutdown)
+        self.sess = worker.HlsSession("audit", tmp.name + "/hls/audit", "http://example.com/video", "smooth", 0, 4)
+        os.makedirs(self.sess.dir)
+        self.sess.shape = ("vp9", (3840, 2160, "60/1"), "smooth")
+        self.sess.decoder = "vp9_mediacodec"
+
+    def test_first_command_uses_reported_decoder_and_microseconds(self):
+        cmd = self.manager._hls_cmd(self.sess, "libx264", "aac")
+        self.assertEqual(cmd[cmd.index("-c:v")+1], self.sess.decoder)
+        self.assertLess(cmd.index(self.sess.decoder), cmd.index("-i"))
+        self.assertEqual(int(cmd[cmd.index("-rw_timeout")+1]), self.manager.opts.io_timeout_seconds * 1000000)
+
+    def test_progress_does_not_expose_source(self):
+        import io
+        stats = {"start": time.monotonic()}
+        self.manager._drain(io.BytesIO(b"frame=5\nspeed=1.2x\n"), stats, False)
+        self.manager._drain(io.BytesIO(b"HTTP error ?ticket=example\n"), stats, True)
+        self.assertEqual(stats["frame"], 5)
+        self.assertEqual(stats["errorClass"], "http")
+        self.assertNotIn("ticket", str(stats))
+
+    def test_stalled_process_reaped_and_cooldown_skips_only_failed_pair(self):
+        import sys
+        spawn = worker._spawn
+        pair = (self.sess.decoder, "libx264")
+        plans = [pair, ("", "libx264")]
+        procs = []
+
+        def launch(cmd, cwd, **kwargs):
+            script = "import time; time.sleep(30)" if not procs else (
+                "open('seg_00000.ts','wb').write(b'x');open('index.m3u8','w').write('seg_00000.ts')")
+            proc = spawn([sys.executable, "-c", script], cwd, **kwargs)
+            procs.append(proc)
+            return proc
+
+        def advance(delay):
+            self.sess.progress["last"] -= 7 if len(procs) == 1 else 0
+            time.sleep(.05)
+
+        with self.patch.object(worker, "_spawn", launch), self.patch.object(self.sess.cancelled, "wait", advance):
+            self.manager._watch_hls(self.sess, plans, "aac")
+        self.assertEqual(self.sess.attempts[0]["reason"], "no_progress")
+        self.assertTrue(all(p.poll() is not None for p in procs))
+        self.assertEqual(self.manager._hls_snapshot(self.sess)["state"], "ready")
+        self.assertIn((self.sess.shape, pair), self.manager.cooldown)
+        self.sess.decoder = pair[0]
+        with self.patch.object(threading, "Thread") as thread:
+            self.manager._start_hls(self.sess, "h264_mediacodec", "aac", "hw")
+            selected = thread.call_args.kwargs["args"][1]
+            self.assertNotIn(pair, selected)
+            self.assertIn(("", "h264_mediacodec"), selected)
+
+    def test_cancelled_session_cannot_restart(self):
+        self.sess.cancelled.set()
+        with self.patch.object(worker, "_spawn") as spawn:
+            self.manager._watch_hls(self.sess, [("", "libx264")], "aac")
+            spawn.assert_not_called()
+        self.assertFalse(self.manager.cooldown)
 
 
 if __name__ == "__main__":
