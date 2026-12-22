@@ -5,6 +5,7 @@ import { useVideoPlayer } from './videoPlayerController.js';
 import { computeBufferAhead } from './videoPlayerCore.js';
 import { createStallWatchdog } from './videoPlayerStallGuard.js';
 import { bindDoubleTapZoomGuard } from './videoPlayerGestures.js';
+import { fetchHlsDiagnostics, fetchMediaTracks, fetchMediaSubtitle, formatHlsDiagnostics, shiftWebVtt } from './videoMediaDiagnostics.js';
 import { useVideoHls } from './videoHlsClient.js';
 
 export default defineComponent({
@@ -118,6 +119,63 @@ export default defineComponent({
       stallWatchdog.cleanup();
       exitHlsMode({ restoreOriginal: false });
     });
+    const diagnostic = ref(null);
+    watch([player.showDiagnostics, hlsSessionId], ([open, id], _, cleanup) => {
+      diagnostic.value = null;
+      if (!open || !id) return;
+      let disposed = false, timer;
+      cleanup(() => { disposed = true; clearTimeout(timer); });
+      async function refresh() {
+        const data = await fetchHlsDiagnostics(id).catch(() => null);
+        if (disposed) return;
+        diagnostic.value = data;
+        timer = setTimeout(refresh, 2500);
+      }
+      refresh();
+    }, { immediate: true });
+    const tracks = ref(null), subtitle = ref(-1), trackError = ref('');
+    const source = computed(() => ({ path: props.filePath, target: props.target || 'container' }));
+    watch(source, () => {
+      tracks.value = null;
+      subtitle.value = -1;
+      trackError.value = '';
+      hls.hlsAudioIndex.value = -1;
+    });
+    watch([player.moreOpen, source], async ([open, file], _, cleanup) => {
+      if (!open || !file.path || file.target !== 'container' || tracks.value) return;
+      let disposed = false;
+      cleanup(() => { disposed = true; });
+      const result = await fetchMediaTracks(file).catch(() => null);
+      if (!disposed) tracks.value = result;
+    });
+    const subtitleText = ref('');
+    watch([subtitle, source], async ([index, file], _, cleanup) => {
+      subtitleText.value = '';
+      trackError.value = '';
+      if (index < 0) return;
+      let disposed = false;
+      cleanup(() => { disposed = true; });
+      const text = await fetchMediaSubtitle({ ...file, index }).catch(() => '');
+      if (disposed) return;
+      if (text.trimStart().startsWith('WEBVTT')) subtitleText.value = text;
+      else trackError.value = '字幕提取失败，请尝试外部播放器';
+    });
+    watch([player.videoRef, subtitleText, hls.hlsStartOffset, hlsSessionId, hlsActive],
+      ([video, text, offset, id, active], _, cleanup) => {
+        if (!video || !text) return;
+        const blob = new Blob([shiftWebVtt(text, active ? offset : 0)], { type: 'text/vtt' });
+        const track = document.createElement('track');
+        track.kind = 'subtitles';
+        track.label = '内封字幕';
+        track.src = URL.createObjectURL(blob);
+        video.appendChild(track);
+        track.track.mode = 'showing';
+        cleanup(() => { track.remove(); URL.revokeObjectURL(track.src); });
+      }, { flush: 'post' });
+    function selectAudio(event) {
+      hls.setAudioIndex(event.target.value);
+      if (!hlsActive.value) enterHlsMode(effectiveDisplayTime.value);
+    }
     const fullDiagnosticsText = computed(() => {
       const base = player.diagnosticsText.value || '';
       const lines = [
@@ -127,12 +185,18 @@ export default defineComponent({
         `会话 ID: ${hlsSessionId.value || '—'}`,
         `允许切片/转码: ${hls.transcodeEnabled.value ? '已开启' : '未开启'}`,
       ];
+      if (hlsActive.value) lines.push(formatHlsDiagnostics(diagnostic.value, {
+        bufferAhead: computeBufferAhead(player.videoRef.value, player.videoRef.value?.currentTime || 0),
+        seekMs: hls.hlsSeekMs.value,
+      }));
       return base ? `${base}\n\n${lines.join('\n')}` : lines.join('\n');
     });
     return {
       ...player,
       ...hls,
       diagnosticsText: fullDiagnosticsText,
+      tracks, subtitle, selectAudio, trackError,
+      copyDiagnostics: () => player.copyDiagnostics(() => fullDiagnosticsText.value),
       playlistOpen,
       playlistBtnRef,
       stallState,
@@ -245,6 +309,23 @@ export default defineComponent({
             <div v-if="moreOpen" class="lwt-vp-more-menu" role="menu" @pointerdown.stop @click.stop>
               <template v-if="!externalOpen">
                 <button type="button" class="lwt-vp-more-item sm:hidden" role="menuitem" @pointerdown.stop @click.stop="toggleMute()"><span>{{ muted ? '取消静音' : '静音' }}<template v-if="!volumeWritable"> · 音量用实体键</template></span><AppIcon :name="muted ? 'volumeX' : 'volume'" :size="14" /></button>
+                <template v-if="tracks">
+                  <label v-if="tracks.audio.length > 1" class="lwt-vp-more-item" @pointerdown.stop @click.stop>
+                    音轨
+                    <select class="max-w-36 bg-transparent" :value="hlsAudioIndex" :disabled="hlsLoading || !transcodeEnabled" @change="selectAudio($event)">
+                      <option value="-1">{{ transcodeEnabled ? '默认音轨' : '请先开启流畅模式' }}</option>
+                      <option v-for="a in tracks.audio" :key="a.index" :value="a.index">{{ a.index + 1 }} · {{ a.title || a.language || a.codec }}</option>
+                    </select>
+                  </label>
+                  <label v-if="tracks.subtitles.length" class="lwt-vp-more-item" @pointerdown.stop @click.stop>
+                    字幕
+                    <select class="max-w-36 bg-transparent" v-model.number="subtitle" @click.stop>
+                      <option :value="-1">关闭</option>
+                      <option v-for="s in tracks.subtitles" :key="s.index" :value="s.index" :disabled="!s.supported">{{ s.index + 1 }} · {{ s.title || s.language || s.codec }}{{ s.supported ? '' : '（需外部播放器）' }}</option>
+                    </select>
+                  </label>
+                  <span v-if="trackError" role="status">{{ trackError }}</span>
+                </template>
                 <button v-if="transcodeEnabled || hlsActive" type="button" class="lwt-vp-more-item" :class="hlsActive ? 'is-active' : ''" role="menuitemcheckbox" :aria-checked="hlsActive ? 'true' : 'false'" data-testid="video-more-hls" @pointerdown.stop @click.stop="toggleSmoothMode(); closeMore()"><span>{{ hlsActive ? '切回原画播放' : '流畅模式 (HLS 快跳)' }}</span><AppIcon name="zap" :size="14" /></button>
                 <button type="button" class="lwt-vp-more-item" role="menuitem" @pointerdown.stop @click.stop="reloadFromStall(); closeMore()"><span>重载续播</span><AppIcon name="refresh" :size="14" /></button>
                 <button type="button" class="lwt-vp-more-item" role="menuitem" @pointerdown.stop @click.stop="rotateVideo()"><span>旋转画面 · {{ rotationDeg }}°</span><AppIcon name="rotateCw" :size="14" /></button>

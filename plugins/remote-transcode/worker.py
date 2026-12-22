@@ -75,6 +75,19 @@ PRESETS = {
 HLS_PRESETS = ("remux", "remux-audio", "smooth", "hd")
 MP4_PRESETS = ("mp4-h264", "mp4-h264-hd", "mp4-remux")
 
+# Format adaptation probes (decoders / filters) and compatibility constants.
+HW_VIDEO_DECODER_SUFFIXES = (
+    "_mediacodec", "_vaapi", "_cuvid", "_qsv", "_d3d11va", "_videotoolbox", "_v4l2m2m",
+)
+HW_VIDEO_DECODER_CODECS = ("h264", "hevc", "vp9", "av1", "mpeg2", "vc1", "mjpeg", "mpeg4")
+SOFTWARE_VIDEO_DECODERS = ("h264", "hevc", "vp9", "av1", "mpeg2video", "mpeg4", "vc1", "mjpeg")
+RELEVANT_FILTERS = (
+    "format", "scale", "fps", "zscale", "tonemap", "colorspace",
+    "hwupload", "hwdownload", "scale_vaapi", "libplacebo",
+)
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
+COPY_SAFE_PIX_FMTS = ("", "yuv420p", "yuvj420p", "nv12", "nv21")
+
 SEGMENT_RE = re.compile(r"^seg_\d{5}\.ts$")
 ID_RE = re.compile(r"^[0-9a-f]{12,32}$")
 
@@ -218,7 +231,12 @@ class Capabilities:
             "ffprobe": {"available": False},
             "encoders": {"h264": [], "hevc": [], "audio": []},
             "decoders": [],
+            "softwareDecoders": [],
+            "decoderDetails": {"hardware": [], "software": []},
+            "filters": [],
+            "filterSupport": {name: False for name in RELEVANT_FILTERS},
             "hwaccels": [],
+            "audioEncoder": "aac",
             "mediaCodec": {"requested": False, "available": False, "encoders": {}, "fallback": "libx264", "reason": ""},
             "hardware": {"backend": "none", "encoder": "", "device": "", "available": False, "fallback": "libx264", "reason": ""},
             "presets": sorted(PRESETS.keys()),
@@ -246,16 +264,38 @@ class Capabilities:
         caps["encoders"]["h264"] = [e for e in enc_video if "264" in e]
         caps["encoders"]["hevc"] = [e for e in enc_video if "265" in e or "hevc" in e]
         caps["encoders"]["audio"] = enc_audio
-        # Hardware decoders (Android MediaCodec): vp9/hevc/h264/av1
+        # Device decoders: probe compiled decoders (hardware backends + software codecs).
         decoders = []
+        software_decoders = []
         rc, out, _ = _run_capture([self.ffmpeg_bin, "-hide_banner", "-decoders"], timeout=8)
         if rc == 0:
-            wanted = ("vp9_mediacodec", "hevc_mediacodec", "h264_mediacodec", "av1_mediacodec")
+            all_decoders = []
             for line in out.splitlines():
                 m = re.match(r"^\s*[VAS][.F][.S][.X][.B][.D]\s+(\S+)", line)
-                if m and m.group(1) in wanted and m.group(1) not in decoders:
-                    decoders.append(m.group(1))
-        caps["decoders"] = decoders
+                if m and m.group(1) not in all_decoders:
+                    all_decoders.append(m.group(1))
+            for name in all_decoders:
+                if any(name.endswith(sfx) for sfx in HW_VIDEO_DECODER_SUFFIXES) and any(
+                        codec in name for codec in HW_VIDEO_DECODER_CODECS):
+                    decoders.append(name)
+                if name in SOFTWARE_VIDEO_DECODERS:
+                    software_decoders.append(name)
+        caps["decoders"] = sorted(set(decoders))
+        caps["softwareDecoders"] = sorted(set(software_decoders))
+        caps["decoderDetails"] = {"hardware": caps["decoders"], "software": caps["softwareDecoders"]}
+        # Filter probing: only advertise/use filters that this ffmpeg actually compiled in.
+        filter_names = set()
+        rc, out, _ = _run_capture([self.ffmpeg_bin, "-hide_banner", "-filters"], timeout=8)
+        if rc == 0:
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and re.match(r"^[A-Za-z0-9_.|]+$", parts[0]) and \
+                        all(c in ".TSCABNV|321" for c in parts[0]) and \
+                        re.match(r"^[A-Za-z0-9_]+$", parts[1]):
+                    filter_names.add(parts[1])
+        caps["filters"] = [name for name in RELEVANT_FILTERS if name in filter_names]
+        caps["filterSupport"] = {name: (name in filter_names) for name in RELEVANT_FILTERS}
+        caps["hwaccels"] = []
         rc, out, _ = _run_capture([self.ffmpeg_bin, "-hide_banner", "-hwaccels"], timeout=5)
         if rc == 0:
             caps["hwaccels"] = [x.strip() for x in out.splitlines()[1:] if x.strip()]
@@ -389,7 +429,14 @@ def _spawn(cmd, cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=None
 # --------------------------------------------------------------------------- #
 
 class HlsSession:
-    def __init__(self, sid, directory, source_url, preset, start, segment_seconds):
+    def __init__(self, sid, directory, source_url, preset, start, segment_seconds, audio_index=None):
+        self.audio_index = audio_index
+        self.audio_encoder = ""
+        self.source_info = {}
+        self.adaptive_filters = []
+        self.hdr_tonemap = False
+        self.ten_bit = False
+        self.format_route = ""
         self.id = sid
         self.dir = directory
         self.source_url = source_url
@@ -445,6 +492,8 @@ class Job:
             return {
                 "id": self.id, "state": self.state,
                 "preset": self.preset, "encoder": self.encoder,
+                "audioEncoder": getattr(self, "audio_encoder", ""),
+                "paused": False,
                 "fallbackReason": self.fallback_reason,
                 "progress": round(self.progress, 4),
                 "outTimeMs": self.out_time_ms,
@@ -494,6 +543,12 @@ class Manager:
         return "libx264", self._audio_enc(caps), "sw", False, (
             hw.get("reason") or caps["mediaCodec"].get("reason") or "hardware encoder unavailable")
 
+    def _cooldown_seconds(self, shape):
+        now = time.monotonic()
+        with self._lock:
+            remaining = [v - now for (key, _), v in self.cooldown.items() if key == shape and v > now]
+        return int(max(remaining)) if remaining else 0
+
     def _audio_enc(self, caps):
         return caps.get("audioEncoder") or "aac"
 
@@ -521,6 +576,48 @@ class Manager:
         segment_seconds = int(body.get("segment_seconds", DEFAULT_SEGMENT_SECONDS))
         if segment_seconds not in (2, 4, 6):
             raise ApiError(400, "invalid_segment_seconds", "segment_seconds must be 2, 4 or 6")
+        sid = uuid.uuid4().hex[:16]
+        directory = os.path.join(self.work_dir, "hls", sid)
+        audio_index = self._parse_audio_index(body)
+        sess = HlsSession(sid, directory, url, preset, start, segment_seconds, audio_index)
+        prefer_hw = bool(body.get("prefer_hw", True))
+        plan_v, plan_a, kind, used_hw, fb_reason = self.encode_plan(preset, allow_transcode, prefer_hw)
+        src_info = self._probe_source_info(url)
+        audio_track = self._audio_track(src_info, audio_index)
+        sess.source_info = src_info
+        sess.audio_index = None if audio_index is None else audio_index
+        sess.audio_track = audio_track
+        # Format-aware routing: incompatible remux (HDR10/HLG, 10-bit, non-H.264, >1080p)
+        # is rerouted to transcode when allowed instead of producing broken output.
+        fmt_reason = ""
+        if plan_v == "copy":
+            ok_copy, fmt_reason = self._video_copy_compatible("hls", src_info, preset)
+            if not ok_copy:
+                if not allow_transcode:
+                    raise ApiError(403, "transcode_disabled",
+                                   "source requires transcode (%s)" % fmt_reason)
+                t_preset = "hd" if (int(src_info.get("video_height") or 0) > 720 or
+                                    int(src_info.get("video_width") or 0) > 1280) else "smooth"
+                plan_v, plan_a, kind, used_hw, fb_reason = self.encode_plan(t_preset, True, prefer_hw)
+                sess.preset = t_preset
+                sess.format_route = "transcode:%s" % fmt_reason
+
+        if plan_a == "copy" and audio_track.get("codec") and (
+                audio_track["codec"] != "aac" or audio_track["channels"] > 2):
+            plan_a = "aac"
+        if plan_a != "copy" and audio_track.get("codec") == "aac" and int(audio_track.get("channels") or 2) <= 2:
+            plan_a = "copy"
+        caps = self.caps.get()
+        hw_decoder = self._choose_hw_decoder(caps, src_info, prefer_hw and used_hw and plan_v not in ("copy", "libx264"))
+        sess.audio_encoder = plan_a
+        sess.ten_bit = self._is_10bit(src_info)
+        filters = caps.get("filterSupport") or {}
+        sess.hdr_tonemap = self._is_hdr(src_info) and bool(filters.get("zscale") and filters.get("tonemap"))
+        if self._is_hdr(src_info) and not sess.hdr_tonemap:
+            raise ApiError(415, "hdr_filters_missing", "HDR requires zscale and tonemap")
+        sess.shape = (src_info.get("video_codec"), src_info.get("shape"), preset)
+        sess.decoder = hw_decoder
+        sess.fallback_reason = fb_reason if prefer_hw else ""
         if replace:
             try:
                 self.delete_hls(replace)
@@ -530,6 +627,7 @@ class Manager:
         # Multi-client isolation: only preempt sessions from the same client_id,
         # then evict the least-recently-used session when the concurrency cap is reached.
         client_id = str(body.get("client_id") or "").strip()[:128]
+        sess.client_id = client_id
         max_sessions = max(1, int(getattr(self.opts, "max_hls_sessions", 2) or 2))
         victims = []
         with self._lock:
@@ -541,25 +639,7 @@ class Manager:
                 victims.append(self.sessions.pop(oldest_sid))
         for victim in victims:
             self._terminate_session(victim)
-        sid = uuid.uuid4().hex[:16]
-        directory = os.path.join(self.work_dir, "hls", sid)
         os.makedirs(directory, exist_ok=True)
-        sess = HlsSession(sid, directory, url, preset, start, segment_seconds)
-        sess.client_id = client_id
-        prefer_hw = bool(body.get("prefer_hw", True))
-        plan_v, plan_a, kind, used_hw, fb_reason = self.encode_plan(preset, allow_transcode, prefer_hw)
-        src_info = self._probe_source_info(url)
-        if plan_a != "copy" and src_info.get("audio_codec") == "aac" and int(src_info.get("audio_channels") or 2) <= 2:
-            plan_a = "copy"
-        hw_decoder = ""
-        if used_hw and plan_v not in ("copy", "libx264") and prefer_hw:
-            vcodec = str(src_info.get("video_codec") or "").lower()
-            candidate = "%s_mediacodec" % vcodec if vcodec in ("vp9", "hevc", "h264", "av1") else ""
-            if candidate and candidate in (self.caps.get().get("decoders") or []):
-                hw_decoder = candidate
-        sess.shape = (src_info.get("video_codec"), src_info.get("shape"), preset)
-        sess.decoder = hw_decoder
-        sess.fallback_reason = fb_reason or ""
         with self._lock:
             self.sessions[sid] = sess
         self._start_hls(sess, plan_v, plan_a, kind)
@@ -567,12 +647,16 @@ class Manager:
         return self._hls_snapshot(sess)
 
     def _probe_source_info(self, source_url):
-        """Single 4s ffprobe: video_codec, audio_codec, audio_channels."""
-        info = {"video_codec": "", "audio_codec": "", "audio_channels": 0}
+        """Single 4s ffprobe: codecs, audio tracks, pixel format and HDR signalling."""
+        info = {"video_codec": "", "audio_codec": "", "audio_channels": 0,
+                "video_width": 0, "video_height": 0, "pix_fmt": "",
+                "color_transfer": "", "color_primaries": "", "audio_streams": []}
         if not self.opts.ffprobe_bin:
             return info
         cmd = [self.opts.ffprobe_bin, "-v", "error",
-               "-show_entries", "stream=codec_type,codec_name,channels,width,height,r_frame_rate", "-of", "json"]
+               "-show_entries",
+               "stream=codec_type,codec_name,channels,width,height,r_frame_rate,pix_fmt,color_transfer,color_primaries,profile",
+               "-of", "json"]
         if self.opts.source_header:
             cmd += ["-headers", self.opts.source_header]
         cmd += [source_url]
@@ -586,15 +670,118 @@ class Manager:
                 if ctype == "video" and not info["video_codec"]:
                     info["shape"] = tuple(st.get(k) for k in ("width", "height", "r_frame_rate"))
                     info["video_codec"] = str(st.get("codec_name") or "").lower()
-                elif ctype == "audio" and not info["audio_codec"]:
-                    info["audio_codec"] = str(st.get("codec_name") or "").lower()
+                    for key in ("width", "height"):
+                        try:
+                            info["video_" + key] = int(st.get(key) or 0)
+                        except (TypeError, ValueError):
+                            pass
+                    info["pix_fmt"] = str(st.get("pix_fmt") or "").lower()
+                    info["color_transfer"] = str(st.get("color_transfer") or "").lower()
+                    info["color_primaries"] = str(st.get("color_primaries") or "").lower()
+                elif ctype == "audio":
                     try:
-                        info["audio_channels"] = int(st.get("channels") or 2)
+                        channels = int(st.get("channels") or 2)
                     except (TypeError, ValueError):
-                        info["audio_channels"] = 2
+                        channels = 2
+                    track = {"order": len(info["audio_streams"]),
+                             "codec": str(st.get("codec_name") or "").lower(),
+                             "channels": channels}
+                    info["audio_streams"].append(track)
+                    if not info["audio_codec"]:
+                        info["audio_codec"] = track["codec"]
+                        info["audio_channels"] = channels
         except Exception:
             return info
         return info
+
+    def _audio_track(self, src_info, audio_index):
+        streams = src_info.get("audio_streams") or []
+        if audio_index is not None:
+            if audio_index < 0 or audio_index >= len(streams):
+                raise ApiError(400, "audio_track_not_found", "audio_index out of range")
+            track = streams[audio_index]
+            return track
+        if streams:
+            return streams[0]
+        return {"codec": src_info.get("audio_codec") or "", "channels": src_info.get("audio_channels") or 0}
+
+    @staticmethod
+    def _parse_audio_index(body):
+        raw = body.get("audio_index")
+        if raw is None or raw == "":
+            return None
+        if isinstance(raw, bool):
+            raise ApiError(400, "invalid_audio_index", "audio_index must be a non-negative integer")
+        try:
+            idx = int(raw)
+        except (TypeError, ValueError):
+            raise ApiError(400, "invalid_audio_index", "audio_index must be a non-negative integer")
+        if idx < 0 or str(raw).strip() != str(idx):
+            raise ApiError(400, "invalid_audio_index", "audio_index must be a non-negative integer")
+        return idx
+
+    @staticmethod
+    def _is_10bit(src_info):
+        pix = str(src_info.get("pix_fmt") or "").lower()
+        return any(tok in pix for tok in ("10le", "10be", "12le", "12be", "16", "p010", "p016", "y210", "y410"))
+
+    @staticmethod
+    def _is_hdr(src_info):
+        return str(src_info.get("color_transfer") or "").lower() in HDR_TRANSFERS
+
+    def _video_copy_compatible(self, mode, src_info, preset):
+        vcodec = str(src_info.get("video_codec") or "").lower()
+        pix = str(src_info.get("pix_fmt") or "").lower()
+        if self._is_hdr(src_info):
+            return False, "hdr_requires_tonemap"
+        if pix and pix not in COPY_SAFE_PIX_FMTS:
+            return False, "10bit_requires_sdr_conversion" if self._is_10bit(src_info) else "pix_fmt_incompatible"
+        allowed = ("h264",) if mode == "hls" else ("h264", "hevc", "av1", "vp9", "mpeg4")
+        if vcodec and vcodec not in allowed:
+            return False, "codec_%s_not_compatible" % vcodec
+        if mode == "hls":
+            width = int(src_info.get("video_width") or 0)
+            height = int(src_info.get("video_height") or 0)
+            if max(width, height) > 1920:
+                return False, "resolution_gt_1080p"
+        return True, ""
+
+    def _adaptive_filter_parts(self, src_info, width=None, height=None, hw=False, transcode=True):
+        """Build format adaptation filter chain (HDR10/HLG -> SDR BT.709, 10-bit -> yuv420p)."""
+        caps = self.caps.get()
+        fs = caps.get("filterSupport") or {}
+        parts = []
+        hdr = self._is_hdr(src_info)
+        ten_bit = self._is_10bit(src_info)
+        if transcode:
+            if hdr and fs.get("zscale") and fs.get("tonemap"):
+                parts.append("zscale=t=linear:npl=100,format=gbrpf32le,"
+                             "zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+                             "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+            elif ten_bit or hdr:
+                parts.append("format=yuv420p")
+            if width:
+                parts.append("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+                             % (width, height))
+            if hw:
+                parts.append("format=nv12,hwupload")
+        return parts
+
+    def _choose_hw_decoder(self, caps, src_info, prefer_hw=True):
+        if not prefer_hw:
+            return ""
+        vcodec = str(src_info.get("video_codec") or "").lower()
+        if vcodec not in HW_VIDEO_DECODER_CODECS:
+            return ""
+        decoders = caps.get("decoders") or []
+        backend = (caps.get("hardware") or {}).get("encoder", "")
+        for suffix in HW_VIDEO_DECODER_SUFFIXES:
+            if backend and suffix != ("_cuvid" if backend.endswith("_nvenc") else "_" + backend.split("_")[-1]):
+                continue
+            candidate = "%s%s" % (vcodec, suffix)
+            if candidate in decoders:
+                return candidate
+        return ""
 
     def _update_throttle(self, sess):
         if sess.finished or sess.proc is None or sess.proc.poll() is not None or not hasattr(signal, "SIGSTOP"):
@@ -640,19 +827,25 @@ class Manager:
         if sess.start > 0:
             cmd += ["-ss", ("%.3f" % sess.start)]
         cmd += ["-i", sess.source_url]
+        cmd += ["-map", "0:v:0", "-map", "0:a:%d" % sess.audio_index if sess.audio_index is not None else "0:a:0?"]
         if video_enc == "copy":
             cmd += ["-c:v", "copy"]
         else:
             cmd += ["-c:v", video_enc]
             fps = p.get("fps", 30)
             vf_parts = ["fps=%d" % fps] if p.get("width") else []
-            if p.get("width"):
-                vf_parts.append("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2" % (p["width"], p["height"]))
+            vf_parts += self._adaptive_filter_parts(
+                getattr(sess, "source_info", {}) or {},
+                p.get("width"), p.get("height"),
+                hw=(video_enc == "h264_vaapi"),
+                transcode=True,
+            ) if p.get("width") else (
+                self._adaptive_filter_parts(getattr(sess, "source_info", {}) or {},
+                                            None, None, hw=False, transcode=True))
             if video_enc == "libx264":
                 cmd += ["-preset", "ultrafast", "-profile:v", "main", "-level", "3.1", "-crf", "26", "-maxrate", p.get("video_bitrate", "2500k"), "-bufsize", "5000k", "-pix_fmt", "yuv420p"]
             elif video_enc == "h264_vaapi":
                 cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-maxrate", p.get("video_bitrate", "2500k"), "-bufsize", "5000k"]
-                vf_parts.append("format=nv12,hwupload")
             else:  # h264_mediacodec / h264_nvenc / h264_qsv
                 cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-maxrate", p.get("video_bitrate", "2500k"), "-bufsize", "5000k", "-pix_fmt", "yuv420p"]
             if vf_parts:
@@ -667,6 +860,8 @@ class Manager:
             cmd += ["-c:a", "copy"]
         else:
             cmd += ["-c:a", audio_enc if audio_enc != "aac" else "aac", "-ac", "2", "-ar", "44100", "-b:a", p.get("audio_bitrate", "128k")]
+            if getattr(sess, "audio_index", None) is not None:
+                cmd += ["-af", "aformat=channel_layouts=stereo"]
         cmd += [
             "-f", "hls",
             "-hls_playlist_type", "event",
@@ -836,6 +1031,13 @@ class Manager:
             "segmentSeconds": sess.segment_seconds,
             "encoder": sess.encoder,
             "decoder": sess.decoder,
+            "audioIndex": sess.audio_index,
+            "audioEncoder": getattr(sess, "audio_encoder", "") or "",
+            "paused": bool(sess.paused),
+            "cooldownSeconds": self._cooldown_seconds(getattr(sess, "shape", None)),
+            "formatRoute": getattr(sess, "format_route", "") or "",
+            "hdrTonemap": bool(getattr(sess, "hdr_tonemap", False)),
+            "tenBit": bool(getattr(sess, "ten_bit", False)),
             "progress": {k: v for k, v in sess.progress.copy().items() if k not in ("start", "last")},
             "attempts": list(sess.attempts),
             "fallbackReason": sess.fallback_reason,
@@ -988,6 +1190,7 @@ class Manager:
                 v_enc, a_enc = "libx264", self._audio_enc(caps)
                 job.fallback_reason = hw.get("reason") or caps["mediaCodec"].get("reason") or ""
         job.encoder = v_enc
+        job.audio_encoder = a_enc
         tmp_out = os.path.join(job.dir, "output.tmp.mp4")
         final_out = os.path.join(job.dir, "output.mp4")
         try:

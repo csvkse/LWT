@@ -1,3 +1,7 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using LinuxWebTool.WebHost.Composition;
 using LinuxWebTool.WebHost.Features.Files.Adapters;
 using LinuxWebTool.WebHost.Features.Files.Factories;
@@ -279,6 +283,366 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return await adapter!.DownloadAsync(normalized, HttpContext, inline: true, HttpContext.RequestAborted);
     }
 
+    /// <summary>读取媒体文件的音频与字幕轨道清单（音频/字幕各自从 0 开始相对索引）。</summary>
+    [HttpGet("MediaTracks")]
+    public async Task<IResult> MediaTracks([FromQuery] string path, [FromQuery] string target = "container")
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        var locator = HttpContext.RequestServices.GetRequiredService<FfmpegLocator>();
+        var detection = await locator.DetectAsync();
+        if (string.IsNullOrWhiteSpace(detection.FfprobePath))
+        {
+            return Results.Json(new MessageResponse("未检测到 ffprobe，无法读取媒体轨道"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        var probe = await ProbeMediaStreamsAsync(detection.FfprobePath, normalized, HttpContext.RequestAborted);
+        if (!probe.Ok)
+        {
+            return Results.Json(new MessageResponse(probe.Error), statusCode: StatusCodes.Status500InternalServerError);
+        }
+
+        var audio = new JsonArray();
+        var subtitles = new JsonArray();
+        var audioIndex = 0;
+        var subtitleIndex = 0;
+        foreach (var stream in probe.Streams)
+        {
+            if (stream.CodecType == "audio")
+            {
+                audio.Add(new JsonObject
+                {
+                    ["index"] = audioIndex++,
+                    ["codec"] = stream.Codec,
+                    ["language"] = stream.Language,
+                    ["title"] = stream.Title,
+                });
+            }
+            else if (stream.CodecType == "subtitle")
+            {
+                subtitles.Add(new JsonObject
+                {
+                    ["index"] = subtitleIndex++,
+                    ["codec"] = stream.Codec,
+                    ["language"] = stream.Language,
+                    ["title"] = stream.Title,
+                    ["supported"] = IsTextSubtitleCodec(stream.Codec),
+                });
+            }
+        }
+
+        var payload = new JsonObject
+        {
+            ["audio"] = audio,
+            ["subtitles"] = subtitles,
+        };
+        return Results.Content(payload.ToJsonString(), "application/json");
+    }
+
+    /// <summary>将指定相对索引的文本字幕轨道转换为纯 WebVTT 返回（PGS 等位图字幕拒绝）。</summary>
+    [HttpGet("MediaSubtitle")]
+    public async Task<IResult> MediaSubtitle([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] int index = 0)
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+        if (index < 0)
+        {
+            return Results.BadRequest(new MessageResponse("无效的字幕索引"));
+        }
+
+        var locator = HttpContext.RequestServices.GetRequiredService<FfmpegLocator>();
+        var detection = await locator.DetectAsync();
+        if (string.IsNullOrWhiteSpace(detection.FfprobePath))
+        {
+            return Results.Json(new MessageResponse("未检测到 ffprobe，无法解析字幕轨道"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        if (!detection.Available || string.IsNullOrWhiteSpace(detection.FfmpegPath))
+        {
+            return Results.Json(new MessageResponse("未检测到 ffmpeg，无法转换字幕"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        var probe = await ProbeMediaStreamsAsync(detection.FfprobePath, normalized, HttpContext.RequestAborted);
+        if (!probe.Ok)
+        {
+            return Results.Json(new MessageResponse(probe.Error), statusCode: StatusCodes.Status500InternalServerError);
+        }
+
+        var subtitle = probe.Streams
+            .Where(s => s.CodecType == "subtitle")
+            .Skip(index)
+            .FirstOrDefault();
+        if (subtitle is null)
+        {
+            return Results.NotFound(new MessageResponse("字幕轨道不存在"));
+        }
+        if (!IsTextSubtitleCodec(subtitle.Codec))
+        {
+            return Results.Json(new MessageResponse("该字幕轨道为 PGS 等位图字幕，不支持转换为 WebVTT"), statusCode: StatusCodes.Status415UnsupportedMediaType);
+        }
+
+        var arguments = new List<string>
+        {
+            "-v", "error",
+            "-nostdin",
+            "-i", normalized,
+            "-map", $"0:{subtitle.AbsoluteIndex}",
+            "-c:s", "webvtt",
+            "-f", "webvtt",
+            "pipe:1",
+        };
+        var result = await RunMediaProcessAsync(
+            detection.FfmpegPath, arguments, TimeSpan.FromSeconds(30), 8 * 1024 * 1024, 64 * 1024, HttpContext.RequestAborted);
+        if (!result.Started)
+        {
+            return Results.Json(new MessageResponse("无法启动 ffmpeg"), statusCode: StatusCodes.Status500InternalServerError);
+        }
+        if (result.TimedOut)
+        {
+            return Results.Json(new MessageResponse("字幕转换超时"), statusCode: StatusCodes.Status504GatewayTimeout);
+        }
+        if (result.OutputLimitExceeded)
+        {
+            return Results.Json(new MessageResponse("字幕内容超过输出限制"), statusCode: StatusCodes.Status413PayloadTooLarge);
+        }
+        if (result.ExitCode != 0 || string.IsNullOrWhiteSpace(result.Stdout))
+        {
+            return Results.Json(
+                new MessageResponse("字幕转换失败"),
+                statusCode: StatusCodes.Status422UnprocessableEntity);
+        }
+
+        return Results.Text(result.Stdout, "text/vtt; charset=utf-8");
+    }
+
+    private sealed record MediaStreamInfo(int AbsoluteIndex, string CodecType, string Codec, string Language, string Title);
+
+    private sealed record MediaProcessResult(int ExitCode, string Stdout, string Stderr, bool TimedOut, bool OutputLimitExceeded, bool Started);
+
+    private static bool IsTextSubtitleCodec(string codec)
+    {
+        var normalized = (codec ?? string.Empty).Trim().ToLowerInvariant();
+        if (normalized.Length == 0) return false;
+        return normalized is "subrip" or "srt" or "ass" or "ssa" or "webvtt" or "vtt"
+            or "mov_text" or "text" or "sami" or "smi" or "microdvd" or "jacosub"
+            or "subviewer" or "subviewer1" or "vplayer" or "pjs" or "realtext"
+            or "stl" or "sub" or "scc" or "ttml";
+    }
+
+    private static string GetJsonString(JsonElement element, string name)
+    {
+        if (element.ValueKind != JsonValueKind.Object) return string.Empty;
+        foreach (var property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return property.Value.ValueKind == JsonValueKind.String
+                    ? property.Value.GetString() ?? string.Empty
+                    : string.Empty;
+            }
+        }
+        return string.Empty;
+    }
+
+    private async Task<(bool Ok, List<MediaStreamInfo> Streams, string Error)> ProbeMediaStreamsAsync(
+        string ffprobePath, string filePath, CancellationToken ct)
+    {
+        var arguments = new List<string>
+        {
+            "-v", "error",
+            "-show_entries", "stream=index,codec_type,codec_name:stream_tags=language,title",
+            "-of", "json",
+            "-i", filePath,
+        };
+        var result = await RunMediaProcessAsync(
+            ffprobePath, arguments, TimeSpan.FromSeconds(10), 1024 * 1024, 64 * 1024, ct);
+        if (!result.Started) return (false, new List<MediaStreamInfo>(), "无法启动 ffprobe");
+        if (result.TimedOut) return (false, new List<MediaStreamInfo>(), "ffprobe 探测超时");
+        if (result.OutputLimitExceeded) return (false, new List<MediaStreamInfo>(), "ffprobe 输出超过限制");
+        if (result.ExitCode != 0)
+        {
+            return (false, new List<MediaStreamInfo>(),
+                "ffprobe 探测失败");
+        }
+
+        var streams = new List<MediaStreamInfo>();
+        try
+        {
+            using var doc = JsonDocument.Parse(result.Stdout);
+            if (doc.RootElement.TryGetProperty("streams", out var streamArray) && streamArray.ValueKind == JsonValueKind.Array)
+            {
+                var fallbackIndex = 0;
+                foreach (var stream in streamArray.EnumerateArray())
+                {
+                    var absoluteIndex = stream.TryGetProperty("index", out var indexEl) && indexEl.TryGetInt32(out var parsedIndex)
+                        ? parsedIndex
+                        : fallbackIndex;
+                    fallbackIndex = absoluteIndex + 1;
+                    var codecType = GetJsonString(stream, "codec_type").ToLowerInvariant();
+                    if (codecType is not ("audio" or "subtitle")) continue;
+                    var codec = GetJsonString(stream, "codec_name");
+                    var language = string.Empty;
+                    var title = string.Empty;
+                    if (stream.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Object)
+                    {
+                        language = GetJsonString(tags, "language");
+                        title = GetJsonString(tags, "title");
+                    }
+                    streams.Add(new MediaStreamInfo(absoluteIndex, codecType, codec, language, title));
+                }
+            }
+            return (true, streams, string.Empty);
+        }
+        catch (Exception)
+        {
+            return (false, new List<MediaStreamInfo>(), "无法解析 ffprobe 输出");
+        }
+    }
+
+    private static async Task<MediaProcessResult> RunMediaProcessAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        TimeSpan timeout,
+        int maxStdoutChars,
+        int maxStderrChars,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return new MediaProcessResult(-1, string.Empty, string.Empty, false, false, false);
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var argument in arguments) psi.ArgumentList.Add(argument);
+
+        using var proc = new Process { StartInfo = psi };
+        try
+        {
+            if (!proc.Start())
+            {
+                return new MediaProcessResult(-1, string.Empty, string.Empty, false, false, false);
+            }
+            try { proc.StandardInput.Close(); } catch { }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(timeout);
+
+            var outputLimitHit = 0;
+            void OnOutputLimit()
+            {
+                if (Interlocked.Exchange(ref outputLimitHit, 1) == 0)
+                {
+                    TryKillMediaProcess(proc);
+                }
+            }
+
+            var stdoutTask = ReadBoundedMediaOutputAsync(proc.StandardOutput, maxStdoutChars, OnOutputLimit, timeoutCts.Token);
+            var stderrTask = ReadBoundedMediaOutputAsync(proc.StandardError, maxStderrChars, OnOutputLimit, timeoutCts.Token);
+
+            var timedOut = false;
+            try
+            {
+                await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                TryKillMediaProcess(proc);
+                await ReapMediaProcessAsync(proc).ConfigureAwait(false);
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                timedOut = true;
+                TryKillMediaProcess(proc);
+                await ReapMediaProcessAsync(proc).ConfigureAwait(false);
+            }
+
+            var stdoutResult = await stdoutTask.ConfigureAwait(false);
+            var stderrResult = await stderrTask.ConfigureAwait(false);
+            var exitCode = -1;
+            try { exitCode = proc.ExitCode; } catch { }
+            return new MediaProcessResult(
+                exitCode,
+                stdoutResult.Text,
+                stderrResult.Text,
+                timedOut,
+                Volatile.Read(ref outputLimitHit) != 0,
+                true);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            TryKillMediaProcess(proc);
+            await ReapMediaProcessAsync(proc).ConfigureAwait(false);
+            return new MediaProcessResult(-1, string.Empty, ex.Message, false, false, true);
+        }
+    }
+
+    private sealed record BoundedMediaOutput(string Text, bool Exceeded);
+
+    private static async Task<BoundedMediaOutput> ReadBoundedMediaOutputAsync(
+        StreamReader reader, int maxChars, Action onExceeded, CancellationToken ct)
+    {
+        var builder = new StringBuilder();
+        var buffer = new char[4096];
+        var total = 0;
+        var exceeded = false;
+        try
+        {
+            while (true)
+            {
+                var read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                if (read == 0) break;
+                if (exceeded) continue;
+                total += read;
+                if (total > maxChars)
+                {
+                    exceeded = true;
+                    onExceeded();
+                    continue;
+                }
+                builder.Append(buffer, 0, read);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+        return new BoundedMediaOutput(builder.ToString(), exceeded);
+    }
+
+    private static void TryKillMediaProcess(Process proc)
+    {
+        try
+        {
+            if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+        }
+        catch { }
+    }
+
+    private static async Task ReapMediaProcessAsync(Process proc)
+    {
+        try
+        {
+            if (!proc.HasExited)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+            }
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
     private string? ExtractResourceTicket()
     {
         var ticket = HttpContext.Request.Query["ticket"].FirstOrDefault();
@@ -296,14 +660,15 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         [FromQuery] string profile = "smooth",
         [FromQuery] string? replace = null,
         [FromQuery] bool allowRemux = true,
-        [FromQuery] bool allowTranscode = true)
+        [FromQuery] bool allowTranscode = true,
+        [FromQuery] int? audioIndex = null)
     {
         var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
         if (failure is not null) return failure;
 
         var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
         var (response, error, statusCode) = await hls.StartOrReuseSessionAsync(
-            normalized, start, profile, replace, ExtractResourceTicket(), HttpContext.RequestAborted, allowRemux, allowTranscode);
+            normalized, start, profile, replace, ExtractResourceTicket(), HttpContext.RequestAborted, allowRemux, allowTranscode, audioIndex);
         if (response is null)
         {
             return Results.Json(new MessageResponse(error ?? "HLS 会话创建失败"), statusCode: statusCode);
@@ -320,6 +685,19 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
             : "private, max-age=3600";
         var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
         return hls.ServeSegment(session, file, ExtractResourceTicket(), HttpContext.RequestAborted);
+    }
+
+    /// <summary>获取 HLS 会话诊断信息（受限白名单字段，含远端失败本机回退原因）。</summary>
+    [HttpGet("Hls/Diagnostics")]
+    public async Task<IResult> GetHlsDiagnostics([FromQuery] string sessionId)
+    {
+        var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
+        var diagnostics = await hls.GetHlsDiagnosticsAsync(sessionId, HttpContext.RequestAborted);
+        if (diagnostics is null)
+        {
+            return Results.Json(new MessageResponse("HLS 会话已过期或已关闭"), statusCode: StatusCodes.Status404NotFound);
+        }
+        return Results.Content(diagnostics.ToJsonString(), "application/json");
     }
 
     /// <summary>主动释放 HLS 切片会话并终止 ffmpeg 子进程。</summary>

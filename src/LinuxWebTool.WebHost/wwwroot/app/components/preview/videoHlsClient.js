@@ -59,20 +59,13 @@ export function loadHlsJs() {
   return hlsScriptPromise;
 }
 
-export async function startHlsSession({ path, target = 'container', start = 0, profile = 'smooth', replace = '', allowRemux = true, allowTranscode = true } = {}) {
-  const params = {
-    path,
-    target: target || 'container',
-    start: Math.max(0, Number(start) || 0),
-    profile: profile === 'hd' ? 'hd' : 'smooth',
-    allowRemux: allowRemux ? 'true' : 'false',
-    allowTranscode: allowTranscode ? 'true' : 'false',
-  };
+export async function startHlsSession({ path, target = 'container', start = 0, profile = 'smooth', replace = '', allowRemux = true, allowTranscode = true, audioIndex = null } = {}) {
+  const params = { path, target: target || 'container', start: Math.max(0, Number(start) || 0), profile: profile === 'hd' ? 'hd' : 'smooth', allowRemux: allowRemux ? 'true' : 'false', allowTranscode: allowTranscode ? 'true' : 'false' };
   if (replace) params.replace = replace;
-  const result = await http(API.files.hlsSession, { method: 'GET', params, timeout: 25000 });
-  if (!result || !result.ok || !result.data || !result.data.playlistUrl) {
-    throw new Error((result && result.message) || '无法启动流畅播放会话');
-  }
+  const idx = Number(audioIndex);
+  if (audioIndex !== null && audioIndex !== '' && Number.isInteger(idx) && idx >= 0) params.audioIndex = idx;
+  const result = await http(API.files.hlsSession, { method: 'GET', params, timeoutMs: 70000 });
+  if (!result || !result.ok || !result.data || !result.data.playlistUrl) throw new Error((result && result.message) || '无法启动流畅播放会话');
   return result.data;
 }
 
@@ -174,9 +167,25 @@ export function useVideoHls({ props, player, onResetStall }) {
   const hlsScrubTime = ref(null);
   const hlsPendingSeekTime = ref(null);
   const hlsDragging = ref(false);
+  const hlsAudioIndex = ref(-1);
+  const hlsSeekMs = ref(null);
+  let hlsSeekStartedAt = 0;
   let hlsPointerId = null;
   let hlsAttachment = null;
   let hlsEpoch = 0;
+  function markSeekStart() { hlsSeekStartedAt = Date.now(); }
+  function markSeekEnd() {
+    if (!hlsSeekStartedAt) return;
+    hlsSeekMs.value = Math.max(0, Date.now() - hlsSeekStartedAt);
+    hlsSeekStartedAt = 0;
+  }
+  function setAudioIndex(index) {
+    const idx = Number(index);
+    const next = Number.isInteger(idx) && idx >= 0 ? idx : -1;
+    const changed = next !== hlsAudioIndex.value;
+    hlsAudioIndex.value = next;
+    if (changed && hlsActive.value && !hlsLoading.value) enterHlsMode(effectiveDisplayTime.value);
+  }
 
   const transcodeEnabled = computed(() => Boolean(transcodePrefs.value.allowRemux || transcodePrefs.value.allowTranscode));
   const hlsProfile = computed(() => (transcodePrefs.value.profile === 'hd' ? 'hd' : 'smooth'));
@@ -198,7 +207,6 @@ export function useVideoHls({ props, player, onResetStall }) {
     const pct = total <= 0 ? 0 : Math.round(Math.min(100, Math.max(0, (Number(effectiveDisplayTime.value) / total) * 100)) * 100) / 100;
     return { '--vp-played': `${pct}%` };
   });
-
   function syncHlsProgressBar(globalTime) {
     const el = player.progressElRef.value;
     const total = Number(effectiveDuration.value) || 0;
@@ -206,11 +214,9 @@ export function useVideoHls({ props, player, onResetStall }) {
     const pct = Math.round(Math.min(100, Math.max(0, (Number(globalTime) / total) * 100)) * 100) / 100;
     el.style.setProperty('--vp-played', `${pct}%`);
   }
-
   function destroyHlsAttachment() {
     if (hlsAttachment) { try { hlsAttachment.destroy(); } catch { /* ignore */ } hlsAttachment = null; }
   }
-
   function exitHlsMode({ restoreOriginal = true } = {}) {
     hlsEpoch += 1;
     const oldSession = hlsSessionId.value;
@@ -223,6 +229,8 @@ export function useVideoHls({ props, player, onResetStall }) {
     hlsScrubTime.value = null;
     hlsPendingSeekTime.value = null;
     hlsDragging.value = false;
+    hlsSeekMs.value = null;
+    hlsSeekStartedAt = 0;
     hlsPointerId = null;
     destroyHlsAttachment();
     if (oldSession) stopHlsSession(oldSession);
@@ -259,6 +267,7 @@ export function useVideoHls({ props, player, onResetStall }) {
         replace: prevSession,
         allowRemux: Boolean(transcodePrefs.value.allowRemux),
         allowTranscode: Boolean(transcodePrefs.value.allowTranscode),
+        audioIndex: hlsAudioIndex.value >= 0 ? hlsAudioIndex.value : null,
       });
       if (token !== hlsEpoch) { stopHlsSession(session.sessionId); return; }
       destroyHlsAttachment();
@@ -296,13 +305,11 @@ export function useVideoHls({ props, player, onResetStall }) {
       if (token === hlsEpoch) hlsLoading.value = false;
     }
   }
-
   function toggleSmoothMode() {
     if (hlsLoading.value) return;
     if (hlsActive.value) exitHlsMode({ restoreOriginal: true });
     else enterHlsMode(null);
   }
-
   function progressRatio(event) {
     const el = event && event.currentTarget;
     const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
@@ -311,7 +318,6 @@ export function useVideoHls({ props, player, onResetStall }) {
     const ratio = Math.min(1, Math.max(0, ((Number(event.clientX) || 0) - rect.left) / rect.width));
     return { ratio, time: ratio * total };
   }
-
   function onPaneProgressDown(event) {
     if (!hlsActive.value) { player.onProgressDown(event); return; }
     if (player.locked.value) return;
@@ -326,7 +332,6 @@ export function useVideoHls({ props, player, onResetStall }) {
     syncHlsProgressBar(hit.time);
     try { event.currentTarget?.setPointerCapture?.(event.pointerId); } catch { /* ignore */ }
   }
-
   function onPaneProgressMove(event) {
     if (!hlsActive.value) { player.onProgressMove(event); return; }
     const hit = progressRatio(event);
@@ -338,7 +343,6 @@ export function useVideoHls({ props, player, onResetStall }) {
     hlsScrubTime.value = hit.time;
     syncHlsProgressBar(hit.time);
   }
-
   function onPaneProgressUp(event) {
     if (!hlsActive.value) { player.onProgressUp(event); return; }
     if (!hlsDragging.value || (hlsPointerId !== null && event?.pointerId !== undefined && event.pointerId !== hlsPointerId)) return;
@@ -349,6 +353,7 @@ export function useVideoHls({ props, player, onResetStall }) {
     const targetSec = hlsScrubTime.value === null ? effectiveDisplayTime.value : hlsScrubTime.value;
     hlsScrubTime.value = null;
     const localSec = targetSec - hlsStartOffset.value;
+    markSeekStart();
     if (localSec >= 0 && isLocalSeekReady(player.videoRef.value, localSec)) {
       hlsPendingSeekTime.value = null;
       player.seekTo(localSec, { suppressBarSync: true });
@@ -360,22 +365,20 @@ export function useVideoHls({ props, player, onResetStall }) {
       enterHlsMode(targetSec);
     }
   }
-
   function onPaneTimeUpdate(event) {
     player.onTimeUpdate(event, { suppressBarSync: hlsActive.value });
+    if (hlsActive.value && !hlsLoading.value && hlsPendingSeekTime.value === null) markSeekEnd();
     if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value);
   }
-
   function onPaneSeeked(event) {
     player.onSeeked(event, { suppressBarSync: hlsActive.value });
+    if (hlsActive.value && !hlsLoading.value && hlsPendingSeekTime.value === null) markSeekEnd();
     if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value);
   }
-
   function onPaneDurationChange(event) {
     player.onDurationChange(event, { suppressBarSync: hlsActive.value });
     if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value);
   }
-
   function onPaneMediaError(event) {
     if (hlsLoading.value) return;
     player.onMediaError(event);
@@ -383,7 +386,7 @@ export function useVideoHls({ props, player, onResetStall }) {
 
   return {
     transcodeEnabled, hlsProfile, showStallHls, refreshTranscodePrefs,
-    hlsActive, hlsLoading, hlsSessionId, hlsMode, hlsDragging,
+    hlsActive, hlsLoading, hlsSessionId, hlsMode, hlsDragging, hlsStartOffset, hlsAudioIndex, hlsSeekMs, setAudioIndex,
     effectiveDuration, effectiveDisplayTime, effectiveProgressVars,
     exitHlsMode, enterHlsMode, toggleSmoothMode,
     onPaneProgressDown, onPaneProgressMove, onPaneProgressUp,

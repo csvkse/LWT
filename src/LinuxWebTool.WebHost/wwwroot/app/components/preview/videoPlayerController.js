@@ -138,9 +138,9 @@ export function useVideoPlayer(props, emit) {
     const video = videoRef.value;
     diagnosticsText.value = video ? formatPlaybackDiagnostics(collectPlaybackDiagnostics(video, { waitingCount, stalledCount, rotationDeg: rotationDeg.value, videoFitLabel: videoFitMeta.value.label, playModeLabel: playModeMeta.value.label, volumePercent: volumePercent.value, formatLabel: probe.value.label, ext: probe.value.ext, preload: video.preload || 'metadata' })) : '等待视频元素…';
   }
-  async function copyDiagnostics() {
+  async function copyDiagnostics(getText) {
     updateDiagnostics();
-    try { if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable'); await navigator.clipboard.writeText(diagnosticsText.value); toast.success('诊断信息已复制'); } catch { toast.error('复制失败，请手动选择文本'); }
+    try { if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable'); await navigator.clipboard.writeText(typeof getText === 'function' ? getText() : diagnosticsText.value); toast.success('诊断信息已复制'); } catch { toast.error('复制失败，请手动选择文本'); }
   }
   function scheduleDiagnostics() {
     if (diagTimer) return;

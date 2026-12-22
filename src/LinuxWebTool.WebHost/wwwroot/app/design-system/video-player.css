@@ -559,6 +559,9 @@
 }
 
 .lwt-vp-diag-text {
+  max-height: 60vh;
+  overflow-y: auto;
+  touch-action: pan-y;
   display: block;
   white-space: pre-wrap;
 }
