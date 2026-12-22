@@ -17,9 +17,15 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseEnvFile } from './hot-update-bundle.mjs';
+import {
+  createAuditSession,
+  redactSensitiveText,
+  summarizeProbe,
+  verifyArtifactSha256,
+} from './remote-build-audit.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CONFIG = path.join(REPO_ROOT, 'scripts', 'remote-build-nodes.json');
@@ -59,9 +65,34 @@ export function verifyProbeMatchesTags(probeJson, requiredTags = []) {
   if (probeJson.androidSdk) detected.add('android');
 
   // 仅对 probe 能权威识别的平台/架构/libc/docker/android 标签做实时强校验，防止陈旧 JSON 标签误派发
-  const enforceable = new Set(['linux', 'windows', 'darwin', 'amd64', 'arm64', 'glibc', 'musl', 'alpine', 'debian', 'ubuntu', 'docker', 'android']);
-  const missing = req.filter((tag) => enforceable.has(tag) && !detected.has(tag));
-  return { ok: missing.length === 0, missing };
+  const enforceable = new Set([
+    'linux', 'windows', 'darwin', 'amd64', 'arm64', 'glibc', 'musl',
+    'alpine', 'debian', 'ubuntu', 'docker', 'android',
+    'sdk-dotnet', 'sdk-go', 'sdk-node', 'sdk-gcc',
+  ]);
+  const sdkToolMap = {
+    'sdk-dotnet': 'dotnet',
+    'sdk-go': 'go',
+    'sdk-node': 'node',
+    'sdk-gcc': 'gcc',
+  };
+  const tools = probeJson.tools && typeof probeJson.tools === 'object' ? probeJson.tools : {};
+  const missing = [];
+  const reasons = [];
+  for (const tag of req) {
+    if (!enforceable.has(tag)) continue;
+    if (tag in sdkToolMap) {
+      const toolName = sdkToolMap[tag];
+      const toolValue = tools[toolName];
+      if (typeof toolValue !== 'string' || toolValue.trim() === '') {
+        missing.push(tag);
+        reasons.push(`probe 缺少 ${toolName} 工具链 (tag=${tag})`);
+      }
+    } else if (!detected.has(tag)) {
+      missing.push(tag);
+    }
+  }
+  return { ok: missing.length === 0, missing, reasons, reason: reasons.join('; ') };
 }
 
 export function sortBuildNodesByPriority(nodes, overrideOrder = []) {
@@ -302,6 +333,8 @@ function parseArgs(argv) {
     ref: '',
     waitSec: 300,
     idempotencyKey: '',
+    noAudit: process.env.LWT_REMOTE_AUDIT === '0',
+    verifyArtifacts: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -310,6 +343,8 @@ function parseArgs(argv) {
     else if (a === '--check-only' || a === '--status') opts.checkOnly = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--auto-start') opts.autoStart = true;
+    else if (a === '--no-audit') opts.noAudit = true;
+    else if (a === '--verify-artifacts') opts.verifyArtifacts = true;
     else if (a === '--allow-local') opts.allowLocal = true;
     else if (a === '--local-reason') opts.localReason = argv[++i] || '';
     else if (a === '--priority') opts.priority = argv[++i] || '';
@@ -321,7 +356,7 @@ function parseArgs(argv) {
     else if (a === '--wait') opts.waitSec = Number(argv[++i]) || 300;
     else if (a === '--idempotency-key') opts.idempotencyKey = argv[++i] || '';
     else if (a === '--help' || a === '-h') {
-      console.log('用法: node scripts/build-remote-first.mjs [--check-only] [--auto-start] [--priority pfd70,pfd71] [--node <id>] [--mode git_patch|git_remote|direct_tar] [--dir .] [--wait 300] [--allow-local --local-reason "<原因>"]');
+      console.log('用法: node scripts/build-remote-first.mjs [--check-only] [--auto-start] [--priority pfd70,pfd71] [--node <id>] [--mode git_patch|git_remote|direct_tar] [--dir .] [--wait 300] [--allow-local --local-reason "<原因>"] [--no-audit] [--verify-artifacts]');
       process.exit(0);
     }
   }
@@ -447,7 +482,8 @@ async function probeNode(node, timeoutMs = 8000, requiredTags = [], options = {}
       }
       const match = verifyProbeMatchesTags(probeJson, requiredTags);
       if (!match.ok) {
-        return { node, ok: false, reason: `实时能力不匹配标签 [${match.missing.join(', ')}] (实际 os=${probeJson.os}/${probeJson.osId || '?'}, arch=${probeJson.arch}, libc=${probeJson.libc || '?'})` };
+        const detail = match.reasons && match.reasons.length > 0 ? match.reasons.join('; ') : `实时能力不匹配标签 [${match.missing.join(', ')}]`;
+        return { node, ok: false, reason: `${detail} (实际 os=${probeJson.os}/${probeJson.osId || '?'}, arch=${probeJson.arch}, libc=${probeJson.libc || '?'})` };
       }
     }
     return { node, ok: true, baseUrl, apiKey, probe: probeJson, reason: 'healthy' };
@@ -456,8 +492,121 @@ async function probeNode(node, timeoutMs = 8000, requiredTags = [], options = {}
   }
 }
 
+function tryParseLastJson(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch { /* fallthrough */ }
+  // 兼容日志尾部混入 JSON 的情况：从后向前尝试候选 '{'
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (!line.startsWith('{') && !line.startsWith('[')) continue;
+    try {
+      return JSON.parse(line);
+    } catch { /* ignore */ }
+  }
+  const first = raw.indexOf('{');
+  const last = raw.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    try {
+      return JSON.parse(raw.slice(first, last + 1));
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+function summarizeJob(job) {
+  if (!job || typeof job !== 'object') return null;
+  return {
+    jobId: job.jobId || job.id || null,
+    state: job.state || null,
+    exitCode: job.exitCode ?? null,
+    totalElapsedMs: job.totalElapsedMs ?? job.elapsedMs ?? null,
+    durationByPhase: job.durationByPhase || null,
+    sourceDigest: job.sourceDigest || null,
+    toolchainInfo: job.toolchainInfo || null,
+    errorClass: job.errorClass || null,
+    logRef: job.logRef || null,
+  };
+}
+
+function runLwtRbCaptured(lwtRb, args, env, maxTailBytes = 64 * 1024) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let outBuf = Buffer.alloc(0);
+    let errBuf = Buffer.alloc(0);
+    const appendTail = (buf, chunk) => {
+      const next = Buffer.concat([buf, chunk]);
+      return next.length > maxTailBytes ? next.subarray(next.length - maxTailBytes) : next;
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    let child;
+    try {
+      child = spawn(lwtRb, args, { env, stdio: ['inherit', 'pipe', 'pipe'] });
+    } catch (err) {
+      finish({ status: EXIT_REMOTE_FAILED, stdoutTail: '', stderrTail: err.message, error: err.message });
+      return;
+    }
+    if (child.stdout) {
+      child.stdout.on('data', (chunk) => {
+        try { process.stdout.write(chunk); } catch { /* ignore */ }
+        outBuf = appendTail(outBuf, chunk);
+      });
+    }
+    if (child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        try { process.stderr.write(chunk); } catch { /* ignore */ }
+        errBuf = appendTail(errBuf, chunk);
+      });
+    }
+    child.on('error', (err) => {
+      finish({
+        status: EXIT_REMOTE_FAILED,
+        stdoutTail: outBuf.toString('utf8'),
+        stderrTail: `${errBuf.toString('utf8')}\n${err.message}`.trim(),
+        error: err.message,
+      });
+    });
+    child.on('close', (code, signal) => {
+      finish({
+        status: code ?? EXIT_REMOTE_FAILED,
+        signal: signal || null,
+        stdoutTail: outBuf.toString('utf8'),
+        stderrTail: errBuf.toString('utf8'),
+        error: null,
+      });
+    });
+  });
+}
+
+let activeAudit = null;
+
 async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+  const mainStartMs = Date.now();
+  const argv = process.argv.slice(2);
+  const opts = parseArgs(argv);
+  const afterParseMs = Date.now();
+
+  const audit = createAuditSession({
+    kind: 'build',
+    script: 'scripts/build-remote-first.mjs',
+    argv,
+    env: process.env,
+    noAudit: Boolean(opts.noAudit) || opts.dryRun,
+    repoRoot: REPO_ROOT,
+    maxRuns: process.env.LWT_REMOTE_AUDIT_MAX_RUNS ? Number(process.env.LWT_REMOTE_AUDIT_MAX_RUNS) : undefined,
+    maxAgeDays: process.env.LWT_REMOTE_AUDIT_MAX_AGE_DAYS ? Number(process.env.LWT_REMOTE_AUDIT_MAX_AGE_DAYS) : undefined,
+  });
+  activeAudit = audit;
+  audit.start();
+  audit.recordPhase('parse', afterParseMs - mainStartMs, 'ok', mainStartMs);
+
   const cfg = loadBuildNodesConfig(opts.configPath);
   const overrideOrder = opts.priority
     ? opts.priority.split(',').map((s) => s.trim()).filter(Boolean)
@@ -479,6 +628,7 @@ async function main() {
     return;
   }
 
+  const probeStartMs = Date.now();
   const probeResults = [];
   for (const node of candidates) {
     const res = await probeNode(node, 8000, requiredTags, { autoStart: opts.autoStart });
@@ -487,6 +637,8 @@ async function main() {
     console.log(`[RemoteFirst] 探测 ${node.id} (priority=${node.priority}): ${res.ok ? `OK${meta}` : `UNAVAILABLE (${res.reason})`}`);
     if (res.ok && !opts.checkOnly) break;
   }
+  const probeDurationMs = Date.now() - probeStartMs;
+  audit.recordPhase('probe', probeDurationMs, probeResults.some((r) => r.ok) ? 'ok' : 'failed', probeStartMs);
 
   const decision = evaluateRemoteBuildGate({
     probeResults,
@@ -494,29 +646,76 @@ async function main() {
     localReason: opts.localReason,
   });
 
+  const selectedProbe = decision.selectedNode
+    ? probeResults.find((r) => r.node && r.node.id === decision.selectedNode.id)
+    : null;
+  audit.setNodeSelection({
+    priority: candidates.map((n) => n.id),
+    attempts: probeResults,
+    selectedNodeId: decision.selectedNode?.id || null,
+    selectedNode: decision.selectedNode || null,
+    baseUrl: selectedProbe?.baseUrl || null,
+    probe: selectedProbe?.probe || null,
+  });
+
   if (decision.decision === 'block_ask_user') {
+    audit.setResult({
+      ok: false,
+      decision: decision.decision,
+      exitCode: decision.exitCode,
+      lwtRbExitCode: null,
+      status: 'blocked',
+      errorClass: 'infra_unavailable',
+      errorSummary: decision.message,
+    });
+    audit.finalize();
     console.error(`[RemoteFirst] ❌ ${decision.message}`);
     process.exit(decision.exitCode);
   }
 
   console.log(`[RemoteFirst] ✅ ${decision.message}`);
   if (opts.checkOnly) {
+    const auditOut = audit.finalize({
+      result: {
+        ok: true,
+        decision: decision.decision,
+        exitCode: EXIT_OK,
+        lwtRbExitCode: null,
+        status: 'success',
+        errorClass: 'none',
+        errorSummary: '',
+      },
+    });
     console.log(JSON.stringify({
       decision: decision.decision,
       selectedNodeId: decision.selectedNode?.id || null,
       attempts: decision.attempts.map((a) => ({ id: a.node.id, priority: a.node.priority, ok: a.ok, reason: a.reason })),
+      auditPath: auditOut && auditOut.auditPath ? auditOut.auditPath : null,
     }, null, 2));
     return;
   }
 
   if (decision.decision === 'local') {
     console.log('[RemoteFirst] 执行显式授权的本地快速门禁 (node scripts/verify-fast.mjs)...');
+    const locStartMs = Date.now();
     const loc = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'verify-fast.mjs')], { stdio: 'inherit' });
-    process.exit(loc.status || EXIT_OK);
+    const locStatus = loc.status || EXIT_OK;
+    audit.recordPhase('local-fallback', Date.now() - locStartMs, locStatus === EXIT_OK ? 'ok' : 'failed', locStartMs);
+    audit.setResult({
+      ok: locStatus === EXIT_OK,
+      decision: 'local',
+      exitCode: locStatus,
+      lwtRbExitCode: null,
+      status: locStatus === EXIT_OK ? 'success' : 'failed',
+      errorClass: locStatus === EXIT_OK ? 'none' : 'preflight_error',
+      errorSummary: locStatus === EXIT_OK ? '' : `verify-fast exited with ${locStatus}`,
+    });
+    audit.finalize();
+    process.exit(locStatus);
   }
 
   const chosen = decision.selectedNode;
-  const chosenProbe = probeResults.find((r) => r.node.id === chosen.id);
+  const chosenProbe = selectedProbe || probeResults.find((r) => r.node.id === chosen.id);
   const mode = opts.mode || chosen.mode || 'git_patch';
   if (!fs.existsSync(opts.lwtRb)) {
     throw new Error(`未找到 lwt-rb CLI: ${opts.lwtRb}`);
@@ -526,15 +725,71 @@ async function main() {
   if (opts.idempotencyKey) args.push('--idempotency-key', opts.idempotencyKey);
 
   console.log(`[RemoteFirst] 触发远端构建: node=${chosen.id} project=${chosen.projectId} mode=${mode}`);
-  const run = spawnSync(opts.lwtRb, args, {
-    env: { ...process.env, LWT_URL: chosenProbe.baseUrl, LWT_API_KEY: chosenProbe.apiKey },
-    stdio: 'inherit',
+  const dispatchStartMs = Date.now();
+  const run = await runLwtRbCaptured(opts.lwtRb, args, {
+    ...process.env,
+    LWT_URL: chosenProbe.baseUrl,
+    LWT_API_KEY: chosenProbe.apiKey,
   });
-  process.exit(run.status ?? EXIT_REMOTE_FAILED);
+  const dispatchDurationMs = Date.now() - dispatchStartMs;
+  const lwtRbExitCode = run.status ?? EXIT_REMOTE_FAILED;
+  audit.recordPhase('dispatch', dispatchDurationMs, lwtRbExitCode === EXIT_OK ? 'ok' : 'failed', dispatchStartMs);
+
+  const outTail = redactSensitiveText(run.stdoutTail || '');
+  const errTail = redactSensitiveText(run.stderrTail || '');
+  audit.appendLog(`${outTail}\n${errTail}`.trim());
+
+  const parsedJob = tryParseLastJson(run.stdoutTail || '');
+  if (parsedJob && typeof parsedJob === 'object') {
+    const jobSummary = summarizeJob(parsedJob);
+    if (jobSummary) audit.setJob(jobSummary);
+    const artifacts = Array.isArray(parsedJob.artifacts) ? parsedJob.artifacts : null;
+    if (opts.verifyArtifacts) {
+      if (artifacts && artifacts.length > 0) {
+        audit.setArtifacts(verifyArtifactSha256(artifacts, { baseDir: opts.dir }));
+      } else {
+        audit.addWarning('verify_artifacts_requested_but_manifest_missing');
+      }
+    } else if (artifacts) {
+      audit.setArtifacts(artifacts);
+    }
+  } else if (opts.verifyArtifacts) {
+    audit.addWarning('verify_artifacts_requested_but_lwt_rb_output_not_json');
+  }
+
+  const errorSummary = lwtRbExitCode === EXIT_OK
+    ? ''
+    : (parsedJob?.errorClass ? `${parsedJob.errorClass}: ${errTail.slice(-500)}` : errTail.slice(-500) || `lwt-rb exited with ${lwtRbExitCode}`);
+  audit.setResult({
+    ok: lwtRbExitCode === EXIT_OK,
+    decision: 'remote',
+    exitCode: lwtRbExitCode,
+    lwtRbExitCode,
+    status: lwtRbExitCode === EXIT_OK ? 'success' : 'failed',
+    errorClass: parsedJob?.errorClass || (lwtRbExitCode === EXIT_OK ? 'none' : 'compile_error'),
+    errorSummary,
+  });
+  audit.finalize();
+  process.exit(lwtRbExitCode);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((err) => {
+    try {
+      if (activeAudit) {
+        activeAudit.addError(err && err.message ? err.message : String(err));
+        activeAudit.setResult({
+          ok: false,
+          decision: null,
+          exitCode: EXIT_REMOTE_FAILED,
+          lwtRbExitCode: null,
+          status: 'failed',
+          errorClass: 'preflight_error',
+          errorSummary: err && err.message ? err.message : String(err),
+        });
+        activeAudit.finalize();
+      }
+    } catch { /* ignore audit errors */ }
     console.error(`[RemoteFirst] ❌ ${err.message}`);
     process.exit(EXIT_REMOTE_FAILED);
   });

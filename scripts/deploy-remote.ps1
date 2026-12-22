@@ -750,6 +750,11 @@ try {
         } elseif ($ProdForDev) {
             $internalPort = '5270'
             $network = "-p ${devPort}:${internalPort}"
+            if ($envMap['EXTRA_PORTS']) {
+                foreach ($p in ($envMap['EXTRA_PORTS'] -split '[,;]' | Where-Object { $_.Trim() })) {
+                    $network += " -p $($p.Trim())"
+                }
+            }
             $dataVolume = if ($envMap['DOCKER_DATA_VOLUME']) { $envMap['DOCKER_DATA_VOLUME'] } else { "${containerName}-data" }
             $labels = "--label lwt.role=prod-for-dev --label lwt.purpose=official-dev --label lwt.auto_update_with_official=false"
             $rawExtra = if ($envMap['EXTRA_MOUNTS']) { $envMap['EXTRA_MOUNTS'] } else { 'linuxwebtool-prodfordev-root:/root' }

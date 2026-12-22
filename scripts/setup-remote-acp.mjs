@@ -40,7 +40,9 @@ function printHelp() {
   --agent-env <path>     显式指定 .agent 文件路径（默认 <env 路径>.agent）
   --dry-run              仅输出 JSON 执行计划，不发起网络请求/SSH/本地写入
   --skip-install         跳过 agents-hub 安装步骤
+  --skip-ssh             跳过 container-ssh 依赖安装与启动
   --skip-probe           跳过 Ingress plugin_bearer 探针验收
+  --ssh-port <port>      容器内 container-ssh 映射端口（默认 2222，写入 EXTRA_PORTS）
   --help                 显示本帮助`);
 }
 
@@ -57,7 +59,9 @@ export function parseArgs(argv) {
     agentEnv: '',
     dryRun: false,
     skipInstall: false,
+    skipSsh: false,
     skipProbe: false,
+    sshPort: 2222,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -66,8 +70,16 @@ export function parseArgs(argv) {
     else if (a === '--env') opts.envFile = requireArgValue(argv, i++, a);
     else if (a === '--agent') opts.agent = requireArgValue(argv, i++, a);
     else if (a === '--agent-env') opts.agentEnv = requireArgValue(argv, i++, a);
+    else if (a === '--ssh-port') {
+      const raw = Number(requireArgValue(argv, i++, a));
+      if (!Number.isInteger(raw) || raw < 1 || raw > 65535) {
+        throw new Error(`非法 --ssh-port 端口: ${raw}（需为 1..65535 整数）`);
+      }
+      opts.sshPort = raw;
+    }
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--skip-install') opts.skipInstall = true;
+    else if (a === '--skip-ssh') opts.skipSsh = true;
     else if (a === '--skip-probe') opts.skipProbe = true;
     else if (a === '--help' || a === '-h') opts.help = true;
     else throw new Error(`未知参数: ${a}`);
@@ -295,6 +307,66 @@ function locateAgentBinaryViaSsh(env, containerName, agent, statusPath) {
   throw new Error(`无法在容器 ${containerName} 内定位 Agent '${agent}' 二进制路径`);
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function ensureContainerSshRunning({ baseUrl, adminHeaders, log }) {
+  const plugin = await requestJson(`${baseUrl}/api/Plugins/container-ssh`, { headers: adminHeaders });
+  const state = plugin?.state ?? plugin?.State;
+  const isRunning = state === 2 || String(state).toLowerCase() === 'running';
+  if (!isRunning) {
+    log(`container-ssh 当前状态=${state}，调用 Start...`);
+    await requestJson(`${baseUrl}/api/Plugins/container-ssh/Start`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({}),
+    });
+    await sleep(1500);
+  }
+  let status = await requestJson(`${baseUrl}/plugins/container-ssh/api/v1/status`, { headers: adminHeaders });
+  let installedNow = false;
+  if (!status?.runtime?.sshdInstalled) {
+    log('container-ssh 未检测到 openssh-server，触发 install...');
+    try {
+      await requestJson(`${baseUrl}/plugins/container-ssh/api/v1/install`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({}),
+        timeoutMs: 120000,
+      });
+    } catch (err) {
+      if (err?.status !== 409) throw err;
+      log('container-ssh 已有安装任务进行中，继续轮询...');
+    }
+    installedNow = true;
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline) {
+      await sleep(2000);
+      status = await requestJson(`${baseUrl}/plugins/container-ssh/api/v1/status`, { headers: adminHeaders });
+      if (status?.runtime?.sshdInstalled) break;
+    }
+    if (!status?.runtime?.sshdInstalled) {
+      throw new Error('container-ssh openssh-server 安装超时');
+    }
+  }
+  if (!status?.runtime?.running) {
+    log('启动 container-ssh sshd...');
+    await requestJson(`${baseUrl}/plugins/container-ssh/api/v1/start`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({}),
+    });
+    await sleep(1000);
+    status = await requestJson(`${baseUrl}/plugins/container-ssh/api/v1/status`, { headers: adminHeaders });
+  }
+  log(`container-ssh sshd 就绪 (running=${Boolean(status?.runtime?.running)}, pid=${status?.runtime?.pid || 0})`);
+  return {
+    sshdInstalled: Boolean(status?.runtime?.sshdInstalled),
+    installedNow,
+    running: Boolean(status?.runtime?.running),
+    pid: status?.runtime?.pid || 0,
+  };
+}
+
 async function ensureAcpHttpRunning({ baseUrl, adminHeaders, log }) {
   const plugin = await requestJson(`${baseUrl}/api/Plugins/acp-http`, { headers: adminHeaders });
   const state = plugin?.state ?? plugin?.State;
@@ -380,12 +452,14 @@ function readAcpBearerTokenViaSsh(env, containerName, log) {
   return token;
 }
 
-export function buildAcpSectionLines({ endpointUrl, agent, tokenEnvName, token }) {
+export function buildAcpSectionLines({ endpointUrl, agent, tokenEnvName, token, deployHost, sshPort = 2222 }) {
+  const extraPorts = deployHost ? `${deployHost}:${sshPort}:${sshPort}` : `127.0.0.1:${sshPort}:${sshPort}`;
   return [
     ACP_SECTION_MARKER,
     `ACP_ENDPOINT_URL=${endpointUrl}`,
     `ACP_AGENT=${agent}`,
     `ACP_REMOTE_CWD=${ACP_REMOTE_CWD}`,
+    `EXTRA_PORTS=${extraPorts}`,
     `ACP_AUTH_ENV=${tokenEnvName}`,
     `${tokenEnvName}=${token}`,
   ];
@@ -393,7 +467,7 @@ export function buildAcpSectionLines({ endpointUrl, agent, tokenEnvName, token }
 
 export function upsertAcpSection(existingContent, sectionLines) {
   const lines = String(existingContent || '').replace(/\r\n?/g, '\n').split('\n');
-  const managedKeys = new Set(['ACP_ENDPOINT_URL', 'ACP_AGENT', 'ACP_REMOTE_CWD', 'ACP_AUTH_ENV']);
+  const managedKeys = new Set(['ACP_ENDPOINT_URL', 'ACP_AGENT', 'ACP_REMOTE_CWD', 'EXTRA_PORTS', 'ACP_AUTH_ENV']);
   const kept = [];
   let inSection = false;
   for (let i = 0; i < lines.length; i += 1) {
@@ -504,6 +578,8 @@ async function main() {
   const containerName = resolveContainerName(env);
   const endpointUrl = `${baseUrl}/plugins/acp-http/acp`;
   const tokenEnvName = `LWT_PROD${nodeNumber}_ACP_TOKEN`;
+  const deployHost = String(env.DEPLOY_HOST || '').trim();
+  const extraPorts = `${deployHost || '127.0.0.1'}:${opts.sshPort}:${opts.sshPort}`;
 
   if (opts.dryRun) {
     const plan = {
@@ -516,6 +592,8 @@ async function main() {
       containerName,
       webBaseUrl: baseUrl,
       endpointUrl,
+      sshPort: opts.sshPort,
+      extraPorts,
       tokenEnvName,
       options: { skipInstall: opts.skipInstall, skipProbe: opts.skipProbe },
       steps: [
@@ -556,7 +634,7 @@ async function main() {
           targetFile: path.relative(REPO_ROOT, agentEnvAbs) || agentEnvAbs,
           mode: '0600',
           sectionMarker: ACP_SECTION_MARKER,
-          sectionKeys: ['ACP_ENDPOINT_URL', 'ACP_AGENT', 'ACP_REMOTE_CWD', 'ACP_AUTH_ENV', tokenEnvName],
+          sectionKeys: ['ACP_ENDPOINT_URL', 'ACP_AGENT', 'ACP_REMOTE_CWD', 'EXTRA_PORTS', 'ACP_AUTH_ENV', tokenEnvName],
           preserveKeys: ['LWT_URL', 'LWT_API_KEY'],
         },
         {
@@ -589,6 +667,13 @@ async function main() {
     const located = locateAgentBinaryViaSsh(env, containerName, opts.agent, installResult.status?.path || '');
     log(`已定位 Agent 二进制: ${located.path} (source=${located.source})`);
 
+    let containerSsh = { skipped: true };
+    if (!opts.skipSsh) {
+      containerSsh = await ensureContainerSshRunning({ baseUrl, adminHeaders, log });
+    } else {
+      log('已指定 --skip-ssh，跳过 container-ssh 依赖安装与启动');
+    }
+
     const acpState = await ensureAcpHttpRunning({ baseUrl, adminHeaders, log });
     const appliedConfig = await configureAcpHttp({
       baseUrl,
@@ -608,6 +693,8 @@ async function main() {
       agent: opts.agent,
       tokenEnvName,
       token: bearerToken,
+      deployHost,
+      sshPort: opts.sshPort,
     });
     const nextContent = upsertAcpSection(existingContent, sectionLines);
     writeAgentEnvFile(agentEnvAbs, nextContent, log);
@@ -632,6 +719,8 @@ async function main() {
       containerName,
       webBaseUrl: baseUrl,
       endpointUrl,
+      sshPort: opts.sshPort,
+      extraPorts,
       tokenEnvName,
       agent: {
         installed: installResult.installed,
@@ -639,6 +728,7 @@ async function main() {
         binaryPath: located.path,
         binarySource: located.source,
       },
+      containerSsh,
       acpHttp: {
         wasRunning: acpState.wasRunning,
         started: acpState.started,
