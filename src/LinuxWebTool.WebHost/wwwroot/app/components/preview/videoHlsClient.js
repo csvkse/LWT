@@ -129,21 +129,23 @@ export async function attachHlsSource(videoEl, playlistUrl, { onFatalError } = {
   }
 
   const hls = new Hls({
-    lowLatencyMode: false,
-    enableWorker: true,
-    backBufferLength: 30,
-    maxBufferLength: 20,
-    maxMaxBufferLength: 40,
+    lowLatencyMode: false, enableWorker: true, backBufferLength: 30,
+    maxBufferLength: 30, maxMaxBufferLength: 60, maxBufferSize: 40 * 1000 * 1000,
+    liveSyncDurationCount: 1, liveMaxLatencyDurationCount: 6,
+    manifestLoadingMaxRetry: 4, fragLoadingMaxRetry: 4, fragLoadingTimeOut: 20000,
   });
 
+  let retryCount = 0, retryTimer = null;
+  const RETRY_DELAYS = [500, 1500, 3000];
+  hls.on(Hls.Events.FRAG_LOADED, () => { retryCount = 0; });
   hls.on(Hls.Events.ERROR, (_event, data) => {
     if (!data || !data.fatal) return;
-    if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-      hls.startLoad();
-      return;
-    }
-    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-      hls.recoverMediaError();
+    if ((data.type === Hls.ErrorTypes.NETWORK_ERROR || data.type === Hls.ErrorTypes.MEDIA_ERROR) && retryCount < RETRY_DELAYS.length) {
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        try { if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad(); else hls.recoverMediaError(); } catch { /* ignore */ }
+      }, RETRY_DELAYS[retryCount++]);
       return;
     }
     if (typeof onFatalError === 'function') onFatalError(data);
@@ -155,6 +157,7 @@ export async function attachHlsSource(videoEl, playlistUrl, { onFatalError } = {
     engine: 'hls.js',
     instance: hls,
     destroy() {
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
       try { hls.destroy(); } catch { /* ignore */ }
     },
   };
@@ -266,6 +269,7 @@ export function useVideoHls({ props, player, onResetStall }) {
       hlsActive.value = true;
       // 切换新 HLS 分片会话时归零底层播放时钟，避免叠加旧会话 currentTime 导致前跳后回退。
       player.resetPlaybackClock?.(0);
+      if (player.forceAttempt && typeof player.forceAttempt === 'object') player.forceAttempt.value = true;
       player.mediaFailed.value = false;
       player.errorMessage.value = '';
       await nextTick();

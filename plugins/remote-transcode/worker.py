@@ -34,7 +34,7 @@ from urllib.parse import urlparse, urlsplit
 
 PROTOCOL_VERSION = 1
 MAX_BODY_BYTES = 64 * 1024
-DEFAULT_SEGMENT_SECONDS = 2
+DEFAULT_SEGMENT_SECONDS = 4
 
 # Fixed, restricted presets. Clients pass only the preset id.
 PRESETS = {
@@ -483,8 +483,8 @@ class Manager:
         p = PRESETS[sess.preset]
         o = self.opts
         cmd = [o.ffmpeg_bin, "-hide_banner", "-y", "-nostdin", "-loglevel", "error"]
-        # HTTP input hardening: no redirects/protocol explosion, timeouts
-        cmd += ["-rw_timeout", "%d" % (o.io_timeout_seconds * 1000)]
+        # HTTP input hardening: no redirects/protocol explosion, timeouts, clean timestamps
+        cmd += ["-fflags", "+genpts", "-avoid_negative_ts", "make_zero", "-rw_timeout", "%d" % (o.io_timeout_seconds * 1000)]
         if o.source_header:
             # optional extra header for platform resource ticket (never logged)
             cmd += ["-headers", o.source_header]
@@ -503,12 +503,12 @@ class Manager:
             if p.get("width"):
                 vf_parts.append("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2" % (p["width"], p["height"]))
             if video_enc == "libx264":
-                cmd += ["-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p"]
+                cmd += ["-preset", "ultrafast", "-profile:v", "main", "-level", "3.1", "-crf", "26", "-maxrate", p.get("video_bitrate", "2500k"), "-bufsize", "5000k", "-pix_fmt", "yuv420p"]
             elif video_enc == "h264_vaapi":
-                cmd += ["-b:v", p.get("video_bitrate", "2500k")]
+                cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-maxrate", p.get("video_bitrate", "2500k"), "-bufsize", "5000k"]
                 vf_parts.append("format=nv12,hwupload")
             else:  # h264_mediacodec / h264_nvenc / h264_qsv
-                cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-pix_fmt", "yuv420p"]
+                cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-maxrate", p.get("video_bitrate", "2500k"), "-bufsize", "5000k", "-pix_fmt", "yuv420p"]
             if vf_parts:
                 cmd += ["-vf", ",".join(vf_parts)]
             if p.get("width"):
@@ -520,10 +520,10 @@ class Manager:
         if audio_enc == "copy":
             cmd += ["-c:a", "copy"]
         else:
-            cmd += ["-c:a", audio_enc, "-b:a", p.get("audio_bitrate", "128k")] if audio_enc != "aac" else \
-                   ["-c:a", "aac", "-b:a", p.get("audio_bitrate", "128k")]
+            cmd += ["-c:a", audio_enc if audio_enc != "aac" else "aac", "-ac", "2", "-ar", "44100", "-b:a", p.get("audio_bitrate", "128k")]
         cmd += [
             "-f", "hls",
+            "-hls_playlist_type", "event",
             "-hls_time", str(sess.segment_seconds),
             "-hls_list_size", "0",
             "-hls_flags", "independent_segments+temp_file",

@@ -309,7 +309,7 @@ export function useVideoPlayer(props, emit) {
     setHud({ type: 'speed', text: '2x 倍速播放中', subText: '', percent: null });
   }
   function endLongPress() { const video = videoRef.value; if (longPressRate !== null && video) try { video.playbackRate = longPressRate; } catch { /* ignore */ } longPressRate = null; setHud(''); }
-  const gestures = createVideoGestures({ stageRef, videoRef, locked, unsupported, mediaFailed, currentTime, brightness, volume, muted, volumeWritable, onVolumeCommit: commitVolume, setBrightness: (v) => { brightness.value = v; }, seekTo, togglePlay, setHud },
+  const gestures = createVideoGestures({ stageRef, videoRef, locked, unsupported, mediaFailed, controlsVisible, currentTime, brightness, volume, muted, volumeWritable, onVolumeCommit: commitVolume, setBrightness: (v) => { brightness.value = v; }, seekTo, togglePlay, setHud },
     { onSingleTap, onDoubleTapSeek: flashSeek, onDoubleTapToggle: flashToggle, onLongPressStart: startLongPress, onLongPressEnd: endLongPress });
   function onStagePointerDown(event) { closeMore(); gestures.onStagePointerDown(event); }
   function onStagePointerMove(event) { gestures.onStagePointerMove(event); }

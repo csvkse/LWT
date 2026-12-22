@@ -700,7 +700,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 .Append("\"source_url\":").Append(JsonSerializer.Serialize(source.SourceUrl))
                 .Append(",\"preset\":").Append(JsonSerializer.Serialize(preset))
                 .Append(",\"start\":").Append(safeStart.ToString("0.###", CultureInfo.InvariantCulture))
-                .Append(",\"segment_seconds\":2")
+                .Append(",\"segment_seconds\":4")
                 .Append(",\"allow_remux\":").Append(allowRemux ? "true" : "false")
                 .Append(",\"allow_transcode\":").Append(allowTranscode ? "true" : "false")
                 .Append(",\"prefer_hw\":true")

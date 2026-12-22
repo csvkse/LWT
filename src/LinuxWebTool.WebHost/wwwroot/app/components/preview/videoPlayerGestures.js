@@ -145,7 +145,8 @@ export function createVideoGestures(deps, options = {}) {
     const startX = Number(event.clientX) || 0;
     const startY = Number(event.clientY) || 0;
     const rect = stageRect();
-    if (rect.bottom - startY <= BOTTOM_CONTROL_ZONE) return;
+    const controlsShown = deps.controlsVisible && typeof deps.controlsVisible === 'object' ? Boolean(deps.controlsVisible.value) : true;
+    if (controlsShown && rect.bottom - startY <= BOTTOM_CONTROL_ZONE) return;
     const video = videoRef && videoRef.value;
     const stateVol = volume && typeof volume === 'object' ? Number(volume.value) : Number(volume);
     const startVolume = Number.isFinite(stateVol)
