@@ -240,7 +240,8 @@ public sealed class FileIndexCoordinator : IDisposable
         var c = await ResolveContextAsync(target, path, ctx, allowRoot: true, ct);
         if (c.Failure is not null) return c.Failure;
         var row = _store.GetState(c.TargetKey, c.ScopeKey, c.Root);
-        row = await DetectStaleOrRefreshAsync(c, row, ct);
+        if (row is not null) row = await DetectStaleOrRefreshAsync(c, row, ct);
+        else row = _store.GetCoveringState(c.TargetKey, c.ScopeKey, c.Root);
         var info = ToInfo(row);
         var resp = new FileIndexStatusResponse(c.Target, c.Root, info);
         return Results.Json(resp, AppJsonSerializerContext.Default.FileIndexStatusResponse);
@@ -259,6 +260,41 @@ public sealed class FileIndexCoordinator : IDisposable
         {
             var resp = new FileIndexEnsureResponse(c.Target, c.Root, existing.State, existing.ActiveGeneration, existing.IndexedEntries, "索引已就绪", false);
             return Results.Json(resp, AppJsonSerializerContext.Default.FileIndexEnsureResponse);
+        }
+
+        // 子目录无独立索引时，合并复用/增量刷新已覆盖的父目录索引，避免重复建库。
+        if (existing is null)
+        {
+            var covering = _store.GetCoveringState(c.TargetKey, c.ScopeKey, c.Root);
+            if (covering is not null && covering.RootPath != c.Root)
+            {
+                var hiddenSatisfied = !request.IncludeHidden || covering.IncludeHidden;
+                if (!request.Force && hiddenSatisfied && (covering.State == "ready" || covering.State == "building"))
+                {
+                    var gen = covering.State == "building" ? covering.BuildingGeneration : covering.ActiveGeneration;
+                    var coverMsg = covering.State == "building"
+                        ? $"父目录索引（{covering.RootPath}）正在构建中"
+                        : $"已由父目录索引（{covering.RootPath}）覆盖，无需重复构建";
+                    var coverResp = new FileIndexEnsureResponse(c.Target, covering.RootPath, covering.State, gen, covering.IndexedEntries, coverMsg, false);
+                    return Results.Json(coverResp, AppJsonSerializerContext.Default.FileIndexEnsureResponse);
+                }
+
+                var parentCtx = await ResolveContextAsync(request.Target, covering.RootPath, ctx, allowRoot: true, ct);
+                if (parentCtx.Failure is null)
+                {
+                    var useHidden = covering.IncludeHidden || request.IncludeHidden;
+                    var canIncremental = covering.State == "ready" && hiddenSatisfied;
+                    if (canIncremental) _store.MarkChanged(c.TargetKey, c.Root.TrimEnd('/') + "/.");
+                    var parentAccepted = RequestBuild(parentCtx, useHidden, force: true, refresh: canIncremental);
+                    var parentRow = _store.GetState(parentCtx.TargetKey, parentCtx.ScopeKey, parentCtx.Root);
+                    var parentMsg = parentAccepted
+                        ? $"已合并刷新父目录索引（{covering.RootPath}）"
+                        : $"父目录索引（{covering.RootPath}）正在构建中";
+                    var mergedResp = new FileIndexEnsureResponse(c.Target, covering.RootPath, parentRow?.State ?? "building",
+                        parentRow?.BuildingGeneration ?? parentRow?.ActiveGeneration ?? 0, parentRow?.IndexedEntries ?? 0, parentMsg, parentAccepted);
+                    return Results.Json(mergedResp, AppJsonSerializerContext.Default.FileIndexEnsureResponse);
+                }
+            }
         }
 
         var jobKey = FileSearchKeys.JobKey(c.TargetKey, c.ScopeKey, c.Root);
@@ -546,8 +582,13 @@ public sealed class FileIndexCoordinator : IDisposable
         if (c.Failure is not null) return c.Failure;
 
         var row = _store.GetState(c.TargetKey, c.ScopeKey, c.Root);
-        row = await DetectStaleOrRefreshAsync(c, row, ct);
-        if (refresh && row?.State == "ready") _ = RequestBuild(c, row.IncludeHidden, force: true, refresh: true);
+        if (row is not null) row = await DetectStaleOrRefreshAsync(c, row, ct);
+        if (row is null || row.State != "ready")
+        {
+            var covering = _store.GetCoveringState(c.TargetKey, c.ScopeKey, c.Root);
+            if (covering is not null && (row is null || covering.State == "ready")) row = covering;
+        }
+        if (refresh && row?.State == "ready" && row.RootPath == c.Root) _ = RequestBuild(c, row.IncludeHidden, force: true, refresh: true);
 
         var indexInfo = ToInfo(row);
         if (query.Length == 0)
@@ -564,9 +605,10 @@ public sealed class FileIndexCoordinator : IDisposable
             timeout.CancelAfter(Math.Max(100, timeoutMs));
             try
             {
-                var spec = new FileIndexSearchSpec(c.TargetKey, c.ScopeKey, c.Root, row!.ActiveGeneration,
+                var spec = new FileIndexSearchSpec(c.TargetKey, c.ScopeKey, row!.RootPath, row.ActiveGeneration,
                     mode == "path" ? NormalizePathQuery(query) : query, mode == "path", caseSensitive,
-                    match, includeHidden, limit, offset, _options.EnableFts5 && _store.FtsAvailable && row.FtsEnabled);
+                    match, includeHidden, limit, offset, _options.EnableFts5 && _store.FtsAvailable && row.FtsEnabled,
+                    row.RootPath == c.Root ? null : c.Root);
                 var (rows, total, truncated) = await _store.QueryAsync(spec, timeout.Token);
                 var entries = await VerifyResultsAsync(rows, c, ctx);
                 var next = rows.Count >= limit && offset + rows.Count < total ? EncodeCursor(offset + rows.Count) : null;

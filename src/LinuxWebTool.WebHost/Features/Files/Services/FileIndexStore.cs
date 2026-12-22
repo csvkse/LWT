@@ -14,7 +14,7 @@ public sealed record CrawledEntry(string Name, string Dir, string Path, bool IsD
 
 public sealed record FileIndexSearchSpec(
     string TargetKey, string ScopeKey, string RootPath, long Generation, string Query, bool QueryIsPath,
-    bool CaseSensitive, string MatchMode, bool IncludeHidden, int Limit, int Offset, bool UseFts);
+    bool CaseSensitive, string MatchMode, bool IncludeHidden, int Limit, int Offset, bool UseFts, string? SubtreeRoot = null);
 
 /// <summary>
 /// 独立 SQLite 文件名索引库：默认 WITHOUT ROWID B-tree（(name_lower, dir) 前缀/精确/包含），
@@ -163,11 +163,39 @@ public sealed class FileIndexStore : IDisposable
         cmd.Parameters.AddWithValue("$t", targetKey); cmd.Parameters.AddWithValue("$s", scopeKey); cmd.Parameters.AddWithValue("$r", root);
         using var rd = cmd.ExecuteReader();
         if (!rd.Read()) return null;
-        return new FileIndexStateRow(rd.GetString(0), rd.GetString(1), rd.GetString(2), rd.GetString(3), rd.GetString(4), rd.GetInt32(5),
-            rd.GetString(6), rd.GetString(7), rd.GetInt64(8), rd.GetInt64(9), rd.GetInt64(10), rd.GetInt64(11), rd.GetInt64(12),
-            DateTime.TryParse(rd.IsDBNull(13) ? null : rd.GetString(13), out var dt) ? dt : null,
-            rd.IsDBNull(14) ? null : rd.GetString(14), rd.GetInt64(15) != 0, rd.GetInt64(16) != 0);
+        return ReadStateRow(rd);
     }
+
+    /// <summary>查找覆盖指定路径的最近索引（精确匹配优先，其次最深且就绪的父目录索引）。</summary>
+    public FileIndexStateRow? GetCoveringState(string targetKey, string scopeKey, string path)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT target_key,scope_key,root_path,physical_root,target_kind,target_pid,fingerprint,state,
+                   active_generation,building_generation,indexed_entries,scanned_entries,excluded_entries,
+                   built_at_utc,last_error,include_hidden,fts_enabled
+            FROM index_state
+            WHERE target_key=$t AND scope_key=$s
+              AND (root_path='/' OR root_path=$p OR instr($p, root_path || '/')=1)
+            ORDER BY CASE WHEN root_path=$p THEN 0 ELSE 1 END,
+                     CASE WHEN state='ready' THEN 0 WHEN state='building' THEN 1 ELSE 2 END,
+                     length(root_path) DESC
+            LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("$t", targetKey);
+        cmd.Parameters.AddWithValue("$s", scopeKey);
+        cmd.Parameters.AddWithValue("$p", path);
+        using var rd = cmd.ExecuteReader();
+        if (!rd.Read()) return null;
+        return ReadStateRow(rd);
+    }
+
+    private static FileIndexStateRow ReadStateRow(SqliteDataReader rd) => new(
+        rd.GetString(0), rd.GetString(1), rd.GetString(2), rd.GetString(3), rd.GetString(4), rd.GetInt32(5),
+        rd.GetString(6), rd.GetString(7), rd.GetInt64(8), rd.GetInt64(9), rd.GetInt64(10), rd.GetInt64(11), rd.GetInt64(12),
+        DateTime.TryParse(rd.IsDBNull(13) ? null : rd.GetString(13), out var dt) ? dt : null,
+        rd.IsDBNull(14) ? null : rd.GetString(14), rd.GetInt64(15) != 0, rd.GetInt64(16) != 0);
 
     public void UpsertState(FileIndexStateRow s)
     {
@@ -375,6 +403,12 @@ public sealed class FileIndexStore : IDisposable
             using var cmd = conn.CreateCommand();
             cmd.Parameters.AddWithValue("$t", spec.TargetKey); cmd.Parameters.AddWithValue("$s", spec.ScopeKey);
             cmd.Parameters.AddWithValue("$r", spec.RootPath); cmd.Parameters.AddWithValue("$g", spec.Generation);
+            if (!string.IsNullOrWhiteSpace(spec.SubtreeRoot) && spec.SubtreeRoot != spec.RootPath && spec.SubtreeRoot != "/")
+            {
+                where.Append(" AND (dir=$sub OR instr(dir,$subPfx)=1)");
+                cmd.Parameters.AddWithValue("$sub", spec.SubtreeRoot);
+                cmd.Parameters.AddWithValue("$subPfx", spec.SubtreeRoot.TrimEnd('/') + "/");
+            }
 
             var source = "path_entry CROSS JOIN search_dir ON dir_id=search_dir.id";
             const string path = "(rtrim(dir,'/') || '/' || name)";
