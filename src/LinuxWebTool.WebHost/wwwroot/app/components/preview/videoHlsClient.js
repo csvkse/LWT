@@ -76,7 +76,6 @@ export function stopHlsSession(sessionId) {
   if (!sessionId) return Promise.resolve();
   return http(API.files.hlsSession, { method: 'DELETE', params: { session: sessionId } }).catch(() => {});
 }
-
 export function resolveHlsPlaylistUrl(playlistUrl) {
   const raw = String(playlistUrl || '').trim();
   if (!raw) return '';
@@ -87,7 +86,6 @@ export function resolveHlsPlaylistUrl(playlistUrl) {
     return raw;
   }
 }
-
 export function isLocalSeekReady(videoEl, localSec) {
   const target = Number(localSec);
   if (!videoEl || !Number.isFinite(target) || target < 0) return false;
@@ -177,7 +175,7 @@ export function useVideoHls({ props, player, onResetStall }) {
   let hlsPointerId = null;
   let hlsAttachment = null;
   let hlsEpoch = 0;
-  function markSeekStart() { hlsSeekStartedAt = Date.now(); }
+  function markSeekStart() { hlsSeekStartedAt = Date.now(); hlsSeekMs.value = null; }
   function markSeekEnd() {
     if (!hlsSeekStartedAt) return;
     hlsSeekMs.value = Math.max(0, Date.now() - hlsSeekStartedAt);
@@ -260,6 +258,8 @@ export function useVideoHls({ props, player, onResetStall }) {
       ? Math.max(0, Number(seekSeconds) || 0)
       : Math.max(0, Number(effectiveDisplayTime.value) || 0);
     const prevSession = hlsSessionId.value;
+    // The server retires replace immediately, before the next playlist is ready.
+    if (prevSession) { destroyHlsAttachment(); hlsSessionId.value = ''; }
     hlsLoading.value = true;
     if (typeof onResetStall === 'function') onResetStall();
     try {
@@ -274,7 +274,6 @@ export function useVideoHls({ props, player, onResetStall }) {
         audioIndex: hlsAudioIndex.value >= 0 ? hlsAudioIndex.value : null,
       });
       if (token !== hlsEpoch) { stopHlsSession(session.sessionId); return; }
-      destroyHlsAttachment();
       hlsSessionId.value = session.sessionId;
       hlsMode.value = session.mode || 'transcode';
       hlsStartOffset.value = Number(session.startOffset) || 0;

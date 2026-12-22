@@ -17,14 +17,14 @@ function syntheticModule(name, values, context) {
   }, { identifier: name, context });
 }
 
-async function loadHlsClient(window = undefined) {
+async function loadHlsClient(window = undefined, request = null) {
   const context = vm.createContext({ console, URL, document: undefined, window, location: undefined });
   const vue = syntheticModule('vue', { computed, nextTick, ref }, context);
-  const client = syntheticModule('client', { http: async () => ({ ok: true, data: {} }) }, context);
+  const client = syntheticModule('client', { http: request || (async () => ({ ok: true, data: {} })) }, context);
   const config = syntheticModule('config', { API: { files: { hlsSession: '/Files/Hls/Session', hlsStream: '/Files/Hls/Stream' } } }, context);
   const toast = syntheticModule('toast', { toast: { success() {}, error() {} } }, context);
   const prefs = syntheticModule('prefs', {
-    readMediaTranscodePrefs: () => ({ enabled: true, profile: 'smooth', autoFallbackOnStall: true }),
+    readMediaTranscodePrefs: () => ({ enabled: true, allowTranscode: true, profile: 'smooth', autoFallbackOnStall: true }),
   }, context);
   const mod = new vm.SourceTextModule(await readFile(HLS_CLIENT_URL, 'utf8'), { context, identifier: 'hlsClient' });
   await mod.link((s) => {
@@ -119,4 +119,19 @@ test('HLS-03: 原生支持不确定时优先 MSE，从请求的首片开始播�
   assert.equal(result.instance.options.startPosition, 0);
   assert.equal(result.instance.options.liveMaxLatencyDurationCount, Infinity);
   assert.ok(result.instance.options.liveSyncDurationCount > 0);
+});
+
+test('HLS-04: 重建前停止旧会话请求并保留 replace 参数', async () => {
+  const events = [];
+  const client = await loadHlsClient(undefined, async (_, { params }) => {
+    events.push(params.replace || 'start');
+    return { ok: true, data: { sessionId: params.replace ? 'new' : 'old', playlistUrl: '/playlist', duration: 200 } };
+  });
+  const video = { canPlayType: () => 'probably', load() {}, play() {}, pause() { events.push('stop'); } };
+  const player = { videoRef: ref(video), progressElRef: ref(null), mediaFailed: ref(false), errorMessage: ref('') };
+  const hls = client.useVideoHls({ props: { filePath: '/example.webm' }, player });
+  await hls.enterHlsMode(0);
+  await hls.enterHlsMode(30);
+  assert.deepEqual(events, ['start', 'stop', 'old']);
+  assert.equal(hls.hlsSessionId.value, 'new');
 });
