@@ -107,6 +107,7 @@ export async function http(url, {
   params,
   body,
   timeoutMs = 0,
+  signal = null,
   suppressErrorToast = false,
   skipUnauthorizedRedirect = false,
 } = {}) {
@@ -130,11 +131,14 @@ export async function http(url, {
       headers,
       body: payload,
       credentials: 'same-origin',
-      ...(controller ? { signal: controller.signal } : {}),
+      ...(signal ? { signal } : controller ? { signal: controller.signal } : {}),
       ...(method === 'GET' ? { cache: 'no-store' } : {}),
     });
     text = await response.text();
-  } catch {
+  } catch (error) {
+    if (signal?.aborted || error?.name === 'AbortError') {
+      return { ok: false, status: 0, data: null, aborted: true, message: '' };
+    }
     const message = controller?.signal.aborted
       ? '请求超时，请检查服务状态后重试'
       : '网络请求失败，请检查服务是否可达';

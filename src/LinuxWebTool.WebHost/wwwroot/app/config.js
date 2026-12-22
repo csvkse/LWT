@@ -135,6 +135,10 @@ export const API = {
     remove: () => '/Files',
     upload: () => '/Files/Upload',
     favorites: '/Files/Favorites',
+    search: '/Files/Search',
+    indexStatus: '/Files/Index/Status',
+    indexEnsure: '/Files/Index/Ensure',
+    indexClear: '/Files/Index',
   },
   terminal: {
     support: '/Terminal/Support',

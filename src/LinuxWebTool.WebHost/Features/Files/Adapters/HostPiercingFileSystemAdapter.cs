@@ -27,7 +27,7 @@ public sealed partial class HostPiercingFileSystemAdapter(
 
     private static ApiKeyEntity? GetApiKey(HttpContext ctx) => ctx.Items["CurrentApiKey"] as ApiKeyEntity;
 
-    private async ValueTask<(bool Allowed, string? Error)> CheckFileAccessAsync(string normalizedPath, bool isWrite, HttpContext ctx)
+    public async Task<(bool Allowed, string? Error)> CheckFileAccessAsync(string normalizedPath, bool isWrite, HttpContext ctx)
     {
         var apiKey = GetApiKey(ctx);
         if (apiKey is null) return (true, null);

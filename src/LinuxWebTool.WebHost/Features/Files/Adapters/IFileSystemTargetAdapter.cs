@@ -13,6 +13,10 @@ public interface IFileSystemTargetAdapter
     /// </summary>
     string TargetId { get; }
 
+    /// <summary>校验目标路径的 API Key 范围与安全策略权限（文件搜索/索引复用）。</summary>
+    Task<(bool Allowed, string? Error)> CheckFileAccessAsync(string normalizedPath, bool isWrite, HttpContext ctx)
+        => Task.FromResult<(bool, string?)>((false, "当前目标环境不支持搜索权限校验"));
+
     /// <summary>
     /// 列出目录条目
     /// </summary>

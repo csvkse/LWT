@@ -78,6 +78,13 @@ public sealed partial class DockerContainerFileSystemAdapter(
         return direct;
     }
 
+    public async Task<(bool Allowed, string? Error)> CheckFileAccessAsync(string normalizedPath, bool isWrite, HttpContext ctx)
+    {
+        var containerId = ExtractContainerId(ctx);
+        if (string.IsNullOrWhiteSpace(containerId)) return (false, "未指定目标 Docker 容器 ID");
+        return await CheckFileAccessAsync(normalizedPath, isWrite, ctx, containerId);
+    }
+
     private async ValueTask<(bool Allowed, string? Error)> CheckFileAccessAsync(string normalizedPath, bool isWrite, HttpContext ctx, string containerId)
     {
         var apiKey = ctx.Items["CurrentApiKey"] as ApiKeyEntity;
