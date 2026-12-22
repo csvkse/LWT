@@ -195,3 +195,54 @@ test('API-CLIENT-SHAPE-05: 不相关模块的 get/post 成员访问不误报', (
   // readUiStorage 虽为 client 导出，但不会以 cache 别名访问；readUiStorage('k') 是函数调用
   assert.deepEqual(violations, []);
 });
+
+function loadGateHelpers() {
+  const gateSrc = fs.readFileSync(path.resolve(appDir, '..', 'frontend-gate.cjs'), 'utf8');
+  const findCallEndMatch = gateSrc.match(/function findCallEnd\([\s\S]*?\n\}/);
+  const parseMatch = gateSrc.match(/function parseTemplateElements\([\s\S]*?\n\}/);
+  const boundMatch = gateSrc.match(/function isElementBoundByAncestor\([\s\S]*?\n\}/);
+  const catchMatch = gateSrc.match(/function findClientCatchAntiPatterns\([\s\S]*?\n\}/);
+  assert.ok(findCallEndMatch && parseMatch && boundMatch && catchMatch, 'frontend-gate.cjs 应包含全部契约判定辅助函数');
+  return new Function(
+    `${findCallEndMatch[0]}\n${parseMatch[0]}\n${boundMatch[0]}\n${catchMatch[0]}\nreturn { parseTemplateElements, isElementBoundByAncestor, findClientCatchAntiPatterns };`
+  )();
+}
+
+test('API-CLIENT-SHAPE-06: 拦截非拒绝型 http(...).catch(业务兜底)，豁免 noop/null 守卫', () => {
+  const { findClientCatchAntiPatterns } = loadGateHelpers();
+  const bad = `const res = await http('/api/Nodes/1/snapshots', { method: 'GET' }).catch(() => []);`;
+  const goodNoop = `await http('/api/ping').catch(() => {});`;
+  const goodNull = `await http('/api/ping').catch(() => null);`;
+  const goodOk = `const res = await http('/api/Nodes', { method: 'GET' }); if (!res.ok) return [];`;
+  assert.equal(findClientCatchAntiPatterns(bad, 'http').length, 1);
+  assert.equal(findClientCatchAntiPatterns(goodNoop, 'http').length, 0);
+  assert.equal(findClientCatchAntiPatterns(goodNull, 'http').length, 0);
+  assert.equal(findClientCatchAntiPatterns(goodOk, 'http').length, 0);
+});
+
+test('CONTAINER-HEIGHT-ANCESTOR-01: 兄弟 max-h-* 容器不得掩盖无界 v-for 列表', () => {
+  const { parseTemplateElements, isElementBoundByAncestor } = loadGateHelpers();
+  const unboundedTpl = `
+    <div class="panel">
+      <div class="max-h-40 overflow-y-auto"><div v-for="d in domains" :key="d.id">{{ d.id }}</div></div>
+      <div>
+        <span>冲突裁决</span>
+        <div v-for="item in conflictItems" :key="item.id">{{ item.id }}</div>
+      </div>
+    </div>`;
+  const boundedTpl = `
+    <div class="panel">
+      <div class="max-h-72 overflow-y-auto pr-1">
+        <div v-for="item in conflictItems" :key="item.id">{{ item.id }}</div>
+      </div>
+    </div>`;
+  const elsBad = parseTemplateElements(unboundedTpl);
+  const conflictBad = elsBad.find((e) => e.attrs.includes('conflictItems'));
+  const domainGood = elsBad.find((e) => e.attrs.includes('domains'));
+  assert.equal(isElementBoundByAncestor(domainGood), true);
+  assert.equal(isElementBoundByAncestor(conflictBad), false);
+
+  const elsOk = parseTemplateElements(boundedTpl);
+  const conflictOk = elsOk.find((e) => e.attrs.includes('conflictItems'));
+  assert.equal(isElementBoundByAncestor(conflictOk), true);
+});

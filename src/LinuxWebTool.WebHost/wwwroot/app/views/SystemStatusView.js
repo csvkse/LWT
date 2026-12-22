@@ -486,7 +486,7 @@ export default defineComponent({
                     @click="showAllDisks = !showAllDisks"
                   >{{ showAllDisks ? '隐藏同源卷' : '显示全部 (' + status.disks.length + ')' }}</button>
                 </div>
-                <div class="flex flex-col gap-2.5">
+                <div class="max-h-80 overflow-y-auto pr-1 flex flex-col gap-2.5">
                   <p v-if="!visibleDisks.length" class="text-fg-muted text-sm">未采集到磁盘信息</p>
                   <div v-for="disk in visibleDisks" :key="disk.mount">
                     <div class="flex items-center justify-between gap-2 text-xs mb-1">

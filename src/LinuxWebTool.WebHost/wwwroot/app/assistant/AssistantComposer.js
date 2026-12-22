@@ -180,7 +180,7 @@ export default defineComponent({
           </li>
         </ul>
       </div>
-      <div v-if="hasAttachments" class="flex items-center gap-1.5 flex-wrap" aria-label="待发送附件">
+      <div v-if="hasAttachments" class="max-h-24 overflow-y-auto flex items-center gap-1.5 flex-wrap" aria-label="待发送附件">
         <div v-for="att in attachments" :key="att.localId || att.id" class="flex items-center gap-1.5 rounded border border-line-subtle bg-surface-2 px-1.5 py-1 text-xs max-w-[14rem]">
           <button v-if="att.kind === 'image'" type="button" class="shrink-0 rounded overflow-hidden border border-line-subtle" :aria-label="'预览图片 ' + att.name" @click="previewPending(att)">
             <img :src="thumbOf(att)" :alt="att.name" class="w-8 h-8 object-cover block" />

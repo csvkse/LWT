@@ -245,6 +245,84 @@ function extractFormControls(tpl) {
   return results;
 }
 
+// 轻量 Vue 模板标签栈解析（引号感知，兼容属性内 => / > 比较符），用于精确判断 v-for 的祖先容器约束。
+function parseTemplateElements(tpl) {
+  const elements = [];
+  const stack = [];
+  const voidTags = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'area', 'base', 'col', 'embed', 'param', 'source', 'track', 'wbr']);
+  const tagRe = /<\/?([a-zA-Z][\w-]*)\b/g;
+  let match;
+  while ((match = tagRe.exec(tpl))) {
+    const tag = match[1].toLowerCase();
+    const closing = tpl[match.index + 1] === '/';
+    let i = tagRe.lastIndex;
+    let quote = null;
+    while (i < tpl.length) {
+      const ch = tpl[i];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        break;
+      }
+      i++;
+    }
+    if (i >= tpl.length) break;
+    const raw = tpl.slice(match.index, i + 1);
+    tagRe.lastIndex = i + 1;
+    if (closing) {
+      for (let j = stack.length - 1; j >= 0; j--) {
+        if (stack[j].tag === tag) {
+          stack.length = j;
+          break;
+        }
+      }
+      continue;
+    }
+    const selfClosing = /\/\s*>$/.test(raw) || voidTags.has(tag);
+    const parent = stack.length ? stack[stack.length - 1] : null;
+    const element = { tag, attrs: raw, start: match.index, end: i + 1, parent };
+    elements.push(element);
+    if (!selfClosing) stack.push(element);
+  }
+  return elements;
+}
+
+function isElementBoundByAncestor(element) {
+  const chain = [];
+  for (let node = element; node; node = node.parent) chain.push(node);
+  const classText = chain
+    .map((node) => (node.attrs.match(/\bclass\s*=\s*["']([^"']*)["']/) || [])[1] || '')
+    .join(' ');
+  const boundedClass = /\b(output-block|bounded-list|list-viewport|modal-list-viewport|card-list-viewport)\b/.test(classText);
+  const hasMaxHeight = chain.some((node) => /\b(?:max-h-|h-\[|h-full|h-screen)/.test(node.attrs));
+  const hasOverflow = chain.some((node) => /\boverflow-(?:y-)?(?:auto|scroll)\b/.test(node.attrs));
+  const hasFlexScroll = chain.some((node) => /\bflex-1\b/.test(node.attrs)) && hasOverflow;
+  return boundedClass || hasMaxHeight || hasFlexScroll;
+}
+
+// 识别对永不 reject 的 api/client.js 请求函数链式调用 .catch(...) 的反模式。
+// 仅豁免「空函数 / 返回 null」的无副作用防御性兜底（不依赖 rejection 语义）；返回业务兜底值或带错误处理逻辑的 .catch 一律拦截。
+function findClientCatchAntiPatterns(maskedContent, alias) {
+  const hits = [];
+  const callRe = new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`, 'g');
+  for (const call of maskedContent.matchAll(callRe)) {
+    const openParen = maskedContent.indexOf('(', call.index);
+    const closeParen = findCallEnd(maskedContent, openParen);
+    if (closeParen < 0) continue;
+    const tail = maskedContent.slice(closeParen + 1);
+    const catchMatch = tail.match(/^\s*\.\s*catch\s*\(/);
+    if (!catchMatch) continue;
+    const handlerOpen = closeParen + 1 + catchMatch[0].length - 1;
+    const handlerClose = findCallEnd(maskedContent, handlerOpen);
+    const handler = handlerClose > handlerOpen ? maskedContent.slice(handlerOpen + 1, handlerClose).trim() : '';
+    const isNoopGuard = /^\(\s*\)\s*=>\s*(?:\{\s*\}|null)$/.test(handler) || /^function\s*\(\s*\)\s*\{\s*\}$/.test(handler);
+    if (!isNoopGuard) hits.push({ index: call.index, handler });
+  }
+  return hits;
+}
+
 function loadApiConfig(configFile) {
   const source = fs.readFileSync(configFile, 'utf8').replace(/\bexport\s+const\s+/g, 'const ');
   const sandbox = {
@@ -427,6 +505,13 @@ for (const file of files) {
           if (!verb) continue;
           const line = content.slice(0, m.index).split('\n').length;
           add('FE-API-CLIENT-SHAPE', file, `第 ${line} 行通过解构 { ${verb[1]} } = ${alias} 获取 api/client.js 未导出的成员方法；${shapeHint}`);
+        }
+        // 非拒绝型信封契约：http/httpGet/httpPost 等永不因非 2xx reject，链式 .catch 不是错误分支
+        if (['http', 'httpGet', 'httpPost', 'streamPost', 'httpUpload', 'httpDownload', 'fetchTextAsset', '*'].includes(importedName)) {
+          for (const hit of findClientCatchAntiPatterns(maskedContent, alias)) {
+            const line = content.slice(0, hit.index).split('\n').length;
+            add('FE-API-CLIENT-SHAPE', file, `第 ${line} 行对 ${alias}(...) 链式调用 .catch(...)（无效错误语义：该客户端始终 resolve { ok, data, status, message } 信封，非 2xx 不会 reject），请改为显式判断 res.ok 并解包 res.data`);
+          }
         }
       }
     }
@@ -665,6 +750,7 @@ for (const file of files) {
       }
 
       // FE-CONTAINER-HEIGHT-LIMIT：前端列表容器显示门禁（禁止无界无限长度列表，必须有逻辑高度限制或分页切片）
+      const templateElements = parseTemplateElements(tpl);
       const forMatches = tpl.matchAll(/<([a-z0-9-]+)\b([^>]*?v-for\s*=\s*["']([^"']+)["'][^>]*)>/gi);
       for (const match of forMatches) {
         const tagName = match[1].toLowerCase();
@@ -681,14 +767,19 @@ for (const file of files) {
           (/\b(page|pageSize)\b/i.test(content) && /\b(total|totalPages)\b/i.test(content));
         if (isPagedData || hasPaginationControl) continue;
 
-        // 3. 向上回溯分析宿主容器是否有物理高度约束
+        // 3. 按真实 DOM 祖先栈分析宿主容器是否有物理高度约束（替代 1800 字符回溯，防止被兄弟 max-h-* 容器掩盖）
         const matchIdx = match.index;
-        const surroundingSnippet = tpl.slice(Math.max(0, matchIdx - 1800), matchIdx + match[0].length);
-        const hasMaxHeight = /\b(?:max-h-|h-\[|h-full|h-screen)/.test(surroundingSnippet);
-        const hasFlexScroll = /\bflex-1\b/.test(surroundingSnippet) && /\boverflow-(?:y-)?(?:auto|scroll)\b/.test(surroundingSnippet);
-        const hasBoundedClass = /\b(output-block|bounded-list|list-viewport|modal-list-viewport|card-list-viewport)\b/.test(surroundingSnippet);
+        const matchedEl = templateElements.find((el) => el.start === matchIdx);
+        const isBounded = matchedEl
+          ? isElementBoundByAncestor(matchedEl)
+          : (() => {
+            const snippet = tpl.slice(Math.max(0, matchIdx - 1800), matchIdx + match[0].length);
+            return /\b(?:max-h-|h-\[|h-full|h-screen)/.test(snippet)
+              || (/\bflex-1\b/.test(snippet) && /\boverflow-(?:y-)?(?:auto|scroll)\b/.test(snippet))
+              || /\b(output-block|bounded-list|list-viewport|modal-list-viewport|card-list-viewport)\b/.test(snippet);
+          })();
 
-        if (!hasMaxHeight && !hasFlexScroll && !hasBoundedClass) {
+        if (!isBounded) {
           add(
             'FE-CONTAINER-HEIGHT-LIMIT',
             file,

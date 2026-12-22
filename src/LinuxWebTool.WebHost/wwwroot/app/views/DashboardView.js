@@ -88,7 +88,7 @@ export default defineComponent({
               </tbody>
             </table>
           </div>
-          <div class="md:hidden flex flex-col gap-2" data-testid="dashboard-recent-mobile">
+          <div class="md:hidden card-list-viewport flex flex-col gap-2" data-testid="dashboard-recent-mobile">
             <p v-if="data.loading && !data.recentExecutions.length" class="text-fg-muted text-xs animate-pulse">加载中…</p>
             <p v-else-if="!data.recentExecutions.length" class="text-fg-muted text-xs">暂无执行记录</p>
             <div v-for="item in data.recentExecutions" :key="item.id" class="border border-line-subtle/60 rounded-lg px-2.5 py-2 flex flex-col gap-1 min-w-0">
@@ -122,7 +122,7 @@ export default defineComponent({
               </tbody>
             </table>
           </div>
-          <div class="md:hidden flex flex-col gap-2" data-testid="dashboard-failures-mobile">
+          <div class="md:hidden card-list-viewport flex flex-col gap-2" data-testid="dashboard-failures-mobile">
             <p v-if="data.loading && !data.recentFailures.length" class="text-fg-muted text-xs animate-pulse">加载中…</p>
             <p v-else-if="!data.recentFailures.length" class="text-fg-muted text-xs">没有失败记录</p>
             <div v-for="item in data.recentFailures" :key="item.id" class="border border-line-subtle/60 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2 min-w-0">
