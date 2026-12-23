@@ -2,7 +2,7 @@ import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, w
 import AppIcon from '../AppIcon.js';
 import VideoPlaylistDrawer from './VideoPlaylistDrawer.js';
 import { useVideoPlayer } from './videoPlayerController.js';
-import { computeBufferAhead } from './videoPlayerCore.js';
+import { collectBufferedRanges, computeBufferAhead } from './videoPlayerCore.js';
 import { createStallWatchdog } from './videoPlayerStallGuard.js';
 import { bindDoubleTapZoomGuard } from './videoPlayerGestures.js';
 import { fetchHlsDiagnostics, fetchMediaTracks, fetchMediaSubtitle, formatHlsDiagnostics, shiftWebVtt } from './videoMediaDiagnostics.js';
@@ -183,9 +183,16 @@ export default defineComponent({
       }));
       return base ? `${base}\n\n${lines.join('\n')}` : lines.join('\n');
     });
+    const effectiveBufferedRanges = computed(() => {
+      const base = player.bufferedRanges.value;
+      if (!hlsActive.value) return base;
+      const total = Number(hls.effectiveDuration.value) || 0;
+      return total > 0 ? collectBufferedRanges(player.videoRef.value, { offsetSec: hls.hlsStartOffset.value, totalDurationSec: total }) : [];
+    });
     return {
       ...player,
       ...hls,
+      bufferedRanges: effectiveBufferedRanges,
       diagnosticsText: fullDiagnosticsText,
       tracks, subtitle, selectAudio, trackError,
       copyDiagnostics: () => player.copyDiagnostics(() => fullDiagnosticsText.value),

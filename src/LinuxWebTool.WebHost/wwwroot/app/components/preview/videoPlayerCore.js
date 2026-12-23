@@ -261,18 +261,20 @@ export function collectBufferedSegments(video) {
   return raw;
 }
 
-export function collectBufferedRanges(video) {
+export function collectBufferedRanges(video, options = null) {
   const raw = collectBufferedSegments(video);
   if (!raw.length) return [];
+  const offset = Math.max(0, Number(options && options.offsetSec) || 0);
+  const overrideDuration = Number(options && options.totalDurationSec);
   const duration = Number(video && video.duration);
-  const total = Number.isFinite(duration) && duration > 0
-    ? duration
-    : Math.max(...raw.map((item) => item.end));
+  const total = Number.isFinite(overrideDuration) && overrideDuration > 0
+    ? overrideDuration
+    : (Number.isFinite(duration) && duration > 0 ? duration : Math.max(...raw.map((item) => item.end + offset)));
   if (!Number.isFinite(total) || total <= 0) return [];
   const round = (value) => Math.round(Math.max(0, Math.min(100, value)) * 100) / 100;
   return raw.map(({ start, end }) => ({
-    startPct: round((start / total) * 100),
-    endPct: round((end / total) * 100),
+    startPct: round(((start + offset) / total) * 100),
+    endPct: round(((end + offset) / total) * 100),
   })).filter((item) => item.endPct > item.startPct);
 }
 
