@@ -730,7 +730,7 @@ func (e *openAIStreamEncoder) WriteEvent(ev StreamEvent) error {
 func (e *openAIStreamEncoder) Close() error { return nil }
 
 func usagePtr(u Usage) *Usage {
-	if u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 && u.CachedTokens == 0 && u.ReasoningTokens == 0 {
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 && u.CachedTokens == 0 && u.CacheCreationTokens == 0 && u.ReasoningTokens == 0 {
 		return nil
 	}
 	cp := u
@@ -749,6 +749,9 @@ func mergeUsage(dst *Usage, src Usage) {
 	}
 	if src.CachedTokens > 0 {
 		dst.CachedTokens = src.CachedTokens
+	}
+	if src.CacheCreationTokens > 0 {
+		dst.CacheCreationTokens = src.CacheCreationTokens
 	}
 	if src.ReasoningTokens > 0 {
 		dst.ReasoningTokens = src.ReasoningTokens

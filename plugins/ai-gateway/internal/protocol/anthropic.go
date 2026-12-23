@@ -28,11 +28,19 @@ func (anthropicCodec) DecodeRequest(body []byte, _ string) (*Request, error) {
 	switch sys := m["system"].(type) {
 	case string:
 		req.System = sys
+		if sys != "" {
+			req.SystemBlocks = []SystemBlock{{Text: sys}}
+		}
 	case []any:
 		var b strings.Builder
 		for _, blkRaw := range sys {
 			if blk, ok := blkRaw.(map[string]any); ok && stringAt(blk, "type") == "text" {
-				b.WriteString(stringAt(blk, "text"))
+				text := stringAt(blk, "text")
+				b.WriteString(text)
+				req.SystemBlocks = append(req.SystemBlocks, SystemBlock{
+					Text:         text,
+					CacheControl: mapAt(blk, "cache_control"),
+				})
 			}
 		}
 		req.System = b.String()
@@ -60,9 +68,14 @@ func (anthropicCodec) DecodeRequest(body []byte, _ string) (*Request, error) {
 				if !ok {
 					continue
 				}
+				cc := mapAt(blk, "cache_control")
 				switch stringAt(blk, "type") {
 				case "text":
-					msg.Text += stringAt(blk, "text")
+					text := stringAt(blk, "text")
+					msg.Text += text
+					msg.Parts = append(msg.Parts, ContentPart{
+						Type: "text", Text: text, CacheControl: cc,
+					})
 				case "image":
 					src := mapAt(blk, "source")
 					if src == nil {
@@ -78,9 +91,15 @@ func (anthropicCodec) DecodeRequest(body []byte, _ string) (*Request, error) {
 						if strings.TrimSpace(data) == "" {
 							return nil, NewError(http.StatusBadRequest, "invalid_request", "image source missing data")
 						}
-						msg.Images = append(msg.Images, Image{
-							MediaType: media,
-							Data:      data,
+						img := Image{
+							MediaType:    media,
+							Data:         data,
+							CacheControl: cc,
+						}
+						msg.Images = append(msg.Images, img)
+						cpImg := img
+						msg.Parts = append(msg.Parts, ContentPart{
+							Type: "image", Image: &cpImg, CacheControl: cc,
 						})
 					case "url":
 						return nil, NewError(http.StatusBadRequest, "unsupported_content", "remote image URLs are not supported; use base64 source")
@@ -88,18 +107,33 @@ func (anthropicCodec) DecodeRequest(body []byte, _ string) (*Request, error) {
 						return nil, NewError(http.StatusBadRequest, "unsupported_content", "unsupported image source type")
 					}
 				case "tool_use":
-					msg.ToolCalls = append(msg.ToolCalls, ToolCall{
-						ID:        stringAt(blk, "id"),
-						Name:      stringAt(blk, "name"),
-						Arguments: ArgumentsFromAny(blk["input"]),
+					tc := ToolCall{
+						ID:           stringAt(blk, "id"),
+						Name:         stringAt(blk, "name"),
+						Arguments:    ArgumentsFromAny(blk["input"]),
+						CacheControl: cc,
+					}
+					msg.ToolCalls = append(msg.ToolCalls, tc)
+					cpTC := tc
+					msg.Parts = append(msg.Parts, ContentPart{
+						Type: "tool_use", ToolCall: &cpTC, CacheControl: cc,
 					})
 				case "tool_result":
 					tr := ToolResult{
-						CallID:  stringAt(blk, "tool_use_id"),
-						Content: anthropicToolResultContent(blk["content"]),
-						IsError: boolAt(blk, "is_error"),
+						CallID:       stringAt(blk, "tool_use_id"),
+						Content:      anthropicToolResultContent(blk["content"]),
+						IsError:      boolAt(blk, "is_error"),
+						CacheControl: cc,
 					}
 					msg.ToolResults = append(msg.ToolResults, tr)
+					cpTR := tr
+					part := ContentPart{
+						Type: "tool_result", ToolResult: &cpTR, CacheControl: cc,
+					}
+					if rawContent, ok := blk["content"]; ok && rawContent != nil {
+						part.ToolResult.Content = anthropicToolResultContent(rawContent)
+					}
+					msg.Parts = append(msg.Parts, part)
 				case "thinking", "redacted_thinking":
 					// Opaque signatures are dropped cross-protocol (D8).
 				case "document":
@@ -120,9 +154,10 @@ func (anthropicCodec) DecodeRequest(body []byte, _ string) (*Request, error) {
 			continue
 		}
 		req.Tools = append(req.Tools, Tool{
-			Name:        stringAt(tm, "name"),
-			Description: stringAt(tm, "description"),
-			Parameters:  rawJSON(tm["input_schema"]),
+			Name:         stringAt(tm, "name"),
+			Description:  stringAt(tm, "description"),
+			Parameters:   rawJSON(tm["input_schema"]),
+			CacheControl: mapAt(tm, "cache_control"),
 		})
 	}
 	if tc := mapAt(m, "tool_choice"); tc != nil {
@@ -166,58 +201,104 @@ func (anthropicCodec) EncodeRequest(req *Request, upstreamModel string, stream b
 		maxTokens = 4096
 	}
 	out["max_tokens"] = maxTokens
-	if req.System != "" {
+	hasSystemCache := false
+	for _, sb := range req.SystemBlocks {
+		if len(sb.CacheControl) > 0 {
+			hasSystemCache = true
+			break
+		}
+	}
+	if hasSystemCache {
+		blocks := make([]any, 0, len(req.SystemBlocks))
+		for _, sb := range req.SystemBlocks {
+			blk := map[string]any{"type": "text", "text": sb.Text}
+			if len(sb.CacheControl) > 0 {
+				blk["cache_control"] = sb.CacheControl
+			}
+			blocks = append(blocks, blk)
+		}
+		out["system"] = blocks
+	} else if len(req.SystemBlocks) > 1 {
+		blocks := make([]any, 0, len(req.SystemBlocks))
+		for _, sb := range req.SystemBlocks {
+			blk := map[string]any{"type": "text", "text": sb.Text}
+			if len(sb.CacheControl) > 0 {
+				blk["cache_control"] = sb.CacheControl
+			}
+			blocks = append(blocks, blk)
+		}
+		out["system"] = blocks
+	} else if req.System != "" {
 		out["system"] = req.System
 	}
 	msgs := make([]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		blocks := make([]any, 0, 2)
-		if m.Role == "assistant" {
+		blocks := make([]any, 0, len(m.Parts)+2)
+		if len(m.Parts) > 0 {
+			for _, part := range m.Parts {
+				blk := anthropicPartBlock(part)
+				if blk != nil {
+					blocks = append(blocks, blk)
+				}
+			}
+		} else if m.Role == "assistant" {
 			if m.Text != "" {
 				blocks = append(blocks, map[string]any{"type": "text", "text": m.Text})
 			}
 			for _, tc := range m.ToolCalls {
-				blocks = append(blocks, map[string]any{
+				blk := map[string]any{
 					"type":  "tool_use",
 					"id":    tc.ID,
 					"name":  tc.Name,
 					"input": ParseArgumentsObject(tc.Arguments),
-				})
+				}
+				if len(tc.CacheControl) > 0 {
+					blk["cache_control"] = tc.CacheControl
+				}
+				blocks = append(blocks, blk)
 			}
 			if len(blocks) == 0 {
 				blocks = append(blocks, map[string]any{"type": "text", "text": ""})
 			}
 			msgs = append(msgs, map[string]any{"role": "assistant", "content": blocks})
 			continue
-		}
-		for _, tr := range m.ToolResults {
-			blk := map[string]any{
-				"type":        "tool_result",
-				"tool_use_id": tr.CallID,
-				"content":     tr.Content,
+		} else {
+			for _, tr := range m.ToolResults {
+				blk := map[string]any{
+					"type":        "tool_result",
+					"tool_use_id": tr.CallID,
+					"content":     tr.Content,
+				}
+				if tr.IsError {
+					blk["is_error"] = true
+				}
+				if len(tr.CacheControl) > 0 {
+					blk["cache_control"] = tr.CacheControl
+				}
+				blocks = append(blocks, blk)
 			}
-			if tr.IsError {
-				blk["is_error"] = true
+			if m.Text != "" {
+				blocks = append(blocks, map[string]any{"type": "text", "text": m.Text})
 			}
-			blocks = append(blocks, blk)
-		}
-		if m.Text != "" {
-			blocks = append(blocks, map[string]any{"type": "text", "text": m.Text})
-		}
-		for _, img := range m.Images {
-			blocks = append(blocks, map[string]any{
-				"type": "image",
-				"source": map[string]any{
-					"type":       "base64",
-					"media_type": img.MediaType,
-					"data":       img.Data,
-				},
-			})
+			for _, img := range m.Images {
+				blk := map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": img.MediaType,
+						"data":       img.Data,
+					},
+				}
+				if len(img.CacheControl) > 0 {
+					blk["cache_control"] = img.CacheControl
+				}
+				blocks = append(blocks, blk)
+			}
 		}
 		if len(blocks) == 0 {
 			blocks = append(blocks, map[string]any{"type": "text", "text": ""})
 		}
-		msgs = append(msgs, map[string]any{"role": "user", "content": blocks})
+		msgs = append(msgs, map[string]any{"role": m.Role, "content": blocks})
 	}
 	out["messages"] = msgs
 	if len(req.Tools) > 0 {
@@ -229,11 +310,15 @@ func (anthropicCodec) EncodeRequest(req *Request, upstreamModel string, stream b
 					schema = p
 				}
 			}
-			tools = append(tools, map[string]any{
+			tool := map[string]any{
 				"name":         t.Name,
 				"description":  t.Description,
 				"input_schema": schema,
-			})
+			}
+			if len(t.CacheControl) > 0 {
+				tool["cache_control"] = t.CacheControl
+			}
+			tools = append(tools, tool)
 		}
 		out["tools"] = tools
 	}
@@ -260,6 +345,54 @@ func (anthropicCodec) EncodeRequest(req *Request, upstreamModel string, stream b
 		out["stream"] = true
 	}
 	return MarshalNoEscape(out)
+}
+
+func anthropicPartBlock(part ContentPart) map[string]any {
+	var blk map[string]any
+	switch part.Type {
+	case "text":
+		blk = map[string]any{"type": "text", "text": part.Text}
+	case "image":
+		if part.Image == nil {
+			return nil
+		}
+		blk = map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": part.Image.MediaType,
+				"data":       part.Image.Data,
+			},
+		}
+	case "tool_use":
+		if part.ToolCall == nil {
+			return nil
+		}
+		blk = map[string]any{
+			"type":  "tool_use",
+			"id":    part.ToolCall.ID,
+			"name":  part.ToolCall.Name,
+			"input": ParseArgumentsObject(part.ToolCall.Arguments),
+		}
+	case "tool_result":
+		if part.ToolResult == nil {
+			return nil
+		}
+		blk = map[string]any{
+			"type":        "tool_result",
+			"tool_use_id": part.ToolResult.CallID,
+			"content":     part.ToolResult.Content,
+		}
+		if part.ToolResult.IsError {
+			blk["is_error"] = true
+		}
+	default:
+		return nil
+	}
+	if len(part.CacheControl) > 0 {
+		blk["cache_control"] = part.CacheControl
+	}
+	return blk
 }
 
 func (anthropicCodec) DecodeResponse(body []byte) (*Response, error) {
@@ -298,22 +431,41 @@ func (anthropicCodec) DecodeResponse(body []byte) (*Response, error) {
 }
 
 func decodeAnthropicUsage(u map[string]any) Usage {
+	// Anthropic's input_tokens excludes cache reads and cache creation; fold
+	// them into canonical PromptTokens (OpenAI total-prompt semantics).
+	uncached := intAt(u, "input_tokens")
+	cached := intAt(u, "cache_read_input_tokens")
+	creation := intAt(u, "cache_creation_input_tokens")
 	usage := Usage{
-		PromptTokens:     intAt(u, "input_tokens"),
-		CompletionTokens: intAt(u, "output_tokens"),
-		CachedTokens:     intAt(u, "cache_read_input_tokens"),
+		PromptTokens:        uncached + cached + creation,
+		CompletionTokens:    intAt(u, "output_tokens"),
+		CachedTokens:        cached,
+		CacheCreationTokens: creation,
 	}
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	return usage
 }
 
+// anthropicUncachedInputTokens converts canonical total prompt tokens into
+// Anthropic's uncached input_tokens without double-counting cache tokens.
+func anthropicUncachedInputTokens(u Usage) int {
+	uncached := u.PromptTokens - u.CachedTokens - u.CacheCreationTokens
+	if uncached < 0 {
+		return 0
+	}
+	return uncached
+}
+
 func anthropicUsageMap(u Usage) map[string]any {
 	m := map[string]any{
-		"input_tokens":  u.PromptTokens,
+		"input_tokens":  anthropicUncachedInputTokens(u),
 		"output_tokens": u.CompletionTokens,
 	}
 	if u.CachedTokens > 0 {
 		m["cache_read_input_tokens"] = u.CachedTokens
+	}
+	if u.CacheCreationTokens > 0 {
+		m["cache_creation_input_tokens"] = u.CacheCreationTokens
 	}
 	return m
 }
@@ -360,17 +512,18 @@ func (anthropicCodec) NewStreamEncoder(w Writer, model string, opts StreamOption
 }
 
 type anthropicStreamDecoder struct {
-	started      bool
-	finished     bool
-	failed       bool
-	id           string
-	model        string
-	inputTokens  int
-	outputTokens int
-	cachedTokens int
-	stopReason   string
-	blocks       map[int]string // block index -> tool call id for tool_use blocks
-	nextTool     int
+	started             bool
+	finished            bool
+	failed              bool
+	id                  string
+	model               string
+	inputTokens         int
+	outputTokens        int
+	cachedTokens        int
+	cacheCreationTokens int
+	stopReason          string
+	blocks              map[int]string // block index -> tool call id for tool_use blocks
+	nextTool            int
 }
 
 func (d *anthropicStreamDecoder) DecodeEvent(ev SSEEvent) ([]StreamEvent, error) {
@@ -396,11 +549,12 @@ func (d *anthropicStreamDecoder) DecodeEvent(ev SSEEvent) ([]StreamEvent, error)
 				d.inputTokens = intAt(u, "input_tokens")
 				d.outputTokens = intAt(u, "output_tokens")
 				d.cachedTokens = intAt(u, "cache_read_input_tokens")
+				d.cacheCreationTokens = intAt(u, "cache_creation_input_tokens")
 			}
 		}
 		if !d.started {
 			d.started = true
-			out = append(out, StreamEvent{Type: EventStart, ID: d.id, Model: d.model})
+			out = append(out, StreamEvent{Type: EventStart, ID: d.id, Model: d.model, Usage: usagePtr(d.usage())})
 		}
 	case "content_block_start":
 		idx := intAt(m, "index")
@@ -453,6 +607,12 @@ func (d *anthropicStreamDecoder) DecodeEvent(ev SSEEvent) ([]StreamEvent, error)
 			if v := intAt(u, "input_tokens"); v > 0 {
 				d.inputTokens = v
 			}
+			if v := intAt(u, "cache_read_input_tokens"); v > 0 {
+				d.cachedTokens = v
+			}
+			if v := intAt(u, "cache_creation_input_tokens"); v > 0 {
+				d.cacheCreationTokens = v
+			}
 		}
 		u := d.usage()
 		out = append(out, StreamEvent{Type: EventUsage, Usage: &u})
@@ -473,7 +633,12 @@ func (d *anthropicStreamDecoder) DecodeEvent(ev SSEEvent) ([]StreamEvent, error)
 }
 
 func (d *anthropicStreamDecoder) usage() Usage {
-	u := Usage{PromptTokens: d.inputTokens, CompletionTokens: d.outputTokens, CachedTokens: d.cachedTokens}
+	u := Usage{
+		PromptTokens:        d.inputTokens + d.cachedTokens + d.cacheCreationTokens,
+		CompletionTokens:    d.outputTokens,
+		CachedTokens:        d.cachedTokens,
+		CacheCreationTokens: d.cacheCreationTokens,
+	}
 	u.TotalTokens = u.PromptTokens + u.CompletionTokens
 	return u
 }
@@ -514,6 +679,16 @@ func (e *anthropicStreamEncoder) ensureStarted() error {
 		return nil
 	}
 	e.started = true
+	usageMap := map[string]any{
+		"input_tokens":  anthropicUncachedInputTokens(e.usage),
+		"output_tokens": 0,
+	}
+	if e.usage.CachedTokens > 0 {
+		usageMap["cache_read_input_tokens"] = e.usage.CachedTokens
+	}
+	if e.usage.CacheCreationTokens > 0 {
+		usageMap["cache_creation_input_tokens"] = e.usage.CacheCreationTokens
+	}
 	return e.write("message_start", map[string]any{
 		"message": map[string]any{
 			"id":            e.id,
@@ -523,10 +698,7 @@ func (e *anthropicStreamEncoder) ensureStarted() error {
 			"content":       []any{},
 			"stop_reason":   nil,
 			"stop_sequence": nil,
-			"usage": map[string]any{
-				"input_tokens":  e.usage.PromptTokens,
-				"output_tokens": 0,
-			},
+			"usage":         usageMap,
 		},
 	})
 }
@@ -566,6 +738,9 @@ func (e *anthropicStreamEncoder) WriteEvent(ev StreamEvent) error {
 		}
 		if ev.Model != "" && e.model == "" {
 			e.model = ev.Model
+		}
+		if ev.Usage != nil {
+			mergeUsage(&e.usage, *ev.Usage)
 		}
 		return e.ensureStarted()
 	case EventText:
@@ -638,15 +813,22 @@ func (e *anthropicStreamEncoder) WriteEvent(ev StreamEvent) error {
 		if err := e.closeBlock(); err != nil {
 			return err
 		}
+		deltaUsage := map[string]any{
+			"input_tokens":  anthropicUncachedInputTokens(e.usage),
+			"output_tokens": e.usage.CompletionTokens,
+		}
+		if e.usage.CachedTokens > 0 {
+			deltaUsage["cache_read_input_tokens"] = e.usage.CachedTokens
+		}
+		if e.usage.CacheCreationTokens > 0 {
+			deltaUsage["cache_creation_input_tokens"] = e.usage.CacheCreationTokens
+		}
 		if err := e.write("message_delta", map[string]any{
 			"delta": map[string]any{
 				"stop_reason":   MapCanonicalToAnthropicStop(ev.StopReason),
 				"stop_sequence": nil,
 			},
-			"usage": map[string]any{
-				"input_tokens":  e.usage.PromptTokens,
-				"output_tokens": e.usage.CompletionTokens,
-			},
+			"usage": deltaUsage,
 		}); err != nil {
 			return err
 		}

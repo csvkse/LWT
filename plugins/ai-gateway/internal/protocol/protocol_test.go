@@ -278,7 +278,7 @@ func TestOpenAIAnthropicResponseConversion(t *testing.T) {
 		t.Fatalf("anthropic content mismatch: %v", content)
 	}
 	usage := mapAt(out, "usage")
-	if intAt(usage, "input_tokens") != 11 || intAt(usage, "output_tokens") != 7 || intAt(usage, "cache_read_input_tokens") != 3 {
+	if intAt(usage, "input_tokens") != 8 || intAt(usage, "output_tokens") != 7 || intAt(usage, "cache_read_input_tokens") != 3 {
 		t.Fatalf("anthropic usage mismatch: %v", usage)
 	}
 
@@ -295,7 +295,7 @@ func TestOpenAIAnthropicResponseConversion(t *testing.T) {
 	if resp2.Text != "answer" || len(resp2.ToolCalls) != 1 || resp2.StopReason != "length" {
 		t.Fatalf("anthropic response decode mismatch: %+v", resp2)
 	}
-	if resp2.Usage.PromptTokens != 20 || resp2.Usage.CompletionTokens != 9 || resp2.Usage.TotalTokens != 29 || resp2.Usage.CachedTokens != 4 {
+	if resp2.Usage.PromptTokens != 24 || resp2.Usage.CompletionTokens != 9 || resp2.Usage.TotalTokens != 33 || resp2.Usage.CachedTokens != 4 {
 		t.Fatalf("anthropic usage mismatch: %+v", resp2.Usage)
 	}
 	encoded2, err := openaiCodec.EncodeResponse(resp2, "gpt-alias")
@@ -312,7 +312,7 @@ func TestOpenAIAnthropicResponseConversion(t *testing.T) {
 		t.Fatalf("openai message mismatch: %v", choiceMsg)
 	}
 	usage2 := mapAt(out2, "usage")
-	if intAt(usage2, "prompt_tokens") != 20 || intAt(usage2, "completion_tokens") != 9 || intAt(usage2, "total_tokens") != 29 {
+	if intAt(usage2, "prompt_tokens") != 24 || intAt(usage2, "completion_tokens") != 9 || intAt(usage2, "total_tokens") != 33 {
 		t.Fatalf("openai usage mismatch: %v", usage2)
 	}
 	if intAt(mapAt(usage2, "prompt_tokens_details"), "cached_tokens") != 4 {
@@ -489,7 +489,7 @@ func TestOpenAIAnthropicSSEConversion(t *testing.T) {
 	if finishReason != "tool_calls" || !doneSeen {
 		t.Fatalf("finish_reason=%q done=%v", finishReason, doneSeen)
 	}
-	if streamUsage == nil || intAt(streamUsage, "prompt_tokens") != 6 || intAt(streamUsage, "completion_tokens") != 3 || intAt(streamUsage, "total_tokens") != 9 || intAt(mapAt(streamUsage, "prompt_tokens_details"), "cached_tokens") != 2 {
+	if streamUsage == nil || intAt(streamUsage, "prompt_tokens") != 8 || intAt(streamUsage, "completion_tokens") != 3 || intAt(streamUsage, "total_tokens") != 11 || intAt(mapAt(streamUsage, "prompt_tokens_details"), "cached_tokens") != 2 {
 		t.Fatalf("openai streamed usage mismatch: %v", streamUsage)
 	}
 }
@@ -658,8 +658,385 @@ func TestGeminiConversion(t *testing.T) {
 	if stringAt(outRespA, "stop_reason") != "tool_use" || len(sliceAt(outRespA, "content")) != 2 {
 		t.Fatalf("anthropic response from gemini mismatch: %v", outRespA)
 	}
-	if intAt(mapAt(outRespA, "usage"), "input_tokens") != 4 || intAt(mapAt(outRespA, "usage"), "output_tokens") != 2 {
+	if intAt(mapAt(outRespA, "usage"), "input_tokens") != 3 || intAt(mapAt(outRespA, "usage"), "output_tokens") != 2 {
 		t.Fatalf("anthropic usage from gemini mismatch: %v", outRespA["usage"])
+	}
+}
+
+func TestAnthropicPromptCachingRoundTrip(t *testing.T) {
+	anthropicCodec, _ := CodecFor(ProtoAnthropic)
+
+	body := []byte(`{
+		"model":"claude-cache",
+		"max_tokens":256,
+		"system":[
+			{"type":"text","text":"stable prefix","cache_control":{"type":"ephemeral","ttl":"5m"}},
+			{"type":"text","text":"dynamic suffix"}
+		],
+		"messages":[
+			{"role":"user","content":[
+				{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}},
+				{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"},"cache_control":{"type":"ephemeral","ttl":"1h"}}
+			]},
+			{"role":"assistant","content":[
+				{"type":"tool_use","id":"toolu_1","name":"calc","input":{"x":1},"cache_control":{"type":"ephemeral"}}
+			]},
+			{"role":"user","content":[
+				{"type":"tool_result","tool_use_id":"toolu_1","content":"2","cache_control":{"type":"ephemeral"}}
+			]}
+		],
+		"tools":[
+			{"name":"calc","description":"calculator","input_schema":{"type":"object","properties":{"x":{"type":"integer"}}},"cache_control":{"type":"ephemeral","ttl":"5m"}}
+		]
+	}`)
+
+	req, err := anthropicCodec.DecodeRequest(body, "")
+	if err != nil {
+		t.Fatalf("anthropic DecodeRequest: %v", err)
+	}
+	if len(req.SystemBlocks) != 2 {
+		t.Fatalf("system blocks = %d, want 2", len(req.SystemBlocks))
+	}
+	if cc := req.SystemBlocks[0].CacheControl; stringAt(cc, "type") != "ephemeral" || stringAt(cc, "ttl") != "5m" {
+		t.Fatalf("system block cache_control mismatch: %v", cc)
+	}
+	if req.SystemBlocks[1].CacheControl != nil {
+		t.Fatalf("second system block unexpectedly has cache_control: %v", req.SystemBlocks[1].CacheControl)
+	}
+	if len(req.Messages) != 3 {
+		t.Fatalf("messages = %d, want 3", len(req.Messages))
+	}
+	if len(req.Messages[0].Parts) != 2 {
+		t.Fatalf("user parts = %d, want 2", len(req.Messages[0].Parts))
+	}
+	if cc := req.Messages[0].Parts[0].CacheControl; stringAt(cc, "type") != "ephemeral" {
+		t.Fatalf("user text part cache_control mismatch: %v", cc)
+	}
+	if req.Messages[0].Parts[1].Image == nil || stringAt(req.Messages[0].Parts[1].Image.CacheControl, "ttl") != "1h" {
+		t.Fatalf("image part cache_control mismatch: %+v", req.Messages[0].Parts[1].Image)
+	}
+	if len(req.Messages[1].Parts) != 1 || req.Messages[1].Parts[0].ToolCall == nil || stringAt(req.Messages[1].Parts[0].CacheControl, "type") != "ephemeral" {
+		t.Fatalf("tool_use part cache_control mismatch: %+v", req.Messages[1].Parts)
+	}
+	if len(req.Messages[2].Parts) != 1 || req.Messages[2].Parts[0].ToolResult == nil || stringAt(req.Messages[2].Parts[0].CacheControl, "type") != "ephemeral" {
+		t.Fatalf("tool_result part cache_control mismatch: %+v", req.Messages[2].Parts)
+	}
+	if len(req.Tools) != 1 || stringAt(req.Tools[0].CacheControl, "ttl") != "5m" {
+		t.Fatalf("tool cache_control mismatch: %+v", req.Tools)
+	}
+
+	encoded, err := anthropicCodec.EncodeRequest(req, "claude-cache-up", false)
+	if err != nil {
+		t.Fatalf("anthropic EncodeRequest: %v", err)
+	}
+	out := mustObj(t, encoded)
+
+	sysBlocks := sliceAt(out, "system")
+	if len(sysBlocks) != 2 {
+		t.Fatalf("encoded system blocks = %v", out["system"])
+	}
+	sb0 := sysBlocks[0].(map[string]any)
+	if stringAt(mapAt(sb0, "cache_control"), "type") != "ephemeral" || stringAt(mapAt(sb0, "cache_control"), "ttl") != "5m" {
+		t.Fatalf("encoded system cache_control mismatch: %v", sb0)
+	}
+	if _, exists := sysBlocks[1].(map[string]any)["cache_control"]; exists {
+		t.Fatalf("encoded second system block has unexpected cache_control: %v", sysBlocks[1])
+	}
+
+	msgs := sliceAt(out, "messages")
+	u0 := sliceAt(msgs[0].(map[string]any), "content")
+	if len(u0) != 2 || stringAt(mapAt(u0[0].(map[string]any), "cache_control"), "type") != "ephemeral" {
+		t.Fatalf("encoded user text cache_control mismatch: %v", u0)
+	}
+	if stringAt(mapAt(u0[1].(map[string]any), "cache_control"), "ttl") != "1h" {
+		t.Fatalf("encoded image cache_control mismatch: %v", u0[1])
+	}
+	a0 := sliceAt(msgs[1].(map[string]any), "content")
+	if stringAt(mapAt(a0[0].(map[string]any), "cache_control"), "type") != "ephemeral" {
+		t.Fatalf("encoded tool_use cache_control mismatch: %v", a0)
+	}
+	tr0 := sliceAt(msgs[2].(map[string]any), "content")
+	if stringAt(mapAt(tr0[0].(map[string]any), "cache_control"), "type") != "ephemeral" {
+		t.Fatalf("encoded tool_result cache_control mismatch: %v", tr0)
+	}
+	tools := sliceAt(out, "tools")
+	if stringAt(mapAt(tools[0].(map[string]any), "cache_control"), "ttl") != "5m" {
+		t.Fatalf("encoded tool cache_control mismatch: %v", tools[0])
+	}
+
+	roundTrip, err := anthropicCodec.DecodeRequest(encoded, "")
+	if err != nil {
+		t.Fatalf("anthropic DecodeRequest roundtrip: %v", err)
+	}
+	if len(roundTrip.SystemBlocks) != 2 || stringAt(roundTrip.SystemBlocks[0].CacheControl, "type") != "ephemeral" {
+		t.Fatalf("roundtrip system blocks mismatch: %+v", roundTrip.SystemBlocks)
+	}
+	if len(roundTrip.Messages[0].Parts) != 2 || stringAt(roundTrip.Messages[0].Parts[0].CacheControl, "type") != "ephemeral" {
+		t.Fatalf("roundtrip user parts mismatch: %+v", roundTrip.Messages[0].Parts)
+	}
+	if len(roundTrip.Tools) != 1 || stringAt(roundTrip.Tools[0].CacheControl, "ttl") != "5m" {
+		t.Fatalf("roundtrip tools mismatch: %+v", roundTrip.Tools)
+	}
+}
+
+func TestAnthropicPromptCachingUsage(t *testing.T) {
+	anthropicCodec, _ := CodecFor(ProtoAnthropic)
+
+	// Non-streaming decode + encode.
+	body := []byte(`{
+		"id":"msg_cache","type":"message","role":"assistant","model":"claude-cache",
+		"content":[{"type":"text","text":"ok"}],
+		"stop_reason":"end_turn",
+		"usage":{"input_tokens":12,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":40}
+	}`)
+	resp, err := anthropicCodec.DecodeResponse(body)
+	if err != nil {
+		t.Fatalf("anthropic DecodeResponse: %v", err)
+	}
+	if resp.Usage.CachedTokens != 100 || resp.Usage.CacheCreationTokens != 40 {
+		t.Fatalf("decoded cache usage mismatch: %+v", resp.Usage)
+	}
+	encoded, err := anthropicCodec.EncodeResponse(resp, "claude-cache")
+	if err != nil {
+		t.Fatalf("anthropic EncodeResponse: %v", err)
+	}
+	out := mustObj(t, encoded)
+	usage := mapAt(out, "usage")
+	if intAt(usage, "cache_read_input_tokens") != 100 || intAt(usage, "cache_creation_input_tokens") != 40 {
+		t.Fatalf("non-streaming encoded cache usage mismatch: %v", usage)
+	}
+
+	// Streaming decode: message_start + message_delta.
+	dec := anthropicCodec.NewStreamDecoder()
+	events, err := dec.DecodeEvent(SSEEvent{Event: "message_start", Data: `{"type":"message_start","message":{"id":"msg_s","model":"claude-cache","usage":{"input_tokens":12,"output_tokens":0,"cache_read_input_tokens":100,"cache_creation_input_tokens":40}}}`})
+	if err != nil {
+		t.Fatalf("message_start decode: %v", err)
+	}
+	if len(events) == 0 || events[0].Type != EventStart {
+		t.Fatalf("message_start events mismatch: %+v", events)
+	}
+	_, err = dec.DecodeEvent(SSEEvent{Event: "content_block_start", Data: `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`})
+	if err != nil {
+		t.Fatalf("content_block_start decode: %v", err)
+	}
+	_, err = dec.DecodeEvent(SSEEvent{Event: "content_block_delta", Data: `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`})
+	if err != nil {
+		t.Fatalf("content_block_delta decode: %v", err)
+	}
+	deltaEvents, err := dec.DecodeEvent(SSEEvent{Event: "message_delta", Data: `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`})
+	if err != nil {
+		t.Fatalf("message_delta decode: %v", err)
+	}
+	var streamedUsage *Usage
+	for _, ev := range deltaEvents {
+		if ev.Type == EventUsage && ev.Usage != nil {
+			streamedUsage = ev.Usage
+		}
+	}
+	if streamedUsage == nil || streamedUsage.CachedTokens != 100 || streamedUsage.CacheCreationTokens != 40 {
+		t.Fatalf("streaming decoded cache usage mismatch: %+v", streamedUsage)
+	}
+	doneEvents := dec.Finish()
+	if len(doneEvents) != 1 || doneEvents[0].Usage == nil || doneEvents[0].Usage.CacheCreationTokens != 40 {
+		t.Fatalf("streaming Finish usage mismatch: %+v", doneEvents)
+	}
+
+	// Streaming encode: message_start and message_delta carry both cache fields.
+	var buf bytes.Buffer
+	pen := anthropicCodec.NewStreamEncoder(&buf, "claude-cache", StreamOptions{IncludeUsage: true})
+	u := Usage{PromptTokens: 152, CompletionTokens: 5, TotalTokens: 157, CachedTokens: 100, CacheCreationTokens: 40}
+	for _, ev := range []StreamEvent{
+		{Type: EventStart, ID: "msg_s", Model: "claude-cache", Usage: &u},
+		{Type: EventText, Text: "ok"},
+		{Type: EventUsage, Usage: &u},
+		{Type: EventDone, ID: "msg_s", Model: "claude-cache", StopReason: "stop", Usage: &u},
+	} {
+		if err := pen.WriteEvent(ev); err != nil {
+			t.Fatalf("anthropic WriteEvent: %v", err)
+		}
+	}
+	if err := pen.Close(); err != nil {
+		t.Fatalf("anthropic Close: %v", err)
+	}
+	parser := &IncrementalParser{}
+	sseEvents := append(parser.Feed(buf.Bytes()), parser.Flush()...)
+	var msgStart, msgDelta map[string]any
+	for _, ev := range sseEvents {
+		obj := mustObj(t, []byte(ev.Data))
+		switch ev.Event {
+		case "message_start":
+			msgStart = obj
+		case "message_delta":
+			msgDelta = obj
+		}
+	}
+	if msgStart == nil {
+		t.Fatalf("missing message_start event")
+	}
+	startUsage := mapAt(mapAt(msgStart, "message"), "usage")
+	if intAt(startUsage, "input_tokens") != 12 || intAt(startUsage, "cache_read_input_tokens") != 100 || intAt(startUsage, "cache_creation_input_tokens") != 40 {
+		t.Fatalf("message_start cache usage mismatch: %v", startUsage)
+	}
+	if msgDelta == nil {
+		t.Fatalf("missing message_delta event")
+	}
+	deltaUsage := mapAt(msgDelta, "usage")
+	if intAt(deltaUsage, "input_tokens") != 12 || intAt(deltaUsage, "cache_read_input_tokens") != 100 || intAt(deltaUsage, "cache_creation_input_tokens") != 40 {
+		t.Fatalf("message_delta cache usage mismatch: %v", deltaUsage)
+	}
+}
+
+func TestAnthropicUsageDoesNotDoubleCountCachedTokens(t *testing.T) {
+	anthropicCodec, _ := CodecFor(ProtoAnthropic)
+	openaiCodec, _ := CodecFor(ProtoOpenAIChat)
+
+	// (a) OpenAI prompt_tokens=1000, cached_tokens=900 -> Anthropic input_tokens=100.
+	openaiBody := []byte(`{
+		"id":"chatcmpl-u","object":"chat.completion","model":"gpt-4",
+		"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+		"usage":{"prompt_tokens":1000,"completion_tokens":50,"total_tokens":1050,"prompt_tokens_details":{"cached_tokens":900}}
+	}`)
+	resp, err := openaiCodec.DecodeResponse(openaiBody)
+	if err != nil {
+		t.Fatalf("openai DecodeResponse: %v", err)
+	}
+	if resp.Usage.PromptTokens != 1000 || resp.Usage.CachedTokens != 900 {
+		t.Fatalf("canonical usage mismatch: %+v", resp.Usage)
+	}
+	encoded, err := anthropicCodec.EncodeResponse(resp, "claude")
+	if err != nil {
+		t.Fatalf("anthropic EncodeResponse: %v", err)
+	}
+	usage := mapAt(mustObj(t, encoded), "usage")
+	if intAt(usage, "input_tokens") != 100 || intAt(usage, "cache_read_input_tokens") != 900 || intAt(usage, "output_tokens") != 50 {
+		t.Fatalf("anthropic usage mismatch: %v", usage)
+	}
+
+	// Streaming OpenAI -> Anthropic also subtracts cached tokens.
+	openaiSSE := []SSEEvent{
+		{Data: `{"id":"chatcmpl-u","model":"gpt","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`},
+		{Data: `{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50,"total_tokens":1050,"prompt_tokens_details":{"cached_tokens":900}}}`},
+		{Data: `[DONE]`},
+	}
+	dec := openaiCodec.NewStreamDecoder()
+	var buf bytes.Buffer
+	enc := anthropicCodec.NewStreamEncoder(&buf, "claude", StreamOptions{IncludeUsage: true})
+	for _, ev := range openaiSSE {
+		events, err := dec.DecodeEvent(ev)
+		if err != nil {
+			t.Fatalf("openai DecodeEvent: %v", err)
+		}
+		for _, e := range events {
+			if err := enc.WriteEvent(e); err != nil {
+				t.Fatalf("anthropic WriteEvent: %v", err)
+			}
+		}
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatalf("anthropic Close: %v", err)
+	}
+	parser := &IncrementalParser{}
+	sseEvents := append(parser.Feed(buf.Bytes()), parser.Flush()...)
+	var startUsage, deltaUsage map[string]any
+	for _, ev := range sseEvents {
+		obj := mustObj(t, []byte(ev.Data))
+		switch ev.Event {
+		case "message_start":
+			startUsage = mapAt(mapAt(obj, "message"), "usage")
+		case "message_delta":
+			deltaUsage = mapAt(obj, "usage")
+		}
+	}
+	if startUsage == nil {
+		t.Fatalf("missing stream message_start usage")
+	}
+	if intAt(deltaUsage, "input_tokens") != 100 || intAt(deltaUsage, "cache_read_input_tokens") != 900 || intAt(deltaUsage, "output_tokens") != 50 {
+		t.Fatalf("stream message_delta usage mismatch: %v", deltaUsage)
+	}
+
+	// (b) Anthropic -> Anthropic round-trip preserves exact usage fields.
+	anthropicBody := []byte(`{
+		"id":"msg_rt","type":"message","role":"assistant","model":"claude",
+		"content":[{"type":"text","text":"ok"}],
+		"stop_reason":"end_turn",
+		"usage":{"input_tokens":12,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":40}
+	}`)
+	respA, err := anthropicCodec.DecodeResponse(anthropicBody)
+	if err != nil {
+		t.Fatalf("anthropic DecodeResponse: %v", err)
+	}
+	if respA.Usage.PromptTokens != 152 || respA.Usage.CachedTokens != 100 || respA.Usage.CacheCreationTokens != 40 {
+		t.Fatalf("anthropic canonical usage mismatch: %+v", respA.Usage)
+	}
+	encodedA, err := anthropicCodec.EncodeResponse(respA, "claude")
+	if err != nil {
+		t.Fatalf("anthropic EncodeResponse: %v", err)
+	}
+	usageA := mapAt(mustObj(t, encodedA), "usage")
+	if intAt(usageA, "input_tokens") != 12 || intAt(usageA, "cache_read_input_tokens") != 100 || intAt(usageA, "cache_creation_input_tokens") != 40 || intAt(usageA, "output_tokens") != 5 {
+		t.Fatalf("anthropic round-trip usage mismatch: %v", usageA)
+	}
+
+	// Streaming Anthropic -> Anthropic round-trip.
+	decA := anthropicCodec.NewStreamDecoder()
+	var bufA bytes.Buffer
+	encA := anthropicCodec.NewStreamEncoder(&bufA, "claude", StreamOptions{IncludeUsage: true})
+	anthropicEvents := []SSEEvent{
+		{Event: "message_start", Data: `{"type":"message_start","message":{"id":"msg_rt","model":"claude","usage":{"input_tokens":12,"output_tokens":0,"cache_read_input_tokens":100,"cache_creation_input_tokens":40}}}`},
+		{Event: "content_block_start", Data: `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`},
+		{Event: "content_block_delta", Data: `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`},
+		{Event: "content_block_stop", Data: `{"type":"content_block_stop","index":0}`},
+		{Event: "message_delta", Data: `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`},
+		{Event: "message_stop", Data: `{"type":"message_stop"}`},
+	}
+	for _, ev := range anthropicEvents {
+		events, err := decA.DecodeEvent(ev)
+		if err != nil {
+			t.Fatalf("anthropic DecodeEvent: %v", err)
+		}
+		for _, e := range events {
+			if err := encA.WriteEvent(e); err != nil {
+				t.Fatalf("anthropic WriteEvent: %v", err)
+			}
+		}
+	}
+	if err := encA.Close(); err != nil {
+		t.Fatalf("anthropic Close: %v", err)
+	}
+	parserA := &IncrementalParser{}
+	var streamStart, streamDelta map[string]any
+	for _, ev := range append(parserA.Feed(bufA.Bytes()), parserA.Flush()...) {
+		obj := mustObj(t, []byte(ev.Data))
+		switch ev.Event {
+		case "message_start":
+			streamStart = mapAt(mapAt(obj, "message"), "usage")
+		case "message_delta":
+			streamDelta = mapAt(obj, "usage")
+		}
+	}
+	if intAt(streamStart, "input_tokens") != 12 || intAt(streamStart, "cache_read_input_tokens") != 100 || intAt(streamStart, "cache_creation_input_tokens") != 40 {
+		t.Fatalf("anthropic stream round-trip message_start mismatch: %v", streamStart)
+	}
+	if intAt(streamDelta, "input_tokens") != 12 || intAt(streamDelta, "cache_read_input_tokens") != 100 || intAt(streamDelta, "cache_creation_input_tokens") != 40 || intAt(streamDelta, "output_tokens") != 5 {
+		t.Fatalf("anthropic stream round-trip message_delta mismatch: %v", streamDelta)
+	}
+
+	// Underflow clamp: cached tokens exceeding PromptTokens must not go negative.
+	clamped := anthropicUsageMap(Usage{PromptTokens: 50, CompletionTokens: 5, CachedTokens: 80})
+	if intAt(clamped, "input_tokens") != 0 {
+		t.Fatalf("clamped input_tokens = %v, want 0", clamped["input_tokens"])
+	}
+}
+
+func TestAnthropicPromptCachingMergeUsage(t *testing.T) {
+	var dst Usage
+	mergeUsage(&dst, Usage{PromptTokens: 10, CachedTokens: 4, CacheCreationTokens: 3})
+	if dst.CachedTokens != 4 || dst.CacheCreationTokens != 3 {
+		t.Fatalf("mergeUsage cache fields mismatch: %+v", dst)
+	}
+	mergeUsage(&dst, Usage{CachedTokens: 7, CacheCreationTokens: 5})
+	if dst.CachedTokens != 7 || dst.CacheCreationTokens != 5 {
+		t.Fatalf("mergeUsage cache overwrite mismatch: %+v", dst)
 	}
 }
 

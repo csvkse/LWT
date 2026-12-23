@@ -493,10 +493,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					ver = "2023-06-01"
 				}
 				upReq.Header.Set("anthropic-version", ver)
-				if sameProtocol {
-					if beta := r.Header.Get("anthropic-beta"); beta != "" {
-						upReq.Header.Set("anthropic-beta", beta)
-					}
+				if beta := strings.TrimSpace(r.Header.Get("anthropic-beta")); beta != "" {
+					upReq.Header.Set("anthropic-beta", beta)
 				}
 			}
 			if ch.UpstreamProtocol == protocol.ProtoOpenAIChat && sameProtocol {

@@ -48,21 +48,41 @@ func AsGatewayError(err error) *GatewayError {
 }
 
 type Image struct {
-	MediaType string
-	Data      string
+	MediaType    string
+	Data         string
+	CacheControl map[string]any
 }
 
 type ToolCall struct {
-	ID        string
-	Name      string
-	Arguments string
+	ID           string
+	Name         string
+	Arguments    string
+	CacheControl map[string]any
 }
 
 type ToolResult struct {
-	CallID  string
-	Name    string
-	Content string
-	IsError bool
+	CallID       string
+	Name         string
+	Content      string
+	IsError      bool
+	CacheControl map[string]any
+}
+
+// ContentPart preserves an ordered message content block and its prompt
+// caching marker for lossless Anthropic round-trips.
+type ContentPart struct {
+	Type         string
+	Text         string
+	Image        *Image
+	ToolCall     *ToolCall
+	ToolResult   *ToolResult
+	CacheControl map[string]any
+}
+
+// SystemBlock is a prompt block in the request system prompt.
+type SystemBlock struct {
+	Text         string
+	CacheControl map[string]any
 }
 
 type Message struct {
@@ -71,12 +91,14 @@ type Message struct {
 	Images      []Image
 	ToolCalls   []ToolCall
 	ToolResults []ToolResult
+	Parts       []ContentPart
 }
 
 type Tool struct {
-	Name        string
-	Description string
-	Parameters  json.RawMessage
+	Name         string
+	Description  string
+	Parameters   json.RawMessage
+	CacheControl map[string]any
 }
 
 type ToolChoice struct {
@@ -88,6 +110,7 @@ type ToolChoice struct {
 type Request struct {
 	Model        string
 	System       string
+	SystemBlocks []SystemBlock
 	Messages     []Message
 	Tools        []Tool
 	ToolChoice   *ToolChoice
@@ -99,12 +122,17 @@ type Request struct {
 	IncludeUsage bool
 }
 
+// Usage uses OpenAI-style prompt-token semantics: PromptTokens is the total
+// prompt token count, including CachedTokens (prompt cache reads) and
+// CacheCreationTokens (prompt cache writes). Protocols that report uncached
+// input separately (Anthropic) must normalize on decode and subtract on encode.
 type Usage struct {
-	PromptTokens     int `json:"promptTokens"`
-	CompletionTokens int `json:"completionTokens"`
-	TotalTokens      int `json:"totalTokens"`
-	CachedTokens     int `json:"cachedTokens,omitempty"`
-	ReasoningTokens  int `json:"reasoningTokens,omitempty"`
+	PromptTokens        int `json:"promptTokens"`
+	CompletionTokens    int `json:"completionTokens"`
+	TotalTokens         int `json:"totalTokens"`
+	CachedTokens        int `json:"cachedTokens,omitempty"`
+	CacheCreationTokens int `json:"cacheCreationTokens,omitempty"`
+	ReasoningTokens     int `json:"reasoningTokens,omitempty"`
 }
 
 type Response struct {
