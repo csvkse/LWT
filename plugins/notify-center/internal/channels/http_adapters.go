@@ -95,8 +95,13 @@ func (a *HTTPAdapter) Send(ctx context.Context, ch model.ChannelConfig, n model.
 func (a *HTTPAdapter) buildRequest(ctx context.Context, ch model.ChannelConfig, n model.Notification) (*http.Request, error) {
 	headers := make(http.Header)
 	headers.Set("Content-Type", "application/json; charset=utf-8")
-	if n.DedupeKey != "" {
-		headers.Set("Idempotency-Key", n.DedupeKey)
+	effectiveDedupeKey := strings.TrimSpace(n.DedupeKey)
+	if effectiveDedupeKey == "" {
+		effectiveDedupeKey = strings.TrimSpace(n.ID)
+	}
+	if effectiveDedupeKey != "" {
+		headers.Set("Idempotency-Key", effectiveDedupeKey)
+		n.DedupeKey = effectiveDedupeKey
 	}
 	if devID := strings.TrimSpace(n.OriginDeviceID); devID != "" {
 		headers.Set("X-Client-Device-Id", devID)

@@ -61,6 +61,10 @@ func (m *MQTTAdapter) Send(ctx context.Context, ch model.ChannelConfig, n model.
 	if topic == "" {
 		return 0, &DeliveryError{Retryable: false, Message: "MQTT 渠道缺少 publishTopic"}
 	}
+	effectiveDedupeKey := strings.TrimSpace(n.DedupeKey)
+	if effectiveDedupeKey == "" {
+		effectiveDedupeKey = strings.TrimSpace(n.ID)
+	}
 	payload, err := json.Marshal(map[string]any{
 		"id":             n.ID,
 		"source":         n.Source,
@@ -75,7 +79,7 @@ func (m *MQTTAdapter) Send(ctx context.Context, ch model.ChannelConfig, n model.
 		"e2eeScheme":     n.E2eeScheme,
 		"e2eeFormat":     n.E2eeFormat,
 		"e2eeKid":        n.E2eeKid,
-		"dedupeKey":      n.DedupeKey,
+		"dedupeKey":      effectiveDedupeKey,
 		"createdAtUtc":   n.CreatedAtUTC,
 	})
 	if err != nil {
