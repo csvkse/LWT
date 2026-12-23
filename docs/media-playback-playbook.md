@@ -1,6 +1,6 @@
 # 媒体播放故障排查与热更新工程指导经验书
 
-> 面向后续开发与运维 Agent。本文沉淀本轮媒体转码、诊断、热更新、浏览器验收与 10 项共性根因门禁（`6a97f748..675276ef`，基线 `2a10af5`）中的可复用方法。
+> 面向后续开发与运维 Agent。本文沉淀本轮媒体转码、诊断、热更新、浏览器验收与 12 项共性根因门禁（`6a97f748..675276ef`，基线 `2a10af5`，含取消自动切换流畅播放与小高度诊断面板防溢出增量）中的可复用方法。
 > 面向使用者的功能说明、格式策略与验收记录见 [`media-format-routing.md`](./media-format-routing.md)，两份文档不重复。
 > 凭据、票据、节点域名为敏感信息，本文示例统一使用占位符。
 
@@ -54,6 +54,8 @@
 | `stale=true` | WebHost 诊断 | 当前查询失败，展示创建时快照 | 恢复连接后再判断实时速度 |
 | 无 `fallbackReason` 但进度停滞 | Worker/输入 | 输入读取或网络阻塞（如 WebM 跳转读取告警） | 核对跳转宽限与输入错误分类（输入/网络错误不记冷却） |
 | AOT 启动崩溃或静默失败 | WebHost/插件契约 | 反射 JSON 或缺上下文 / manifest 占位符拼写错误 | 用静态门禁 `RT-NO-REFLECTION-JSON`、`RT-PLUGIN-MANIFEST-PLACEHOLDER` 拦截 |
+| 原画刚出问题就自动起 HLS 会话、硬件被无谓占用 | 前端触发策略 | `unsupported`/`mediaFailed` 或 `watch` 自动调用 `enterHlsMode()`，或历史配置 `autoFallbackOnStall=true` 复活 | 见 §2.5；门禁 `RT-HLS-MANUAL-ONLY` |
+| 矮屏/嵌入式播放器诊断浮层撑出画面、按钮被遮挡 | 前端 CSS 布局 | 诊断面板未用纵向 Flex + 相对父容器 `max-height`，文本区缺 `min-height: 0` | 见 §2.6；门禁 `RT-VP-DIAG-HEIGHT-GUARD` |
 
 ### 1.3 验证节奏
 
@@ -81,6 +83,7 @@
 - **会话重建前 teardown**：`enterHlsMode()` 中若存在 `prevSession`，先 `destroyHlsAttachment()` 并清空 `hlsSessionId`，再 `startHlsSession()`；用递增 `hlsEpoch` 丢弃过期响应（epoch 失配时 `stopHlsSession` 并 return，挂载前再校验一次）。
 - **跳转计时防残留**：`markSeekStart()` 先置 `hlsSeekMs = null` 再记时间；`exitHlsMode()` 复位 `hlsSeekStartedAt` 与 `hlsSeekMs` 并销毁附件；`onPaneProgressUp()` 中先 `markSeekStart()` 再 `enterHlsMode()`。
 - **切轨**：`setAudioIndex()` 按当前进度（`effectiveDisplayTime`）重建 HLS 会话；字幕独立于视频，跨片按时间偏移重算，跳转后移除过期字幕。
+- **仅手动触发**：`enterHlsMode()` 只能由用户点击「流畅播放 (HLS)」/切轨/卡顿横幅按钮/显式重载调用；移除 `unsupported`/`mediaFailed` 的自动调用与 `autoHlsTried`，`autoFallbackOnStall` 在默认值与 `normalizeMediaTranscodePrefs()` 中恒归一化为 `false`（保留字段兼容历史本地持久化）。
 
 ### 2.3 热更新产物路径核验
 
@@ -104,6 +107,13 @@
 - 验收需覆盖三路径：远端在线、远端不可用（触发本机兜底）、本机直放；同时验证切轨前后时间位置、字幕同步、关闭诊断后停止轮询、剪贴板脱敏、移动端滚动。
 - 诊断面板轮询：打开约每 2.5s 查询一次，关闭即停；复制按钮含扩展诊断并脱敏。
 
+### 2.5 小高度容器内浮层诊断面板约束
+
+- **症状**：矮屏或嵌入式播放器（如 480px 高容器）打开诊断面板后文字溢出浮层、盖住控制条或页面出现双滚动条。
+- **共性根因**：`max-height` 仅用 `vh` 不感知播放器自身高度；面板非 Flex 容器或子文本区未设 `min-height: 0`，Flex 子项默认 `min-height: auto` 拒绝收缩；无矮屏媒体查询。
+- **通用解法**：`.lwt-vp-diag-panel` 用 `display: flex; flex-direction: column; overflow: hidden` + `max-height: min(60vh, calc(100% - ...))`（相对父容器约束）；`.lwt-vp-diag-text` 用 `flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y`；补 `@media (max-height: 520px)` 收紧间距与上限。
+- **对比与复用**：与 Video.js / Plyr / Jellyfin Web 浮层控制面板的「容器内绝对定位 + 纵向 Flex + 文本区独立滚动 + 矮屏媒体查询」一致，复用现有 CSS 变量与 design-system 令牌，不引入 UI 库。
+
 ---
 
 ## 3. 通用脚本与命令模板
@@ -115,7 +125,7 @@
 | 脚本 | 职责 |
 |---|---|
 | `scripts/verify-media-playback.mjs` | 媒体播放总验证入口：依次运行 `check-remote-transcode-gates.mjs`、前端 `video-hls/media-diagnostics` 测试、`plugins/remote-transcode/tests`（`LWT_MEDIA_STRICT=1`） |
-| `scripts/check-remote-transcode-gates.mjs` | 10 项共性根因静态门禁（零依赖），可独立跑 |
+| `scripts/check-remote-transcode-gates.mjs` | 12 项共性根因静态门禁（零依赖，含 `RT-HLS-MANUAL-ONLY`、`RT-VP-DIAG-HEIGHT-GUARD`），可独立跑 |
 | `scripts/hot-update-bundle.mjs` | Dev/ProdForDev 免重建热更（`--target pfd70`，全量拷贝 wwwroot，`detachPlugins: true` 保活） |
 | `scripts/check-wwwroot-sync.mjs` | wwwroot 全量 SHA256 一致性校验（本地目录或 `--url`） |
 | `scripts/deploy-remote.ps1` / `scripts/accept-live.ps1` | 部署、插件热更新与声明式在线验收（用例见 `scripts/acceptance-cases.json`） |
@@ -201,6 +211,22 @@ docker exec <CONTAINER> ls -l /app/data/runtime/current/wwwroot /app/data/runtim
 - **通用解法**：路由体用 `HttpContext.Request.Body` 流式解析；仅使用源生成上下文/`JsonTypeInfo`；manifest 占位符白名单（`{STORAGE}`/`{id}`/`{port}`/`{stateDir}`/`{DATA_DIR}`/`{PLUGIN_DIR}`/`{RUN_DIR}`）；`GetRemoteConfigPublic()` 只回传 `hasToken` 不回传 token；Worker 读 `LWT_DATA_DIR`/`LWT_STORAGE_DIR` 的 `config.json`；失败原因码与诊断字段三层统一。
 - **门禁**：`RT-AOT-MINIMAL-BODY`、`RT-NO-REFLECTION-JSON`、`RT-PLUGIN-MANIFEST-PLACEHOLDER`、`RT-PLUGIN-CONFIG-CONTRACT`、`RT-MEDIA-DIAGNOSTIC-CONTRACT`；测试 `HLS-02`。
 - **基础设施/第三方对比**：使用 .NET 10 源生成 JSON（System.Text.Json）而非 Newtonsoft 反射以适配 AOT；配置脱敏遵循现有插件平台声明式 config 契约，未引入新库。业界 Jellyfin/Plex 使用内置转码与自适应码率，LWT 选择轻量 Worker + 本机兜底以保持授权/票据隔离与 Termux 兼容。
+
+### ⑦ 自动切换流畅播放导致硬件无谓消耗与静态门禁误报
+
+- **症状**：原画偶发加载慢或解码失败即自动拉起 HLS/转码会话，移动端/远程节点持续占满硬件；改代码后 `frontend-gate.cjs` 的 `FE-STORAGE` 门禁报错，实际只是注释里出现了 `localStorage` 字样。
+- **共性根因**：播放器错误态与 `watch` 自动调用 `enterHlsMode(0)`；旧偏好字段 `autoFallbackOnStall` 被历史配置读回 `true`；静态门禁对注释中的存储 API 关键字不做剥离。
+- **通用解法**：删除自动触发路径与 `autoHlsTried`，`enterHlsMode()` 仅保留用户手势入口；`DEFAULT_MEDIA_TRANSCODE_PREFS.autoFallbackOnStall=false` 且 `normalizeMediaTranscodePrefs()` 无条件归一化为 `false`（不读 `src.autoFallbackOnStall`），`SettingsMediaTab` 同步为 `false`；注释中避免直接书写 `localStorage` 字样。
+- **门禁**：`RT-HLS-MANUAL-ONLY`；测试 `tests/frontend/video-hls.test.mjs`。
+- **对比与复用**：与 Video.js / Plyr 手动清晰度切换、Jellyfin Web 由用户显式选择转码档位一致（不做自动降档兜底）；复用现有 `videoHlsClient` 手动入口与偏好存储，不引入自适应码率依赖。
+
+### ⑧ 小高度屏幕/嵌入式播放器诊断弹窗溢出
+
+- **症状**：矮屏或嵌入容器内打开诊断浮层，长文本撑出面板或与底部控件重叠。
+- **共性根因**：`max-height` 只看 `vh` 不看父容器；Flex 子项缺 `min-height: 0` 无法收缩；缺矮屏适配。
+- **通用解法**：面板纵向 Flex + `overflow: hidden` + `max-height: min(60vh, calc(100% - ...))`，文本区 `flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain`，并加 `@media (max-height: 520px)` 紧凑规则。
+- **门禁**：`RT-VP-DIAG-HEIGHT-GUARD`；测试 `tests/frontend/media-diagnostics.test.mjs`。
+- **对比与复用**：与主流播放器浮层/诊断面板的容器内约束 + Flex `min-height: 0` 方案一致，复用 design-system 令牌。
 
 ### 附：HLS 前端测试对应表（`tests/frontend/video-hls.test.mjs`）
 

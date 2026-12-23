@@ -2,7 +2,7 @@
 /**
  * 远程转码与插件平台共性根因静态门禁（零外部依赖）
  *
- * 覆盖 10 类共性根因（非单点补丁）：
+ * 覆盖 12 类共性根因（非单点补丁）：
  *   1. RT-AOT-MINIMAL-BODY            — 禁止 Minimal API 路由委托参数使用 [FromBody] JsonObject/JsonNode/JsonElement（防 AOT 启动期崩溃回滚）
  *   2. RT-PLUGIN-MANIFEST-PLACEHOLDER — 全仓扫描 plugins/<id>/plugin.json 占位符白名单（防 {STERAGE} 类拼写错误）
  *   3. RT-PLUGIN-CONFIG-CONTRACT      — 校验 worker.py 读取 LWT_DATA_DIR/LWT_STORAGE_DIR config.json，且后端公开配置接口绝不回传明文 token
@@ -13,6 +13,8 @@
  *   8. RT-HLS-START-POSITION          — HLS 客户端显式 startPosition:0 + liveSyncDurationCount/liveMaxLatencyDurationCount 约束，Worker 从请求起点切片
  *   9. RT-HLS-STATIC-ASSET-PATH       — HLS vendor 资源路径与 app base 一致，HotBundle 必须全量拷贝 wwwroot
  *  10. RT-MEDIA-DIAGNOSTIC-CONTRACT   — 远端转码失败原因与诊断字段在 Worker / WebHost / 前端之间保持完整契约
+ *  11. RT-HLS-MANUAL-ONLY            — 禁止未经用户手动触发自动启动 HLS/转码会话，autoFallbackOnStall 默认与归一化恒为 false
+ *  12. RT-VP-DIAG-HEIGHT-GUARD        — 播放器浮层诊断面板任意容器高度下不溢出（纵向 Flex + 相对父容器 max-height + 文本区滚动 + 矮屏适配）
  */
 
 import fs from 'node:fs';
@@ -615,6 +617,119 @@ function extractPythonFunction(source, name) {
     fail('RT-MEDIA-DIAGNOSTIC-CONTRACT', errs.join('; '));
   } else {
     pass('RT-MEDIA-DIAGNOSTIC-CONTRACT', '远端失败原因、Worker/WebHost 诊断字段解析与本机/远端/陈旧快照展示契约完整');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 11: RT-HLS-MANUAL-ONLY
+// ---------------------------------------------------------------------------
+{
+  const errs = [];
+  const pane = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/preview/VideoPlayerPane.js', errs);
+  const prefs = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/settings/mediaTranscodePrefs.js', errs);
+  const settings = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/settings/SettingsMediaTab.js', errs);
+
+  if (pane) {
+    if (/autoHlsTried/.test(pane)) {
+      errs.push('VideoPlayerPane.js 禁止出现 autoHlsTried 等自动触发 HLS 的标记');
+    }
+    // 每个 enterHlsMode( 调用必须位于用户手势/显式重载/切轨入口，禁止出现在 watch 回调中
+    const allowedBlocks = ['function reloadFromStall', 'function selectAudio'];
+    const allowedSpans = [];
+    for (const marker of allowedBlocks) {
+      const idx = pane.indexOf(marker);
+      if (idx >= 0) {
+        const blk = extractBlock(pane, marker);
+        if (blk) allowedSpans.push([idx, idx + pane.slice(idx).indexOf(blk) + blk.length]);
+      }
+    }
+    for (const m of pane.matchAll(/enterHlsMode\s*\(/g)) {
+      const idx = m.index;
+      const lineStart = pane.lastIndexOf('\n', idx) + 1;
+      const lineEnd = pane.indexOf('\n', idx);
+      const line = pane.slice(lineStart, lineEnd < 0 ? pane.length : lineEnd);
+      const inHandler = /@click\s*=|@change\s*=/.test(line);
+      const inAllowed = allowedSpans.some(([a, b]) => idx >= a && idx <= b);
+      if (!inHandler && !inAllowed) {
+        errs.push(`VideoPlayerPane.js:${pane.slice(0, idx).split(/\r?\n/).length} enterHlsMode() 仅允许由用户手动点击/显式入口触发`);
+      }
+    }
+    // 禁止在 watch 回调体内自动调用 enterHlsMode
+    for (const w of pane.matchAll(/\bwatch\s*\(/g)) {
+      const blk = extractBlock(pane, pane.slice(w.index).match(/^watch\s*\(/)[0]);
+      if (blk && /enterHlsMode\s*\(/.test(blk)) {
+        errs.push('VideoPlayerPane.js 的 watch 回调禁止自动调用 enterHlsMode()');
+      }
+    }
+    if (!/data-testid="video-hls-unsupported"[\s\S]*?enterHlsMode\s*\(\s*0\s*\)/.test(pane) && !/data-testid="video-hls-failed"[\s\S]*?enterHlsMode\s*\(\s*0\s*\)/.test(pane)) {
+      errs.push('VideoPlayerPane.js 必须保留手动「流畅播放 (HLS)」入口');
+    }
+  }
+
+  if (prefs) {
+    if (!/DEFAULT_MEDIA_TRANSCODE_PREFS[\s\S]*?autoFallbackOnStall\s*:\s*false\b/.test(prefs)) {
+      errs.push('mediaTranscodePrefs.js 中 autoFallbackOnStall 默认值必须为 false');
+    }
+    const norm = extractBlock(prefs, 'function normalizeMediaTranscodePrefs');
+    if (!norm) {
+      errs.push('未找到 normalizeMediaTranscodePrefs()');
+    } else {
+      if (!/const\s+autoFallbackOnStall\s*=\s*false\s*;/.test(norm)) {
+        errs.push('normalizeMediaTranscodePrefs() 必须将 autoFallbackOnStall 恒归一化为 false（兼容历史持久化配置）');
+      }
+      if (/src\.autoFallbackOnStall/.test(norm)) {
+        errs.push('normalizeMediaTranscodePrefs() 禁止读取历史 autoFallbackOnStall 恢复自动切换');
+      }
+    }
+  }
+
+  if (settings && /autoFallbackOnStall\s*:\s*true/.test(settings)) {
+    errs.push('SettingsMediaTab.js 禁止将 autoFallbackOnStall 设为 true');
+  }
+
+  if (errs.length > 0) {
+    fail('RT-HLS-MANUAL-ONLY', errs.join('; '));
+  } else {
+    pass('RT-HLS-MANUAL-ONLY', 'HLS/转码会话仅由用户手动触发（无 watch/unsupported 自动 enterHlsMode），autoFallbackOnStall 默认与归一化恒为 false，手动入口保留');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 12: RT-VP-DIAG-HEIGHT-GUARD
+// ---------------------------------------------------------------------------
+{
+  const errs = [];
+  const css = readText('src/LinuxWebTool.WebHost/wwwroot/app/design-system/video-player.css', errs);
+  if (css) {
+    const panel = extractBlock(css, /\.lwt-vp-diag-panel\s*\{/);
+    const text = extractBlock(css, /\.lwt-vp-diag-text\s*\{/);
+    if (!panel) {
+      errs.push('未找到 .lwt-vp-diag-panel 规则');
+    } else {
+      if (!/display\s*:\s*flex\b/.test(panel)) errs.push('.lwt-vp-diag-panel 必须 display: flex');
+      if (!/flex-direction\s*:\s*column\b/.test(panel)) errs.push('.lwt-vp-diag-panel 必须 flex-direction: column');
+      if (!/overflow\s*:\s*hidden\b/.test(panel)) errs.push('.lwt-vp-diag-panel 必须 overflow: hidden 防止内容溢出浮层');
+      const mh = panel.match(/max-height\s*:\s*([^;]+);/);
+      if (!mh) {
+        errs.push('.lwt-vp-diag-panel 必须声明 max-height');
+      } else if (!/100%/.test(mh[1])) {
+        errs.push(`.lwt-vp-diag-panel max-height 必须含相对父容器的 100% 约束（当前 ${mh[1].trim()}）`);
+      }
+    }
+    if (!text) {
+      errs.push('未找到 .lwt-vp-diag-text 规则');
+    } else {
+      if (!/min-height\s*:\s*0\b/.test(text)) errs.push('.lwt-vp-diag-text 必须 min-height: 0（Flex 子项才能收缩滚动）');
+      if (!/overflow-y\s*:\s*auto\b/.test(text)) errs.push('.lwt-vp-diag-text 必须 overflow-y: auto 内部滚动');
+    }
+    if (!/@media\s*\(\s*max-height\s*:\s*\d+px\s*\)\s*\{[\s\S]*?\.lwt-vp-diag-panel\s*\{[\s\S]*?max-height\s*:[^;]*100%/.test(css)) {
+      errs.push('缺少 @media (max-height: ...) 矮屏紧凑适配（含 .lwt-vp-diag-panel 相对 100% 的 max-height）');
+    }
+  }
+  if (errs.length > 0) {
+    fail('RT-VP-DIAG-HEIGHT-GUARD', errs.join('; '));
+  } else {
+    pass('RT-VP-DIAG-HEIGHT-GUARD', '诊断面板纵向 Flex + 相对父容器 max-height + overflow hidden，文本区 min-height:0 内部滚动，含矮屏 @media 适配');
   }
 }
 
