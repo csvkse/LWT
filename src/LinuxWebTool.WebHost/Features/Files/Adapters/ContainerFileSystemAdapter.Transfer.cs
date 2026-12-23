@@ -243,7 +243,7 @@ public sealed partial class ContainerFileSystemAdapter
 
         if (System.IO.File.Exists(normalized))
         {
-            return Results.File(normalized, "application/octet-stream", fileDownloadName: Name(normalized));
+            return Results.File(normalized, "application/octet-stream", fileDownloadName: Name(normalized), enableRangeProcessing: true);
         }
 
         if (!Directory.Exists(normalized))

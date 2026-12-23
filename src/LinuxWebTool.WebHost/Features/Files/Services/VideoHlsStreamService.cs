@@ -487,14 +487,20 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
     /// 为本地容器文件签发受限的短时 windowed 源票据，返回远程 Worker 可读取的源描述。
     /// 供实时 HLS 与后续离线转码队列复用；未配置远程转码或文件不存在时返回 null。
     /// </summary>
-    public async Task<RemoteTranscodeSource?> CreateRemoteSourceAsync(
+    public Task<RemoteTranscodeSource?> CreateRemoteSourceAsync(
         string physicalPath,
         int ttlSeconds = RemoteTicketTtlSeconds,
         CancellationToken ct = default)
+        => Task.FromResult(CreateRemoteSourceCore(physicalPath, ttlSeconds, skipFileExistsCheck: false));
+
+    private RemoteTranscodeSource? CreateRemoteSourceCore(
+        string physicalPath,
+        int ttlSeconds,
+        bool skipFileExistsCheck)
     {
         var cfg = GetRemoteConfigSnapshotInternal();
         if (!cfg.Enabled || cfg.WorkerBase.Length == 0 || cfg.Token.Length == 0 || cfg.SourceBase.Length == 0
-            || string.IsNullOrWhiteSpace(physicalPath) || !System.IO.File.Exists(physicalPath))
+            || string.IsNullOrWhiteSpace(physicalPath) || (!skipFileExistsCheck && !System.IO.File.Exists(physicalPath)))
         {
             return null;
         }
@@ -521,8 +527,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             scopeKey: physicalPath,
             windowed: true,
             ttlSeconds: Math.Clamp(ttlSeconds, 10, RemoteTicketTtlSeconds));
-        var sourceUrl = $"{cfg.SourceBase}/api/Files/Download?path={Uri.EscapeDataString(physicalPath)}&target=container&ticket={Uri.EscapeDataString(issued.Ticket)}";
-        await Task.CompletedTask;
+        var sourceUrl = $"{cfg.SourceBase}/api/Files/Download?path={Uri.EscapeDataString(physicalPath)}&target=container&inline=true&ticket={Uri.EscapeDataString(issued.Ticket)}";
         return new RemoteTranscodeSource(sourceUrl, cfg.WorkerBase, cfg.Token, issued.ExpiresAtUtc);
     }
 
@@ -1408,7 +1413,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         try
         {
             var sourceStartedMs = trace.ElapsedMs;
-            var source = await CreateRemoteSourceAsync(physicalPath, RemoteTicketTtlSeconds, ct);
+            var source = CreateRemoteSourceCore(physicalPath, RemoteTicketTtlSeconds, skipFileExistsCheck: true);
             trace.SourceMs = Math.Max(0, trace.ElapsedMs - sourceStartedMs);
             if (source is null) { reason = "source_unavailable"; return (null, reason, last); }
 
