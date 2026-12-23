@@ -243,6 +243,12 @@ func scanStagedContent(ctx context.Context, client *gitx.Client, paths []string)
 	findings := make([]guard.Finding, 0)
 	for _, rel := range paths {
 		if reason, denied := guard.DenyReason(rel); denied {
+			if filepath.ToSlash(rel) == guard.AuthPromptPath {
+				if raw, err := client.ShowStaged(ctx, rel); err == nil {
+					findings = append(findings, guard.ScanAuthPrompt(raw)...)
+					continue
+				}
+			}
 			findings = append(findings, guard.Finding{Rule: "dangerous-file", Path: rel, Masked: reason})
 			continue
 		}

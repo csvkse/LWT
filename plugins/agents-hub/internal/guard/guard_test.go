@@ -82,3 +82,36 @@ func TestScanSkipsVcsAndVendoredTrees(t *testing.T) {
 		t.Fatalf("scanner walked skipped trees: %+v", findings)
 	}
 }
+
+func TestAuthPromptGuard(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, AuthPromptPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	prefix := `{"category":"audit","id":"audit/auth","schemaVersion":1,"sha256":"` + strings.Repeat("a", 64) + `"`
+	for _, tc := range []struct{ body, rule string }{
+		{prefix + "}", ""},
+		{prefix + `,"tokens":{}}`, "dangerous-file"},
+		{prefix + `,"summary":"sk-` + strings.Repeat("x", 40) + `"}`, "openai-key"},
+		{prefix + "}{}", "dangerous-file"},
+		{`{"OPENAI_API_KEY":"example"}`, "dangerous-file"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		full, err := Scan(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending, err := ScanPaths(root, []string{AuthPromptPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, got := range [][]Finding{full, pending, ScanAuthPrompt([]byte(tc.body))} {
+			if tc.rule == "" && len(got) != 0 || tc.rule != "" && (len(got) != 1 || got[0].Rule != tc.rule) {
+				t.Fatalf("want %q got %+v", tc.rule, got)
+			}
+		}
+	}
+}

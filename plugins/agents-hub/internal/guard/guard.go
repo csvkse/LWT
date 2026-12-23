@@ -9,6 +9,7 @@ package guard
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -64,7 +65,7 @@ var scanExtensions = map[string]bool{
 }
 
 // Scan walks root and returns findings. Files named in DenyNames are reported
-// with the `dangerous-file` rule; their contents are not read.
+// with the `dangerous-file` rule; only the prompt metadata candidate is inspected.
 func Scan(root string) ([]Finding, error) {
 	findings := make([]Finding, 0)
 	seen := map[string]struct{}{}
@@ -94,8 +95,8 @@ func Scan(root string) ([]Finding, error) {
 		if relErr != nil {
 			rel = path
 		}
-		if reason, denied := DenyNames[d.Name()]; denied {
-			add(Finding{Rule: "dangerous-file", Path: rel, Line: 0, Masked: reason})
+		if reason, denied := DenyReason(rel); denied {
+			scanDeniedFile(path, rel, reason, add)
 			return nil
 		}
 		if !scanExtensions[strings.ToLower(filepath.Ext(d.Name()))] {
@@ -167,7 +168,7 @@ func ScanPaths(root string, relPaths []string) ([]Finding, error) {
 		}
 		slashRel := filepath.ToSlash(cleaned)
 		if reason, denied := DenyReason(cleaned); denied {
-			add(Finding{Rule: "dangerous-file", Path: slashRel, Line: 0, Masked: reason})
+			scanDeniedFile(filepath.Join(root, cleaned), slashRel, reason, add)
 			continue
 		}
 		if !scanExtensions[strings.ToLower(filepath.Ext(cleaned))] {
@@ -193,4 +194,38 @@ func ScanText(name string, raw []byte) []Finding {
 	findings := make([]Finding, 0)
 	scanContent(name, raw, func(f Finding) { findings = append(findings, f) })
 	return findings
+}
+
+// AuthPromptPath is the versioned prompt sidecar, not a general auth.json exemption.
+const AuthPromptPath = ".agent-skills-data/shared/prompts/audit/auth.json"
+
+func scanDeniedFile(path, rel, reason string, add func(Finding)) {
+	if filepath.ToSlash(rel) == AuthPromptPath {
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() <= MaxBytes {
+			if raw, err := os.ReadFile(path); err == nil {
+				for _, f := range ScanAuthPrompt(raw) {
+					add(f)
+				}
+				return
+			}
+		}
+	}
+	add(Finding{Rule: "dangerous-file", Path: rel, Masked: reason})
+}
+
+var promptDigest = regexp.MustCompile("^[a-f0-9]{64}$")
+
+// ScanAuthPrompt checks the supplied blob independently of the working tree.
+func ScanAuthPrompt(raw []byte) []Finding {
+	var meta struct {
+		Category, ID, Description, Summary, Title, Updated, Version, SHA256 string
+		SchemaVersion, Priority                                             int
+		ConflictsWith, Keywords, Requires, Tags, TaskTypes, Variables       []string
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if len(raw) > MaxBytes || !json.Valid(raw) || dec.Decode(&meta) != nil || meta.Category != "audit" || meta.ID != "audit/auth" || meta.SchemaVersion != 1 || !promptDigest.MatchString(meta.SHA256) {
+		return []Finding{{Rule: "dangerous-file", Path: AuthPromptPath, Masked: DenyNames["auth.json"]}}
+	}
+	return ScanText(AuthPromptPath, raw)
 }
