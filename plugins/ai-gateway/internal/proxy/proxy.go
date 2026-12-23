@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1012,7 +1013,7 @@ func (p *Proxy) proxyNonStream(w http.ResponseWriter, resp *http.Response, ls *l
 		// Optional usage observation for logs only; body bytes are untouched.
 		if c, ok := protocol.CodecFor(ingressProto); ok {
 			if r, err := c.DecodeResponse(body); err == nil {
-				setUsage(&ls.entry, r.Usage)
+				recordNonStreamUsage(&ls.entry, upstreamProto, body, r)
 			}
 		}
 		return
@@ -1028,7 +1029,7 @@ func (p *Proxy) proxyNonStream(w http.ResponseWriter, resp *http.Response, ls *l
 		p.writeError(w, ls, protocol.NewError(http.StatusBadGateway, "upstream_error", "failed to encode response"))
 		return
 	}
-	setUsage(&ls.entry, decoded.Usage)
+	recordNonStreamUsage(&ls.entry, upstreamProto, body, decoded)
 	ls.entry.HTTPStatus = http.StatusOK
 	p.writeJSON(w, ls, http.StatusOK, out)
 }
@@ -1051,10 +1052,10 @@ func (p *Proxy) proxyStream(w http.ResponseWriter, r *http.Request, resp *http.R
 
 	buf := make([]byte, 32*1024)
 	firstChunk := true
+	var usageObs streamUsageObserver
+	defer usageObs.apply(&ls.entry)
 	if same {
 		var sseParser protocol.IncrementalParser
-		var usageObs streamUsageObserver
-		defer usageObs.apply(&ls.entry)
 		for {
 			n, rerr := resp.Body.Read(buf)
 			if n > 0 {
@@ -1101,8 +1102,11 @@ func (p *Proxy) proxyStream(w http.ResponseWriter, r *http.Request, resp *http.R
 	encoder := ingressCodec.NewStreamEncoder(&byteCounter, ingressModel, protocol.StreamOptions{IncludeUsage: includeUsage})
 	reader := protocol.NewReader(resp.Body)
 	emit := func(ev protocol.StreamEvent) bool {
-		if ev.Type == protocol.EventUsage && ev.Usage != nil {
-			setUsage(&ls.entry, *ev.Usage)
+		if ev.Usage != nil && (ev.Type == protocol.EventUsage || ev.Type == protocol.EventDone || ev.Type == protocol.EventStart) {
+			usageObs.observeCanonical(*ev.Usage)
+		}
+		if (ev.Type == protocol.EventStart || ev.Type == protocol.EventDone) && ev.ID != "" {
+			setResponseID(&ls.entry, ev.ID)
 		}
 		if ev.Type == protocol.EventError {
 			ls.entry.ErrorCode = "stream_error"
@@ -1140,6 +1144,7 @@ func (p *Proxy) proxyStream(w http.ResponseWriter, r *http.Request, resp *http.R
 			flush()
 			return
 		}
+		usageObs.observe(upstreamProto, sseEv)
 		events, derr := decoder.DecodeEvent(sseEv)
 		if derr != nil {
 			ls.entry.ErrorCode = "stream_error"
@@ -1165,10 +1170,40 @@ func (p *Proxy) proxyStream(w http.ResponseWriter, r *http.Request, resp *http.R
 	}
 }
 
+const (
+	usageSourceUpstream = "upstream"
+	usageSourceMissing  = "missing"
+)
+
+// hashResponseID is the gateway/AO correlation contract for request-level
+// usage observability: an upstream response/message id is never written to
+// logs verbatim; instead logs keep the first 16 lowercase hex characters of
+// SHA-256 over its UTF-8 bytes. This matches AO's sha256(...)[:16] correlation
+// mode and keeps model request -> message id correlation safe.
+func hashResponseID(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+func setResponseID(e *store.LogEntry, raw string) {
+	if id := hashResponseID(raw); id != "" {
+		e.ResponseID = id
+	}
+}
+
 type streamUsageObserver struct {
-	prompt     int
-	completion int
-	total      int
+	responseID     string
+	seen           bool
+	prompt         int
+	completion     int
+	total          int
+	cacheRead      int
+	cacheCreation  int
+	reasoning      int
+	anthropicInput int
 }
 
 func objMap(v any) map[string]any {
@@ -1198,18 +1233,135 @@ func objString(v any) string {
 	return s
 }
 
-func (o *streamUsageObserver) setUsageValues(prompt, completion, total int) {
-	if prompt > 0 {
-		o.prompt = prompt
+func (o *streamUsageObserver) observeID(proto string, obj map[string]any) {
+	raw := ""
+	switch proto {
+	case protocol.ProtoOpenAIChat:
+		raw = objString(obj["id"])
+	case protocol.ProtoOpenAIResponses:
+		if r := objMap(obj["response"]); r != nil {
+			raw = objString(r["id"])
+		}
+		if raw == "" {
+			raw = objString(obj["response_id"])
+		}
+	case protocol.ProtoAnthropic:
+		if msg := objMap(obj["message"]); msg != nil {
+			raw = objString(msg["id"])
+		}
+		if raw == "" {
+			raw = objString(obj["id"])
+		}
+	case protocol.ProtoGemini:
+		raw = objString(obj["responseId"])
 	}
-	if completion > 0 {
-		o.completion = completion
+	if raw != "" {
+		o.responseID = hashResponseID(raw)
 	}
-	if total > 0 {
-		o.total = total
+}
+
+func (o *streamUsageObserver) observeOpenAIUsage(u map[string]any) {
+	o.seen = true
+	if v := objInt(u["prompt_tokens"]); v > 0 {
+		o.prompt = v
+	}
+	if v := objInt(u["completion_tokens"]); v > 0 {
+		o.completion = v
+	}
+	if v := objInt(u["total_tokens"]); v > 0 {
+		o.total = v
+	}
+	if d := objMap(u["prompt_tokens_details"]); d != nil {
+		if v := objInt(d["cached_tokens"]); v > 0 {
+			o.cacheRead = v
+		}
+		if v := objInt(d["cache_creation_tokens"]); v > 0 {
+			o.cacheCreation = v
+		}
+	}
+	if v := objInt(u["cache_read_input_tokens"]); v > 0 {
+		o.cacheRead = v
+	}
+	if v := objInt(u["cache_creation_input_tokens"]); v > 0 {
+		o.cacheCreation = v
 	}
 	if o.total < o.prompt+o.completion {
 		o.total = o.prompt + o.completion
+	}
+}
+
+func (o *streamUsageObserver) observeResponsesUsage(u map[string]any) {
+	o.seen = true
+	if v := objInt(u["input_tokens"]); v > 0 {
+		o.prompt = v
+	}
+	if v := objInt(u["output_tokens"]); v > 0 {
+		o.completion = v
+	}
+	if v := objInt(u["total_tokens"]); v > 0 {
+		o.total = v
+	}
+	if d := objMap(u["input_tokens_details"]); d != nil {
+		if v := objInt(d["cached_tokens"]); v > 0 {
+			o.cacheRead = v
+		}
+		if v := objInt(d["cache_creation_tokens"]); v > 0 {
+			o.cacheCreation = v
+		}
+	}
+	if d := objMap(u["output_tokens_details"]); d != nil {
+		if v := objInt(d["reasoning_tokens"]); v > 0 {
+			o.reasoning = v
+		}
+	}
+	if o.total < o.prompt+o.completion {
+		o.total = o.prompt + o.completion
+	}
+}
+
+func (o *streamUsageObserver) observeAnthropicUsage(u map[string]any) {
+	o.seen = true
+	if v := objInt(u["input_tokens"]); v > 0 {
+		o.anthropicInput = v
+	}
+	if v := objInt(u["output_tokens"]); v > 0 {
+		o.completion = v
+	}
+	if v := objInt(u["cache_read_input_tokens"]); v > 0 {
+		o.cacheRead = v
+	}
+	if v := objInt(u["cache_creation_input_tokens"]); v > 0 {
+		o.cacheCreation = v
+	}
+	// Anthropic input_tokens excludes cache reads/writes; canonical prompt
+	// semantics include them so logs reconcile with the Anthropic result usage.
+	o.prompt = o.anthropicInput + o.cacheRead + o.cacheCreation
+	o.total = o.prompt + o.completion
+}
+
+func (o *streamUsageObserver) observeGeminiUsage(u map[string]any) {
+	o.seen = true
+	if v := objInt(u["promptTokenCount"]); v > 0 {
+		o.prompt = v
+	}
+	if v := objInt(u["candidatesTokenCount"]); v > 0 {
+		o.completion = v
+	}
+	if v := objInt(u["totalTokenCount"]); v > 0 {
+		o.total = v
+	}
+	if v := objInt(u["cachedContentTokenCount"]); v > 0 {
+		o.cacheRead = v
+	}
+	if v := objInt(u["thoughtsTokenCount"]); v > 0 {
+		o.reasoning = v
+	}
+	minTotal := o.prompt + o.completion
+	if o.total == 0 && o.reasoning > 0 {
+		minTotal += o.reasoning
+	}
+	if o.total < minTotal {
+		o.total = minTotal
 	}
 }
 
@@ -1222,19 +1374,20 @@ func (o *streamUsageObserver) observe(proto string, ev protocol.SSEEvent) {
 	if err != nil {
 		return
 	}
+	o.observeID(proto, obj)
 	switch proto {
 	case protocol.ProtoOpenAIChat:
 		if u := objMap(obj["usage"]); u != nil {
-			o.setUsageValues(objInt(u["prompt_tokens"]), objInt(u["completion_tokens"]), objInt(u["total_tokens"]))
+			o.observeOpenAIUsage(u)
 		}
 	case protocol.ProtoOpenAIResponses:
 		if respObj := objMap(obj["response"]); respObj != nil {
 			if u := objMap(respObj["usage"]); u != nil {
-				o.setUsageValues(objInt(u["input_tokens"]), objInt(u["output_tokens"]), objInt(u["total_tokens"]))
+				o.observeResponsesUsage(u)
 			}
 		}
 		if u := objMap(obj["usage"]); u != nil {
-			o.setUsageValues(objInt(u["input_tokens"]), objInt(u["output_tokens"]), objInt(u["total_tokens"]))
+			o.observeResponsesUsage(u)
 		}
 	case protocol.ProtoAnthropic:
 		typ := objString(obj["type"])
@@ -1245,28 +1398,113 @@ func (o *streamUsageObserver) observe(proto string, ev protocol.SSEEvent) {
 		case "message_start":
 			if msg := objMap(obj["message"]); msg != nil {
 				if u := objMap(msg["usage"]); u != nil {
-					o.setUsageValues(objInt(u["input_tokens"]), objInt(u["output_tokens"]), 0)
+					o.observeAnthropicUsage(u)
 				}
 			}
 		case "message_delta":
 			if u := objMap(obj["usage"]); u != nil {
-				prompt := objInt(u["input_tokens"])
-				completion := objInt(u["output_tokens"])
-				o.setUsageValues(prompt, completion, 0)
+				o.observeAnthropicUsage(u)
 			}
 		}
 	case protocol.ProtoGemini:
 		if u := objMap(obj["usageMetadata"]); u != nil {
-			o.setUsageValues(objInt(u["promptTokenCount"]), objInt(u["candidatesTokenCount"]), objInt(u["totalTokenCount"]))
+			o.observeGeminiUsage(u)
 		}
 	}
 }
 
-func (o *streamUsageObserver) apply(e *store.LogEntry) {
-	if o.prompt == 0 && o.completion == 0 && o.total == 0 {
+// observeCanonical supplements raw SSE observation for streams decoded through
+// the cross-protocol path. Callers only pass non-nil usage (all-zero carriers
+// are omitted by usagePtr), so this never turns a missing usage frame into an
+// upstream-reported usage source.
+func (o *streamUsageObserver) observeCanonical(u protocol.Usage) {
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 &&
+		u.CachedTokens == 0 && u.CacheCreationTokens == 0 && u.ReasoningTokens == 0 {
 		return
 	}
-	setUsage(e, protocol.Usage{PromptTokens: o.prompt, CompletionTokens: o.completion, TotalTokens: o.total})
+	o.seen = true
+	if u.PromptTokens > 0 {
+		o.prompt = u.PromptTokens
+	}
+	if u.CompletionTokens > 0 {
+		o.completion = u.CompletionTokens
+	}
+	if u.TotalTokens > 0 {
+		o.total = u.TotalTokens
+	}
+	if u.CachedTokens > 0 {
+		o.cacheRead = u.CachedTokens
+	}
+	if u.CacheCreationTokens > 0 {
+		o.cacheCreation = u.CacheCreationTokens
+	}
+	if u.ReasoningTokens > 0 {
+		o.reasoning = u.ReasoningTokens
+	}
+	if o.total < o.prompt+o.completion {
+		o.total = o.prompt + o.completion
+	}
+}
+
+func (o *streamUsageObserver) usage() protocol.Usage {
+	total := o.total
+	if total == 0 {
+		total = o.prompt + o.completion
+	}
+	return protocol.Usage{
+		PromptTokens:        o.prompt,
+		CompletionTokens:    o.completion,
+		TotalTokens:         total,
+		CachedTokens:        o.cacheRead,
+		CacheCreationTokens: o.cacheCreation,
+		ReasoningTokens:     o.reasoning,
+	}
+}
+
+func (o *streamUsageObserver) apply(e *store.LogEntry) {
+	if o.responseID != "" {
+		e.ResponseID = o.responseID
+	}
+	if !o.seen {
+		if e.UsageSource == "" {
+			e.UsageSource = usageSourceMissing
+		}
+		return
+	}
+	e.UsageSource = usageSourceUpstream
+	setUsage(e, o.usage())
+}
+
+func recordNonStreamUsage(e *store.LogEntry, upstreamProto string, body []byte, resp *protocol.Response) {
+	if resp == nil {
+		return
+	}
+	setResponseID(e, resp.ID)
+	if rawUsagePresent(upstreamProto, body) || usageNonZero(resp.Usage) {
+		e.UsageSource = usageSourceUpstream
+		setUsage(e, resp.Usage)
+		return
+	}
+	e.UsageSource = usageSourceMissing
+}
+
+func usageNonZero(u protocol.Usage) bool {
+	return u.PromptTokens != 0 || u.CompletionTokens != 0 || u.TotalTokens != 0 ||
+		u.CachedTokens != 0 || u.CacheCreationTokens != 0 || u.ReasoningTokens != 0
+}
+
+func rawUsagePresent(proto string, body []byte) bool {
+	obj, err := protocol.JSONObject(body)
+	if err != nil {
+		return false
+	}
+	switch proto {
+	case protocol.ProtoGemini:
+		return objMap(obj["usageMetadata"]) != nil
+	case protocol.ProtoOpenAIChat, protocol.ProtoOpenAIResponses, protocol.ProtoAnthropic:
+		return objMap(obj["usage"]) != nil
+	}
+	return false
 }
 
 type countingWriter struct {
@@ -1338,9 +1576,17 @@ func setUsage(e *store.LogEntry, u protocol.Usage) {
 	if u.CompletionTokens > 0 {
 		e.CompletionTokens = u.CompletionTokens
 	}
-	e.TotalTokens = u.TotalTokens
-	if e.TotalTokens == 0 {
-		e.TotalTokens = e.PromptTokens + e.CompletionTokens
+	if u.TotalTokens > 0 {
+		e.TotalTokens = u.TotalTokens
+	}
+	if u.CachedTokens > 0 {
+		e.CacheRead = u.CachedTokens
+	}
+	if u.CacheCreationTokens > 0 {
+		e.CacheCreation = u.CacheCreationTokens
+	}
+	if sum := e.PromptTokens + e.CompletionTokens; e.TotalTokens < sum {
+		e.TotalTokens = sum
 	}
 }
 

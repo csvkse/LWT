@@ -94,8 +94,14 @@ type LogEntry struct {
 	PromptTokens     int    `json:"promptTokens"`
 	CompletionTokens int    `json:"completionTokens"`
 	TotalTokens      int    `json:"totalTokens"`
-	ClientCancelled  bool   `json:"clientCancelled"`
-	CreatedAt        string `json:"createdAt"`
+	// Optional request-level usage observability fields. They are omitted for
+	// old/error logs and for zero values so existing ring entries stay replayable.
+	ResponseID      string `json:"responseId,omitempty"`
+	CacheRead       int    `json:"cacheRead,omitempty"`
+	CacheCreation   int    `json:"cacheCreation,omitempty"`
+	UsageSource     string `json:"usageSource,omitempty"`
+	ClientCancelled bool   `json:"clientCancelled"`
+	CreatedAt       string `json:"createdAt"`
 }
 
 type AuditEntry struct {
