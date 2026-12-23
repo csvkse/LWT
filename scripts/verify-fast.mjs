@@ -100,6 +100,7 @@ if (!goOnly) {
   ]);
 
   runStep('[6/7] Plugin Security & Quality Gate', process.execPath, [path.join(REPO_ROOT, 'scripts', 'check-plugin-security-gates.mjs')]);
+  runStep('[6/7] Notify Center Root-Cause Gate', process.execPath, [path.join(REPO_ROOT, 'scripts', 'check-notify-center-gates.mjs')]);
 
   const pluginRuntimeTests = listFiles(path.join(REPO_ROOT, 'plugins', '_runtime', 'tests'), '.test.cjs');
   if (pluginRuntimeTests.length > 0) {

@@ -262,18 +262,30 @@ func (d *Dispatcher) Notify(req model.NotifyRequest, source string, wait bool) (
 	return d.NotifyWithOrigin(req, source, wait, "", req.OriginDeviceID)
 }
 
+func normalizeSeverity(raw string) string {
+	severity := strings.ToLower(strings.TrimSpace(raw))
+	if severity == "" || !model.IsValidSeverity(severity) {
+		return model.SeverityInfo
+	}
+	return severity
+}
+
 func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wait bool, originConnID, originDeviceID string) (model.NotifyResponse, error) {
 	title := strings.TrimSpace(req.Title)
 	body := req.Body
 	if title == "" {
 		title = "LWT 通知"
 	}
-	severity := strings.ToLower(strings.TrimSpace(req.Severity))
-	if severity == "" {
-		severity = model.SeverityInfo
+	severity := normalizeSeverity(req.Severity)
+	notifType, typeWarn := model.NormalizeType(req.Type)
+	tags, tagWarnings := model.NormalizeTags(req.Tags)
+	warnings := make([]string, 0, len(tagWarnings)+1)
+	if typeWarn != "" {
+		warnings = append(warnings, typeWarn)
 	}
-	if !model.IsValidSeverity(severity) {
-		severity = model.SeverityInfo
+	warnings = append(warnings, tagWarnings...)
+	if len(warnings) == 0 {
+		warnings = nil
 	}
 
 	now := time.Now().UTC()
@@ -283,6 +295,7 @@ func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wa
 			OK:             true,
 			NotificationID: existing.ID,
 			Deduplicated:   true,
+			Warnings:       warnings,
 		}, nil
 	}
 
@@ -314,7 +327,8 @@ func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wa
 		Summary:        safeSummary,
 		Body:           body,
 		Severity:       severity,
-		Tags:           req.Tags,
+		Type:           notifType,
+		Tags:           tags,
 		Metadata:       req.Metadata,
 		IsEncrypted:    enc.IsEncrypted,
 		E2eeScheme:     enc.Scheme,
@@ -359,9 +373,19 @@ func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wa
 		saveInbox = *req.SaveToInbox
 	}
 	if saveInbox {
-		if err := d.store.AddNotification(notif); err != nil {
+		stored, added, err := d.store.TryAddNotification(notif, now)
+		if err != nil {
 			return model.NotifyResponse{}, err
 		}
+		if !added {
+			return model.NotifyResponse{
+				OK:             true,
+				NotificationID: stored.ID,
+				Deduplicated:   true,
+				Warnings:       warnings,
+			}, nil
+		}
+		notif = stored
 		if d.sseHub != nil {
 			d.sseHub.BroadcastNotificationExcept(notif, originConnID, originDeviceID)
 		}
@@ -369,7 +393,7 @@ func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wa
 		d.sseHub.BroadcastNotificationExcept(notif, originConnID, originDeviceID)
 	}
 
-	targets, skipped := d.resolveTargets(req.Channels, req.Tags, severity)
+	targets, skipped := d.resolveTargets(req.Channels, tags, severity, req.RouteByTags)
 	deliveries := make([]model.Delivery, 0, len(targets))
 	queued := 0
 
@@ -420,7 +444,46 @@ func (d *Dispatcher) NotifyWithOrigin(req model.NotifyRequest, source string, wa
 		QueuedDeliveries: queued,
 		SkippedReasons:   skipped,
 		Deliveries:       deliveries,
+		Warnings:         warnings,
 	}, nil
+}
+
+// PreviewTargets 仅执行归一化与目标渠道预检（dry-run），不落库、不广播、不投递、不触发去重缓存。
+func (d *Dispatcher) PreviewTargets(req model.NotifyRequest) model.NotifyResponse {
+	severity := normalizeSeverity(req.Severity)
+	_, typeWarn := model.NormalizeType(req.Type)
+	tags, tagWarnings := model.NormalizeTags(req.Tags)
+	warnings := make([]string, 0, len(tagWarnings)+1)
+	if typeWarn != "" {
+		warnings = append(warnings, typeWarn)
+	}
+	warnings = append(warnings, tagWarnings...)
+	if len(warnings) == 0 {
+		warnings = nil
+	}
+	targets, skipped := d.resolveTargets(req.Channels, tags, severity, req.RouteByTags)
+	now := time.Now().UTC()
+	preview := make([]model.Delivery, 0, len(targets))
+	for _, ch := range targets {
+		maxAttempts := ch.MaxAttempts
+		if maxAttempts <= 0 || maxAttempts > 8 {
+			maxAttempts = defaultMaxAttempts
+		}
+		preview = append(preview, model.Delivery{
+			ChannelID:    ch.ID,
+			ChannelType:  ch.Type,
+			Status:       model.DeliveryPending,
+			MaxAttempts:  maxAttempts,
+			UpdatedAtUTC: now,
+		})
+	}
+	return model.NotifyResponse{
+		OK:               true,
+		QueuedDeliveries: len(targets),
+		SkippedReasons:   skipped,
+		Deliveries:       preview,
+		Warnings:         warnings,
+	}
 }
 
 func (d *Dispatcher) ReplayDelivery(deliveryID string) (model.Delivery, bool) {
@@ -581,13 +644,14 @@ func splitCSV(raw string) []string {
 	return out
 }
 
-func (d *Dispatcher) resolveTargets(explicitIDs []string, tags []string, severity string) ([]model.ChannelConfig, map[string]string) {
+func (d *Dispatcher) resolveTargets(explicitIDs []string, tags []string, severity string, routeByTags *bool) ([]model.ChannelConfig, map[string]string) {
 	all := d.store.ListChannels()
 	skipped := make(map[string]string)
 	explicitSet := make(map[string]struct{}, len(explicitIDs))
 	for _, id := range explicitIDs {
 		explicitSet[strings.TrimSpace(id)] = struct{}{}
 	}
+	useTagRouting := routeByTags == nil || *routeByTags
 
 	var targets []model.ChannelConfig
 	for _, ch := range all {
@@ -595,7 +659,7 @@ func (d *Dispatcher) resolveTargets(explicitIDs []string, tags []string, severit
 			if _, ok := explicitSet[ch.ID]; !ok {
 				continue
 			}
-		} else if len(tags) > 0 && !sharesTag(ch.Tags, tags) {
+		} else if useTagRouting && len(tags) > 0 && !sharesTag(ch.Tags, tags) {
 			continue
 		}
 		if !ch.CanOutbound() {
@@ -753,7 +817,7 @@ func sharesTag(chTags, reqTags []string) bool {
 	}
 	for _, rt := range reqTags {
 		for _, ct := range chTags {
-			if strings.EqualFold(rt, ct) {
+			if model.MatchTagRule(ct, rt) || model.MatchTagRule(rt, ct) {
 				return true
 			}
 		}

@@ -57,6 +57,22 @@
     .kv .k { color: var(--muted); }
     .lwt-time { font-variant-numeric: tabular-nums; cursor: help; }
     .time-skew { margin-left: 4px; color: var(--warn); }
+    .pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); font-size: 12px; cursor: pointer; }
+    .pill:hover { border-color: var(--accent); }
+    .pill.active { background: rgba(59,130,246,.2); border-color: var(--accent); color: #93c5fd; }
+    .pill .cnt { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .pill.active .cnt { color: #93c5fd; }
+    .tag-link { cursor: pointer; }
+    .tag-link:hover { border-color: var(--accent); color: #93c5fd; }
+    .check-list { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; background: var(--bg); }
+    .check-list .chk { font-size: 12px; }
+    .warn-list { margin: 6px 0 0; padding-left: 18px; color: var(--warn); font-size: 12px; }
+    .send-result-row { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; margin-top: 6px; }
+    .search-wrap { position: relative; display: inline-flex; align-items: center; }
+    .search-wrap input { padding-right: 28px; }
+    .search-clear { position: absolute; right: 2px; padding: 2px 6px; border: none; background: transparent; color: var(--muted); }
+    .search-clear:hover { color: var(--text); }
   </style>
 </head>
 <body>
@@ -80,21 +96,47 @@
 
   <main>
     <section id="viewInbox">
-      <div class="row" style="margin-bottom:10px">
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <span class="muted">未读 <strong id="unreadCount">0</strong></span>
-          <select id="inboxFilter" style="width:120px" onchange="loadInbox(false)">
-            <option value="active">未归档</option>
-            <option value="unread">仅未读</option>
-            <option value="archived">已归档</option>
-            <option value="all">全部</option>
-          </select>
-          <input id="inboxSearch" style="width:180px" placeholder="搜索标题/正文/来源" onkeydown="if(event.key==='Enter')loadInbox(false)" />
-          <button onclick="loadInbox(false)">筛选</button>
+      <div class="card" style="margin-bottom:10px">
+        <div class="row" style="gap:8px">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="muted">未读 <strong id="unreadCount">0</strong> · 共 <strong id="statTotal">0</strong></span>
+            <select id="inboxFilter" style="width:110px" onchange="onInboxFilterChange()">
+              <option value="active">未归档</option>
+              <option value="unread">仅未读</option>
+              <option value="archived">已归档</option>
+              <option value="all">全部</option>
+            </select>
+            <select id="inboxTypeFilter" style="width:140px" onchange="onInboxFilterChange()">
+              <option value="">全部类型</option>
+            </select>
+            <select id="inboxSeverityFilter" style="width:130px" onchange="onInboxFilterChange()">
+              <option value="">全部等级</option>
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+              <option value="critical">critical</option>
+            </select>
+            <span class="search-wrap">
+              <input id="inboxSearch" style="width:190px" placeholder="搜索标题/正文/来源" oninput="onInboxSearchInput()" onkeydown="if(event.key==='Enter')flushInboxSearch()" />
+              <button id="inboxSearchClear" class="search-clear" title="清除关键词" style="display:none" onclick="clearInboxSearch()">✕</button>
+            </span>
+            <button onclick="resetAllInboxFilters()">重置全部筛选</button>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button onclick="markAllRead()">全部标已读</button>
+            <button onclick="refreshInbox()">刷新</button>
+          </div>
         </div>
-        <div style="display:flex;gap:6px">
-          <button onclick="markAllRead()">全部标已读</button>
-          <button onclick="loadInbox(false)">刷新</button>
+        <div id="tagGroupPills" class="pills" style="margin-top:10px"></div>
+        <div id="tagChildWrap" style="margin-top:10px;display:none">
+          <div class="row" style="margin-bottom:6px">
+            <span class="muted" id="tagChildTitle">子标签筛选</span>
+            <div class="tabs">
+              <button id="tagModeAnyBtn" class="active" onclick="setTagMode('any')">任一匹配 (any)</button>
+              <button id="tagModeAllBtn" onclick="setTagMode('all')">全部匹配 (all)</button>
+            </div>
+          </div>
+          <div id="tagChildPills" class="pills"></div>
         </div>
       </div>
       <div id="inboxList"></div>
@@ -341,56 +383,105 @@
 
     <section id="viewSend" style="display:none">
       <div class="card">
-        <div class="grid">
-          <div><label>标题</label><input id="sendTitle" value="LWT 通知测试" /></div>
-          <div>
-            <label>严重等级</label>
-            <select id="sendSev">
-              <option value="info">info</option>
-              <option value="warn">warn</option>
-              <option value="error">error</option>
-              <option value="critical">critical</option>
-            </select>
+        <div class="row" style="margin-bottom:10px">
+          <div class="tabs">
+            <button id="sendModeVisualBtn" class="active" onclick="setSendMode('visual')">可视化表单</button>
+            <button id="sendModeRawBtn" onclick="setSendMode('raw')">Raw JSON 调试台</button>
           </div>
-          <div><label>标签（逗号分隔）</label><input id="sendTags" placeholder="test" /></div>
-          <div><label>指定渠道 ID（留空则按标签/全部）</label><input id="sendChannels" class="mono" placeholder="" /></div>
+          <div class="tabs">
+            <button onclick="dryRunNotify()">预检 (Dry-run)</button>
+            <button class="primary" onclick="sendNotify()">立即发送</button>
+          </div>
         </div>
-        <div style="margin-top:8px"><label>正文</label><textarea id="sendBody">这是一条来自 LWT 通知中心的测试消息。</textarea></div>
-        <div style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)">
-          <div class="row">
-            <label class="chk"><input id="sendEncrypt" type="checkbox" onchange="onSendEncryptToggle()" /> 启用端对端加密发送（本地加密后发给服务端）</label>
-            <label class="chk" title="测试 WS 双向通信与防自发自收"><input id="sendViaWs" type="checkbox" /> 优先通过 WS 双向通道发送</label>
-          </div>
-          <div id="sendE2eeOpts" class="grid" style="margin-top:8px;display:none">
+
+        <div id="sendVisualPane">
+          <div class="grid">
+            <div><label>标题</label><input id="sendTitle" value="LWT 通知测试" oninput="onVisualFormInput()" /></div>
             <div>
-              <label>加密方案</label>
-              <select id="sendE2eeScheme" onchange="onSendSchemeChange()">
-                <option value="jwe-ecdh-p256">JWE ECDH-ES+A256KW（多设备公钥）</option>
-                <option value="jwe-pbes2">JWE PBES2-HS512+A256KW（口令，p2c=100,000）</option>
-                <option value="jwe-a256kw">JWE A256KW（预共享密钥）</option>
+              <label>消息类型 (type)</label>
+              <select id="sendType" onchange="onVisualFormInput()">
+                <option value="general">general（默认 / 通用）</option>
+                <option value="system">system</option>
+                <option value="alert">alert</option>
+                <option value="task">task</option>
+                <option value="security">security</option>
+                <option value="test">test</option>
               </select>
             </div>
             <div>
-              <label>加密范围</label>
-              <select id="sendE2eeScope">
-                <option value="both">同时加密标题与正文 (both)</option>
-                <option value="body">仅加密正文 (body)</option>
+              <label>严重等级 (severity)</label>
+              <select id="sendSev" onchange="onVisualFormInput()">
+                <option value="info">info</option>
+                <option value="warn">warn</option>
+                <option value="error">error</option>
+                <option value="critical">critical</option>
               </select>
             </div>
-            <div id="sendE2eeSecretWrap" style="display:none">
-              <label>加密口令 / PSK</label>
-              <input id="sendE2eeSecret" type="password" autocomplete="new-password" placeholder="输入加密口令或 PSK" />
+            <div><label>摘要 (summary)</label><input id="sendSummary" placeholder="可选摘要" oninput="onVisualFormInput()" /></div>
+            <div><label>标签（逗号分隔，支持 group/label）</label><input id="sendTags" placeholder="test,ops/deploy" oninput="onVisualFormInput()" /></div>
+            <div><label>幂等键 (dedupeKey)</label><input id="sendDedupeKey" class="mono" placeholder="可选，去重窗口 5 分钟" oninput="onVisualFormInput()" /></div>
+          </div>
+          <div style="margin-top:8px"><label>正文</label><textarea id="sendBody" oninput="onVisualFormInput()">这是一条来自 LWT 通知中心的测试消息。</textarea></div>
+          <div class="row" style="margin-top:8px;gap:14px;justify-content:flex-start">
+            <label class="chk" title="关闭时 tags 仅用于分类展示，不参与渠道路由"><input id="sendRouteByTags" type="checkbox" onchange="onVisualFormInput()" /> 按标签路由渠道 (routeByTags，默认关闭=仅分类)</label>
+            <label class="chk"><input id="sendSaveToInbox" type="checkbox" checked onchange="onVisualFormInput()" /> 写入收件箱 (saveToInbox)</label>
+          </div>
+          <div class="grid" style="margin-top:10px">
+            <div>
+              <label>指定渠道多选（留空则按标签/全部规则路由）</label>
+              <div id="sendChannelsList" class="check-list"><span class="muted" style="font-size:11px">加载渠道中...</span></div>
             </div>
-            <div id="sendE2eeKidWrap">
-              <label>目标设备公钥</label>
-              <select id="sendE2eeDeviceSelect"></select>
+            <div id="sendE2eeDevicesWrap">
+              <label>E2EE 目标设备多选（公钥加密 recipients）</label>
+              <div id="sendE2eeDevicesList" class="check-list"><span class="muted" style="font-size:11px">加载设备公钥中...</span></div>
             </div>
           </div>
+          <div style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)">
+            <div class="row">
+              <label class="chk"><input id="sendEncrypt" type="checkbox" onchange="onSendEncryptToggle()" /> 启用端对端加密发送 (e2ee)</label>
+              <label class="chk" title="测试 WS 双向通信与防自发自收"><input id="sendViaWs" type="checkbox" /> 优先通过 WS 双向通道发送</label>
+            </div>
+            <div id="sendE2eeOpts" class="grid" style="margin-top:8px;display:none">
+              <div>
+                <label>加密方案</label>
+                <select id="sendE2eeScheme" onchange="onSendSchemeChange()">
+                  <option value="jwe-ecdh-p256">JWE ECDH-ES+A256KW（多设备公钥）</option>
+                  <option value="jwe-pbes2">JWE PBES2-HS512+A256KW（口令，p2c=100,000）</option>
+                  <option value="jwe-a256kw">JWE A256KW（预共享密钥）</option>
+                </select>
+              </div>
+              <div>
+                <label>加密范围</label>
+                <select id="sendE2eeScope" onchange="onVisualFormInput()">
+                  <option value="both">同时加密标题与正文 (both)</option>
+                  <option value="body">仅加密正文 (body)</option>
+                </select>
+              </div>
+              <div id="sendE2eeSecretWrap" style="display:none">
+                <label>加密口令 / PSK（仅用于本次请求，不写入历史）</label>
+                <input id="sendE2eeSecret" type="password" autocomplete="new-password" placeholder="输入加密口令或 PSK" oninput="onVisualFormInput()" />
+              </div>
+            </div>
+          </div>
+          <div class="muted" style="margin-top:8px;font-size:11px">修改表单会实时同步到 Raw JSON；发送结果逐渠道展示投递状态与跳过原因。</div>
         </div>
-        <div class="row" style="margin-top:10px">
-          <span class="muted">提交将写入收件箱并扇出到匹配渠道（本标签页默认不回显自发消息）</span>
-          <button class="primary" onclick="sendNotify()">立即发送</button>
+
+        <div id="sendRawPane" style="display:none">
+          <label>NotifyRequest JSON（直接编辑；实时 JSON.parse 校验，并与可视化表单双向同步）</label>
+          <textarea id="sendRawJson" class="mono" style="min-height:260px" spellcheck="false" oninput="onRawJsonInput()"></textarea>
+          <div id="sendRawStatus" class="muted" style="margin-top:6px;font-size:11px"></div>
+          <div class="muted" style="margin-top:6px;font-size:11px">审计来源固定为控制台调用；e2ee.key 仅本次内存使用，不会写入请求历史。</div>
         </div>
+      </div>
+
+      <div id="sendResult"></div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <strong>请求历史（当前会话 sessionStorage · 已脱敏 · 最多 10 条）</strong>
+          <button onclick="clearSendHistory()">清空历史</button>
+        </div>
+        <div id="sendHistoryList"></div>
       </div>
     </section>
 
@@ -616,7 +707,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
       if (name === 'deliveries') loadDeliveries();
       if (name === 'e2ee') { renderE2eeVault(); loadE2eeDevices(); }
       if (name === 'selftest') populateSelfTestChannels();
-      if (name === 'send') { loadE2eeDevices(); onSendEncryptToggle(); }
+      if (name === 'send') { loadE2eeDevices(); loadSendOptions(); onSendEncryptToggle(); renderSendHistory(); }
     }
 
     function defaultDirectionForType(t) {
@@ -705,6 +796,9 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
 
     let inboxCursor = '';
     let inboxItemsCache = [];
+    const inboxState = { tagGroup: '', tags: [], tagMode: 'any' };
+    let inboxStats = null;
+    let inboxSearchTimer = null;
     let e2eeVault = { rememberDevice: false, keys: [] };
     let e2eeDevicesCache = [];
     let activeDetailItem = null;
@@ -788,12 +882,17 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
         n._dec = dec;
         return { n, dec };
       }));
-      el.innerHTML = decorated.map(({ n, dec }) => `
+      el.innerHTML = decorated.map(({ n, dec }) => {
+        const typeVal = n.type || 'general';
+        const tagsHtml = (n.tags || []).map(t => `<span class="badge tag-link" onclick="quickFilterTag('${esc(t)}')">#${esc(t)}</span>`).join(' ');
+        return `
         <div class="card">
           <div class="row">
             <div>
               <strong>${esc(dec.title || n.title)}</strong>
+              <span class="badge">${esc(typeVal)}</span>
               <span class="badge ${n.severity === 'critical' || n.severity === 'error' ? 'err' : (n.severity === 'warn' ? 'warn' : '')}">${esc(n.severity)}</span>
+              ${tagsHtml}
               ${e2eeBadgeHtml(dec)}
               ${n.isArchived ? '<span class="badge warn">已归档</span>' : (n.isRead ? '' : '<span class="badge ok">未读</span>')}
               <span class="muted mono">${esc(n.source)}</span>
@@ -808,18 +907,216 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
           <div style="margin-top:6px;white-space:pre-wrap;${dec.isEncrypted && dec.status !== 'decrypted' ? 'color:var(--muted)' : ''}">${esc(dec.body)}</div>
           <div class="muted" style="margin-top:6px;font-size:11px">${renderTime(n.createdAtUtc, { mode: 'smart', sourceValue: n.sourceCreatedAtUtc })}${hasSourceSkew(n.createdAtUtc, n.sourceCreatedAtUtc) ? `<span class="time-skew">· 源端 ${renderTime(n.sourceCreatedAtUtc, { mode: 'smart' })}</span>` : ''}${dec.kid ? ` · kid: <span class="mono">${esc(dec.kid)}</span>` : ''}${n.originDeviceId ? ` · device: <span class="mono">${esc(n.originDeviceId)}</span>` : ''}</div>
         </div>
-      `).join('');
+      `;
+      }).join('');
+    }
+
+    function buildInboxFilterQuery(includeTagSelection = true) {
+      const qs = new URLSearchParams();
+      const mode = document.getElementById('inboxFilter').value;
+      if (mode === 'unread') qs.set('unreadOnly', 'true');
+      if (mode === 'archived') qs.set('archivedOnly', 'true');
+      if (mode === 'all') qs.set('includeArchived', 'true');
+      const type = document.getElementById('inboxTypeFilter')?.value || '';
+      if (type) qs.set('type', type);
+      const sev = document.getElementById('inboxSeverityFilter')?.value || '';
+      if (sev) qs.set('severity', sev);
+      const q = (document.getElementById('inboxSearch')?.value || '').trim();
+      if (q) qs.set('q', q);
+      if (includeTagSelection) {
+        if (inboxState.tagGroup) qs.set('tagGroup', inboxState.tagGroup);
+        if (inboxState.tags.length > 0) {
+          qs.set('tags', inboxState.tags.join(','));
+          qs.set('tagMode', inboxState.tagMode);
+        }
+      }
+      return qs;
+    }
+
+    async function loadStats() {
+      try {
+        const qs = buildInboxFilterQuery(false);
+        const mode = document.getElementById('inboxFilter').value;
+        if (mode === 'unread') qs.set('status', 'unread');
+        else if (mode === 'archived') qs.set('status', 'archived');
+        else if (mode === 'all') qs.set('status', 'all');
+        const data = await api('api/v1/inbox/stats?' + qs.toString());
+        inboxStats = data;
+        const totalEl = document.getElementById('statTotal');
+        if (totalEl) totalEl.textContent = data.total ?? 0;
+        populateInboxFacetControls();
+        renderTagPills();
+      } catch (e) {
+        // 统计失败不影响列表主流程
+      }
+    }
+
+    function populateInboxFacetControls() {
+      const typeSel = document.getElementById('inboxTypeFilter');
+      if (typeSel && inboxStats) {
+        const cur = typeSel.value;
+        const seen = new Set();
+        const opts = ['<option value="">全部类型</option>'];
+        (inboxStats.byType || []).forEach(t => {
+          if (!t || !t.type || seen.has(t.type)) return;
+          seen.add(t.type);
+          opts.push(`<option value="${esc(t.type)}">${esc(t.displayName || t.type)} (${esc(t.count ?? 0)})</option>`);
+        });
+        if (cur && !seen.has(cur)) opts.push(`<option value="${esc(cur)}">${esc(cur)}</option>`);
+        typeSel.innerHTML = opts.join('');
+        typeSel.value = cur;
+      }
+      const sevSel = document.getElementById('inboxSeverityFilter');
+      if (sevSel && inboxStats) {
+        const cur = sevSel.value;
+        const seen = new Set();
+        const opts = ['<option value="">全部等级</option>'];
+        (inboxStats.bySeverity || []).forEach(s => {
+          if (!s || !s.severity || seen.has(s.severity)) return;
+          seen.add(s.severity);
+          opts.push(`<option value="${esc(s.severity)}">${esc(s.severity)} (${esc(s.count ?? 0)})</option>`);
+        });
+        if (cur && !seen.has(cur)) opts.push(`<option value="${esc(cur)}">${esc(cur)}</option>`);
+        sevSel.innerHTML = opts.join('');
+        sevSel.value = cur;
+      }
+    }
+
+    function renderTagPills() {
+      const groupEl = document.getElementById('tagGroupPills');
+      const childWrap = document.getElementById('tagChildWrap');
+      const childEl = document.getElementById('tagChildPills');
+      const childTitle = document.getElementById('tagChildTitle');
+      if (!groupEl) return;
+      const groups = (inboxStats && Array.isArray(inboxStats.tagGroups)) ? inboxStats.tagGroups : [];
+      const total = inboxStats ? (inboxStats.total ?? 0) : 0;
+      const html = [`<button class="pill ${inboxState.tagGroup ? '' : 'active'}" onclick="selectTagGroup('')">全部 <span class="cnt">${esc(total)}</span></button>`];
+      groups.forEach(g => {
+        const active = inboxState.tagGroup === g.key ? 'active' : '';
+        html.push(`<button class="pill ${active}" onclick="selectTagGroup('${esc(g.key)}')">${esc(g.displayName || g.key)} <span class="cnt">${esc(g.count ?? 0)}</span></button>`);
+      });
+      if (groups.length === 0) {
+        html.push('<span class="muted" style="font-size:11px">暂无标签统计</span>');
+      }
+      groupEl.innerHTML = html.join('');
+
+      const grp = groups.find(g => g.key === inboxState.tagGroup);
+      if (grp && Array.isArray(grp.children) && grp.children.length > 0) {
+        childWrap.style.display = '';
+        childTitle.textContent = `子标签筛选 · ${grp.displayName || grp.key}`;
+        childEl.innerHTML = grp.children.map(c => {
+          const active = inboxState.tags.includes(c.tag) ? 'active' : '';
+          return `<button class="pill ${active}" onclick="toggleTagFilter('${esc(c.tag)}')">${esc(c.label || c.tag)} <span class="cnt">${esc(c.count ?? 0)}</span></button>`;
+        }).join('');
+      } else {
+        childWrap.style.display = 'none';
+        childEl.innerHTML = '';
+      }
+      const anyBtn = document.getElementById('tagModeAnyBtn');
+      const allBtn = document.getElementById('tagModeAllBtn');
+      if (anyBtn) anyBtn.classList.toggle('active', inboxState.tagMode !== 'all');
+      if (allBtn) allBtn.classList.toggle('active', inboxState.tagMode === 'all');
+    }
+
+    function onInboxFilterChange() {
+      inboxCursor = '';
+      loadInbox(false);
+    }
+
+    function onInboxSearchInput() {
+      const clearBtn = document.getElementById('inboxSearchClear');
+      if (clearBtn) clearBtn.style.display = document.getElementById('inboxSearch').value ? '' : 'none';
+      clearTimeout(inboxSearchTimer);
+      inboxSearchTimer = setTimeout(() => {
+        inboxCursor = '';
+        loadInbox(false);
+      }, 300);
+    }
+
+    function flushInboxSearch() {
+      clearTimeout(inboxSearchTimer);
+      inboxCursor = '';
+      loadInbox(false);
+    }
+
+    function clearInboxSearch() {
+      clearTimeout(inboxSearchTimer);
+      const input = document.getElementById('inboxSearch');
+      if (input) input.value = '';
+      const clearBtn = document.getElementById('inboxSearchClear');
+      if (clearBtn) clearBtn.style.display = 'none';
+      inboxCursor = '';
+      loadInbox(false);
+    }
+
+    function resetAllInboxFilters() {
+      clearTimeout(inboxSearchTimer);
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+      setVal('inboxFilter', 'active');
+      setVal('inboxTypeFilter', '');
+      setVal('inboxSeverityFilter', '');
+      setVal('inboxSearch', '');
+      const clearBtn = document.getElementById('inboxSearchClear');
+      if (clearBtn) clearBtn.style.display = 'none';
+      inboxState.tagGroup = '';
+      inboxState.tags = [];
+      inboxState.tagMode = 'any';
+      inboxCursor = '';
+      renderTagPills();
+      loadInbox(false);
+    }
+
+    function selectTagGroup(key) {
+      if (inboxState.tagGroup === key) {
+        inboxState.tagGroup = '';
+      } else {
+        inboxState.tagGroup = key;
+      }
+      inboxState.tags = [];
+      inboxCursor = '';
+      renderTagPills();
+      loadInbox(false);
+    }
+
+    function toggleTagFilter(tag) {
+      const idx = inboxState.tags.indexOf(tag);
+      if (idx >= 0) inboxState.tags.splice(idx, 1);
+      else inboxState.tags.push(tag);
+      inboxCursor = '';
+      renderTagPills();
+      loadInbox(false);
+    }
+
+    function setTagMode(mode) {
+      inboxState.tagMode = mode === 'all' ? 'all' : 'any';
+      inboxCursor = '';
+      renderTagPills();
+      loadInbox(false);
+    }
+
+    function quickFilterTag(tag) {
+      const raw = String(tag || '').trim();
+      if (!raw) return;
+      const slash = raw.indexOf('/');
+      const group = slash > 0 ? raw.slice(0, slash) : ((inboxStats && inboxStats.defaultGroupKey) || 'default');
+      inboxState.tagGroup = group;
+      inboxState.tags = [raw];
+      inboxState.tagMode = 'any';
+      inboxCursor = '';
+      renderTagPills();
+      loadInbox(false);
+    }
+
+    function refreshInbox() {
+      inboxCursor = '';
+      loadInbox(false);
     }
 
     async function loadInbox(append = false) {
       const el = document.getElementById('inboxList');
-      const mode = document.getElementById('inboxFilter').value;
-      const q = document.getElementById('inboxSearch').value.trim();
-      const qs = new URLSearchParams({ limit: '30' });
-      if (mode === 'unread') qs.set('unreadOnly', 'true');
-      if (mode === 'archived') qs.set('archivedOnly', 'true');
-      if (mode === 'all') qs.set('includeArchived', 'true');
-      if (q) qs.set('q', q);
+      const qs = buildInboxFilterQuery(true);
+      qs.set('limit', '30');
+      if (!append) inboxCursor = '';
       if (append && inboxCursor) qs.set('cursor', inboxCursor);
       try {
         const data = await api('api/v1/inbox?' + qs.toString());
@@ -829,6 +1126,7 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
         inboxCursor = data.nextCursor || '';
         document.getElementById('inboxMoreWrap').style.display = inboxCursor ? '' : 'none';
         await renderInboxList();
+        if (!append) loadStats();
       } catch (e) {
         el.innerHTML = `<div class="card" style="border-color:rgba(239,68,68,.5);color:var(--err)">加载收件箱失败：${esc(e.message)}</div>`;
       }
@@ -1536,15 +1834,10 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
 
     async function loadE2eeDevices() {
       const el = document.getElementById('e2eeDeviceList');
-      const sel = document.getElementById('sendE2eeDeviceSelect');
       try {
         const res = await api('api/v1/e2ee/devices');
         e2eeDevicesCache = Array.isArray(res.items) ? res.items : [];
-        if (sel) {
-          sel.innerHTML = e2eeDevicesCache.length === 0
-            ? '<option value="">（无已登记设备公钥）</option>'
-            : e2eeDevicesCache.map(d => `<option value="${esc(d.id)}">${esc(d.deviceName)} (${esc(d.keyId)})</option>`).join('');
-        }
+        renderSendE2eeDeviceChecks();
         if (!el) return;
         if (e2eeDevicesCache.length === 0) {
           el.innerHTML = '<div class="muted" style="font-size:12px">暂无已登记设备公钥</div>';
@@ -1612,65 +1905,415 @@ await fetch(`${process.env.LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke`, {
 
     function onSendEncryptToggle() {
       const enabled = document.getElementById('sendEncrypt').checked;
-      document.getElementById('sendE2eeOpts').style.display = enabled ? 'grid' : 'none';
+      const opts = document.getElementById('sendE2eeOpts');
+      if (opts) opts.style.display = enabled ? 'grid' : 'none';
       if (enabled) onSendSchemeChange();
+      if (!syncingFromRaw) onVisualFormInput();
     }
 
     function onSendSchemeChange() {
       const scheme = document.getElementById('sendE2eeScheme').value;
       const isAsym = scheme === 'jwe-ecdh-p256';
-      document.getElementById('sendE2eeKidWrap').style.display = isAsym ? '' : 'none';
-      document.getElementById('sendE2eeSecretWrap').style.display = isAsym ? 'none' : '';
+      const kidWrap = document.getElementById('sendE2eeDevicesWrap');
+      const secretWrap = document.getElementById('sendE2eeSecretWrap');
+      if (kidWrap) kidWrap.style.display = isAsym ? '' : 'none';
+      if (secretWrap) secretWrap.style.display = isAsym ? 'none' : '';
+      if (!syncingFromRaw) onVisualFormInput();
+    }
+
+    let sendMode = 'visual';
+    let sendRawExtra = {};
+    let syncingFromRaw = false;
+    const SEND_FORM_KEYS = new Set(['title','summary','body','severity','type','tags','channels','dedupeKey','routeByTags','saveToInbox','e2ee']);
+    const SEND_HISTORY_KEY = 'lwt_notify_send_history_v1';
+
+    function renderSendChannelChecks(selectedIds) {
+      const host = document.getElementById('sendChannelsList');
+      if (!host) return;
+      const checked = new Set(selectedIds || [...host.querySelectorAll('input[type=checkbox]:checked')].map(i => i.value));
+      if (!channelsCache.length) {
+        host.innerHTML = '<span class="muted" style="font-size:11px">（无渠道配置）</span>';
+        return;
+      }
+      host.innerHTML = channelsCache.map(c => {
+        const meta = [
+          c.type,
+          c.enabled === false ? '已禁用' : '启用',
+          c.minSeverity ? 'min=' + c.minSeverity : '',
+          (c.tags || []).map(t => '#' + t).join(','),
+        ].filter(Boolean).join(' · ');
+        return `<label class="chk"><input type="checkbox" value="${esc(c.id)}" ${checked.has(c.id) ? 'checked' : ''} onchange="onVisualFormInput()" /> <span class="mono">${esc(c.id)}</span> <span class="muted">${esc(meta)}</span></label>`;
+      }).join('');
+    }
+
+    function renderSendE2eeDeviceChecks(selectedKids) {
+      const host = document.getElementById('sendE2eeDevicesList');
+      if (!host) return;
+      const checked = new Set(selectedKids || [...host.querySelectorAll('input[type=checkbox]:checked')].map(i => i.value));
+      if (e2eeDevicesCache.length === 0) {
+        host.innerHTML = '<span class="muted" style="font-size:11px">（无已登记设备公钥）</span>';
+        return;
+      }
+      host.innerHTML = e2eeDevicesCache.map(d => `<label class="chk"><input type="checkbox" value="${esc(d.keyId)}" ${checked.has(d.keyId) ? 'checked' : ''} onchange="onVisualFormInput()" /> ${esc(d.deviceName)} <span class="mono muted">${esc(d.keyId)}</span></label>`).join('');
+    }
+
+    async function loadSendOptions() {
+      const host = document.getElementById('sendChannelsList');
+      try {
+        const data = await api('api/v1/channels');
+        channelsCache = Array.isArray(data.items) ? data.items : [];
+        renderSendChannelChecks();
+      } catch (e) {
+        if (host) host.innerHTML = `<span class="muted" style="font-size:11px">加载渠道失败: ${esc(e.message)}</span>`;
+      }
+      renderSendE2eeDeviceChecks();
+    }
+
+    function checkedValues(hostId) {
+      const host = document.getElementById(hostId);
+      if (!host) return [];
+      return [...host.querySelectorAll('input[type=checkbox]:checked')].map(i => i.value).filter(Boolean);
+    }
+
+    function setCheckedValues(hostId, values) {
+      const host = document.getElementById(hostId);
+      if (!host) return;
+      const wanted = new Set((values || []).map(String));
+      host.querySelectorAll('input[type=checkbox]').forEach(i => { i.checked = wanted.has(i.value); });
+    }
+
+    function buildVisualRequest() {
+      const val = id => (document.getElementById(id)?.value || '');
+      const req = {
+        title: val('sendTitle').trim(),
+        body: val('sendBody'),
+        severity: val('sendSev') || 'info',
+        type: val('sendType') || 'general',
+        routeByTags: document.getElementById('sendRouteByTags')?.checked === true,
+        saveToInbox: document.getElementById('sendSaveToInbox')?.checked !== false,
+      };
+      const summary = val('sendSummary').trim();
+      if (summary) req.summary = summary;
+      const tags = val('sendTags').split(',').map(x => x.trim()).filter(Boolean);
+      if (tags.length) req.tags = tags;
+      const channels = checkedValues('sendChannelsList');
+      if (channels.length) req.channels = channels;
+      const dedupeKey = val('sendDedupeKey').trim();
+      if (dedupeKey) req.dedupeKey = dedupeKey;
+      if (document.getElementById('sendEncrypt')?.checked) {
+        const scheme = val('sendE2eeScheme') || 'jwe-ecdh-p256';
+        const e2ee = { enabled: true, scheme, scope: val('sendE2eeScope') || 'both' };
+        if (scheme === 'jwe-ecdh-p256') {
+          const recips = checkedValues('sendE2eeDevicesList');
+          if (recips.length) e2ee.recipients = recips;
+        } else {
+          const secret = val('sendE2eeSecret');
+          if (secret) e2ee.key = secret;
+        }
+        req.e2ee = e2ee;
+      }
+      for (const [k, v] of Object.entries(sendRawExtra || {})) {
+        if (!(k in req)) req[k] = v;
+      }
+      return req;
+    }
+
+    function writeRawFromVisual() {
+      if (syncingFromRaw) return;
+      const rawEl = document.getElementById('sendRawJson');
+      if (!rawEl) return;
+      try {
+        rawEl.value = JSON.stringify(buildVisualRequest(), null, 2);
+        showRawJsonStatus();
+      } catch { /* ignore */ }
+    }
+
+    function onVisualFormInput() {
+      if (sendMode !== 'visual') return;
+      writeRawFromVisual();
+    }
+
+    function extractRawExtra(obj) {
+      const extra = {};
+      Object.keys(obj || {}).forEach(k => {
+        if (!SEND_FORM_KEYS.has(k)) extra[k] = obj[k];
+      });
+      return extra;
+    }
+
+    function applyRawToVisual(obj) {
+      syncingFromRaw = true;
+      try {
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        setVal('sendTitle', typeof obj.title === 'string' ? obj.title : '');
+        setVal('sendSummary', typeof obj.summary === 'string' ? obj.summary : '');
+        setVal('sendBody', typeof obj.body === 'string' ? obj.body : '');
+        const sevSel = document.getElementById('sendSev');
+        if (sevSel && typeof obj.severity === 'string' && obj.severity && ![...sevSel.options].some(o => o.value === obj.severity)) {
+          const o = document.createElement('option'); o.value = obj.severity; o.textContent = obj.severity; sevSel.appendChild(o);
+        }
+        if (sevSel) sevSel.value = obj.severity || 'info';
+        const typeSel = document.getElementById('sendType');
+        const typeVal = typeof obj.type === 'string' && obj.type ? obj.type : 'general';
+        if (typeSel && ![...typeSel.options].some(o => o.value === typeVal)) {
+          const o = document.createElement('option'); o.value = typeVal; o.textContent = typeVal; typeSel.appendChild(o);
+        }
+        if (typeSel) typeSel.value = typeVal;
+        setVal('sendTags', Array.isArray(obj.tags) ? obj.tags.join(',') : '');
+        setVal('sendDedupeKey', typeof obj.dedupeKey === 'string' ? obj.dedupeKey : '');
+        const routeEl = document.getElementById('sendRouteByTags');
+        if (routeEl) routeEl.checked = obj.routeByTags === true;
+        const saveEl = document.getElementById('sendSaveToInbox');
+        if (saveEl) saveEl.checked = obj.saveToInbox !== false;
+        renderSendChannelChecks(Array.isArray(obj.channels) ? obj.channels.map(String) : []);
+        const e2ee = obj.e2ee && typeof obj.e2ee === 'object' ? obj.e2ee : null;
+        const encEl = document.getElementById('sendEncrypt');
+        const encOn = Boolean(e2ee && e2ee.enabled !== false);
+        if (encEl) encEl.checked = encOn;
+        if (encOn) {
+          const schemeSel = document.getElementById('sendE2eeScheme');
+          if (schemeSel) schemeSel.value = e2ee.scheme || 'jwe-ecdh-p256';
+          const scopeSel = document.getElementById('sendE2eeScope');
+          if (scopeSel) scopeSel.value = e2ee.scope || 'both';
+          const secretEl = document.getElementById('sendE2eeSecret');
+          if (secretEl) secretEl.value = (typeof e2ee.key === 'string' && e2ee.key !== '[REDACTED]') ? e2ee.key : '';
+          renderSendE2eeDeviceChecks(Array.isArray(e2ee.recipients) ? e2ee.recipients.map(String) : []);
+        }
+        onSendEncryptToggle();
+      } finally {
+        syncingFromRaw = false;
+      }
+    }
+
+    function showRawJsonStatus() {
+      const statusEl = document.getElementById('sendRawStatus');
+      const rawEl = document.getElementById('sendRawJson');
+      if (!statusEl || !rawEl) return null;
+      try {
+        const obj = JSON.parse(rawEl.value);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('顶层必须为 JSON 对象');
+        if (!obj.title && !obj.body) throw new Error('至少需要 title 或 body');
+        const extraKeys = Object.keys(extractRawExtra(obj));
+        const extraNote = extraKeys.length ? ` <span class="muted">· 保留的扩展字段: ${esc(extraKeys.join(', '))}</span>` : '';
+        statusEl.innerHTML = `<span style="color:var(--ok)">JSON 有效</span>${extraNote}`;
+        return obj;
+      } catch (e) {
+        statusEl.innerHTML = `<span style="color:var(--err)">JSON 无效：${esc(e.message)}</span>`;
+        return null;
+      }
+    }
+
+    function onRawJsonInput() {
+      const obj = showRawJsonStatus();
+      if (!obj) return;
+      sendRawExtra = extractRawExtra(obj);
+      applyRawToVisual(obj);
+    }
+
+    function setSendMode(mode) {
+      const next = mode === 'raw' ? 'raw' : 'visual';
+      if (next === 'raw') {
+        if (sendMode === 'visual') writeRawFromVisual();
+        sendMode = 'raw';
+      } else {
+        if (sendMode === 'raw') {
+          const obj = showRawJsonStatus();
+          if (obj) {
+            sendRawExtra = extractRawExtra(obj);
+            applyRawToVisual(obj);
+          } else {
+            showToast('Raw JSON 无效，未同步到表单');
+          }
+        }
+        sendMode = 'visual';
+      }
+      const vp = document.getElementById('sendVisualPane');
+      const rp = document.getElementById('sendRawPane');
+      if (vp) vp.style.display = sendMode === 'visual' ? '' : 'none';
+      if (rp) rp.style.display = sendMode === 'raw' ? '' : 'none';
+      const vb = document.getElementById('sendModeVisualBtn');
+      const rb = document.getElementById('sendModeRawBtn');
+      if (vb) vb.classList.toggle('active', sendMode === 'visual');
+      if (rb) rb.classList.toggle('active', sendMode === 'raw');
+      if (sendMode === 'raw') showRawJsonStatus();
+    }
+
+    function getActiveSendPayload() {
+      if (sendMode === 'visual') return buildVisualRequest();
+      const obj = showRawJsonStatus();
+      if (!obj) throw new Error('Raw JSON 无效，请先修正');
+      return obj;
+    }
+
+    function renderSendResult(res, opts = {}) {
+      const el = document.getElementById('sendResult');
+      if (!el) return;
+      const r = res || {};
+      const warnings = Array.isArray(r.warnings) ? r.warnings : [];
+      const skipped = r.skippedReasons && typeof r.skippedReasons === 'object' ? Object.entries(r.skippedReasons) : [];
+      const deliveries = Array.isArray(r.deliveries) ? r.deliveries : [];
+      el.innerHTML = `
+        <div class="card" style="border-color:${r.ok === false ? 'rgba(239,68,68,.5)' : (opts.dryRun ? 'rgba(245,158,11,.5)' : 'rgba(34,197,94,.5)')}">
+          <div class="row" style="margin-bottom:6px">
+            <strong>${opts.dryRun ? '预检结果 (Dry-run · 未落库/未投递)' : '发送结果'}</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <span class="badge ${r.ok === false ? 'err' : 'ok'}">${r.ok === false ? 'FAILED' : 'OK'}</span>
+              ${r.deduplicated ? '<span class="badge warn">deduplicated</span>' : ''}
+              <span class="badge">预计/实际投递: ${esc(r.queuedDeliveries ?? 0)}</span>
+              ${r.notificationId ? `<span class="badge mono">${esc(r.notificationId)}</span>` : ''}
+            </div>
+          </div>
+          ${warnings.length ? `<div><span class="muted">warnings (${warnings.length})</span><ul class="warn-list">${warnings.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+          ${skipped.length ? `<div style="margin-top:8px"><label>跳过原因 (skippedReasons · ${skipped.length})</label>
+            ${skipped.map(([ch, why]) => `<div class="send-result-row"><span class="mono">${esc(ch)}</span> <span class="muted">${esc(why)}</span></div>`).join('')}</div>` : ''}
+          <div style="margin-top:8px"><label>逐渠道投递 (deliveries · ${deliveries.length})</label>
+            ${deliveries.length === 0 ? '<div class="muted" style="font-size:12px">无渠道投递</div>' : deliveries.map(d => `
+              <div class="send-result-row">
+                <div class="row">
+                  <span><strong class="mono">${esc(d.channelId)}</strong> <span class="badge">${esc(d.channelType || '')}</span> <span class="badge ${d.status === 'delivered' ? 'ok' : (d.status === 'dead_letter' || d.status === 'failed' ? 'err' : 'warn')}">${esc(d.status || '-')}</span> ${d.lastHttpStatus ? `<span class="badge">HTTP ${esc(d.lastHttpStatus)}</span>` : ''}</span>
+                  <span class="muted mono" style="font-size:11px">${esc(d.attempt ?? 0)}/${esc(d.maxAttempts ?? 0)}</span>
+                </div>
+                ${d.lastErrorMasked ? `<div class="mono" style="margin-top:4px;font-size:11px;color:var(--err)">${esc(d.lastErrorMasked)}</div>` : ''}
+              </div>`).join('')}
+          </div>
+          <div class="muted" style="margin-top:8px;font-size:11px">${r.notificationId ? `可前往「投递与死信」查看该通知投递记录 · notificationId=${esc(r.notificationId)}` : '预检不产生去重副作用，也不写入收件箱'}</div>
+        </div>`;
+    }
+
+    function sanitizePayloadForHistory(raw) {
+      let clone;
+      try { clone = JSON.parse(JSON.stringify(raw)); } catch { clone = {}; }
+      const walk = (node, parentKey) => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) { node.forEach(x => walk(x, parentKey)); return; }
+        for (const k of Object.keys(node)) {
+          const lk = k.toLowerCase();
+          if ((parentKey === 'e2ee' && lk === 'key') || lk === 'secret' || lk === 'password' || lk === 'token' || lk === 'inlinesecrets') {
+            delete node[k];
+          } else if (node[k] && typeof node[k] === 'object') {
+            walk(node[k], lk);
+          }
+        }
+      };
+      walk(clone, '');
+      return clone;
+    }
+
+    function loadSendHistory() {
+      try {
+        const raw = sessionStorage.getItem(SEND_HISTORY_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch { return []; }
+    }
+
+    function saveSendHistory(arr) {
+      try {
+        let list = arr.slice(0, 10);
+        let text = JSON.stringify(list);
+        while (list.length > 1 && text.length > 100000) {
+          list.pop();
+          text = JSON.stringify(list);
+        }
+        sessionStorage.setItem(SEND_HISTORY_KEY, text);
+      } catch { /* ignore quota / privacy mode */ }
+    }
+
+    function recordSendHistory(payload, res, dryRun) {
+      const entry = {
+        ts: new Date().toISOString(),
+        dryRun: Boolean(dryRun),
+        ok: !res || res.ok !== false,
+        payload: sanitizePayloadForHistory(payload),
+      };
+      const arr = [entry, ...loadSendHistory()].slice(0, 10);
+      saveSendHistory(arr);
+      renderSendHistory();
+    }
+
+    function renderSendHistory() {
+      const el = document.getElementById('sendHistoryList');
+      if (!el) return;
+      const arr = loadSendHistory();
+      if (arr.length === 0) {
+        el.innerHTML = '<div class="muted" style="font-size:12px">暂无请求历史（仅保留在当前浏览器会话，已脱敏）</div>';
+        return;
+      }
+      el.innerHTML = arr.map((h, i) => {
+        const p = h.payload || {};
+        const tags = Array.isArray(p.tags) ? p.tags.join(',') : '';
+        return `
+          <div class="send-result-row">
+            <div class="row">
+              <div>
+                <span class="badge ${h.dryRun ? 'warn' : ''}">${h.dryRun ? 'dry-run' : 'send'}</span>
+                <strong style="margin-left:6px">${esc(p.title || p.body || '(无标题)')}</strong>
+                <span class="badge">${esc(p.type || 'general')}</span>
+                <span class="muted" style="font-size:11px">${esc(p.severity || 'info')}${tags ? ' · #' + esc(tags) : ''}${p.dedupeKey ? ' · dedupe:' + esc(p.dedupeKey) : ''}</span>
+              </div>
+              <div style="display:flex;gap:6px">
+                <span class="muted mono" style="font-size:11px">${esc(fmtTime(h.ts))}</span>
+                <button onclick="reuseSendHistory(${i})">复用</button>
+                <button class="danger" onclick="deleteSendHistory(${i})">删除</button>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function reuseSendHistory(idx) {
+      const arr = loadSendHistory();
+      const h = arr[idx];
+      if (!h || !h.payload) return;
+      if (sendMode !== 'raw') setSendMode('raw');
+      const rawEl = document.getElementById('sendRawJson');
+      if (rawEl) rawEl.value = JSON.stringify(h.payload, null, 2);
+      onRawJsonInput();
+      showToast('已复用历史请求到调试台');
+    }
+
+    function deleteSendHistory(idx) {
+      const arr = loadSendHistory();
+      arr.splice(idx, 1);
+      saveSendHistory(arr);
+      renderSendHistory();
+    }
+
+    function clearSendHistory() {
+      try { sessionStorage.removeItem(SEND_HISTORY_KEY); } catch {}
+      renderSendHistory();
+      showToast('已清空请求历史');
+    }
+
+    async function dryRunNotify() {
+      try {
+        const payload = getActiveSendPayload();
+        const res = await api('api/v1/notify?dryRun=true', { method: 'POST', body: JSON.stringify(payload) });
+        renderSendResult(res, { dryRun: true });
+        recordSendHistory(payload, res, true);
+        showToast(`预检完成 · 预计投递 ${res.queuedDeliveries ?? 0} 个渠道`);
+      } catch (e) {
+        showToast('预检失败: ' + e.message);
+      }
     }
 
     async function sendNotify() {
       try {
-        let title = document.getElementById('sendTitle').value;
-        let body = document.getElementById('sendBody').value;
-        let summary = '';
-        let metadata = undefined;
-        if (document.getElementById('sendEncrypt').checked) {
-          if (!window.E2EE) throw new Error('E2EE 模块未加载');
-          const scheme = document.getElementById('sendE2eeScheme').value;
-          const scope = document.getElementById('sendE2eeScope').value;
-          let keyMaterial;
-          if (scheme === 'jwe-ecdh-p256') {
-            const devId = document.getElementById('sendE2eeDeviceSelect').value;
-            const dev = e2eeDevicesCache.find(d => d.id === devId);
-            if (!dev) throw new Error('请先在「🔒 端对端加密」页生成并登记目标设备公钥');
-            keyMaterial = JSON.parse(dev.publicKeyJwk);
-          } else {
-            keyMaterial = document.getElementById('sendE2eeSecret').value;
-            if (!keyMaterial) throw new Error('请输入加密口令或 PSK');
-          }
-          const enc = await window.E2EE.encryptNotificationPayload({ scheme, scope, title, body, keyMaterial });
-          title = enc.title;
-          body = enc.body;
-          summary = enc.summary;
-          metadata = enc.payload;
-        }
-        const reqPayload = {
-          title,
-          summary: summary || undefined,
-          body,
-          severity: document.getElementById('sendSev').value,
-          tags: document.getElementById('sendTags').value.split(',').map(s => s.trim()).filter(Boolean),
-          channels: document.getElementById('sendChannels').value.split(',').map(s => s.trim()).filter(Boolean),
-          originDeviceId: CLIENT_DEVICE_ID,
-          metadata,
-        };
-        const viaWs = document.getElementById('sendViaWs').checked;
+        const payload = getActiveSendPayload();
+        const viaWs = sendMode === 'visual' && Boolean(document.getElementById('sendViaWs')?.checked);
         let res;
         if (viaWs && wsConn && wsConn.readyState === WebSocket.OPEN) {
-          const rpc = await wsSendRpc({ type: 'notify', wait: true, request: reqPayload });
+          const rpc = await wsSendRpc({ type: 'notify', wait: true, request: payload });
           res = rpc.result || {};
-          showToast(res.deduplicated ? 'WS 发送已去重' : `WS 双向发送完成 (${res.notificationId}) · 已抑制本端回显`);
+          showToast(res.deduplicated ? 'WS 发送已去重' : `WS 双向发送完成 (${res.notificationId || ''})`);
         } else {
-          res = await api('api/v1/notify?wait=true', { method: 'POST', body: JSON.stringify(reqPayload) });
-          showToast(res.deduplicated ? '已去重忽略' : `发送完成 (${res.notificationId}) · 已抑制本端回显`);
+          res = await api('api/v1/notify?wait=true', { method: 'POST', body: JSON.stringify(payload) });
+          showToast(res.deduplicated ? '已去重忽略' : `发送完成 (${res.notificationId || ''})`);
         }
+        renderSendResult(res, { dryRun: false });
+        recordSendHistory(payload, res, false);
         loadHealth();
-        loadInbox();
+        loadInbox(false);
       } catch (e) {
         showToast('发送失败: ' + e.message);
       }

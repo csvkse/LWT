@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -87,10 +88,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/selftest", s.handleSelfTest)
 	s.mux.HandleFunc("POST /api/v1/notify", s.handleNotify)
 	s.mux.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
+	s.mux.HandleFunc("GET /api/v1/inbox/stats", s.handleInboxStats)
 	s.mux.HandleFunc("GET /api/v1/inbox/{id}", s.handleGetInboxItem)
 	s.mux.HandleFunc("DELETE /api/v1/inbox/{id}", s.handleDeleteInboxItem)
 	s.mux.HandleFunc("POST /api/v1/inbox/ack", s.handleAckInbox)
 	s.mux.HandleFunc("POST /api/v1/inbox/read-all", s.handleMarkAllRead)
+	s.mux.HandleFunc("POST /api/v1/inbox/{id}/read", s.handleMarkInboxItemRead)
+	s.mux.HandleFunc("POST /api/v1/inbox/{id}/archive", s.handleArchiveInboxItem)
 	s.mux.HandleFunc("GET /api/v1/stream", s.handleStream)
 	s.mux.HandleFunc("GET /api/v1/ws", s.handleWS)
 
@@ -134,6 +138,7 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 		Summary        string         `json:"summary"`
 		Body           string         `json:"body"`
 		Severity       string         `json:"severity"`
+		Type           string         `json:"type"`
 		Tags           []string       `json:"tags"`
 		DedupeKey      string         `json:"dedupeKey"`
 		OriginDeviceID string         `json:"originDeviceId"`
@@ -154,6 +159,7 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 	originDeviceID := ""
 	var sourceCreatedAt *time.Time
 	var tags []string
+	rawType := ""
 	meta := map[string]any{"channelId": channelID, "inboundType": sourceType}
 	if topic != "" {
 		meta["topic"] = topic
@@ -170,6 +176,7 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 		if model.IsValidSeverity(parsed.Severity) {
 			severity = parsed.Severity
 		}
+		rawType = parsed.Type
 		tags = parsed.Tags
 		dedupeKey = strings.TrimSpace(parsed.DedupeKey)
 		originDeviceID = strings.TrimSpace(parsed.OriginDeviceID)
@@ -193,12 +200,9 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 			}
 		}
 	}
-	// 防止出站消息经 MQTT / WS / SSE 订阅回环重复入库。
-	if dedupeKey != "" {
-		if _, found := s.store.FindRecentByDedupe(dedupeKey, now); found {
-			return
-		}
-	}
+
+	notifType, _ := model.NormalizeType(rawType)
+	normalizedTags, _ := model.NormalizeTags(tags)
 
 	enc := e2ee.Inspect(body, meta)
 	notif := model.Notification{
@@ -210,7 +214,8 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 		Summary:            e2ee.ResolveSafeSummary(summary, body, meta),
 		Body:               s.masker.Scrub(body),
 		Severity:           severity,
-		Tags:               tags,
+		Type:               notifType,
+		Tags:               normalizedTags,
 		Metadata:           meta,
 		IsEncrypted:        enc.IsEncrypted,
 		E2eeScheme:         enc.Scheme,
@@ -219,8 +224,11 @@ func (s *Server) handleIncomingMessage(channelID, sourceType, topic string, payl
 		CreatedAtUTC:       now,
 		SourceCreatedAtUTC: sourceCreatedAt,
 	}
-	_ = s.store.AddNotification(notif)
-	s.sseHub.BroadcastNotificationExcept(notif, "", originDeviceID)
+	stored, added, err := s.store.TryAddNotification(notif, now)
+	if err != nil || !added {
+		return
+	}
+	s.sseHub.BroadcastNotificationExcept(stored, "", originDeviceID)
 }
 
 func parseInboundTimestamp(raw any) *time.Time {
@@ -324,6 +332,11 @@ func (s *Server) handleNotify(w http.ResponseWriter, r *http.Request) {
 		originDeviceID = strings.TrimSpace(req.OriginDeviceID)
 	}
 
+	if strings.EqualFold(r.URL.Query().Get("dryRun"), "true") {
+		writeJSON(w, http.StatusOK, s.dispatcher.PreviewTargets(req))
+		return
+	}
+
 	wait := strings.EqualFold(r.URL.Query().Get("wait"), "true")
 	resp, err := s.dispatcher.NotifyWithOrigin(req, caller, wait, "", originDeviceID)
 	if err != nil {
@@ -342,14 +355,105 @@ func (s *Server) handleNotify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, resp)
 }
 
-func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
+func collectCSV(query url.Values, key string) []string {
+	var out []string
+	for _, raw := range query[key] {
+		for _, part := range strings.Split(raw, ",") {
+			if v := strings.TrimSpace(part); v != "" {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
+func parseInboxFilter(r *http.Request, defaultIncludeArchived bool) (model.InboxFilter, error) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	unreadOnly := strings.EqualFold(q.Get("unreadOnly"), "true")
-	includeArchived := strings.EqualFold(q.Get("includeArchived"), "true")
-	archivedOnly := strings.EqualFold(q.Get("archivedOnly"), "true")
-	res := s.store.ListInboxFiltered(q.Get("cursor"), limit, unreadOnly, includeArchived, archivedOnly, q.Get("severity"), q.Get("tag"), q.Get("q"))
+	f := model.InboxFilter{
+		Cursor:          q.Get("cursor"),
+		Limit:           limit,
+		UnreadOnly:      strings.EqualFold(q.Get("unreadOnly"), "true"),
+		IncludeArchived: defaultIncludeArchived || strings.EqualFold(q.Get("includeArchived"), "true"),
+		ArchivedOnly:    strings.EqualFold(q.Get("archivedOnly"), "true"),
+		Severity:        strings.TrimSpace(q.Get("severity")),
+		Tag:             strings.TrimSpace(q.Get("tag")),
+		Keyword:         q.Get("q"),
+		Type:            strings.Join(collectCSV(q, "type"), ","),
+		TagGroup:        strings.TrimSpace(q.Get("tagGroup")),
+		Tags:            collectCSV(q, "tags"),
+		TagMode:         strings.TrimSpace(q.Get("tagMode")),
+		ExcludeTags:     collectCSV(q, "excludeTags"),
+	}
+	if status := strings.ToLower(strings.TrimSpace(q.Get("status"))); status != "" {
+		switch status {
+		case "unread":
+			f.UnreadOnly = true
+		case "archived":
+			f.ArchivedOnly = true
+		case "all":
+			f.IncludeArchived = true
+		}
+	}
+	if rawSince := strings.TrimSpace(q.Get("since")); rawSince != "" {
+		parsed, err := time.Parse(time.RFC3339, rawSince)
+		if err != nil {
+			return f, fmt.Errorf("since 需为 RFC3339 时间格式")
+		}
+		f.Since = parsed
+	}
+	return f, nil
+}
+
+func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
+	f, err := parseInboxFilter(r, false)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	res := s.store.ListInboxByFilter(f)
+	firstID := ""
+	if len(res.Items) > 0 {
+		firstID = res.Items[0].ID
+	}
+	etag := fmt.Sprintf("W/\"v%d-%d-%s\"", s.store.InboxVersion(), res.UnreadCount, firstID)
+	w.Header().Set("ETag", etag)
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	if strings.TrimSpace(ifNoneMatch) == "" {
+		return false
+	}
+	normalize := func(v string) string {
+		v = strings.TrimSpace(v)
+		return strings.TrimPrefix(v, "W/")
+	}
+	target := normalize(etag)
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		candidate := strings.TrimSpace(part)
+		if candidate == "*" || normalize(candidate) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) handleInboxStats(w http.ResponseWriter, r *http.Request) {
+	f, err := parseInboxFilter(r, true)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	stats := s.store.InboxStats(f)
+	writeJSON(w, http.StatusOK, struct {
+		OK bool `json:"ok"`
+		model.InboxStats
+	}{OK: true, InboxStats: stats})
 }
 
 func (s *Server) handleGetInboxItem(w http.ResponseWriter, r *http.Request) {
@@ -411,6 +515,47 @@ func (s *Server) handleAckInbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
 
+func (s *Server) handleMarkInboxItemRead(w http.ResponseWriter, r *http.Request) {
+	s.handleInboxItemAction(w, r, "read")
+}
+
+func (s *Server) handleArchiveInboxItem(w http.ResponseWriter, r *http.Request) {
+	action := "archive"
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes))
+	if err == nil && len(strings.TrimSpace(string(body))) > 0 {
+		var req struct {
+			Archived *bool `json:"archived"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if req.Archived != nil && !*req.Archived {
+			action = "unarchive"
+		}
+	}
+	s.handleInboxItemAction(w, r, action)
+}
+
+func (s *Server) handleInboxItemAction(w http.ResponseWriter, r *http.Request, action string) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "通知 ID 不能为空"})
+		return
+	}
+	updated, err := s.store.AckNotifications([]string{id}, action)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if updated == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "通知不存在"})
+		return
+	}
+	s.sseHub.BroadcastStateChanged([]string{id}, action, "", strings.TrimSpace(r.Header.Get("X-Client-Device-Id")))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
+}
+
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -429,12 +574,33 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	excludeSelf := !strings.EqualFold(q.Get("excludeSelf"), "false")
 
+	lastEventID := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	if lastEventID == "" {
+		lastEventID = strings.TrimSpace(q.Get("lastEventId"))
+	}
+
 	sub, unsub := s.sseHub.SubscribeEvents("", deviceID, excludeSelf)
 	defer unsub()
 
 	readyPayload, _ := json.Marshal(map[string]any{"ok": true, "deviceId": deviceID, "excludeSelf": excludeSelf})
 	_, _ = fmt.Fprintf(w, "event: ready\ndata: %s\n\n", readyPayload)
 	flusher.Flush()
+
+	sentIDs := make(map[string]struct{})
+	if lastEventID != "" {
+		for _, n := range s.store.ListNotificationsAfterID(lastEventID, 100) {
+			if deviceID != "" && strings.EqualFold(n.OriginDeviceID, deviceID) {
+				continue
+			}
+			if _, dup := sentIDs[n.ID]; dup {
+				continue
+			}
+			data, _ := json.Marshal(n)
+			_, _ = fmt.Fprintf(w, "id: %s\nevent: notification\ndata: %s\n\n", n.ID, data)
+			flusher.Flush()
+			sentIDs[n.ID] = struct{}{}
+		}
+	}
 
 	heartbeat := time.NewTicker(25 * time.Second)
 	defer heartbeat.Stop()
@@ -448,6 +614,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if ev.Type == "notification" && ev.Notification != nil {
+				if _, dup := sentIDs[ev.Notification.ID]; dup {
+					continue
+				}
+				sentIDs[ev.Notification.ID] = struct{}{}
 				data, _ := json.Marshal(ev.Notification)
 				_, _ = fmt.Fprintf(w, "id: %s\nevent: notification\ndata: %s\n\n", ev.Notification.ID, data)
 				flusher.Flush()
@@ -709,7 +879,15 @@ func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":     isConn,
 			"status": st,
-			"error":  func() string { if isConn { return "" }; if st == "" { return "入站渠道尚未启动或未连接" }; return st }(),
+			"error": func() string {
+				if isConn {
+					return ""
+				}
+				if st == "" {
+					return "入站渠道尚未启动或未连接"
+				}
+				return st
+			}(),
 		})
 		return
 	}
