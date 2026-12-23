@@ -16,6 +16,8 @@ public sealed class SshHostAdapter : IRemoteHostAdapter
     private readonly string _authType;
     private readonly string? _credential;
     private readonly string? _passphrase;
+    private readonly string? _expectedHostKeyFingerprint;
+    private readonly bool _requireHostKeyFingerprint;
     private readonly ILogger _logger;
     private SshClient? _mainClient;
     private bool _disposed;
@@ -31,7 +33,9 @@ public sealed class SshHostAdapter : IRemoteHostAdapter
         string authType,
         string? credential,
         string? passphrase,
-        ILogger logger)
+        ILogger logger,
+        string? expectedHostKeyFingerprint = null,
+        bool requireHostKeyFingerprint = false)
     {
         HostId = hostId;
         _host = host;
@@ -40,7 +44,40 @@ public sealed class SshHostAdapter : IRemoteHostAdapter
         _authType = authType;
         _credential = credential;
         _passphrase = passphrase;
+        _expectedHostKeyFingerprint = expectedHostKeyFingerprint;
+        _requireHostKeyFingerprint = requireHostKeyFingerprint;
         _logger = logger;
+    }
+
+    private void AttachHostKeyGuard(BaseClient client)
+    {
+        client.HostKeyReceived += (_, e) =>
+        {
+            var expected = NormalizeFingerprint(_expectedHostKeyFingerprint);
+            if (string.IsNullOrEmpty(expected)) return;
+            var actual = NormalizeFingerprint(e.FingerPrintSHA256);
+            if (string.IsNullOrEmpty(actual) && e.HostKey is { Length: > 0 })
+            {
+                actual = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(e.HostKey)).TrimEnd('=');
+            }
+            if (string.Equals(actual, expected, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _logger.LogWarning("远程主机主机指纹不匹配: {HostId} {Host}:{Port} (expected={Expected}, actual={Actual})", HostId, _host, _port, expected, actual);
+            if (_requireHostKeyFingerprint)
+            {
+                e.CanTrust = false;
+            }
+        };
+    }
+
+    private static string NormalizeFingerprint(string? fingerprint)
+    {
+        var value = (fingerprint ?? string.Empty).Trim();
+        if (value.StartsWith("SHA256:", StringComparison.OrdinalIgnoreCase)) value = value[7..];
+        return value.TrimEnd('=');
     }
 
     private ConnectionInfo CreateConnectionInfo(TimeSpan? timeout = null)
@@ -80,6 +117,7 @@ public sealed class SshHostAdapter : IRemoteHostAdapter
         {
             KeepAliveInterval = TimeSpan.FromSeconds(20)
         };
+        AttachHostKeyGuard(_mainClient);
         await Task.Run(() => _mainClient.Connect(), cancellationToken);
     }
 
@@ -89,6 +127,7 @@ public sealed class SshHostAdapter : IRemoteHostAdapter
         {
             var connInfo = CreateConnectionInfo(TimeSpan.FromSeconds(5));
             using var client = new SshClient(connInfo);
+            AttachHostKeyGuard(client);
             await Task.Run(() => client.Connect(), cancellationToken);
             var isConnected = client.IsConnected;
             if (isConnected) client.Disconnect();
@@ -108,6 +147,7 @@ public sealed class SshHostAdapter : IRemoteHostAdapter
         {
             KeepAliveInterval = TimeSpan.FromSeconds(20)
         };
+        AttachHostKeyGuard(client);
         await Task.Run(() => client.Connect(), cancellationToken);
 
         var terminalModes = new Dictionary<TerminalModes, uint>();
@@ -124,6 +164,7 @@ public sealed class SshHostAdapter : IRemoteHostAdapter
         {
             KeepAliveInterval = TimeSpan.FromSeconds(20)
         };
+        AttachHostKeyGuard(sshClient);
         await Task.Run(() => sshClient.Connect(), cancellationToken);
 
         SftpClient? sftpClient = null;
@@ -134,6 +175,7 @@ public sealed class SshHostAdapter : IRemoteHostAdapter
                 OperationTimeout = TimeSpan.FromSeconds(5),
                 KeepAliveInterval = TimeSpan.FromSeconds(20)
             };
+            AttachHostKeyGuard(sftpClient);
         }
 
         var resilientFs = new ResilientRemoteFileSystem(HostId, sshClient, sftpClient, _logger);
@@ -141,17 +183,21 @@ public sealed class SshHostAdapter : IRemoteHostAdapter
         return resilientFs;
     }
 
-    public async Task<RemoteCommandExecResponse> ExecuteCommandAsync(string command, TimeSpan timeout, CancellationToken cancellationToken = default)
+    public async Task<RemoteCommandExecResponse> ExecuteCommandAsync(
+        string command,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default,
+        TimeSpan? connectTimeout = null)
     {
         var sw = Stopwatch.StartNew();
-        var connInfo = CreateConnectionInfo(timeout);
+        var connInfo = CreateConnectionInfo(connectTimeout ?? TimeSpan.FromSeconds(10));
         using var client = new SshClient(connInfo);
+        AttachHostKeyGuard(client);
         await Task.Run(() => client.Connect(), cancellationToken);
 
         using var cmd = client.CreateCommand(command);
         cmd.CommandTimeout = timeout;
-
-        await Task.Run(() => cmd.Execute(), cancellationToken);
+        await cmd.ExecuteAsync(cancellationToken);
         sw.Stop();
 
         var cleanOutput = AnsiOutputSanitizer.Sanitize(cmd.Result);

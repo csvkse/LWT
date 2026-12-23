@@ -1,4 +1,7 @@
 using LinuxWebTool.Contracts.Features.Services.Contracts;
+using LinuxWebTool.Contracts.Features.SystemStatus.Contracts;
+using LinuxWebTool.Contracts.Features.Terminal.Contracts;
+using LinuxWebTool.Infrastructure.Features.Terminal.Platform;
 using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
 using LinuxWebTool.Infrastructure.Shared.Support;
 using LinuxWebTool.WebHost.Composition;
@@ -15,7 +18,8 @@ public class TerminalController(
     TerminalDependencyService dependencies,
     IDockerEngineAdapter? dockerAdapter = null,
     IConfiguration? configuration = null,
-    ILogger<TerminalController>? logger = null) : MinimalApi.ControllerBase
+    ILogger<TerminalController>? logger = null,
+    TerminalSessionInspector? sessionInspector = null) : MinimalApi.ControllerBase
 {
     [HttpGet("Support")]
     public IResult Support() => Results.Json(dependencies.Detect(), AppJsonSerializerContext.Default.TerminalCapabilities);
@@ -330,6 +334,74 @@ public class TerminalController(
         }
 
         return Results.Json(new TerminalChangeDirectoryResponse(normalized, sessionTarget, "accepted"), AppJsonSerializerContext.Default.TerminalChangeDirectoryResponse);
+    }
+
+
+    private bool SessionToolsEnabled =>
+        !string.Equals(configuration?["Terminal:EnableSessionTools"], "false", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<(string? ProcRoot, IResult? Error)> ResolveSessionProcRootAsync(TerminalSessionInfo info, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux())
+            return (null, Results.Json(new TerminalCodedError("session_tools_unavailable", "当前平台不支持会话诊断工具"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict));
+        var target = TerminalTargetNormalizer.Normalize(info.Target);
+        if (target.StartsWith("docker:", StringComparison.OrdinalIgnoreCase))
+        {
+            var containerId = TerminalTargetNormalizer.NormalizeDockerId(target);
+            if (dockerAdapter is null)
+                return (null, Results.Json(new TerminalCodedError("container_unavailable", "容器运行进程不可用"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict));
+            var inspect = await dockerAdapter.InspectContainerAsync(containerId, ct).ConfigureAwait(false);
+            if (inspect is null || !inspect.Running || inspect.Pid <= 0)
+                return (null, Results.Json(new TerminalCodedError("container_unavailable", "容器未处于运行状态"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict));
+            var root = $"/proc/{inspect.Pid}/root/proc";
+            if (!Directory.Exists(root))
+                return (null, Results.Json(new TerminalCodedError("container_unavailable", "容器进程空间不可用"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict));
+            return (root, null);
+        }
+        if (string.Equals(target, "host", StringComparison.OrdinalIgnoreCase))
+        {
+            var hostRoot = HostPathResolver.HostProcRoot + "/proc";
+            if (!Directory.Exists(hostRoot))
+                return (null, Results.Json(new TerminalCodedError("host_unavailable", "宿主进程空间不可用"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict));
+            return (hostRoot, null);
+        }
+        return Directory.Exists("/proc") ? ("/proc", null) : (null, Results.Json(new TerminalCodedError("session_tools_unavailable", "进程空间不可用"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict));
+    }
+
+    [HttpGet("Sessions/{sessionId}/Processes")]
+    public async Task<IResult> SessionProcesses(string sessionId, [FromQuery] string? sort = null, [FromQuery] string? q = null, [FromQuery] int limit = 20)
+    {
+        if (!SessionToolsEnabled)
+            return Results.Json(new TerminalCodedError("session_tools_disabled", "会话诊断工具已关闭"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status403Forbidden);
+        var info = pty.GetSessionInfo(sessionId);
+        if (info is null) return NotFound(new MessageResponse("会话不存在或服务已重启"));
+        if (string.Equals(info.State, "Exited", StringComparison.OrdinalIgnoreCase))
+            return Results.Json(new TerminalCodedError("session_exited", "会话已结束"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+        var (procRoot, error) = await ResolveSessionProcRootAsync(info, HttpContext.RequestAborted).ConfigureAwait(false);
+        if (error is not null) return error;
+        var inspector = sessionInspector ?? new TerminalSessionInspector();
+        var report = await inspector.QueryProcessesAsync(procRoot!, TerminalTargetNormalizer.Normalize(info.Target), sort, q, limit, HttpContext.RequestAborted).ConfigureAwait(false);
+        if (report is null)
+            return Results.Json(new TerminalCodedError("session_tools_unavailable", "目标进程空间暂不可用"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+        return Results.Json(report, AppJsonSerializerContext.Default.TerminalProcessReport);
+    }
+
+    [HttpGet("Sessions/{sessionId}/Network")]
+    public async Task<IResult> SessionNetwork(string sessionId, [FromQuery] string? state = null, [FromQuery] int limit = 50)
+    {
+        if (!SessionToolsEnabled)
+            return Results.Json(new TerminalCodedError("session_tools_disabled", "会话诊断工具已关闭"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status403Forbidden);
+        var info = pty.GetSessionInfo(sessionId);
+        if (info is null) return NotFound(new MessageResponse("会话不存在或服务已重启"));
+        if (string.Equals(info.State, "Exited", StringComparison.OrdinalIgnoreCase))
+            return Results.Json(new TerminalCodedError("session_exited", "会话已结束"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+        var (procRoot, error) = await ResolveSessionProcRootAsync(info, HttpContext.RequestAborted).ConfigureAwait(false);
+        if (error is not null) return error;
+        var inspector = sessionInspector ?? new TerminalSessionInspector();
+        var report = await inspector.QueryNetworkAsync(procRoot!, TerminalTargetNormalizer.Normalize(info.Target), state, limit, HttpContext.RequestAborted).ConfigureAwait(false);
+        if (report is null)
+            return Results.Json(new TerminalCodedError("session_tools_unavailable", "目标进程空间暂不可用"), AppJsonSerializerContext.Default.TerminalCodedError, statusCode: StatusCodes.Status409Conflict);
+        return Results.Json(report, AppJsonSerializerContext.Default.TerminalNetworkReport);
     }
 
     [HttpDelete("Sessions/{sessionId}")]

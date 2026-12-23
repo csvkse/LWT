@@ -28,9 +28,9 @@ export default defineComponent({
       <EpubPreviewPane v-if="kind === 'epub'" :file-path="filePath" :file-name="fileName" :target="target" />
       <ArchivePreviewPane v-else-if="kind === 'archive'" :file-path="filePath" :target="target" />
       <HtmlPreviewPane v-else-if="kind === 'html'" :raw-text="rawText" :file-name="fileName" />
-      <DocxPreviewPane v-else-if="kind === 'docx'" :file-path="filePath" :file-name="fileName" :target="target" :total-size="totalSize" @download="emit('download')" />
-      <ExcelPreviewPane v-else-if="kind === 'excel'" :file-path="filePath" :file-name="fileName" :target="target" :total-size="totalSize" @download="emit('download')" />
-      <PptxPreviewPane v-else-if="kind === 'pptx'" :file-path="filePath" :file-name="fileName" :target="target" :total-size="totalSize" @download="emit('download')" />
+      <DocxPreviewPane v-else-if="kind === 'docx'" :file-path="filePath" :file-name="fileName" :target="target" :total-size="totalSize" @download="$emit('download')" />
+      <ExcelPreviewPane v-else-if="kind === 'excel'" :file-path="filePath" :file-name="fileName" :target="target" :total-size="totalSize" @download="$emit('download')" />
+      <PptxPreviewPane v-else-if="kind === 'pptx'" :file-path="filePath" :file-name="fileName" :target="target" :total-size="totalSize" @download="$emit('download')" />
       <CsvPreviewPane v-else :raw-text="rawText" />
     </div>
   `,

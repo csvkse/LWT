@@ -1,10 +1,13 @@
 using System.Diagnostics;
+using LinuxWebTool.Application.Features.Security;
 using LinuxWebTool.Application.Features.Security.Policies;
 using LinuxWebTool.Contracts.Features.RemoteHost.Contracts;
 using LinuxWebTool.Contracts.Features.Security.Contracts;
 using LinuxWebTool.Infrastructure.Features.Mount.Adapters;
 using LinuxWebTool.Infrastructure.Features.RemoteHost.Adapters;
 using LinuxWebTool.Infrastructure.Features.RemoteHost.Security;
+using LinuxWebTool.Infrastructure.Features.RemoteHost.Status;
+using LinuxWebTool.Infrastructure.Features.RemoteHost.Metrics;
 using LinuxWebTool.Infrastructure.Features.Security.Adapters;
 using LinuxWebTool.Infrastructure.Shared.Persistence;
 using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
@@ -24,22 +27,39 @@ public sealed class RemoteHostsController(
     RemoteHostClientFactory factory,
     RemoteTerminalSessionManager terminalSessions,
     RemoteFileSystemSessionPool sessionPool,
+    RemoteHostStatusService statusService,
+    RemoteHostMetricsService metricsService,
     SshHostKeyProbe hostKeyProbe,
     IOperationLogger operationLogger,
     ILogger<RemoteHostsController> logger,
     ISecurityPolicyEngine policyEngine) : MinimalApi.ControllerBase
 {
     private ApiKeyEntity? CurrentApiKey => HttpContext?.Items["CurrentApiKey"] as ApiKeyEntity;
+
+    private IResult? GuardHostAccess(string hostId)
+    {
+        if (CurrentApiKey is not { } apiKey) return null;
+        return ApiKeyPermissionMatrix.CanAccessRemoteHost(apiKey.AllowRemoteHosts, apiKey.AllowedHostIds, hostId)
+            ? null
+            : StatusCode(StatusCodes.Status403Forbidden, new MessageResponse("无权访问该远程主机"));
+    }
+
+    private IResult DisabledHostResult() => StatusCode(StatusCodes.Status409Conflict, new MessageResponse("远程主机已停用，禁止连接"));
     [HttpGet]
     public async Task<IResult> List()
     {
-        var entities = await store.GetAllAsync();
+        var entities = (await store.GetAllAsync()).AsEnumerable();
+        if (CurrentApiKey is { } apiKey)
+        {
+            entities = entities.Where(e => ApiKeyPermissionMatrix.CanAccessRemoteHost(apiKey.AllowRemoteHosts, apiKey.AllowedHostIds, e.Id));
+        }
         return Ok(entities.Select(ToDto).ToList());
     }
 
     [HttpGet("{id}")]
     public async Task<IResult> Get(string id)
     {
+        if (GuardHostAccess(id) is { } denied) return denied;
         var entity = await store.GetByIdAsync(id);
         return entity is null ? NotFound(new MessageResponse("远程主机不存在")) : Ok(ToDto(entity));
     }
@@ -73,6 +93,9 @@ public sealed class RemoteHostsController(
             Tags = request.Tags?.Trim(),
             Remark = request.Remark?.Trim(),
             SortOrder = request.SortOrder,
+            GroupId = NormalizeGroupId(request.GroupId),
+            Enabled = request.Enabled ?? true,
+            MonitorEnabled = request.MonitorEnabled ?? true,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         };
@@ -85,6 +108,7 @@ public sealed class RemoteHostsController(
     [HttpPut("{id}")]
     public async Task<IResult> Update(string id, [FromBody] UpdateRemoteHostRequest request)
     {
+        if (GuardHostAccess(id) is { } denied) return denied;
         var entity = await store.GetByIdAsync(id);
         if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
 
@@ -94,10 +118,15 @@ public sealed class RemoteHostsController(
         entity.Protocol = string.IsNullOrWhiteSpace(request.Protocol) ? entity.Protocol : request.Protocol.Trim().ToLowerInvariant();
         entity.AuthType = string.IsNullOrWhiteSpace(request.AuthType) ? entity.AuthType : request.AuthType.Trim();
         entity.Username = string.IsNullOrWhiteSpace(request.Username) ? entity.Username : request.Username.Trim();
-        entity.HostKeyFingerprint = request.HostKeyFingerprint?.Trim() ?? entity.HostKeyFingerprint;
+        entity.HostKeyFingerprint = request.HostKeyFingerprint is null
+            ? entity.HostKeyFingerprint
+            : (string.IsNullOrWhiteSpace(request.HostKeyFingerprint) ? null : request.HostKeyFingerprint.Trim());
         entity.Tags = request.Tags?.Trim();
         entity.Remark = request.Remark?.Trim();
         entity.SortOrder = request.SortOrder;
+        if (request.GroupId is not null) entity.GroupId = NormalizeGroupId(request.GroupId);
+        if (request.Enabled.HasValue) entity.Enabled = request.Enabled.Value;
+        if (request.MonitorEnabled.HasValue) entity.MonitorEnabled = request.MonitorEnabled.Value;
         entity.UpdatedAt = DateTime.UtcNow;
 
         if (!string.IsNullOrEmpty(request.Credential))
@@ -134,6 +163,11 @@ public sealed class RemoteHostsController(
         }
 
         await store.UpdateAsync(entity);
+        // 配置变更后统一失效活动终端、文件连接池与状态/指标缓存，避免旧连接泄露与陈旧状态
+        await terminalSessions.CloseByHostAsync(id);
+        sessionPool.Invalidate(id);
+        statusService.Invalidate(id);
+        metricsService.Invalidate(id);
         await operationLogger.LogAsync("更新远程主机", "远程运维", entity.Name, $"{entity.Host}:{entity.Port}", clientIp: HttpContext.GetClientIp());
 
         return Ok(new MessageResponse("更新成功"));
@@ -142,9 +176,14 @@ public sealed class RemoteHostsController(
     [HttpDelete("{id}")]
     public async Task<IResult> Delete(string id)
     {
+        if (GuardHostAccess(id) is { } denied) return denied;
         var entity = await store.GetByIdAsync(id);
         if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
 
+        await terminalSessions.CloseByHostAsync(id);
+        sessionPool.Invalidate(id);
+        statusService.Invalidate(id);
+        metricsService.Invalidate(id);
         await store.DeleteAsync(id);
         await operationLogger.LogAsync("删除远程主机", "远程运维", entity.Name, entity.Host, clientIp: HttpContext.GetClientIp());
 
@@ -161,6 +200,16 @@ public sealed class RemoteHostsController(
         var targetUsername = string.IsNullOrWhiteSpace(request.Username) ? "root" : request.Username.Trim();
         var targetCredential = request.Credential;
         var targetPassphrase = request.Passphrase;
+        string? expectedFingerprint = null;
+
+        if (!string.IsNullOrWhiteSpace(request.Id))
+        {
+            if (GuardHostAccess(request.Id) is { } denied) return denied;
+        }
+        if (CurrentApiKey is { } apiKey && string.IsNullOrWhiteSpace(request.Id) && !apiKey.AllowRemoteHosts)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new MessageResponse("API Key 无权访问远程主机"));
+        }
 
         // 若未提供临时凭据且指定了现有主机 ID，从数据库中提取并解密已保存凭据
         if (!string.IsNullOrWhiteSpace(request.Id) && string.IsNullOrEmpty(targetCredential))
@@ -206,7 +255,8 @@ public sealed class RemoteHostsController(
                 authType: targetAuthType,
                 username: targetUsername,
                 credential: targetCredential,
-                passphrase: targetPassphrase
+                passphrase: targetPassphrase,
+                expectedHostKeyFingerprint: expectedFingerprint
             );
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
@@ -220,17 +270,27 @@ public sealed class RemoteHostsController(
                 if (!string.IsNullOrWhiteSpace(request.Id))
                 {
                     await store.TouchConnectedAsync(request.Id);
+                    statusService.SetAuthProbeResult(request.Id, true, (int)sw.ElapsedMilliseconds, null);
                 }
 
                 return Ok(new TestRemoteHostResponse(
                     Success: true,
-                    LatencyMs: (int)sw.ElapsedMilliseconds
+                    LatencyMs: (int)sw.ElapsedMilliseconds,
+                    Status: "online"
                 ));
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.Id))
+            {
+                var tcp = await RemoteHostStatusService.ProbeTcpAsync(targetHost, targetPort, TimeSpan.FromSeconds(3), HttpContext.RequestAborted);
+                if (tcp.Online) statusService.SetAuthProbeResult(request.Id, false, null, "连接或身份认证失败");
+                else statusService.Invalidate(request.Id);
             }
 
             return Ok(new TestRemoteHostResponse(
                 Success: false,
-                ErrorMessage: "连接或身份认证失败，请检查主机、端口与凭据"
+                ErrorMessage: "连接或身份认证失败，请检查主机、端口与凭据",
+                Status: "authFailed"
             ));
         }
         catch (Exception ex)
@@ -246,36 +306,54 @@ public sealed class RemoteHostsController(
     [HttpPost("{id}/Test")]
     public async Task<IResult> TestById(string id)
     {
+        if (GuardHostAccess(id) is { } denied) return denied;
         var entity = await store.GetByIdAsync(id);
         if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
 
-        var sw = Stopwatch.StartNew();
         try
         {
-            await using var adapter = factory.CreateAdapter(entity);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
             cts.CancelAfter(TimeSpan.FromSeconds(10));
 
+            var tcp = await RemoteHostStatusService.ProbeTcpAsync(entity.Host, entity.Port, TimeSpan.FromSeconds(3), cts.Token);
+            if (!tcp.Online)
+            {
+                statusService.Invalidate(id);
+                return Ok(new TestRemoteHostResponse(
+                    Success: false,
+                    ErrorMessage: "TCP 连接不可达，请检查主机与端口",
+                    Status: "offline"
+                ));
+            }
+
+            await using var adapter = factory.CreateAdapter(entity);
+            var sw = Stopwatch.StartNew();
             var ok = await adapter.TestConnectionAsync(cts.Token);
             sw.Stop();
 
             if (ok)
             {
                 await store.TouchConnectedAsync(id);
+                var tcpLatencyMs = tcp.LatencyMs ?? (int)sw.ElapsedMilliseconds;
+                var handshakeMs = (int)sw.ElapsedMilliseconds;
+                statusService.SetAuthProbeResult(id, true, tcpLatencyMs, null, handshakeMs);
                 return Ok(new TestRemoteHostResponse(
                     Success: true,
-                    LatencyMs: (int)sw.ElapsedMilliseconds
+                    LatencyMs: tcpLatencyMs,
+                    Status: "online",
+                    HandshakeMs: handshakeMs
                 ));
             }
 
+            statusService.SetAuthProbeResult(id, false, null, "连接或身份认证失败");
             return Ok(new TestRemoteHostResponse(
                 Success: false,
-                ErrorMessage: "连接或身份认证失败，请检查主机、端口与凭据"
+                ErrorMessage: "连接或身份认证失败，请检查主机、端口与凭据",
+                Status: "authFailed"
             ));
         }
         catch (Exception ex)
         {
-            sw.Stop();
             return Ok(new TestRemoteHostResponse(
                 Success: false,
                 ErrorMessage: ex.Message
@@ -303,13 +381,19 @@ public sealed class RemoteHostsController(
     [HttpPost("{id}/Terminal/Session")]
     public async Task<IResult> CreateTerminalSession(string id, [FromBody] RemoteTerminalSessionRequest request)
     {
+        if (GuardHostAccess(id) is { } denied) return denied;
         var entity = await store.GetByIdAsync(id);
         if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
+        if (!entity.Enabled) return DisabledHostResult();
 
+        var columns = Math.Clamp(request.Columns <= 0 ? 80 : request.Columns, 20, 500);
+        var rows = Math.Clamp(request.Rows <= 0 ? 24 : request.Rows, 8, 200);
+
+        IRemoteTerminalSession? session = null;
         try
         {
             var adapter = factory.CreateAdapter(entity);
-            var session = await adapter.OpenTerminalAsync(request.Columns, request.Rows, HttpContext.RequestAborted);
+            session = await adapter.OpenTerminalAsync(columns, rows, HttpContext.RequestAborted);
             terminalSessions.RegisterSession(session);
             await store.TouchConnectedAsync(id);
 
@@ -318,6 +402,14 @@ public sealed class RemoteHostsController(
                 HostId: entity.Id,
                 HostName: entity.Name
             ));
+        }
+        catch (RemoteTerminalLimitException ex)
+        {
+            if (session is not null)
+            {
+                try { await session.DisposeAsync(); } catch { }
+            }
+            return StatusCode(StatusCodes.Status429TooManyRequests, new MessageResponse(ex.Message));
         }
         catch (Exception ex)
         {
@@ -329,6 +421,12 @@ public sealed class RemoteHostsController(
     [HttpDelete("{id}/Terminal/Session/{sessionId}")]
     public async Task<IResult> CloseTerminalSession(string id, string sessionId)
     {
+        if (GuardHostAccess(id) is { } denied) return denied;
+        var owner = terminalSessions.GetSessionHostId(sessionId);
+        if (owner is not null && !string.Equals(owner, id, StringComparison.OrdinalIgnoreCase))
+        {
+            return NotFound(new MessageResponse("会话不属于该主机"));
+        }
         var closed = await terminalSessions.CloseSessionAsync(sessionId);
         return Ok(new MessageResponse(closed ? "会话已关闭" : "会话已不存在"));
     }
@@ -336,16 +434,18 @@ public sealed class RemoteHostsController(
     [HttpPost("{id}/Terminal/Exec")]
     public async Task<IResult> ExecCommand(string id, [FromBody] RemoteCommandExecRequest request)
     {
+        if (GuardHostAccess(id) is { } denied) return denied;
         var entity = await store.GetByIdAsync(id);
         if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
+        if (!entity.Enabled) return DisabledHostResult();
 
         if (string.IsNullOrWhiteSpace(request.Command))
         {
             return BadRequest(new MessageResponse("执行命令不能为空"));
         }
 
-        if (await CheckPolicyAsync(id, SecurityTargetDomain.RemoteCommand, "Execute", request.Command, "安全策略拦截此远程指令执行") is { } denied)
-            return denied;
+        if (await CheckPolicyAsync(id, SecurityTargetDomain.RemoteCommand, "Execute", request.Command, "安全策略拦截此远程指令执行") is { } policyDenied)
+            return policyDenied;
 
         try
         {
@@ -362,285 +462,35 @@ public sealed class RemoteHostsController(
         }
     }
 
-    [HttpGet("{id}/Files")]
-    public async Task<IResult> ListFiles(string id, [FromQuery] string? path = "/")
+    private RemoteHostItemResponse ToDto(RemoteHostEntity e)
     {
-        var entity = await store.GetByIdAsync(id);
-        if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
-
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
-        cts.CancelAfter(TimeSpan.FromSeconds(20));
-
-        try
-        {
-            var fs = await sessionPool.GetOrCreateAsync(entity, factory, cts.Token);
-
-            var targetPath = string.IsNullOrWhiteSpace(path) || path == "~"
-                ? fs.WorkingDirectory
-                : path.Trim();
-
-            if (await CheckPolicyAsync(id, SecurityTargetDomain.RemoteFile, "Read", targetPath, "安全策略拦截此远程目录访问") is { } denied)
-                return denied;
-
-            var entries = await fs.ListDirectoryAsync(targetPath, cts.Token);
-            await store.TouchConnectedAsync(id);
-
-            return Ok(new RemoteFileListResponse(
-                CurrentPath: targetPath,
-                Entries: entries
-            ));
-        }
-        catch (OperationCanceledException) when (!HttpContext.RequestAborted.IsCancellationRequested)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogWarning("读取远程文件列表超时: {HostId}, Path={Path}", id, path);
-            return StatusCode(504, new MessageResponse("读取远程目录超时，远端 SFTP 响应过慢或连接已断开"));
-        }
-        catch (Exception ex)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogError(ex, "读取远程文件列表失败: {HostId}, Path={Path}", id, path);
-            return StatusCode(500, new MessageResponse($"读取远程目录失败: {ex.Message}"));
-        }
+        var snapshot = statusService.GetSnapshot(e.Id, e.Enabled);
+        var status = snapshot?.Status ?? RemoteHostReachability.Unknown;
+        var online = status == RemoteHostReachability.Online ? true
+            : status is RemoteHostReachability.Offline or RemoteHostReachability.AuthFailed ? false
+            : (bool?)null;
+        var tagList = (e.Tags ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return new RemoteHostItemResponse(
+            e.Id, e.Name, e.Host, e.Port, e.Protocol, e.AuthType, e.Username,
+            !string.IsNullOrEmpty(e.EncryptedCredential), e.HostKeyFingerprint,
+            e.Tags, e.Remark, e.SortOrder, e.CreatedAt, e.UpdatedAt, e.LastConnectedAt,
+            IsOnline: online,
+            LatencyMs: status == RemoteHostReachability.Online ? snapshot?.LatencyMs : null,
+            GroupId: e.GroupId,
+            Enabled: e.Enabled,
+            MonitorEnabled: e.MonitorEnabled,
+            TagList: tagList,
+            Status: status.ToWireString(),
+            StatusText: snapshot?.StatusText ?? status.ToDisplayText(),
+            LastCheckedAt: snapshot?.CheckedAt,
+            HandshakeMs: status == RemoteHostReachability.Online ? snapshot?.HandshakeMs : null);
     }
 
-    [HttpGet("{id}/Files/Content")]
-    public async Task<IResult> GetFileContent(string id, [FromQuery] string path)
-    {
-        var entity = await store.GetByIdAsync(id);
-        if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
-
-        if (string.IsNullOrWhiteSpace(path)) return BadRequest(new MessageResponse("文件路径不能为空"));
-
-        if (await CheckPolicyAsync(id, SecurityTargetDomain.RemoteFile, "Read", path.Trim(), "安全策略拦截此远程文件读取") is { } denied)
-            return denied;
-
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
-        cts.CancelAfter(TimeSpan.FromSeconds(30));
-
-        try
-        {
-            var fs = await sessionPool.GetOrCreateAsync(entity, factory, cts.Token);
-            var content = await fs.ReadTextAsync(path.Trim(), cts.Token);
-
-            return Ok(new RemoteFileContentResponse(
-                Path: path.Trim(),
-                Content: content,
-                Size: content.Length
-            ));
-        }
-        catch (OperationCanceledException) when (!HttpContext.RequestAborted.IsCancellationRequested)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogWarning("读取远程文件内容超时: {HostId}, Path={Path}", id, path);
-            return StatusCode(504, new MessageResponse("读取远程文件超时，远端响应过慢"));
-        }
-        catch (Exception ex)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogError(ex, "读取远程文件内容失败: {HostId}, Path={Path}", id, path);
-            return StatusCode(500, new MessageResponse($"读取远程文件失败: {ex.Message}"));
-        }
-    }
-
-    [HttpPut("{id}/Files/Content")]
-    public async Task<IResult> SaveFileContent(string id, [FromBody] SaveRemoteFileContentRequest request)
-    {
-        var entity = await store.GetByIdAsync(id);
-        if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
-
-        if (string.IsNullOrWhiteSpace(request.Path)) return BadRequest(new MessageResponse("文件路径不能为空"));
-
-        if (await CheckPolicyAsync(id, SecurityTargetDomain.RemoteFile, "Write", request.Path.Trim(), "安全策略拦截此远程文件修改") is { } denied)
-            return denied;
-
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
-        cts.CancelAfter(TimeSpan.FromSeconds(30));
-
-        try
-        {
-            var fs = await sessionPool.GetOrCreateAsync(entity, factory, cts.Token);
-            await fs.WriteTextAsync(request.Path.Trim(), request.Content ?? string.Empty, cts.Token);
-            await operationLogger.LogAsync("编辑远程文件", "远程运维", entity.Name, request.Path, clientIp: HttpContext.GetClientIp());
-
-            return Ok(new MessageResponse("保存成功"));
-        }
-        catch (OperationCanceledException) when (!HttpContext.RequestAborted.IsCancellationRequested)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogWarning("保存远程文件内容超时: {HostId}, Path={Path}", id, request.Path);
-            return StatusCode(504, new MessageResponse("保存远程文件超时，远端响应过慢"));
-        }
-        catch (Exception ex)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogError(ex, "保存远程文件内容失败: {HostId}, Path={Path}", id, request.Path);
-            return StatusCode(500, new MessageResponse($"保存远程文件失败: {ex.Message}"));
-        }
-    }
-
-    [HttpPost("{id}/Files/Action")]
-    public async Task<IResult> FileAction(string id, [FromBody] RemoteFileActionRequest request)
-    {
-        var entity = await store.GetByIdAsync(id);
-        if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
-
-        if (string.IsNullOrWhiteSpace(request.Path)) return BadRequest(new MessageResponse("路径不能为空"));
-
-        if (await CheckPolicyAsync(id, SecurityTargetDomain.RemoteFile, request.Action ?? "Action", request.Path.Trim(), "安全策略拦截此远程文件操作") is { } denied)
-            return denied;
-
-        if (!string.IsNullOrWhiteSpace(request.Destination) &&
-            await CheckPolicyAsync(id, SecurityTargetDomain.RemoteFile, request.Action ?? "Action", request.Destination.Trim(), "安全策略拦截此远程目标文件操作") is { } destDenied)
-            return destDenied;
-
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
-        cts.CancelAfter(TimeSpan.FromSeconds(30));
-
-        try
-        {
-            var fs = await sessionPool.GetOrCreateAsync(entity, factory, cts.Token);
-
-            switch (request.Action?.ToLowerInvariant())
-            {
-                case "mkdir":
-                    await fs.CreateDirectoryAsync(request.Path.Trim(), cts.Token);
-                    await operationLogger.LogAsync("新建远程目录", "远程运维", entity.Name, request.Path, clientIp: HttpContext.GetClientIp());
-                    return Ok(new MessageResponse("创建目录成功"));
-
-                case "delete":
-                    await fs.DeleteAsync(request.Path.Trim(), request.Recursive, cts.Token);
-                    await operationLogger.LogAsync("删除远程文件", "远程运维", entity.Name, request.Path, clientIp: HttpContext.GetClientIp());
-                    return Ok(new MessageResponse("删除成功"));
-
-                case "rename":
-                    if (string.IsNullOrWhiteSpace(request.Destination))
-                    {
-                        return BadRequest(new MessageResponse("目标路径不能为空"));
-                    }
-                    await fs.RenameAsync(request.Path.Trim(), request.Destination.Trim(), cts.Token);
-                    await operationLogger.LogAsync("重命名远程文件", "远程运维", entity.Name, $"{request.Path} -> {request.Destination}", clientIp: HttpContext.GetClientIp());
-                    return Ok(new MessageResponse("重命名成功"));
-
-                case "copy":
-                    if (string.IsNullOrWhiteSpace(request.Destination))
-                    {
-                        return BadRequest(new MessageResponse("目标路径不能为空"));
-                    }
-                    await fs.CopyAsync(request.Path.Trim(), request.Destination.Trim(), cts.Token);
-                    await operationLogger.LogAsync("复制远程文件", "远程运维", entity.Name, $"{request.Path} -> {request.Destination}", clientIp: HttpContext.GetClientIp());
-                    return Ok(new MessageResponse("复制成功"));
-
-                case "move":
-                    if (string.IsNullOrWhiteSpace(request.Destination))
-                    {
-                        return BadRequest(new MessageResponse("目标路径不能为空"));
-                    }
-                    await fs.RenameAsync(request.Path.Trim(), request.Destination.Trim(), cts.Token);
-                    await operationLogger.LogAsync("移动远程文件", "远程运维", entity.Name, $"{request.Path} -> {request.Destination}", clientIp: HttpContext.GetClientIp());
-                    return Ok(new MessageResponse("移动成功"));
-
-                default:
-                    return BadRequest(new MessageResponse($"未知的文件动作: {request.Action}"));
-            }
-        }
-        catch (OperationCanceledException) when (!HttpContext.RequestAborted.IsCancellationRequested)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogWarning("远程文件操作超时: {HostId}, Action={Action}, Path={Path}", id, request.Action, request.Path);
-            return StatusCode(504, new MessageResponse("远程文件操作超时，远端响应过慢"));
-        }
-        catch (Exception ex)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogError(ex, "远程文件操作失败: {HostId}, Action={Action}, Path={Path}", id, request.Action, request.Path);
-            return StatusCode(500, new MessageResponse($"文件操作失败: {ex.Message}"));
-        }
-    }
-
-    [HttpPost("{id}/Files/Upload")]
-    public async Task<IResult> UploadFile(string id, [FromQuery] string path, IFormFile? file)
-    {
-        var entity = await store.GetByIdAsync(id);
-        if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
-
-        if (file is null || file.Length == 0) return BadRequest(new MessageResponse("未选择上传文件"));
-        var fileName = Path.GetFileName(file.FileName);
-        if (string.IsNullOrWhiteSpace(fileName)) return BadRequest(new MessageResponse("文件名无效"));
-
-        var targetDir = string.IsNullOrWhiteSpace(path) ? "/" : path.Trim();
-        var targetPath = targetDir.EndsWith('/') ? $"{targetDir}{fileName}" : $"{targetDir}/{fileName}";
-
-        if (await CheckPolicyAsync(id, SecurityTargetDomain.RemoteFile, "Upload", targetPath, "安全策略拦截此远程文件上传") is { } denied)
-            return denied;
-
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
-        cts.CancelAfter(TimeSpan.FromSeconds(60));
-
-        try
-        {
-            var fs = await sessionPool.GetOrCreateAsync(entity, factory, cts.Token);
-            await using var stream = file.OpenReadStream();
-            await fs.WriteFileStreamAsync(targetPath, stream, cts.Token);
-            await operationLogger.LogAsync("上传远程文件", "远程运维", entity.Name, targetPath, clientIp: HttpContext.GetClientIp());
-            return Ok(new MessageResponse("上传成功"));
-        }
-        catch (OperationCanceledException) when (!HttpContext.RequestAborted.IsCancellationRequested)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogWarning("上传远程文件超时: {HostId}, Path={Path}", id, targetPath);
-            return StatusCode(504, new MessageResponse("上传远程文件超时，远端响应过慢"));
-        }
-        catch (Exception ex)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogError(ex, "上传远程文件失败: {HostId}, Path={Path}", id, targetPath);
-            return StatusCode(500, new MessageResponse($"上传文件失败: {ex.Message}"));
-        }
-    }
-
-    [HttpGet("{id}/Files/Download")]
-    public async Task<IResult> DownloadFile(string id, [FromQuery] string path)
-    {
-        var entity = await store.GetByIdAsync(id);
-        if (entity is null) return NotFound(new MessageResponse("远程主机不存在"));
-
-        if (string.IsNullOrWhiteSpace(path)) return BadRequest(new MessageResponse("文件路径不能为空"));
-        var cleanPath = path.Trim();
-        var fileName = Path.GetFileName(cleanPath.TrimEnd('/'));
-        if (string.IsNullOrWhiteSpace(fileName)) fileName = "remote_download";
-
-        if (await CheckPolicyAsync(id, SecurityTargetDomain.RemoteFile, "Read", cleanPath, "安全策略拦截此远程文件下载") is { } denied)
-            return denied;
-
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
-        cts.CancelAfter(TimeSpan.FromSeconds(60));
-
-        try
-        {
-            var fs = await sessionPool.GetOrCreateAsync(entity, factory, cts.Token);
-            var stream = await fs.OpenReadStreamAsync(cleanPath, cts.Token);
-            await operationLogger.LogAsync("下载远程文件", "远程运维", entity.Name, cleanPath, clientIp: HttpContext.GetClientIp());
-            return Results.File(stream, "application/octet-stream", fileName);
-        }
-        catch (OperationCanceledException) when (!HttpContext.RequestAborted.IsCancellationRequested)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogWarning("下载远程文件超时: {HostId}, Path={Path}", id, cleanPath);
-            return StatusCode(504, new MessageResponse("下载远程文件超时，远端响应过慢"));
-        }
-        catch (Exception ex)
-        {
-            sessionPool.Invalidate(id);
-            logger.LogError(ex, "下载远程文件失败: {HostId}, Path={Path}", id, cleanPath);
-            return StatusCode(500, new MessageResponse($"下载文件失败: {ex.Message}"));
-        }
-    }
-
-    private static RemoteHostItemResponse ToDto(RemoteHostEntity e) => new(
-        e.Id, e.Name, e.Host, e.Port, e.Protocol, e.AuthType, e.Username,
-        !string.IsNullOrEmpty(e.EncryptedCredential), e.HostKeyFingerprint,
-        e.Tags, e.Remark, e.SortOrder, e.CreatedAt, e.UpdatedAt, e.LastConnectedAt);
+    private static string? NormalizeGroupId(string? groupId)
+        => string.IsNullOrWhiteSpace(groupId) ? null : groupId.Trim();
 
     private async ValueTask<IResult?> CheckPolicyAsync(string hostId, SecurityTargetDomain domain, string verb, string payload, string defaultDenied)
     {

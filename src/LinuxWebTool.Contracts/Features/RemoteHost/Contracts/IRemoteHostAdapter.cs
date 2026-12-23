@@ -10,5 +10,9 @@ public interface IRemoteHostAdapter : IAsyncDisposable
     Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default);
     Task<IRemoteTerminalSession> OpenTerminalAsync(int columns, int rows, CancellationToken cancellationToken = default);
     Task<IRemoteFileSystem> OpenFileSystemAsync(CancellationToken cancellationToken = default);
-    Task<RemoteCommandExecResponse> ExecuteCommandAsync(string command, TimeSpan timeout, CancellationToken cancellationToken = default);
+    Task<RemoteCommandExecResponse> ExecuteCommandAsync(
+        string command,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default,
+        TimeSpan? connectTimeout = null);
 }

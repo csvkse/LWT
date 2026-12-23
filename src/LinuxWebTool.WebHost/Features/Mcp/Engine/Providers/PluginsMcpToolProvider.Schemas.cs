@@ -109,7 +109,9 @@ public sealed partial class PluginsMcpToolProvider
             "summary": { "type": "string", "description": "可选摘要（密文场景服务端自动清洗为安全占位符）" },
             "body": { "type": "string", "description": "通知正文（支持 RFC 7516 JWE 或 MTE2E 密文）" },
             "severity": { "type": "string", "description": "等级：info | warn | error | critical", "enum": ["info", "warn", "error", "critical"] },
-            "tags": { "type": "array", "items": { "type": "string" }, "description": "路由标签（可选）" },
+            "type": { "type": "string", "description": "消息类型（可选，如 system | alert | task | security | test | general）" },
+            "tags": { "type": "array", "items": { "type": "string" }, "description": "路由标签（可选，支持 group/label 两级）" },
+            "route_by_tags": { "type": "boolean", "description": "是否按 tags 路由渠道（默认 true；false 表示仅作分类不参与路由）" },
             "channels": { "type": "array", "items": { "type": "string" }, "description": "指定渠道 ID（可选）" },
             "dedupe_key": { "type": "string", "description": "幂等防重键（可选）" },
             "origin_device_id": { "type": "string", "description": "发送端设备 ID（用于 WS/SSE 防自发自收，可选）" },
@@ -131,7 +133,10 @@ public sealed partial class PluginsMcpToolProvider
             "limit": { "type": "integer", "description": "返回条数（1~200，默认 20）" },
             "unread_only": { "type": "boolean", "description": "仅返回未读消息" },
             "cursor": { "type": "string", "description": "分页游标（可选）" },
-            "severity": { "type": "string", "description": "按等级过滤（可选）" }
+            "severity": { "type": "string", "description": "按等级过滤（可选）" },
+            "type": { "type": "string", "description": "按消息类型过滤（可选，支持逗号多值）" },
+            "tag": { "type": "string", "description": "按标签过滤（可选，如 ops/deploy）" },
+            "tag_group": { "type": "string", "description": "按一级标签分类过滤（可选，如 default、ops）" }
         }
     }
     """);

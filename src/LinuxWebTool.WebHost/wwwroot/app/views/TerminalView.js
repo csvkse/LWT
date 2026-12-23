@@ -15,6 +15,10 @@ import { createSessionListCache, createTerminalSessionsPoller } from '../utils/t
 import { normalizeTerminalTarget, normalizeTerminalPath, sanitizeRestoredTerminalDirectory, planTerminalOpen } from '../utils/terminalLocation.js';
 import { setTerminalLocation } from '../store/terminalLocation.js';
 import AppIcon from '../components/AppIcon.js';
+import TerminalSearchBar from '../components/TerminalSearchBar.js';
+import TerminalHostTools from '../components/TerminalHostTools.js';
+import { searchTerminalBuffer, stepMatchIndex, revealTerminalMatch, clearTerminalSearchSelection } from '../utils/terminalSearch.js';
+import { createLatencyProbe, latencyLevel, latencyBadgeClass, formatLatencyMs } from '../utils/terminalLatency.js';
 
 // 交互式输入提示匹配模式（参考 AITool）
 const PROMPT_PATTERNS = [
@@ -66,6 +70,9 @@ const WS_CLOSE_HINTS = {
   1011: '终端服务内部异常',
   1012: '终端服务正在重启',
   1013: '终端服务暂时不可用',
+  4403: '无权限访问该终端会话',
+  4408: '终端连接超时',
+  4429: '终端会话或连接数已达上限',
 };
 function describeTerminalClose(code, reason) {
   const hint = WS_CLOSE_HINTS[code] || (code >= 4000 ? `终端连接被拒绝（${code}）` : '网络连接已断开');
@@ -94,7 +101,7 @@ const WINDOWS_COMMANDS = [
 
 export default defineComponent({
   name: 'TerminalView',
-  components: { AppIcon, TerminalKeyBar },
+  components: { AppIcon, TerminalKeyBar, TerminalSearchBar, TerminalHostTools },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -119,6 +126,97 @@ export default defineComponent({
     const showTextView = ref(false);
     const textViewText = ref('');
     const textViewArea = ref(null);
+    const showSearch = ref(false);
+    const searchQuery = ref('');
+    const searchCaseSensitive = ref(false);
+    const searchMatches = ref([]);
+    const searchActiveIndex = ref(-1);
+    const searchBarRef = ref(null);
+    const showHostTools = ref(false);
+    const latencySnapshot = ref({ state: 'idle', latencyMs: null });
+
+    const latencyLevelValue = computed(() => latencyLevel(latencySnapshot.value.latencyMs));
+    const latencyText = computed(() => formatLatencyMs(latencySnapshot.value.latencyMs));
+
+    const latencyProbe = createLatencyProbe({
+      send: (payload) => {
+        const runtime = tabRuntimes.get(activeTabId.value);
+        if (!runtime?.ws || runtime.ws.readyState !== WebSocket.OPEN) return false;
+        try {
+          runtime.ws.send(JSON.stringify(payload));
+          return true;
+        } catch { return false; }
+      },
+      onUpdate: (snapshot) => { latencySnapshot.value = snapshot; },
+    });
+
+    function syncLatencyProbe() {
+      const runtime = tabRuntimes.get(activeTabId.value);
+      const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+      if (pageActive && visible && runtime?.ws?.readyState === WebSocket.OPEN) latencyProbe.start();
+      else latencyProbe.stop();
+    }
+
+    function currentTerminal() {
+      return tabRuntimes.get(activeTabId.value)?.term || null;
+    }
+
+    function recomputeTerminalSearch({ reveal = true } = {}) {
+      const term = currentTerminal();
+      if (!term || !searchQuery.value) {
+        searchMatches.value = [];
+        searchActiveIndex.value = -1;
+        if (term) clearTerminalSearchSelection(term);
+        return;
+      }
+      const matches = searchTerminalBuffer(term, searchQuery.value, { caseSensitive: searchCaseSensitive.value });
+      searchMatches.value = matches;
+      if (!matches.length) {
+        searchActiveIndex.value = -1;
+        clearTerminalSearchSelection(term);
+        return;
+      }
+      if (searchActiveIndex.value < 0 || searchActiveIndex.value >= matches.length) searchActiveIndex.value = 0;
+      if (reveal) revealTerminalMatch(term, matches[searchActiveIndex.value], term.rows || 24);
+    }
+
+    function openTerminalSearch() {
+      showSearch.value = true;
+      nextTick(() => {
+        searchBarRef.value?.focus?.();
+        recomputeTerminalSearch();
+      });
+    }
+
+    function closeTerminalSearch() {
+      showSearch.value = false;
+      searchMatches.value = [];
+      searchActiveIndex.value = -1;
+      const term = currentTerminal();
+      clearTerminalSearchSelection(term);
+      try { term?.focus?.(); } catch { /* ignore */ }
+    }
+
+    function stepTerminalSearch(backward = false) {
+      if (!searchMatches.value.length) {
+        recomputeTerminalSearch();
+        return;
+      }
+      searchActiveIndex.value = stepMatchIndex(searchActiveIndex.value, searchMatches.value.length, backward);
+      const term = currentTerminal();
+      revealTerminalMatch(term, searchMatches.value[searchActiveIndex.value], term?.rows || 24);
+    }
+
+    function setSearchCaseSensitive(value) {
+      searchCaseSensitive.value = Boolean(value);
+      searchActiveIndex.value = 0;
+      recomputeTerminalSearch();
+    }
+
+    watch(searchQuery, () => {
+      searchActiveIndex.value = 0;
+      recomputeTerminalSearch();
+    });
 
     function startRename(session) {
       if (!session?.sessionId) return;
@@ -442,6 +540,18 @@ export default defineComponent({
         const mod = event.ctrlKey || event.metaKey;
         const key = event.key ? event.key.toLowerCase() : '';
 
+        if (mod && key === 'f') {
+          event.preventDefault();
+          openTerminalSearch();
+          return false;
+        }
+
+        if (key === 'escape' && showSearch.value) {
+          event.preventDefault();
+          closeTerminalSearch();
+          return false;
+        }
+
         if (mod && key === 'c') {
           if (term.hasSelection()) {
             const selectedText = term.getSelection();
@@ -486,6 +596,7 @@ export default defineComponent({
         lastSequence: 0,
         retries: 0,
         reconnectTimer: null,
+        reconnectCountdownTimer: null,
         lastCols: 0,
         lastRows: 0,
         osc52Disposable: null,
@@ -531,6 +642,8 @@ export default defineComponent({
           });
         }
         if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer);
+        if (runtime.reconnectCountdownTimer) { clearInterval(runtime.reconnectCountdownTimer); runtime.reconnectCountdownTimer = null; }
+        tab.reconnectIn = 0;
         runtime.sessionId ||= tab.sessionId;
 
         tab.isConnected = false;
@@ -634,6 +747,8 @@ export default defineComponent({
           if (runtime.connectionEpoch !== epoch || runtime.ws !== ws) return;
           tab.isConnected = true;
           runtime.retries = 0;
+          tab.reconnectIn = 0;
+          if (runtime.reconnectCountdownTimer) { clearInterval(runtime.reconnectCountdownTimer); runtime.reconnectCountdownTimer = null; }
           if (!isCompactTerminalViewport()) {
             runtime.term.writeln('\x1b[38;2;16;185;129m[终端已连接成功]\x1b[0m');
             if (data.workingDirectory) {
@@ -654,6 +769,8 @@ export default defineComponent({
               }, 400);
             }
           });
+          syncLatencyProbe();
+          if (showSearch.value) recomputeTerminalSearch();
           syncSessionsAfterEvent();
         };
 
@@ -661,6 +778,10 @@ export default defineComponent({
           if (runtime.connectionEpoch !== epoch || runtime.ws !== ws) return;
           let frame;
           try { frame = JSON.parse(event.data); } catch { return; }
+          if (frame.type === 'pong') {
+            latencyProbe.handlePong(frame);
+            return;
+          }
           if (frame.truncated) runtime.term.writeln('\r\n\x1b[33m[较早的输出已截断，全屏程序可能需要重新绘制]\x1b[0m');
           if (typeof frame.data === 'string' && frame.sequence > runtime.lastSequence) {
             runtime.term.write(frame.data, () => {
@@ -689,6 +810,7 @@ export default defineComponent({
           if (runtime.connectionEpoch !== epoch || runtime.ws !== ws) return;
           tab.isConnected = false;
           tab.awaitingInput = null;
+          latencyProbe.stop();
           if (runtime.sessionId && runtime.lastSequence > 0) {
             saveTerminalLastSequence(runtime.sessionId, runtime.lastSequence);
           }
@@ -696,8 +818,22 @@ export default defineComponent({
           syncSessionsAfterEvent();
           const refused = STOP_RETRY_CLOSE_CODES.has(ev.code) || (runtime.isReadOnly && ev.code >= 4400);
           if (!disposed && !runtime.isExited && !refused && runtime.retries < MAX_RECONNECT_RETRIES && tabRuntimes.has(tabId)) {
-            const delay = 1000 * (2 ** runtime.retries++);
-            runtime.reconnectTimer = setTimeout(() => initTabSession(tabId), delay);
+            const attempt = runtime.retries;
+            runtime.retries += 1;
+            const delay = 1000 * (2 ** attempt);
+            const seconds = Math.max(1, Math.ceil(delay / 1000));
+            tab.reconnectIn = seconds;
+            runtime.term.writeln(`\x1b[90m[将在 ${seconds} 秒后自动重连（第 ${attempt + 1}/${MAX_RECONNECT_RETRIES} 次）...]\x1b[0m`);
+            const tick = setInterval(() => {
+              tab.reconnectIn = Math.max(0, (tab.reconnectIn || 0) - 1);
+            }, 1000);
+            runtime.reconnectCountdownTimer = tick;
+            runtime.reconnectTimer = setTimeout(() => {
+              if (runtime.reconnectCountdownTimer) { clearInterval(runtime.reconnectCountdownTimer); runtime.reconnectCountdownTimer = null; }
+              if (runtime.reconnectTimer) { clearTimeout(runtime.reconnectTimer); runtime.reconnectTimer = null; }
+              tab.reconnectIn = 0;
+              initTabSession(tabId);
+            }, delay);
           } else if (!disposed && !runtime.isExited && !refused) {
             runtime.term.writeln('\x1b[90m[自动重连已达上限，请点击「重连」或「新建」]\x1b[0m');
           }
@@ -752,6 +888,8 @@ export default defineComponent({
       resetModifiers();
       activeTabId.value = tabId;
       mountTab(tabId);
+      syncLatencyProbe();
+      if (showSearch.value) recomputeTerminalSearch();
     }
 
     function addTab(workingDirectory, target = 'container', initialCommand = null, name = '') {
@@ -783,6 +921,7 @@ export default defineComponent({
         tabRuntimes.delete(tabId);
         runtime.connectionEpoch += 1;
         if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer);
+        if (runtime.reconnectCountdownTimer) { clearInterval(runtime.reconnectCountdownTimer); runtime.reconnectCountdownTimer = null; }
         if (runtime.awaitingTimer) clearTimeout(runtime.awaitingTimer);
         if (runtime.resizeTimer) clearTimeout(runtime.resizeTimer);
         if (runtime.viewportFitTimer) clearTimeout(runtime.viewportFitTimer);
@@ -1038,6 +1177,7 @@ export default defineComponent({
       if (typeof document === 'undefined') return;
       if (document.visibilityState === 'visible') {
         resetModifiers();
+        syncLatencyProbe();
         const runtime = tabRuntimes.get(activeTabId.value);
         const tab = activeTab.value;
         if (!runtime || !tab) return;
@@ -1047,6 +1187,7 @@ export default defineComponent({
         }
       } else {
         resetModifiers();
+        latencyProbe.stop();
       }
     }
 
@@ -1097,6 +1238,7 @@ export default defineComponent({
       if (!mountedOnce || pageActive) return;
       pageActive = true;
       sessionsPoller.setRouteActive(true);
+      syncLatencyProbe();
       void handleTerminalRouteIntent();
       nextTick(() => {
         const runtime = tabRuntimes.get(activeTabId.value);
@@ -1108,6 +1250,7 @@ export default defineComponent({
     onDeactivated(() => {
       pageActive = false;
       sessionsPoller.setRouteActive(false);
+      latencyProbe.stop();
     });
 
     onBeforeUnmount(() => {
@@ -1116,12 +1259,14 @@ export default defineComponent({
       resetModifiers();
       rememberTabs();
       sessionsPoller.dispose();
+      latencyProbe.dispose();
       detachKeyboardInset();
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (typeof window !== 'undefined') window.removeEventListener('blur', handleWindowBlur);
       for (const [, runtime] of tabRuntimes.entries()) {
         runtime.connectionEpoch += 1;
         if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer);
+        if (runtime.reconnectCountdownTimer) { clearInterval(runtime.reconnectCountdownTimer); runtime.reconnectCountdownTimer = null; }
         if (runtime.awaitingTimer) clearTimeout(runtime.awaitingTimer);
         if (runtime.viewportFitTimer) clearTimeout(runtime.viewportFitTimer);
         if (runtime.seqSaveTimer) clearTimeout(runtime.seqSaveTimer);
@@ -1176,6 +1321,11 @@ export default defineComponent({
       showTextView, textViewText, textViewArea,
       openTextView, closeTextView, copyAllTextView, selectAllTextView,
       handleKeyBarCopy, takeOverControl,
+      // 终端内搜索 / 延迟 / 主机工具
+      showSearch, searchQuery, searchMatches, searchActiveIndex, searchBarRef,
+      openTerminalSearch, closeTerminalSearch, stepTerminalSearch, setSearchCaseSensitive,
+      latencySnapshot, latencyLevelValue, latencyText, latencyBadgeClass,
+      showHostTools,
     };
   },
   template: `
@@ -1197,6 +1347,7 @@ export default defineComponent({
               :class="tab.isConnected ? 'bg-success animate-pulse' : 'bg-danger'"
             ></span>
             <span>{{ tab.title }}</span>
+            <span v-if="tab.reconnectIn > 0" class="text-warning font-mono whitespace-nowrap">{{ tab.reconnectIn }}s 后重连</span>
             <span v-if="tab.target === 'host'" class="text-xs px-1 py-0.2 rounded bg-warning/20 text-warning font-mono border border-warning/30">宿主</span>
             <span v-else-if="tab.target?.startsWith('docker:')" class="text-xs px-1 py-0.2 rounded bg-action/20 text-action-soft font-mono border border-action/30">Docker</span>
             <span
@@ -1273,6 +1424,9 @@ export default defineComponent({
         <!-- 桌面端完整操作按钮组 -->
         <div class="hidden sm:flex items-center gap-1.5 flex-wrap min-w-0 max-w-full">
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" :class="{ 'btn-primary': isFullscreen }" @click="toggleFullscreen()">{{ isFullscreen ? '还原窗口' : '全屏' }}</button>
+          <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="openTerminalSearch()" title="搜索终端输出 (Ctrl+F)">搜索</button>
+          <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" :disabled="!activeTab || !activeTab.sessionId" @click="showHostTools = !showHostTools" title="查看当前会话目标的进程与网络连接（只读）">主机工具</button>
+          <span v-if="latencySnapshot.state === 'ok' && latencyText" class="hidden sm:inline-flex items-center gap-1 badge shrink-0 whitespace-nowrap" :class="latencyBadgeClass(latencyLevelValue)" data-testid="terminal-latency-badge" title="终端往返延迟">延迟 {{ latencyText }}</span>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="sendCtrlC()" title="发送 SIGINT 中断信号">^C</button>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" @click="clearOutput()" title="清屏">清屏</button>
           <button type="button" class="btn btn-xs shrink-0 whitespace-nowrap" :disabled="!activeTab" @click="reconnectCurrent()" title="接回同一个终端会话">重连</button>
@@ -1444,12 +1598,31 @@ export default defineComponent({
 
       <!-- 终端主显示区域 -->
       <div
-        class="border border-line-subtle/80 rounded-lg overflow-hidden p-1.5 sm:p-2 bg-terminal shadow-inner cursor-text"
+        class="relative border border-line-subtle/80 rounded-lg overflow-hidden p-1.5 sm:p-2 bg-terminal shadow-inner cursor-text"
         :class="[isFullscreen ? 'flex-1 w-full min-h-0' : 'terminal-stage-mobile sm:h-[min(650px,65dvh)]', (showKeyBar && isFullscreen) ? 'terminal-keybar-space' : '']"
         @click="focusCurrentTerm()"
       >
+        <TerminalSearchBar
+          v-if="showSearch"
+          ref="searchBarRef"
+          :query="searchQuery"
+          :match-count="searchMatches.length"
+          :active-index="searchActiveIndex"
+          @update:query="searchQuery = $event"
+          @next="stepTerminalSearch(false)"
+          @prev="stepTerminalSearch(true)"
+          @close="closeTerminalSearch()"
+          @case-change="setSearchCaseSensitive"
+        />
         <div ref="terminalHost" class="w-full h-full"></div>
       </div>
+
+      <TerminalHostTools
+        v-if="showHostTools && activeTab && activeTab.sessionId"
+        :session-id="activeTab.sessionId"
+        :target="activeTab.target"
+        @close="showHostTools = false"
+      />
 
       <!-- 移动端软键栏（触屏设备显示） -->
       <TerminalKeyBar

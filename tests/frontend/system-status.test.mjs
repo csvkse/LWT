@@ -43,6 +43,13 @@ async function loadSystemStatusHelpers() {
     '../components/ProcessSampleExplorer.js': syntheticModule('ProcessSampleExplorer', {
       default: {}, PROCESS_SORTS: [], buildResourceSamplePoints: noop, sortProcessesBy: (list) => list,
     }, context),
+    '../utils/hardwareHealth.js': syntheticModule('hardwareHealth', {
+      DEFAULT_HARDWARE_THRESHOLDS: {},
+      HARDWARE_STATUS_META: { ok: {}, warning: {}, critical: {}, acknowledged: {}, unknown: {} },
+      acknowledgeHardwareAlerts: (state) => state || { perMetric: {} },
+      evaluateHardwareHealth: () => ({ overall: 'unknown', items: [], alerts: [], state: { perMetric: {} } }),
+      groupHardwareMetrics: () => ({ gpus: [], temperatures: [], fans: [], disks: [] }),
+    }, context),
   };
   await mod.link((spec) => deps[spec]);
   await mod.evaluate();

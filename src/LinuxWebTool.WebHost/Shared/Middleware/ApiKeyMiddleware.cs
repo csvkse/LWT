@@ -249,8 +249,12 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ILogger<ApiKeyMiddlew
             var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
             if (segments.Length >= 3 &&
                 !string.Equals(segments[2], "test", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(segments[2], "testbatch", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(segments[2], "probekey", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(segments[2], "probe-key", StringComparison.OrdinalIgnoreCase))
+                !string.Equals(segments[2], "probe-key", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(segments[2], "groups", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(segments[2], "sort", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(segments[2], "metrics", StringComparison.OrdinalIgnoreCase))
             {
                 var targetHostId = segments[2];
                 return ApiKeyPermissionMatrix.CanAccessRemoteHost(entity.AllowRemoteHosts, entity.AllowedHostIds, targetHostId);

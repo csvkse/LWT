@@ -61,6 +61,9 @@ namespace LinuxWebTool.WebHost.MinimalApi
             services.AddScoped<EasyTierController>();
             services.AddScoped<BackupSyncController>();
             services.AddScoped<RemoteHostsController>();
+            services.AddScoped<RemoteHostFilesController>();
+            services.AddScoped<RemoteHostGroupsController>();
+            services.AddScoped<RemoteHostMetricsController>();
             services.AddScoped<NodesController>();
             services.AddScoped<NodeConfigSyncController>();
             services.AddScoped<WorkflowsController>();
@@ -267,6 +270,8 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_TerminalController.MapGet("Support", ([FromServices] TerminalController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.Support(); });
             group_TerminalController.MapGet("Sessions", ([FromServices] TerminalController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return ctrl.ListSessions(); });
             group_TerminalController.MapGet("Sessions/{sessionId}", ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId) => { ctrl.HttpContext = ctx; return ctrl.SessionDetails(sessionId); });
+            group_TerminalController.MapGet("Sessions/{sessionId}/Processes", async ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId, [FromQuery] string? sort, [FromQuery] string? q, [FromQuery] int limit = 20) => { ctrl.HttpContext = ctx; return await ctrl.SessionProcesses(sessionId, sort, q, limit); });
+            group_TerminalController.MapGet("Sessions/{sessionId}/Network", async ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId, [FromQuery] string? state, [FromQuery] int limit = 50) => { ctrl.HttpContext = ctx; return await ctrl.SessionNetwork(sessionId, state, limit); });
             group_TerminalController.MapPatch("Sessions/{sessionId}", ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId, [FromBody] LinuxWebTool.Contracts.Features.Terminal.Contracts.TerminalSessionUpdateRequest request) => { ctrl.HttpContext = ctx; return ctrl.UpdateSession(sessionId, request); });
             group_TerminalController.MapPost("Sessions/{sessionId}/ChangeDirectory", async ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId, [FromBody] LinuxWebTool.Contracts.Features.Terminal.Contracts.TerminalChangeDirectoryRequest request) => { ctrl.HttpContext = ctx; return await ctrl.ChangeDirectory(sessionId, request); });
             group_TerminalController.MapPost("Sessions/{sessionId}/Attachment", ([FromServices] TerminalController ctrl, HttpContext ctx, string sessionId) => { ctrl.HttpContext = ctx; return ctrl.AttachmentTicket(sessionId); });
@@ -432,12 +437,23 @@ namespace LinuxWebTool.WebHost.MinimalApi
             group_RemoteHostsController.MapPost("{id}/Terminal/Session", async ([FromServices] RemoteHostsController ctrl, HttpContext ctx, string id, [FromBody] RemoteTerminalSessionRequest request) => { ctrl.HttpContext = ctx; return await ctrl.CreateTerminalSession(id, request); });
             group_RemoteHostsController.MapDelete("{id}/Terminal/Session/{sessionId}", async ([FromServices] RemoteHostsController ctrl, HttpContext ctx, string id, string sessionId) => { ctrl.HttpContext = ctx; return await ctrl.CloseTerminalSession(id, sessionId); });
             group_RemoteHostsController.MapPost("{id}/Terminal/Exec", async ([FromServices] RemoteHostsController ctrl, HttpContext ctx, string id, [FromBody] RemoteCommandExecRequest request) => { ctrl.HttpContext = ctx; return await ctrl.ExecCommand(id, request); });
-            group_RemoteHostsController.MapGet("{id}/Files", async ([FromServices] RemoteHostsController ctrl, HttpContext ctx, string id, [FromQuery] string? path) => { ctrl.HttpContext = ctx; return await ctrl.ListFiles(id, path); });
-            group_RemoteHostsController.MapGet("{id}/Files/Content", async ([FromServices] RemoteHostsController ctrl, HttpContext ctx, string id, [FromQuery] string path) => { ctrl.HttpContext = ctx; return await ctrl.GetFileContent(id, path); });
-            group_RemoteHostsController.MapPut("{id}/Files/Content", async ([FromServices] RemoteHostsController ctrl, HttpContext ctx, string id, [FromBody] SaveRemoteFileContentRequest request) => { ctrl.HttpContext = ctx; return await ctrl.SaveFileContent(id, request); });
-            group_RemoteHostsController.MapPost("{id}/Files/Action", async ([FromServices] RemoteHostsController ctrl, HttpContext ctx, string id, [FromBody] RemoteFileActionRequest request) => { ctrl.HttpContext = ctx; return await ctrl.FileAction(id, request); });
-            group_RemoteHostsController.MapPost("{id}/Files/Upload", async ([FromServices] RemoteHostsController ctrl, HttpContext ctx, string id, [FromQuery] string path, IFormFile? file) => { ctrl.HttpContext = ctx; return await ctrl.UploadFile(id, path, file); }).DisableAntiforgery();
-            group_RemoteHostsController.MapGet("{id}/Files/Download", async ([FromServices] RemoteHostsController ctrl, HttpContext ctx, string id, [FromQuery] string path) => { ctrl.HttpContext = ctx; return await ctrl.DownloadFile(id, path); });
+            group_RemoteHostsController.MapGet("{id}/Files", async ([FromServices] RemoteHostFilesController ctrl, HttpContext ctx, string id, [FromQuery] string? path) => { ctrl.HttpContext = ctx; return await ctrl.ListFiles(id, path); });
+            group_RemoteHostsController.MapGet("{id}/Files/Content", async ([FromServices] RemoteHostFilesController ctrl, HttpContext ctx, string id, [FromQuery] string path) => { ctrl.HttpContext = ctx; return await ctrl.GetFileContent(id, path); });
+            group_RemoteHostsController.MapPut("{id}/Files/Content", async ([FromServices] RemoteHostFilesController ctrl, HttpContext ctx, string id, [FromBody] SaveRemoteFileContentRequest request) => { ctrl.HttpContext = ctx; return await ctrl.SaveFileContent(id, request); });
+            group_RemoteHostsController.MapPost("{id}/Files/Action", async ([FromServices] RemoteHostFilesController ctrl, HttpContext ctx, string id, [FromBody] RemoteFileActionRequest request) => { ctrl.HttpContext = ctx; return await ctrl.FileAction(id, request); });
+            group_RemoteHostsController.MapPost("{id}/Files/Upload", async ([FromServices] RemoteHostFilesController ctrl, HttpContext ctx, string id, [FromQuery] string path, IFormFile? file) => { ctrl.HttpContext = ctx; return await ctrl.UploadFile(id, path, file); }).DisableAntiforgery();
+            group_RemoteHostsController.MapGet("{id}/Files/Download", async ([FromServices] RemoteHostFilesController ctrl, HttpContext ctx, string id, [FromQuery] string path) => { ctrl.HttpContext = ctx; return await ctrl.DownloadFile(id, path); });
+
+            var group_RemoteHostExtra = app.MapGroup("/api/RemoteHosts");
+            group_RemoteHostExtra.RequireAuthorization();
+            group_RemoteHostExtra.MapGet("Groups", async ([FromServices] RemoteHostGroupsController ctrl, HttpContext ctx) => { ctrl.HttpContext = ctx; return await ctrl.ListGroups(); });
+            group_RemoteHostExtra.MapPost("Groups", async ([FromServices] RemoteHostGroupsController ctrl, HttpContext ctx, [FromBody] SaveRemoteHostGroupRequest request) => { ctrl.HttpContext = ctx; return await ctrl.CreateGroup(request); });
+            group_RemoteHostExtra.MapPut("Groups/{id}", async ([FromServices] RemoteHostGroupsController ctrl, HttpContext ctx, string id, [FromBody] SaveRemoteHostGroupRequest request) => { ctrl.HttpContext = ctx; return await ctrl.UpdateGroup(id, request); });
+            group_RemoteHostExtra.MapDelete("Groups/{id}", async ([FromServices] RemoteHostGroupsController ctrl, HttpContext ctx, string id) => { ctrl.HttpContext = ctx; return await ctrl.DeleteGroup(id); });
+            group_RemoteHostExtra.MapPost("Sort", async ([FromServices] RemoteHostGroupsController ctrl, HttpContext ctx, [FromBody] SortRemoteHostsRequest request) => { ctrl.HttpContext = ctx; return await ctrl.Sort(request); });
+            group_RemoteHostExtra.MapPost("TestBatch", async ([FromServices] RemoteHostGroupsController ctrl, HttpContext ctx, [FromBody] TestRemoteHostBatchRequest request) => { ctrl.HttpContext = ctx; return await ctrl.TestBatch(request); });
+            group_RemoteHostExtra.MapGet("Metrics", async ([FromServices] RemoteHostMetricsController ctrl, HttpContext ctx, [FromQuery] string? ids) => { ctrl.HttpContext = ctx; return await ctrl.GetMetrics(ids); });
+            group_RemoteHostExtra.MapGet("{id}/Metrics", async ([FromServices] RemoteHostMetricsController ctrl, HttpContext ctx, string id) => { ctrl.HttpContext = ctx; return await ctrl.GetHostMetrics(id); });
 
             var group_WorkflowsController = app.MapGroup("/api/Workflows");
             group_WorkflowsController.RequireAuthorization();

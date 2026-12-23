@@ -40,3 +40,28 @@ public interface IRemoteTerminalSession : IAsyncDisposable
     Task ResizeAsync(int columns, int rows, CancellationToken cancellationToken = default);
     Task TerminateAsync(CancellationToken cancellationToken = default);
 }
+
+
+/// <summary>远程终端 v2 客户端帧（input / resize / ping 统一扁平结构，AOT 友好）</summary>
+public sealed record RemoteTerminalClientFrame(
+    [property: JsonPropertyName("type")] string? Type = null,
+    [property: JsonPropertyName("data")] string? Data = null,
+    [property: JsonPropertyName("cols")] int? Cols = null,
+    [property: JsonPropertyName("rows")] int? Rows = null,
+    [property: JsonPropertyName("ts")] long? Ts = null);
+
+/// <summary>远程终端 v2 输出帧</summary>
+public sealed record RemoteTerminalOutputFrame(
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("data")] string Data,
+    [property: JsonPropertyName("truncated")] bool Truncated = false);
+
+/// <summary>远程终端 v2 pong 帧</summary>
+public sealed record RemoteTerminalPongFrame(
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("ts")] long? Ts);
+
+/// <summary>远程终端 v2 退出帧</summary>
+public sealed record RemoteTerminalExitFrame(
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("reason")] string? Reason = null);

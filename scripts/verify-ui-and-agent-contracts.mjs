@@ -1022,6 +1022,75 @@ function verifyRepoWidePluginGates() {
   );
 }
 
+
+// ------------------------------------------- 12. 远程主机异常语义/诊断分离/双口径测速
+function verifyRemoteHostErrorAndDiagnosticsSemantics() {
+  console.log('[12] 远程主机异常分类、诊断/错误语义分离与默认主目录契约');
+  const repoRead = (rel) => {
+    const file = path.join(ROOT, rel);
+    if (!fs.existsSync(file)) { fail(rel, '文件不存在'); return ''; }
+    return fs.readFileSync(file, 'utf8');
+  };
+  const resilient = repoRead('src/LinuxWebTool.Infrastructure/Features/RemoteHost/Adapters/ResilientRemoteFileSystem.cs');
+  const resilientCatch = resilient.match(/catch\s*\(Exception ex\) when \(([^)]*)\)/g) || [];
+  check(
+    'ResilientRemoteFileSystem 降级分支不得宽泛纳入 SshException 父类',
+    !resilientCatch.some((c) => /ex is SshException\b(?!\s*&&)/.test(c) || /ex is SshException\s*\|\|/.test(c)),
+    '存在 `catch when (ex is SshException ...)` 宽泛分支，会把 SftpPermissionDeniedException 误判为协议故障',
+  );
+  check(
+    'ShouldFallbackToExec 显式排除权限/不存在/认证异常',
+    /SftpPermissionDeniedException/.test(resilient) && /SftpPathNotFoundException/.test(resilient)
+      && /ex is not SftpPermissionDeniedException/.test(resilient),
+    '降级判定必须显式排除 SftpPermissionDeniedException',
+  );
+  const execSrc = repoRead('src/LinuxWebTool.Infrastructure/Features/RemoteHost/Adapters/SshExecRemoteFileSystem.cs');
+  check(
+    'SshExecRemoteFileSystem 检查退出码与 stderr（不得吞错返回空数组）',
+    /ThrowIfFailed\s*\(/.test(execSrc) && /ExitCode\s*!=\s*0/.test(execSrc) && /ERR:PERMISSION_DENIED/.test(execSrc),
+    'Exec 引擎必须通过退出码与固定错误标记显式抛错',
+  );
+  const metricsJs = readApp(path.join('utils', 'remoteMetrics.js'));
+  if (metricsJs) {
+    check(
+      'describeRemoteSnapshotIssue 无 errorCode 且无 collect_timeout/collect_failed 时返回空串',
+      /if\s*\(!code\)\s*return\s*'';/.test(metricsJs)
+        && /warnings\.includes\('collect_timeout'\)/.test(metricsJs)
+        && /warnings\.includes\('collect_failed'\)/.test(metricsJs),
+      '缺少“仅 errorCode 或 collect_* warnings 才生成 issue 文案”的守卫，会导致红色错误条误报',
+    );
+  }
+  const fileSession = readApp(path.join('composables', 'useRemoteFileSession.js'));
+  if (fileSession) {
+    check(
+      'useRemoteFileSession 默认起始路径为 ~ 而非 /',
+      /\|\|\s*'~'/.test(fileSession) && !/lastPathByHost\.get\(nextHost\.id\)\s*\|\|\s*'\/'/.test(fileSession),
+      '首次打开硬编码 "/" 会绕过 WorkingDirectory 并在 Termux 上触发权限拒绝',
+    );
+  }
+  const controller = repoRead('src/LinuxWebTool.WebHost/Features/RemoteHost/Routes/RemoteHostsController.cs');
+  const testById = (controller.match(/TestById\s*\([^)]*\)[\s\S]*?\n\s{4}\}/) || [''])[0];
+  check(
+    'TestById 分离 TCP RTT 与 SSH HandshakeMs 双口径',
+    /tcp\.LatencyMs/.test(testById) && /handshakeMs\s*=/.test(testById) && /HandshakeMs:\s*handshakeMs/.test(testById),
+    'TestById 必须分别回报 tcpLatencyMs 与 handshakeMs',
+  );
+  const jsonCtx = repoRead('src/LinuxWebTool.WebHost/Composition/AppJsonSerializerContext.cs');
+  const requiredDto = ['RemoteFileListResponse', 'RemoteFileErrorResponse', 'RemoteHostMetricsSnapshot', 'TestRemoteHostResponse'];
+  const missing = requiredDto.filter((n) => !new RegExp(`JsonSerializable\\(typeof\\(${n}\\)\\)`).test(jsonCtx));
+  check(
+    '远程主机新增 DTO 已登记 AppJsonSerializerContext（AOT）',
+    missing.length === 0,
+    `缺少 AOT 序列化注册: ${missing.join(', ')}`,
+  );
+  const filesController = repoRead('src/LinuxWebTool.WebHost/Features/RemoteHost/Routes/RemoteHostFilesController.cs');
+  check(
+    '结构化错误响应使用 Results.Json(..., statusCode) 保留 errorCode',
+    /Results\.Json\(new RemoteFileErrorResponse/.test(filesController) && /PATH_PERMISSION_DENIED/.test(filesController),
+    'RemoteFileErrorResponse 必须以 Results.Json + 状态码返回（避免 StatusCode 重载丢字段）',
+  );
+}
+
 verifyPopoverPersistence();
 verifyEnhancerAtoms();
 verifyAgentShims();
@@ -1033,6 +1102,7 @@ verifyPaseoAgentsHubSyncContract();
 verifyAgentsHubProbeAndCopyPathContracts();
 verifyOrcaPluginContract();
 verifyRepoWidePluginGates();
+verifyRemoteHostErrorAndDiagnosticsSemantics();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

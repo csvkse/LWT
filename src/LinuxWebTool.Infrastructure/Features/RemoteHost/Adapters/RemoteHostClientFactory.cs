@@ -1,6 +1,7 @@
 using LinuxWebTool.Contracts.Features.RemoteHost.Contracts;
 using LinuxWebTool.Infrastructure.Features.RemoteHost.Security;
 using LinuxWebTool.Infrastructure.Shared.Persistence.Entities;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace LinuxWebTool.Infrastructure.Features.RemoteHost.Adapters;
@@ -10,11 +11,13 @@ public sealed class RemoteHostClientFactory
 {
     private readonly HostCredentialProtector _protector;
     private readonly ILoggerFactory _loggerFactory;
+    private readonly bool _requireHostKeyFingerprint;
 
-    public RemoteHostClientFactory(HostCredentialProtector protector, ILoggerFactory loggerFactory)
+    public RemoteHostClientFactory(HostCredentialProtector protector, ILoggerFactory loggerFactory, IConfiguration? configuration = null)
     {
         _protector = protector;
         _loggerFactory = loggerFactory;
+        _requireHostKeyFingerprint = string.Equals(configuration?["RemoteHosts:RequireHostKeyFingerprint"], "true", StringComparison.OrdinalIgnoreCase);
     }
 
     public IRemoteHostAdapter CreateAdapter(RemoteHostEntity entity)
@@ -43,7 +46,9 @@ public sealed class RemoteHostClientFactory
                 authType: entity.AuthType,
                 credential: credential,
                 passphrase: passphrase,
-                logger: logger
+                logger: logger,
+                expectedHostKeyFingerprint: entity.HostKeyFingerprint,
+                requireHostKeyFingerprint: _requireHostKeyFingerprint
             ),
             _ => throw new NotSupportedException($"当前尚未支持 '{entity.Protocol}' 协议")
         };
@@ -56,7 +61,9 @@ public sealed class RemoteHostClientFactory
         string authType,
         string username,
         string? credential,
-        string? passphrase = null)
+        string? passphrase = null,
+        string? expectedHostKeyFingerprint = null,
+        bool? requireHostKeyFingerprint = null)
     {
         var logger = _loggerFactory.CreateLogger<SshHostAdapter>();
         return protocol.ToLowerInvariant() switch
@@ -69,7 +76,9 @@ public sealed class RemoteHostClientFactory
                 authType: authType,
                 credential: credential,
                 passphrase: passphrase,
-                logger: logger
+                logger: logger,
+                expectedHostKeyFingerprint: expectedHostKeyFingerprint,
+                requireHostKeyFingerprint: requireHostKeyFingerprint ?? _requireHostKeyFingerprint
             ),
             _ => throw new NotSupportedException($"当前尚未支持 '{protocol}' 协议")
         };

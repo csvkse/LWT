@@ -160,6 +160,16 @@ public sealed class SshRemoteFileSystem : IRemoteFileSystem
         }, cancellationToken);
     }
 
+    public Task ChangePermissionsAsync(string path, string mode, CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var parsed = Convert.ToInt16(mode, 8);
+            _sftp.ChangePermissions(path, parsed);
+        }, cancellationToken);
+    }
+
     private async Task CopyDirectoryRecursiveAsync(string sourceDir, string destDir, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

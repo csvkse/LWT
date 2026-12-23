@@ -5,14 +5,16 @@ import { http } from '../api/client.js';
 import { API } from '../config.js';
 import { toast } from '../store/toast.js';
 import { useTerminalKeyInput } from './useTerminalKeyInput.js';
+import { useRemoteTerminalTransport } from './useRemoteTerminalTransport.js';
+import { useRemoteTerminalSearch } from './useRemoteTerminalSearch.js';
 import { TERMINAL_THEME } from '../utils/terminalTheme.js';
+import { clampTerminalSize } from '../utils/remoteTerminalProtocol.js';
 import {
   attachOsc52Handler,
   copyTextWithFallback,
   extractTerminalBufferText,
 } from '../utils/terminalClipboard.js';
 
-// Windows Terminal Campbell 高对比度配色（与主终端保持一致）
 export const QUICK_COMMANDS = [
   { label: '系统概况', cmd: 'uname -a && uptime\n' },
   { label: '磁盘占用', cmd: 'df -h\n' },
@@ -22,16 +24,6 @@ export const QUICK_COMMANDS = [
   { label: '清屏', cmd: 'clear\n' },
 ];
 
-const TERMINAL_SIZE = { minCols: 20, maxCols: 500, minRows: 8, maxRows: 200 };
-
-/**
- * SSH 远程交互终端的会话生命周期与移动端输入（组合式函数）。
- *
- * 从 RemoteHostsView 抽离，使该视图保持在 FE-FILE-SIZE-LIMIT 的 2000 行上限内，
- * 并把 xterm 实例、WebSocket 与软键栏状态集中在一处管理。
- *
- * 返回的引用与函数直接供视图模板使用。
- */
 export function useRemoteTerminalSession() {
   const showTerminalModal = ref(false);
   const terminalHost = ref(null);
@@ -42,26 +34,74 @@ export function useRemoteTerminalSession() {
 
   let termInstance = null;
   let fitAddonInstance = null;
-  let wsInstance = null;
   let resizeObserverInstance = null;
   let osc52Disposable = null;
   let lastCols = 0;
   let lastRows = 0;
 
-  const keyInput = useTerminalKeyInput({
-    send: (sequence) => {
-      if (!wsInstance || wsInstance.readyState !== WebSocket.OPEN) return false;
-      wsInstance.send(sequence);
-      return true;
+  const transport = useRemoteTerminalTransport({
+    openSession: async () => {
+      const res = await http(API.remoteHosts.terminalSession(terminalHost.value.id), {
+        method: 'POST',
+        body: { columns: termInstance?.cols || 80, rows: termInstance?.rows || 24 },
+      });
+      if (!res.ok || !res.data?.sessionId) {
+        throw new Error(res.message || '创建终端会话失败');
+      }
+      const sid = res.data.sessionId;
+      terminalSessionId.value = sid;
+      const url = API.remoteHosts.wsV2
+        ? API.remoteHosts.wsV2(terminalHost.value.id, sid)
+        : API.remoteHosts.ws(terminalHost.value.id, sid);
+      return {
+        sessionId: sid,
+        wsUrl: url,
+        onOpen: () => {
+          terminalError.value = '';
+          termInstance?.writeln('\x1b[32m>>> 远程会话已就绪。\x1b[0m\r\n');
+          termInstance?.focus();
+          safeFit();
+        },
+      };
     },
+    closeSession: (sid) => {
+      if (!terminalHost.value) return;
+      http(API.remoteHosts.closeTerminalSession(terminalHost.value.id, sid), { method: 'DELETE' }).catch(() => {});
+      if (terminalSessionId.value === sid) terminalSessionId.value = null;
+    },
+    onOutput: (data) => {
+      if (termInstance && data) termInstance.write(data);
+    },
+    onStatus: (status) => {
+      terminalStatus.value = status;
+    },
+    onError: (message) => {
+      terminalStatus.value = 'error';
+      terminalError.value = message;
+      termInstance?.writeln(`\r\n\x1b[31m>>> 错误: ${message}\x1b[0m`);
+    },
+    onClosed: ({ code, summary }) => {
+      if (code !== 1000) {
+        terminalStatus.value = 'error';
+        terminalError.value = terminalError.value || summary;
+      } else if (terminalStatus.value !== 'disconnected') {
+        terminalStatus.value = 'disconnected';
+      }
+      termInstance?.writeln(`\r\n\x1b[${code === 1000 ? 33 : 31}m>>> ${summary}\x1b[0m`);
+    },
+  });
+
+  const search = useRemoteTerminalSearch(() => termInstance);
+
+  const keyInput = useTerminalKeyInput({
+    send: (sequence) => transport.sendInput(sequence),
     getTerminal: () => termInstance,
     onBlocked: () => toast.info('终端未处于连接状态'),
   });
 
   function sendQuickCmd(cmd) {
-    if (wsInstance && wsInstance.readyState === WebSocket.OPEN) {
-      wsInstance.send(cmd);
-      if (termInstance) termInstance.focus();
+    if (transport.sendInput(cmd)) {
+      termInstance?.focus();
     } else {
       toast.info('终端未处于连接状态');
     }
@@ -82,7 +122,6 @@ export function useRemoteTerminalSession() {
     return false;
   }
 
-  // 优先复制 xterm 选区（不立即清除选区），无选区时回退复制缓冲区尾部文本。
   async function copySelectionOrHint() {
     const term = termInstance;
     if (!term) {
@@ -101,7 +140,7 @@ export function useRemoteTerminalSession() {
     return copyTextFeedback(text);
   }
 
-  // 安全尺寸夹取：cols 20..500、rows 8..200，仅在尺寸变化时执行 resize。
+  // 安全尺寸夹取：cols 20..500、rows 8..200，变化时经传输层节流下发 resize 帧。
   function safeFit() {
     if (!fitAddonInstance || !termInstance || !terminalContainer.value) return null;
     const el = terminalContainer.value;
@@ -111,8 +150,7 @@ export function useRemoteTerminalSession() {
     } catch {
       return null;
     }
-    const cols = Math.min(TERMINAL_SIZE.maxCols, Math.max(TERMINAL_SIZE.minCols, Math.round(termInstance.cols || 0)));
-    const rows = Math.min(TERMINAL_SIZE.maxRows, Math.max(TERMINAL_SIZE.minRows, Math.round(termInstance.rows || 0)));
+    const { cols, rows } = clampTerminalSize(termInstance.cols || 80, termInstance.rows || 24);
     if (cols !== lastCols || rows !== lastRows) {
       lastCols = cols;
       lastRows = rows;
@@ -120,10 +158,12 @@ export function useRemoteTerminalSession() {
         try { termInstance.resize(cols, rows); } catch { /* 终端可能已销毁 */ }
       }
     }
+    transport.sendResize(cols, rows);
     return { cols, rows };
   }
 
   function cleanupTerminal() {
+    search.reset();
     if (resizeObserverInstance) {
       resizeObserverInstance.disconnect();
       resizeObserverInstance = null;
@@ -132,11 +172,7 @@ export function useRemoteTerminalSession() {
       try { osc52Disposable.dispose(); } catch { /* 已释放 */ }
       osc52Disposable = null;
     }
-    if (wsInstance) {
-      const ws = wsInstance;
-      wsInstance = null;
-      try { ws.close(); } catch { /* 已关闭 */ }
-    }
+    transport.disconnect();
     if (termInstance) {
       try { termInstance.dispose(); } catch { /* 已销毁 */ }
       termInstance = null;
@@ -144,12 +180,6 @@ export function useRemoteTerminalSession() {
     fitAddonInstance = null;
     lastCols = 0;
     lastRows = 0;
-
-    if (terminalHost.value && terminalSessionId.value) {
-      const hid = terminalHost.value.id;
-      const sid = terminalSessionId.value;
-      http(API.remoteHosts.closeTerminalSession(hid, sid), { method: 'DELETE' }).catch(() => {});
-    }
     terminalSessionId.value = null;
   }
 
@@ -181,77 +211,22 @@ export function useRemoteTerminalSession() {
 
       termInstance.writeln('\x1b[36m>>> 正在建立安全远程终端会话 (' + terminalHost.value.host + ':' + terminalHost.value.port + ')...\x1b[0m');
 
-      const sessionRes = await http(API.remoteHosts.terminalSession(terminalHost.value.id), {
-        method: 'POST',
-        body: {
-          columns: termInstance.cols || 80,
-          rows: termInstance.rows || 24,
-        },
-      });
-
-      if (!sessionRes.ok || !sessionRes.data?.sessionId) {
-        throw new Error(sessionRes.message || '创建终端会话失败');
-      }
-
-      terminalSessionId.value = sessionRes.data.sessionId;
-
-      const wsUrl = API.remoteHosts.ws(terminalHost.value.id, terminalSessionId.value);
-      const socket = new WebSocket(wsUrl);
-      wsInstance = socket;
-
-      socket.onopen = () => {
-        if (wsInstance !== socket || !termInstance) return;
-        terminalStatus.value = 'connected';
-        terminalError.value = '';
-        termInstance.writeln('\x1b[32m>>> 远程会话已就绪。\x1b[0m\r\n');
-        termInstance.focus();
-      };
-
-      socket.onmessage = (event) => {
-        if (wsInstance === socket && termInstance && event.data) {
-          termInstance.write(event.data);
-        }
-      };
-
-      socket.onerror = () => {
-        if (wsInstance !== socket) return;
-        terminalStatus.value = 'error';
-        terminalError.value = 'WebSocket 终端流连接异常';
-      };
-
-      socket.onclose = (event) => {
-        if (wsInstance !== socket) return;
-        wsInstance = null;
-        const failed = terminalStatus.value === 'error' || (typeof event?.code === 'number' && event.code !== 1000);
-        const codeText = event?.code ? ` (${event.code}${event.reason ? ': ' + event.reason : ''})` : '';
-        const summary = failed
-          ? `远程终端连接异常断开${codeText}。`
-          : '远程终端会话已断开连接。';
-        if (failed) {
-          terminalStatus.value = 'error';
-          if (!terminalError.value) terminalError.value = summary;
-        } else {
-          terminalStatus.value = 'disconnected';
-        }
-        if (termInstance) {
-          termInstance.writeln(`\r\n\x1b[${failed ? 31 : 33}m>>> ${summary}\x1b[0m`);
-        }
-      };
-
       termInstance.onData((data) => {
-        if (wsInstance && wsInstance.readyState === WebSocket.OPEN) {
-          wsInstance.send(keyInput.applyKeyModifiers(data));
-        }
+        transport.sendInput(keyInput.applyKeyModifiers(data));
       });
 
-      // 桌面端剪贴板：Ctrl/Cmd+C 复制选中（保留选区），Ctrl/Cmd+V 粘贴。
-      // 移动端非安全上下文无 navigator.clipboard，由软键栏的复制/粘贴兜底。
       termInstance.attachCustomKeyEventHandler((event) => {
         const mod = event.ctrlKey || event.metaKey;
         const key = event.key ? event.key.toLowerCase() : '';
 
+        if (mod && key === 'f') {
+          event.preventDefault();
+          search.openSearch();
+          return false;
+        }
+
         if (mod && key === 'c') {
-          if (termInstance.hasSelection()) {
+          if (termInstance?.hasSelection()) {
             void copySelectionOrHint();
             event.preventDefault();
             return false;
@@ -263,9 +238,7 @@ export function useRemoteTerminalSession() {
           event.preventDefault();
           if (navigator.clipboard) {
             navigator.clipboard.readText().then((text) => {
-              if (text && wsInstance && wsInstance.readyState === WebSocket.OPEN) {
-                wsInstance.send(text);
-              }
+              if (text) transport.sendInput(text);
             }).catch(() => {});
           }
           return false;
@@ -277,12 +250,13 @@ export function useRemoteTerminalSession() {
         safeFit();
       });
       resizeObserverInstance.observe(terminalContainer.value);
+
+      await transport.connect();
     } catch (err) {
+      transport.disconnect();
       terminalStatus.value = 'error';
       terminalError.value = err?.message || '初始化终端异常';
-      if (termInstance) {
-        termInstance.writeln('\r\n\x1b[31m>>> 错误: ' + terminalError.value + '\x1b[0m');
-      }
+      termInstance?.writeln('\r\n\x1b[31m>>> 错误: ' + terminalError.value + '\x1b[0m');
     }
   }
 
@@ -293,7 +267,6 @@ export function useRemoteTerminalSession() {
     showTerminalModal.value = true;
     await nextTick();
     await initTerminalSession();
-    // 软键盘遮挡高度写入 CSS 变量；关闭弹窗时解绑。
     keyInput.attachKeyboardInset();
   }
 
@@ -313,7 +286,6 @@ export function useRemoteTerminalSession() {
     keyInput.detachKeyboardInset();
   }
 
-  // KeepAlive 失活：断开 WS 并销毁 xterm，避免后台保持远程会话与监听
   function suspendTerminal() {
     if (!showTerminalModal.value) return;
     cleanupTerminal();
@@ -323,7 +295,6 @@ export function useRemoteTerminalSession() {
     }
   }
 
-  // KeepAlive 重新激活：若终端弹窗仍处于打开状态，重建会话并恢复软键栏监听
   async function resumeTerminal() {
     if (!showTerminalModal.value || !terminalHost.value || terminalSessionId.value) return;
     terminalStatus.value = 'connecting';
@@ -349,12 +320,28 @@ export function useRemoteTerminalSession() {
     QUICK_COMMANDS,
     copySelectionOrHint,
     getBufferText,
-    // 移动端软键栏
     keyModifiers: keyInput.modifiers,
     showKeyBar: keyInput.showKeyBar,
     toggleKeyModifier: keyInput.toggleModifier,
     applicationCursorKeysActive: keyInput.applicationCursorKeysActive,
     sendKeySequence: (sequence) => keyInput.sendKey(sequence),
     pasteToTerminal: (text) => keyInput.paste(text),
+    latencyState: transport.latencyState,
+    latencyMs: transport.latencyMs,
+    reconnectPending: transport.reconnectPending,
+    reconnectCountdown: transport.reconnectCountdown,
+    autoReconnect: transport.autoReconnect,
+    reconnectNow: transport.reconnectNow,
+    cancelReconnect: transport.cancelReconnect,
+    searchOpen: search.searchOpen,
+    searchQuery: search.searchQuery,
+    searchCaseSensitive: search.searchCaseSensitive,
+    searchMatches: search.searchMatches,
+    searchActiveIndex: search.searchActiveIndex,
+    openSearch: search.openSearch,
+    closeSearch: search.closeSearch,
+    setSearchQuery: search.setQuery,
+    setSearchCaseSensitive: search.setCaseSensitive,
+    stepSearch: search.step,
   };
 }

@@ -96,7 +96,7 @@ export default defineComponent({
     return {
       tab, items, total, page, keyword, loading, showMobileTools, loadOperations, search, goPage,
       files, activeFile, fileContent, tailLines, fileLoading, loadFiles, openFile, reloadFile, copyFile,
-      formatTime, formatSize,
+      formatTime, formatSize, PAGE_SIZE,
     };
   },
   template: `

@@ -33,4 +33,10 @@ public sealed class SystemStatusOptions
 
     /// <summary>数据保留天数（整机 / 进程 / 磁盘 / 网络快照统一）。</summary>
     public int RetentionDays { get; set; } = 7;
+
+    /// <summary>是否启用动态硬件指标（GPU / 温度 / 风扇）采集。</summary>
+    public bool HardwareMetricsEnabled { get; set; } = true;
+
+    /// <summary>动态硬件指标缓存秒数（失败负缓存固定 30s）。</summary>
+    public int HardwareMetricsCacheSeconds { get; set; } = 10;
 }

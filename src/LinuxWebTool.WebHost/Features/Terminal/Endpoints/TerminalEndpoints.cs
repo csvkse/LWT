@@ -76,6 +76,25 @@ public static class TerminalEndpoints
             using var webSocket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
             var streamEnded = false;
+            // 串行化所有 WebSocket 写操作（输出帧 / pong / Close），避免并发 SendAsync 触发 Abort。
+            using var writeLock = new SemaphoreSlim(1, 1);
+
+            async Task SendTextLockedAsync(string text, CancellationToken token)
+            {
+                await writeLock.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    await webSocket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, true, token).ConfigureAwait(false);
+                }
+                finally { writeLock.Release(); }
+            }
+
+            async Task CloseLockedAsync(int status, string reason)
+            {
+                await writeLock.WaitAsync().ConfigureAwait(false);
+                try { await CloseWithStatusAsync(webSocket, status, reason).ConfigureAwait(false); }
+                finally { writeLock.Release(); }
+            }
 
             var sendTask = Task.Run(async () =>
             {
@@ -86,7 +105,7 @@ public static class TerminalEndpoints
                     {
                         var text = framed ? JsonSerializer.Serialize(frame, AppJsonSerializerContext.Default.TerminalOutputFrame)
                             : frame.Truncated ? "\r\n[历史输出已截断]\r\n" : frame.Data;
-                        await webSocket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, true, cts.Token).ConfigureAwait(false);
+                        await SendTextLockedAsync(text, cts.Token).ConfigureAwait(false);
                     }
                     streamEnded = true;
                     streamCompletedNormally = true;
@@ -98,9 +117,9 @@ public static class TerminalEndpoints
                     {
                         // 先发送 Close 帧，再延迟取消 Receive，避免取消 token 使 ManagedWebSocket 直接进入 Aborted 而无法发送 4411/4410。
                         if (attachment.WasReplaced)
-                            await CloseWithStatusAsync(webSocket, CloseReplacedByTakeover, "replaced_by_takeover").ConfigureAwait(false);
+                            await CloseLockedAsync(CloseReplacedByTakeover, "replaced_by_takeover").ConfigureAwait(false);
                         else
-                            await CloseWithStatusAsync(webSocket, CloseSessionExited, "session_exited").ConfigureAwait(false);
+                            await CloseLockedAsync(CloseSessionExited, "session_exited").ConfigureAwait(false);
                         cts.CancelAfter(1000);
                     }
                     else
@@ -145,6 +164,19 @@ public static class TerminalEndpoints
                                 await attachment.ResizeAsync(cols, rows, cts.Token).ConfigureAwait(false);
                                 continue;
                             }
+                            if (type == "ping")
+                            {
+                                if (!framed) continue;
+                                long? ts = null;
+                                if (root.TryGetProperty("ts", out var tsElement))
+                                {
+                                    if (tsElement.ValueKind == JsonValueKind.Number && tsElement.TryGetInt64(out var numberTs)) ts = numberTs;
+                                    else if (tsElement.ValueKind == JsonValueKind.String && long.TryParse(tsElement.GetString(), out var stringTs)) ts = stringTs;
+                                }
+                                var pong = JsonSerializer.Serialize(new TerminalPongFrame("pong", ts), AppJsonSerializerContext.Default.TerminalPongFrame);
+                                await SendTextLockedAsync(pong, cts.Token).ConfigureAwait(false);
+                                continue;
+                            }
                             if (type != "input") continue;
                             text = root.GetProperty("data").GetString() ?? "";
                             if (attachment.IsReadOnly) continue;
@@ -169,9 +201,9 @@ public static class TerminalEndpoints
                 if (webSocket.State == WebSocketState.Open)
                 {
                     if (attachment.WasReplaced)
-                        await CloseWithStatusAsync(webSocket, CloseReplacedByTakeover, "replaced_by_takeover").ConfigureAwait(false);
+                        await CloseLockedAsync(CloseReplacedByTakeover, "replaced_by_takeover").ConfigureAwait(false);
                     else if (streamEnded)
-                        await CloseWithStatusAsync(webSocket, CloseSessionExited, "session_exited").ConfigureAwait(false);
+                        await CloseLockedAsync(CloseSessionExited, "session_exited").ConfigureAwait(false);
                     else
                     {
                         try { await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "closed", CancellationToken.None).ConfigureAwait(false); }

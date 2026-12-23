@@ -5,6 +5,7 @@ import { toast } from '../store/toast.js';
 import { describeApiError, describeRemoteProxyFailure, isNodeMissingResponse, localizeErrorPayload } from './requestErrors.js';
 import { buildUrl, isProxiedRequest } from './requestUrl.js';
 import { normalizeTerminalTarget, sanitizeRestoredTerminalDirectory } from '../utils/terminalLocation.js';
+import { xhrUploadWithProgress } from './uploadTransport.js';
 export { describeApiError } from './requestErrors.js';
 /** @typedef {{ ok: boolean, status: number, data: *, message?: string }} HttpResult */
 /** @typedef {{ method?: 'GET'|'POST'|'PUT'|'DELETE'|'PATCH', params?: Record<string, *>, body?: *, timeoutMs?: number, suppressErrorToast?: boolean, skipUnauthorizedRedirect?: boolean }} HttpRequestOptions */
@@ -78,13 +79,10 @@ export function clearTerminalLastSequence(sessionId) {
     return true;
   } catch { return false; }
 }
-
 let sessionExpiredListener = null;
-
 export function onSessionExpired(listener) {
   sessionExpiredListener = listener;
 }
-
 function clearSession() {
   try {
     localStorage.removeItem(LS_KEYS.user);
@@ -95,7 +93,6 @@ function clearSession() {
     } catch { /* ignore */ }
   }
 }
-
 /** @param {string} url @param {HttpRequestOptions} [options={}] @returns {Promise<HttpResult>} 始终 resolve 为 { ok, data, status, message } 信封。 */
 export async function http(url, {
   method = 'GET',
@@ -109,13 +106,11 @@ export async function http(url, {
   const headers = { Accept: 'application/json' };
   const activeNode = getActiveNodeRoute();
   const proxied = isProxiedRequest(url, activeNode);
-
   let payload;
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json; charset=utf-8';
     payload = JSON.stringify(body);
   }
-
   const controller = timeoutMs > 0 ? new AbortController() : null;
   const timeout = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   let response;
@@ -142,7 +137,6 @@ export async function http(url, {
   } finally {
     if (timeout !== null) clearTimeout(timeout);
   }
-
   const contentType = response.headers.get('content-type') || '';
   let data = null;
   let parsedJson = true;
@@ -152,7 +146,6 @@ export async function http(url, {
     parsedJson = false;
     data = text;
   }
-
   if (response.status === 401) {
     clearSession();
     if (!skipUnauthorizedRedirect) {
@@ -164,7 +157,6 @@ export async function http(url, {
     const msg = (data && (data.message || data.Message)) || '未授权';
     return { ok: false, status: 401, data, message: msg };
   }
-
   if (!response.ok) {
     const normalized = localizeErrorPayload(data, response.status);
     let message = describeApiError(normalized, response.status);
@@ -174,16 +166,13 @@ export async function http(url, {
     if (!suppressErrorToast) toast.error(message);
     return { ok: false, status: response.status, data: normalized, message };
   }
-
   if (response.status === 204) return { ok: true, status: 204, data: null };
-
   // 2xx 也必须是 JSON；未知 API 被旧服务的 SPA fallback 接管时，不能把 index.html 当业务数据。
   if (!parsedJson || !contentType.toLowerCase().includes('application/json')) {
     const message = '服务器返回了非 JSON 响应，请确认服务版本与 API 地址一致';
     if (!suppressErrorToast) toast.error(message);
     return { ok: false, status: response.status, data: null, message };
   }
-
   return { ok: true, status: response.status, data };
 }
 
@@ -267,13 +256,22 @@ export async function streamPost(url, body, { onEvent = () => {}, signal } = {})
 }
 
 /// 上传文件（multipart/form-data）。路径经 params 传入；文件走 form，不在 headers。返回与 http 一致的 { ok, data, status, message }。
-export async function httpUpload(url, { params, file } = {}) {
+export async function httpUpload(url, { params, file, onProgress, signal } = {}) {
   const headers = { Accept: 'application/json' };
   const activeNode = getActiveNodeRoute();
   const proxied = isProxiedRequest(url, activeNode);
 
-  const form = new FormData();
-  form.append('file', file);
+  if (typeof onProgress === 'function' || signal) {
+    const targetUrl = buildUrl(url, params, activeNode);
+    return xhrUploadWithProgress({
+      targetUrl, file, onProgress, signal, activeNode, proxied,
+      onUnauthorized: () => {
+        clearSession();
+        if (typeof window !== 'undefined' && !window.location.hash.startsWith('#/login')) window.location.hash = '#/login';
+      },
+      notifyError: (message) => toast.error(message),
+    });
+  }
 
   let response;
   try {

@@ -120,6 +120,7 @@ public static class NodeConfigSyncSchema
         // ops
         new("security_policy_template", ConfigSyncConstants.ScopeOps, "Id", "Name", []),
         new("remote_host", ConfigSyncConstants.ScopeOps, "Id", "Name", ["EncryptedCredential", "CredentialNonce", "CredentialTag"], HasEncryptedRemoteHostCredential: true),
+        new("remote_host_group", ConfigSyncConstants.ScopeOps, "Id", "Name", []),
         new("command_group", ConfigSyncConstants.ScopeOps, "Id", "Name", []),
         new("linux_command", ConfigSyncConstants.ScopeOps, "Id", "Name", []),
         new("transcode_preset", ConfigSyncConstants.ScopeOps, "Id", "Name", []),

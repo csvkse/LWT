@@ -8,6 +8,7 @@ public sealed class SshRemoteTerminalSession : IRemoteTerminalSession
 {
     private readonly SshClient _client;
     private readonly ShellStream _stream;
+    private readonly SemaphoreSlim _resizeLock = new(1, 1);
     private bool _disposed;
 
     public string SessionId { get; }
@@ -23,10 +24,24 @@ public sealed class SshRemoteTerminalSession : IRemoteTerminalSession
         _stream = stream;
     }
 
-    public Task ResizeAsync(int columns, int rows, CancellationToken cancellationToken = default)
+    public async Task ResizeAsync(int columns, int rows, CancellationToken cancellationToken = default)
     {
-        // ShellStream 在部分实现中支持通过扩展或反射，或在不支持时做无操作保活
-        return Task.CompletedTask;
+        if (_disposed) return;
+        if (columns is < 1 or > 500 || rows is < 1 or > 200) return;
+        await _resizeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return;
+            await Task.Run(() => _stream.ChangeWindowSize((uint)columns, (uint)rows, 0, 0), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // 远端不支持窗口调整时静默降级，不中断会话
+        }
+        finally
+        {
+            _resizeLock.Release();
+        }
     }
 
     public Task TerminateAsync(CancellationToken cancellationToken = default)
@@ -47,6 +62,7 @@ public sealed class SshRemoteTerminalSession : IRemoteTerminalSession
         _disposed = true;
 
         try { _stream.Dispose(); } catch { }
+        try { _resizeLock.Dispose(); } catch { }
         try
         {
             if (_client.IsConnected) _client.Disconnect();

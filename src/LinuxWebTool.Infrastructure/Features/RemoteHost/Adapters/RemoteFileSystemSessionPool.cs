@@ -49,7 +49,8 @@ public sealed class RemoteFileSystemSessionPool : IAsyncDisposable
                 return existing.FileSystem;
             }
 
-            // 凭据或主机配置发生变更，注销旧会话
+            // 凭据或主机配置发生变更，注销旧会话并清除该主机的 SFTP 降级缓存
+            ResilientRemoteFileSystem.InvalidateDegradedState(entity.Id);
             Invalidate(entity.Id);
         }
 

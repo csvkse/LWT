@@ -10,6 +10,13 @@ import ProcessSampleExplorer, {
   buildResourceSamplePoints,
   sortProcessesBy,
 } from '../components/ProcessSampleExplorer.js';
+import {
+  DEFAULT_HARDWARE_THRESHOLDS,
+  HARDWARE_STATUS_META,
+  acknowledgeHardwareAlerts,
+  evaluateHardwareHealth,
+  groupHardwareMetrics,
+} from '../utils/hardwareHealth.js';
 
 const RANGES = [
   { label: '1 小时', hours: 1 },
@@ -110,6 +117,11 @@ export default defineComponent({
     const processQuery = ref('');
     const hardwareExpanded = ref(false);
     const showAllDisks = ref(false);
+    const hardwareHealth = ref({ overall: 'unknown', items: [], alerts: [] });
+    let hardwarePrevState = { perMetric: {} };
+    let lastHardwareMetrics = [];
+    let visibilityBound = false;
+    let pageVisible = typeof document === 'undefined' ? true : document.visibilityState !== 'hidden';
     let usageChart = null;
     let netChart = null;
     let diskChart = null;
@@ -118,6 +130,34 @@ export default defineComponent({
     let lastHistoryData = null;
 
     const gpuHardware = computed(() => (status.value?.hardware || []).filter((h) => h.isGpu));
+    const groupedHardware = computed(() => groupHardwareMetrics(status.value?.hardwareMetrics || []));
+    const hardwareOverallMeta = computed(() => HARDWARE_STATUS_META[hardwareHealth.value.overall] || HARDWARE_STATUS_META.unknown);
+    const hardwareAlertSummary = computed(() => (hardwareHealth.value.alerts || []).map((a) => `${a.name}${a.value != null ? ' ' + a.value + a.unit : ''}`).join(' · '));
+    const metricStatusById = computed(() => {
+      const map = {};
+      for (const item of hardwareHealth.value.items || []) map[item.id] = item;
+      return map;
+    });
+
+    function updateHardwareHealth(metrics) {
+      lastHardwareMetrics = Array.isArray(metrics) ? metrics : [];
+      const result = evaluateHardwareHealth(lastHardwareMetrics, DEFAULT_HARDWARE_THRESHOLDS, hardwarePrevState);
+      hardwarePrevState = result.state;
+      hardwareHealth.value = result;
+    }
+
+    function acknowledgeHardwareAlertsInMemory() {
+      hardwarePrevState = acknowledgeHardwareAlerts(hardwarePrevState);
+      updateHardwareHealth(lastHardwareMetrics);
+    }
+
+    function hardwareItemStatus(id) {
+      return metricStatusById.value[id] || { status: 'ok', level: 'ok' };
+    }
+
+    function hardwareStatusMeta(status) {
+      return HARDWARE_STATUS_META[status] || HARDWARE_STATUS_META.unknown;
+    }
     const visibleHardware = computed(() => {
       const list = status.value?.hardware || [];
       return hardwareExpanded.value ? list : gpuHardware.value;
@@ -143,7 +183,10 @@ export default defineComponent({
       loading.value = true;
       try {
         const result = await http(API.systemStatus.current);
-        if (result.ok) status.value = result.data;
+        if (result.ok) {
+          status.value = result.data;
+          updateHardwareHealth(result.data?.hardwareMetrics || []);
+        }
       } finally {
         loading.value = false;
       }
@@ -270,7 +313,7 @@ export default defineComponent({
 
     function startPolling() {
       stopPolling();
-      if (!active || !autoRefresh.value) return;
+      if (!active || !autoRefresh.value || !pageVisible) return;
       refreshTimer = window.setInterval(() => {
         load();
         if (viewMode.value === 'history') loadHistory();
@@ -303,6 +346,32 @@ export default defineComponent({
       if (!resizeBound) return;
       window.removeEventListener('resize', handleResize);
       resizeBound = false;
+    }
+
+    function handleVisibilityChange() {
+      if (typeof document === 'undefined') return;
+      pageVisible = document.visibilityState !== 'hidden';
+      if (!pageVisible) {
+        stopPolling();
+        return;
+      }
+      if (active && autoRefresh.value) {
+        startPolling();
+        load();
+        if (viewMode.value === 'history') loadHistory();
+      }
+    }
+
+    function bindVisibility() {
+      if (visibilityBound || typeof document === 'undefined') return;
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      visibilityBound = true;
+    }
+
+    function unbindVisibility() {
+      if (!visibilityBound || typeof document === 'undefined') return;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      visibilityBound = false;
     }
 
     watch(autoRefresh, (enabled) => {
@@ -354,12 +423,14 @@ export default defineComponent({
       await refreshOnActivate();
       startPolling();
       bindResize();
+      bindVisibility();
     });
 
     onActivated(() => {
       if (!mountedOnce || active) return;
       active = true;
       bindResize();
+      bindVisibility();
       startPolling();
       refreshOnActivate();
     });
@@ -368,12 +439,14 @@ export default defineComponent({
       active = false;
       stopPolling();
       unbindResize();
+      unbindVisibility();
     });
 
     onUnmounted(() => {
       active = false;
       stopPolling();
       unbindResize();
+      unbindVisibility();
       if (resizeTimer) window.clearTimeout(resizeTimer);
       if (usageChart) usageChart.destroy();
       if (netChart) netChart.destroy();
@@ -386,6 +459,8 @@ export default defineComponent({
       processPoints, selectedPointTs, PROCESS_SORTS,
       overviewProcessSort, processQuery, filteredProcesses,
       hardwareExpanded, gpuHardware, visibleHardware,
+      hardwareHealth, hardwareOverallMeta, hardwareAlertSummary, groupedHardware, hardwareStatusMeta, hardwareItemStatus,
+      acknowledgeHardwareAlertsInMemory,
       showAllDisks, diskSummary, visibleDisks, swapPercent,
       load, loadHistory, setRange, RANGES, diskHealthMeta,
       formatBps, formatBytes, formatTime, formatUptime, usageColor,
@@ -422,6 +497,20 @@ export default defineComponent({
       <p v-if="!status && loading" class="text-fg-muted text-sm panel p-8 min-h-[12rem] flex items-center justify-center text-center animate-pulse">采集系统状态中…</p>
 
       <template v-if="status">
+        <div
+          v-if="hardwareHealth.alerts.length"
+          class="panel p-2.5 sm:p-3 flex items-center justify-between gap-2 flex-wrap border-warning/40"
+          role="alert"
+          data-testid="hardware-alerts-bar"
+        >
+          <div class="flex items-center gap-2 min-w-0 text-xs">
+            <AppIcon name="warning" :size="14" class="text-warning shrink-0" />
+            <span class="text-fg-primary font-medium shrink-0">硬件告警 ({{ hardwareHealth.alerts.length }})</span>
+            <span class="text-fg-secondary truncate">{{ hardwareAlertSummary }}</span>
+          </div>
+          <button type="button" class="btn btn-xs shrink-0" @click="acknowledgeHardwareAlertsInMemory()" title="确认告警（仅当前页面内存态，不持久化）">确认告警</button>
+        </div>
+
         <!-- 概览分页：桌面一屏看完，移动端紧凑四宫格 + 双列信息 -->
         <template v-if="viewMode === 'overview'">
           <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
@@ -526,6 +615,55 @@ export default defineComponent({
                       <span class="text-warning whitespace-nowrap">↑ {{ formatBps(net.sentBytesPerSec) }}</span>
                     </div>
                     <span class="text-fg-muted whitespace-nowrap text-xs">累计 ↓{{ formatBytes(net.totalRecvBytes) }} ↑{{ formatBytes(net.totalSentBytes) }}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="status.hardwareMetrics && status.hardwareMetrics.length" class="panel p-3 sm:p-4" data-testid="hardware-health-panel">
+                <div class="flex items-center justify-between gap-2 mb-2.5">
+                  <h3 class="text-sm text-fg-secondary font-medium">硬件健康</h3>
+                  <span class="badge shrink-0" :class="hardwareOverallMeta.badgeClass">{{ hardwareOverallMeta.label }}</span>
+                </div>
+                <div v-if="groupedHardware.gpus.length" class="mb-2.5">
+                  <div class="text-xs text-fg-muted mb-1">GPU</div>
+                  <div class="flex flex-col gap-1.5 max-h-40 overflow-y-auto pr-1">
+                    <div v-for="g in groupedHardware.gpus" :key="g.id" class="rounded border border-line-subtle/60 px-2 py-1.5 text-xs">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-fg-primary truncate font-mono" :title="g.name">{{ g.name }}</span>
+                        <span class="badge shrink-0" :class="hardwareStatusMeta(hardwareItemStatus(g.id).status).badgeClass">{{ hardwareItemStatus(g.id).status === 'acknowledged' ? '已确认' : (g.value != null ? g.value + '%' : '—') }}</span>
+                      </div>
+                      <div class="flex items-center justify-between gap-2 text-fg-muted mt-1">
+                        <span class="font-mono">显存 {{ g.used != null ? g.used : '—' }} / {{ g.total != null ? g.total : '—' }} MB</span>
+                        <span v-if="g.detail" class="truncate">{{ g.detail }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="groupedHardware.temperatures.length" class="mb-2.5">
+                  <div class="text-xs text-fg-muted mb-1">温度</div>
+                  <div class="flex flex-col gap-1 max-h-40 overflow-y-auto pr-1">
+                    <div v-for="t in groupedHardware.temperatures" :key="t.id" class="flex items-center justify-between gap-2 text-xs py-0.5">
+                      <span class="text-fg-secondary truncate" :title="t.name">{{ t.name }}</span>
+                      <span class="font-mono shrink-0" :class="hardwareItemStatus(t.id).status === 'critical' || hardwareItemStatus(t.id).status === 'acknowledged' ? 'text-danger' : (hardwareItemStatus(t.id).status === 'warning' ? 'text-warning' : 'text-fg-primary')">{{ t.value != null ? t.value + '°C' : '—' }}</span>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="groupedHardware.fans.length" class="mb-2.5">
+                  <div class="text-xs text-fg-muted mb-1">风扇</div>
+                  <div class="flex flex-col gap-1 max-h-40 overflow-y-auto pr-1">
+                    <div v-for="f in groupedHardware.fans" :key="f.id" class="flex items-center justify-between gap-2 text-xs py-0.5">
+                      <span class="text-fg-secondary truncate" :title="f.name">{{ f.name }}</span>
+                      <span class="font-mono text-fg-primary shrink-0">{{ f.value != null ? Math.round(f.value) + ' RPM' : '—' }}</span>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="groupedHardware.disks.length">
+                  <div class="text-xs text-fg-muted mb-1">磁盘健康</div>
+                  <div class="flex flex-col gap-1 max-h-40 overflow-y-auto pr-1">
+                    <div v-for="d in groupedHardware.disks" :key="d.id" class="flex items-center justify-between gap-2 text-xs py-0.5">
+                      <span class="text-fg-secondary truncate font-mono" :title="d.name">{{ d.name }}</span>
+                      <span class="badge shrink-0" :class="hardwareStatusMeta(hardwareItemStatus(d.id).status).badgeClass">{{ hardwareStatusMeta(hardwareItemStatus(d.id).status).label }}</span>
+                    </div>
                   </div>
                 </div>
               </div>

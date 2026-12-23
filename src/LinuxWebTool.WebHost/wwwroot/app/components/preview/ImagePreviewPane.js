@@ -346,7 +346,7 @@ export default defineComponent({
 
     return {
       imageStageRef, imageElRef, imageSrc, renderedSrc, displayedSrc, imageZoom, imageRotate, imagePan, imageActualSize, useOriginalImage, imageLoading, showLoading, imageFailed, imageDragging, imageSize,
-      siblingIndex, siblingTotal, readerPages, readerIndex, stripIndex, stripEntry, displayIndex, displayTotal, readerMode, stripFitWidth, controlsVisible, translateOpen, translatePath, translateName, showToolbar, fitToggleLabel, fitToggleTitle, imageStyle,
+      siblingIndex, siblingTotal, readerPages, readerIndex, stripIndex, stripOffsetRatio, stripEntry, displayIndex, displayTotal, readerMode, stripFitWidth, controlsVisible, translateOpen, translatePath, translateName, showToolbar, fitToggleLabel, fitToggleTitle, imageStyle,
       zoomIn, zoomOut, rotateImage, zoomActual, fitImage, toggleImageOriginal, toggleActualOrFit, toggleReaderMode, onStripActive, toggleControls,
       onImageWheel, onImagePointerDown, onImagePointerMove, onImagePointerUp, onImageLoad, onImageError, stepSibling,
       emitDownload: () => emit('download'),

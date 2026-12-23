@@ -1,3 +1,4 @@
+using LinuxWebTool.Contracts.Features.SystemStatus.Contracts;
 using System.Text.Json.Serialization;
 namespace LinuxWebTool.Contracts.Features.Terminal.Contracts;
 
@@ -114,3 +115,31 @@ public sealed record TerminalChangeDirectoryResponse(
 public sealed record TerminalCodedError(
     [property: JsonPropertyName("code")] string Code,
     [property: JsonPropertyName("message")] string? Message = null);
+
+/// <summary>v=2 WS 控制帧：ping/pong 延迟探测响应。</summary>
+public sealed record TerminalPongFrame(
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("ts")] long? Ts = null);
+
+/// <summary>会话目标只读进程报表。</summary>
+public sealed record TerminalProcessReport(
+    [property: JsonPropertyName("target")] string Target,
+    [property: JsonPropertyName("sampledAt")] DateTime SampledAt,
+    [property: JsonPropertyName("processes")] IReadOnlyList<ProcessStatus> Processes);
+
+/// <summary>会话目标只读网络连接项。</summary>
+public sealed record TerminalNetworkConnection(
+    [property: JsonPropertyName("protocol")] string Protocol,
+    [property: JsonPropertyName("localAddress")] string LocalAddress,
+    [property: JsonPropertyName("localPort")] int LocalPort,
+    [property: JsonPropertyName("remoteAddress")] string RemoteAddress,
+    [property: JsonPropertyName("remotePort")] int RemotePort,
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("pid")] int Pid = 0,
+    [property: JsonPropertyName("processName")] string ProcessName = "");
+
+/// <summary>会话目标只读网络连接报表。</summary>
+public sealed record TerminalNetworkReport(
+    [property: JsonPropertyName("target")] string Target,
+    [property: JsonPropertyName("sampledAt")] DateTime SampledAt,
+    [property: JsonPropertyName("connections")] IReadOnlyList<TerminalNetworkConnection> Connections);

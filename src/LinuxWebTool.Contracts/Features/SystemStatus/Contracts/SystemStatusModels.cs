@@ -100,6 +100,28 @@ public sealed record HardwareDevice
     public bool IsGpu { get; init; }
 }
 
+/// <summary>动态硬件指标（GPU 利用率 / 温度 / 风扇 / 磁盘健康等）。</summary>
+public sealed record HardwareMetric
+{
+    /// <summary>稳定标识，如 gpu0 / hwmon:coretemp:temp1 / disk:sda。</summary>
+    public string Id { get; init; } = string.Empty;
+    /// <summary>指标类型：gpu / temperature / fan / disk_smart / power 等。</summary>
+    public string Kind { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    /// <summary>主数值（利用率% / 温度°C / 转速 RPM / 功率 W）。</summary>
+    public double? Value { get; init; }
+    /// <summary>总量（如显存总量 MB）。</summary>
+    public double? Total { get; init; }
+    /// <summary>已用量（如显存已用 MB）。</summary>
+    public double? Used { get; init; }
+    public string Unit { get; init; } = string.Empty;
+    /// <summary>ok | warning | critical | unknown | unavailable。</summary>
+    public string Status { get; init; } = "unknown";
+    /// <summary>数据来源：nvidia-smi | hwmon | thermal | sysfs。</summary>
+    public string Source { get; init; } = string.Empty;
+    public string? Detail { get; init; }
+}
+
 /// <summary>一次系统状态快照（即时全量）。</summary>
 public sealed record SystemStatusResult
 {
@@ -111,6 +133,8 @@ public sealed record SystemStatusResult
     public IReadOnlyList<ProcessStatus> TopCpuProcesses { get; init; } = [];
     public IReadOnlyList<ProcessStatus> TopMemProcesses { get; init; } = [];
     public IReadOnlyList<HardwareDevice> Hardware { get; init; } = [];
+    /// <summary>动态硬件指标；默认空数组，向后兼容。</summary>
+    public IReadOnlyList<HardwareMetric> HardwareMetrics { get; init; } = [];
     public DateTime SampledAt { get; init; }
 }
 

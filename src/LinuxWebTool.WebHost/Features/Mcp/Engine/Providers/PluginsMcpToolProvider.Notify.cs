@@ -55,6 +55,11 @@ public sealed partial class PluginsMcpToolProvider
             w.WriteString("body", bodyProp.GetString());
             if (args.TryGetProperty("severity", out var sev) && sev.ValueKind == JsonValueKind.String)
                 w.WriteString("severity", sev.GetString());
+            if (args.TryGetProperty("type", out var ntype) && ntype.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(ntype.GetString()))
+                w.WriteString("type", ntype.GetString());
+            if (args.TryGetProperty("route_by_tags", out var rbt) &&
+                (rbt.ValueKind == JsonValueKind.True || rbt.ValueKind == JsonValueKind.False))
+                w.WriteBoolean("routeByTags", rbt.GetBoolean());
             if (args.TryGetProperty("dedupe_key", out var dk) && dk.ValueKind == JsonValueKind.String)
                 w.WriteString("dedupeKey", dk.GetString());
             if (args.TryGetProperty("origin_device_id", out var od) && od.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(od.GetString()))
@@ -106,6 +111,12 @@ public sealed partial class PluginsMcpToolProvider
             qs.Add($"cursor={Uri.EscapeDataString(c.GetString()!)}");
         if (args.TryGetProperty("severity", out var s) && s.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(s.GetString()))
             qs.Add($"severity={Uri.EscapeDataString(s.GetString()!)}");
+        if (args.TryGetProperty("type", out var ntype) && ntype.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(ntype.GetString()))
+            qs.Add($"type={Uri.EscapeDataString(ntype.GetString()!)}");
+        if (args.TryGetProperty("tag", out var tag) && tag.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(tag.GetString()))
+            qs.Add($"tag={Uri.EscapeDataString(tag.GetString()!)}");
+        if (args.TryGetProperty("tag_group", out var tagGroup) && tagGroup.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(tagGroup.GetString()))
+            qs.Add($"tagGroup={Uri.EscapeDataString(tagGroup.GetString()!)}");
 
         var path = qs.Count > 0 ? $"api/v1/inbox?{string.Join('&', qs)}" : "api/v1/inbox";
         return CallNotifyCenterAsync(HttpMethod.Get, path);

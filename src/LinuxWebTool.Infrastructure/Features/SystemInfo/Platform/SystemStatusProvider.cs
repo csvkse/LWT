@@ -25,6 +25,7 @@ public sealed partial class SystemStatusProvider : ISystemStatusProvider
     private bool? _nethogsAvailable;
 
     private readonly IDiskStatusCache _diskStatusCache;
+    private readonly CachedHardwareMetricProvider? _hardwareMetrics;
 
     /// <summary>
     /// 应用内 SMB 挂载点白名单（SmbMountService 挂载成功 / 启动重挂时注册）。
@@ -33,10 +34,14 @@ public sealed partial class SystemStatusProvider : ISystemStatusProvider
     public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> ManagedMountPoints =
         new(System.StringComparer.Ordinal);
 
-    public SystemStatusProvider(SystemStatusOptions options, IDiskStatusCache diskStatusCache)
+    public SystemStatusProvider(
+        SystemStatusOptions options,
+        IDiskStatusCache diskStatusCache,
+        CachedHardwareMetricProvider? hardwareMetrics = null)
     {
         _options = options;
         _diskStatusCache = diskStatusCache;
+        _hardwareMetrics = hardwareMetrics;
     }
 
     public Task<SystemStatusResult> GetStatusAsync(CancellationToken cancellationToken = default) =>
@@ -60,6 +65,9 @@ public sealed partial class SystemStatusProvider : ISystemStatusProvider
                 TopCpuProcesses = OperatingSystem.IsWindows() ? [] : CollectTopProcessesLinux(byCpu: true, _options.TopProcessCount, netByPid),
                 TopMemProcesses = OperatingSystem.IsWindows() ? [] : CollectTopProcessesLinux(byCpu: false, _options.TopProcessCount, netByPid),
                 Hardware = OperatingSystem.IsWindows() ? [] : CollectHardwareLinux(),
+                HardwareMetrics = OperatingSystem.IsLinux() && _options.HardwareMetricsEnabled && _hardwareMetrics is not null
+                    ? _hardwareMetrics.GetCached()
+                    : [],
                 SampledAt = DateTime.Now,
             };
         }

@@ -127,6 +127,13 @@ async function loadSystemStatusView() {
     }, context),
     '../components/AppIcon.js': syntheticModule('AppIcon', { default: { name: 'AppIcon' } }, context),
     '../components/ProcessSampleExplorer.js': syntheticModule('ProcessSampleExplorer', { default: { name: 'ProcessSampleExplorer' }, PROCESS_SORTS: [], buildResourceSamplePoints: () => [], sortProcessesBy: (list) => list || [] }, context),
+    '../utils/hardwareHealth.js': syntheticModule('hardwareHealth', {
+      DEFAULT_HARDWARE_THRESHOLDS: {},
+      HARDWARE_STATUS_META: { ok: {}, warning: {}, critical: {}, acknowledged: {}, unknown: {} },
+      acknowledgeHardwareAlerts: (state) => state || { perMetric: {} },
+      evaluateHardwareHealth: () => ({ overall: 'unknown', items: [], alerts: [], state: { perMetric: {} } }),
+      groupHardwareMetrics: () => ({ gpus: [], temperatures: [], fans: [], disks: [] }),
+    }, context),
     'vue-router': syntheticModule('vue-router', { useRouter: () => ({ push() {} }), useRoute: () => ({ query: {}, params: {} }) }, context),
   };
   const module = new vm.SourceTextModule(source, { context, identifier: 'SystemStatusView.js' });

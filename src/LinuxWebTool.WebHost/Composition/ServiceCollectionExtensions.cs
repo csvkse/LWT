@@ -5,6 +5,8 @@ using LinuxWebTool.WebHost.Features.Nodes;
 using LinuxWebTool.WebHost.MinimalApi;
 using LinuxWebTool.Infrastructure.Features.RemoteHost.Security;
 using LinuxWebTool.Infrastructure.Features.RemoteHost.Adapters;
+using LinuxWebTool.Infrastructure.Features.RemoteHost.Status;
+using LinuxWebTool.Infrastructure.Features.RemoteHost.Metrics;
 using LinuxWebTool.WebHost.Features.Mcp.Engine;
 using LinuxWebTool.WebHost.Features.Mcp.Engine.Providers;
 using Yarp.ReverseProxy.Configuration;
@@ -80,8 +82,30 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<NodeConfigSyncEngine>();
         builder.Services.AddSingleton<NodeConfigSyncService>();
         builder.Services.AddSingleton<RemoteHostClientFactory>();
+        builder.Services.AddSingleton<RemoteHostGroupStore>();
         builder.Services.AddSingleton<RemoteTerminalSessionManager>();
         builder.Services.AddSingleton<RemoteFileSystemSessionPool>();
+        builder.Services.AddSingleton(new RemoteHostProbeOptions
+        {
+            AliveProbeEnabled = !string.Equals(configuration["RemoteHosts:AliveProbeEnabled"], "false", StringComparison.OrdinalIgnoreCase),
+            AliveProbeIntervalSeconds = ReadPositiveInt(configuration, "RemoteHosts:AliveProbeIntervalSeconds", 60),
+            AliveProbeTimeoutSeconds = ReadPositiveInt(configuration, "RemoteHosts:AliveProbeTimeoutSeconds", 3),
+            AliveProbeMaxConcurrency = ReadPositiveInt(configuration, "RemoteHosts:AliveProbeMaxConcurrency", 6),
+            StatusCacheSeconds = ReadPositiveInt(configuration, "RemoteHosts:StatusCacheSeconds", 60),
+        });
+        builder.Services.AddSingleton<RemoteHostStatusService>();
+        builder.Services.AddHostedService<RemoteHostProbeBackgroundService>();
+        builder.Services.AddSingleton(new RemoteHostMetricsOptions
+        {
+            MetricsEnabled = !string.Equals(configuration["RemoteHosts:MetricsEnabled"], "false", StringComparison.OrdinalIgnoreCase),
+            MetricsCacheSeconds = ReadPositiveInt(configuration, "RemoteHosts:MetricsCacheSeconds", 15),
+            MetricsTimeoutSeconds = ReadPositiveInt(configuration, "RemoteHosts:MetricsTimeoutSeconds", 8),
+            MetricsConnectTimeoutSeconds = ReadPositiveInt(configuration, "RemoteHosts:MetricsConnectTimeoutSeconds", 10),
+            MetricsMaxConcurrency = ReadPositiveInt(configuration, "RemoteHosts:MetricsMaxConcurrency", 4),
+            MetricsOutputMaxBytes = ReadPositiveInt(configuration, "RemoteHosts:MetricsOutputMaxBytes", 262144),
+            NegativeCacheSeconds = ReadPositiveInt(configuration, "RemoteHosts:NegativeCacheSeconds", 10),
+        });
+        builder.Services.AddSingleton<RemoteHostMetricsService>();
         builder.Services.AddSingleton<IOperationLogger, OperationLogger>();
         var retentionOptions = new LogRetentionOptions
         {
@@ -285,12 +309,25 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton<IPtyEngine, LinuxWebTool.Infrastructure.Features.Terminal.Platform.CrossPlatformPtyEngine>();
         builder.Services.AddSingleton<IPtySessionManager, LinuxWebTool.Infrastructure.Features.Terminal.Platform.PtySessionManager>();
         builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.Terminal.Platform.TerminalDependencyService>();
+        builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.Terminal.Platform.TerminalSessionInspector>();
 
         // 系统状态采集与历史采样
         var systemStatusOptions = configuration.GetSection(SystemStatusOptions.SectionName).Get<SystemStatusOptions>() ?? new SystemStatusOptions();
         builder.Services.AddSingleton(systemStatusOptions);
         builder.Services.AddSingleton<AppMetricsService>();
         builder.Services.AddSingleton<IAppMetricsService>(sp => sp.GetRequiredService<AppMetricsService>());
+        builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.IHardwareMetricProvider, LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.NvidiaSmiProvider>();
+        builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.IHardwareMetricProvider, LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.HwmonProvider>();
+        builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.IHardwareMetricProvider, LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.ThermalZoneProvider>();
+        builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.CachedHardwareMetricProvider>(sp =>
+        {
+            var cached = new LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.CachedHardwareMetricProvider(
+                sp.GetServices<LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.IHardwareMetricProvider>(),
+                TimeSpan.FromSeconds(Math.Clamp(systemStatusOptions.HardwareMetricsCacheSeconds, 2, 300)));
+            cached.Enabled = systemStatusOptions.HardwareMetricsEnabled;
+            return cached;
+        });
+        builder.Services.AddHostedService<LinuxWebTool.Infrastructure.Features.SystemInfo.Platform.HardwareMetricWarmupService>();
         builder.Services.AddSingleton<ISystemStatusProvider, SystemStatusProvider>();
         builder.Services.AddSingleton<DiskStatusCache>();
         builder.Services.AddSingleton<IDiskStatusCache>(sp => sp.GetRequiredService<DiskStatusCache>());

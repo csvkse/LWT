@@ -18,6 +18,7 @@
  *  FE-TEMPLATE-WINDOW Vue 模板禁止直接访问全局 window.*，必须通过 setup 显式 return 暴露
  *  FE-TEMPLATE-VALUE-REF Vue 模板禁止访问 setup 暴露变量的 .value（模板自动解包，写 .value 为反模式）
  *  FE-TEMPLATE-TAG-BALANCE Vue 组件模板关键结构标签（div/table/thead/tbody/section/aside）必须严格开闭平衡
+ *  FE-VUE-TEMPLATE-BINDING Vue 视图/组件模板引用的标识符必须来自 props/setup() 返回值/composable 展开/v-for 局部变量，静态拦截未导出绑定导致的白屏
  *  FE-TERMINAL-SESSION-HEAL TerminalView 必须具备失效会话自动重置与新建降级机制，防止服务重启后前端卡死
  *  FE-API-SIGNATURE   API 调用签名严格校验（禁止对字符串进行函数调用、禁止对函数作为纯值无参传递）
  *  FE-EASYTIER-IP-MODE EasyTier 新建/编辑提交必须保证静态 IPv4 优先于 DHCP（组件行为测试）
@@ -302,6 +303,406 @@ function isElementBoundByAncestor(element) {
   return boundedClass || hasMaxHeight || hasFlexScroll;
 }
 
+// ---- FE-VUE-TEMPLATE-BINDING helpers (inserted into frontend-gate.cjs) ----
+const VUE_JS_GLOBALS = new Set([
+  'Math','Number','String','Boolean','Array','Object','JSON','Date','parseInt','parseFloat',
+  'isNaN','isFinite','encodeURIComponent','decodeURIComponent','RegExp','Intl','Error',
+  'undefined','null','true','false','NaN','Infinity','BigInt','Map','Set','Symbol','Promise',
+  'typeof','instanceof','in','of','new','void','delete','await','async','return','function','this',
+  '$emit','$slots','$attrs','$event','$props','$refs','$route','$router','$parent','$root','$nextTick',
+]);
+const VUE_OPTIONS_EXPR_KEYS = /^(?:data|computed|methods)$/;
+
+function skipQuoted(src, i) {
+  const q = src[i];
+  if (q === '\'' || q === '"') {
+    i++;
+    while (i < src.length) {
+      if (src[i] === '\\') { i += 2; continue; }
+      if (src[i] === q) return i + 1;
+      i++;
+    }
+    return i;
+  }
+  // template literal, handles nested ${...}
+  if (q === '`') {
+    i++;
+    while (i < src.length) {
+      if (src[i] === '\\') { i += 2; continue; }
+      if (src[i] === '`') return i + 1;
+      if (src[i] === '$' && src[i + 1] === '{') {
+        let depth = 1; i += 2;
+        while (i < src.length && depth > 0) {
+          const c = src[i];
+          if (c === '\'' || c === '"' || c === '`') { i = skipQuoted(src, i); continue; }
+          if (c === '/' && src[i + 1] === '/') { const nl = src.indexOf('\n', i); i = nl === -1 ? src.length : nl + 1; continue; }
+          if (c === '/' && src[i + 1] === '*') { const en = src.indexOf('*/', i + 2); i = en === -1 ? src.length : en + 2; continue; }
+          if (c === '{') depth++;
+          else if (c === '}') depth--;
+          i++;
+        }
+        continue;
+      }
+      i++;
+    }
+    return i;
+  }
+  return i + 1;
+}
+
+function isRegexStart(src, i) {
+  let j = i - 1;
+  while (j >= 0 && /\s/.test(src[j])) j--;
+  if (j < 0) return true;
+  const prev = src[j];
+  if ('(,=:[!&|?{};+-*%<>~^'.includes(prev)) return true;
+  const word = src.slice(Math.max(0, j - 6), j + 1).match(/([A-Za-z_$][\w$]*)$/);
+  return Boolean(word && /^(?:return|typeof|instanceof|in|of|new|delete|void|case|do|else|yield|await)$/.test(word[1]));
+}
+
+function skipRegexLiteral(src, i) {
+  i++;
+  let inClass = false;
+  while (i < src.length) {
+    if (src[i] === '\\') { i += 2; continue; }
+    if (src[i] === '[') inClass = true;
+    else if (src[i] === ']') inClass = false;
+    else if (src[i] === '/' && !inClass) {
+      i++;
+      while (i < src.length && /[a-z]/i.test(src[i])) i++;
+      return i;
+    } else if (src[i] === '\n') return i;
+    i++;
+  }
+  return i;
+}
+
+function skipJsNonCode(src, i) {
+  const n = src[i + 1];
+  if (src[i] === '/' && n === '/') { const nl = src.indexOf('\n', i); return nl === -1 ? src.length : nl; }
+  if (src[i] === '/' && n === '*') { const en = src.indexOf('*/', i + 2); return en === -1 ? src.length : en + 2; }
+  if (src[i] === '\'' || src[i] === '"' || src[i] === '`') return skipQuoted(src, i);
+  if (src[i] === '/' && isRegexStart(src, i)) return skipRegexLiteral(src, i);
+  return -1;
+}
+
+function findMatchingBrace(src, openIndex) {
+  let depth = 0;
+  for (let i = openIndex; i < src.length; i++) {
+    const skipped = skipJsNonCode(src, i);
+    if (skipped !== -1) { i = skipped - 1; continue; }
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+
+function splitTopLevelItems(text) {
+  const items = [];
+  let cur = ''; let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const skipped = skipJsNonCode(text, i);
+    if (skipped !== -1) { cur += text.slice(i, skipped); i = skipped - 1; continue; }
+    const ch = text[i];
+    if (ch === '{' || ch === '[' || ch === '(') depth++;
+    else if (ch === '}' || ch === ']' || ch === ')') depth--;
+    if (ch === ',' && depth === 0) { items.push(cur); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) items.push(cur);
+  return items;
+}
+
+function parseReturnedObjectKeys(objText) {
+  const keys = new Set();
+  const spreads = [];
+  for (const raw of splitTopLevelItems(objText)) {
+    const it = raw.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+    if (!it) continue;
+    if (it.startsWith('...')) { spreads.push(it.slice(3).trim()); continue; }
+    const m = it.match(/^(?:['"]([^'"]+)['"]|([A-Za-z_$][\w$]*))(?:\s*:|$|\s*\()/);
+    if (m) keys.add(m[1] || m[2]);
+  }
+  return { keys, spreads };
+}
+
+function extractObjectPropertyKeys(objText) {
+  const keys = new Set();
+  for (const raw of splitTopLevelItems(objText)) {
+    const it = raw.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+    if (!it) continue;
+    const m = it.match(/^(?:get\s+|set\s+|async\s+)?(?:['"]([^'"]+)['"]|([A-Za-z_$][\w$]*))\s*(?:\(|:|$|,)/);
+    if (m) keys.add(m[1] || m[2]);
+  }
+  return keys;
+}
+
+function findExportFunctionBody(source, name) {
+  const fnRe = new RegExp(`export\\s+(?:async\\s+)?function\\s+${name}\\s*\\([^)]*\\)\\s*\\{`);
+  let m = source.match(fnRe);
+  let bodyStart = -1;
+  if (m) bodyStart = m.index + m[0].length - 1;
+  else {
+    const arrowRe = new RegExp(`export\\s+(?:const|let)\\s+${name}\\s*=[^\\n]*?=>\\s*\\{`);
+    m = source.match(arrowRe);
+    if (m) bodyStart = m.index + m[0].length - 1;
+  }
+  if (bodyStart < 0) return null;
+  const end = findMatchingBrace(source, bodyStart);
+  return end < 0 ? null : source.slice(bodyStart + 1, end);
+}
+
+function findTopLevelReturnObject(body) {
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    const skipped = skipJsNonCode(body, i);
+    if (skipped !== -1) { i = skipped - 1; continue; }
+    const ch = body[i];
+    if (ch === '{') depth++;
+    else if (ch === '}') depth--;
+    else if (depth === 0 && ch === 'r' && /^return\b/.test(body.slice(i, i + 6)) && (i === 0 || !/[\w$]/.test(body[i - 1]))) {
+      let j = i + 6;
+      while (j < body.length && /\s/.test(body[j])) j++;
+      if (body[j] === '{') {
+        const end = findMatchingBrace(body, j);
+        return end < 0 ? null : body.slice(j + 1, end);
+      }
+    }
+  }
+  return null;
+}
+
+function resolveComposableSpreadKeys(spreadExpr, file, setupBody, cache, visited) {
+  const name = spreadExpr.split(/[.\s(]/)[0];
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return [];
+  const localAssign = setupBody.match(new RegExp(`(?:const|let|var)\\s+${name}\\s*=\\s*([A-Za-z_$][\\w$]*)\\s*\\(`));
+  if (!localAssign) return [];
+  const fn = localAssign[1];
+  const impMatch = file.source.match(new RegExp(`import\\s*\\{[^}]*\\b${fn}(?:\\s+as\\s+[A-Za-z_$][\\w$]*)?\\b[^}]*\\}\\s*from\\s*['"]([^'"]+)['"]`));
+  if (!impMatch) return [];
+  const target = path.resolve(path.dirname(file.path), impMatch[1]);
+  if (!fs.existsSync(target)) return [];
+  const visitKey = `${target}#${fn}`;
+  if (visited.has(visitKey)) return [];
+  visited.add(visitKey);
+  let src = cache.get(target);
+  if (src === undefined) { src = fs.readFileSync(target, 'utf8'); cache.set(target, src); }
+  const body = findExportFunctionBody(src, fn);
+  if (!body) return [];
+  const ret = findTopLevelReturnObject(body);
+  if (!ret) return [];
+  const { keys, spreads } = parseReturnedObjectKeys(ret);
+  const out = [...keys];
+  for (const sp of spreads) out.push(...resolveComposableSpreadKeys(sp, { path: target, source: src }, body, cache, visited));
+  return out;
+}
+
+function collectComponentSetupKeys(content, filePath, cache) {
+  const file = { path: filePath, source: content };
+  const keys = new Set();
+  const setups = [];
+  const re = /\bsetup\s*\([^)]*\)\s*\{/g;
+  let m;
+  while ((m = re.exec(content))) {
+    const braceIdx = m.index + m[0].length - 1;
+    const end = findMatchingBrace(content, braceIdx);
+    if (end < 0) continue;
+    setups.push(content.slice(braceIdx + 1, end));
+    re.lastIndex = end;
+  }
+  for (const body of setups) {
+    const ret = findTopLevelReturnObject(body);
+    if (!ret) continue;
+    const { keys: k, spreads } = parseReturnedObjectKeys(ret);
+    for (const key of k) keys.add(key);
+    for (const sp of spreads) {
+      for (const key of resolveComposableSpreadKeys(sp, file, body, cache, new Set())) keys.add(key);
+    }
+  }
+  // Options API companions (data/computed/methods) are also template-exposed
+  for (const opt of ['data', 'computed', 'methods']) {
+    const optRe = new RegExp(`\\b${opt}\\s*(?::\\s*)?(?:function\\b\\s*)?(?:\\([^)]*\\)\\s*)?\\{`, 'g');
+    let om;
+    while ((om = optRe.exec(content))) {
+      const braceIdx = om.index + om[0].length - 1;
+      const end = findMatchingBrace(content, braceIdx);
+      if (end < 0) continue;
+      const body = content.slice(braceIdx + 1, end);
+      if (opt === 'data') {
+        const ret = findTopLevelReturnObject(body);
+        if (ret) for (const key of parseReturnedObjectKeys(ret).keys) keys.add(key);
+      } else {
+        for (const key of extractObjectPropertyKeys(body)) keys.add(key);
+      }
+      optRe.lastIndex = end;
+    }
+    const objRe = new RegExp(`\\b${opt}\\s*:\\s*\\{`, 'g');
+    let or;
+    while ((or = objRe.exec(content))) {
+      const braceIdx = or.index + or[0].length - 1;
+      const end = findMatchingBrace(content, braceIdx);
+      if (end < 0) continue;
+      for (const key of extractObjectPropertyKeys(content.slice(braceIdx + 1, end))) keys.add(key);
+      objRe.lastIndex = end;
+    }
+  }
+  return keys;
+}
+
+function collectPropsAndComponents(content) {
+  const names = new Set(['props']);
+  const propsRe = /\bprops\s*:\s*\{/g;
+  let m;
+  while ((m = propsRe.exec(content))) {
+    const braceIdx = m.index + m[0].length - 1;
+    const end = findMatchingBrace(content, braceIdx);
+    if (end < 0) continue;
+    for (const key of extractObjectPropertyKeys(content.slice(braceIdx + 1, end))) names.add(key);
+    propsRe.lastIndex = end;
+  }
+  const propsArr = content.match(/\bprops\s*:\s*\[([\s\S]*?)\]/);
+  if (propsArr) for (const pm of propsArr[1].matchAll(/['"]([A-Za-z_$][\w$]*)['"]/g)) names.add(pm[1]);
+  const emitArr = content.match(/\bemits\s*:\s*\[([\s\S]*?)\]/);
+  if (emitArr) for (const em of emitArr[1].matchAll(/['"]([A-Za-z_$][\w$]*)['"]/g)) names.add(em[1]);
+  const emitsObj = content.match(/\bemits\s*:\s*\{/);
+  if (emitsObj) {
+    const braceIdx = emitsObj.index + emitsObj[0].length - 1;
+    const end = findMatchingBrace(content, braceIdx);
+    if (end >= 0) for (const key of extractObjectPropertyKeys(content.slice(braceIdx + 1, end))) names.add(key);
+  }
+  return names;
+}
+
+function tokenizeTemplateExpr(expr) {
+  const toks = [];
+  let i = 0;
+  while (i < expr.length) {
+    const skipped = skipJsNonCode(expr, i);
+    if (skipped !== -1) {
+      if (expr[i] === '\'' || expr[i] === '"' || expr[i] === '`') toks.push({ t: 'str' });
+      i = skipped;
+      continue;
+    }
+    const c = expr[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (/[A-Za-z_$]/.test(c)) { let j = i + 1; while (j < expr.length && /[\w$]/.test(expr[j])) j++; toks.push({ t: 'id', v: expr.slice(i, j) }); i = j; continue; }
+    if (/[0-9]/.test(c)) { let j = i + 1; while (j < expr.length && /[\w.]/.test(expr[j])) j++; toks.push({ t: 'num' }); i = j; continue; }
+    if (c === '.' && expr[i + 1] === '.' && expr[i + 2] === '.') { toks.push({ t: '...' }); i += 3; continue; }
+    if (c === '?' && expr[i + 1] === '.') { toks.push({ t: '?.' }); i += 2; continue; }
+    if (c === '=' && expr[i + 1] === '>') { toks.push({ t: '=>' }); i += 2; continue; }
+    toks.push({ t: c }); i++;
+  }
+  return toks;
+}
+
+function collectExprIdentifiers(expr, locals, out) {
+  const toks = tokenizeTemplateExpr(expr);
+  const arrowLocals = new Set();
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i].t !== '=>') continue;
+    let j = i - 1;
+    if (toks[j]?.t === ')') {
+      let dep = 0;
+      while (j >= 0) {
+        if (toks[j].t === ')') dep++;
+        else if (toks[j].t === '(') { dep--; if (dep === 0) break; }
+        j--;
+      }
+      for (let k = j + 1; k < i - 1; k++) {
+        if (toks[k].t !== 'id') continue;
+        if (toks[k + 1]?.t === ':') continue;
+        arrowLocals.add(toks[k].v);
+      }
+    } else if (toks[j]?.t === 'id') arrowLocals.add(toks[j].v);
+  }
+  for (let i = 0; i < toks.length; i++) {
+    const tk = toks[i];
+    if (tk.t !== 'id') continue;
+    const prev = toks[i - 1];
+    const next = toks[i + 1];
+    if (prev && (prev.t === '.' || prev.t === '?.')) continue;
+    if (next && next.t === '=>') continue;
+    if (next && next.t === ':' && prev && (prev.t === '{' || prev.t === ',' || prev.t === '(' || prev.t === '[')) continue;
+    if (tk.v.startsWith('$')) continue;
+    if (VUE_JS_GLOBALS.has(tk.v) || arrowLocals.has(tk.v) || locals.has(tk.v)) continue;
+    out.add(tk.v);
+  }
+}
+
+function collectVueTemplateUnboundIdentifiers(tpl, available) {
+  const locals = new Set(available);
+  const unbound = new Set();
+  const clean = tpl.replace(/<!--[\s\S]*?-->/g, ' ');
+  // v-for / v-slot locals are scoped to subtrees; a conservative pre-pass over the
+  // whole template avoids false positives while still catching truly undeclared names.
+  for (const m of clean.matchAll(/\bv-for\s*=\s*("([^"]*)"|'([^']*)')/g)) {
+    const val = m[2] ?? m[3] ?? '';
+    const inM = val.match(/^\s*(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s+(?:in|of)\s+([\s\S]+)$/);
+    if (!inM) continue;
+    for (const raw of (inM[1] || inM[2]).split(',')) {
+      for (const part of raw.trim().replace(/^\{|\}$/g, '').split(/[:\s=]+/)) {
+        if (/^[A-Za-z_$][\w$]*$/.test(part) && !part.startsWith('$')) locals.add(part);
+      }
+    }
+  }
+  for (const m of clean.matchAll(/(?:v-slot(?::[\w-]+)?|#[\w-]*)\s*=\s*("([^"]*)"|'([^']*)')/g)) {
+    const val = (m[2] ?? m[3] ?? '').replace(/[{}]/g, ' ');
+    for (const raw of val.split(',')) {
+      const seg = raw.split('=').pop().trim();
+      const parts = seg.split(':');
+      const localName = parts[parts.length - 1].trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(localName) && !localName.startsWith('$')) locals.add(localName);
+    }
+  }
+  // mustache expressions
+  for (const m of clean.matchAll(/\{\{([\s\S]*?)\}\}/g)) collectExprIdentifiers(m[1], locals, unbound);
+  // tags + directives
+  const tagMasked = clean.replace(/\{\{[\s\S]*?\}\}/g, (s) => ' '.repeat(s.length));
+  let i = 0;
+  while (i < tagMasked.length) {
+    const lt = tagMasked.indexOf('<', i);
+    if (lt < 0) break;
+    if (tagMasked[lt + 1] === '!' || tagMasked[lt + 1] === '/') { i = lt + 2; continue; }
+    let j = lt + 1;
+    while (j < tagMasked.length && /[\w:.-]/.test(tagMasked[j])) j++;
+    const tag = tagMasked.slice(lt + 1, j);
+    if (!tag) { i = lt + 1; continue; }
+    let k = j; let q = null;
+    while (k < tagMasked.length) {
+      const c = tagMasked[k];
+      if (q) { if (c === q) q = null; }
+      else if (c === '"' || c === '\'') q = c;
+      else if (c === '>') break;
+      k++;
+    }
+    const attrText = tagMasked.slice(j, k);
+    const attrRe = /([:@#]?[\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g;
+    let am;
+    while ((am = attrRe.exec(attrText))) {
+      const name = am[1];
+      const val = am[2] ?? am[3] ?? null;
+      if (val === null) continue;
+      if (name === 'v-for') {
+        const inM = val.match(/^\s*(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s+(?:in|of)\s+([\s\S]+)$/);
+        if (inM) collectExprIdentifiers(inM[1], locals, unbound);
+        continue;
+      }
+      if (name === 'v-slot' || name.startsWith('v-slot:') || name === '#default' || /^#[\w-]+$/.test(name)) continue;
+      if (name.startsWith(':') || name.startsWith('@') || name.startsWith('#')) {
+        const v = name.startsWith('#') ? null : val;
+        if (v !== null) collectExprIdentifiers(v, locals, unbound);
+        continue;
+      }
+      if (name.startsWith('v-')) {
+        if (name === 'v-pre') continue;
+        collectExprIdentifiers(val, locals, unbound);
+        continue;
+      }
+    }
+    i = k + 1;
+  }
+  return unbound;
+}
+
 // 识别对永不 reject 的 api/client.js 请求函数链式调用 .catch(...) 的反模式。
 // 仅豁免「空函数 / 返回 null」的无副作用防御性兜底（不依赖 rejection 语义）；返回业务兜底值或带错误处理逻辑的 .catch 一律拦截。
 function findClientCatchAntiPatterns(maskedContent, alias) {
@@ -391,6 +792,7 @@ const files = walk(appDir);
 const violations = [];
 const add = (rule, file, detail) => violations.push({ rule, file: path.relative(appDir, file).replace(/\\/g, '/'), detail });
 
+const vueKeyCache = new Map();
 for (const file of files) {
   const rel = path.relative(appDir, file).replace(/\\/g, '/');
   const content = fs.readFileSync(file, 'utf8');
@@ -692,6 +1094,16 @@ for (const file of files) {
         const closes = (tpl.match(closeRegex) || []).length;
         if (opens !== closes) {
           add('FE-TEMPLATE-TAG-BALANCE', file, `<${tag}> 标签不平衡: ${opens} 处开启 vs ${closes} 处闭合，可能导致 DOM 树结构异常`);
+        }
+      }
+
+      // FE-VUE-TEMPLATE-BINDING：模板标识符必须来自 props/setup() 返回/composable 展开/v-for 局部变量
+      {
+        const available = collectPropsAndComponents(content);
+        for (const key of collectComponentSetupKeys(content, file, vueKeyCache)) available.add(key);
+        const unbound = collectVueTemplateUnboundIdentifiers(tpl, available);
+        if (unbound.size > 0) {
+          add('FE-VUE-TEMPLATE-BINDING', file, `模板引用了未从 props/setup() 暴露的标识符 "${[...unbound].slice(0, 6).join(', ')}"（运行时渲染为 undefined 导致白屏/异常）`);
         }
       }
 

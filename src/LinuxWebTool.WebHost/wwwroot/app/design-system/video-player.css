@@ -546,7 +546,11 @@
   top: calc(var(--space-3) + env(safe-area-inset-top));
   left: calc(var(--space-3) + env(safe-area-inset-left));
   z-index: 25;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
   max-width: min(360px, calc(100% - var(--space-6)));
+  max-height: min(60vh, calc(100% - var(--space-6) - env(safe-area-inset-top) - 64px));
   padding: calc(var(--space-5) + 4px) var(--space-3) var(--space-2);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
@@ -555,15 +559,29 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
   font-size: var(--font-meta);
   line-height: 1.5;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 
 .lwt-vp-diag-text {
-  max-height: 60vh;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   touch-action: pan-y;
   display: block;
   white-space: pre-wrap;
+}
+
+@media (max-height: 520px) {
+  .lwt-vp-diag-panel {
+    top: calc(var(--space-2) + env(safe-area-inset-top));
+    left: calc(var(--space-2) + env(safe-area-inset-left));
+    max-width: min(360px, calc(100% - var(--space-4)));
+    max-height: calc(100% - var(--space-4) - env(safe-area-inset-top) - 52px);
+    padding: calc(var(--space-5) + 2px) var(--space-2) var(--space-1);
+    line-height: 1.4;
+  }
 }
 
 .lwt-vp-diag-copy {

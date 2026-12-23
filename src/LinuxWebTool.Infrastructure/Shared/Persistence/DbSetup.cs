@@ -364,9 +364,19 @@ CREATE TABLE IF NOT EXISTS remote_host (
   SortOrder INTEGER NOT NULL DEFAULT 0,
   CreatedAt TEXT NOT NULL,
   UpdatedAt TEXT NOT NULL,
-  LastConnectedAt TEXT
+  LastConnectedAt TEXT,
+  GroupId TEXT,
+  Enabled INTEGER NOT NULL DEFAULT 1,
+  MonitorEnabled INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_remote_host_sort ON remote_host(SortOrder, CreatedAt);
+CREATE TABLE IF NOT EXISTS remote_host_group (
+  Id TEXT PRIMARY KEY COLLATE NOCASE,
+  Name TEXT NOT NULL,
+  SortOrder INTEGER NOT NULL DEFAULT 0,
+  CreatedAt TEXT NOT NULL,
+  UpdatedAt TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ManagedNodes (
   Id TEXT PRIMARY KEY COLLATE NOCASE,
   NodeId TEXT,
@@ -638,6 +648,14 @@ CREATE TABLE IF NOT EXISTS workspace_ui_pref (
         EnsureColumnExists(db, "rclone_mount", "UserPaused", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(db, "plugin_user_pref", "AutoStart", "INTEGER");
         EnsureColumnExists(db, "plugin_user_pref", "IsArchived", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(db, "remote_host", "GroupId", "TEXT");
+        EnsureColumnExists(db, "remote_host", "Enabled", "INTEGER NOT NULL DEFAULT 1");
+        EnsureColumnExists(db, "remote_host", "MonitorEnabled", "INTEGER NOT NULL DEFAULT 1");
+        using (var idxCmd = db.CreateCommand())
+        {
+            idxCmd.CommandText = "CREATE INDEX IF NOT EXISTS idx_remote_host_group ON remote_host(GroupId, SortOrder)";
+            idxCmd.ExecuteNonQuery();
+        }
 
         MigrateAndSeedSecurityPolicies(db);
     }

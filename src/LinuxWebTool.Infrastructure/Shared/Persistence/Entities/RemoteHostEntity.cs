@@ -20,4 +20,7 @@ public class RemoteHostEntity
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastConnectedAt { get; set; }
+    public string? GroupId { get; set; }
+    public bool Enabled { get; set; } = true;
+    public bool MonitorEnabled { get; set; } = true;
 }

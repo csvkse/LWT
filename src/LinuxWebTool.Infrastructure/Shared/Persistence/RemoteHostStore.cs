@@ -28,11 +28,13 @@ public partial class RemoteHostStore(DbConnectionFactory factory)
             INSERT INTO remote_host (
                 Id, Name, Host, Port, Protocol, AuthType, Username,
                 EncryptedCredential, CredentialNonce, CredentialTag, HostKeyFingerprint,
-                Tags, Remark, SortOrder, CreatedAt, UpdatedAt, LastConnectedAt
+                Tags, Remark, SortOrder, CreatedAt, UpdatedAt, LastConnectedAt,
+                GroupId, Enabled, MonitorEnabled
             ) VALUES (
                 @Id, @Name, @Host, @Port, @Protocol, @AuthType, @Username,
                 @EncryptedCredential, @CredentialNonce, @CredentialTag, @HostKeyFingerprint,
-                @Tags, @Remark, @SortOrder, @CreatedAt, @UpdatedAt, @LastConnectedAt
+                @Tags, @Remark, @SortOrder, @CreatedAt, @UpdatedAt, @LastConnectedAt,
+                @GroupId, @Enabled, @MonitorEnabled
             )";
         await db.ExecuteAsync(sql, entity);
     }
@@ -56,7 +58,10 @@ public partial class RemoteHostStore(DbConnectionFactory factory)
                 Remark = @Remark,
                 SortOrder = @SortOrder,
                 UpdatedAt = @UpdatedAt,
-                LastConnectedAt = @LastConnectedAt
+                LastConnectedAt = @LastConnectedAt,
+                GroupId = @GroupId,
+                Enabled = @Enabled,
+                MonitorEnabled = @MonitorEnabled
             WHERE Id = @Id COLLATE NOCASE";
         await db.ExecuteAsync(sql, entity);
     }
@@ -65,6 +70,19 @@ public partial class RemoteHostStore(DbConnectionFactory factory)
     {
         using var db = factory.CreateConnection();
         await db.ExecuteAsync("DELETE FROM remote_host WHERE Id = @Id COLLATE NOCASE", new { Id = id });
+    }
+
+    public async Task UpdateSortOrdersAsync(IReadOnlyList<(string Id, int SortOrder)> items)
+    {
+        using var db = factory.CreateConnection();
+        using var tx = db.BeginTransaction();
+        foreach (var (id, sortOrder) in items)
+        {
+            await db.ExecuteAsync(
+                "UPDATE remote_host SET SortOrder = @SortOrder, UpdatedAt = @Now WHERE Id = @Id COLLATE NOCASE",
+                new { SortOrder = sortOrder, Now = DateTime.UtcNow, Id = id }, tx);
+        }
+        tx.Commit();
     }
 
     public async Task TouchConnectedAsync(string id)

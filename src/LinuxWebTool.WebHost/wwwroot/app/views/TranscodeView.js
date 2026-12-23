@@ -793,6 +793,7 @@ export default defineComponent({
       managedHosts, autoSetupForm, autoSettingUp, autoSetupRemote, openRemoteSettings,
       presetById, isPathActive, watchStatus,
       formatBytes, formatDuration, formatTime, transcodeStatusMeta, transcodeModeLabel, transcodeTriggerLabel, loading, loadError,
+      loadAll, loadJobs,
     };
   },
   template: `
