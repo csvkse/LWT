@@ -79,7 +79,7 @@ MP4_PRESETS = ("mp4-h264", "mp4-h264-hd", "mp4-remux")
 HW_VIDEO_DECODER_SUFFIXES = (
     "_mediacodec", "_vaapi", "_cuvid", "_qsv", "_d3d11va", "_videotoolbox", "_v4l2m2m",
 )
-HW_VIDEO_DECODER_CODECS = ("h264", "hevc", "vp9", "av1", "mpeg2", "vc1", "mjpeg", "mpeg4")
+HW_VIDEO_DECODER_CODECS = ("h264", "hevc", "vp9", "av1", "mpeg2", "vc1", "mjpeg")
 SOFTWARE_VIDEO_DECODERS = ("h264", "hevc", "vp9", "av1", "mpeg2video", "mpeg4", "vc1", "mjpeg")
 RELEVANT_FILTERS = (
     "format", "scale", "fps", "zscale", "tonemap", "colorspace",
@@ -893,7 +893,7 @@ class Manager:
         plans = [(sess.decoder, video_enc)]
         if video_enc not in ("copy", "libx264"):
             if sess.decoder:
-                plans.extend([(sess.decoder, "libx264"), ("", video_enc)])
+                plans.extend([("", video_enc), (sess.decoder, "libx264")])
             plans.append(("", "libx264"))
         with self._lock:
             self.cooldown = {k: v for k, v in self.cooldown.items() if v > time.monotonic()}
