@@ -62,7 +62,7 @@ export default defineComponent({
       onChange: (next) => { stallState.value = next; },
     });
     const hls = useVideoHls({ props, player, onResetStall: () => stallWatchdog.reset() });
-    const { hlsActive, hlsSessionId, effectiveDisplayTime, exitHlsMode, enterHlsMode } = hls;
+    const { hlsActive, hlsSessionId, hlsLoading, hlsPhaseLabel, hlsRequestMs, hlsPopupBusy, hlsOriginalPlaying, effectiveDisplayTime, exitHlsMode, enterHlsMode, cancelHlsRequest } = hls;
     function reloadFromStall() {
       stallWatchdog.reset();
       if (hlsActive.value) enterHlsMode(effectiveDisplayTime.value);
@@ -208,7 +208,7 @@ export default defineComponent({
         <button v-if="!locked" type="button" class="btn btn-xs hit-target" data-testid="video-mini-restore" aria-label="还原小窗" title="还原小窗" @pointerdown.stop @click="toggleMini()">还原</button>
       </div>
       <div ref="stageRef" :class="stageClass" @pointerdown="onStagePointerDown($event)" @pointermove="onStagePointerMove($event)" @pointerup="onStagePointerUp($event)" @pointercancel="onStagePointerUp($event)" @lostpointercapture="onStageLostPointerCapture($event)">
-        <video v-if="!unsupported || hlsActive" ref="videoRef" :key="mediaKey" :src="hlsActive ? undefined : mediaUrl" preload="metadata" playsinline webkit-playsinline :loop="playMode === 'loop-one'" :class="['w-full h-full lwt-vp-video', videoFitClass]" :style="rotatedVideoStyle" :aria-label="fileName || '视频播放器'" @loadedmetadata="onLoadedMetadata($event)" @durationchange="onPaneDurationChange($event)" @timeupdate="onPaneTimeUpdate($event)" @loadeddata="onVideoReady($event)" @canplay="onVideoReady($event)" @canplaythrough="onVideoReady($event)" @playing="onPlaying()" @play="onPlay()" @pause="onPause()" @ended="onEnded()" @waiting="onBufferingStart()" @stalled="onBufferingStart()" @seeked="onPaneSeeked($event)" @progress="onProgress($event)" @volumechange="onVolumeChange($event)" @error="onPaneMediaError($event)"></video>
+        <video v-if="!unsupported || hlsActive" ref="videoRef" :key="mediaKey" :src="hlsActive ? undefined : mediaUrl" preload="metadata" playsinline webkit-playsinline :loop="playMode === 'loop-one'" :class="['w-full h-full lwt-vp-video', videoFitClass]" :style="rotatedVideoStyle" :aria-label="fileName || '视频播放器'" @loadedmetadata="onLoadedMetadata($event)" @durationchange="onPaneDurationChange($event)" @timeupdate="onPaneTimeUpdate($event)" @loadeddata="onVideoReady($event)" @canplay="onVideoReady($event)" @canplaythrough="onVideoReady($event)" @playing="onPanePlaying()" @play="onPlay()" @pause="onPause()" @ended="onEnded()" @waiting="onBufferingStart()" @stalled="onBufferingStart()" @seeked="onPaneSeeked($event)" @progress="onProgress($event)" @volumechange="onVolumeChange($event)" @error="onPaneMediaError($event)"></video>
         <div v-if="unsupported && !hlsActive" class="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-xs text-fg-secondary" data-testid="video-unsupported">
           <AppIcon name="alert" :size="20" class="text-warning" />
           <p class="max-w-md">{{ probe.message }}</p>
@@ -263,7 +263,8 @@ export default defineComponent({
             <button type="button" class="btn btn-xs hit-target" data-testid="video-stall-transcode" @click="$emit('transcode')"><AppIcon name="film" :size="13" /><span>转码 MP4</span></button>
           </div>
         </div>
-        <div v-if="(buffering || hlsLoading) && !showStallBanner && !mediaFailed && (!unsupported || hlsActive)" class="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 badge bg-surface-2/90 border-line-strong text-fg-secondary"><span class="lwt-vp-spinner" aria-hidden="true"></span><span>{{ hlsLoading ? '准备流畅流…' : '缓冲中…' }}</span></div>
+        <div v-if="hlsLoading && !showStallBanner" class="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 badge bg-surface-2/90 border-line-strong text-fg-secondary" data-testid="video-hls-progress" role="status" aria-live="polite"><span class="lwt-vp-spinner" aria-hidden="true"></span><span>{{ hlsOriginalPlaying ? '原画播放中，正在切换 · ' : '' }}{{ hlsPhaseLabel || '等待会话' }}{{ hlsRequestMs > 0 ? ' · ' + hlsRequestMs + 's' : '' }}</span><button type="button" class="lwt-vp-textbtn hit-target" data-testid="video-hls-cancel" @pointerdown.stop @click.stop="cancelHlsRequest()">取消</button></div>
+        <div v-if="(buffering || hlsLoading) && !hlsLoading && !showStallBanner && !mediaFailed && (!unsupported || hlsActive)" class="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 badge bg-surface-2/90 border-line-strong text-fg-secondary"><span class="lwt-vp-spinner" aria-hidden="true"></span><span>缓冲中…</span></div>
         <div v-if="restoredNotice" class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 badge bg-surface-2/90 border-line-strong text-fg-secondary pointer-events-none" data-testid="video-restored">{{ restoredNotice }}</div>
         <div class="lwt-vp-flash" :class="flashState.visible ? 'is-visible' : ''" data-testid="video-flash" aria-hidden="true">
           <AppIcon :name="flashState.icon || 'play'" :size="24" />

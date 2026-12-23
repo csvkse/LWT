@@ -18,7 +18,7 @@ function syntheticModule(name, values, context) {
 }
 
 async function loadHlsClient(window = undefined, request = null) {
-  const context = vm.createContext({ console, URL, document: undefined, window, location: undefined });
+  const context = vm.createContext({ console, URL, document: undefined, window, location: undefined, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, Date });
   const vue = syntheticModule('vue', { computed, nextTick, ref }, context);
   const client = syntheticModule('client', { http: request || (async () => ({ ok: true, data: {} })) }, context);
   const config = syntheticModule('config', { API: { files: { hlsSession: '/Files/Hls/Session', hlsStream: '/Files/Hls/Stream' } } }, context);
@@ -178,4 +178,100 @@ test('HLS-05: 初始化及播放失败/不支持不会自动建立 HLS 会话，
   await hls.enterHlsMode(0);
   assert.equal(calls, 1, '用户手动触发仍可启动 HLS');
   assert.equal(hls.hlsActive.value, true);
+});
+
+test('HLS-06: 请求中取消会透传 AbortSignal 并立即恢复可操作，晚到响应不写入状态', async () => {
+  let receivedSignal = null;
+  let resolveRequest;
+  const stopped = [];
+  const client = await loadHlsClient(undefined, (_, options) => {
+    receivedSignal = options.signal;
+    if (options.method === 'DELETE') { stopped.push(options.params.session); return Promise.resolve({ ok: true }); }
+    return new Promise((resolve) => { resolveRequest = resolve; });
+  });
+  const video = { canPlayType: () => 'probably', load() {}, play: () => Promise.resolve(), pause() {} };
+  const player = {
+    videoRef: ref(video), progressElRef: ref(null), mediaUrl: '',
+    duration: ref(100), displayTime: ref(12), playing: ref(true),
+    mediaFailed: ref(false), errorMessage: ref(''), unsupported: ref(false),
+  };
+  const hls = client.useVideoHls({ props: { filePath: '/a.mp4', mediaUrl: '/raw/a.mp4' }, player });
+  const pending = hls.enterHlsMode(null);
+  assert.equal(hls.hlsLoading.value, true);
+  assert.equal(hls.hlsPhase.value, 'requesting');
+  assert.ok(receivedSignal, '启动请求必须携带 AbortSignal');
+  hls.cancelHlsRequest();
+  assert.equal(receivedSignal.aborted, true, '取消必须中止进行中的请求');
+  assert.equal(hls.hlsLoading.value, false);
+  assert.equal(hls.hlsPhase.value, 'canceled');
+  resolveRequest({ ok: true, data: { sessionId: 'late-session', playlistUrl: '/late.m3u8', duration: 100 } });
+  await pending;
+  assert.equal(hls.hlsActive.value, false, '取消后的晚到响应不得激活流畅模式');
+  assert.equal(hls.hlsSessionId.value, '');
+  assert.deepEqual(stopped, ['late-session'], '晚到创建的会话必须被清理');
+});
+
+test('HLS-07: 切文件后旧请求晚到不得覆盖新文件，挂载失败恢复原画位置', async () => {
+  const pending = [];
+  const stopped = [];
+  const client = await loadHlsClient(undefined, (_, options) => {
+    if (options.method === 'DELETE') { stopped.push(options.params.session); return Promise.resolve({ ok: true }); }
+    return new Promise((resolve) => pending.push({ filePath: options.params.path, resolve }));
+  });
+  const video = { canPlayType: () => 'probably', load() {}, play: () => Promise.resolve(), pause() {}, currentTime: 0, src: '' };
+  const player = {
+    videoRef: ref(video), progressElRef: ref(null), duration: ref(100), displayTime: ref(15), playing: ref(true),
+    mediaFailed: ref(false), errorMessage: ref(''), unsupported: ref(false), forceAttempt: ref(false),
+    resetPlaybackClock: () => {}, skipNextRestore: () => {},
+  };
+  const props = { filePath: '/old.mp4', mediaUrl: '/raw/old.mp4' };
+  const hls = client.useVideoHls({ props, player });
+  const oldRequest = hls.enterHlsMode(5);
+  props.filePath = '/new.mp4';
+  hls.exitHlsMode({ restoreOriginal: false });
+  const newRequest = hls.enterHlsMode(0);
+  assert.equal(pending.length, 2);
+  pending[1].resolve({ ok: true, data: { sessionId: 'new-s', playlistUrl: '/new.m3u8', duration: 100 } });
+  await newRequest;
+  pending[0].resolve({ ok: true, data: { sessionId: 'old-s', playlistUrl: '/old.m3u8', duration: 100 } });
+  await oldRequest;
+  assert.equal(hls.hlsSessionId.value, 'new-s', '旧文件响应不得覆盖新会话');
+  assert.deepEqual(stopped, ['old-s'], '旧文件晚到会话应被停止');
+});
+
+test('HLS-08: 挂载失败与自动播放被拦截不误报成功，失败后可恢复原画', async () => {
+  let rejectPlay = false;
+  const client = await loadHlsClient(undefined, async () => ({ ok: true, data: { sessionId: 's1', playlistUrl: '/p.m3u8', duration: 100 } }));
+  const video = {
+    canPlayType: () => 'probably', load() { this.loaded = true; }, pause() {},
+    play: () => (rejectPlay ? Promise.reject(new Error('NotAllowedError')) : Promise.resolve()),
+    currentTime: 0, src: '',
+  };
+  const player = {
+    videoRef: ref(video), progressElRef: ref(null), duration: ref(100), displayTime: ref(20), playing: ref(true),
+    mediaFailed: ref(false), errorMessage: ref(''), unsupported: ref(false), forceAttempt: ref(false),
+    resetPlaybackClock: () => {}, skipNextRestore: () => {},
+  };
+  const hls = client.useVideoHls({ props: { filePath: '/a.mp4', mediaUrl: '/raw/a.mp4' }, player });
+  rejectPlay = true;
+  await hls.enterHlsMode(null);
+  assert.equal(hls.hlsActive.value, true);
+  assert.equal(hls.hlsPhase.value, 'waiting-user', '自动播放被拦截应等待用户播放而非冒充可播');
+  rejectPlay = false;
+
+  // 挂载阶段失败：使用不支持 MSE 的 Hls 构造路径，需回退原画与当时位置。
+  const failing = await loadHlsClient({ Hls: class { static isSupported() { return false; } static Events = {} }, MediaSource: { isTypeSupported: () => false } }, async (_, options) => {
+    if (options.method === 'DELETE') return { ok: true };
+    return { ok: true, data: { sessionId: 'bad', playlistUrl: '/bad.m3u8', duration: 100 } };
+  });
+  video.src = ''; video.canPlayType = () => '';
+  const hls2 = failing.useVideoHls({ props: { filePath: '/b.mp4', mediaUrl: '/raw/b.mp4' }, player });
+  const before = Date.now();
+  await hls2.enterHlsMode(33);
+  assert.equal(hls2.hlsFailed.value, true);
+  assert.equal(hls2.hlsPhase.value, 'failed');
+  assert.equal(hls2.hlsActive.value, false);
+  await nextTick();
+  assert.equal(video.src, '/raw/b.mp4', '挂载失败应恢复原画直连');
+  assert.ok(Date.now() - before < 2000, '失败恢复必须快速完成');
 });

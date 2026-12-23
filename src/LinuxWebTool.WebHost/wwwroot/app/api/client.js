@@ -113,6 +113,12 @@ export async function http(url, {
   }
   const controller = timeoutMs > 0 ? new AbortController() : null;
   const timeout = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  // 外部 AbortSignal 与超时控制器合并：取消能立即中断请求，超时仍受 timeoutMs 约束。
+  const relayAbort = controller && signal ? () => { try { controller.abort(); } catch { /* ignore */ } } : null;
+  if (relayAbort) {
+    if (signal.aborted) relayAbort();
+    else signal.addEventListener?.('abort', relayAbort, { once: true });
+  }
   let response;
   let text;
   try {
@@ -121,12 +127,13 @@ export async function http(url, {
       headers,
       body: payload,
       credentials: 'same-origin',
-      ...(signal ? { signal } : controller ? { signal: controller.signal } : {}),
+      ...(controller ? { signal: controller.signal } : signal ? { signal } : {}),
       ...(method === 'GET' ? { cache: 'no-store' } : {}),
     });
     text = await response.text();
   } catch (error) {
-    if (signal?.aborted || error?.name === 'AbortError') {
+    const externallyAborted = Boolean(signal?.aborted) || (!controller && error?.name === 'AbortError');
+    if (externallyAborted) {
       return { ok: false, status: 0, data: null, aborted: true, message: '' };
     }
     const message = controller?.signal.aborted
@@ -136,6 +143,7 @@ export async function http(url, {
     return { ok: false, status: 0, data: null, message };
   } finally {
     if (timeout !== null) clearTimeout(timeout);
+    if (relayAbort) signal?.removeEventListener?.('abort', relayAbort);
   }
   const contentType = response.headers.get('content-type') || '';
   let data = null;
