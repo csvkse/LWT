@@ -448,6 +448,7 @@ class HlsSession:
         self.decoder = ""
         self.fallback_reason = ""
         self.created_at = time.time()
+        self.created_mono = time.monotonic()
         self.last_access = time.time()
         self.finished = False
         self.returncode = None
@@ -457,6 +458,7 @@ class HlsSession:
         self.mux = None
         self.cancelled = threading.Event()
         self.progress = {}
+        self.timings = {}
         self.attempts = []
         self.client_id = ""
         self._lock = threading.Lock()
@@ -554,6 +556,7 @@ class Manager:
 
     # ---------------- HLS ----------------
     def create_hls(self, body):
+        request_started = time.monotonic()
         url = self.validate_url(body.get("source_url"))
         start = body.get("start", 0)
         try:
@@ -580,9 +583,17 @@ class Manager:
         directory = os.path.join(self.work_dir, "hls", sid)
         audio_index = self._parse_audio_index(body)
         sess = HlsSession(sid, directory, url, preset, start, segment_seconds, audio_index)
+        sess.timings["validateMs"] = int((time.monotonic() - request_started) * 1000)
         prefer_hw = bool(body.get("prefer_hw", True))
+        caps_started = time.monotonic()
+        self.caps.get()
+        sess.timings["capsMs"] = int((time.monotonic() - caps_started) * 1000)
+        plan_started = time.monotonic()
         plan_v, plan_a, kind, used_hw, fb_reason = self.encode_plan(preset, allow_transcode, prefer_hw)
+        sess.timings["planMs"] = int((time.monotonic() - plan_started) * 1000)
+        probe_started = time.monotonic()
         src_info = self._probe_source_info(url)
+        sess.timings["sourceProbeMs"] = int((time.monotonic() - probe_started) * 1000)
         audio_track = self._audio_track(src_info, audio_index)
         sess.source_info = src_info
         sess.audio_index = None if audio_index is None else audio_index
@@ -642,8 +653,10 @@ class Manager:
         os.makedirs(directory, exist_ok=True)
         with self._lock:
             self.sessions[sid] = sess
+        sess.timings["routeMs"] = int((time.monotonic() - probe_started) * 1000)
         self._start_hls(sess, plan_v, plan_a, kind)
         sess.last_access = time.time()
+        sess.timings["createMs"] = int((time.monotonic() - request_started) * 1000)
         return self._hls_snapshot(sess)
 
     def _probe_source_info(self, source_url):
@@ -916,18 +929,26 @@ class Manager:
                 elif key == "speed" and re.fullmatch(r"[0-9.]+x", val.strip()):
                     stats[key] = val.strip()
 
-    def _first_segment_ready(self, sess):
+    def _playlist_probe(self, sess):
+        """Return (first_segment_ready, first_segment_bytes, playlist_has_ts)."""
         try:
-            if os.path.isfile(os.path.join(sess.dir, "index.m3u8")):
-                with open(os.path.join(sess.dir, "index.m3u8"), "r", encoding="utf-8", errors="ignore") as f:
-                    txt = f.read()
-                if ".ts" in txt:
-                    for name in os.listdir(sess.dir):
-                        if SEGMENT_RE.match(name) and os.path.getsize(os.path.join(sess.dir, name)) > 0:
-                            return True
+            playlist = os.path.join(sess.dir, "index.m3u8")
+            if not os.path.isfile(playlist):
+                return False, 0, False
+            with open(playlist, "r", encoding="utf-8", errors="ignore") as f:
+                if ".ts" not in f.read():
+                    return False, 0, True
+            for name in sorted(os.listdir(sess.dir)):
+                if SEGMENT_RE.match(name):
+                    size = os.path.getsize(os.path.join(sess.dir, name))
+                    if size > 0:
+                        return True, size, True
         except OSError:
-            return False
-        return False
+            return False, 0, False
+        return False, 0, True
+
+    def _first_segment_ready(self, sess):
+        return self._playlist_probe(sess)[0]
 
     def _watch_hls(self, sess, plans, audio):
         deadline = time.monotonic() + min(24, self.opts.first_segment_timeout)
@@ -944,11 +965,12 @@ class Manager:
                     if sess.cancelled.is_set() or self._stop.is_set():
                         return
                     sess.decoder, sess.encoder = pair
-                    stats = sess.progress = {"start": now, "last": now}
+                    stats = sess.progress = {"start": now, "last": now, "encoder": pair[1], "decoder": pair[0]}
                     cmd = self._hls_cmd(sess, sess.encoder, audio)
                     # Reparse Annex B IDRs before HLS: Android encoders can
                     # omit AV_PKT_FLAG_KEY even when the bitstream has IDRs.
                     sess.mux = None
+                    spawn_started = time.monotonic()
                     if sess.encoder == "h264_mediacodec":
                         split = cmd.index("-f")
                         mux = [cmd[0], "-nostdin", "-loglevel", "error", "-f", "mpegts",
@@ -967,13 +989,30 @@ class Manager:
                         cmd[1:1] = ["-progress", "pipe:1", "-nostats"]
                         proc = sess.proc = _spawn(cmd, sess.dir, stdout=subprocess.PIPE)
                         pipes = [(proc.stdout, False), (proc.stderr, True)]
+                    stats["spawnMs"] = int((time.monotonic() - spawn_started) * 1000)
                     for stream, errors in pipes:
                         threading.Thread(target=self._drain, args=(stream, stats, errors), daemon=True).start()
                     output = sess.mux or proc
                 while not sess.cancelled.is_set() and not self._stop.is_set():
                     exited = output.poll() is not None
-                    if self._first_segment_ready(sess):
-                        stats["readyMs"] = int((time.monotonic() - now) * 1000)
+                    ready, seg_bytes, playlist_has_ts = self._playlist_probe(sess)
+                    if playlist_has_ts and "firstPlaylistMs" not in stats:
+                        stats["firstPlaylistMs"] = int((time.monotonic() - now) * 1000)
+                    if ready:
+                        ready_ms = int((time.monotonic() - now) * 1000)
+                        stats.setdefault("firstPlaylistMs", ready_ms)
+                        stats["readyMs"] = ready_ms
+                        stats["firstSegmentMs"] = ready_ms
+                        stats["firstSegmentBytes"] = seg_bytes
+                        sess.timings.update({
+                            "ffmpegSpawnMs": stats.get("spawnMs", 0),
+                            "firstPlaylistMs": stats.get("firstPlaylistMs", 0),
+                            "firstSegmentMs": ready_ms,
+                            "firstSegmentBytes": seg_bytes,
+                            "attemptMs": ready_ms,
+                        })
+                        if stats.get("firstFrameMs") is not None:
+                            sess.timings["firstFrameMs"] = stats.get("firstFrameMs", 0)
                         sess.returncode = output.wait()
                         return
                     elapsed = time.monotonic() - now
@@ -998,7 +1037,9 @@ class Manager:
                     reason = "late_flush"
                 sess.fallback_reason = reason
                 sess.attempts.append(dict(decoder=pair[0], encoder=pair[1], reason=reason,
-                    frames=stats.get("frame", 0), errorClass=stats.get("errorClass", "")))
+                    frames=stats.get("frame", 0), errorClass=stats.get("errorClass", ""),
+                    spawnMs=stats.get("spawnMs", 0), firstFrameMs=stats.get("firstFrameMs", 0),
+                    firstPlaylistMs=stats.get("firstPlaylistMs", 0)))
                 # Do not penalize a codec for a slow seek or transport failure.
                 if (pair[1] != "copy" and deadline - now >= 6 and
                         stats.get("errorClass") not in ("http", "timeout", "input") and
@@ -1023,6 +1064,13 @@ class Manager:
     def _hls_snapshot(self, sess):
         ready = "readyMs" in sess.progress and self._first_segment_ready(sess)
         state = "ready" if ready else ("failed" if (sess.finished and not ready) else "preparing")
+        raw_timings = getattr(sess, "timings", {}) or {}
+        timing_keys = ("validateMs", "capsMs", "planMs", "sourceProbeMs", "createMs", "ffmpegSpawnMs",
+                       "firstFrameMs", "firstPlaylistMs", "firstSegmentMs", "firstSegmentBytes", "attemptMs")
+        timings = {key: int(raw_timings.get(key, 0) or 0) for key in timing_keys}
+        timings["elapsedMs"] = int((time.time() - sess.created_at) * 1000)
+        timings["encoder"] = sess.encoder or ""
+        timings["decoder"] = sess.decoder or ""
         return {
             "id": sess.id,
             "state": state,
@@ -1041,6 +1089,8 @@ class Manager:
             "progress": {k: v for k, v in sess.progress.copy().items() if k not in ("start", "last")},
             "attempts": list(sess.attempts),
             "fallbackReason": sess.fallback_reason,
+            "createdAt": round(sess.created_at, 3),
+            "timings": timings,
             "playlistUrl": "/v1/hls/sessions/%s/playlist.m3u8" % sess.id,
             "error": sess.error,
             "expiresInSeconds": self.opts.hls_idle_ttl,

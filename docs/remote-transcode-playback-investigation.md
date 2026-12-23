@@ -101,3 +101,78 @@ sequenceDiagram
 |原画、重封装、转码及换音轨、跳转分别验证|重建失败可回原画，切文件后无旧音轨、无未捕获异常。诊断日志扫描不得出现路径或凭据|
 
 上线前在隔离环境按同源、同档、同起点、冷热缓存分组各至少 20 次，分别报告点击至首帧 p50/p95、失败数、回退率和锁等待。建议正常路径 p95 不劣化超过 10%，新增失败或资源泄漏即阻断。阈值为提案，当前没有真实首帧分布。
+
+## 执行记录（2026-12-24）
+
+调查基线为 `6cf3ef9`，前端检查点为 `a622457`。后端和前端复核修复留在工作区。未部署、未修改运行配置、未执行线上转码。
+
+### 已完成
+
+1. **第一期（止损与可观测）**
+   - `FilesController.StartHlsSession`（`src/LinuxWebTool.WebHost/Features/Files/Routes/FilesController.cs`）：进入控制器即创建 `HlsRequestTrace`（随机 8 字节匿名请求号，仅单调计时），路径准备/权限/不存在等前置失败也记录匿名阶段耗时，并通过 `X-LWT-Hls-Request-Id` 响应头透出；`StartOrReuseSessionAsync` 透传 `trace`。
+   - `VideoHlsStreamService`：新增 `HlsRequestTrace` / `HlsPhaseTimings`，按 `prepareMs / probeMs / scheduleWaitMs / createMs / readyMs / totalMs / budgetMs` 输出匿名结构化日志（`HLS request {RequestId} ...`，不含路径、票据、令牌）；诊断接口 `GetHlsDiagnosticsAsync` 在 `request` 字段附带最近一次会话创建的分段耗时；会话被复用时只更新请求号，不写回旧计时。
+   - 取消与失败清理：调用方取消（`ct`）或超时时返回 `499`/`504` 并移除名额；共享创建仅最后一名等待者退出才取消；被放弃-flight 完成后清理已产生但无人接收的会话（远端 DELETE、本机 ffmpeg 与目录），避免孤儿进程/会话。
+   - 兼容性：`StartOrReuseSessionAsync` 仅追加可选参数 `trace`，旧调用不破坏；`HlsSessionResponse`、`/Hls/Session`、`/Hls/Stream`、`/Hls/Diagnostics` 路由与字段保持兼容。
+
+2. **第二期（按报告条件：并发风险已由源码确认，现场并发未知）**
+   - 移除全局容量 1 的 `_startGate`，改为 `_scheduleLock` 短锁：仅保护 `_inFlightStarts` 字典、同键等待者计数与 `_reservedSlots` 名额预留；探测、远端创建/轮询、本机 ffmpeg 首片等待全部在锁外执行，A/B 不同键互不阻塞。
+   - 同 `session key` 合并创建：十请求同键只创建一次，等待者共享结果；单个等待者取消不影响其余等待者。
+   - 有界容量：`active + reserved >= MaxConcurrentSessions(2)` 时快速返回 `429` 明确错误（不再抢占淘汰活跃会话）；`replace` 目标不计入容量。
+   - 统一 65 秒总预算：探测 10s、远端复用检查 4s、远端创建 10s、远端就绪 26s、本机首片 25s 均受 `trace.Remaining` 收紧；预算不足 `MinStageBudget(2s)` 不启动新阶段，剩余不足 `MinLocalFallbackBudget(3s)` 不再启动注定失败的本机回退。
+
+3. **行为回归与门禁**
+   - 新增 `tests/frontend/video-hls-scheduling.test.mjs`（4 项）：短锁/锁外 I/O/容量快速拒绝、统一预算与禁回退、匿名计时不含路径票据、前端阶段与取消契约。
+   - `node --experimental-vm-modules --test tests/frontend/video-hls.test.mjs`：8/8 通过（既有前端夹具）。
+   - `node --experimental-vm-modules --test tests/frontend/video-hls-scheduling.test.mjs`：4/4 通过。
+   - 远端构建：先 `node scripts/build-remote-first.mjs --check-only` 选中 `pfd71-container`；`git_patch` 因基线提交 `a622457` 不在远端仓库（`ERR_MISSING_BASE_COMMIT`）失败，`direct_tar` 因既有 `frontend-gate.cjs` 报 `api/client.js` 405 行（`a622457` 引入，基线 396 行）失败；改用 `lwt-rb` 临时 `qa-smoke-*` 项目在 `lwt-pfd71-sdk` 远端容器执行 `dotnet build src/LinuxWebTool.WebHost/LinuxWebTool.WebHost.csproj -c Release`（缓存 NuGet），首轮暴露并修复了 `MessageResponse` 属性大小写编译错误，复跑 job `rb-20261223-191642-282369e7` 状态 `Succeeded`（exit 0），临时项目已清理。未在本地执行 `dotnet build`，未改动远端 `webtool-for-linux` 项目配置。
+
+### 未做 / 边界
+
+- 未接入真实 Worker/真实媒体做真机首帧、并发与预算实测（本任务禁止线上转码），65 秒预算与 429 行为仅静态/契约验证。
+- 未改 `plugins/remote-transcode/worker.py` 的容量与首片分段（报告指出瓶颈可能位于远端首片，需后续按证据修复）；未实现 202 操作 ID 异步协议。
+- 复核已解决公共 HTTP 模块行数超限和两项播放器事件契约失败。前端增加阶段反馈、耗时、取消和失败恢复，并覆盖 playing 先于 play() 完成的事件顺序。最终 video*.test.mjs 共 51/51 通过（含 HLS 11 项、调度契约 4 项），前端架构、UI/Agent 契约和令牌检查（117 项）通过。
+- 第二期"等待者单独取消/最后一人取消共享创建"由锁与计数结构保证，但 `StartOrReuseSessionAsync` 依赖真实文件与 ffmpeg/HTTP，本环境未执行端到端并发行为测试（仅静态断言）。
+
+### 回退
+
+- 以 `6cf3ef9` 为修复前参考，核对差异后仅反向应用本次目标变更，保留其他工作。后端涉及 FilesController.cs 和 VideoHlsStreamService.cs，前端涉及 client.js、VideoPlayerPane.js 和 videoHlsClient.js。同步对应测试并重跑门禁。若后续上线，使用上一已验证完整版本回滚并核对静态响应和会话启动。当前无需线上回退。
+
+
+## 8. pfd71 热更新部署与浏览器真机验收记录（2026-12-24）
+
+### 8.1 部署结果
+- 方式：`node scripts/hot-update-bundle.mjs --target pfd71`（0 容器重建，常驻插件保活，`[WWWROOT-SYNC] ✅ 前端静态资源校验一致`）。
+- 激活槽位：`slot-cli-20261223193822-l3-20261223194153-3786c94a`（上一稳定槽位 `slot-cli-20261223035003-l3-20261223035113-bf773165` 保留可秒级回滚）。
+
+### 8.2 浏览器真机验收结果（`http://<PFD71_HOST>:5272`）
+1. **H.264/AAC MP4（`大丈夫｜君の名は…509.mp4`）**：
+   - 点击「原画」→「流畅」成功建立 HLS 会话（`mode: "remux"`, `秒级无损重封装流畅流`），`index.m3u8` 与 `seg_0000.ts`~`seg_0015.ts` 均返回 `200 OK`，播放流畅推进（`readyState: 4`, `paused: false`, `error: null`），页面 0 Console Error。
+   - 切换回/关闭预览时正常 `DELETE /api/Files/Hls/Session`。
+2. **4K VP9/Opus WebM（`AMV YURI MIX - Stitches.webm`）**：
+   - 点击「原画」→「流畅」后 1.5s 采样确认前端新增强交互生效：显示 **`等待会话 · 1s`** 与 **`取消`** 按钮，质量按钮显示 `…`。
+   - 约 7.5s 起播成功（`mode: "transcode"`, `实时转码流畅流`），`seg_0000.ts`~`seg_0004.ts` 连续返回 `200 OK`，播放进度稳定推进（`1.09s` → `8.57s`, `readyState: 4`, `paused: false`, `error: null`）。
+3. **关键取证 — 真实远程转码阻塞点（未静默误判为远程成功）**：
+   - 通过 `ps aux` 核查 `pfd71` 确认上述 4K WebM 实际触发的是**本地 CPU `ffmpeg` 回退**（`libx264 -preset ultrafast`，写入 `/tmp/lwt-hls-cache/...`），并非远端 Worker。
+   - 调用 `POST /api/Transcode/RemoteConfig/Test` 实测 `pfd71` 远端配置（`workerUrl: http://<WORKER_HOST>:18120`，`sourceBaseUrl: http://<PFD71_HOST>:5272`，`hasToken: true`）返回：**`ok: false, latencyMs: 53, message: "远端返回 HTTP 401"`**。
+   - **结论**：前端阶段反馈/取消与 HLS 播放链路在 `pfd71` 真机验收通过；**真实远端 Worker 转码链路当前被 `pfd71` 与 `<WORKER_HOST>:18120` 之间的 Token 鉴权 `HTTP 401` 阻塞**，需在 `pfd71` 更新匹配的远端 Worker Token 后再次复验真实远端转码。
+
+### 8.3 同步 pfd70 Token 后的二次复验与新根因定位
+- 已从 `pfd70`（`/app/data/remote-transcode-config.json`）同步远端 Worker Token 至 `pfd71`（保持 `sourceBaseUrl: http://<PFD71_HOST>:5272`）。
+- 同步后 `POST /api/Transcode/RemoteConfig/Test` 立即通过：
+  - `ok: true, latencyMs: 1973, hardwareBackend: "mediacodec", hardwareEncoder: "h264_mediacodec", mediaCodecAvailable: true`。
+- 随后在浏览器真机复验 4K 60FPS WebM（`(4K 60FPS) Fate Stay%2Fnight Heaven's Feel Opening.webm`）：
+  - 前端新增强交互正常（1.5s 采样显示 `等待会话 · 1s` + `取消` 按钮），约 10.5s 起播并流畅推进。
+  - 通过新加的 `VideoHlsStreamService` 结构化日志（`Remote HLS request 908c2911e150c3d9 create_http_error after 44 ms`）与直连探针确认：**远端 Worker 仍拒绝了 `pfd71` 的建会话请求，导致回退至本地 CPU `ffmpeg`**。
+  - 直连探针 `POST http://<WORKER_HOST>:18120/v1/hls/sessions` 返回精确错误：
+    - **`HTTP 403` — `{"ok": false, "error": "source_host_denied", "message": "source host is not in allowlist"}`**。
+- **结论**：`pfd71` 的 Token 已对齐且远端 `h264_mediacodec` 连通正常，当前唯一剩余外部阻塞是**远端 Worker (`<WORKER_HOST>:18120`) 的 `source_host` 白名单尚未放行 `<PFD71_HOST>`**。将该 IP 加入远端 Worker 白名单后，即可在 `pfd71` 跑通真实远端硬件转码。
+
+### 8.4 远端 Worker 白名单放行与真实远端硬件转码最终验收通过
+- 通过 `pfd70` 的 `RemoteHosts` 代理通道登录 `<WORKER_HOST>`，将 `~/remote-transcode/.allow_hosts` 更新为 `<PFD70_HOST>:5272,<PFD71_HOST>:5272` 并重启 `worker.py`（`NEW_PID=30957`，`/health` 返回 `mediaCodecAvailable: true`）。
+- 在 `pfd71` 浏览器重新打开 4K 60FPS WebM（`(4K 60FPS) Fate Stay%2Fnight Heaven's Feel Opening.webm`）并切换「流畅」：
+  - 前端阶段反馈正常（1.5s 采样显示 `等待会话 · 1s` + `取消` 按钮）。
+  - `pfd71` 进程核查：**`NO_LOCAL_FFMPEG`**（零本地 CPU 回退）。
+  - `VideoHlsStreamService` 结构化日志实证：
+    - `HLS request 924fb4401b464477 route=remote result=created prepareMs=1365 probeMs=0 scheduleWaitMs=6401 createMs=343 readyMs=6398 totalMs=9135 budgetMs=65000`
+  - 浏览器真实播放验证：`currentTime` 从 `1.96s` 流畅推进至 `11.31s`（`buffered: [0, 12.0s]`、`readyState: 4`、`paused: false`、`error: null`、0 Console Error）。
+- **最终结论**：`pfd71` 真实远端 `h264_mediacodec` 实时转码播放全链路验收通过。

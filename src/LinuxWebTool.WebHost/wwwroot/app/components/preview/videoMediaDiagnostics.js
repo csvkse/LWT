@@ -40,12 +40,18 @@ export function formatHlsDiagnostics(d = {}, extra = {}) {
   const firstSeg = p.readyMs !== undefined ? `${p.readyMs}ms` : ('—');
   const seekMs = extra.seekMs !== undefined && extra.seekMs !== null ? `${Math.round(Number(extra.seekMs))}ms` : (p.seekMs !== undefined ? `${p.seekMs}ms` : '—');
   const buffer = extra.bufferAhead !== undefined && Number.isFinite(Number(extra.bufferAhead)) ? `${Number(extra.bufferAhead).toFixed(1)}s` : (p.bufferAhead !== undefined ? `${p.bufferAhead}s` : '—');
+  const r = d.request && typeof d.request === 'object' ? d.request : null;
+  const t = d.timings && typeof d.timings === 'object' ? d.timings : null;
+  const timingLine = r
+    ? `启动耗时：准备${r.prepareMs ?? 0}ms（探测${r.probeMs ?? 0}ms）· 排队${r.scheduleWaitMs ?? 0}ms · 创建${r.createMs ?? 0}ms · 就绪${r.readyMs ?? 0}ms · 总${r.totalMs ?? 0}ms`
+    : (t ? `启动耗时：解析${t.sourceProbeMs ?? 0}ms · 编码启动${t.ffmpegSpawnMs ?? 0}ms · 首片${t.firstSegmentMs ?? 0}ms` : '');
   return [
     `路由：${routeText}${d.stale ? '（上次快照）' : ''} · 实际节点：${d.node || '—'}`,
     `编码：${d.encoder || '—'} · 解码：${d.decoder || (d.encoder === 'copy' ? '直通' : '默认解码')} · 音频：${d.audioEncoder || '—'} · HDR色调映射：${d.hdrTonemap ? '开启' : '关闭'}`,
     `是否回退：${fallbackText}`, `尝试历史（${attempts.length}）：\n${historyText}`,
     `冷却：${Number(d.cooldownSeconds) || 0}s · 编码节流：${d.paused ? '是' : '否'}`,
     `转码倍率：${speed} · 缓冲：${buffer}`, `首片：${firstSeg} · 跳转耗时：${seekMs}`,
+    ...(timingLine ? [timingLine] : []),
   ].join('\n');
 }
 export function shiftWebVtt(vttText, offsetSeconds = 0) {

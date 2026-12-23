@@ -68,8 +68,12 @@ export async function startHlsSession({ path, target = 'container', start = 0, p
   const idx = Number(audioIndex);
   if (audioIndex !== null && audioIndex !== '' && Number.isInteger(idx) && idx >= 0) params.audioIndex = idx;
   const result = await http(API.files.hlsSession, { method: 'GET', params, timeoutMs: 70000, signal });
-  if (result && result.aborted) { const err = new Error('已取消流畅播放'); err.code = 'ABORTED'; throw err; }
-  if (!result || !result.ok || !result.data || !result.data.playlistUrl) throw new Error((result && result.message) || '无法启动流畅播放会话');
+  if (result && (result.aborted || result.status === 499)) { const err = new Error('已取消流畅播放'); err.code = 'ABORTED'; throw err; }
+  if (!result || !result.ok || !result.data || !result.data.playlistUrl) {
+    const err = new Error((result && result.message) || '无法启动流畅播放会话');
+    if (result && (result.status === 504 || result.timedOut)) { err.code = 'TIMEOUT'; err.timedOut = true; }
+    throw err;
+  }
   return result.data;
 }
 
@@ -102,10 +106,11 @@ export function isLocalSeekReady(videoEl, localSec) {
   return false;
 }
 
-export async function attachHlsSource(videoEl, playlistUrl, { onFatalError } = {}) {
+export async function attachHlsSource(videoEl, playlistUrl, { onFatalError, isStale } = {}) {
   if (!videoEl) throw new Error('视频元素尚未就绪');
   const fullUrl = resolveHlsPlaylistUrl(playlistUrl);
   if (!fullUrl) throw new Error('无效的 HLS 播放地址');
+  if (isStale?.()) return null;
 
   if (canPlayNativeHls(videoEl)) {
     videoEl.src = fullUrl;
@@ -119,6 +124,7 @@ export async function attachHlsSource(videoEl, playlistUrl, { onFatalError } = {
   }
 
   const Hls = await loadHlsJs();
+  if (isStale?.()) return null;
   if (!Hls || typeof Hls.isSupported !== 'function' || !Hls.isSupported()) {
     throw new Error('当前浏览器不支持 HLS 播放（MSE 不可用）');
   }
@@ -135,11 +141,12 @@ export async function attachHlsSource(videoEl, playlistUrl, { onFatalError } = {
   const RETRY_DELAYS = [500, 1500, 3000];
   hls.on(Hls.Events.FRAG_LOADED, () => { retryCount = 0; });
   hls.on(Hls.Events.ERROR, (_event, data) => {
-    if (!data || !data.fatal) return;
+    if (isStale?.() || !data || !data.fatal) return;
     if ((data.type === Hls.ErrorTypes.NETWORK_ERROR || data.type === Hls.ErrorTypes.MEDIA_ERROR) && retryCount < RETRY_DELAYS.length) {
       if (retryTimer) clearTimeout(retryTimer);
       retryTimer = setTimeout(() => {
         retryTimer = null;
+        if (isStale?.()) return;
         try { if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad(); else hls.recoverMediaError(); } catch { /* ignore */ }
       }, RETRY_DELAYS[retryCount++]);
       return;
@@ -147,6 +154,7 @@ export async function attachHlsSource(videoEl, playlistUrl, { onFatalError } = {
     if (typeof onFatalError === 'function') onFatalError(data);
   });
 
+  if (isStale?.()) { try { hls.destroy(); } catch { /* ignore */ } return null; }
   hls.loadSource(fullUrl);
   hls.attachMedia(videoEl);
   return {
@@ -166,39 +174,35 @@ export function useVideoHls({ props, player, onResetStall }) {
   const hlsDragging = ref(false), hlsAudioIndex = ref(-1), hlsSeekMs = ref(null);
   let hlsSeekStartedAt = 0, hlsPointerId = null, hlsAttachment = null, hlsEpoch = 0;
   let hlsRequestController = null, hlsRequestStartedAt = 0, hlsRequestTimer = null, hlsRequestOrigin = 0, hlsToastPending = false;
-  function stopClock() {
-    if (hlsRequestTimer) { clearInterval(hlsRequestTimer); hlsRequestTimer = null; }
-    hlsRequestMs.value = hlsRequestStartedAt ? Math.max(0, Math.round((Date.now() - hlsRequestStartedAt) / 100) / 10) : 0; hlsRequestStartedAt = 0;
-  }
+  const releasedSessions = new Set();
+  function stopClock() { if (hlsRequestTimer) { clearInterval(hlsRequestTimer); hlsRequestTimer = null; } hlsRequestMs.value = hlsRequestStartedAt ? Math.max(0, Math.round((Date.now() - hlsRequestStartedAt) / 100) / 10) : 0; hlsRequestStartedAt = 0; }
   function startClock() {
-    if (hlsRequestTimer) clearInterval(hlsRequestTimer);
-    hlsRequestStartedAt = Date.now(); hlsRequestMs.value = 0;
-    if (typeof setInterval === 'function') hlsRequestTimer = setInterval(() => {
-      if (hlsRequestStartedAt) hlsRequestMs.value = Math.max(0, Math.round((Date.now() - hlsRequestStartedAt) / 100) / 10);
-    }, 1000);
+    if (hlsRequestTimer) clearInterval(hlsRequestTimer); hlsRequestStartedAt = Date.now(); hlsRequestMs.value = 0;
+    if (typeof setInterval === 'function') hlsRequestTimer = setInterval(() => { if (hlsRequestStartedAt) hlsRequestMs.value = Math.max(0, Math.round((Date.now() - hlsRequestStartedAt) / 100) / 10); }, 1000);
   }
   function abortRequest() {
     if (hlsRequestController) { try { hlsRequestController.abort(); } catch { /* ignore */ } hlsRequestController = null; }
     stopClock();
   }
   function markPhase(phase) { hlsPhase.value = phase; }
+  function isBlockedPlay(err) { const n = String(err?.name || ''); return n === 'NotAllowedError' || n === 'AbortError' || /NotAllowedError/.test(String(err?.message || '')); }
   function safePlay(video) {
-    try { return Promise.resolve(video && typeof video.play === 'function' ? video.play() : null).then(() => true).catch(() => false); }
-    catch { return Promise.resolve(false); }
+    const blocked = (err) => ({ ok: false, blocked: isBlockedPlay(err), error: err });
+    try { return Promise.resolve(video && typeof video.play === 'function' ? video.play() : null).then(() => ({ ok: true, blocked: false })).catch(blocked); }
+    catch (err) { return Promise.resolve(blocked(err)); }
   }
+  function releaseSession(id) { if (!id || releasedSessions.has(id)) return; releasedSessions.add(id); stopHlsSession(id); }
   function successToast() {
     return hlsMode.value === 'remux' ? '已开启流畅模式（秒级无损重封装）'
       : (hlsMode.value === 'remux-audio' ? '已开启流畅模式（视频无损 + 音频转 AAC）' : '已开启流畅模式（HLS 秒级快跳）');
   }
-  function confirmPlaying() { if (!hlsActive.value) return; markPhase('playable'); if (hlsToastPending) { hlsToastPending = false; toast.success(successToast()); } }
-  function onPanePlaying() {
-    player.onPlaying?.();
-    if (hlsActive.value && (hlsPhase.value === 'waiting-play' || hlsPhase.value === 'waiting-user')) confirmPlaying();
-  }
+  function confirmPlaying() { if (hlsActive.value) { markPhase('playable'); if (hlsToastPending) { hlsToastPending = false; toast.success(successToast()); } } }
+  function onPanePlaying() { player.onPlaying?.(); if (hlsActive.value && (hlsPhase.value === 'waiting-play' || hlsPhase.value === 'waiting-user')) confirmPlaying(); }
   function restoreOriginalAt(seekSeconds) {
     if (typeof onResetStall === 'function') onResetStall();
-    const targetSec = Math.max(0, Number(seekSeconds) || 0);
+    const targetSec = Math.max(0, Number(seekSeconds) || 0), restoreEpoch = hlsEpoch;
     nextTick(() => {
+      if (restoreEpoch !== hlsEpoch) return;
       const video = player.videoRef.value;
       if (!video || !props.mediaUrl || player.unsupported?.value) return;
       try { video.src = props.mediaUrl; video.load(); if (targetSec > 0) { player.resetPlaybackClock?.(targetSec); try { video.currentTime = targetSec; } catch { /* ignore */ } } } catch { /* ignore */ }
@@ -208,7 +212,7 @@ export function useVideoHls({ props, player, onResetStall }) {
     if (hlsAttachment) { try { hlsAttachment.destroy(); } catch { /* ignore */ } hlsAttachment = null; }
   }
   function markSeekStart() { hlsSeekStartedAt = Date.now(); hlsSeekMs.value = null; }
-  function markSeekEnd() { if (!hlsSeekStartedAt) return; hlsSeekMs.value = Math.max(0, Date.now() - hlsSeekStartedAt); hlsSeekStartedAt = 0; }
+  function markSeekEnd() { if (hlsSeekStartedAt) { hlsSeekMs.value = Math.max(0, Date.now() - hlsSeekStartedAt); hlsSeekStartedAt = 0; } }
   function setAudioIndex(index) {
     const idx = Number(index), next = Number.isInteger(idx) && idx >= 0 ? idx : -1, changed = next !== hlsAudioIndex.value;
     hlsAudioIndex.value = next;
@@ -243,12 +247,13 @@ export function useVideoHls({ props, player, onResetStall }) {
     hlsStartOffset.value = 0; hlsDuration.value = 0; hlsScrubTime.value = null; hlsPendingSeekTime.value = null;
     hlsDragging.value = false; hlsSeekMs.value = null; hlsSeekStartedAt = 0; hlsPointerId = null;
     hlsToastPending = false; destroyAttachment();
-    if (oldSession) stopHlsSession(oldSession);
+    if (oldSession) releaseSession(oldSession);
     if (restoreOriginal) {
+      const restoreEpoch = hlsEpoch;
       if (typeof onResetStall === 'function') onResetStall();
       nextTick(() => {
         const video = player.videoRef.value;
-        if (video && props.mediaUrl && !player.unsupported?.value) { try { video.src = props.mediaUrl; video.load(); } catch { /* ignore */ } }
+        if (restoreEpoch === hlsEpoch && video && props.mediaUrl && !player.unsupported?.value) { try { video.src = props.mediaUrl; video.load(); } catch { /* ignore */ } }
       });
     }
   }
@@ -267,7 +272,7 @@ export function useVideoHls({ props, player, onResetStall }) {
     if (prevSession) { destroyAttachment(); hlsSessionId.value = ''; }
     if (typeof onResetStall === 'function') onResetStall();
     let createdSession = null, phaseFailure = 'request';
-    const cleanupOwned = (id) => { if (!id) return; if (hlsSessionId.value === id) hlsSessionId.value = ''; stopHlsSession(id); };
+    const cleanupOwned = (id) => { if (!id) return; if (hlsSessionId.value === id) hlsSessionId.value = ''; releaseSession(id); };
     try {
       const session = await startHlsSession({
         path: props.filePath, target: props.target || 'container', start: currentGlobal, profile: hlsProfile.value,
@@ -275,7 +280,7 @@ export function useVideoHls({ props, player, onResetStall }) {
         audioIndex: hlsAudioIndex.value >= 0 ? hlsAudioIndex.value : null, signal: requestController ? requestController.signal : null,
       });
       if (requestController && hlsRequestController === requestController) stopClock();
-      if (token !== hlsEpoch) { stopHlsSession(session.sessionId); return; }
+      if (token !== hlsEpoch) { releaseSession(session.sessionId); return; }
       createdSession = session.sessionId; hlsSessionId.value = session.sessionId;
       hlsMode.value = session.mode || 'transcode'; hlsStartOffset.value = Number(session.startOffset) || 0;
       hlsDuration.value = Number(session.duration) || player.duration.value || 0; hlsActive.value = true;
@@ -291,40 +296,43 @@ export function useVideoHls({ props, player, onResetStall }) {
       // HLS 流从 startOffset 起点开始切片，local 0s 已对应目标时间，避免 onLoadedMetadata 再次叠加 restoreProgress。
       player.skipNextRestore?.();
       const attachment = await attachHlsSource(video, session.playlistUrl, {
-        onFatalError: () => { if (token === hlsEpoch) toast.error('流畅流出现异常，可点击重载续播'); },
+        onFatalError: () => { if (token === hlsEpoch) toast.error('流畅流出现异常，可点击重载续播'); }, isStale: () => token !== hlsEpoch,
       });
-      if (token !== hlsEpoch) { try { attachment.destroy?.(); } catch { /* ignore */ } cleanupOwned(createdSession); return; }
+      if (token !== hlsEpoch || !attachment) { try { attachment?.destroy?.(); } catch { /* ignore */ } cleanupOwned(createdSession); return; }
       hlsAttachment = attachment; hlsPendingSeekTime.value = null; syncHlsProgressBar(hlsStartOffset.value);
       phaseFailure = 'play'; markPhase('waiting-play');
       const started = await safePlay(video);
       if (token !== hlsEpoch) return;
       hlsPopupBusy.value = false;
-      markPhase(started ? 'waiting-play' : 'waiting-user');
+      if (!started.ok && !started.blocked) throw Object.assign(started.error || new Error('流畅流播放失败'), { phase: 'play' });
+      if (started.blocked && hlsPhase.value === 'waiting-play') markPhase('waiting-user');
     } catch (err) {
       if (requestController && hlsRequestController === requestController) stopClock();
       if (token !== hlsEpoch) return;
       if (err && err.code === 'ABORTED') { markPhase('canceled'); return; }
-      const failurePhase = (err && err.phase) || phaseFailure;
-      hlsError.value = err?.message || '流畅模式启动失败'; hlsFailed.value = true; hlsActive.value = false; hlsPopupBusy.value = false;
-      if (createdSession && hlsSessionId.value === createdSession) { stopHlsSession(createdSession); hlsSessionId.value = ''; }
+      const failurePhase = (err && err.phase) || phaseFailure, timedOut = err?.code === 'TIMEOUT' || err?.timedOut;
+      hlsError.value = timedOut ? (err?.message || '流畅模式准备超时，请稍后重试') : (err?.message || '流畅模式启动失败');
+      hlsFailed.value = true; hlsActive.value = false; hlsPopupBusy.value = false;
+      if (createdSession && hlsSessionId.value === createdSession) { hlsSessionId.value = ''; releaseSession(createdSession); }
       destroyAttachment(); hlsToastPending = false; hlsPendingSeekTime.value = null;
       if (Number.isFinite(Number(audioSnapshot))) hlsAudioIndex.value = Number(audioSnapshot);
       markPhase('failed'); toast.error(`${hlsError.value}（失败阶段：${failurePhase}）`);
-      restoreOriginalAt(currentGlobal);
+      if (hadActive || createdSession || phaseFailure !== 'request') restoreOriginalAt(currentGlobal);
     } finally {
-      if (requestController && hlsRequestController === requestController) {
-        hlsRequestController = null; stopClock();
-      }
+      if (requestController && hlsRequestController === requestController) { hlsRequestController = null; stopClock(); }
       if (token === hlsEpoch) { hlsLoading.value = false; hlsPopupBusy.value = false; }
     }
   }
   function cancelHlsRequest() {
+    const origin = hlsRequestOrigin, oldSession = hlsSessionId.value, wasActive = hlsActive.value || Boolean(hlsAttachment);
     abortRequest(); hlsEpoch += 1;
-    const origin = hlsRequestOrigin, wasActive = hlsActive.value;
-    hlsLoading.value = false; hlsPopupBusy.value = false; hlsPendingSeekTime.value = null; hlsToastPending = false;
-    markPhase('canceled');
-    if (wasActive && !hlsSessionId.value) {
-      hlsActive.value = false; hlsStartOffset.value = 0; hlsDuration.value = 0; destroyAttachment(); restoreOriginalAt(origin);
+    hlsSessionId.value = ''; hlsLoading.value = false; hlsPopupBusy.value = false; hlsPendingSeekTime.value = null; hlsToastPending = false;
+    hlsFailed.value = false; hlsError.value = ''; markPhase('canceled');
+    if (oldSession) releaseSession(oldSession);
+    destroyAttachment();
+    if (wasActive || oldSession) {
+      hlsActive.value = false; hlsStartOffset.value = 0; hlsDuration.value = 0; hlsMode.value = ''; hlsScrubTime.value = null; hlsDragging.value = false;
+      restoreOriginalAt(origin);
     }
   }
   function toggleSmoothMode() { if (hlsLoading.value) return; if (hlsActive.value) exitHlsMode({ restoreOriginal: true }); else enterHlsMode(null); }
@@ -367,20 +375,10 @@ export function useVideoHls({ props, player, onResetStall }) {
       hlsPendingSeekTime.value = targetSec; syncHlsProgressBar(targetSec); enterHlsMode(targetSec);
     }
   }
-  function onPaneTimeUpdate(event) {
-    player.onTimeUpdate(event, { suppressBarSync: hlsActive.value });
-    if (hlsActive.value && !hlsLoading.value && hlsPendingSeekTime.value === null) markSeekEnd();
-    if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value);
-  }
-  function onPaneSeeked(event) {
-    player.onSeeked(event, { suppressBarSync: hlsActive.value });
-    if (hlsActive.value && !hlsLoading.value && hlsPendingSeekTime.value === null) markSeekEnd();
-    if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value);
-  }
-  function onPaneDurationChange(event) {
-    player.onDurationChange(event, { suppressBarSync: hlsActive.value });
-    if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value);
-  }
+  function syncHlsOnMediaEvent() { if (hlsActive.value && !hlsLoading.value && hlsPendingSeekTime.value === null) markSeekEnd(); if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value); }
+  function onPaneTimeUpdate(event) { player.onTimeUpdate(event, { suppressBarSync: hlsActive.value }); syncHlsOnMediaEvent(); }
+  function onPaneSeeked(event) { player.onSeeked(event, { suppressBarSync: hlsActive.value }); syncHlsOnMediaEvent(); }
+  function onPaneDurationChange(event) { player.onDurationChange(event, { suppressBarSync: hlsActive.value }); if (hlsActive.value && !hlsDragging.value && hlsPendingSeekTime.value === null) syncHlsProgressBar(effectiveDisplayTime.value); }
   function onPaneMediaError(event) { if (hlsLoading.value || hlsPhase.value === 'attaching') return; player.onMediaError(event); }
   const HLS_PHASE_LABELS = { requesting: '等待会话', attaching: '正在挂载流畅流', 'waiting-play': '等待播放', 'waiting-user': '等待播放', playable: '流畅播放中', failed: '流畅切换失败', canceled: '已取消', idle: '' };
   const hlsPhaseLabel = computed(() => HLS_PHASE_LABELS[hlsPhase.value] || ''), hlsOriginalPlaying = computed(() => Boolean(player.playing?.value));
@@ -389,7 +387,7 @@ export function useVideoHls({ props, player, onResetStall }) {
     hlsActive, hlsLoading, hlsSessionId, hlsPhase, hlsPhaseLabel, hlsOriginalPlaying, hlsPopupBusy, hlsFailed, hlsError, hlsRequestMs,
     hlsMode, hlsDragging, hlsStartOffset, hlsAudioIndex, hlsSeekMs, setAudioIndex,
     effectiveDuration, effectiveDisplayTime, effectiveProgressVars,
-    exitHlsMode, enterHlsMode, cancelHlsRequest, toggleSmoothMode, onPanePlaying,
+    exitHlsMode, enterHlsMode, cancelHlsRequest, toggleSmoothMode, onPanePlaying, onPlaying: onPanePlaying,
     onPaneProgressDown, onPaneProgressMove, onPaneProgressUp,
     onPaneTimeUpdate, onPaneSeeked, onPaneDurationChange, onPaneMediaError,
   };

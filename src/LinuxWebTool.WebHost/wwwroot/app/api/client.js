@@ -112,35 +112,26 @@ export async function http(url, {
     payload = JSON.stringify(body);
   }
   const controller = timeoutMs > 0 ? new AbortController() : null;
-  const timeout = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let abortCause = '';
+  const timeout = controller ? setTimeout(() => { if (!abortCause) abortCause = 'timeout'; controller.abort(); }, timeoutMs) : null;
   // 外部 AbortSignal 与超时控制器合并：取消能立即中断请求，超时仍受 timeoutMs 约束。
-  const relayAbort = controller && signal ? () => { try { controller.abort(); } catch { /* ignore */ } } : null;
-  if (relayAbort) {
-    if (signal.aborted) relayAbort();
-    else signal.addEventListener?.('abort', relayAbort, { once: true });
-  }
-  let response;
-  let text;
+  const relayAbort = controller && signal ? () => { if (!abortCause) abortCause = 'external'; try { controller.abort(); } catch { /* ignore */ } } : null;
+  if (relayAbort) { if (signal.aborted) relayAbort(); else signal.addEventListener?.('abort', relayAbort, { once: true }); }
+  let response, text;
   try {
     response = await fetch(buildUrl(url, params, activeNode), {
-      method,
-      headers,
-      body: payload,
-      credentials: 'same-origin',
+      method, headers, body: payload, credentials: 'same-origin',
       ...(controller ? { signal: controller.signal } : signal ? { signal } : {}),
       ...(method === 'GET' ? { cache: 'no-store' } : {}),
     });
     text = await response.text();
   } catch (error) {
-    const externallyAborted = Boolean(signal?.aborted) || (!controller && error?.name === 'AbortError');
-    if (externallyAborted) {
-      return { ok: false, status: 0, data: null, aborted: true, message: '' };
-    }
-    const message = controller?.signal.aborted
-      ? '请求超时，请检查服务状态后重试'
-      : '网络请求失败，请检查服务是否可达';
+    const externallyAborted = abortCause === 'external' || (Boolean(signal?.aborted) && abortCause !== 'timeout') || (!controller && error?.name === 'AbortError');
+    if (externallyAborted) return { ok: false, status: 0, data: null, aborted: true, message: '' };
+    const timedOut = abortCause === 'timeout' || Boolean(controller?.signal.aborted);
+    const message = timedOut ? '请求超时，请检查服务状态后重试' : '网络请求失败，请检查服务是否可达';
     if (!suppressErrorToast) toast.error(message);
-    return { ok: false, status: 0, data: null, message };
+    return { ok: false, status: 0, data: null, message, ...(timedOut ? { timedOut: true } : {}) };
   } finally {
     if (timeout !== null) clearTimeout(timeout);
     if (relayAbort) signal?.removeEventListener?.('abort', relayAbort);

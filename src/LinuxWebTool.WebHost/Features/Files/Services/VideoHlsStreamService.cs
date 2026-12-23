@@ -13,6 +13,106 @@ using LinuxWebTool.Infrastructure.Features.Transcode.Adapters;
 
 namespace LinuxWebTool.WebHost.Features.Files.Services;
 
+/// <summary>服务端匿名阶段耗时（不包含路径、票据或密钥，仅可枚举字段）。</summary>
+public sealed record HlsPhaseTimings(
+    string RequestId,
+    string Route,
+    string Result,
+    long PrepareMs,
+    long ProbeMs,
+    long ScheduleWaitMs,
+    long CreateMs,
+    long ReadyMs,
+    long TotalMs,
+    long BudgetMs,
+    long ControllerMs = 0,
+    long CheckMs = 0,
+    long DetectMs = 0,
+    long SourceMs = 0,
+    int PollCount = 0,
+    long PollWaitMs = 0,
+    long FirstPollMs = 0,
+    long WorkerCreateMs = 0,
+    long WorkerSourceProbeMs = 0,
+    long WorkerCapsMs = 0,
+    long WorkerSpawnMs = 0,
+    long WorkerFirstPlaylistMs = 0,
+    long WorkerFirstSegmentMs = 0,
+    long WorkerFirstSegmentBytes = 0);
+
+/// <summary>透出给前端的匿名阶段耗时摘要（不含路径、票据或密钥）。</summary>
+public sealed record HlsTimingSummary(
+    long PrepareMs,
+    long ProbeMs,
+    long ScheduleWaitMs,
+    long CreateMs,
+    long ReadyMs,
+    long TotalMs,
+    long BudgetMs,
+    long ControllerMs,
+    long CheckMs,
+    long DetectMs,
+    long SourceMs,
+    int PollCount,
+    long PollWaitMs,
+    long FirstPollMs,
+    long WorkerCreateMs,
+    long WorkerSourceProbeMs,
+    long WorkerCapsMs,
+    long WorkerSpawnMs,
+    long WorkerFirstPlaylistMs,
+    long WorkerFirstSegmentMs,
+    long WorkerFirstSegmentBytes);
+
+/// <summary>
+/// HLS 启动请求匿名计时上下文：从进入控制器即开始计时，避免依赖会话 ID；仅保存随机请求号与单调耗时。
+/// </summary>
+public sealed class HlsRequestTrace
+{
+    private readonly long _startedTicks = Stopwatch.GetTimestamp();
+    private readonly TimeSpan _budget;
+    private long _createMarkedMs = -1;
+
+    public long ControllerMs { get; set; }
+    public long CheckMs { get; set; }
+    public long DetectMs { get; set; }
+    public long SourceMs { get; set; }
+    public int PollCount { get; set; }
+    public long PollWaitMs { get; set; }
+    public long FirstPollMs { get; set; }
+    public long WorkerCreateMs { get; set; }
+    public long WorkerSourceProbeMs { get; set; }
+    public long WorkerCapsMs { get; set; }
+    public long WorkerSpawnMs { get; set; }
+    public long WorkerFirstPlaylistMs { get; set; }
+    public long WorkerFirstSegmentMs { get; set; }
+    public long WorkerFirstSegmentBytes { get; set; }
+
+    public HlsRequestTrace(TimeSpan? budget = null)
+    {
+        _budget = budget ?? TimeSpan.FromSeconds(65);
+        RequestId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+    }
+
+    public string RequestId { get; }
+    public long BudgetMs => (long)_budget.TotalMilliseconds;
+    public long ElapsedMs => (long)Stopwatch.GetElapsedTime(_startedTicks).TotalMilliseconds;
+    public long CreateMarkedMs => _createMarkedMs;
+
+    public TimeSpan Remaining
+    {
+        get
+        {
+            var remaining = _budget - Stopwatch.GetElapsedTime(_startedTicks);
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+    }
+
+    public void MarkCreate() => _createMarkedMs = ElapsedMs;
+
+    public static HlsRequestTrace Start() => new();
+}
+
 /// <summary>HLS 流畅播放会话响应（AOT 安全 JSON）。</summary>
 public sealed record HlsSessionResponse(
     string SessionId,
@@ -26,7 +126,10 @@ public sealed record HlsSessionResponse(
     string AudioCodec,
     double StartOffset,
     bool Ready,
-    string Message = "");
+    string Message = "",
+    string RequestId = "",
+    string Route = "",
+    HlsTimingSummary? Timings = null);
 
 /// <summary>
 /// 按需实时 HLS 切片流服务（参考 Jellyfin / Emby / Immich）：
@@ -39,6 +142,15 @@ public sealed record HlsSessionResponse(
 public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDisposable
 {
     private const int MaxConcurrentSessions = 2;
+    private const int StatusHlsClientClosed = 499;
+    private static readonly TimeSpan HlsTotalBudget = TimeSpan.FromSeconds(65);
+    private static readonly TimeSpan RemoteCreateCap = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan RemoteReadyCap = TimeSpan.FromSeconds(26);
+    private static readonly TimeSpan RemoteReuseCheckCap = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan LocalFirstSegmentCap = TimeSpan.FromSeconds(25);
+    private static readonly TimeSpan ProbeCap = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan MinStageBudget = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan MinLocalFallbackBudget = TimeSpan.FromSeconds(3);
     private const long MaxCacheBytes = 1536L * 1024 * 1024; // 1.5 GB
     private const long MaxRemoteSegmentCacheBytes = 64L * 1024 * 1024; // 64 MB
     private const long MaxCachedSegmentBytes = 8L * 1024 * 1024; // 8 MB / segment
@@ -72,7 +184,11 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
     private readonly LinkedList<(string SessionId, string FileName, byte[] Data, long Bytes)> _segmentCacheOrder = new();
     private long _segmentCacheBytes;
     private readonly ConcurrentDictionary<string, MediaProbeInfo> _probeCache = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _startGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, HlsPhaseTimings> _requestTimings = new(StringComparer.Ordinal);
+    // 短锁仅保护在途请求字典与名额预留；所有探测、远端等待、本机首片 I/O 都在锁外执行。
+    private readonly object _scheduleLock = new();
+    private readonly Dictionary<string, StartFlight> _inFlightStarts = new(StringComparer.Ordinal);
+    private int _reservedSlots;
     private readonly Timer _reaperTimer;
     private bool _disposed;
 
@@ -102,6 +218,11 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         _remoteHttp = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         _reaperTimer = new Timer(_ => ReapExpiredSessions(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         lifetime.ApplicationStopping.Register(StopAllSessions);
+        _ = Task.Run(async () =>
+        {
+            try { await _locator.DetectAsync().ConfigureAwait(false); }
+            catch { /* warmup best-effort */ }
+        });
     }
 
     private void LoadRemoteConfigLocked()
@@ -280,6 +401,57 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         bool Hdr = false,
         string[]? AudioTracks = null);
 
+    /// <summary>
+    /// 同 session key 的一次共享创建：名额在创建入队时预留，所有等待者共享结果；
+    /// 仅最后一名等待者取消时才取消底层创建（含远端会话/本地 ffmpeg 的清理）。
+    /// </summary>
+    private sealed class StartFlight
+    {
+        public StartFlight(
+            string sessionId, string? replaceSessionId, string? authToken, string physicalPath,
+            string mode, string profile, double startOffset, MediaProbeInfo probe, int? audioIndex,
+            bool allowRemux, bool allowTranscode, HlsRequestTrace trace)
+        {
+            SessionId = sessionId;
+            ReplaceSessionId = replaceSessionId;
+            AuthToken = authToken;
+            PhysicalPath = physicalPath;
+            Mode = mode;
+            Profile = profile;
+            StartOffset = startOffset;
+            Probe = probe;
+            AudioIndex = audioIndex;
+            AllowRemux = allowRemux;
+            AllowTranscode = allowTranscode;
+            Trace = trace;
+        }
+
+        public string SessionId { get; }
+        public string SourceKey { get; init; } = string.Empty;
+        public string FfmpegPath { get; init; } = string.Empty;
+        public bool DetectionAvailable { get; init; }
+        public string DetectionMessage { get; init; } = string.Empty;
+        public string? ReplaceSessionId { get; }
+        public string? AuthToken { get; }
+        public string PhysicalPath { get; }
+        public string Mode { get; }
+        public string Profile { get; }
+        public double StartOffset { get; }
+        public MediaProbeInfo Probe { get; }
+        public int? AudioIndex { get; }
+        public bool AllowRemux { get; }
+        public bool AllowTranscode { get; }
+        public HlsRequestTrace Trace { get; }
+        public CancellationTokenSource Cts { get; } = new();
+        public Task<(HlsSession? Session, string? Error, int Status, string Route, string Result)> Task { get; set; } = null!;
+        public int Waiters { get; set; }
+        public bool Abandoned { get; set; }
+        public int OrphanCleaned;
+        public HlsSession? PendingSession { get; set; }
+        public long CreateMs { get; set; }
+        public long ReadyMs { get; set; }
+    }
+
     private sealed class HlsSession
     {
         public required string Id { get; init; }
@@ -303,6 +475,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         public long CachedPlaylistTicks { get; set; }
         public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
         public long LastAccessTicks { get; set; } = DateTime.UtcNow.Ticks;
+        public string LastRequestId { get; set; } = string.Empty;
         public bool Exited { get; set; }
         public bool Killed { get; set; }
         public string? LastError { get; set; }
@@ -362,19 +535,38 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         CancellationToken ct,
         bool allowRemux = true,
         bool allowTranscode = true,
-        int? audioIndex = null)
+        int? audioIndex = null,
+        HlsRequestTrace? trace = null)
     {
+        trace ??= HlsRequestTrace.Start();
+        var prepareStartMs = trace.ElapsedMs;
+        trace.ControllerMs = prepareStartMs;
+        var checkStartedMs = trace.ElapsedMs;
         if (!System.IO.File.Exists(physicalPath))
         {
-            return (null, "视频文件不存在", StatusCodes.Status404NotFound);
+            return Finish(trace, "none", "not_found", null, "视频文件不存在", StatusCodes.Status404NotFound);
         }
+        trace.CheckMs = Math.Max(0, trace.ElapsedMs - checkStartedMs);
 
+        var detectStartedMs = trace.ElapsedMs;
         var detection = await _locator.DetectAsync();
+        trace.DetectMs = Math.Max(0, trace.ElapsedMs - detectStartedMs);
+        var prepareMs = Math.Max(0, trace.ElapsedMs - prepareStartMs);
+        if (trace.Remaining <= MinStageBudget)
+        {
+            return Finish(trace, "none", "timeout", null, "流畅模式准备超时，请稍后重试或使用外部播放器", StatusCodes.Status504GatewayTimeout, prepareMs: prepareMs);
+        }
         var normProfile = string.Equals(profile, "hd", StringComparison.OrdinalIgnoreCase) ? "hd" : "smooth";
         var safeStart = double.IsFinite(startSeconds) && startSeconds > 0 ? Math.Floor(startSeconds * 10) / 10.0 : 0.0;
         var fi = new FileInfo(physicalPath);
         var sourceKey = $"{physicalPath}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}";
-        var probe = await ProbeAsync(detection.FfprobePath, physicalPath, sourceKey, ct);
+        var probeStartedMs = trace.ElapsedMs;
+        var probe = await ProbeAsync(detection.FfprobePath, physicalPath, sourceKey, ct, CapStage(ProbeCap, trace));
+        var probeMs = Math.Max(0, trace.ElapsedMs - probeStartedMs);
+        if (trace.Remaining <= MinStageBudget)
+        {
+            return Finish(trace, "none", "timeout", null, "流畅模式准备超时，请稍后重试或使用外部播放器", StatusCodes.Status504GatewayTimeout, prepareMs, probeMs);
+        }
         if (probe.Duration > 0 && safeStart >= probe.Duration - 1)
         {
             safeStart = Math.Max(0, probe.Duration - 2);
@@ -383,40 +575,282 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         if (audioIndex is int selected)
         {
             if (selected < 0 || probe.AudioTracks is { } tracks && selected >= tracks.Length)
-                return (null, "音轨索引无效", StatusCodes.Status400BadRequest);
+                return Finish(trace, "none", "invalid_audio", null, "音轨索引无效", StatusCodes.Status400BadRequest, prepareMs, probeMs);
             probe = probe with { AudioCodec = probe.AudioTracks?[selected] ?? "unknown" };
         }
         var mode = ResolveMode(probe, normProfile);
         if ((mode == "remux" || mode == "remux-audio") && !allowRemux)
         {
-            return (null, "已在设置中关闭无损切片（Remux），请使用原画直连或外部播放器", StatusCodes.Status409Conflict);
+            return Finish(trace, "none", "remux_disabled", null, "已在设置中关闭无损切片（Remux），请使用原画直连或外部播放器", StatusCodes.Status409Conflict, prepareMs, probeMs);
         }
         if (mode == "transcode" && !allowTranscode)
         {
-            return (null, "该视频需要实时重编码，但已在设置中关闭转码（仅允许无损切片）。建议点击「外部播放」使用硬解播放器", StatusCodes.Status409Conflict);
+            return Finish(trace, "none", "transcode_disabled", null, "该视频需要实时重编码，但已在设置中关闭转码（仅允许无损切片）。建议点击「外部播放」使用硬解播放器", StatusCodes.Status409Conflict, prepareMs, probeMs);
         }
         var safeAudioIndex = audioIndex is >= 0 ? audioIndex : null;
         var sessionId = ComputeSessionId(sourceKey, normProfile, safeStart, mode, safeAudioIndex);
+        var normalizedReplace = !string.IsNullOrWhiteSpace(replaceSessionId) && SessionIdRegex.IsMatch(replaceSessionId.Trim())
+            ? replaceSessionId.Trim()
+            : null;
+        if (normalizedReplace is not null && string.Equals(normalizedReplace, sessionId, StringComparison.Ordinal))
+        {
+            normalizedReplace = null;
+        }
 
-        await _startGate.WaitAsync(ct);
+        // 短锁仅合并同键创建与预留名额；所有探测/远端等待/本机首片均在锁外执行。
+        StartFlight flight;
+        var queueStartMs = trace.ElapsedMs;
+        lock (_scheduleLock)
+        {
+            if (_inFlightStarts.TryGetValue(sessionId, out var existingFlight))
+            {
+                flight = existingFlight;
+                flight.Waiters++;
+            }
+            else
+            {
+                var active = 0;
+                foreach (var kv in _sessions)
+                {
+                    if (kv.Value.Exited) continue;
+                    if (string.Equals(kv.Key, sessionId, StringComparison.Ordinal)) continue;
+                    if (normalizedReplace is not null && string.Equals(kv.Key, normalizedReplace, StringComparison.Ordinal)) continue;
+                    active++;
+                }
+                if (active + _reservedSlots >= MaxConcurrentSessions)
+                {
+                    return Finish(trace, "none", "capacity_full", null, "并发流畅播放会话已满，请稍后重试或使用原画播放", StatusCodes.Status429TooManyRequests, prepareMs, probeMs);
+                }
+                flight = new StartFlight(sessionId, normalizedReplace, authToken, physicalPath, mode, normProfile, safeStart, probe, safeAudioIndex, allowRemux, allowTranscode, trace)
+                {
+                    SourceKey = sourceKey,
+                    FfmpegPath = detection.FfmpegPath,
+                    DetectionAvailable = detection.Available,
+                    DetectionMessage = detection.Message,
+                };
+                flight.Waiters = 1;
+                _reservedSlots++;
+                _inFlightStarts[sessionId] = flight;
+                flight.Task = Task.Run(() => RunFlightAsync(flight));
+            }
+        }
+
+        (HlsSession? Session, string? Error, int Status, string Route, string Result) outcome;
+        var cancelledByCaller = false;
         try
         {
-            if (!string.IsNullOrWhiteSpace(replaceSessionId) && !string.Equals(replaceSessionId, sessionId, StringComparison.Ordinal))
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var remaining = trace.Remaining;
+            if (remaining > TimeSpan.Zero) waitCts.CancelAfter(remaining);
+            else waitCts.Cancel();
+            outcome = await flight.Task.WaitAsync(waitCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            if (ct.IsCancellationRequested)
             {
-                StopSession(replaceSessionId.Trim(), deleteDir: false);
+                outcome = (null, "已取消流畅播放请求", StatusHlsClientClosed, "none", "cancelled");
+            }
+            else
+            {
+                outcome = (null, "流畅模式准备超时，请稍后重试或使用外部播放器", StatusCodes.Status504GatewayTimeout, "none", "timeout");
+            }
+            cancelledByCaller = true;
+        }
+        catch (Exception)
+        {
+            outcome = (null, "流畅模式会话创建失败", StatusCodes.Status500InternalServerError, "none", "exception");
+        }
+        finally
+        {
+            var earlyResult = ReleaseWaiter(flight, cancelledByCaller);
+            if (cancelledByCaller && earlyResult is { } orphanOutcome)
+            {
+                CleanupIfAbandoned(flight, orphanOutcome);
+            }
+        }
+
+        var scheduleWaitMs = Math.Max(0, trace.ElapsedMs - queueStartMs);
+        if (outcome.Session is null)
+        {
+            var resultLog = outcome.Result;
+            return Finish(trace, outcome.Route, resultLog, null, outcome.Error, outcome.Status,
+                prepareMs, probeMs, scheduleWaitMs, flight.CreateMs, flight.ReadyMs);
+        }
+        outcome.Session.LastRequestId = trace.RequestId;
+        outcome.Session.Touch();
+        var timings = CreateTimings(trace, outcome.Route, outcome.Result, prepareMs, probeMs, scheduleWaitMs, flight.CreateMs, flight.ReadyMs);
+        var response = BuildResponse(outcome.Session, authToken, timings);
+        StoreAndLog(timings);
+        return (response, null, StatusCodes.Status200OK);
+    }
+
+    private HlsPhaseTimings CreateTimings(
+        HlsRequestTrace trace, string route, string result,
+        long prepareMs, long probeMs, long scheduleWaitMs, long createMs, long readyMs) => new(
+        trace.RequestId, route, result, prepareMs, probeMs, scheduleWaitMs, createMs, readyMs, trace.ElapsedMs, trace.BudgetMs,
+        trace.ControllerMs, trace.CheckMs, trace.DetectMs, trace.SourceMs,
+        trace.PollCount, trace.PollWaitMs, trace.FirstPollMs,
+        trace.WorkerCreateMs, trace.WorkerSourceProbeMs, trace.WorkerCapsMs, trace.WorkerSpawnMs,
+        trace.WorkerFirstPlaylistMs, trace.WorkerFirstSegmentMs, trace.WorkerFirstSegmentBytes);
+
+    private void StoreAndLog(HlsPhaseTimings timings)
+    {
+        StoreTimings(timings);
+        _logger.LogInformation(
+            "HLS request {RequestId} route={Route} result={Result} prepareMs={PrepareMs} probeMs={ProbeMs} scheduleWaitMs={ScheduleWaitMs} createMs={CreateMs} readyMs={ReadyMs} totalMs={TotalMs} budgetMs={BudgetMs}",
+            timings.RequestId, timings.Route, timings.Result, timings.PrepareMs, timings.ProbeMs, timings.ScheduleWaitMs,
+            timings.CreateMs, timings.ReadyMs, timings.TotalMs, timings.BudgetMs);
+        _logger.LogInformation(
+            "HLS trace {RequestId} controllerMs={ControllerMs} checkMs={CheckMs} detectMs={DetectMs} sourceMs={SourceMs} polls={PollCount} pollWaitMs={PollWaitMs} firstPollMs={FirstPollMs} workerCreateMs={WorkerCreateMs} workerProbeMs={WorkerSourceProbeMs} workerCapsMs={WorkerCapsMs} workerSpawnMs={WorkerSpawnMs} workerFirstPlaylistMs={WorkerFirstPlaylistMs} workerFirstSegmentMs={WorkerFirstSegmentMs} workerFirstSegmentBytes={WorkerFirstSegmentBytes}",
+            timings.RequestId, timings.ControllerMs, timings.CheckMs, timings.DetectMs, timings.SourceMs,
+            timings.PollCount, timings.PollWaitMs, timings.FirstPollMs, timings.WorkerCreateMs,
+            timings.WorkerSourceProbeMs, timings.WorkerCapsMs, timings.WorkerSpawnMs,
+            timings.WorkerFirstPlaylistMs, timings.WorkerFirstSegmentMs, timings.WorkerFirstSegmentBytes);
+    }
+
+    private static TimeSpan CapStage(TimeSpan cap, HlsRequestTrace trace)
+    {
+        var remaining = trace.Remaining;
+        if (remaining <= TimeSpan.Zero) return TimeSpan.Zero;
+        return remaining < cap ? remaining : cap;
+    }
+
+    private (HlsSessionResponse? Response, string? Error, int StatusCode) Finish(
+        HlsRequestTrace trace,
+        string route,
+        string result,
+        HlsSessionResponse? response,
+        string? error,
+        int statusCode,
+        long prepareMs = 0,
+        long probeMs = 0,
+        long scheduleWaitMs = 0,
+        long createMs = 0,
+        long readyMs = 0)
+    {
+        var timings = CreateTimings(trace, route, result, prepareMs, probeMs, scheduleWaitMs, createMs, readyMs);
+        StoreAndLog(timings);
+        return response is null ? (null, error, statusCode) : (response, null, statusCode);
+    }
+
+    /// <summary>记录控制器早于服务调用即失败的匿名请求耗时（不包含路径/票据）。</summary>
+    public void RecordRejectedRequest(HlsRequestTrace trace, string result)
+    {
+        Finish(trace, "none", result, null, null, StatusCodes.Status400BadRequest);
+    }
+
+    private void StoreTimings(HlsPhaseTimings timings)
+    {
+        if (_requestTimings.Count > 256) _requestTimings.Clear();
+        _requestTimings[timings.RequestId] = timings;
+    }
+
+    public HlsPhaseTimings? GetRequestTimings(string requestId)
+    {
+        if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 32) return null;
+        return _requestTimings.TryGetValue(requestId, out var timings) ? timings : null;
+    }
+
+    private (HlsSession? Session, string? Error, int Status, string Route, string Result)? ReleaseWaiter(StartFlight flight, bool callerCancelled)
+    {
+        var cancelFlight = false;
+        var lastWaiter = false;
+        lock (_scheduleLock)
+        {
+            if (flight.Waiters > 0) flight.Waiters--;
+            lastWaiter = flight.Waiters <= 0;
+            if (callerCancelled && lastWaiter)
+            {
+                cancelFlight = true;
+                flight.Abandoned = true;
+                if (_inFlightStarts.TryGetValue(flight.SessionId, out var current) && ReferenceEquals(current, flight))
+                {
+                    _inFlightStarts.Remove(flight.SessionId);
+                }
+            }
+        }
+        if (cancelFlight)
+        {
+            try { flight.Cts.Cancel(); } catch { }
+            var task = flight.Task;
+            task?.ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully) CleanupIfAbandoned(flight, t.Result);
+            }, TaskScheduler.Default);
+        }
+        if (lastWaiter && flight.Task is { IsCompletedSuccessfully: true } done)
+        {
+            try { return done.GetAwaiter().GetResult(); } catch { return null; }
+        }
+        return null;
+    }
+
+    private async Task<(HlsSession? Session, string? Error, int Status, string Route, string Result)> RunFlightAsync(StartFlight flight)
+    {
+        var outcome = await RunFlightCoreAsync(flight);
+        if (outcome.Session is { } session)
+        {
+            var cleaned = CleanupIfAbandoned(flight, outcome);
+            bool abandoned;
+            lock (_scheduleLock) { abandoned = flight.Abandoned; }
+            if (cleaned || abandoned)
+            {
+                return (null, "已取消流畅播放请求", StatusHlsClientClosed, outcome.Route, "cancelled");
+            }
+            GC.KeepAlive(session);
+        }
+        return outcome;
+    }
+
+    private static void StopPendingSession(StartFlight flight)
+    {
+        var pending = flight.PendingSession;
+        flight.PendingSession = null;
+        if (pending is null) return;
+        pending.Killed = true;
+        TryKillProcess(pending.Process);
+        try { pending.Process?.Dispose(); } catch { }
+        pending.Process = null;
+        TryDeleteDirectory(pending.DirectoryPath);
+    }
+
+    private bool CleanupIfAbandoned(StartFlight flight, (HlsSession? Session, string? Error, int Status, string Route, string Result) outcome)
+    {
+        if (outcome.Session is not { } session) return false;
+        lock (_scheduleLock)
+        {
+            if (!flight.Abandoned || flight.OrphanCleaned != 0) return flight.Abandoned;
+            flight.OrphanCleaned = 1;
+        }
+        if (!_sessions.ContainsKey(session.Id)) _sessions[session.Id] = session;
+        StopSession(session.Id, deleteDir: !session.IsRemote);
+        return true;
+    }
+
+    private async Task<(HlsSession? Session, string? Error, int Status, string Route, string Result)> RunFlightCoreAsync(StartFlight flight)
+    {
+        var trace = flight.Trace;
+        var released = false;
+        try
+        {
+            var ct = flight.Cts.Token;
+            if (!string.IsNullOrEmpty(flight.ReplaceSessionId))
+            {
+                StopSession(flight.ReplaceSessionId, deleteDir: false);
             }
 
-            if (_sessions.TryGetValue(sessionId, out var existing))
+            if (_sessions.TryGetValue(flight.SessionId, out var existing))
             {
                 if (existing.IsRemote)
                 {
-                    var alive = await IsRemoteSessionReadyAsync(existing.RemoteSessionId!, ct);
+                    var alive = await IsRemoteSessionReadyAsync(existing.RemoteSessionId!, ct, CapStage(RemoteReuseCheckCap, trace));
                     if (alive)
                     {
                         existing.Touch();
-                        return (BuildResponse(existing, authToken), null, StatusCodes.Status200OK);
+                        return (existing, null, StatusCodes.Status200OK, "remote", "reused");
                     }
-                    StopSession(sessionId, deleteDir: false);
+                    StopSession(flight.SessionId, deleteDir: false);
                 }
                 else
                 {
@@ -424,13 +858,18 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                     if (HasPlayableSegment(playlist))
                     {
                         existing.Touch();
-                        return (BuildResponse(existing, authToken), null, StatusCodes.Status200OK);
+                        return (existing, null, StatusCodes.Status200OK, "local", "reused");
                     }
                     if (existing.Exited)
                     {
-                        StopSession(sessionId, deleteDir: true);
+                        StopSession(flight.SessionId, deleteDir: true);
                     }
                 }
+            }
+
+            if (trace.Remaining <= MinStageBudget)
+            {
+                return (null, "流畅模式准备超时，请稍后重试或使用外部播放器", StatusCodes.Status504GatewayTimeout, "none", "timeout");
             }
 
             RemoteHlsState? lastRemote = null;
@@ -438,28 +877,33 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             if (IsRemoteConfigured)
             {
                 var remoteResult = await TryStartRemoteSessionAsync(
-                    physicalPath, sourceKey, sessionId, mode, normProfile, safeStart, allowRemux, allowTranscode, probe, safeAudioIndex, ct);
+                    flight.PhysicalPath, flight.SourceKey, flight.SessionId, flight.Mode, flight.Profile, flight.StartOffset,
+                    flight.AllowRemux, flight.AllowTranscode, flight.Probe, flight.AudioIndex, ct, trace, flight);
                 remoteFallbackReason = remoteResult.FallbackReason;
                 lastRemote = remoteResult.Last;
                 var remoteSession = remoteResult.Session;
                 if (remoteSession is not null)
                 {
-                    _sessions[sessionId] = remoteSession;
+                    _sessions[flight.SessionId] = remoteSession;
                     remoteSession.Touch();
-                    return (BuildResponse(remoteSession, authToken), null, StatusCodes.Status200OK);
+                    return (remoteSession, null, StatusCodes.Status200OK, "remote", "created");
                 }
             }
 
-            if (!detection.Available)
+            if (trace.Remaining < MinLocalFallbackBudget)
             {
-                return (null, detection.Message.Length > 0 ? detection.Message : "未检测到 ffmpeg，无法开启流畅模式", StatusCodes.Status503ServiceUnavailable);
+                return (null, "流畅模式准备超时，请稍后重试或使用外部播放器", StatusCodes.Status504GatewayTimeout, "none", "budget_exhausted");
             }
 
-            EnsureConcurrencyLimit(sessionId);
+            if (!flight.DetectionAvailable)
+            {
+                return (null, flight.DetectionMessage.Length > 0 ? flight.DetectionMessage : "未检测到 ffmpeg，无法开启流畅模式", StatusCodes.Status503ServiceUnavailable, "none", "ffmpeg_unavailable");
+            }
+
             Directory.CreateDirectory(_cacheRoot);
             CleanupCacheIfOversized();
 
-            var sessionDir = Path.Combine(_cacheRoot, sessionId);
+            var sessionDir = Path.Combine(_cacheRoot, flight.SessionId);
             if (Directory.Exists(sessionDir))
             {
                 try { Directory.Delete(sessionDir, recursive: true); } catch { }
@@ -468,44 +912,70 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
 
             var session = new HlsSession
             {
-                Id = sessionId,
-                SourceKey = sourceKey,
+                Id = flight.SessionId,
+                SourceKey = flight.SourceKey,
                 DirectoryPath = sessionDir,
-                Mode = mode,
-                Profile = normProfile,
-                StartOffset = safeStart,
-                Probe = probe,
-                AudioIndex = safeAudioIndex,
+                Mode = flight.Mode,
+                Profile = flight.Profile,
+                StartOffset = flight.StartOffset,
+                Probe = flight.Probe,
+                AudioIndex = flight.AudioIndex,
                 RemoteFallbackReason = remoteFallbackReason,
                 RemoteState = lastRemote,
             };
 
             var localTimer = Stopwatch.StartNew();
-            var started = StartFfmpegProcess(detection.FfmpegPath, physicalPath, session);
+            var started = StartFfmpegProcess(flight.FfmpegPath, flight.PhysicalPath, session);
             if (!started)
             {
                 TryDeleteDirectory(sessionDir);
-                return (null, session.LastError ?? "启动 ffmpeg 切片进程失败", StatusCodes.Status500InternalServerError);
+                return (null, session.LastError ?? "启动 ffmpeg 切片进程失败", StatusCodes.Status500InternalServerError, "local", "start_failed");
             }
 
-            _sessions[sessionId] = session;
-
+            flight.PendingSession = session;
             var playlistPath = Path.Combine(sessionDir, "index.m3u8");
-            var ready = await WaitForFirstSegmentAsync(session, playlistPath, ct);
+            var ready = await WaitForFirstSegmentAsync(session, playlistPath, ct, CapStage(LocalFirstSegmentCap, trace));
             if (!ready)
             {
                 var err = session.LastError;
-                StopSession(sessionId, deleteDir: true);
-                return (null, string.IsNullOrWhiteSpace(err) ? "流畅模式切片初始化超时，请稍后重试或使用外部播放器" : err, StatusCodes.Status504GatewayTimeout);
+                StopPendingSession(flight);
+                if (ct.IsCancellationRequested)
+                {
+                    return (null, "已取消流畅播放请求", StatusHlsClientClosed, "local", "cancelled");
+                }
+                return (null, string.IsNullOrWhiteSpace(err) ? "流畅模式切片初始化超时，请稍后重试或使用外部播放器" : err, StatusCodes.Status504GatewayTimeout, "local", "timeout");
             }
 
             session.LocalReadyMs = localTimer.ElapsedMilliseconds;
             session.Touch();
-            return (BuildResponse(session, authToken), null, StatusCodes.Status200OK);
+            _sessions[flight.SessionId] = session;
+            flight.PendingSession = null;
+            return (session, null, StatusCodes.Status200OK, "local", "created");
+        }
+        catch (OperationCanceledException)
+        {
+            StopPendingSession(flight);
+            return (null, "已取消流畅播放请求", StatusHlsClientClosed, "none", "cancelled");
+        }
+        catch (Exception)
+        {
+            StopPendingSession(flight);
+            return (null, "流畅模式会话创建失败", StatusCodes.Status500InternalServerError, "none", "exception");
         }
         finally
         {
-            _startGate.Release();
+            lock (_scheduleLock)
+            {
+                if (!released)
+                {
+                    released = true;
+                    if (_inFlightStarts.TryGetValue(flight.SessionId, out var current) && ReferenceEquals(current, flight))
+                    {
+                        _inFlightStarts.Remove(flight.SessionId);
+                    }
+                    if (_reservedSlots > 0) _reservedSlots--;
+                }
+            }
         }
     }
 
@@ -725,7 +1195,12 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 {
                     var json = await resp.Content.ReadAsStringAsync(cts.Token);
                     var parsed = ParseHlsSession(json);
-                    if (parsed is not null) return BuildRemoteDiagnostics(parsed.Value, session.WorkerHost);
+                    if (parsed is not null)
+                    {
+                        var diag = BuildRemoteDiagnostics(parsed.Value, session.WorkerHost);
+                        AttachRequestTimings(diag, session);
+                        return diag;
+                    }
                 }
             }
             catch
@@ -736,10 +1211,11 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             {
                 var snapshot = BuildRemoteDiagnostics(cached, session.WorkerHost);
                 snapshot["stale"] = true;
+                AttachRequestTimings(snapshot, session);
                 return snapshot;
             }
         }
-        return new System.Text.Json.Nodes.JsonObject
+        var localDiagnostics = new System.Text.Json.Nodes.JsonObject
         {
             ["route"] = "local",
             ["node"] = Environment.MachineName,
@@ -756,6 +1232,42 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             ["cooldownSeconds"] = Math.Max(0, Math.Ceiling((session.RemoteState?.CooldownSeconds ?? 0) - (DateTime.UtcNow - session.CreatedUtc).TotalSeconds)),
             ["audioEncoder"] = session.Mode == "remux" ? (session.Probe.AudioCodec ?? string.Empty) : "aac",
             ["hdrTonemap"] = session.Probe.Hdr,
+        };
+        AttachRequestTimings(localDiagnostics, session);
+        return localDiagnostics;
+    }
+
+    private void AttachRequestTimings(System.Text.Json.Nodes.JsonObject diagnostics, HlsSession session)
+    {
+        if (string.IsNullOrEmpty(session.LastRequestId)) return;
+        var timings = GetRequestTimings(session.LastRequestId);
+        if (timings is null) return;
+        diagnostics["request"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["requestId"] = timings.RequestId,
+            ["route"] = timings.Route,
+            ["result"] = timings.Result,
+            ["prepareMs"] = timings.PrepareMs,
+            ["probeMs"] = timings.ProbeMs,
+            ["scheduleWaitMs"] = timings.ScheduleWaitMs,
+            ["createMs"] = timings.CreateMs,
+            ["readyMs"] = timings.ReadyMs,
+            ["totalMs"] = timings.TotalMs,
+            ["budgetMs"] = timings.BudgetMs,
+            ["controllerMs"] = timings.ControllerMs,
+            ["checkMs"] = timings.CheckMs,
+            ["detectMs"] = timings.DetectMs,
+            ["sourceMs"] = timings.SourceMs,
+            ["pollCount"] = timings.PollCount,
+            ["pollWaitMs"] = timings.PollWaitMs,
+            ["firstPollMs"] = timings.FirstPollMs,
+            ["workerCreateMs"] = timings.WorkerCreateMs,
+            ["workerSourceProbeMs"] = timings.WorkerSourceProbeMs,
+            ["workerCapsMs"] = timings.WorkerCapsMs,
+            ["workerSpawnMs"] = timings.WorkerSpawnMs,
+            ["workerFirstPlaylistMs"] = timings.WorkerFirstPlaylistMs,
+            ["workerFirstSegmentMs"] = timings.WorkerFirstSegmentMs,
+            ["workerFirstSegmentBytes"] = timings.WorkerFirstSegmentBytes,
         };
     }
 
@@ -799,10 +1311,12 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         };
         obj["attempts"] = DiagnosticAttempts(state.Attempts);
         obj["progress"] = DiagnosticFields(state.Progress, ["frame", "speed", "readyMs", "firstFrameMs", "out_time_us", "errorClass"]);
+        obj["timings"] = DiagnosticFields(state.Timings, ["validateMs", "capsMs", "planMs", "sourceProbeMs", "createMs",
+            "ffmpegSpawnMs", "firstFrameMs", "firstPlaylistMs", "firstSegmentMs", "firstSegmentBytes", "attemptMs", "elapsedMs"]);
         return obj;
     }
 
-    private HlsSessionResponse BuildResponse(HlsSession session, string? resourceTicket)
+    private HlsSessionResponse BuildResponse(HlsSession session, string? resourceTicket, HlsPhaseTimings? timings = null)
     {
         var ticketSuffix = string.IsNullOrWhiteSpace(resourceTicket)
             ? string.Empty
@@ -832,7 +1346,15 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             AudioCodec: session.Probe.AudioCodec,
             StartOffset: session.StartOffset,
             Ready: true,
-            Message: message);
+            Message: message,
+            RequestId: timings?.RequestId ?? string.Empty,
+            Route: timings?.Route ?? (session.IsRemote ? "remote" : "local"),
+            Timings: timings is null ? null : new HlsTimingSummary(
+                timings.PrepareMs, timings.ProbeMs, timings.ScheduleWaitMs, timings.CreateMs, timings.ReadyMs,
+                timings.TotalMs, timings.BudgetMs, timings.ControllerMs, timings.CheckMs, timings.DetectMs,
+                timings.SourceMs, timings.PollCount, timings.PollWaitMs, timings.FirstPollMs,
+                timings.WorkerCreateMs, timings.WorkerSourceProbeMs, timings.WorkerCapsMs, timings.WorkerSpawnMs,
+                timings.WorkerFirstPlaylistMs, timings.WorkerFirstSegmentMs, timings.WorkerFirstSegmentBytes));
     }
 
     // ---------- 远程转码 Worker 接入（实时 HLS） ----------
@@ -874,7 +1396,9 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         bool allowTranscode,
         MediaProbeInfo probe,
         int? audioIndex,
-        CancellationToken ct)
+        CancellationToken ct,
+        HlsRequestTrace trace,
+        StartFlight flight)
     {
         RemoteHlsState? last = null;
         string? remoteId = null;
@@ -883,8 +1407,13 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         var accepted = false;
         try
         {
+            var sourceStartedMs = trace.ElapsedMs;
             var source = await CreateRemoteSourceAsync(physicalPath, RemoteTicketTtlSeconds, ct);
+            trace.SourceMs = Math.Max(0, trace.ElapsedMs - sourceStartedMs);
             if (source is null) { reason = "source_unavailable"; return (null, reason, last); }
+
+            var remainingBeforeCreate = trace.Remaining;
+            if (remainingBeforeCreate <= MinStageBudget) { reason = "budget_exhausted"; return (null, reason, last); }
 
             var preset = PresetForMode(mode, profile);
             var bodyObj = new System.Text.Json.Nodes.JsonObject
@@ -892,7 +1421,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 ["source_url"] = source.SourceUrl,
                 ["preset"] = preset,
                 ["start"] = safeStart,
-                ["segment_seconds"] = 4,
+                ["segment_seconds"] = 2,
                 ["allow_remux"] = allowRemux,
                 ["allow_transcode"] = allowTranscode,
                 ["prefer_hw"] = true,
@@ -900,14 +1429,19 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             if (audioIndex is int ai) bodyObj["audio_index"] = ai;
 
             using var createReq = CreateWorkerRequest(HttpMethod.Post, "/v1/hls/sessions", bodyObj.ToJsonString());
+            var createCap = RemoteCreateCap < trace.Remaining ? RemoteCreateCap : trace.Remaining;
             using var createCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            createCts.CancelAfter(TimeSpan.FromSeconds(10));
+            createCts.CancelAfter(createCap <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(200) : createCap);
+            var createWatch = Stopwatch.StartNew();
             using var createResp = await _remoteHttp.SendAsync(createReq, HttpCompletionOption.ResponseContentRead, createCts.Token);
             if (!createResp.IsSuccessStatusCode) { reason = (int)createResp.StatusCode == 415 ? "hdr_filters_missing" : "create_http_error"; return (null, reason, last); }
             var createJson = await createResp.Content.ReadAsStringAsync(createCts.Token);
+            flight.CreateMs = createWatch.ElapsedMilliseconds;
+            trace.WorkerCreateMs = flight.CreateMs;
             var created = ParseHlsSession(createJson);
             if (created is null || string.IsNullOrWhiteSpace(created.Value.Id)) { reason = "create_invalid"; return (null, reason, last); }
             last = created;
+            ApplyWorkerTimings(trace, created.Value);
             remoteId = created.Value.Id;
             if (string.Equals(created.Value.State, "failed", StringComparison.OrdinalIgnoreCase))
             {
@@ -915,14 +1449,21 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 return (null, reason, last);
             }
 
+            var readyCap = RemoteReadyCap < trace.Remaining ? RemoteReadyCap : trace.Remaining;
+            if (readyCap <= TimeSpan.Zero)
+            {
+                reason = "budget_exhausted";
+                return (null, reason, last);
+            }
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            budget.CancelAfter(TimeSpan.FromSeconds(26));
+            budget.CancelAfter(readyCap);
             reason = "poll_error";
             while (true)
             {
                 if (string.Equals(created.Value.State, "ready", StringComparison.OrdinalIgnoreCase))
                 {
                     accepted = true;
+                    flight.ReadyMs = timer.ElapsedMilliseconds;
                     return (new HlsSession
                     {
                         Id = sessionId,
@@ -946,9 +1487,11 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                     return (null, reason, last);
                 }
 
-                if (budget.IsCancellationRequested) { reason = "ready_timeout"; break; }
+                if (budget.IsCancellationRequested) { reason = ct.IsCancellationRequested ? "cancelled" : "ready_timeout"; break; }
+                var delayStartedMs = Stopwatch.GetTimestamp();
                 try { await Task.Delay(250, budget.Token); }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { reason = "ready_timeout"; break; }
+                var pollStartedMs = Stopwatch.GetTimestamp();
                 using var pollReq = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}");
                 using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                 pollCts.CancelAfter(TimeSpan.FromSeconds(8));
@@ -962,8 +1505,13 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 using var pollResp = response;
                 if (!pollResp.IsSuccessStatusCode) break;
                 var pollJson = await pollResp.Content.ReadAsStringAsync(pollCts.Token);
+                trace.PollCount++;
+                var pollElapsedMs = (long)Stopwatch.GetElapsedTime(pollStartedMs).TotalMilliseconds;
+                trace.PollWaitMs += (long)Stopwatch.GetElapsedTime(delayStartedMs).TotalMilliseconds + pollElapsedMs;
+                if (trace.PollCount == 1) trace.FirstPollMs = pollElapsedMs;
                 var polled = ParseHlsSession(pollJson);
                 if (polled is null) break;
+                ApplyWorkerTimings(trace, polled.Value);
                 last = created = polled;
             }
 
@@ -989,7 +1537,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             if (!accepted)
             {
                 if (remoteId is not null) TryDeleteRemoteSession(remoteId);
-                _logger.LogInformation("Remote HLS {Reason} after {ElapsedMs} ms", reason, timer.ElapsedMilliseconds);
+                _logger.LogInformation("Remote HLS request {RequestId} {Reason} after {ElapsedMs} ms", trace.RequestId, reason, timer.ElapsedMilliseconds);
             }
         }
     }
@@ -1006,7 +1554,24 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         string FallbackReason = "",
         string FormatRoute = "",
         JsonElement Attempts = default,
-        JsonElement Progress = default);
+        JsonElement Progress = default,
+        JsonElement Timings = default);
+
+    private static void ApplyWorkerTimings(HlsRequestTrace trace, RemoteHlsState state)
+    {
+        if (state.Timings.ValueKind != JsonValueKind.Object) return;
+        trace.WorkerCreateMs = ReadLong(state.Timings, "createMs", trace.WorkerCreateMs);
+        trace.WorkerSourceProbeMs = ReadLong(state.Timings, "sourceProbeMs", trace.WorkerSourceProbeMs);
+        trace.WorkerCapsMs = ReadLong(state.Timings, "capsMs", trace.WorkerCapsMs);
+        trace.WorkerSpawnMs = ReadLong(state.Timings, "ffmpegSpawnMs", trace.WorkerSpawnMs);
+        trace.WorkerFirstPlaylistMs = ReadLong(state.Timings, "firstPlaylistMs", trace.WorkerFirstPlaylistMs);
+        trace.WorkerFirstSegmentMs = ReadLong(state.Timings, "firstSegmentMs", trace.WorkerFirstSegmentMs);
+        trace.WorkerFirstSegmentBytes = ReadLong(state.Timings, "firstSegmentBytes", trace.WorkerFirstSegmentBytes);
+    }
+
+    private static long ReadLong(JsonElement obj, string key, long fallback)
+        => obj.TryGetProperty(key, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var value)
+            ? value : fallback;
 
     private static RemoteHlsState? ParseHlsSession(string json)
     {
@@ -1036,8 +1601,9 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 ? rtEl.GetString() ?? string.Empty : string.Empty;
             var attemptsEl = sessionEl.TryGetProperty("attempts", out var atEl) ? atEl.Clone() : default;
             var progressEl = sessionEl.TryGetProperty("progress", out var prEl) ? prEl.Clone() : default;
+            var timingsEl = sessionEl.TryGetProperty("timings", out var tmEl) ? tmEl.Clone() : default;
             return new RemoteHlsState(id, state, encoder, decoder, audioEncoder, paused, cooldown, hdrTonemap,
-                fallbackReason, formatRoute, attemptsEl, progressEl);
+                fallbackReason, formatRoute, attemptsEl, progressEl, timingsEl);
         }
         catch
         {
@@ -1045,13 +1611,13 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         }
     }
 
-    private async Task<bool> IsRemoteSessionReadyAsync(string remoteId, CancellationToken ct)
+    private async Task<bool> IsRemoteSessionReadyAsync(string remoteId, CancellationToken ct, TimeSpan cap)
     {
         try
         {
             using var req = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}");
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(4));
+            cts.CancelAfter(cap <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(200) : cap);
             using var resp = await _remoteHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token);
             if (!resp.IsSuccessStatusCode) return false;
             var json = await resp.Content.ReadAsStringAsync(cts.Token);
@@ -1306,9 +1872,9 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         }
     }
 
-    private static async Task<bool> WaitForFirstSegmentAsync(HlsSession session, string playlistPath, CancellationToken ct)
+    private static async Task<bool> WaitForFirstSegmentAsync(HlsSession session, string playlistPath, CancellationToken ct, TimeSpan cap)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(25);
+        var deadline = DateTime.UtcNow.Add(cap > TimeSpan.Zero ? cap : TimeSpan.Zero);
         while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
         {
             if (HasPlayableSegment(playlistPath)) return true;
@@ -1335,11 +1901,12 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         }
     }
 
-    private async Task<MediaProbeInfo> ProbeAsync(string ffprobePath, string sourcePath, string sourceKey, CancellationToken ct)
+    private async Task<MediaProbeInfo> ProbeAsync(string ffprobePath, string sourcePath, string sourceKey, CancellationToken ct, TimeSpan cap)
     {
         if (_probeCache.TryGetValue(sourceKey, out var cached)) return cached;
         var empty = new MediaProbeInfo(0, 0, 0, string.Empty, string.Empty);
         if (string.IsNullOrWhiteSpace(ffprobePath)) return empty;
+        if (cap <= TimeSpan.Zero) return empty;
 
         var psi = new ProcessStartInfo
         {
@@ -1362,7 +1929,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         {
             if (!proc.Start()) return empty;
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+            timeoutCts.CancelAfter(cap);
             var json = await proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
             await proc.WaitForExitAsync(timeoutCts.Token);
             if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(json)) return empty;
@@ -1420,20 +1987,6 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         {
             TryKillProcess(proc);
             return empty;
-        }
-    }
-
-    private void EnsureConcurrencyLimit(string incomingId)
-    {
-        var active = _sessions.Values
-            .Where(s => !s.Exited && s.Id != incomingId)
-            .OrderBy(s => s.LastAccessTicks)
-            .ToList();
-        while (active.Count >= MaxConcurrentSessions)
-        {
-            var victim = active[0];
-            active.RemoveAt(0);
-            StopSession(victim.Id, deleteDir: false);
         }
     }
 
@@ -1538,6 +2091,5 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
         _reaperTimer.Dispose();
         StopAllSessions();
         _remoteHttp.Dispose();
-        _startGate.Dispose();
     }
 }

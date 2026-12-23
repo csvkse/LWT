@@ -663,12 +663,30 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         [FromQuery] bool allowTranscode = true,
         [FromQuery] int? audioIndex = null)
     {
+        // 匿名计时从进入控制器即开始，早于路径校验/探测/锁等待，且不依赖会话 ID。
+        var trace = HlsRequestTrace.Start();
         var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
-        if (failure is not null) return failure;
+        if (failure is not null)
+        {
+            var failureStatusCode = failure is IStatusCodeHttpResult statusResult && statusResult.StatusCode is int code
+                ? code
+                : StatusCodes.Status400BadRequest;
+            var failureResult = failure is IValueHttpResult valueResult ? valueResult.Value as MessageResponse : null;
+            HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>()
+                .RecordRejectedRequest(trace, $"prepare_{failureStatusCode}");
+            HttpContext.Response.Headers["X-LWT-Hls-Request-Id"] = trace.RequestId;
+            return Results.Json(new MessageResponse(failureResult?.message ?? "HLS 会话创建失败"), statusCode: failureStatusCode);
+        }
 
         var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
         var (response, error, statusCode) = await hls.StartOrReuseSessionAsync(
-            normalized, start, profile, replace, ExtractResourceTicket(), HttpContext.RequestAborted, allowRemux, allowTranscode, audioIndex);
+            normalized, start, profile, replace, ExtractResourceTicket(), HttpContext.RequestAborted, allowRemux, allowTranscode, audioIndex, trace);
+        HttpContext.Response.Headers["X-LWT-Hls-Request-Id"] = trace.RequestId;
+        if (hls.GetRequestTimings(trace.RequestId) is { } timings)
+        {
+            HttpContext.Response.Headers["X-LWT-Hls-Timings"] =
+                $"prepare={timings.PrepareMs};probe={timings.ProbeMs};schedule={timings.ScheduleWaitMs};create={timings.CreateMs};ready={timings.ReadyMs};total={timings.TotalMs}";
+        }
         if (response is null)
         {
             return Results.Json(new MessageResponse(error ?? "HLS 会话创建失败"), statusCode: statusCode);

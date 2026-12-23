@@ -275,3 +275,149 @@ test('HLS-08: 挂载失败与自动播放被拦截不误报成功，失败后可
   assert.equal(video.src, '/raw/b.mp4', '挂载失败应恢复原画直连');
   assert.ok(Date.now() - before < 2000, '失败恢复必须快速完成');
 });
+
+test('HLS-09: playing 先于 play promise 完成时保持可播，取消等待播放恢复原画', async () => {
+  let resolvePlay;
+  const stopped = [];
+  const client = await loadHlsClient(undefined, (_, options) => {
+    if (options.method === 'DELETE') { stopped.push(options.params.session); return Promise.resolve({ ok: true }); }
+    return Promise.resolve({ ok: true, data: { sessionId: 's-play', playlistUrl: '/p.m3u8', duration: 100 } });
+  });
+  const video = {
+    canPlayType: () => 'probably', load() {}, pause() {}, currentTime: 0, src: '',
+    play: () => new Promise((resolve) => { resolvePlay = resolve; }),
+  };
+  let originalPlayingCalls = 0;
+  const player = {
+    videoRef: ref(video), progressElRef: ref(null), duration: ref(100), displayTime: ref(12), playing: ref(true),
+    mediaFailed: ref(false), errorMessage: ref(''), unsupported: ref(false), forceAttempt: ref(false),
+    resetPlaybackClock: (t) => { player._clock = t; }, skipNextRestore: () => {},
+    onPlaying: () => { originalPlayingCalls += 1; },
+  };
+  const hls = client.useVideoHls({ props: { filePath: '/a.mp4', mediaUrl: '/raw/a.mp4' }, player });
+  const settle = async () => { for (let i = 0; i < 10; i += 1) { await new Promise((r) => setTimeout(r, 0)); await nextTick(); } };
+  const running = hls.enterHlsMode(null);
+  await settle();
+  assert.equal(hls.hlsPhase.value, 'waiting-play');
+  hls.onPlaying();
+  assert.equal(hls.hlsPhase.value, 'playable', 'playing 事件应先确认可播');
+  assert.equal(originalPlayingCalls, 1, '原播放器 onPlaying 仍须被调用');
+  resolvePlay();
+  await running;
+  assert.equal(hls.hlsPhase.value, 'playable', 'play promise 完成后不得回写 waiting-play');
+  assert.equal(hls.hlsActive.value, true);
+
+  // 取消等待播放：清理会话并恢复原画与起始位置
+  resolvePlay = null;
+  const originVideo = video;
+  const cancelRun = hls.enterHlsMode(30);
+  await settle();
+  assert.equal(hls.hlsPhase.value, 'waiting-play');
+  hls.cancelHlsRequest();
+  await nextTick();
+  assert.equal(hls.hlsPhase.value, 'canceled');
+  assert.equal(hls.hlsActive.value, false);
+  assert.equal(hls.hlsSessionId.value, '');
+  assert.equal(originVideo.src, '/raw/a.mp4', '取消挂载/等待播放后恢复原画');
+  assert.equal(player._clock, 30, '恢复原画时回到取消前播放位置');
+  assert.ok(stopped.includes('s-play'), '取消时停止已创建会话');
+  if (resolvePlay) resolvePlay();
+  await cancelRun;
+  assert.equal(hls.hlsPhase.value, 'canceled', '取消后晚到 play 不得污染状态');
+});
+
+test('HLS-10: 原画请求失败不回跳，播放拒绝与失败区分，超时/取消状态映射', async () => {
+  let httpMode = 'fail';
+  const client = await loadHlsClient(undefined, (_, options) => {
+    if (options.method === 'DELETE') return Promise.resolve({ ok: true });
+    if (httpMode === 'timeout') return Promise.resolve({ ok: false, status: 504, data: null, message: '流畅模式准备超时，请稍后重试' });
+    if (httpMode === 'abort') return Promise.resolve({ aborted: true });
+    if (httpMode === '499') return Promise.resolve({ ok: false, status: 499, message: '已取消' });
+    if (httpMode === 'fail') return Promise.resolve({ ok: false, status: 500, data: null, message: '源不可用' });
+    return Promise.resolve({ ok: true, data: { sessionId: 's-ok', playlistUrl: '/p.m3u8', duration: 100 } });
+  });
+  let loadCalls = 0, playImpl = () => Promise.reject(new Error('NotAllowedError'));
+  const video = { canPlayType: () => 'probably', load() { loadCalls += 1; }, pause() {}, currentTime: 0, src: '/raw/original.mp4', play: () => playImpl() };
+  const player = {
+    videoRef: ref(video), progressElRef: ref(null), duration: ref(100), displayTime: ref(12), playing: ref(true),
+    mediaFailed: ref(false), errorMessage: ref(''), unsupported: ref(false), forceAttempt: ref(false),
+    resetPlaybackClock: () => {}, skipNextRestore: () => {},
+  };
+  const hls = client.useVideoHls({ props: { filePath: '/a.mp4', mediaUrl: '/raw/original.mp4' }, player });
+  await hls.enterHlsMode(null);
+  assert.equal(hls.hlsPhase.value, 'failed');
+  assert.equal(hls.hlsFailed.value, true);
+  assert.equal(video.src, '/raw/original.mp4', '原画请求失败不得改写原画源');
+  assert.equal(loadCalls, 0, '原画请求失败不得触发原画重载回跳');
+
+  httpMode = 'timeout';
+  await hls.enterHlsMode(null);
+  assert.equal(hls.hlsPhase.value, 'failed');
+  assert.match(hls.hlsError.value, /超时/, '504 必须映射为超时失败');
+  assert.equal(loadCalls, 0);
+
+  httpMode = 'abort';
+  await hls.enterHlsMode(null);
+  assert.equal(hls.hlsPhase.value, 'canceled', '外部取消必须映射为 canceled');
+  assert.equal(hls.hlsFailed.value, false);
+
+  httpMode = '499';
+  await hls.enterHlsMode(null);
+  assert.equal(hls.hlsPhase.value, 'canceled', '服务端 499 必须映射为 canceled');
+
+  httpMode = 'ok';
+  playImpl = () => Promise.reject(new Error('media error'));
+  await hls.enterHlsMode(null);
+  assert.equal(hls.hlsPhase.value, 'failed', '非自动播放拦截的 play 拒绝属于失败');
+  assert.equal(hls.hlsFailed.value, true);
+  assert.equal(hls.hlsActive.value, false);
+  await nextTick();
+  assert.equal(video.src, '/raw/original.mp4', '播放失败后恢复原画');
+
+  playImpl = () => Promise.reject(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }));
+  await hls.enterHlsMode(null);
+  assert.equal(hls.hlsPhase.value, 'waiting-user', '自动播放被拦截保持等待用户播放');
+  assert.equal(hls.hlsFailed.value, false);
+});
+
+test('HLS-11: 过期挂载不污染新源，旧失败恢复不覆盖新一代源', async () => {
+  const pending = [];
+  const client = await loadHlsClient(undefined, (_, options) => {
+    if (options.method === 'DELETE') return Promise.resolve({ ok: true });
+    return new Promise((resolve) => pending.push({ path: options.params.path, resolve }));
+  });
+  const video = { canPlayType: () => 'probably', load() {}, pause() {}, currentTime: 0, src: '/raw/old.mp4', play: () => Promise.resolve() };
+  const player = {
+    videoRef: ref(video), progressElRef: ref(null), duration: ref(100), displayTime: ref(5), playing: ref(true),
+    mediaFailed: ref(false), errorMessage: ref(''), unsupported: ref(false), forceAttempt: ref(false),
+    resetPlaybackClock: () => {}, skipNextRestore: () => {},
+  };
+  const props = { filePath: '/old.mp4', mediaUrl: '/raw/old.mp4' };
+  const hls = client.useVideoHls({ props, player });
+  const oldRun = hls.enterHlsMode(3);
+  const newRun = hls.enterHlsMode(10);
+  assert.equal(pending.length, 2);
+  // 旧代先返回：不得挂载到当前播放器或改写新源
+  pending[0].resolve({ ok: true, data: { sessionId: 'old', playlistUrl: '/old.m3u8', duration: 100 } });
+  await oldRun;
+  assert.equal(video.src, '/raw/old.mp4');
+  assert.equal(hls.hlsSessionId.value, '');
+  pending[1].resolve({ ok: false, status: 500, data: null, message: '失败' });
+  await newRun;
+  await nextTick();
+  assert.equal(video.src, '/raw/old.mp4', '新代请求失败且未挂载时不应改写原画源');
+
+  // 失败后立即开始新代，旧 nextTick 恢复不得污染新代
+  const failSource = await loadHlsClient({ Hls: class { static isSupported() { return false; } static Events = {} }, MediaSource: { isTypeSupported: () => false } }, async (_, options) => {
+    if (options.method === 'DELETE') return { ok: true };
+    return { ok: true, data: { sessionId: 'bad', playlistUrl: '/bad.m3u8', duration: 100 } };
+  });
+  video.src = ''; video.canPlayType = () => '';
+  const hls2 = failSource.useVideoHls({ props: { filePath: '/c.mp4', mediaUrl: '/raw/c.mp4' }, player });
+  const failed = hls2.enterHlsMode(0);
+  await failed;
+  video.src = '/raw/new-source.mp4';
+  hls2.enterHlsMode(20);
+  await nextTick();
+  assert.equal(video.src, '/raw/new-source.mp4', '过期失败恢复不得回写旧源');
+});
