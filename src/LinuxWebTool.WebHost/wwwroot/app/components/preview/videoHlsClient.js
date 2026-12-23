@@ -133,7 +133,7 @@ export async function attachHlsSource(videoEl, playlistUrl, { onFatalError, isSt
     lowLatencyMode: false, enableWorker: true, backBufferLength: 30,
     maxBufferLength: 30, maxMaxBufferLength: 60, maxBufferSize: 40 * 1000 * 1000,
     // The growing EVENT playlist starts at the requested file offset, not the live edge.
-    startPosition: 0, liveSyncDurationCount: 3, liveMaxLatencyDurationCount: Infinity,
+    startPosition: 0, startFragPrefetch: true, liveSyncDurationCount: 3, liveMaxLatencyDurationCount: Infinity,
     manifestLoadingMaxRetry: 4, fragLoadingMaxRetry: 4, fragLoadingTimeOut: 20000,
   });
 

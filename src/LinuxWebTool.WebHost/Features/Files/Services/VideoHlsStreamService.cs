@@ -1494,10 +1494,13 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
 
                 if (budget.IsCancellationRequested) { reason = ct.IsCancellationRequested ? "cancelled" : "ready_timeout"; break; }
                 var delayStartedMs = Stopwatch.GetTimestamp();
-                try { await Task.Delay(250, budget.Token); }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { reason = "ready_timeout"; break; }
+                if (trace.PollCount > 0)
+                {
+                    try { await Task.Delay(150, budget.Token); }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested) { reason = "ready_timeout"; break; }
+                }
                 var pollStartedMs = Stopwatch.GetTimestamp();
-                using var pollReq = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}");
+                using var pollReq = CreateWorkerRequest(HttpMethod.Get, $"/v1/hls/sessions/{remoteId}?wait_ready=1&timeout_ms=6000");
                 using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                 pollCts.CancelAfter(TimeSpan.FromSeconds(8));
                 HttpResponseMessage response;

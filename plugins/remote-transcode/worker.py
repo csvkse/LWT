@@ -30,7 +30,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 PROTOCOL_VERSION = 1
 MAX_BODY_BYTES = 64 * 1024
@@ -457,6 +457,7 @@ class HlsSession:
         self.paused = False
         self.mux = None
         self.cancelled = threading.Event()
+        self.ready_event = threading.Event()
         self.progress = {}
         self.timings = {}
         self.attempts = []
@@ -839,7 +840,7 @@ class Manager:
             cmd += ["-c:v", hw_decoder]
         if sess.start > 0:
             cmd += ["-ss", ("%.3f" % sess.start)]
-        cmd += ["-i", sess.source_url]
+        cmd += ["-probesize", "512k", "-analyzeduration", "500000", "-i", sess.source_url]
         cmd += ["-map", "0:v:0", "-map", "0:a:%d" % sess.audio_index if sess.audio_index is not None else "0:a:0?"]
         if video_enc == "copy":
             cmd += ["-c:v", "copy"]
@@ -1013,6 +1014,7 @@ class Manager:
                         })
                         if stats.get("firstFrameMs") is not None:
                             sess.timings["firstFrameMs"] = stats.get("firstFrameMs", 0)
+                        sess.ready_event.set()
                         sess.returncode = output.wait()
                         return
                     elapsed = time.monotonic() - now
@@ -1060,6 +1062,7 @@ class Manager:
             _kill_process_group(sess.proc)
             _kill_process_group(sess.mux)
             sess.finished = True
+            sess.ready_event.set()
 
     def _hls_snapshot(self, sess):
         ready = "readyMs" in sess.progress and self._first_segment_ready(sess)
@@ -1096,11 +1099,14 @@ class Manager:
             "expiresInSeconds": self.opts.hls_idle_ttl,
         }
 
-    def get_hls(self, sid, touch=True):
+    def get_hls(self, sid, touch=True, wait_ready=False, timeout_ms=0):
         with self._lock:
             sess = self.sessions.get(sid)
         if not sess:
             raise ApiError(404, "session_not_found", "session not found")
+        if wait_ready and not sess.finished and not sess.ready_event.is_set():
+            wait_sec = max(0.1, min(float(timeout_ms or 6000) / 1000.0, 15.0))
+            sess.ready_event.wait(wait_sec)
         if touch:
             sess.last_access = time.time()
         return self._hls_snapshot(sess)
@@ -1617,7 +1623,13 @@ class Handler(BaseHTTPRequestHandler):
         if mm:
             sid = mm.group(1).lower()
             if method == "GET":
-                return self._send_json(200, {"ok": True, "session": m.get_hls(sid)})
+                qs = parse_qs(urlparse(self.path).query)
+                wait_ready = (qs.get("wait_ready", ["0"])[0] in ("1", "true", "yes"))
+                try:
+                    timeout_ms = int(qs.get("timeout_ms", ["6000"])[0])
+                except (TypeError, ValueError):
+                    timeout_ms = 6000
+                return self._send_json(200, {"ok": True, "session": m.get_hls(sid, wait_ready=wait_ready, timeout_ms=timeout_ms)})
             if method == "DELETE":
                 return self._send_json(200, m.delete_hls(sid))
         mm = re.match(r"^/v1/hls/sessions/([0-9a-fA-F]{1,32})/(playlist\.m3u8|segments/[^/]+)$", path)
@@ -1797,6 +1809,7 @@ def main(argv=None):
         sys.stderr.write("remote-transcode worker: at least one --allow-host is required\n")
         return 2
     server, manager = build_server(opts)
+    threading.Thread(target=manager.caps.get, name="caps-warmup", daemon=True).start()
     sys.stderr.write("remote-transcode worker listening on %s:%d (protocol v%d)\n" % (opts.host, opts.port, PROTOCOL_VERSION))
     try:
         server.serve_forever(poll_interval=0.2)
