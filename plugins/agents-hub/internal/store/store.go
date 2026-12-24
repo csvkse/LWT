@@ -39,6 +39,12 @@ type Settings struct {
 	// ProviderTargets overrides where a provider is rendered, per agent id.
 	// Empty means "derive from the agent's own home / config directory".
 	ProviderTargets map[string]string `json:"providerTargets,omitempty"`
+	// AitoolEndpoint pins the AITool ServiceHost endpoint used by managed CLI
+	// calls and runtime operations. Loopback values are managed locally; any
+	// other value is external mode (probe only, never start/stop/upgrade).
+	AitoolEndpoint string `json:"aitoolEndpoint,omitempty"`
+	// AitoolWorkspaceRoot is the allow-listed root for managed aitoolcli runs.
+	AitoolWorkspaceRoot string `json:"aitoolWorkspaceRoot,omitempty"`
 }
 
 // ProviderProfile is the non-secret half of a model endpoint.
@@ -198,6 +204,12 @@ func (s *Store) normalize(cfg *Settings, defaultRoot string) {
 	}
 	if cfg.ProviderTargets == nil {
 		cfg.ProviderTargets = map[string]string{}
+	}
+	if cfg.AitoolWorkspaceRoot == "" {
+		cfg.AitoolWorkspaceRoot = "/data/lwt/works"
+	}
+	if cfg.AitoolEndpoint == "" {
+		cfg.AitoolEndpoint = "http://127.0.0.1:5000/"
 	}
 }
 

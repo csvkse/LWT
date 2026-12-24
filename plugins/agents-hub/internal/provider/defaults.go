@@ -59,6 +59,7 @@ func init() {
 	registerDefaultsAdapter(codexDefaultsAdapter{})
 	registerDefaultsAdapter(opencodeDefaultsAdapter{})
 	registerDefaultsAdapter(dshDefaultsAdapter{})
+	registerDefaultsAdapter(aitoolCliDefaultsAdapter{})
 	registerDefaultsAdapter(agyDefaultsAdapter{})
 	registerDefaultsAdapter(uiAssistantDefaultsAdapter{})
 }
@@ -1357,6 +1358,36 @@ func (dshDefaultsAdapter) Read(_ string, _ TargetSet) (map[string]any, error) {
 
 func (dshDefaultsAdapter) Apply(_ string, _ TargetSet, _ map[string]any) ([]string, error) {
 	return nil, fmt.Errorf("dsh 暂不支持写入默认值：权限模式由单次会话参数 --permission-mode 控制")
+}
+
+// ---------- aitoolcli (pointer-only config) ----------
+
+type aitoolCliDefaultsAdapter struct{}
+
+func (aitoolCliDefaultsAdapter) AgentID() string { return AgentAitoolCLI }
+
+func (aitoolCliDefaultsAdapter) Summary() string {
+	return "AITool CLI 的 context.json 仅保存端点与默认模型指针，模型凭据由 ServiceHost 或环境变量持有"
+}
+
+func (aitoolCliDefaultsAdapter) Schema() []DefaultFieldSchema { return []DefaultFieldSchema{} }
+
+func (aitoolCliDefaultsAdapter) TargetPaths(home string, targets TargetSet) []string {
+	if path := strings.TrimSpace(targets[AgentAitoolCLI]); path != "" {
+		return []string{path}
+	}
+	if volume := strings.TrimSpace(os.Getenv("LWT_VOLUME_AITOOLCLI")); volume != "" {
+		return []string{filepath.Join(volume, "home", ".aitool", "context.json")}
+	}
+	return []string{filepath.Join(home, ".aitool", "context.json")}
+}
+
+func (aitoolCliDefaultsAdapter) Read(_ string, _ TargetSet) (map[string]any, error) {
+	return map[string]any{}, nil
+}
+
+func (aitoolCliDefaultsAdapter) Apply(_ string, _ TargetSet, _ map[string]any) ([]string, error) {
+	return nil, fmt.Errorf("aitoolcli 默认值通过 Provider 渲染管理，请使用 Provider 配置")
 }
 
 // ---------- agy ----------

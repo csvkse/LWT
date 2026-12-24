@@ -391,7 +391,7 @@ func (s *Server) handleProviderPreview(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, "SECRETS_READ_FAILED", err.Error())
 				return
 			}
-			rendered, err := renderAll(s.resolveTargets(), profile, keys[profile.ID])
+			rendered, err := s.renderAll(s.resolveTargets(), profile, keys[profile.ID])
 			if err != nil {
 				writeErr(w, http.StatusConflict, "RENDER_FAILED", err.Error())
 				return
@@ -421,7 +421,7 @@ func (s *Server) handleProviderPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "SECRETS_READ_FAILED", err.Error())
 		return
 	}
-	rendered, err := renderAll(s.resolveTargets(), profile, keys[profile.ID])
+	rendered, err := s.renderAll(s.resolveTargets(), profile, keys[profile.ID])
 	if err != nil {
 		writeErr(w, http.StatusConflict, "RENDER_FAILED", err.Error())
 		return
@@ -802,7 +802,7 @@ func (s *Server) applyProviderLocked(ctx context.Context, cfg store.Settings, id
 	}
 	if !official || agent == provider.AgentAgy {
 		for _, path := range mainPaths {
-			content, err := provider.Render(agent, toProviderProfile(profile), keys[id], mainOriginals[path])
+			content, err := s.renderProvider(agent, profile, keys[id], mainOriginals[path])
 			if err != nil {
 				return nil, rollback(err)
 			}
@@ -1301,8 +1301,47 @@ func toProviderProfile(p store.ProviderProfile) provider.Profile {
 	}
 }
 
+// renderProvider renders one provider profile for an agent. For aitoolcli the
+// non-secret context.json must carry the Hub-managed loopback endpoint and the
+// data-root instance id that the real ServiceHost handshake reports, otherwise
+// the CLI would point at the default port or a stale instance.
+func (s *Server) renderProvider(agent string, profile store.ProviderProfile, apiKey string, existing []byte) ([]byte, error) {
+	content, err := provider.Render(agent, toProviderProfile(profile), apiKey, existing)
+	if err != nil || agent != provider.AgentAitoolCLI {
+		return content, err
+	}
+	return s.applyAitoolContextPointers(content)
+}
+
+func (s *Server) applyAitoolContextPointers(content []byte) ([]byte, error) {
+	root := map[string]any{}
+	if err := json.Unmarshal(content, &root); err != nil || root == nil {
+		return content, nil
+	}
+	endpoint := resolveAitoolEndpoint(s.Settings())
+	_, instance := computeAitoolIdentity(s.aitoolRuntime().dataRoot)
+	if current, ok := root["endpoint"].(string); ok && strings.TrimSpace(current) != "" {
+		root["endpoint"] = endpoint
+	}
+	if profiles, ok := root["profiles"].(map[string]any); ok {
+		for _, raw := range profiles {
+			entry, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			entry["endpoint"] = endpoint
+			entry["instanceId"] = instance
+		}
+	}
+	out, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return content, nil
+	}
+	return append(out, '\n'), nil
+}
+
 // renderAll produces the preview payload for every targeted agent.
-func renderAll(targets provider.TargetSet, profile store.ProviderProfile, apiKey string) ([]map[string]any, error) {
+func (s *Server) renderAll(targets provider.TargetSet, profile store.ProviderProfile, apiKey string) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(profile.Agents))
 	for _, agent := range profile.Agents {
 		_, path, err := provider.ReadTarget(targets, agent)
@@ -1310,7 +1349,7 @@ func renderAll(targets provider.TargetSet, profile store.ProviderProfile, apiKey
 			return nil, err
 		}
 		// Never include existing file content, which can hold unrelated credentials.
-		content, err := provider.Render(agent, toProviderProfile(profile), apiKey, nil)
+		content, err := s.renderProvider(agent, profile, apiKey, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1367,6 +1406,7 @@ func (s *Server) resolveTargets() provider.TargetSet {
 			targets[provider.AgentDsh] = filepath.Join(dshVolume, "config.json")
 		}
 	}
+	targets[provider.AgentAitoolCLI] = s.aitoolRuntime().contextConfigPath()
 
 	for agent, path := range cfg.ProviderTargets {
 		if strings.TrimSpace(path) != "" {
@@ -1395,6 +1435,9 @@ func homeTarget(agent, home string) string {
 func (s *Server) agentMirrorTargets(agent string) []string {
 	if override := strings.TrimSpace(s.Settings().ProviderTargets[agent]); override != "" {
 		return []string{override}
+	}
+	if agent == provider.AgentAitoolCLI {
+		return []string{s.resolveTargets()[provider.AgentAitoolCLI]}
 	}
 	home := agentHomeDir()
 	if home == "" {
@@ -1658,7 +1701,7 @@ func (s *Server) ReconcileActiveProviderMirrors() ProviderReconcileSummary {
 	}
 
 	recoveryDirty := false
-	for _, agent := range []string{provider.AgentClaude, provider.AgentCodex, provider.AgentOpencode, provider.AgentCmdc, provider.AgentAgy, provider.AgentDsh} {
+	for _, agent := range []string{provider.AgentClaude, provider.AgentCodex, provider.AgentOpencode, provider.AgentCmdc, provider.AgentAgy, provider.AgentDsh, provider.AgentAitoolCLI} {
 		activeID := strings.TrimSpace(cfg.ActiveByAgent[agent])
 		if activeID == "" {
 			continue
@@ -1747,7 +1790,7 @@ func (s *Server) ReconcileActiveProviderMirrors() ProviderReconcileSummary {
 					summary.Warnings = append(summary.Warnings, warns...)
 				}
 			}
-			merged, renderErr := provider.Render(agent, toProviderProfile(profile), apiKey, existing)
+			merged, renderErr := s.renderProvider(agent, profile, apiKey, existing)
 			if renderErr != nil {
 				summary.Errors = append(summary.Errors, path+": "+renderErr.Error())
 				continue
@@ -1768,6 +1811,8 @@ func (s *Server) ReconcileActiveProviderMirrors() ProviderReconcileSummary {
 				aligned, alignErr = provider.AgySettingsAligned(existing, merged, toProviderProfile(profile))
 			case provider.AgentDsh:
 				aligned, alignErr = provider.DshConfigAligned(existing, merged)
+			case provider.AgentAitoolCLI:
+				aligned, alignErr = provider.AitoolConfigAligned(existing, merged, profile.ID)
 			}
 			if alignErr != nil {
 				summary.Errors = append(summary.Errors, path+": "+alignErr.Error())

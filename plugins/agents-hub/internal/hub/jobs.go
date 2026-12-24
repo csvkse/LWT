@@ -134,6 +134,9 @@ func (r *jobRegistry) start(kind string, fn func(ctx context.Context, report fun
 		case errors.Is(ctx.Err(), context.Canceled):
 			current.State = JobCancelled
 			current.Message = "cancelled"
+			if result != nil {
+				current.Result = result
+			}
 		case err != nil:
 			current.State = JobFailed
 			current.Error = err.Error()

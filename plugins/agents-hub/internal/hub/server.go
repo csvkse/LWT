@@ -80,6 +80,10 @@ type Server struct {
 	accountProbes *accountProbeState
 	accountQuotas *accountQuotaState
 	loginPTYs     *loginPTYManager
+
+	// aitool manages the versioned AITool full-runtime tree and shared host.
+	aitoolMu sync.Mutex
+	aitool   *aitoolRuntime
 }
 
 // New builds a server and loads settings.
@@ -98,11 +102,37 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	cleanupStaleAccountStaging(st.Dir(), accountStagingMaxAge)
-	return &Server{cfg: cfg, store: st, settings: settings, jobs: newJobRegistry(), plans: newPlanCache(), gitPlans: newGitPlanCache()}, nil
+	srv := &Server{cfg: cfg, store: st, settings: settings, jobs: newJobRegistry(), plans: newPlanCache(), gitPlans: newGitPlanCache()}
+	volRoot := filepath.Join(filepath.Dir(cfg.VolumeDir), "aitoolcli")
+	if strings.TrimSpace(os.Getenv("LWT_VOLUME_AITOOLCLI")) != "" {
+		volRoot = strings.TrimSpace(os.Getenv("LWT_VOLUME_AITOOLCLI"))
+	}
+	srv.aitool = newAitoolRuntime(volRoot, settings.AitoolWorkspaceRoot)
+	srv.aitool.stateDir = cfg.VolumeDir
+	return srv, nil
+}
+
+// aitoolRuntime returns the initialized AITool runtime, lazily creating one
+// for Server values built directly in tests.
+func (s *Server) aitoolRuntime() *aitoolRuntime {
+	s.aitoolMu.Lock()
+	defer s.aitoolMu.Unlock()
+	if s.aitool == nil {
+		volRoot := strings.TrimSpace(os.Getenv("LWT_VOLUME_AITOOLCLI"))
+		if volRoot == "" {
+			volRoot = filepath.Join(os.TempDir(), "agents-hub-aitoolcli")
+		}
+		s.aitool = newAitoolRuntime(volRoot, "/data/lwt/works")
+		s.aitool.stateDir = s.cfg.VolumeDir
+	}
+	return s.aitool
 }
 
 // Close releases resources.
 func (s *Server) Close() error {
+	if s.aitool != nil {
+		s.aitool.stopOwnedHost(s.Settings())
+	}
 	s.closeAllLoginPTYs()
 	if s.reconcileStop != nil {
 		select {
@@ -160,6 +190,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agents/{id}/install", s.auth(s.handleAgentInstall))
 	mux.HandleFunc("POST /agents/{id}/update", s.auth(s.handleAgentUpdate))
 	mux.HandleFunc("POST /agents/{id}/uninstall", s.auth(s.handleAgentUninstall))
+	mux.HandleFunc("GET /agents/aitoolcli/runtime", s.auth(s.handleAitoolRuntimeStatus))
+	mux.HandleFunc("POST /agents/aitoolcli/runtime/ensure", s.auth(s.handleAitoolRuntimeEnsure))
+	mux.HandleFunc("POST /agents/aitoolcli/run", s.auth(s.handleAitoolRun))
+	mux.HandleFunc("POST /agents/aitoolcli/restore-backup", s.auth(s.handleAitoolRestoreBackup))
+	mux.HandleFunc("GET /agents/aitoolcli/service/providers", s.auth(s.handleAitoolProviders))
+	mux.HandleFunc("POST /agents/aitoolcli/service/providers/sync", s.auth(s.handleAitoolProvidersSync))
+	mux.HandleFunc("POST /agents/aitoolcli/service/providers/probe", s.auth(s.handleAitoolProviderProbe))
 
 	mux.HandleFunc("GET /providers", s.auth(s.handleProviders))
 	mux.HandleFunc("POST /providers/reconcile", s.auth(s.handleProvidersReconcile))
@@ -326,11 +363,13 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 
 // ConfigPatch carries partial updates so a UI can save one field at a time.
 type ConfigPatch struct {
-	Root           *string           `json:"root"`
-	Targets        map[string]string `json:"targets"`
-	PromptSources  map[string]string `json:"promptSources"`
-	PromptMaster   *string           `json:"promptMaster"`
-	CloudcliVolume *string           `json:"cloudcliVolume"`
+	Root                *string           `json:"root"`
+	Targets             map[string]string `json:"targets"`
+	PromptSources       map[string]string `json:"promptSources"`
+	PromptMaster        *string           `json:"promptMaster"`
+	CloudcliVolume      *string           `json:"cloudcliVolume"`
+	AitoolEndpoint      *string           `json:"aitoolEndpoint"`
+	AitoolWorkspaceRoot *string           `json:"aitoolWorkspaceRoot"`
 	// ProviderTargets overrides where provider profiles are rendered, per agent.
 	ProviderTargets map[string]string `json:"providerTargets"`
 	AllowWrites     *bool             `json:"allowWrites"`
@@ -385,6 +424,30 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if patch.ProviderTargets != nil {
 		next.ProviderTargets = patch.ProviderTargets
+	}
+	if patch.AitoolEndpoint != nil {
+		value := strings.TrimSpace(*patch.AitoolEndpoint)
+		if value == "" {
+			value = aitoolDefaultEndpoint
+		}
+		if _, err := endpointHostPort(value); err != nil {
+			s.mu.Unlock()
+			writeErr(w, http.StatusBadRequest, "BAD_AITOOL_ENDPOINT", "aitoolEndpoint must be an http(s) URL")
+			return
+		}
+		next.AitoolEndpoint = value
+	}
+	if patch.AitoolWorkspaceRoot != nil {
+		value := strings.TrimSpace(*patch.AitoolWorkspaceRoot)
+		if value != "" && !filepath.IsAbs(value) {
+			s.mu.Unlock()
+			writeErr(w, http.StatusBadRequest, "BAD_AITOOL_WORKSPACE_ROOT", "aitoolWorkspaceRoot must be an absolute path")
+			return
+		}
+		if value == "" {
+			value = "/data/lwt/works"
+		}
+		next.AitoolWorkspaceRoot = value
 	}
 	if patch.AllowWrites != nil {
 		next.AllowWrites = *patch.AllowWrites

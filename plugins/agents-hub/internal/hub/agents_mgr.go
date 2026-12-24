@@ -83,7 +83,7 @@ var agentCatalog = []AgentDefinition{
 		ID: "opencode", Name: "OpenCode", Bin: "opencode",
 		PackageManager: "npm", PackageName: "opencode-ai",
 		ConfigPath: "~/.config/opencode/opencode.json", Description: "OpenCode CLI", Manageable: true,
-	},	{
+	}, {
 		ID: "cmdc", Name: "Command Code", Bin: "cmdc",
 		PackageManager: "npm", PackageName: "@command-code/cli",
 		ConfigPath: "~/.commandcode/providers.json", Description: "Command Code CLI", Manageable: true,
@@ -92,7 +92,7 @@ var agentCatalog = []AgentDefinition{
 		ID: "gemini", Name: "Gemini CLI", Bin: "gemini",
 		PackageManager: "npm", PackageName: "@google/gemini-cli",
 		ConfigPath: "~/.gemini/settings.json", Description: "Google Gemini CLI", Manageable: true,
-	},	{
+	}, {
 		ID: "qwen", Name: "Qwen Code", Bin: "qwen",
 		PackageManager: "npm", PackageName: "@qwen-code/qwen-code",
 		ConfigPath: "~/.qwen/settings.json", Description: "Qwen Code CLI", Manageable: true,
@@ -110,12 +110,18 @@ var agentCatalog = []AgentDefinition{
 	{
 		ID: "agy", Name: "Antigravity CLI (agy)", Bin: "agy",
 		PackageManager: "script", PackageName: "https://antigravity.google/cli/install.sh",
-		ConfigPath: "~/.gemini/antigravity-cli/settings.json",
+		ConfigPath:  "~/.gemini/antigravity-cli/settings.json",
 		Description: "Google Antigravity CLI（支持 Google OAuth / Gemini API Key）", Manageable: true,
 	},
 	{
+		ID: "aitoolcli", Name: "AITool CLI (aitoolcli)", Bin: "aitoolcli",
+		PackageManager: "archive", PackageName: "aitoolcli-linux-<rid>.tar.gz",
+		ConfigPath:  "~/.aitool/context.json",
+		Description: "AITool Native AOT 无头客户端与完整运行时（ServiceHost + 插件 + Web 静态资源）", Manageable: true,
+	},
+	{
 		ID: "ui-assistant", Name: "前端 UI 通用助手", Kind: agentKindPlugin,
-		ConfigPath: "plugin:ui-assistant",
+		ConfigPath:  "plugin:ui-assistant",
 		Description: "由 ui-assistant 插件托管的模型与 MCP 目标（不可安装/卸载）", Manageable: false,
 	},
 }
@@ -184,22 +190,41 @@ func (s *Server) resolveCloudcliVolume(cfg store.Settings) string {
 func (s *Server) detectAgents(cfg store.Settings) []AgentStatus {
 	home := agentHomeDir()
 	cloudcliVol := s.resolveCloudcliVolume(cfg)
+	aitoolVol := s.resolveAitoolcliVolume(cfg)
 	out := make([]AgentStatus, len(agentCatalog))
 	var wg sync.WaitGroup
 	for i, def := range agentCatalog {
 		wg.Add(1)
 		go func(idx int, def AgentDefinition) {
 			defer wg.Done()
-			out[idx] = s.probeAgentStatus(def, home, cloudcliVol)
+			out[idx] = s.probeAgentStatusWithRuntime(def, home, cloudcliVol, aitoolVol)
 		}(i, def)
 	}
 	wg.Wait()
 	return out
 }
 
-// probeAgentStatus resolves one catalog entry against PATH, the agy per-home
-// binaries, or the CloudCLI volume. versionOf is bounded by probeTimeout.
+func (s *Server) resolveAitoolcliVolume(cfg store.Settings) string {
+	if env := strings.TrimSpace(os.Getenv("LWT_VOLUME_AITOOLCLI")); env != "" {
+		return env
+	}
+	if !s.aitoolInitialized() {
+		return ""
+	}
+	vol := filepath.Dir(filepath.Dir(s.aitoolRuntime().root))
+	if info, err := os.Stat(vol); err == nil && info.IsDir() {
+		return vol
+	}
+	return ""
+}
+
 func (s *Server) probeAgentStatus(def AgentDefinition, home, cloudcliVol string) AgentStatus {
+	return s.probeAgentStatusWithRuntime(def, home, cloudcliVol, "")
+}
+
+// probeAgentStatusWithRuntime resolves one catalog entry against PATH, the agy
+// per-home binaries, the AITool runtime volume, or the CloudCLI volume.
+func (s *Server) probeAgentStatusWithRuntime(def AgentDefinition, home, cloudcliVol, aitoolVol string) AgentStatus {
 	status := AgentStatus{
 		ID:             def.ID,
 		Name:           def.Name,
@@ -213,6 +238,9 @@ func (s *Server) probeAgentStatus(def AgentDefinition, home, cloudcliVol string)
 	}
 	if status.Kind == agentKindPlugin {
 		return s.probePluginAgentStatus(status)
+	}
+	if def.ID == "aitoolcli" {
+		return s.probeAitoolCliStatus(status, aitoolVol)
 	}
 	if path, err := exec.LookPath(def.Bin); err == nil {
 		version, _ := versionOfWithin(path, probeTimeout)
@@ -386,9 +414,30 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, actio
 		writeErr(w, http.StatusBadRequest, "AGENT_NOT_MANAGEABLE", fmt.Sprintf("agent %s is managed by its plugin and cannot be %sed", def.ID, action))
 		return
 	}
+	var opts *aitoolInstallRequest
+	if def.PackageManager == "archive" {
+		var req aitoolInstallRequest
+		if err := decodeBody(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		if action != "uninstall" {
+			if !req.Confirm {
+				writeErr(w, http.StatusBadRequest, "CONFIRM_REQUIRED", "set confirm=true to install or update "+def.ID)
+				return
+			}
+		} else if !req.Confirm {
+			writeErr(w, http.StatusBadRequest, "CONFIRM_REQUIRED", "set confirm=true to uninstall "+def.ID)
+			return
+		}
+		opts = &req
+	}
 	kind := "agent-" + action
 	job := s.jobs.start(kind, func(ctx context.Context, report func(int, string)) (any, error) {
 		defer s.invalidateAgentsCache()
+		if opts != nil {
+			ctx = context.WithValue(ctx, aitoolInstallRequestKey{}, opts)
+		}
 		return s.runAgentAction(ctx, def, action, report)
 	})
 	writeJSON(w, http.StatusAccepted, map[string]any{
@@ -399,6 +448,9 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, actio
 func (s *Server) runAgentAction(ctx context.Context, def AgentDefinition, action string, report func(int, string)) (any, error) {
 	if !def.Manageable || def.PackageName == "" {
 		return nil, fmt.Errorf("agent %s does not support automated %s", def.ID, action)
+	}
+	if def.PackageManager == "archive" {
+		return s.runAitoolCliArchiveAction(ctx, def, action, report)
 	}
 
 	var cmdName string

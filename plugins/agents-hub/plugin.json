@@ -64,7 +64,8 @@
       "dsh",
       "paseo",
       "orca",
-      "web-vscode"
+      "web-vscode",
+      "aitoolcli"
     ]
   },
   "supervision": {
@@ -176,5 +177,10 @@
     "network:listen",
     "filesystem:read",
     "filesystem:write"
-  ]
+  ],
+  "security": {
+    "allowedCallers": [
+      "aitoolcli-web"
+    ]
+  }
 }

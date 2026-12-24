@@ -15,6 +15,7 @@
 package provider
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,11 @@ const (
 	// a separate secrets.json next to it.
 	AgentDsh = "dsh"
 	AgentAgy = "agy"
+	// AgentAitoolCLI is the AITool Native AOT CLI installed as a full runtime
+	// package by Agents Hub. Its config file only carries non-secret endpoint and
+	// default-model pointers; model credentials stay in the AITool ServiceHost or
+	// environment variables.
+	AgentAitoolCLI = "aitoolcli"
 	// AgentUIAssistant is the LWT ui-assistant plugin. Its model and MCP
 	// configuration is owned by the plugin and reached through the host
 	// interop gateway instead of a local config file.
@@ -111,13 +117,18 @@ func DefaultTargets(home string) TargetSet {
 	if volume := strings.TrimSpace(os.Getenv("LWT_VOLUME_DSH")); volume != "" {
 		dsh = filepath.Join(volume, "config.json")
 	}
+	aitool := filepath.Join(home, ".aitool", "context.json")
+	if volume := strings.TrimSpace(os.Getenv("LWT_VOLUME_AITOOLCLI")); volume != "" {
+		aitool = filepath.Join(volume, "home", ".aitool", "context.json")
+	}
 	return TargetSet{
-		AgentClaude:   filepath.Join(home, ".claude", "settings.json"),
-		AgentCodex:    filepath.Join(home, ".codex", "config.toml"),
-		AgentOpencode: filepath.Join(home, ".config", "opencode", "opencode.json"),
-		AgentCmdc:     filepath.Join(home, ".commandcode", "providers.json"),
-		AgentDsh:      dsh,
-		AgentAgy:      filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"),
+		AgentClaude:    filepath.Join(home, ".claude", "settings.json"),
+		AgentCodex:     filepath.Join(home, ".codex", "config.toml"),
+		AgentOpencode:  filepath.Join(home, ".config", "opencode", "opencode.json"),
+		AgentCmdc:      filepath.Join(home, ".commandcode", "providers.json"),
+		AgentDsh:       dsh,
+		AgentAgy:       filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"),
+		AgentAitoolCLI: aitool,
 	}
 }
 
@@ -234,7 +245,21 @@ func Normalize(p Profile) (Profile, error) {
 			return p, fmt.Errorf("ui-assistant contextWindow must be between 4096 and 2000000")
 		}
 	}
-	if len(agents) == 1 && agents[0] != AgentCmdc && (p.Kind == "openai-responses" || p.KeyEnv != "") {
+	if len(agents) == 1 && agents[0] == AgentAitoolCLI {
+		if p.Type != "custom" {
+			return p, fmt.Errorf("aitoolcli only supports custom profiles")
+		}
+		if p.Kind != "openai" {
+			return p, fmt.Errorf("aitoolcli only supports the openai protocol family")
+		}
+		if p.SmallModel != "" {
+			return p, fmt.Errorf("aitoolcli does not accept smallModel")
+		}
+		if p.ContextWindow != 0 && (p.ContextWindow < 4096 || p.ContextWindow > 2000000) {
+			return p, fmt.Errorf("aitoolcli contextWindow must be between 4096 and 2000000")
+		}
+	}
+	if len(agents) == 1 && agents[0] != AgentCmdc && agents[0] != AgentAitoolCLI && (p.Kind == "openai-responses" || p.KeyEnv != "") {
 		return p, fmt.Errorf("this protocol or key reference requires cmdc")
 	}
 	p.Agents = agents
@@ -263,6 +288,8 @@ func Render(agent string, profile Profile, apiKey string, existing []byte) ([]by
 		return renderCmdc(profile, apiKey, existing)
 	case AgentAgy:
 		return renderAgy(profile, apiKey, existing)
+	case AgentAitoolCLI:
+		return renderAitoolCli(profile, apiKey, existing)
 	default:
 		return nil, fmt.Errorf("unsupported agent %q", agent)
 	}
@@ -679,6 +706,32 @@ func DshConfigAligned(existing, desired []byte) (bool, error) {
 	return true, nil
 }
 
+// AitoolConfigAligned reports whether existing AITool context.json carries the
+// activeProfile, defaultModel and managed profile entry rendered into desired.
+func AitoolConfigAligned(existing, desired []byte, profileID string) (bool, error) {
+	if len(strings.TrimSpace(string(existing))) == 0 {
+		return false, nil
+	}
+	curRoot, _, err := parseJSONObject(existing, false)
+	if err != nil {
+		return false, fmt.Errorf("existing AITool context.json is not valid JSON: %w", err)
+	}
+	wantRoot, _, err := parseJSONObject(desired, false)
+	if err != nil {
+		return false, fmt.Errorf("rendered AITool context.json is not valid JSON: %w", err)
+	}
+	for _, key := range []string{"activeProfile", "defaultModel"} {
+		if fmt.Sprint(curRoot[key]) != fmt.Sprint(wantRoot[key]) {
+			return false, nil
+		}
+	}
+	curProfiles, _ := curRoot["profiles"].(map[string]any)
+	wantProfiles, _ := wantRoot["profiles"].(map[string]any)
+	curRaw, _ := json.Marshal(curProfiles[profileID])
+	wantRaw, _ := json.Marshal(wantProfiles[profileID])
+	return string(curRaw) == string(wantRaw), nil
+}
+
 // CmdcEntryAligned reports whether existing cmdc providers.json already carries
 // the exact provider.<profileID> entry rendered into desired.
 func CmdcEntryAligned(existing, desired []byte, profileID string) (bool, error) {
@@ -1021,7 +1074,7 @@ func normalizeAgyBaseURL(raw string) string {
 // unrelated fields) can still be updated safely when its format is merge-safe.
 func IsMergeSafeConfig(agent, path string) bool {
 	switch agent {
-	case AgentClaude, AgentAgy, AgentOpencode, AgentCmdc, AgentDsh:
+	case AgentClaude, AgentAgy, AgentOpencode, AgentCmdc, AgentDsh, AgentAitoolCLI:
 		switch strings.ToLower(filepath.Ext(path)) {
 		case ".json", ".jsonc":
 			return true
@@ -1167,6 +1220,10 @@ func RevertManaged(agent string, p Profile, original, current []byte) ([]byte, e
 		for _, key := range []string{"deepseekBaseUrl", "defaultModel", "modelProtocol"} {
 			restoreJSONKey(currentRoot, origRoot, key)
 		}
+	case AgentAitoolCLI:
+		restoreJSONKey(currentRoot, origRoot, "activeProfile")
+		restoreJSONKey(currentRoot, origRoot, "defaultModel")
+		restoreJSONProviderEntry(currentRoot, origRoot, "profiles", p.ID)
 	default:
 		return original, nil
 	}
@@ -1231,6 +1288,76 @@ func restoreJSONProviderEntry(dst, src map[string]any, key, id string) {
 func toAnySlice(value any) []any {
 	items, _ := value.([]any)
 	return items
+}
+
+// renderAitoolCli writes the non-secret AITool CLI context document. The AITool
+// CliHost rejects any secret field in this file, so only endpoint/default
+// pointers are stored; model endpoints and keys remain in ServiceHost or env.
+func renderAitoolCli(p Profile, _ string, existing []byte) ([]byte, error) {
+	root := map[string]any{}
+	if len(existing) > 0 {
+		trimmed := strings.TrimSpace(string(existing))
+		if trimmed != "" {
+			if err := json.Unmarshal([]byte(trimmed), &root); err != nil || root == nil {
+				return nil, fmt.Errorf("existing AITool context.json must be a JSON object")
+			}
+		}
+	}
+	root["schemaVersion"] = 1
+	profiles, _ := root["profiles"].(map[string]any)
+	if profiles == nil {
+		profiles = map[string]any{}
+	}
+	endpoint := "http://127.0.0.1:5000/"
+	if current, ok := root["endpoint"].(string); ok && strings.TrimSpace(current) != "" {
+		endpoint = strings.TrimSpace(current)
+	}
+	entry, _ := profiles[p.ID].(map[string]any)
+	if entry == nil {
+		entry = map[string]any{}
+	}
+	if existingEndpoint, ok := entry["endpoint"].(string); ok && strings.TrimSpace(existingEndpoint) != "" {
+		endpoint = strings.TrimSpace(existingEndpoint)
+	}
+	// tokenEnvVar is the ServiceHost bearer token variable, never the model
+	// provider key env from the Agents Hub profile.
+	tokenEnv := "AITOOL_API_TOKEN"
+	if existingToken, ok := entry["tokenEnvVar"].(string); ok && strings.TrimSpace(existingToken) != "" {
+		tokenEnv = strings.TrimSpace(existingToken)
+	}
+	entry["endpoint"] = endpoint
+	if existingInstance, ok := entry["instanceId"].(string); ok && strings.TrimSpace(existingInstance) != "" {
+		entry["instanceId"] = strings.TrimSpace(existingInstance)
+	} else if instance := aitoolInstanceIDFromEnv(); instance != "" {
+		entry["instanceId"] = instance
+	}
+	entry["tokenEnvVar"] = tokenEnv
+	// Explicitly drop any accidental secret fields from the managed profile.
+	delete(entry, "apiKey")
+	delete(entry, "token")
+	delete(entry, "password")
+	delete(entry, "secret")
+	profiles[p.ID] = entry
+	root["profiles"] = profiles
+	root["activeProfile"] = p.ID
+	root["defaultModel"] = p.ID + "/" + p.Model
+	if mode, _ := root["defaultExecutionMode"].(string); strings.TrimSpace(mode) == "" {
+		root["defaultExecutionMode"] = "readonly"
+	}
+	if approval, _ := root["approvalPolicy"].(string); strings.TrimSpace(approval) == "" {
+		root["approvalPolicy"] = "Default"
+	}
+	return marshalIndent(root)
+}
+
+func aitoolInstanceIDFromEnv() string {
+	volume := strings.TrimSpace(os.Getenv("LWT_VOLUME_AITOOLCLI"))
+	if volume == "" {
+		return ""
+	}
+	dataRoot := filepath.Clean(filepath.Join(volume, "home"))
+	sum := sha256.Sum256([]byte(filepath.ToSlash(dataRoot)))
+	return "aitool-" + fmt.Sprintf("%x", sum)[:16]
 }
 
 func renderAgy(p Profile, apiKey string, existing []byte) ([]byte, error) {

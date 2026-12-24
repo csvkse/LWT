@@ -676,6 +676,17 @@
       .account-quota-row { grid-template-columns: 1fr; }
       .account-quota-reset { text-align: left; }
     }
+
+    /* AITool CLI runtime & model panel */
+    .aitool-panel { display: flex; flex-direction: column; gap: 10px; background: #0a1222; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+    .aitool-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .aitool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .aitool-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .aitool-msg { font-size: 11.5px; line-height: 1.45; }
+    .aitool-msg.err { color: var(--rose); }
+    .aitool-msg.ok { color: var(--emerald); }
+    .aitool-offline { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+    @media (max-width: 767px) { .aitool-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -782,6 +793,43 @@
               <div class="help" id="adv-file-msg"></div>
             </div>
           </details>
+
+          <!-- AITool CLI 运行时状态与 ServiceHost 模型发现/同步 -->
+          <div id="aitool-panel-wrap" class="aitool-panel" style="display:none;">
+            <div class="aitool-head">
+              <strong style="font-size:13px;color:var(--cyan);">AITool CLI 运行时与模型</strong>
+              <div class="actions">
+                <button id="btn-aitool-status" class="sm">↻ 刷新状态</button>
+                <button id="btn-aitool-ensure" class="sm success">▶ 确保 ServiceHost</button>
+              </div>
+            </div>
+            <div id="aitool-state" class="help mono">尚未加载</div>
+            <div class="aitool-head">
+              <span class="help">ServiceHost 模型配置（来源：<code class="mono">GET /api/providers</code>，仅显示非敏感字段）</span>
+              <button id="btn-aitool-profiles" class="sm">↻ 发现模型</button>
+            </div>
+            <div id="aitool-profiles" class="help">未加载</div>
+            <div class="aitool-grid">
+              <div class="field">
+                <label for="aitool-profile">本地 Provider</label>
+                <select id="aitool-profile"></select>
+              </div>
+              <div class="field">
+                <label for="aitool-model">默认模型（modelId）</label>
+                <input id="aitool-model" type="text" placeholder="例如 gpt-4o" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="aitool-models">可选模型列表（逗号分隔，留空沿用 ServiceHost 现有模型目录）</label>
+              <input id="aitool-models" type="text" placeholder="模型 A,模型 B" />
+            </div>
+            <div class="actions">
+              <button id="btn-aitool-probe" class="sm">🔍 探测模型目录</button>
+              <button id="btn-aitool-sync" class="primary sm">⇧ 同步配置到 ServiceHost</button>
+            </div>
+            <div id="aitool-msg" class="aitool-msg"></div>
+            <div id="aitool-probe-result" class="help mono" style="display:none;"></div>
+          </div>
 
           <!-- 折叠的新增/编辑表单 -->
           <div id="provider-form-wrap" style="display:none;background:#0a1222;border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
@@ -1229,6 +1277,7 @@ const AGENT_LABELS = {
   cmdc: 'Command Code (cmdc)',
   dsh: 'DSH',
   agy: 'Antigravity CLI (agy)',
+  aitoolcli: 'AITool CLI (aitoolcli)',
   'ui-assistant': '前端 UI 通用助手',
 };
 const PLUGIN_AGENTS = new Set(['ui-assistant']);
@@ -1293,6 +1342,18 @@ const state = {
     switchPreview: null,
     switchBusy: false,
     switchError: '',
+  },
+  // AITool CLI 运行时与模型面板
+  aitool: {
+    runtime: null,
+    profiles: [],
+    loading: false,
+    busy: false,
+    error: '',
+    probe: null,
+    syncResult: null,
+    selectedProfile: '',
+    selectedModel: '',
   },
   // MCP 管理
   mcp: {
@@ -1701,6 +1762,10 @@ function renderAgentNav() {
       closeProviderForm();
       renderAgentNav();
       renderProviderList();
+      if (state.selectedAgent === AITOOL_AGENT_ID) {
+        loadAitoolRuntime();
+        loadAitoolServiceProfiles();
+      }
       loadAgentDefaults(state.selectedAgent);
       const advBox = $('agent-advanced-config');
       if (advBox && advBox.open) loadAgentConfigFile(state.selectedAgent);
@@ -1811,6 +1876,7 @@ function renderProviderList() {
   const isPlugin = PLUGIN_AGENTS.has(agent);
   renderAgentSubLoginGuide(agent);
   renderAccounts();
+  renderAitoolPanel();
   const advBox = $('agent-advanced-config');
   if (advBox) {
     advBox.hidden = isPlugin;
@@ -3452,6 +3518,240 @@ $('account-drawer')?.addEventListener('click', (e) => { if (e.target === $('acco
 $('account-switch-close')?.addEventListener('click', closeAccountSwitchModal);
 $('account-switch-modal')?.addEventListener('click', (e) => { if (e.target === $('account-switch-modal')) closeAccountSwitchModal(); });
 
+
+// ---------- AITool CLI runtime & ServiceHost model panel ----------
+const AITOOL_AGENT_ID = 'aitoolcli';
+
+function aitoolModelsText(profile) {
+  const models = Array.isArray(profile?.models) ? profile.models : [];
+  return models.map((m) => (typeof m === 'string' ? m : (m && m.id) || '')).filter(Boolean);
+}
+
+function aitoolRuntimeSummary(rt) {
+  if (!rt) return '尚未加载运行时状态';
+  const svc = rt.service || {};
+  const parts = [];
+  parts.push(rt.installed ? `已安装 ${rt.version || '未知版本'}` : '未安装');
+  if (Array.isArray(rt.versions) && rt.versions.length) parts.push(`可用版本：${rt.versions.join(', ')}`);
+  if (svc.external) parts.push('外接模式');
+  else if (svc.running) parts.push(`ServiceHost ${svc.healthy ? '健康' : '异常'}`);
+  else parts.push('ServiceHost 未运行');
+  if (svc.version) parts.push(`服务版本 ${svc.version}`);
+  if (svc.endpoint || rt.endpoint) parts.push(`端点 ${svc.endpoint || rt.endpoint}`);
+  if (rt.error) parts.push(`错误：${rt.error}`);
+  if (svc.readinessError) parts.push(`就绪错误：${svc.readinessError}`);
+  if (svc.error && !svc.readinessError) parts.push(`服务错误：${svc.error}`);
+  return parts.join(' · ');
+}
+
+function renderAitoolPanel() {
+  const wrap = $('aitool-panel-wrap');
+  if (!wrap) return;
+  const isAitool = state.selectedAgent === AITOOL_AGENT_ID;
+  wrap.style.display = isAitool ? 'flex' : 'none';
+  if (!isAitool) return;
+  const rt = state.aitool.runtime;
+  const stateEl = $('aitool-state');
+  if (stateEl) stateEl.textContent = state.aitool.loading ? '加载中...' : aitoolRuntimeSummary(rt);
+
+  const box = $('aitool-profiles');
+  if (box) {
+    if (state.aitool.loading) {
+      box.textContent = '加载 ServiceHost 模型配置中...';
+    } else if (state.aitool.error) {
+      box.innerHTML = `<span style="color:var(--rose);">${esc(state.aitool.error)}</span>`;
+    } else if (!state.aitool.profiles.length) {
+      box.textContent = 'ServiceHost 暂无模型配置（或尚未连接），可先确保 ServiceHost 后点击「发现模型」。';
+    } else {
+      box.innerHTML = state.aitool.profiles.map((p) => {
+        const models = aitoolModelsText(p);
+        const listed = models.length
+          ? `<div class="help mono">模型：${esc(models.join(', '))}</div>`
+          : `<div class="help">未提供模型目录</div>`;
+        return `<div class="provider-card" data-aitool-profile="${esc(p.id)}" style="margin-bottom:6px;">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <strong>${esc(p.displayName || p.id)}</strong>
+            <span class="tag mono">${esc(p.id)}</span>
+            <span class="tag ${p.hasSecret ? 'ok' : 'warn'}">${p.hasSecret ? '已存密钥' : '无密钥'}</span>
+            <span class="tag ${p.catalogAvailable ? 'info' : ''}">${esc(p.catalogAvailable ? `${p.modelCount || models.length} 个模型` : '目录回退')}</span>
+          </div>
+          <div class="help mono">Base URI: ${esc(p.baseUri || '—')} · 默认模型: ${esc(p.defaultModel || '—')} · 类型: ${esc(p.type || 'openai-compatible')}</div>
+          ${listed}
+        </div>`;
+      }).join('');
+    }
+  }
+
+  const sel = $('aitool-profile');
+  if (sel) {
+    const local = state.providers.filter((p) => Array.isArray(p.agents) && p.agents[0] === AITOOL_AGENT_ID);
+    const options = local.map((p) => `<option value="${esc(p.id)}">${esc(p.label || p.id)} (${esc(p.model || '未设模型')})</option>`).join('');
+    sel.innerHTML = options || '<option value="">暂无本地 AITool Provider，请先新增</option>';
+    if (state.aitool.selectedProfile && local.some((p) => p.id === state.aitool.selectedProfile)) {
+      sel.value = state.aitool.selectedProfile;
+    }
+    if (sel.value && state.aitool.selectedProfile !== sel.value && !state.aitool.selectedModel) {
+      syncAitoolSelectionFromProfile(sel.value);
+    }
+  }
+  const msgEl = $('aitool-msg');
+  if (msgEl) {
+    const err = state.aitool.error ? `错误：${state.aitool.error}` : '';
+    const sync = state.aitool.syncResult
+      ? `已同步到 ServiceHost：默认模型 ${state.aitool.syncResult.defaultModel || ''} · 密钥${state.aitool.syncResult.secretUpdated ? '已更新' : '已复用'}`
+      : '';
+    msgEl.textContent = err || sync;
+    msgEl.className = `aitool-msg ${err ? 'err' : (sync ? 'ok' : '')}`;
+  }
+  const probeEl = $('aitool-probe-result');
+  if (probeEl) {
+    const probe = state.aitool.probe;
+    if (probe) {
+      probeEl.style.display = 'block';
+      const models = aitoolModelsText(probe);
+      const parts = [];
+      parts.push(probe.ok ? '探测成功' : '探测失败');
+      if (probe.message) parts.push(probe.message);
+      if (typeof probe.modelCount === 'number') parts.push(`共 ${probe.modelCount} 个模型`);
+      if (probe.selectedModelListed === false) parts.push('当前默认模型不在目录中');
+      if (models.length) parts.push(models.join(', '));
+      probeEl.textContent = parts.join(' · ');
+    } else {
+      probeEl.style.display = 'none';
+      probeEl.textContent = '';
+    }
+  }
+}
+
+function syncAitoolSelectionFromProfile(profileId) {
+  const local = state.providers.find((p) => p.id === profileId && Array.isArray(p.agents) && p.agents[0] === AITOOL_AGENT_ID);
+  state.aitool.selectedProfile = profileId || '';
+  if (local) {
+    state.aitool.selectedModel = String(local.model || '').trim();
+    const modelInput = $('aitool-model');
+    if (modelInput) modelInput.value = state.aitool.selectedModel;
+  }
+}
+
+async function loadAitoolRuntime(force = false) {
+  if (state.aitool.loading && !force) return;
+  state.aitool.loading = true;
+  state.aitool.error = '';
+  renderAitoolPanel();
+  try {
+    const data = await api('/agents/aitoolcli/runtime');
+    state.aitool.runtime = data?.runtime || null;
+    state.aitool.error = data?.runtime?.error || '';
+  } catch (err) {
+    state.aitool.error = err.message || String(err);
+  } finally {
+    state.aitool.loading = false;
+    renderAitoolPanel();
+  }
+}
+
+async function loadAitoolServiceProfiles() {
+  if (state.selectedAgent !== AITOOL_AGENT_ID) return;
+  state.aitool.loading = true;
+  state.aitool.error = '';
+  renderAitoolPanel();
+  try {
+    const data = await api('/agents/aitoolcli/service/providers');
+    state.aitool.profiles = Array.isArray(data?.items) ? data.items : [];
+  } catch (err) {
+    state.aitool.profiles = [];
+    state.aitool.error = err.message || String(err);
+  } finally {
+    state.aitool.loading = false;
+    renderAitoolPanel();
+  }
+}
+
+async function ensureAitoolService() {
+  if (state.aitool.busy) return;
+  state.aitool.busy = true;
+  state.aitool.error = '';
+  setButtonBusy($('btn-aitool-ensure'), true, '启动中...');
+  try {
+    const data = await api('/agents/aitoolcli/runtime/ensure', { method: 'POST', body: { confirm: true } });
+    state.aitool.runtime = { ...(state.aitool.runtime || {}), service: data?.service || data?.runtime || {} };
+    toast('ServiceHost 已就绪', 'ok');
+    await loadAitoolRuntime(true);
+    await loadAitoolServiceProfiles();
+  } catch (err) {
+    state.aitool.error = err.message || String(err);
+    toast(`ServiceHost 启动失败：${state.aitool.error}`, 'err');
+    renderAitoolPanel();
+  } finally {
+    state.aitool.busy = false;
+    setButtonBusy($('btn-aitool-ensure'), false);
+  }
+}
+
+async function probeAitoolModel(profileId) {
+  if (!profileId) { toast('请选择要探测的 Provider', 'err'); return null; }
+  state.aitool.busy = true;
+  setButtonBusy($('btn-aitool-probe'), true, '探测中...');
+  try {
+    const data = await api('/agents/aitoolcli/service/providers/probe', { method: 'POST', body: { profileId } });
+    state.aitool.probe = data;
+    toast(data?.ok ? '模型目录探测完成' : `模型目录探测失败：${data?.message || ''}`, data?.ok ? 'ok' : 'err');
+    renderAitoolPanel();
+    return data;
+  } catch (err) {
+    state.aitool.probe = { ok: false, message: err.message || String(err), profileId };
+    toast(`模型探测失败：${state.aitool.probe.message}`, 'err');
+    renderAitoolPanel();
+    return null;
+  } finally {
+    state.aitool.busy = false;
+    setButtonBusy($('btn-aitool-probe'), false);
+  }
+}
+
+async function syncAitoolProvider() {
+  if (state.aitool.busy) return;
+  const profileId = ($('aitool-profile')?.value || '').trim();
+  if (!profileId) { toast('请先选择一个本地 AITool Provider', 'err'); return; }
+  const model = ($('aitool-model')?.value || '').trim();
+  const models = ($('aitool-models')?.value || '').split(',').map((v) => v.trim()).filter(Boolean);
+  if (!model) { toast('请填写默认模型 modelId', 'err'); return; }
+  state.aitool.busy = true;
+  state.aitool.error = '';
+  setButtonBusy($('btn-aitool-sync'), true, '同步中...');
+  renderAitoolPanel();
+  try {
+    const body = { profileId, model, confirm: true };
+    if (models.length) body.models = models;
+    const data = await api('/agents/aitoolcli/service/providers/sync', { method: 'POST', body });
+    state.aitool.syncResult = data;
+    toast('已同步到 ServiceHost', 'ok');
+    await loadAitoolServiceProfiles();
+  } catch (err) {
+    state.aitool.error = err.message || String(err);
+    toast(`同步失败：${state.aitool.error}`, 'err');
+  } finally {
+    state.aitool.busy = false;
+    setButtonBusy($('btn-aitool-sync'), false);
+    renderAitoolPanel();
+  }
+}
+
+$('btn-aitool-status')?.addEventListener('click', () => loadAitoolRuntime(true));
+$('btn-aitool-ensure')?.addEventListener('click', ensureAitoolService);
+$('btn-aitool-profiles')?.addEventListener('click', loadAitoolServiceProfiles);
+$('btn-aitool-probe')?.addEventListener('click', () => probeAitoolModel(($('aitool-profile')?.value || '').trim()));
+$('btn-aitool-sync')?.addEventListener('click', syncAitoolProvider);
+$('aitool-profile')?.addEventListener('change', (e) => {
+  state.aitool.probe = null;
+  state.aitool.syncResult = null;
+  syncAitoolSelectionFromProfile(e.target.value);
+  renderAitoolPanel();
+});
+$('aitool-model')?.addEventListener('input', (e) => {
+  state.aitool.selectedModel = (e.target.value || '').trim();
+});
+
 // ---------- Render: Agent Management ----------
 function renderAgentsCatalog() {
   const box = $('agent-cards');
@@ -3472,6 +3772,10 @@ function renderAgentsCatalog() {
         </div>
         <span class="tag ${a.installed ? 'ok' : ''}" style="flex-shrink:0;white-space:nowrap;">${a.installed ? '已安装' : '未安装'}</span>
       </div>
+      ${a.packageManager === 'archive' ? `<div class="aitool-offline" data-archive-for="${esc(a.id)}">
+        <div class="field"><label for="archive-version-${esc(a.id)}">安装版本（留空=最新 Release）</label><input id="archive-version-${esc(a.id)}" type="text" placeholder="例如 0.2.0" /></div>
+        <div class="field"><label for="archive-path-${esc(a.id)}">离线包路径（可选，同目录放 SHA256SUMS / .sig）</label><input id="archive-path-${esc(a.id)}" type="text" placeholder="留空则从 Release 下载" /></div>
+      </div>` : ''}
       <div class="agent-meta">
         <div class="agent-meta-row"><span class="agent-meta-k">版本</span><span class="agent-meta-v">${esc(a.version || '—')}</span></div>
         <div class="agent-meta-row"><span class="agent-meta-k">包名</span><span class="agent-meta-v">${isPlugin ? '由插件托管' : `${esc(a.packageManager)} · ${esc(a.packageName || '—')}`}</span></div>
@@ -3499,8 +3803,13 @@ function renderAgentsCatalog() {
 
 async function runAgentJob(id, action) {
   if (action === 'uninstall' && !confirm(`确定卸载 Agent [${id}] 吗？`)) return;
+  const body = { confirm: true };
+  const versionEl = document.getElementById(`archive-version-${id}`);
+  const archiveEl = document.getElementById(`archive-path-${id}`);
+  if (versionEl && versionEl.value.trim()) body.version = versionEl.value.trim();
+  if (archiveEl && archiveEl.value.trim()) body.archivePath = archiveEl.value.trim();
   try {
-    const res = await api(`/agents/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: {} });
+    const res = await api(`/agents/${encodeURIComponent(id)}/${action}`, { method: 'POST', body });
     toast(`已启动 ${id} ${action} 任务`, 'ok');
     watchAgentJob(res.jobId, `${id} · ${action}`);
   } catch (err) {
@@ -4925,6 +5234,10 @@ async function loadProviders(forceRefresh = false) {
   state.targets = data.targets || {};
   renderAgentNav();
   renderProviderList();
+  if (state.selectedAgent === AITOOL_AGENT_ID) {
+    loadAitoolRuntime(forceRefresh).catch(() => {});
+    loadAitoolServiceProfiles().catch(() => {});
+  }
   loadAccounts(forceRefresh).catch(() => {});
   loadAgentDefaults(state.selectedAgent, forceRefresh);
   state.tabLoadedAt.providers = Date.now();

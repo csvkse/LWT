@@ -775,7 +775,7 @@ func TestDefaultsSupportedAgents(t *testing.T) {
 	want := map[string]bool{
 		AgentCmdc: true, AgentClaude: true, AgentCodex: true,
 		AgentOpencode: true, AgentDsh: true, AgentAgy: true,
-		AgentUIAssistant: true,
+		AgentAitoolCLI: true, AgentUIAssistant: true,
 	}
 	for _, id := range ids {
 		if !want[id] {

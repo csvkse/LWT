@@ -259,7 +259,8 @@ func (s *Server) syncAgentShims(ids ...string) {
 }
 
 // ensureAgentShims republishes wrappers for already-installed npm agents, for
-// example after a CloudCLI upgrade removed its legacy global shims.
+// example after a CloudCLI upgrade removed its legacy global shims, plus the
+// AITool CLI wrapper pinned to the installed runtime version.
 func (s *Server) ensureAgentShims() {
 	home := agentHomeDir()
 	vol := s.resolveCloudcliVolume(s.Settings())
@@ -269,4 +270,83 @@ func (s *Server) ensureAgentShims() {
 		}
 		_, _, _ = publishAgentShim(home, vol, spec)
 	}
+	s.publishAitoolShim()
+}
+
+// aitoolShimPath is the owned ~/.local/bin wrapper for aitoolcli. It resolves
+// the current runtime version at invocation time and pins it for the whole
+// call, exporting the persistent data root and disabling auto-start when the
+// Hub manages the host; it never writes ~/.local/bin from any other plugin.
+func aitoolShimPath(home string) string {
+	return filepath.Join(home, ".local", "bin", "aitoolcli")
+}
+
+func renderAitoolShim(runtimeRoot, dataRoot, homeDir string) string {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	b.WriteString(agentShimMarker + "\n")
+	fmt.Fprintf(&b, "RUNTIME_ROOT=%s\n", shSingleQuote(runtimeRoot))
+	fmt.Fprintf(&b, "DATA_ROOT=%s\n", shSingleQuote(dataRoot))
+	fmt.Fprintf(&b, "VOLUME_HOME=%s\n", shSingleQuote(homeDir))
+	b.WriteString("if [ -z \"$AITOOL_DATA_ROOT\" ]; then export AITOOL_DATA_ROOT=\"$DATA_ROOT\"; fi\n")
+	b.WriteString("if [ -z \"$AITOOL_CLI_NO_AUTO_START\" ]; then export AITOOL_CLI_NO_AUTO_START=1; fi\n")
+	b.WriteString("if [ -z \"$AITOOL_FILE_ROOT\" ]; then export AITOOL_FILE_ROOT=\"$DATA_ROOT\"; fi\n")
+	b.WriteString("if [ -z \"$HOME\" ] || [ ! -f \"$HOME/.aitool/context.json\" ]; then\n")
+	b.WriteString("  if [ -f \"$VOLUME_HOME/.aitool/context.json\" ]; then export HOME=\"$VOLUME_HOME\"; fi\n")
+	b.WriteString("fi\n")
+	b.WriteString("VERSION_DIR=\"$(readlink -f \"$RUNTIME_ROOT/current\" 2>/dev/null || true)\"\n")
+	b.WriteString("if [ -z \"$VERSION_DIR\" ] || [ ! -x \"$VERSION_DIR/aitoolcli\" ]; then\n")
+	b.WriteString("  echo \"aitoolcli runtime is not installed\" >&2\n  exit 127\n")
+	b.WriteString("fi\n")
+	b.WriteString("if [ -z \"$AITOOL_SERVICE_HOST_PATH\" ]; then export AITOOL_SERVICE_HOST_PATH=\"$VERSION_DIR/service/AITool.ServiceHost\"; fi\n")
+	b.WriteString("exec \"$VERSION_DIR/aitoolcli\" \"$@\"\n")
+	return b.String()
+}
+
+func (s *Server) publishAitoolShim() {
+	home := agentHomeDir()
+	if home == "" {
+		return
+	}
+	rt := s.aitoolRuntime()
+	if _, manifest, err := rt.resolveCurrent(); err != nil || manifest == nil {
+		return
+	}
+	dest := aitoolShimPath(home)
+	_ = os.MkdirAll(filepath.Dir(dest), 0o755)
+	if info, err := os.Lstat(dest); err == nil {
+		if info.Mode()&os.ModeSymlink == 0 {
+			if info.IsDir() {
+				return
+			}
+			body, readErr := os.ReadFile(dest)
+			if readErr != nil || !strings.Contains(string(body), agentShimMarker) {
+				return
+			}
+		}
+		_ = os.Remove(dest)
+	}
+	script := renderAitoolShim(rt.root, rt.dataRoot, rt.homeDir)
+	tmp := fmt.Sprintf("%s.%d.tmp", dest, os.Getpid())
+	if err := os.WriteFile(tmp, []byte(script), 0o755); err != nil {
+		return
+	}
+	_ = os.Chmod(tmp, 0o755)
+	_ = os.Rename(tmp, dest)
+}
+
+func removeAitoolShim(home string) {
+	if home == "" {
+		return
+	}
+	dest := aitoolShimPath(home)
+	info, err := os.Lstat(dest)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+		return
+	}
+	body, err := os.ReadFile(dest)
+	if err != nil || !strings.Contains(string(body), agentShimMarker) {
+		return
+	}
+	_ = os.Remove(dest)
 }

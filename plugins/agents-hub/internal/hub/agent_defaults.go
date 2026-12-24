@@ -147,6 +147,22 @@ func (s *Server) allowedAgentConfigFiles(agent string) []string {
 			add(p)
 		}
 	}
+	if agent == provider.AgentAitoolCLI {
+		// Managed runs pin the volume context file; workspace project defaults
+		// are the only other config allowed for this agent, limited to existing
+		// workspace directories under the configured allow-listed root.
+		root := strings.TrimSpace(s.Settings().AitoolWorkspaceRoot)
+		if root != "" {
+			if entries, err := os.ReadDir(root); err == nil {
+				for _, entry := range entries {
+					if !entry.IsDir() {
+						continue
+					}
+					add(filepath.Join(root, entry.Name(), ".aitool", "project.defaults.json"))
+				}
+			}
+		}
+	}
 	return out
 }
 

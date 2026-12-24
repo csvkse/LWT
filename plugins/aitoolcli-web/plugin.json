@@ -1,0 +1,134 @@
+{
+  "manifestVersion": 3,
+  "id": "aitoolcli-web",
+  "name": "AITool CLI Web 入口",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "AITool CLI 独立 Web 入口：复用 agents-hub 托管运行时与共享 ServiceHost，通过平台会话鉴权提供状态页、模型目录展示与受限任务提交/查询/取消，不重复安装、不裸反代上游管理 API",
+  "icon": "🧠",
+  "profile": "Resident",
+  "runtime": "Bash",
+  "entrypoint": "hooks/boot.sh",
+  "source": "package",
+  "target": "container",
+  "network": {
+    "mode": "port",
+    "port": 18101,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "aitoolcli-web-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true,
+    "volumeRefs": [
+      "agents-hub"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "AITool CLI Web 入口",
+    "icon": "🧠"
+  },
+  "dependencies": [
+    {
+      "id": "bash",
+      "name": "Bash 解释器",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "常驻镜像已内置 /bin/bash，用于引导桥接进程",
+      "probe": { "command": "bash", "args": ["--version"] }
+    },
+    {
+      "id": "node-runtime",
+      "name": "Node.js 运行时",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "控制台桥接基于 Node，镜像自带 Node 24；缺失时由共享引导脚本在卷内准备",
+      "probe": { "command": "node", "args": ["--version"] }
+    }
+  ],
+  "layout": {
+    "sourceEntry": "hooks/boot.sh",
+    "targetArtifact": "lib/bridge.js",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "Interpreted",
+    "protocol": "Http",
+    "language": "sh"
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "aitoolcli-web": {
+        "description": "AITool CLI 状态页、模型目录与受限任务控制面（仅平台会话）",
+        "operations": ["health", "status", "start", "stop", "restart", "agent/run", "agent/session"]
+      }
+    }
+  },
+  "resources": {
+    "limits": { "cpu": "500m", "memory": "256Mi", "pids": 80 },
+    "requests": { "cpu": "50m", "memory": "64Mi" }
+  },
+  "probes": {
+    "liveness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 },
+    "readiness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 }
+  },
+  "permissions": ["network:listen", "process:spawn"]
+}
