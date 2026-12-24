@@ -1,0 +1,161 @@
+{
+  "manifestVersion": 3,
+  "id": "daily-english",
+  "name": "每日英语",
+  "category": "Education",
+  "version": "0.1.0",
+  "description": "每日英语学习计划：按用户时区定时或手动生成一篇分级英语短文（A2/B1），服务端确定性计算生词比例（标准/实用词表可调），官方唯一外部依赖 chat/completions，AI 不可用时自动模板降级；三类题服务端判分、存档回顾、重测洗牌与成绩历史；浏览器本地英语朗读（无本地音色时听力记未测，不调用任何外部语音服务）。",
+  "icon": "📚",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "daily-english",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18121,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "supportHttp": true
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "daily-english-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "每日英语",
+    "icon": "📚"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/daily-english/main.go",
+    "targetArtifact": "daily-english",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o daily-english ./cmd/daily-english",
+    "fallbackCommand": "go build -o daily-english ./cmd/daily-english",
+    "artifacts": [
+      "daily-english"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go",
+      "ui/**/*"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "daily-english"
+    ]
+  },
+  "customActions": [
+    {
+      "action": "health",
+      "label": "计划与模型状态自检",
+      "icon": "🩺"
+    }
+  ],
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  },
+  "permissions": [
+    "network:listen",
+    "network:egress",
+    "filesystem:read",
+    "filesystem:write"
+  ],
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "daily-english-api": {
+        "description": "每日英语学习计划：设置与凭据、手动/定时生成、服务端判分、重测与历史成绩",
+        "operations": [
+          "health",
+          "settings",
+          "credential",
+          "days-list",
+          "days-generate",
+          "days-detail",
+          "days-submit",
+          "days-retest",
+          "days-attempts"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "300m",
+      "memory": "128Mi",
+      "pids": 20
+    },
+    "requests": {
+      "cpu": "20m",
+      "memory": "16Mi"
+    }
+  }
+}
