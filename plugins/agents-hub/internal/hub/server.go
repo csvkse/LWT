@@ -197,6 +197,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /agents/aitoolcli/service/providers", s.auth(s.handleAitoolProviders))
 	mux.HandleFunc("POST /agents/aitoolcli/service/providers/sync", s.auth(s.handleAitoolProvidersSync))
 	mux.HandleFunc("POST /agents/aitoolcli/service/providers/probe", s.auth(s.handleAitoolProviderProbe))
+	mux.HandleFunc("GET /agents/aitoolcli/dev-update/status", s.auth(s.handleAitoolDevUpdateStatus))
+	mux.HandleFunc("POST /agents/aitoolcli/dev-update/apply", s.auth(s.handleAitoolDevUpdateApply))
+	mux.HandleFunc("POST /agents/aitoolcli/dev-update/rollback", s.auth(s.handleAitoolDevUpdateRollback))
 
 	mux.HandleFunc("GET /providers", s.auth(s.handleProviders))
 	mux.HandleFunc("POST /providers/reconcile", s.auth(s.handleProvidersReconcile))

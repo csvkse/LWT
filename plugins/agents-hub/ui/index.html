@@ -686,6 +686,8 @@
     .aitool-msg.err { color: var(--rose); }
     .aitool-msg.ok { color: var(--emerald); }
     .aitool-offline { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+    .aitool-dev { display: flex; flex-direction: column; gap: 8px; border-top: 1px dashed var(--border); padding-top: 10px; margin-top: 2px; }
+    .aitool-dev-job { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: #08101e; white-space: pre-wrap; word-break: break-word; }
     @media (max-width: 767px) { .aitool-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -829,6 +831,40 @@
             </div>
             <div id="aitool-msg" class="aitool-msg"></div>
             <div id="aitool-probe-result" class="help mono" style="display:none;"></div>
+            <div id="aitool-dev-wrap" class="aitool-dev" data-disabled="1">
+              <div class="aitool-head">
+                <strong style="font-size:13px;color:var(--cyan);">本地开发版本（仅 linuxwebtool-dev）</strong>
+                <div class="actions">
+                  <button id="btn-aitool-dev-status" class="sm">↻ 刷新开发状态</button>
+                </div>
+              </div>
+              <div id="aitool-dev-status" class="help mono">尚未加载</div>
+              <div class="aitool-grid">
+                <div class="field">
+                  <label for="aitool-dev-version">本地开发版本</label>
+                  <input id="aitool-dev-version" type="text" readonly placeholder="由签名收件箱清单提供" />
+                </div>
+                <div class="field">
+                  <label for="aitool-dev-scope">更新范围（scope）</label>
+                  <select id="aitool-dev-scope">
+                    <option value="web">web · 完整替换 wwwroot 资源</option>
+                    <option value="cli">cli · 替换 aitoolcli</option>
+                    <option value="service">service · 隔离开发槽位</option>
+                    <option value="all">all · 全量隔离开发槽位</option>
+                  </select>
+                </div>
+              </div>
+              <div class="help">收件箱：<code id="aitool-dev-inbox" class="mono">—</code></div>
+              <div class="help">信任根：<code id="aitool-dev-trust" class="mono">—</code></div>
+              <div id="aitool-dev-active" class="help"></div>
+              <div class="actions">
+                <button id="btn-aitool-dev-apply" class="primary sm">应用已签名收件箱</button>
+                <button id="btn-aitool-dev-rollback" class="sm danger">回退上次开发更新</button>
+              </div>
+              <div id="aitool-dev-msg" class="aitool-msg"></div>
+              <div id="aitool-dev-job" class="help mono aitool-dev-job" style="display:none;"></div>
+              <div id="aitool-dev-history" class="help mono"></div>
+            </div>
           </div>
 
           <!-- 折叠的新增/编辑表单 -->
@@ -1354,6 +1390,12 @@ const state = {
     syncResult: null,
     selectedProfile: '',
     selectedModel: '',
+    devStatus: null,
+    devLoading: false,
+    devBusy: false,
+    devError: '',
+    devJob: null,
+    devScope: 'web',
   },
   // MCP 管理
   mcp: {
@@ -1765,6 +1807,7 @@ function renderAgentNav() {
       if (state.selectedAgent === AITOOL_AGENT_ID) {
         loadAitoolRuntime();
         loadAitoolServiceProfiles();
+        loadAitoolDevStatus().catch(() => {});
       }
       loadAgentDefaults(state.selectedAgent);
       const advBox = $('agent-advanced-config');
@@ -3544,6 +3587,217 @@ function aitoolRuntimeSummary(rt) {
   return parts.join(' · ');
 }
 
+function aitoolDevJobStateLabel(stateName) {
+  const labels = {
+    queued: '排队中',
+    running: '执行中',
+    succeeded: '已完成',
+    failed: '失败',
+    cancelled: '已取消',
+    interrupted: '已中断',
+  };
+  return labels[stateName] || String(stateName || '等待中');
+}
+
+function renderAitoolDevPanel() {
+  const wrap = $('aitool-dev-wrap');
+  const status = state.aitool.devStatus;
+  const active = (status && status.active && typeof status.active === 'object') ? status.active : {};
+  const enabled = !!(status && status.enabled === true);
+  const busy = !!state.aitool.devBusy;
+  const loading = !!state.aitool.devLoading;
+  if (wrap) wrap.dataset.disabled = enabled ? '0' : '1';
+
+  const statusEl = $('aitool-dev-status');
+  if (statusEl) {
+    if (loading && !status) {
+      statusEl.textContent = '加载开发状态中...';
+    } else if (!status) {
+      statusEl.textContent = state.aitool.devError ? `开发状态不可用：${state.aitool.devError}` : '尚未加载';
+    } else if (!enabled) {
+      statusEl.textContent = `已禁用：${status.disabledReason || '当前环境不满足本地开发更新条件'}${status.externalHost ? ' · 外接宿主不支持' : ''}`;
+    } else {
+      statusEl.textContent = `已启用 · 活跃槽位 ${active.slot || '—'} · 正式版本 ${active.version || '—'}${active.devSlot ? ' · 开发槽位' : ''}`;
+    }
+  }
+  const versionEl = $('aitool-dev-version');
+  if (versionEl) versionEl.value = String(active.devVersion || (active.devSlot ? active.version : '') || '');
+  const inboxEl = $('aitool-dev-inbox');
+  if (inboxEl) inboxEl.textContent = status?.inboxPath || '—';
+  const trustEl = $('aitool-dev-trust');
+  if (trustEl) trustEl.textContent = status?.trustPath || '—';
+  const activeEl = $('aitool-dev-active');
+  if (activeEl) {
+    if (!status) activeEl.textContent = '';
+    else if (active.devSlot) activeEl.textContent = `活跃开发槽位：${active.slot || '—'} · 开发版本：${active.devVersion || active.version || '—'} · 范围：${active.devScope || '—'}`;
+    else activeEl.textContent = active.slot ? `当前非开发槽位：${active.slot}（版本 ${active.version || '—'}）` : '当前未解析到活跃版本';
+  }
+
+  const scopeEl = $('aitool-dev-scope');
+  if (scopeEl) {
+    const validScopes = ['web', 'cli', 'service', 'all'];
+    const scope = validScopes.includes(state.aitool.devScope) ? state.aitool.devScope : 'web';
+    if (scopeEl.value !== scope) scopeEl.value = scope;
+    scopeEl.disabled = !enabled || busy;
+  }
+  const applyBtn = $('btn-aitool-dev-apply');
+  if (applyBtn) applyBtn.disabled = !enabled || busy || loading;
+  const rollbackBtn = $('btn-aitool-dev-rollback');
+  if (rollbackBtn) rollbackBtn.disabled = !enabled || busy || !status?.canRollback;
+
+  const msgEl = $('aitool-dev-msg');
+  if (msgEl) {
+    const err = state.aitool.devError || '';
+    msgEl.textContent = err ? `错误：${err}` : '';
+    msgEl.className = `aitool-msg${err ? ' err' : ''}`;
+  }
+  const jobEl = $('aitool-dev-job');
+  if (jobEl) {
+    const job = state.aitool.devJob;
+    if (!job) {
+      jobEl.style.display = 'none';
+      jobEl.textContent = '';
+    } else {
+      jobEl.style.display = 'block';
+      const kindLabel = job.kind === 'rollback' ? '回退' : '应用';
+      const parts = [];
+      if (job.id) parts.push(`任务 ${job.id}`);
+      parts.push(`${kindLabel}${job.scope ? `(${job.scope})` : ''}`);
+      parts.push(`状态 ${aitoolDevJobStateLabel(job.state)}`);
+      if (typeof job.percent === 'number') parts.push(`${Math.max(0, Math.min(100, job.percent))}%`);
+      if (job.error) parts.push(`错误：${job.error}`);
+      else if (job.message) parts.push(job.message);
+      let text = parts.join(' · ');
+      if (job.result && typeof job.result === 'object') {
+        const r = job.result;
+        const bits = [];
+        if (r.action) bits.push(`action=${r.action}`);
+        if (r.scope) bits.push(`scope=${r.scope}`);
+        if (r.version) bits.push(`version=${r.version}`);
+        if (r.slot) bits.push(`slot=${r.slot}`);
+        if (Array.isArray(r.files) && r.files.length) bits.push(`files=${r.files.join(',')}`);
+        if (bits.length) text += `\n结果：${bits.join(' · ')}`;
+      }
+      jobEl.textContent = text;
+    }
+  }
+  const historyEl = $('aitool-dev-history');
+  if (historyEl) {
+    const hist = Array.isArray(status?.history) ? status.history : [];
+    if (!hist.length) {
+      historyEl.textContent = '暂无本地开发更新历史';
+    } else {
+      const shown = hist.slice(-5).reverse().map((e) => `${e.appliedAt || ''} ${e.action || ''}/${e.scope || ''} ${e.version || ''} → ${e.slot || ''}`.trim()).join(' | ');
+      historyEl.textContent = `历史（共 ${hist.length} 条，最近 ${Math.min(hist.length, 5)} 条）：${shown}`;
+    }
+  }
+}
+
+async function loadAitoolDevStatus(force = false) {
+  if (state.aitool.devLoading && !force) return;
+  state.aitool.devLoading = true;
+  renderAitoolDevPanel();
+  try {
+    const data = await api('/agents/aitoolcli/dev-update/status');
+    state.aitool.devStatus = data?.status || data || null;
+    state.aitool.devError = '';
+  } catch (err) {
+    state.aitool.devStatus = null;
+    state.aitool.devError = err.message || String(err);
+  } finally {
+    state.aitool.devLoading = false;
+    renderAitoolDevPanel();
+  }
+}
+
+function aitoolDevScopeValue() {
+  const raw = String($('aitool-dev-scope')?.value || '').trim();
+  return ['web', 'cli', 'service', 'all'].includes(raw) ? raw : 'web';
+}
+
+function aitoolDevConfirm(message) {
+  if (typeof confirm === 'function') return confirm(message);
+  return true;
+}
+
+async function runAitoolDevUpdateJob(kind) {
+  if (state.aitool.devBusy) return null;
+  const status = state.aitool.devStatus;
+  if (!status || status.enabled !== true) {
+    state.aitool.devError = '本地开发更新未启用';
+    renderAitoolDevPanel();
+    toast('本地开发更新未启用', 'err');
+    return null;
+  }
+  const isRollback = kind === 'rollback';
+  const scope = isRollback ? '' : aitoolDevScopeValue();
+  if (!isRollback) state.aitool.devScope = scope;
+  const prompt = isRollback ? '确认回退最近一次本地开发更新？' : `确认应用已签名收件箱（scope=${scope}）？`;
+  if (!aitoolDevConfirm(prompt)) return null;
+  state.aitool.devBusy = true;
+  state.aitool.devError = '';
+  const btn = $(isRollback ? 'btn-aitool-dev-rollback' : 'btn-aitool-dev-apply');
+  setButtonBusy(btn, true, isRollback ? '回退中...' : '应用中...');
+  state.aitool.devJob = { id: '', kind, scope, state: 'queued', percent: 0, message: '任务排队中...' };
+  renderAitoolDevPanel();
+  try {
+    const path = isRollback ? '/agents/aitoolcli/dev-update/rollback' : '/agents/aitoolcli/dev-update/apply';
+    const body = isRollback ? { confirm: true } : { confirm: true, scope };
+    const res = await api(path, { method: 'POST', body });
+    const jobId = res?.jobId || res?.job?.id || '';
+    if (!jobId) throw new Error('未返回任务 ID');
+    state.aitool.devJob = { ...(state.aitool.devJob || {}), id: jobId };
+    renderAitoolDevPanel();
+    const job = await waitForJob(jobId, (j) => {
+      state.aitool.devJob = { ...(state.aitool.devJob || {}), ...j, id: jobId, kind, scope };
+      renderAitoolDevPanel();
+    });
+    state.aitool.devJob = { ...(state.aitool.devJob || {}), ...job, id: jobId, kind, scope };
+    if (job.state === 'succeeded') {
+      toast(isRollback ? '本地开发更新已回退' : `已应用本地开发更新（${scope}）`, 'ok');
+      await Promise.all([
+        loadAitoolRuntime(true).catch(() => {}),
+        loadAitoolServiceProfiles().catch(() => {}),
+        loadAitoolDevStatus(true).catch(() => {}),
+      ]);
+    } else {
+      state.aitool.devError = job.error || `任务未成功（${job.state || 'unknown'}）`;
+      toast(`本地开发更新失败：${state.aitool.devError}`, 'err');
+    }
+  } catch (err) {
+    state.aitool.devError = err.message || String(err);
+    toast(`本地开发更新失败：${state.aitool.devError}`, 'err');
+  } finally {
+    state.aitool.devBusy = false;
+    setButtonBusy(btn, false);
+    renderAitoolDevPanel();
+  }
+  return state.aitool.devJob;
+}
+
+function applyAitoolDevUpdate() {
+  return runAitoolDevUpdateJob('apply');
+}
+
+function rollbackAitoolDevUpdate() {
+  return runAitoolDevUpdateJob('rollback');
+}
+
+function initAitoolDevPanel() {
+  const statusBtn = $('btn-aitool-dev-status');
+  if (statusBtn) statusBtn.addEventListener('click', () => loadAitoolDevStatus(true));
+  const applyBtn = $('btn-aitool-dev-apply');
+  if (applyBtn) applyBtn.addEventListener('click', applyAitoolDevUpdate);
+  const rollbackBtn = $('btn-aitool-dev-rollback');
+  if (rollbackBtn) rollbackBtn.addEventListener('click', rollbackAitoolDevUpdate);
+  const scopeEl = $('aitool-dev-scope');
+  if (scopeEl) scopeEl.addEventListener('change', (e) => {
+    state.aitool.devScope = String(e?.target?.value || 'web');
+    renderAitoolDevPanel();
+  });
+  renderAitoolDevPanel();
+}
+
 function renderAitoolPanel() {
   const wrap = $('aitool-panel-wrap');
   if (!wrap) return;
@@ -3621,6 +3875,7 @@ function renderAitoolPanel() {
       probeEl.textContent = '';
     }
   }
+  renderAitoolDevPanel();
 }
 
 function syncAitoolSelectionFromProfile(profileId) {
@@ -3742,6 +3997,7 @@ $('btn-aitool-ensure')?.addEventListener('click', ensureAitoolService);
 $('btn-aitool-profiles')?.addEventListener('click', loadAitoolServiceProfiles);
 $('btn-aitool-probe')?.addEventListener('click', () => probeAitoolModel(($('aitool-profile')?.value || '').trim()));
 $('btn-aitool-sync')?.addEventListener('click', syncAitoolProvider);
+initAitoolDevPanel();
 $('aitool-profile')?.addEventListener('change', (e) => {
   state.aitool.probe = null;
   state.aitool.syncResult = null;
@@ -5237,6 +5493,7 @@ async function loadProviders(forceRefresh = false) {
   if (state.selectedAgent === AITOOL_AGENT_ID) {
     loadAitoolRuntime(forceRefresh).catch(() => {});
     loadAitoolServiceProfiles().catch(() => {});
+    loadAitoolDevStatus().catch(() => {});
   }
   loadAccounts(forceRefresh).catch(() => {});
   loadAgentDefaults(state.selectedAgent, forceRefresh);
