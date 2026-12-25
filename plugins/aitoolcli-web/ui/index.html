@@ -28,6 +28,7 @@ pre { margin:0; padding:10px; border-radius:8px; background:#060b14; border:1px 
   <div><h1>🧠 AITool CLI Web 入口</h1><div class="hint" id="sub">需要平台管理员会话</div></div>
   <div style="display:flex;gap:8px;align-items:center">
     <span class="pill"><span class="dot" id="dot-host"></span><span id="txt-host">宿主</span></span>
+    <button id="btn-workbench" class="primary" title="打开 AITool Web 工作台">⧉ 打开工作台</button>
     <button id="btn-refresh" title="刷新状态">↻ 刷新</button>
   </div>
 </header>
@@ -121,6 +122,10 @@ async function loadStatus() {
     $('v-root').textContent=d.config.aitoolWorkspaceRoot;
     if (!$('f-workspace').value) $('f-workspace').value=d.config.aitoolWorkspaceRoot;
     setDot(Boolean(d.hub&&d.hub.ok&&svc.healthy),(d.hub&&d.hub.ok?'Hub 在线':'Hub 异常')+(svc.healthy?' · 宿主健康':''));
+    if (svc.healthy && !window.__aitoolWbAnnounced) {
+      window.__aitoolWbAnnounced = true;
+      openWorkbench(true);
+    }
     renderModels((d.providers&&d.providers.items)||[]);
     if (d.providers&&!d.providers.ok) $('models').textContent='模型目录不可用：'+(d.providers.code||'unknown');
   } catch (e) {
@@ -134,6 +139,21 @@ async function ensureHost() {
   try { await api('/start',{method:'POST',body:JSON.stringify({confirm:true})}); toast('共享宿主已就绪',true); await loadStatus(); }
   catch(e){ toast('宿主未就绪：'+e.message,false); } finally { $('btn-ensure').disabled=false; }
 }
+function openWorkbench(auto) {
+  const url = '/plugins/aitoolcli-web/';
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({
+      type: 'LWT_OPEN_WORKBENCH',
+      pluginId: 'aitoolcli-web',
+      url,
+      title: 'AITool Web 工作台',
+      auto: Boolean(auto)
+    }, window.location.origin);
+  } else if (!auto) {
+    window.open(url, '_blank');
+  }
+}
+$('btn-workbench').onclick=()=>openWorkbench(false);
 $('btn-refresh').onclick=loadStatus;
 $('btn-ensure').onclick=ensureHost;
 $('btn-stop').onclick=()=>toast('共享宿主由 agents-hub 管理，不能从本页停止',false);

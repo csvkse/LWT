@@ -9,7 +9,9 @@
  * /agents/aitoolcli/runtime, /runtime/ensure, /run, /jobs/{id}, /service/providers.
  */
 
+const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const path = require('node:path');
 const { resolveLib } = require('./runtime-lib');
 const hub = require('./hub');
@@ -17,6 +19,7 @@ const hub = require('./hub');
 const serverLib = resolveLib('server');
 const PORT = Number.parseInt(process.env.PORT || '18101', 10);
 const HOST = '127.0.0.1';
+const SERVICE_HOST_URL = (process.env.AITOOL_SERVICE_URL || 'http://127.0.0.1:5000').replace(/\/+$/, '');
 const MAX_PROMPT = 100000;
 const MAX_TIMEOUT_SECONDS = 3600;
 
@@ -99,7 +102,14 @@ function validateRunBody(body) {
 }
 
 function buildRoutes(authorize) {
+  const statusHtmlPath = path.join(__dirname, '..', 'ui', 'status.html');
+  const serveStatusPage = (_req, res) => {
+    const html = fs.readFileSync(statusHtmlPath, 'utf8');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(html);
+  };
   return {
+    'GET /_status': serveStatusPage,
     'GET /health': (_req, res) => send(res, 200, { ok: true, service: 'aitoolcli-web', version: '1.0.0', uptimeSeconds: Math.round(process.uptime()) }),
     'GET /status': async (req, res, user) => {
       const [rt, providers, cfg] = await Promise.all([
@@ -189,23 +199,97 @@ function resolveDynamicRoute(method, urlPath) {
   return null;
 }
 
+const SUBPATH_BOOT_SCRIPT = `<script>(function(){try{var u=new URL(location.href);if(!u.searchParams.get('serviceUrl')){var b=u.origin+u.pathname.replace(/\\/index\\.html$/,'/').replace(/\\/?$/,'/');u.searchParams.set('serviceUrl',b);history.replaceState(null,'',u.pathname+u.search+u.hash);}}catch(e){}})();</script>`;
+
+function proxyToServiceHost(req, res) {
+  return new Promise((resolve) => {
+    const target = new URL(req.url || '/', SERVICE_HOST_URL + '/');
+    const headers = { ...req.headers, host: target.host };
+    delete headers['accept-encoding'];
+    const isIndex = (req.method === 'GET' || req.method === 'HEAD') && (target.pathname === '/' || target.pathname === '/index.html');
+    const up = http.request({
+      hostname: target.hostname,
+      port: target.port || 80,
+      path: target.pathname + target.search,
+      method: req.method,
+      headers
+    }, (upRes) => {
+      const respHeaders = { ...upRes.headers };
+      if (isIndex && upRes.statusCode === 200 && String(respHeaders['content-type'] || '').includes('text/html')) {
+        const chunks = [];
+        upRes.on('data', (c) => chunks.push(c));
+        upRes.on('end', () => {
+          let html = Buffer.concat(chunks).toString('utf8');
+          if (html.includes('<head>')) html = html.replace('<head>', '<head>' + SUBPATH_BOOT_SCRIPT);
+          else html = SUBPATH_BOOT_SCRIPT + html;
+          const buf = Buffer.from(html, 'utf8');
+          delete respHeaders['content-length'];
+          respHeaders['content-length'] = String(buf.length);
+          respHeaders['cache-control'] = 'no-store';
+          res.writeHead(200, respHeaders);
+          res.end(req.method === 'HEAD' ? undefined : buf);
+          resolve();
+        });
+        return;
+      }
+      res.writeHead(upRes.statusCode || 502, respHeaders);
+      upRes.pipe(res);
+      upRes.on('end', resolve);
+      upRes.on('error', resolve);
+    });
+    up.on('error', (err) => {
+      if (!res.headersSent) send(res, 502, { ok: false, code: 'AITOOL_SERVICE_UNREACHABLE', error: err.message });
+      else res.end();
+      resolve();
+    });
+    req.pipe(up);
+  });
+}
+
 function createServer() {
   const routes = buildRoutes();
   const resolve = (method, urlPath) => resolveDynamicRoute(method, urlPath);
   const rawServer = http.createServer(async (req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
     const handler = routes[`${req.method} ${urlPath}`] || resolve(req.method || 'GET', urlPath);
-    if (!handler) return send(res, 404, { ok: false, error: `no route for ${req.method} ${urlPath}` });
-    if (urlPath === '/health') {
+    if (urlPath === '/health' && handler) {
       try { return await handler(req, res); } catch (err) { return send(res, 500, { ok: false, error: err.message }); }
     }
     const user = await verifyHostSession(req);
     if (!user) return send(res, 401, { ok: false, code: 'UNAUTHORIZED', error: '需要有效的平台管理员会话' });
     try {
-      await handler(req, res, user);
+      if (handler) await handler(req, res, user);
+      else await proxyToServiceHost(req, res);
     } catch (err) {
       if (!res.headersSent) send(res, 502, { ok: false, code: err.code || 'HUB_UNAVAILABLE', error: err.message || '内部错误' });
       else res.end();
+    }
+  });
+  rawServer.on('upgrade', async (req, socket, head) => {
+    try {
+      const user = await verifyHostSession(req);
+      if (!user) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const target = new URL(req.url || '/', SERVICE_HOST_URL + '/');
+      const upstream = net.connect(Number(target.port || 80), target.hostname, () => {
+        const lines = [`${req.method || 'GET'} ${target.pathname}${target.search} HTTP/1.1`, `Host: ${target.host}`];
+        for (let i = 0; i < req.rawHeaders.length; i += 2) {
+          const k = req.rawHeaders[i];
+          if (k.toLowerCase() === 'host') continue;
+          lines.push(`${k}: ${req.rawHeaders[i + 1]}`);
+        }
+        upstream.write(lines.join('\r\n') + '\r\n\r\n');
+        if (head && head.length) upstream.write(head);
+        upstream.pipe(socket);
+        socket.pipe(upstream);
+      });
+      upstream.on('error', () => socket.destroy());
+      socket.on('error', () => upstream.destroy());
+    } catch {
+      socket.destroy();
     }
   });
   return { server: rawServer, host: HOST, port: PORT };

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AITool CLI Web 入口 · LinuxWebTool</title>
+<style>
+:root { --bg:#070b14; --panel:#0f172a; --panel2:#111c30; --border:rgba(56,189,248,.22); --text:#e2e8f0; --muted:#94a3b8; --cyan:#38bdf8; --ok:#10b981; --err:#f43f5e; }
+* { box-sizing:border-box; } body { margin:0; background:var(--bg); color:var(--text); font:13px system-ui,sans-serif; min-height:100vh; }
+header { display:flex; justify-content:space-between; align-items:center; padding:14px 20px; border-bottom:1px solid var(--border); background:rgba(15,23,42,.75); }
+h1 { margin:0; font-size:15px; } main { padding:16px 20px; display:grid; gap:14px; max-width:1100px; margin:0 auto; }
+.card { border:1px solid var(--border); border-radius:12px; padding:14px 16px; background:linear-gradient(180deg,rgba(17,28,48,.85),rgba(15,23,42,.9)); min-width:0; }
+h2 { margin:0 0 10px; font-size:13px; color:var(--cyan); } .kv { display:grid; grid-template-columns:110px 1fr; gap:5px 10px; margin:0 0 10px; } .kv dt{color:var(--muted)} .kv dd{margin:0;overflow-wrap:anywhere;font-family:ui-monospace,monospace}
+button { font:inherit; color:var(--text); background:var(--panel2); border:1px solid var(--border); border-radius:8px; padding:6px 12px; cursor:pointer; } button:disabled{opacity:.45;cursor:not-allowed}
+button.primary { color:var(--cyan); } button.danger { color:var(--err); } button:focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+.row { display:grid; grid-template-columns:1fr 1fr; gap:12px; } @media (max-width:700px){ .row{grid-template-columns:1fr;} main{padding:10px;} }
+.field { display:flex; flex-direction:column; gap:4px; margin-bottom:10px; } label{color:var(--muted);font-size:11.5px}
+input,select,textarea { font:inherit; color:var(--text); background:#0a1322; border:1px solid var(--border); border-radius:8px; padding:7px 10px; min-width:0; }
+textarea { min-height:72px; resize:vertical; } .hint { color:var(--muted); font-size:12px; line-height:1.6; }
+.pill { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border:1px solid var(--border); border-radius:999px; color:var(--muted); font-size:11.5px; }
+.dot { width:7px; height:7px; border-radius:50%; background:var(--muted); } .dot.ok{background:var(--ok)} .dot.err{background:var(--err)}
+pre { margin:0; padding:10px; border-radius:8px; background:#060b14; border:1px solid rgba(56,189,248,.12); max-height:220px; overflow:auto; font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.toast { position:fixed; left:50%; bottom:22px; transform:translate(-50%,16px); padding:9px 16px; border-radius:10px; background:#16233b; border:1px solid var(--border); opacity:0; transition:.18s; } .toast.show{opacity:1;transform:translate(-50%,0);}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>🧠 AITool CLI Web 入口</h1><div class="hint" id="sub">需要平台管理员会话</div></div>
+  <div style="display:flex;gap:8px;align-items:center">
+    <span class="pill"><span class="dot" id="dot-host"></span><span id="txt-host">宿主</span></span>
+    <button id="btn-refresh" title="刷新状态">↻ 刷新</button>
+  </div>
+</header>
+<main>
+  <section class="card" aria-labelledby="rt-title">
+    <h2 id="rt-title">运行时与共享 ServiceHost（由 agents-hub 托管）</h2>
+    <dl class="kv">
+      <dt>当前用户</dt><dd id="v-user">—</dd>
+      <dt>安装状态</dt><dd id="v-installed">—</dd>
+      <dt>版本 / RID</dt><dd id="v-version">—</dd>
+      <dt>端点</dt><dd id="v-endpoint">—</dd>
+      <dt>宿主健康</dt><dd id="v-health">—</dd>
+      <dt>进程 PID</dt><dd id="v-pid">—</dd>
+      <dt>工作区根</dt><dd id="v-root">—</dd>
+    </dl>
+    <div style="display:flex;flex-wrap:wrap;gap:8px">
+      <button id="btn-ensure" class="primary">▶ 确保共享宿主就绪</button>
+      <button id="btn-stop" class="danger" title="共享宿主由 agents-hub 拥有">■ 停止（不可用）</button>
+    </div>
+    <p class="hint">本入口不重复安装运行时，也不直接反向代理 AITool ServiceHost；安装与升级请前往「Agent 配置中心 (agents-hub)」。</p>
+  </section>
+
+  <section class="card" aria-labelledby="mdl-title">
+    <h2 id="mdl-title">模型目录（只读，来自 ServiceHost /api/providers）</h2>
+    <div id="models" class="hint">加载中…</div>
+  </section>
+
+  <section class="card" aria-labelledby="run-title">
+    <h2 id="run-title">受限任务提交 / 查询 / 取消</h2>
+    <form id="run-form">
+      <div class="row">
+        <div class="field"><label for="f-workspace">工作区（允许根下的绝对路径）</label><input id="f-workspace" name="workspace" autocomplete="off" required /></div>
+        <div class="field"><label for="f-model">模型（providerId/modelId，可留空）</label><input id="f-model" name="model" list="model-list" autocomplete="off" /><datalist id="model-list"></datalist></div>
+      </div>
+      <div class="field"><label for="f-prompt">任务提示词</label><textarea id="f-prompt" name="prompt" required maxlength="100000"></textarea></div>
+      <div class="row">
+        <div class="field"><label for="f-timeout">超时秒数（上限 3600）</label><input id="f-timeout" name="timeoutSeconds" type="number" min="1" max="3600" placeholder="默认" /></div>
+        <div class="field"><label for="f-policy">审批策略</label><select id="f-policy" name="approvalPolicy"><option value="">默认</option><option value="Default">Default</option><option value="ApprovalRequired">ApprovalRequired</option><option value="Assisted">Assisted</option><option value="Plan">Plan</option><option value="ReadOnly">ReadOnly</option></select></div>
+      </div>
+      <button type="submit" class="primary">提交任务</button>
+      <span class="hint">仅转发受限字段；托管运行固定 readonly + no-mcp + no-skills，拒绝任意 CLI 参数透传。</span>
+    </form>
+    <div class="kv" style="margin-top:12px">
+      <dt>任务 ID</dt><dd id="v-jobid">—</dd>
+      <dt>状态</dt><dd id="v-jobstate">—</dd>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button id="btn-poll">查询任务</button>
+      <button id="btn-cancel" class="danger">取消任务</button>
+    </div>
+    <pre id="job-out" aria-live="polite"></pre>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const API = '/plugins/aitoolcli-web/_control';
+const $ = (id) => document.getElementById(id);
+let currentJob = '';
+function toast(t, ok) { const el=$('toast'); el.textContent=t; el.className='toast show '+(ok?'':'err'); setTimeout(()=>{el.className='toast';},2600); }
+async function api(path, options={}) {
+  const res = await fetch(API+path, { credentials:'include', ...options, headers:{ ...(options.body?{'Content-Type':'application/json'}:{}), ...(options.headers||{}) } });
+  const text = await res.text(); let data=null; try{data=text?JSON.parse(text):null;}catch{data={raw:text};}
+  if (!res.ok) throw Object.assign(new Error((data&&data.error)||('HTTP '+res.status)), {status:res.status});
+  return data;
+}
+function setDot(ok, txt) { $('dot-host').className='dot '+(ok?'ok':'err'); $('txt-host').textContent=txt; }
+function renderModels(items) {
+  const dl=$('model-list'); dl.innerHTML='';
+  if (!items.length) { $('models').textContent='暂无已配置模型。请在 agents-hub 中同步或配置 Provider。'; return; }
+  const parts=[];
+  for (const p of items) {
+    const title=(p.displayName||p.id)+'（'+p.id+'）';
+    parts.push('<div><strong>'+title+'</strong> — 默认模型 '+p.defaultModel+(p.hasSecret?'':'（未配置密钥）')+'</div>');
+    for (const m of (p.models||[])) {
+      const id=p.id+'/'+m.id; const opt=document.createElement('option'); opt.value=id; dl.appendChild(opt);
+      parts.push('<div style="margin-left:12px;color:var(--muted)">'+id+'</div>');
+    }
+  }
+  $('models').innerHTML=parts.join('');
+}
+async function loadStatus() {
+  try {
+    const d=await api('/status',{method:'GET'});
+    $('v-user').textContent=d.user.userName; $('sub').textContent='已认证：'+d.user.userName;
+    const rt=d.runtime||{}; const svc=rt.service||{};
+    $('v-installed').textContent=rt.installed?'已安装':'未安装';
+    $('v-version').textContent=(rt.version||'—')+' / '+(rt.rid||'—');
+    $('v-endpoint').textContent=svc.endpoint||rt.endpoint||'—';
+    $('v-health').textContent=svc.healthy?'健康':(svc.error||'未运行');
+    $('v-pid').textContent=svc.pid||'—';
+    $('v-root').textContent=d.config.aitoolWorkspaceRoot;
+    if (!$('f-workspace').value) $('f-workspace').value=d.config.aitoolWorkspaceRoot;
+    setDot(Boolean(d.hub&&d.hub.ok&&svc.healthy),(d.hub&&d.hub.ok?'Hub 在线':'Hub 异常')+(svc.healthy?' · 宿主健康':''));
+    renderModels((d.providers&&d.providers.items)||[]);
+    if (d.providers&&!d.providers.ok) $('models').textContent='模型目录不可用：'+(d.providers.code||'unknown');
+  } catch (e) {
+    for (const id of ['v-user','v-installed','v-version','v-endpoint','v-health','v-pid','v-root']) $(id).textContent='—';
+    $('models').textContent='模型目录不可用';
+    setDot(false,'状态不可用'); toast(e.message,false);
+  }
+}
+async function ensureHost() {
+  $('btn-ensure').disabled=true;
+  try { await api('/start',{method:'POST',body:JSON.stringify({confirm:true})}); toast('共享宿主已就绪',true); await loadStatus(); }
+  catch(e){ toast('宿主未就绪：'+e.message,false); } finally { $('btn-ensure').disabled=false; }
+}
+$('btn-refresh').onclick=loadStatus;
+$('btn-ensure').onclick=ensureHost;
+$('btn-stop').onclick=()=>toast('共享宿主由 agents-hub 管理，不能从本页停止',false);
+$('run-form').onsubmit=async (e)=>{
+  e.preventDefault();
+  const payload={ prompt:$('f-prompt').value.trim(), workspace:$('f-workspace').value.trim() };
+  if ($('f-model').value.trim()) payload.model=$('f-model').value.trim();
+  if ($('f-timeout').value) payload.timeoutSeconds=Number($('f-timeout').value);
+  if ($('f-policy').value) payload.approvalPolicy=$('f-policy').value;
+  try {
+    const d=await api('/agent/run',{method:'POST',body:JSON.stringify(payload)});
+    currentJob=d.jobId; $('v-jobid').textContent=d.jobId; $('v-jobstate').textContent='已提交';
+    $('job-out').textContent=JSON.stringify(d,null,2); toast('任务已提交',true);
+  } catch(err){ $('job-out').textContent=String(err.message); toast('提交失败：'+err.message,false); }
+};
+$('btn-poll').onclick=async ()=>{
+  if(!currentJob) return toast('没有当前任务',false);
+  try { const d=await api('/agent/run/'+encodeURIComponent(currentJob),{method:'GET'});
+    $('v-jobstate').textContent=d.state+(d.message?' · '+d.message:''); $('job-out').textContent=JSON.stringify(d,null,2);
+    if(['succeeded','failed','cancelled','interrupted'].includes(d.state)) toast('任务已结束：'+d.state, d.state==='succeeded');
+  } catch(err){ toast('查询失败：'+err.message,false); }
+};
+$('btn-cancel').onclick=async ()=>{
+  if(!currentJob) return toast('没有当前任务',false);
+  try { await api('/agent/run/'+encodeURIComponent(currentJob)+'/cancel',{method:'POST',body:'{}'}); $('v-jobstate').textContent='已请求取消'; toast('已请求取消',true); }
+  catch(err){ toast('取消失败：'+err.message,false); }
+};
+loadStatus();
+</script>
+</body>
+</html>

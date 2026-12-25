@@ -85,10 +85,22 @@ func (a *aitoolRuntime) devRoot() string        { return filepath.Join(a.root, "
 func (a *aitoolRuntime) devBackupsDir() string  { return filepath.Join(a.devRoot(), "backups") }
 func (a *aitoolRuntime) devHistoryFile() string { return filepath.Join(a.devRoot(), "history.json") }
 
-// aitoolDevUpdateGate reports whether the local development update channel is
+// aitoolDevAllowProdFile is the opt-in marker inside the hub state directory
+// (next to the staged trust key) that permits local development updates in a
+// ProdForDev container. It is resolved from the runtime stateDir, never a
+// hardcoded deployment path.
+const aitoolDevAllowProdFile = "secrets/aitool-dev.allow-prodfordev"
+
+// devUpdateGate reports whether the local development update channel is
 // enabled. It requires the dev environment marker, the explicit opt-in env and
-// rejects production/other container names.
-func aitoolDevUpdateGate() (bool, string) {
+// rejects production/other container names, unless an explicit prodfordev
+// opt-in marker file is present alongside the trust key.
+func (a *aitoolRuntime) devUpdateGate() (bool, string) {
+	if strings.TrimSpace(a.stateDir) != "" {
+		if info, err := os.Lstat(filepath.Join(a.stateDir, filepath.FromSlash(aitoolDevAllowProdFile))); err == nil && info.Mode().IsRegular() {
+			return true, ""
+		}
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("LWT_ENV_MODE")), "production") {
 		return false, "production environment"
 	}
@@ -624,7 +636,7 @@ func currentAitoolTarget(a *aitoolRuntime) string {
 }
 
 func (a *aitoolRuntime) devStatus(cfg store.Settings) map[string]any {
-	enabled, reason := aitoolDevUpdateGate()
+	enabled, reason := a.devUpdateGate()
 	externalHost := false
 	if local, err := loopbackAitoolEndpoint(resolveAitoolEndpoint(cfg)); err != nil || !local {
 		externalHost = true
@@ -665,7 +677,7 @@ func (a *aitoolRuntime) devStatus(cfg store.Settings) map[string]any {
 
 // applyDevUpdate stages, verifies and activates a local development bundle.
 func (a *aitoolRuntime) applyDevUpdate(ctx context.Context, cfg store.Settings, scope string, report func(int, string)) (map[string]any, error) {
-	if ok, _ := aitoolDevUpdateGate(); !ok {
+	if ok, _ := a.devUpdateGate(); !ok {
 		return nil, errAitoolDevDisabled
 	}
 	if err := aitoolDevEndpointAllowed(cfg); err != nil {
@@ -1052,7 +1064,7 @@ func (a *aitoolRuntime) applyDevInPlace(ctx context.Context, cfg store.Settings,
 // rollbackDevUpdate reverts the most recent development update (in-place file
 // restore or slot switch back). It uses the same update lock and flow drain.
 func (a *aitoolRuntime) rollbackDevUpdate(ctx context.Context, cfg store.Settings, report func(int, string)) (map[string]any, error) {
-	if ok, _ := aitoolDevUpdateGate(); !ok {
+	if ok, _ := a.devUpdateGate(); !ok {
 		return nil, errAitoolDevDisabled
 	}
 	if err := aitoolDevEndpointAllowed(cfg); err != nil {
@@ -1249,7 +1261,7 @@ func (s *Server) handleAitoolDevUpdateApply(w http.ResponseWriter, r *http.Reque
 	if !s.requireWrites(w) {
 		return
 	}
-	if ok, reason := aitoolDevUpdateGate(); !ok {
+	if ok, reason := s.aitoolRuntime().devUpdateGate(); !ok {
 		writeErr(w, http.StatusForbidden, "DEV_UPDATE_DISABLED", "local development updates are disabled: "+reason)
 		return
 	}
@@ -1293,7 +1305,7 @@ func (s *Server) handleAitoolDevUpdateRollback(w http.ResponseWriter, r *http.Re
 	if !s.requireWrites(w) {
 		return
 	}
-	if ok, reason := aitoolDevUpdateGate(); !ok {
+	if ok, reason := s.aitoolRuntime().devUpdateGate(); !ok {
 		writeErr(w, http.StatusForbidden, "DEV_UPDATE_DISABLED", "local development updates are disabled: "+reason)
 		return
 	}

@@ -467,7 +467,13 @@ func aitoolModelCatalog(profile store.ProviderProfile, defaultModel string, mode
 			ordered = append(ordered, copyEntry)
 			continue
 		}
-		entry := map[string]any{"id": id, "name": id, "supportsTools": true}
+		entry := map[string]any{
+			"id":                  id,
+			"name":                id,
+			"supportsTools":       true,
+			"thinkingEfforts":     []string{"low", "medium", "high"},
+			"contextWindowTokens": 128000,
+		}
 		if profile.ContextWindow > 0 {
 			entry["contextWindowTokens"] = profile.ContextWindow
 		}
