@@ -1,0 +1,157 @@
+{
+  "manifestVersion": 3,
+  "id": "local-tts",
+  "name": "本地语音合成",
+  "category": "Multimedia",
+  "version": "0.1.0",
+  "description": "长期多后端本地 TTS 插件：六后端（Piper、原生本地 Kokoro ONNX 按需子进程、本机 OpenAI 兼容、默认关闭的 Edge TTS、显式开启的在线 OpenAI 兼容 / Azure Speech），可配置自动降级优先级（在线/付费须显式启用且不隐式使用），Piper/Kokoro 模型管理（可信目录 SHA256 校验、下载、激活、停用、卸载、内存释放，仅平台管理员）；文本/时长/并发/缓存限额、SSRF 防护、密钥隔离 0600、WAV 校验、Range 按需播放。",
+  "icon": "🔊",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "local-tts",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18123,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "supportHttp": true
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "local-tts-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "security": {
+    "allowedCallers": [
+      "daily-english"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "本地语音合成",
+    "icon": "🔊"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/local-tts/main.go",
+    "targetArtifact": "local-tts",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o local-tts ./cmd/local-tts",
+    "fallbackCommand": "go build -o local-tts ./cmd/local-tts",
+    "artifacts": [
+      "local-tts"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go",
+      "ui/**/*"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "local-tts"
+    ]
+  },
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  },
+  "permissions": [
+    "network:listen",
+    "network:egress",
+    "filesystem:read",
+    "filesystem:write"
+  ],
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "local-tts-api": {
+        "description": "本地语音合成：合成 WAV、读取音频（支持 Range）、音色与状态；供受信任插件经宿主互调网关调用",
+        "operations": [
+          "health",
+          "status",
+          "voices",
+          "synthesize",
+          "preview",
+          "audio",
+          "models"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "300m",
+      "memory": "192Mi",
+      "pids": 32
+    },
+    "requests": {
+      "cpu": "20m",
+      "memory": "16Mi"
+    }
+  }
+}

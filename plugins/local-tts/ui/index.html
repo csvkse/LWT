@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <title>本地语音合成 · local-tts</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <div id="app" class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">🔊</span>
+        <div class="brand-text">
+          <h1>本地语音合成</h1>
+          <p class="brand-sub">默认本地 Piper 离线合成 · 禁止隐式外发</p>
+        </div>
+      </div>
+      <nav class="tabs" aria-label="主导航">
+        <a class="tab" data-nav="config" href="#/config">配置与合成</a>
+        <a class="tab" data-nav="voices" href="#/voices">音色试听</a>
+        <a class="tab" data-nav="models" href="#/models">模型管理</a>
+        <a class="tab" data-nav="status" href="#/status">状态与日志</a>
+      </nav>
+    </header>
+    <main id="main" class="app-main" tabindex="-1" aria-live="polite">
+      <p class="booting">正在加载本地语音合成…</p>
+    </main>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+  <noscript><p class="noscript">需要启用 JavaScript 才能使用本地语音合成控制台。</p></noscript>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
