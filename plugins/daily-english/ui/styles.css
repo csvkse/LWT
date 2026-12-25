@@ -264,3 +264,202 @@ table.days-table td.num { font-variant-numeric: tabular-nums; white-space: nowra
 @media (prefers-reduced-motion: reduce) {
   .progress > span { transition: none; }
 }
+
+
+/* --- Page-wide selection & click-to-speak popover --- */
+.speak-toggle-btn {
+  background: transparent;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.3));
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.speak-toggle-btn.is-active {
+  border-color: var(--accent, #6366f1);
+  color: var(--accent, #6366f1);
+}
+.speak-popover {
+  position: fixed;
+  z-index: 9999;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: var(--surface, #1e293b);
+  color: var(--text, #f8fafc);
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  user-select: none;
+}
+.speak-popover[hidden] {
+  display: none;
+}
+.speak-pop-btn {
+  appearance: none;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
+  background: transparent;
+  color: inherit;
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.speak-pop-btn.primary {
+  background: var(--accent, #6366f1);
+  border-color: var(--accent, #6366f1);
+  color: #fff;
+}
+.speak-pop-btn:hover {
+  filter: brightness(1.08);
+}
+.speak-pop-status {
+  font-size: 11px;
+  opacity: 0.8;
+  padding: 0 2px;
+}
+
+::selection {
+  background: rgba(99, 102, 241, 0.32);
+  color: inherit;
+}
+.speak-highlight-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9990;
+}
+.speak-highlight-box {
+  position: fixed;
+  border-radius: 4px;
+  background: rgba(99, 102, 241, 0.24);
+  border-bottom: 2px solid var(--accent, #818cf8);
+  box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.22);
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.speak-popover {
+  flex-direction: column;
+  align-items: stretch;
+  width: min(252px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+}
+.speak-popover.is-expanded {
+  width: min(360px, calc(100vw - 16px));
+}
+.speak-pop-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+.speak-pop-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.speak-pop-btn.primary {
+  min-width: 72px;
+  text-align: center;
+}
+.speak-card-body {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, rgba(148, 163, 184, 0.25));
+  font-size: 13px;
+  line-height: 1.5;
+  max-height: 280px;
+  overflow-y: auto;
+  user-select: text;
+}
+.speak-card-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.speak-card-word {
+  font-size: 14px;
+}
+.speak-card-phonetic {
+  font-size: 12px;
+  opacity: 0.78;
+}
+.speak-card-pos {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.18);
+  color: var(--accent, #a5b4fc);
+}
+.speak-card-trans {
+  margin-bottom: 6px;
+}
+.speak-card-section {
+  margin-top: 6px;
+}
+.speak-card-label {
+  font-size: 11px;
+  opacity: 0.68;
+  margin-bottom: 3px;
+}
+.speak-card-example {
+  margin-bottom: 5px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.08);
+}
+.speak-card-ex-en {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+.speak-card-ex-zh {
+  font-size: 12px;
+  opacity: 0.8;
+  margin-top: 2px;
+}
+.speak-card-mini-play {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.speak-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.speak-card-tag {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.14);
+}
+.speak-card-kw {
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+.speak-card-grammar {
+  margin-top: 6px;
+  font-size: 12px;
+  opacity: 0.85;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.2);
+}
+.speak-card-loading,
+.speak-card-error {
+  font-size: 12px;
+  opacity: 0.8;
+}
+.speak-card-error {
+  color: #f87171;
+}

@@ -3,7 +3,12 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -91,6 +96,7 @@ func newEnv(t *testing.T, opts ...serverTestOpt) *testEnv {
 	}
 	svc, err := service.New(st,
 		service.WithClock(func() time.Time { return now }),
+		service.WithTTSClient(nil),
 		service.WithLLMFactory(func(c llm.Config, key string) (service.ChatCaller, error) {
 			if _, err := llm.ValidateBaseURL(c.BaseURL, cfg.allowLoopback); err != nil {
 				return nil, err
@@ -336,6 +342,12 @@ func TestGenerateAPIIdempotencyBusyConflictAndAnswersNeverLeaked(t *testing.T) {
 	if attID == "" {
 		t.Fatalf("attemptId missing: %s", raw)
 	}
+	for _, qid := range []string{"q1", "q2"} {
+		resp, raw = e.do(t, "POST", "/api/days/2026-12-24/playback", map[string]any{"attemptId": attID, "qid": qid, "status": "played", "method": "local-tts"}, nil)
+		if resp.StatusCode != 200 {
+			t.Fatalf("playback %s = %d %s", qid, resp.StatusCode, raw)
+		}
+	}
 	answers := map[string]any{"q1": "B", "q2": "B", "q3": map[string]any{"b1": "home"}, "q4": map[string]any{"b1": "branch"}, "q5": "B", "q6": "A", "q7": "their mother", "q8": "a bird"}
 	resp, raw = e.do(t, "POST", "/api/days/2026-12-24/submit", map[string]any{"attemptId": attID, "answers": answers}, nil)
 	if resp.StatusCode != 200 {
@@ -374,6 +386,7 @@ func TestBusyResponse409AndRetestEndpoint(t *testing.T) {
 	caller := &scriptedCaller{content: modelOutput(), block: block}
 	svc, _ := service.New(st,
 		service.WithClock(func() time.Time { return time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC) }),
+		service.WithTTSClient(nil),
 		service.WithLLMFactory(func(c llm.Config, key string) (service.ChatCaller, error) { return caller, nil }),
 	)
 	sub, _ := fs.Sub(dailyenglish.UIAssets, "ui")
@@ -478,4 +491,152 @@ func TestStaticSubpathAssetsAndSecurityHeaders(t *testing.T) {
 		}
 	}
 	_ = fstest.MapFS{}
+}
+
+// fakeGatewayTTS implements service.TTSClient for HTTP-level tests.
+type fakeGatewayTTS struct{ audio []byte }
+
+func (f *fakeGatewayTTS) Available() bool { return true }
+func (f *fakeGatewayTTS) Synthesize(_ context.Context, text, voice string, speed float64) (model.SynthesisMeta, error) {
+	// Minimal PCM WAV per chunk; length reflects text so no truncation.
+	const sampleRate = 16000
+	frames := len([]rune(text)) * 8
+	dataLen := frames * 2
+	var buf bytes.Buffer
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(36+dataLen))
+	buf.WriteString("WAVE")
+	buf.WriteString("fmt ")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate*2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(16))
+	buf.WriteString("data")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(dataLen))
+	for i := 0; i < frames; i++ {
+		_ = binary.Write(&buf, binary.LittleEndian, int16(i%300+1))
+	}
+	data := buf.Bytes()
+	sum := sha256.Sum256(data)
+	return model.SynthesisMeta{
+		AudioID: strings.Repeat("cd", 32), Backend: "piper", Voice: voice, Speed: speed,
+		Format: "wav", Bytes: int64(len(data)), SHA256: hex.EncodeToString(sum[:]),
+		Chars: len([]rune(text)), DataBase64: base64.StdEncoding.EncodeToString(data),
+	}, nil
+}
+func (f *fakeGatewayTTS) FetchAudio(_ context.Context, _ string, _ int64, _ string) ([]byte, error) {
+	return nil, errors.New("not used")
+}
+
+func TestAudioEndpointsRangePrefetchPlaybackAndLegacyLabel(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.New(dir)
+	caller := &scriptedCaller{content: modelOutput()}
+	svc, err := service.New(st,
+		service.WithClock(func() time.Time { return time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC) }),
+		service.WithLLMFactory(func(c llm.Config, key string) (service.ChatCaller, error) { return caller, nil }),
+		service.WithTTSClient(&fakeGatewayTTS{}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, _ := fs.Sub(dailyenglish.UIAssets, "ui")
+	srv := New(svc, Options{UI: sub, Secret: testSecret, AllowLoopback: true})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() { ts.Close(); svc.StopScheduler() })
+	e := &testEnv{srv: srv, ts: ts, svc: svc, call: caller, dir: dir}
+	e.configure(t)
+	// configure() does not change tts_mode; default is auto -> local-tts.
+	resp, raw := e.do(t, "GET", "/health", nil, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"mode":"local-tts"`) || !strings.Contains(string(raw), `"available":true`) {
+		t.Fatalf("health tts = %d %s", resp.StatusCode, raw)
+	}
+	if _, err := svc.GenerateSync(context.Background(), service.GenerateOptions{Date: "2026-12-24"}); err != nil {
+		t.Fatal(err)
+	}
+	svc.WaitPrefetch()
+	// Audio summary lists ready items.
+	resp, raw = e.do(t, "GET", "/api/days/2026-12-24/audio", nil, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"status":"ready"`) {
+		t.Fatalf("audio summary = %d %s", resp.StatusCode, raw)
+	}
+	// Full audio GET + Range 206.
+	resp, full := e.do(t, "GET", "/api/days/2026-12-24/audio/passage", nil, nil)
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "audio/wav" || resp.Header.Get("Accept-Ranges") != "bytes" || len(full) < 44 {
+		t.Fatalf("passage audio = %d ct=%s len=%d", resp.StatusCode, resp.Header.Get("Content-Type"), len(full))
+	}
+	req, _ := http.NewRequest("GET", ts.URL+"/api/days/2026-12-24/audio/passage", nil)
+	req.Header.Set("Range", "bytes=0-43")
+	req.Header.Set("X-LWT-Internal-Secret", testSecret)
+	rr, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, _ := io.ReadAll(rr.Body)
+	rr.Body.Close()
+	if rr.StatusCode != http.StatusPartialContent || !bytes.Equal(part, full[:44]) {
+		t.Fatalf("range = %d len=%d", rr.StatusCode, len(part))
+	}
+	// Prefetch again with force -> 202 started; cached without force -> 200.
+	resp, raw = e.do(t, "POST", "/api/days/2026-12-24/audio/prefetch", map[string]any{"force": false}, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"total":3`) {
+		t.Fatalf("prefetch cached = %d %s", resp.StatusCode, raw)
+	}
+	svc.WaitPrefetch()
+	// Unknown key -> 404 no_audio.
+	resp, _ = e.do(t, "GET", "/api/days/2026-12-24/audio/nope", nil, nil)
+	if resp.StatusCode != 404 && resp.StatusCode != 400 {
+		t.Fatalf("unknown audio key = %d", resp.StatusCode)
+	}
+	// Playback: report q1 played, submit, then check 6/6 75% with q2 excluded.
+	resp, raw = e.do(t, "POST", "/api/days/2026-12-24/attempts", map[string]any{"retest": false, "shuffle": false}, nil)
+	if resp.StatusCode != 201 {
+		t.Fatalf("attempt = %d %s", resp.StatusCode, raw)
+	}
+	var att map[string]any
+	_ = json.Unmarshal(raw, &att)
+	attID, _ := att["attemptId"].(string)
+	if att["playbackKnown"] != true {
+		t.Fatalf("new attempt playbackKnown = %v", att["playbackKnown"])
+	}
+	resp, raw = e.do(t, "POST", "/api/days/2026-12-24/playback", map[string]any{"attemptId": attID, "qid": "q1", "status": "played", "method": "local-tts"}, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"played":true`) {
+		t.Fatalf("playback = %d %s", resp.StatusCode, raw)
+	}
+	answers := map[string]any{"q1": "B", "q2": "B", "q3": map[string]any{"b1": "home"}, "q4": map[string]any{"b1": "branch"}, "q5": "B", "q6": "A", "q7": "their mother", "q8": "a bird"}
+	resp, raw = e.do(t, "POST", "/api/days/2026-12-24/submit", map[string]any{"attemptId": attID, "answers": answers}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("submit = %d %s", resp.StatusCode, raw)
+	}
+	for _, want := range []string{`"earned":7`, `"maxScore":7`, `"totalQuestions":8`, `"countedQuestions":7`, `"completionPercent":87.5`, `"excludedListening":1`, `"counted":false`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("submit missing %s: %s", want, raw)
+		}
+	}
+	// Legacy attempt (no playback state) keeps original score and is flagged unknown.
+	legacyID := "att_legacy1"
+	af, _ := st.LoadAttempts("2026-12-24")
+	legacy := af.Attempts[0]
+	legacy.ID = legacyID
+	legacy.Submitted = false
+	legacy.Result = nil
+	legacy.Playback = nil
+	legacy.PlaybackKnown = false
+	legacy.Answers = nil
+	legacy.PayloadHash = ""
+	af.Attempts = append(af.Attempts, legacy)
+	if err := st.SaveAttempts("2026-12-24", af); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = e.do(t, "POST", "/api/days/2026-12-24/submit", map[string]any{"attemptId": legacyID, "answers": answers}, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"playbackKnown":false`) || !strings.Contains(string(raw), `"earned":8`) {
+		t.Fatalf("legacy submit = %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = e.do(t, "GET", "/api/days/2026-12-24/attempts", nil, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"playbackKnown":false`) {
+		t.Fatalf("history = %d %s", resp.StatusCode, raw)
+	}
 }

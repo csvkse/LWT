@@ -92,6 +92,9 @@ func (s *Service) attemptSummary(date string) *model.AttemptSummary {
 		}
 		sum.Last = pct
 		sum.LastId = a.ID
+		sum.LastCompletion = a.Result.CompletionPercent
+		sum.PlaybackKnown = a.PlaybackKnown
+		sum.ExcludedListening = a.Result.ExcludedListening
 		sum.Count++
 		if a.Result.MaxScore > 0 {
 			sum.MaxScore = a.Result.MaxScore
@@ -157,6 +160,8 @@ func publicAttempt(day *model.DayArtifact, a *model.Attempt, includeQuestions bo
 		HidePrevious:  a.HidePrevious,
 		Submitted:     a.Submitted,
 		QuestionOrder: append([]string{}, a.QuestionOrder...),
+		Playback:      copyPlayback(a.Playback),
+		PlaybackKnown: a.PlaybackKnown,
 		StartedAt:     a.StartedAt,
 		SubmittedAt:   a.SubmittedAt,
 	}
@@ -302,6 +307,8 @@ func (s *Service) CreateAttempt(date string, retest, shuffle, hidePrevious bool,
 		QuestionOrder: qIDs,
 		OptionOrders:  optOrders,
 		BankOrders:    bankOrders,
+		Playback:      map[string]model.PlaybackState{},
+		PlaybackKnown: true,
 		StartedAt:     s.now().UTC(),
 	}
 	af.Attempts = append(af.Attempts, attempt)
@@ -406,12 +413,14 @@ func (s *Service) AttemptHistory(date string) ([]model.HistoryAttempt, error) {
 	for i := len(af.Attempts) - 1; i >= 0; i-- {
 		a := af.Attempts[i]
 		h := model.HistoryAttempt{
-			ID:          a.ID,
-			Retest:      a.Retest,
-			Submitted:   a.Submitted,
-			StartedAt:   a.StartedAt,
-			SubmittedAt: a.SubmittedAt,
-			ElapsedMs:   a.ElapsedMs,
+			ID:            a.ID,
+			Retest:        a.Retest,
+			Submitted:     a.Submitted,
+			Playback:      copyPlayback(a.Playback),
+			PlaybackKnown: a.PlaybackKnown,
+			StartedAt:     a.StartedAt,
+			SubmittedAt:   a.SubmittedAt,
+			ElapsedMs:     a.ElapsedMs,
 		}
 		if a.Submitted && a.Result != nil {
 			r := *a.Result
@@ -420,6 +429,17 @@ func (s *Service) AttemptHistory(date string) ([]model.HistoryAttempt, error) {
 		out = append(out, h)
 	}
 	return out, nil
+}
+
+func copyPlayback(in map[string]model.PlaybackState) map[string]model.PlaybackState {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]model.PlaybackState, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // IsValidation reports whether err is a validation error.

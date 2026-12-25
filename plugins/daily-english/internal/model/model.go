@@ -32,10 +32,35 @@ const (
 	SourceTemplate = "template"
 )
 
-// TTS / media modes. The first release only ever uses browser-local speech.
+// TTS / media modes. local-tts is preferred when the host interop gateway is
+// configured; browser-speech remains the fallback and explicit option.
 const (
 	TTSModeBrowser  = "browser-speech"
+	TTSModeLocal    = "local-tts"
+	TTSModeAuto     = "auto"
 	AudioStatusNone = "none"
+)
+
+// Per-item audio statuses persisted in DayArtifact.Media.Audio.Items.
+const (
+	AudioItemNone     = "none"
+	AudioItemPending  = "pending"
+	AudioItemReady    = "ready"
+	AudioItemFailed   = "failed"
+	AudioItemFallback = "fallback"
+)
+
+// Playback statuses persisted per attempt and listening question.
+const (
+	PlaybackUnplayed = "unplayed"
+	PlaybackPlaying  = "playing"
+	PlaybackPlayed   = "played"
+	PlaybackFailed   = "failed"
+)
+
+// Audio source keys.
+const (
+	AudioKeyPassage = "passage"
 )
 
 // PlanConfig controls the optional in-process daily scheduler.
@@ -64,13 +89,18 @@ func (l LexConfig) MaxForLevel(level string) float64 {
 	return l.NewRatioMaxA2
 }
 
-// EndpointConfig describes the single external dependency (chat/completions).
+// EndpointConfig describes the single external dependency (chat/completions)
+// plus additive TTS preferences. local-tts is reached through the host plugin
+// interop gateway using platform-injected environment variables, never stored
+// credentials.
 type EndpointConfig struct {
-	BaseURL    string `json:"base_url"` // https origin (+ optional path prefix), never carries credentials
-	ChatModel  string `json:"chat_model"`
-	TimeoutSec int    `json:"timeout_sec"`
-	MaxRetries int    `json:"max_retries"`
-	TTSMode    string `json:"tts_mode"`
+	BaseURL    string  `json:"base_url"` // https origin (+ optional path prefix), never carries credentials
+	ChatModel  string  `json:"chat_model"`
+	TimeoutSec int     `json:"timeout_sec"`
+	MaxRetries int     `json:"max_retries"`
+	TTSMode    string  `json:"tts_mode"` // auto | local-tts | browser-speech
+	TTSVoice   string  `json:"tts_voice,omitempty"`
+	TTSSpeed   float64 `json:"tts_speed,omitempty"`
 }
 
 // Settings is persisted in {stateDir}/config.json.
@@ -108,7 +138,9 @@ func DefaultSettings(tz string) Settings {
 			ChatModel:  "gpt-4o-mini",
 			TimeoutSec: 45,
 			MaxRetries: 1,
-			TTSMode:    TTSModeBrowser,
+			TTSMode:    TTSModeAuto,
+			TTSVoice:   "",
+			TTSSpeed:   1.0,
 		},
 	}
 }
@@ -165,11 +197,49 @@ type LexStats struct {
 	Level          string   `json:"level"`
 }
 
-// AudioInfo describes listening media. First release: always browser speech.
+// AudioItem describes one synthesized audio asset (passage or listening qid).
+type AudioItem struct {
+	Status      string     `json:"status"`
+	Mode        string     `json:"mode"`
+	Reason      string     `json:"reason,omitempty"`
+	Bytes       int64      `json:"bytes,omitempty"`
+	DurationMs  int64      `json:"durationMs,omitempty"`
+	Voice       string     `json:"voice,omitempty"`
+	Backend     string     `json:"backend,omitempty"`
+	AudioID     string     `json:"audioId,omitempty"`
+	SHA256      string     `json:"sha256,omitempty"`
+	TextHash    string     `json:"textHash,omitempty"`
+	Segments    int        `json:"segments,omitempty"`
+	GeneratedAt *time.Time `json:"generatedAt,omitempty"`
+	URL         string     `json:"url,omitempty"`
+}
+
+// AudioInfo describes listening media: overall status plus per-item assets.
 type AudioInfo struct {
-	Status string `json:"status"`
-	Mode   string `json:"mode"`
-	Reason string `json:"reason,omitempty"`
+	Status  string               `json:"status"`
+	Mode    string               `json:"mode"`
+	Reason  string               `json:"reason,omitempty"`
+	Items   map[string]AudioItem `json:"items,omitempty"`
+	Voice   string               `json:"voice,omitempty"`
+	Backend string               `json:"backend,omitempty"`
+}
+
+// SynthesisMeta mirrors the local-tts synthesis response contract.
+type SynthesisMeta struct {
+	AudioID    string  `json:"audioId"`
+	URL        string  `json:"url"`
+	APIPath    string  `json:"apiPath"`
+	Backend    string  `json:"backend"`
+	Voice      string  `json:"voice"`
+	Speed      float64 `json:"speed"`
+	Format     string  `json:"format"`
+	Bytes      int64   `json:"bytes"`
+	DurationMs int64   `json:"durationMs"`
+	Cached     bool    `json:"cached"`
+	SHA256     string  `json:"sha256"`
+	Chars      int     `json:"chars"`
+	DataBase64 string  `json:"dataBase64,omitempty"`
+	InlineNote string  `json:"inlineNote,omitempty"`
 }
 
 // Media wraps audio metadata.
@@ -241,52 +311,73 @@ type AnswersFile struct {
 	Answers   map[string]PrivateAnswer `json:"answers"`
 }
 
+// PlaybackState is the server-persisted playback outcome for one listening
+// question of an attempt. Played is only set true after the browser reports
+// that audio actually started/succeeded; failures never erase a success.
+type PlaybackState struct {
+	Played bool       `json:"played"`
+	Status string     `json:"status"`
+	Method string     `json:"method,omitempty"` // local-tts | browser-speech
+	Reason string     `json:"reason,omitempty"`
+	At     *time.Time `json:"at,omitempty"`
+}
+
 // Attempt is one test attempt snapshot (private, stored under attempts/).
 type Attempt struct {
-	ArtifactV     int              `json:"artifact_v"`
-	ID            string           `json:"id"`
-	DayID         string           `json:"dayId"`
-	Date          string           `json:"date"`
-	Retest        bool             `json:"retest"`
-	Shuffle       bool             `json:"shuffle"`
-	HidePrevious  bool             `json:"hidePrevious"`
-	QuestionOrder []string         `json:"questionOrder"`
-	OptionOrders  map[string][]int `json:"optionOrders,omitempty"`
-	BankOrders    map[string][]int `json:"bankOrders,omitempty"`
-	Submitted     bool             `json:"submitted"`
-	Answers       map[string]any   `json:"answers,omitempty"`
-	PayloadHash   string           `json:"payloadHash,omitempty"`
-	Result        *AttemptResult   `json:"result,omitempty"`
-	StartedAt     time.Time        `json:"startedAt"`
-	SubmittedAt   *time.Time       `json:"submittedAt,omitempty"`
-	ElapsedMs     int64            `json:"elapsedMs,omitempty"`
+	ArtifactV     int                      `json:"artifact_v"`
+	ID            string                   `json:"id"`
+	DayID         string                   `json:"dayId"`
+	Date          string                   `json:"date"`
+	Retest        bool                     `json:"retest"`
+	Shuffle       bool                     `json:"shuffle"`
+	HidePrevious  bool                     `json:"hidePrevious"`
+	QuestionOrder []string                 `json:"questionOrder"`
+	OptionOrders  map[string][]int         `json:"optionOrders,omitempty"`
+	BankOrders    map[string][]int         `json:"bankOrders,omitempty"`
+	Submitted     bool                     `json:"submitted"`
+	Answers       map[string]any           `json:"answers,omitempty"`
+	PayloadHash   string                   `json:"payloadHash,omitempty"`
+	Result        *AttemptResult           `json:"result,omitempty"`
+	Playback      map[string]PlaybackState `json:"playback,omitempty"`
+	PlaybackKnown bool                     `json:"playbackKnown,omitempty"`
+	StartedAt     time.Time                `json:"startedAt"`
+	SubmittedAt   *time.Time               `json:"submittedAt,omitempty"`
+	ElapsedMs     int64                    `json:"elapsedMs,omitempty"`
 }
 
 // AttemptResult is the graded outcome of a submitted attempt.
 type AttemptResult struct {
-	Earned      float64      `json:"earned"`
-	MaxScore    float64      `json:"maxScore"`
-	Percent     float64      `json:"percent"`
-	Items       []ItemResult `json:"items"`
-	NeedsReview bool         `json:"needsReview,omitempty"`
+	Earned            float64      `json:"earned"`
+	MaxScore          float64      `json:"maxScore"`
+	Percent           float64      `json:"percent"`
+	TotalQuestions    int          `json:"totalQuestions,omitempty"`
+	CountedQuestions  int          `json:"countedQuestions,omitempty"`
+	CompletionPercent float64      `json:"completionPercent,omitempty"`
+	PlaybackKnown     bool         `json:"playbackKnown"`
+	ExcludedListening int          `json:"excludedListening,omitempty"`
+	Items             []ItemResult `json:"items"`
+	NeedsReview       bool         `json:"needsReview,omitempty"`
 }
 
 // ItemResult is the per-question grade revealed only after submission.
 type ItemResult struct {
-	QID           string     `json:"qid"`
-	Type          string     `json:"type"`
-	Correct       bool       `json:"correct"`
-	Earned        float64    `json:"earned"`
-	MaxScore      float64    `json:"maxScore"`
-	CorrectIndex  *int       `json:"correctIndex,omitempty"`
-	CorrectOption string     `json:"correctOption,omitempty"`
-	CorrectBlanks []string   `json:"correctBlanks,omitempty"`
-	Accepted      [][]string `json:"accepted,omitempty"`
-	Variants      [][]string `json:"variants,omitempty"`
-	Keywords      []string   `json:"keywords,omitempty"`
-	Explanation   string     `json:"explanation,omitempty"`
-	NeedsReview   bool       `json:"needsReview,omitempty"`
-	Feedback      string     `json:"feedback,omitempty"`
+	QID            string     `json:"qid"`
+	Type           string     `json:"type"`
+	Correct        bool       `json:"correct"`
+	Earned         float64    `json:"earned"`
+	MaxScore       float64    `json:"maxScore"`
+	Counted        bool       `json:"counted"`
+	Played         *bool      `json:"played,omitempty"`
+	ExcludedReason string     `json:"excludedReason,omitempty"`
+	CorrectIndex   *int       `json:"correctIndex,omitempty"`
+	CorrectOption  string     `json:"correctOption,omitempty"`
+	CorrectBlanks  []string   `json:"correctBlanks,omitempty"`
+	Accepted       [][]string `json:"accepted,omitempty"`
+	Variants       [][]string `json:"variants,omitempty"`
+	Keywords       []string   `json:"keywords,omitempty"`
+	Explanation    string     `json:"explanation,omitempty"`
+	NeedsReview    bool       `json:"needsReview,omitempty"`
+	Feedback       string     `json:"feedback,omitempty"`
 }
 
 // AttemptsFile is persisted at {stateDir}/attempts/YYYY-MM-DD.json.
@@ -299,12 +390,15 @@ type AttemptsFile struct {
 
 // AttemptSummary is the per-day score summary embedded in list/detail responses.
 type AttemptSummary struct {
-	Best     float64 `json:"best"`
-	BestId   string  `json:"bestId,omitempty"`
-	Count    int     `json:"count"`
-	Last     float64 `json:"last"`
-	LastId   string  `json:"lastId,omitempty"`
-	MaxScore float64 `json:"maxScore"`
+	Best              float64 `json:"best"`
+	BestId            string  `json:"bestId,omitempty"`
+	Count             int     `json:"count"`
+	Last              float64 `json:"last"`
+	LastId            string  `json:"lastId,omitempty"`
+	MaxScore          float64 `json:"maxScore"`
+	LastCompletion    float64 `json:"lastCompletion,omitempty"`
+	PlaybackKnown     bool    `json:"playbackKnown,omitempty"`
+	ExcludedListening int     `json:"excludedListening,omitempty"`
 }
 
 // DaySummary is one entry of GET /api/days.
@@ -326,18 +420,20 @@ type DaySummary struct {
 
 // PublicAttempt is the answer-free view of an attempt returned to the browser.
 type PublicAttempt struct {
-	AttemptID     string         `json:"attemptId"`
-	DayID         string         `json:"dayId"`
-	Date          string         `json:"date"`
-	Retest        bool           `json:"retest"`
-	Shuffle       bool           `json:"shuffle"`
-	HidePrevious  bool           `json:"hidePrevious"`
-	Submitted     bool           `json:"submitted"`
-	QuestionOrder []string       `json:"questionOrder,omitempty"`
-	Questions     []Question     `json:"questions,omitempty"`
-	StartedAt     time.Time      `json:"startedAt"`
-	SubmittedAt   *time.Time     `json:"submittedAt,omitempty"`
-	Result        *AttemptResult `json:"result,omitempty"`
+	AttemptID     string                   `json:"attemptId"`
+	DayID         string                   `json:"dayId"`
+	Date          string                   `json:"date"`
+	Retest        bool                     `json:"retest"`
+	Shuffle       bool                     `json:"shuffle"`
+	HidePrevious  bool                     `json:"hidePrevious"`
+	Submitted     bool                     `json:"submitted"`
+	QuestionOrder []string                 `json:"questionOrder,omitempty"`
+	Questions     []Question               `json:"questions,omitempty"`
+	Playback      map[string]PlaybackState `json:"playback,omitempty"`
+	PlaybackKnown bool                     `json:"playbackKnown"`
+	StartedAt     time.Time                `json:"startedAt"`
+	SubmittedAt   *time.Time               `json:"submittedAt,omitempty"`
+	Result        *AttemptResult           `json:"result,omitempty"`
 }
 
 // DayView is the response of GET /api/days/{date}.
@@ -350,13 +446,15 @@ type DayView struct {
 
 // HistoryAttempt is the score-only view from GET /api/days/{date}/attempts.
 type HistoryAttempt struct {
-	ID          string         `json:"id"`
-	Retest      bool           `json:"retest"`
-	Submitted   bool           `json:"submitted"`
-	StartedAt   time.Time      `json:"startedAt"`
-	SubmittedAt *time.Time     `json:"submittedAt,omitempty"`
-	ElapsedMs   int64          `json:"elapsedMs,omitempty"`
-	Result      *AttemptResult `json:"result,omitempty"`
+	ID            string                   `json:"id"`
+	Retest        bool                     `json:"retest"`
+	Submitted     bool                     `json:"submitted"`
+	Playback      map[string]PlaybackState `json:"playback,omitempty"`
+	PlaybackKnown bool                     `json:"playbackKnown"`
+	StartedAt     time.Time                `json:"startedAt"`
+	SubmittedAt   *time.Time               `json:"submittedAt,omitempty"`
+	ElapsedMs     int64                    `json:"elapsedMs,omitempty"`
+	Result        *AttemptResult           `json:"result,omitempty"`
 }
 
 // JobRecord is persisted in jobs.json for observability.

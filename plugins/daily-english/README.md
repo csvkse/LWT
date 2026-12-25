@@ -1,6 +1,6 @@
 # daily-english · 每日英语学习计划插件
 
-常驻 Go 微服务插件（`Resident` + `Http` + `subpath_proxy` + `platform_session`），自带纯原生 ESM 控制台 UI。每天按用户时区定时或手动生成一篇分级英语短文（`A2` / `B1`），服务端确定性计算生词比例，提供听力单选、完形填空、阅读理解（单选/简答）并由服务端判分、存档回顾与洗牌重测；朗读仅使用浏览器本地英语音色。AI 不可用时自动降级为内置模板短文，不产生空白日。
+常驻 Go 微服务插件（`Resident` + `Http` + `subpath_proxy` + `platform_session`），自带纯原生 ESM 控制台 UI。每天按用户时区定时或手动生成一篇分级英语短文（`A2` / `B1`），服务端确定性计算生词比例，提供听力单选、完形填空、阅读理解（单选/简答）并由服务端判分、存档回顾与洗牌重测；语音优先通过宿主互调网关调用受信任的 `local-tts` 插件生成并本地缓存（异步预生成、历史补生成、Range 播放、倍速重播），不可用或失败时回退浏览器本地英语音色，无音色时明确提示且不计分。AI 不可用时自动降级为内置模板短文，不产生空白日。
 
 > 本文示例中的地址与密钥均为占位符（`https://api.example.com/v1`、`sk-proj-test-secret-key-1234567890`、`<ADMIN_PASSWORD>`），请勿写入真实凭据。
 
@@ -11,7 +11,7 @@
    `CGO_ENABLED=0 go build -ldflags "-s -w" -o daily-english ./cmd/daily-english`。
 3. 启动后进程参数为 `serve --listen 127.0.0.1:{port} --state-dir {stateDir}`；平台从环境变量 `LWT_INTERNAL_SECRET` 注入内部密钥，进程只读取该变量，不写日志。
 4. 入口：LWT 控制台 → 插件中心 → 每日英语；实际 URL 位于挂载子路径 `/plugins/daily-english/`，受平台管理员会话（`platform_session`）保护。
-5. 健康检查：`GET /health`。匿名直连返回 `401`（平台就绪探针接受 `401/403` 作为“已就绪”）；携带 `X-LWT-Internal-Secret` 时返回 `{ok, version, llm:{configured}, tts:{mode:"browser-speech"}, scheduler:{...}}`。
+5. 健康检查：`GET /health`。匿名直连返回 `401`（平台就绪探针接受 `401/403` 作为“已就绪”）；携带 `X-LWT-Internal-Secret` 时返回 `{ok, version, llm:{configured}, tts:{requested, mode, available, fallback, voice, speed}, scheduler:{...}}`（`mode` 为实际生效的 `local-tts` 或 `browser-speech`）。
 
 ## 2. 首次配置
 
@@ -35,12 +35,14 @@
 4. 提交后可「洗牌重测」：复用已保存题目与答案重新洗牌题序/选项，**不调用模型**；可查看成绩历史或软删除当日（原始文件仍保留供审计）。
 5. 「历史存档」页：桌面端表格、窄屏卡片，可打开任意日期或查看某日成绩记录。
 
-### 听力与降级
+### 听力、local-tts 与降级
 
-- 首版只在浏览器内使用 `window.speechSynthesis`，且仅选择 `localService === true` 的英语音色（优先 `en-US`/`en-GB`）。
-- 支持等待 `voiceschanged` 异步加载、重播、停止、离开视图即取消。
-- 设备无本地英语音色或浏览器不支持时：不调用任何外部语音/音频服务，提示原因，听力题标记「未测」并单列完成度，**不折算为满分**；可阅读题目直接作答，其余题型正常判分。
-- 不生成、不缓存音频文件；`GET /api/days/{date}/audio` 固定返回 `404 {reason:"no_audio", mode:"browser-speech"}`，也不会自动探测上游 TTS 能力。
+- **语音模式**（设置页 `tts_mode`）：`auto`（默认，`local-tts` 可用时优先）、`local-tts`、`browser-speech`。`local-tts` 通过平台注入的 `LWT_HOST_INTERNAL_URL` + 本插件 `LWT_INTERNAL_SECRET` 经 `POST /api/Plugins/Invoke` 调用（`local-tts` 清单 `allowedCallers` 仅允许 `daily-english`），不保存或读取任何 TTS 密钥。
+- **长音频不截短**：短文按句/词边界切分为 ≤500 字符的有序分段逐段合成（规避宿主 30s 超时与 1200 字上限），内联音频缺失时经 `local-tts` 的 `GET /api/audio/{id}/chunk` 分块拉取（≤96 KiB/块，低于宿主 256 KiB 响应上限），校验总长与 SHA-256 后在 `{stateDir}/media/` 合并为一个 WAV 缓存（0600）。
+- **异步预生成与历史补生成**：日期生成就绪后自动后台预生成 `passage` 与各听力题音频；打开历史日或点击「生成本地音频」/播放时对缺失项触发补生成（`POST /api/days/{date}/audio/prefetch`）。
+- **播放**：`GET /api/days/{date}/audio/{key}` 支持 `Range`（`206`）与 `HEAD`；页面提供倍速（0.75x–1.5x）与「倍速重播」，离开视图即停止。
+- **回退与无音色**：`local-tts` 未启用/不可用、生成或播放失败时回退浏览器本地英语音色（仅 `localService === true`）；设备无本地音色或浏览器不支持时明确提示原因，听力标记「未测」并单列完成度，**不折算为满分**。
+- **服务端持久化播放状态与计分**：浏览器仅在音频真正开始播放后上报 `POST /api/days/{date}/playback`（`status=played|failed|unplayed`，按 attempt+qid 持久化；后到的失败不会抹去已成功的播放，已提交 attempt 不可再改）。新 attempt 的听力题只有在 `played=true` 时才计入得分与完成度——未播/失败即使填写答案也不计（例：8 题中 6 题有效计入、其余全对 → `6/6`，完成度 `6/8 = 75%`）。提交后刷新、历史成绩与重测均读取同一持久化状态；重测另存为新 attempt，不继承上次播放状态。旧版记录（无播放状态字段）保留原成绩并显式标注「播放状态未知 / 完成度未知（旧记录）」，不伪造已播放。
 
 ## 4. 定时、幂等与多节点
 
@@ -58,7 +60,8 @@ secrets.json                    # 仅 API Key（0600）
 days/YYYY-MM-DD.json            # 当日公开短文与题目（不含答案）
 answers/YYYY-MM-DD.private.json # 私有答案与解析（0600，永不对外返回）
 attempts/YYYY-MM-DD.json        # 每次作答与判分结果
-media/  logs/                   # 媒体占位与日志（首版不生成音频）
+media/YYYY-MM-DD-<key>.wav      # local-tts 合成并缓存的 WAV（0600）
+logs/
 ```
 
 备份/迁移：停用插件后整体复制 `{stateDir}`；恢复时放回同名目录并重启插件。所有 JSON 带 `artifact_v`，字段只增不改。彻底清理需由管理员在目标节点删除对应日期子项，本插件不执行自动递归删除（首版无音频文件，因此没有音频保留配额清理逻辑）。
@@ -86,7 +89,10 @@ media/  logs/                   # 媒体占位与日志（首版不生成音频�
 | `POST /api/days/{date}/submit` | `{attemptId, answers}`；同 payload 重复提交返回原成绩 |
 | `GET /api/days/{date}/attempts` | 成绩历史 |
 | `POST /api/days/{date}/retest` | `{reshuffle, hidePrevious}`；不调用模型 |
-| `GET /api/days/{date}/audio` | 固定 `404 no_audio` |
+| `GET /api/days/{date}/audio` | 音频摘要（无则 `404 {reason:"no_audio", mode, fallback}`） |
+| `GET/HEAD /api/days/{date}/audio/{key}` | 读取本地 WAV（`passage` 或听力题 `qN`），支持 `Range` → `206`；无则 `404 no_audio` |
+| `POST /api/days/{date}/audio/prefetch` | `{force?}`；异步预生成/历史补生成缺失音频，`202` 已启动 / `200` 已就绪或浏览器模式 |
+| `POST /api/days/{date}/playback` | `{attemptId, qid, status, method, reason?}`；持久化听力题实际播放状态 |
 | `DELETE /api/days/{date}` | 软删除 |
 | `GET /api/logs` | 脱敏日志尾部 |
 
@@ -111,6 +117,6 @@ media/  logs/                   # 媒体占位与日志（首版不生成音频�
 
 ## 10. 首版范围与已知边界
 
-- 包含：每日/手动生成、A2/B1、可计算生词比例（含计划词表）、服务端判分与防泄题、单日 JSON 存档与历史、进程内调度（时区/幂等/补跑）、模板降级、重测洗牌、软删除、浏览器本地朗读（重播/取消/未测标识）、移动端卡片与桌面表格、无障碍基础（跳转链接、aria、焦点样式、减弱动效）。
-- 不包含：服务端 TTS/音频文件、口语评测/ASR、背单词 SRS、多用户体系、社区分享、宿主通知中心联动（可选扩展）、`envRefs`/`ai-gateway` 复用（文档建议使用自定义 `base_url` + 网关客户端 Key，不共享内部密钥）。
+- 包含：每日/手动生成、A2/B1、可计算生词比例（含计划词表）、服务端判分与防泄题、单日 JSON 存档与历史、进程内调度（时区/幂等/补跑）、模板降级、重测洗牌、软删除、`local-tts` 集成（长文本分段合成、分块拉取、本地缓存、异步预生成与历史补生成、Range 播放、倍速重播、失败回退浏览器本地音色、无音色提示）、按服务端持久化播放状态计分（旧记录标注未知）、移动端卡片与桌面表格、无障碍基础（跳转链接、aria、焦点样式、减弱动效）。
+- 不包含：内置 TTS 引擎/模型（由 `local-tts` 插件提供）、口语评测/ASR、背单词 SRS、多用户体系、社区分享、宿主通知中心联动（可选扩展）、`envRefs`/`ai-gateway` 复用（文档建议使用自定义 `base_url` + 网关客户端 Key，不共享内部密钥）。
 - 首版为单管理员会话；每个安装实例一个计划，多节点数据不自动同步。

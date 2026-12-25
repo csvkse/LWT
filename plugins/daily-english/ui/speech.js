@@ -151,7 +151,10 @@ export function createSpeechController({ windowLike, utteranceFactory, onChange 
     utt.voice = avail.voice;
     utt.rate = handlers && handlers.rate ? handlers.rate : 0.95;
     utt.pitch = 1;
-    utt.onstart = () => emit({ status: LISTEN_STATE.SPEAKING, message: '正在朗读…', playedText: clean });
+    utt.onstart = () => {
+      emit({ status: LISTEN_STATE.SPEAKING, message: '正在朗读…', playedText: clean });
+      if (handlers && typeof handlers.onStart === 'function') handlers.onStart({ voice: avail.voice });
+    };
     utt.onend = () => {
       if (current === utt) current = null;
       emit({ status: LISTEN_STATE.DONE, message: '朗读完成。' });
@@ -246,4 +249,91 @@ export function createSpeechController({ windowLike, utteranceFactory, onChange 
     cancel,
     getState: () => ({ ...state }),
   };
+}
+
+/**
+ * Local audio-file playback helper (for server-synthesized WAV via local-tts).
+ * Uses window.Audio when available; injectable for tests. Supports playback
+ * rate (倍速重播) and reports actual start / failure so the caller can persist
+ * server-side playback state truthfully.
+ */
+export function createAudioPlayback({ windowLike } = {}) {
+  const AudioCtor = windowLike && typeof windowLike.Audio === 'function' ? windowLike.Audio : null;
+  let current = null;
+
+  function stop() {
+    if (!current) return;
+    try {
+      current.onended = null;
+      current.onerror = null;
+      if (typeof current.pause === 'function') current.pause();
+      current.currentTime = 0;
+    } catch { /* ignore */ }
+    current = null;
+  }
+
+  function supported() { return Boolean(AudioCtor); }
+
+  /**
+   * Play a URL. handlers: { rate, onStart(), onEnded(), onError(reason) }.
+   * Returns { ok, reason? } for immediate failures.
+   */
+  function play(url, handlers = {}) {
+    if (!AudioCtor) {
+      if (typeof handlers.onError === 'function') handlers.onError('audio-unsupported');
+      return { ok: false, reason: 'audio-unsupported' };
+    }
+    stop();
+    let audio;
+    try {
+      audio = new AudioCtor(url);
+    } catch {
+      if (typeof handlers.onError === 'function') handlers.onError('audio-init');
+      return { ok: false, reason: 'audio-init' };
+    }
+    audio.preload = 'auto';
+    const rate = Number(handlers.rate);
+    audio.playbackRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+    let started = false;
+    let settled = false;
+    const fail = (reason) => {
+      if (settled) return;
+      settled = true;
+      if (current === audio) current = null;
+      if (typeof handlers.onError === 'function') handlers.onError(reason);
+    };
+    audio.onended = () => {
+      if (current === audio) current = null;
+      settled = true;
+      if (typeof handlers.onEnded === 'function') handlers.onEnded();
+    };
+    audio.onerror = () => fail('audio-error');
+    current = audio;
+    let p;
+    try {
+      p = typeof audio.play === 'function' ? audio.play() : undefined;
+    } catch {
+      fail('audio-play');
+      return { ok: false, reason: 'audio-play' };
+    }
+    const markStarted = () => {
+      if (started) return;
+      started = true;
+      if (typeof handlers.onStart === 'function') handlers.onStart();
+    };
+    if (p && typeof p.then === 'function') {
+      p.then(markStarted).catch((err) => {
+        if (err && (err.name === 'AbortError' || err.name === 'NotAllowedError')) {
+          fail(err.name === 'NotAllowedError' ? 'autoplay-blocked' : 'aborted');
+          return;
+        }
+        fail('audio-play');
+      });
+    } else {
+      markStarted();
+    }
+    return { ok: true };
+  }
+
+  return { supported, play, stop };
 }

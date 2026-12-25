@@ -69,6 +69,7 @@ type Service struct {
 	// genMu serialises generation. genBusy mirrors it for fast 409 replies.
 	genMu   sync.Mutex
 	genDate string
+	genWg   sync.WaitGroup
 
 	// clock is overridable in tests.
 	now func() time.Time
@@ -91,6 +92,13 @@ type Service struct {
 
 	// generation hooks
 	afterLLMCall func() // tests: called before persisting
+
+	// TTS / audio
+	ttsClient   TTSClient
+	audioMu     sync.Mutex
+	prefetchMu  sync.Mutex
+	prefetching map[string]bool
+	prefetchWg  sync.WaitGroup
 }
 
 // Option customises Service construction.
@@ -101,6 +109,10 @@ func WithClock(fn func() time.Time) Option { return func(s *Service) { s.now = f
 
 // WithLLMFactory overrides how chat callers are built (tests only).
 func WithLLMFactory(f LLMFactory) Option { return func(s *Service) { s.llmFactory = f } }
+
+// WithTTSClient overrides the local-tts client (tests only). Passing nil
+// disables local-tts and forces browser fallback.
+func WithTTSClient(c TTSClient) Option { return func(s *Service) { s.ttsClient = c } }
 
 // New loads settings/credentials from disk, recovers interrupted jobs and
 // returns a ready Service.
@@ -114,6 +126,8 @@ func New(st *store.Store, opts ...Option) (*Service, error) {
 		now:          func() time.Time { return time.Now() },
 		llmFactory:   defaultLLMFactory,
 		afterLLMCall: func() {},
+		ttsClient:    newHostTTSClientFromEnv(),
+		prefetching:  map[string]bool{},
 	}
 	for _, o := range opts {
 		o(s)
@@ -204,7 +218,19 @@ func normalizeSettings(cfg model.Settings, fallbackTZ string) model.Settings {
 		cfg.Endpoint.MaxRetries = 2
 	}
 	if cfg.Endpoint.TTSMode == "" {
-		cfg.Endpoint.TTSMode = model.TTSModeBrowser
+		cfg.Endpoint.TTSMode = model.TTSModeAuto
+	}
+	if cfg.Endpoint.TTSMode != model.TTSModeAuto && cfg.Endpoint.TTSMode != model.TTSModeLocal && cfg.Endpoint.TTSMode != model.TTSModeBrowser {
+		cfg.Endpoint.TTSMode = model.TTSModeAuto
+	}
+	if cfg.Endpoint.TTSSpeed <= 0 {
+		cfg.Endpoint.TTSSpeed = 1.0
+	}
+	if cfg.Endpoint.TTSSpeed < 0.5 {
+		cfg.Endpoint.TTSSpeed = 0.5
+	}
+	if cfg.Endpoint.TTSSpeed > 2.0 {
+		cfg.Endpoint.TTSSpeed = 2.0
 	}
 	if cfg.Version == 0 {
 		cfg.Version = 1
@@ -252,12 +278,16 @@ type SettingsView struct {
 
 // EndpointView never contains the credential.
 type EndpointView struct {
-	BaseURL    string `json:"base_url"`
-	ChatModel  string `json:"chat_model"`
-	TimeoutSec int    `json:"timeout_sec"`
-	MaxRetries int    `json:"max_retries"`
-	TTSMode    string `json:"tts_mode"`
-	Configured bool   `json:"configured"`
+	BaseURL      string  `json:"base_url"`
+	ChatModel    string  `json:"chat_model"`
+	TimeoutSec   int     `json:"timeout_sec"`
+	MaxRetries   int     `json:"max_retries"`
+	TTSMode      string  `json:"tts_mode"`
+	TTSVoice     string  `json:"tts_voice,omitempty"`
+	TTSSpeed     float64 `json:"tts_speed,omitempty"`
+	TTSAvailable bool    `json:"tts_available"`
+	TTSActive    string  `json:"tts_active"`
+	Configured   bool    `json:"configured"`
 }
 
 // CredentialView exposes only presence and masked tail.
@@ -304,11 +334,13 @@ type LexPayload struct {
 
 // EndpointPayload is the writable endpoint subset.
 type EndpointPayload struct {
-	BaseURL    *string `json:"base_url"`
-	ChatModel  *string `json:"chat_model"`
-	TimeoutSec *int    `json:"timeout_sec"`
-	MaxRetries *int    `json:"max_retries"`
-	TTSMode    *string `json:"tts_mode"`
+	BaseURL    *string  `json:"base_url"`
+	ChatModel  *string  `json:"chat_model"`
+	TimeoutSec *int     `json:"timeout_sec"`
+	MaxRetries *int     `json:"max_retries"`
+	TTSMode    *string  `json:"tts_mode"`
+	TTSVoice   *string  `json:"tts_voice"`
+	TTSSpeed   *float64 `json:"tts_speed"`
 }
 
 // SettingsView builds the answer-free settings view.
@@ -322,12 +354,16 @@ func (s *Service) SettingsView() SettingsView {
 		Plan:  cfg.Plan,
 		Lex:   cfg.Lex,
 		Endpoint: EndpointView{
-			BaseURL:    cfg.Endpoint.BaseURL,
-			ChatModel:  cfg.Endpoint.ChatModel,
-			TimeoutSec: cfg.Endpoint.TimeoutSec,
-			MaxRetries: cfg.Endpoint.MaxRetries,
-			TTSMode:    cfg.Endpoint.TTSMode,
-			Configured: cfg.Endpoint.BaseURL != "" && hasKey,
+			BaseURL:      cfg.Endpoint.BaseURL,
+			ChatModel:    cfg.Endpoint.ChatModel,
+			TimeoutSec:   cfg.Endpoint.TimeoutSec,
+			MaxRetries:   cfg.Endpoint.MaxRetries,
+			TTSMode:      cfg.Endpoint.TTSMode,
+			TTSVoice:     cfg.Endpoint.TTSVoice,
+			TTSSpeed:     cfg.Endpoint.TTSSpeed,
+			TTSAvailable: s.ttsClient != nil && s.ttsClient.Available(),
+			TTSActive:    s.effectiveTTSMode(),
+			Configured:   cfg.Endpoint.BaseURL != "" && hasKey,
 		},
 		Credential: CredentialView{HasKey: hasKey, MaskedTail: tail, UpdatedAt: updated},
 		LexMeta: LexMeta{
@@ -465,10 +501,29 @@ func (s *Service) UpdateSettings(p SettingsPayload) (SettingsView, error) {
 		}
 		if p.Endpoint.TTSMode != nil {
 			v := strings.TrimSpace(*p.Endpoint.TTSMode)
-			if v != model.TTSModeBrowser {
-				return SettingsView{}, invalidf("tts_mode 仅支持 browser-speech（首版仅浏览器本地朗读）")
+			if v != model.TTSModeBrowser && v != model.TTSModeLocal && v != model.TTSModeAuto {
+				return SettingsView{}, invalidf("tts_mode 仅支持 auto / local-tts / browser-speech")
 			}
 			cfg.Endpoint.TTSMode = v
+		}
+		if p.Endpoint.TTSVoice != nil {
+			v := strings.TrimSpace(*p.Endpoint.TTSVoice)
+			if len(v) > 64 || strings.ContainsAny(v, "\r\n\t") {
+				return SettingsView{}, invalidf("tts_voice 不能超过 64 字符且不能包含控制字符")
+			}
+			for _, r := range v {
+				if !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9') && r != '_' && r != '-' && r != '.' {
+					return SettingsView{}, invalidf("tts_voice 包含非法字符")
+				}
+			}
+			cfg.Endpoint.TTSVoice = v
+		}
+		if p.Endpoint.TTSSpeed != nil {
+			v := *p.Endpoint.TTSSpeed
+			if v < 0.5 || v > 2.0 {
+				return SettingsView{}, invalidf("tts_speed 必须在 0.5 到 2.0 之间")
+			}
+			cfg.Endpoint.TTSSpeed = v
 		}
 		newBase = cfg.Endpoint.BaseURL
 	}

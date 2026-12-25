@@ -174,6 +174,18 @@ async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
         fs.rmSync(libTar, { force: true });
       }
     }
+    const hooksDir = path.join(srcDir, 'hooks');
+    if (fs.existsSync(hooksDir)) {
+      const hooksTar = path.join(os.tmpdir(), `lwt-plug-hooks-${process.pid}-${Date.now()}.tar.gz`);
+      try {
+        const tarRes = spawnSync('tar', ['-czf', hooksTar, '-C', hooksDir, '.'], { stdio: 'inherit' });
+        if (tarRes.status !== 0) throw new Error('打包 hooks/ 失败');
+        sshRun(`docker exec -i ${containerName} sh -c 'mkdir -p ${pluginDir}/hooks && tar -xzf - -C ${pluginDir}/hooks && chmod +x ${pluginDir}/hooks/*.sh 2>/dev/null || true'`, hooksTar);
+        console.log('    synced hooks/ directory');
+      } finally {
+        fs.rmSync(hooksTar, { force: true });
+      }
+    }
 
     const action = prevPid ? 'Restart' : 'Start';
     const rstRes = await fetch(`${baseUrl}/api/Plugins/${encodeURIComponent(opts.plugin)}/${action}`, {

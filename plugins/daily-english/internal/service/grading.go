@@ -183,12 +183,20 @@ func keywordMatch(response string, keywords []string) (int, []string) {
 
 // GradeAttempt grades the submitted answers against the private answer sheet
 // using the attempt's fixed question/option/bank permutations.
+//
+// Listening questions are only counted when the attempt's server-persisted
+// playback state says the audio actually played (PlaybackKnown=true). Unplayed
+// or failed listening items are excluded even if the learner filled an answer;
+// CountedQuestions/TotalQuestions then express completion separately. Legacy
+// attempts without playback state (PlaybackKnown=false) keep their original
+// scoring and are explicitly flagged as unknown instead of fabricated.
 func GradeAttempt(day *model.DayArtifact, answers *model.AnswersFile, attempt *model.Attempt, submitted map[string]any) model.AttemptResult {
 	qByID := make(map[string]model.Question, len(day.Questions))
 	for _, q := range day.Questions {
 		qByID[q.ID] = q
 	}
-	res := model.AttemptResult{MaxScore: float64(len(attempt.QuestionOrder))}
+	res := model.AttemptResult{PlaybackKnown: attempt.PlaybackKnown}
+	total := 0
 	for _, qid := range attempt.QuestionOrder {
 		q, ok := qByID[qid]
 		if !ok {
@@ -199,15 +207,41 @@ func GradeAttempt(day *model.DayArtifact, answers *model.AnswersFile, attempt *m
 			continue
 		}
 		item := gradeOne(q, priv, attempt, submitted[qid])
-		res.Earned += item.Earned
+		item.Counted = true
+		if q.Type == model.TypeListeningMCQ && attempt.PlaybackKnown {
+			ps := attempt.Playback[qid]
+			played := ps.Played && ps.Status == model.PlaybackPlayed
+			item.Played = &played
+			if !played {
+				item.Counted = false
+				item.Earned = 0
+				item.MaxScore = 0
+				if ps.Status == model.PlaybackFailed {
+					item.ExcludedReason = "playback_failed"
+				} else {
+					item.ExcludedReason = "not_played"
+				}
+				res.ExcludedListening++
+			}
+		}
+		total++
+		if item.Counted {
+			res.CountedQuestions++
+			res.MaxScore += 1
+			res.Earned += item.Earned
+		}
 		if item.NeedsReview {
 			res.NeedsReview = true
 		}
 		res.Items = append(res.Items, item)
 	}
+	res.TotalQuestions = total
 	res.Earned = math.Round(res.Earned*1000) / 1000
 	if res.MaxScore > 0 {
 		res.Percent = math.Round((res.Earned/res.MaxScore)*1000) / 10
+	}
+	if total > 0 {
+		res.CompletionPercent = math.Round((float64(res.CountedQuestions)/float64(total))*1000) / 10
 	}
 	return res
 }

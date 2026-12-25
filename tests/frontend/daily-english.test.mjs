@@ -175,7 +175,8 @@ function makeBackend({ day = DAY, todaySummary = true, existingAttempt = null, g
         return jsonResponse(200, { days, count: days.length });
       }
       if (p === 'days/generate') return jsonResponse(generateStatus === 'ready' ? 200 : 202, { date: body.date, status: generateStatus, jobId: generateStatus === 'ready' ? '' : 'job1' });
-      if (p === `days/${day.date}` && method === 'GET') {
+      const todayDate = stateMod.localDateString(new Date());
+      if ((p === `days/${day.date}` || p === `days/${todayDate}`) && method === 'GET') {
         return jsonResponse(200, {
           day,
           attempt: null,
@@ -183,14 +184,15 @@ function makeBackend({ day = DAY, todaySummary = true, existingAttempt = null, g
           jobStatus: '',
         });
       }
-      if (p === `days/${day.date}/attempts` && method === 'POST') { backend.submitted = false; return jsonResponse(201, { attemptId: 'a1', questions: QUESTIONS }); }
-      if (p === `days/${day.date}/attempts` && method === 'GET') {
+      const dayDate = p.split('/')[1] || day.date;
+      if (p === `days/${dayDate}/attempts` && method === 'POST') { backend.submitted = false; return jsonResponse(201, { attemptId: 'a1', questions: QUESTIONS }); }
+      if (p === `days/${dayDate}/attempts` && method === 'GET') {
         return jsonResponse(200, { attempts: [{ id: 'a1', retest: false, submitted: true, submittedAt: '2026-12-24T09:00:00Z', result: { earned: 6, maxScore: 8, percent: 75 } }] });
       }
-      if (p === `days/${day.date}/submit`) { backend.submitted = true; return jsonResponse(200, { attempt: { attemptId: 'a1' }, result: RESULT }); }
-      if (p === `days/${day.date}/retest`) return jsonResponse(201, { attemptId: 'a2', attempt: { attemptId: 'a2', questions: QUESTIONS } });
-      if (p === `days/${day.date}` && method === 'DELETE') return jsonResponse(200, { deleted: true });
-      if (p === `days/${day.date}/audio`) return jsonResponse(404, { reason: 'no_audio', mode: 'browser-speech' });
+      if (p === `days/${dayDate}/submit`) { backend.submitted = true; return jsonResponse(200, { attempt: { attemptId: 'a1' }, result: RESULT }); }
+      if (p === `days/${dayDate}/retest`) return jsonResponse(201, { attemptId: 'a2', attempt: { attemptId: 'a2', questions: QUESTIONS } });
+      if (p === `days/${dayDate}` && method === 'DELETE') return jsonResponse(200, { deleted: true });
+      if (p === `days/${dayDate}/audio`) return jsonResponse(404, { reason: 'no_audio', mode: 'browser-speech' });
       return jsonResponse(404, { error: 'not found', code: 'not_found' });
     },
   };
@@ -226,6 +228,7 @@ async function bootConsole(opts = {}) {
     addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
     location,
   };
+  if (opts.Audio) win.Audio = opts.Audio;
   if (hasSpeechKey) {
     // Even `undefined` is applied explicitly so the VM never picks up a host global.
     win.speechSynthesis = opts.speechSynthesis;
@@ -569,4 +572,202 @@ test('DE-10: manifest declares subpath_proxy platform_session ingress and browse
   const speechSrc = fs.readFileSync(path.join(UI_DIR, 'speech.js'), 'utf8');
   assert.ok(!/speechSynthesis\.speak\(/.test(speechSrc.replace(/synth\.speak\(/g, '')), 'no direct global speech use');
   assert.ok(!/audio\/speech|fetch\(/.test(speechSrc), 'speech.js must not call any network TTS endpoint');
+});
+
+
+// ---------------------------------------------------------------------------
+// 5. local-tts integration, playback-aware scoring, fallback & legacy
+// ---------------------------------------------------------------------------
+const AUDIO_DAY = {
+  ...DAY,
+  media: {
+    audio: {
+      status: 'ready', mode: 'local-tts', voice: 'en_US-lessac-medium', backend: 'piper',
+      items: {
+        passage: { status: 'ready', mode: 'local-tts', url: './api/days/2026-12-24/audio/passage', bytes: 2048 },
+        q1: { status: 'ready', mode: 'local-tts', url: './api/days/2026-12-24/audio/q1', bytes: 1024 },
+      },
+    },
+  },
+};
+
+function makeLocalBackend({ audioFail = false, legacy = false } = {}) {
+  const backend = makeBackend({ day: AUDIO_DAY, existingAttempt: true });
+  backend.playbackCalls = [];
+  const origFetch = backend.fetch;
+  backend.fetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    const body = init.body ? JSON.parse(init.body) : null;
+    const reqPath = String(url).split('?')[0];
+    const p = reqPath.slice(`${MOUNT}api/`.length);
+    if (p === 'days/2026-12-24/audio' && method === 'GET') {
+      return jsonResponse(200, { date: '2026-12-24', mode: 'local-tts', items: AUDIO_DAY.media.audio.items, audio: AUDIO_DAY.media.audio, fallback: 'browser-speech' });
+    }
+    if (p === 'days/2026-12-24/audio/prefetch') return jsonResponse(200, { started: false, total: 2, ready: 2, mode: 'local-tts' });
+    if (p === 'days/2026-12-24/playback') {
+      backend.playbackCalls.push(body);
+      const played = body.status === 'played';
+      return jsonResponse(200, { attempt: { attemptId: 'a1', playbackKnown: true, playback: { [body.qid]: { played, status: body.status, method: body.method } } } });
+    }
+    if (p === 'days/2026-12-24' && method === 'GET') {
+      return jsonResponse(200, {
+        day: AUDIO_DAY, attempt: null,
+        activeAttempt: { attemptId: 'a1', questions: QUESTIONS, submitted: false, playbackKnown: !legacy, playback: legacy ? undefined : {} },
+        jobStatus: '',
+      });
+    }
+    if (p === 'days/2026-12-24/submit') {
+      backend.submitted = true;
+      const result = legacy
+        ? { earned: 8, maxScore: 8, percent: 100, totalQuestions: 8, countedQuestions: 8, completionPercent: 100, playbackKnown: false, items: [] }
+        : { earned: 6, maxScore: 6, percent: 100, totalQuestions: 8, countedQuestions: 6, completionPercent: 75, playbackKnown: true, excludedListening: 2, items: [
+            { qid: 'q1', type: 'listening_mcq', correct: true, earned: 0, maxScore: 0, counted: false, played: false, excludedReason: 'not_played' },
+            { qid: 'q2', type: 'cloze', correct: true, earned: 2, maxScore: 2, counted: true },
+            { qid: 'q3', type: 'reading_mcq', correct: true, earned: 2, maxScore: 2, counted: true },
+            { qid: 'q4', type: 'reading_short', correct: true, earned: 2, maxScore: 2, counted: true },
+          ] };
+      return jsonResponse(200, { attempt: { attemptId: 'a1', result }, result });
+    }
+    return origFetch(url, init);
+  };
+  backend.audioFail = audioFail;
+  return backend;
+}
+
+test('DE-11: local-tts audio plays via window.Audio under the mount, reports server-side played, and no-voice prompt is truthful', async (t) => {
+  const played = [];
+  class FakeAudio {
+    constructor(url) { this.url = url; this.playbackRate = 1; this.currentTime = 0; played.push(this); }
+    play() { this.onstarted = true; if (this.onerrorOnPlay) return Promise.reject(new Error('x')); return Promise.resolve(); }
+    pause() {}
+  }
+  const backend = makeLocalBackend();
+  const ui = await bootConsole({ backend, hash: '#/day/2026-12-24', speechSynthesis: backend.speechSynthesis, Audio: FakeAudio });
+  t.after(ui.restore);
+  assert.match(ui.byId.main.fullText(), /local-tts 本地音频/);
+  // Set 1.5x rate through the real select change event.
+  const rateSel = ui.byId.main.byId('audio-rate');
+  rateSel.dispatch('change', { target: { value: '1.5' } });
+  // Click the real listening play button.
+  const playBtn = ui.byId.main.find((n) => n.dataset && n.dataset.playListening === 'q1');
+  playBtn.click();
+  await wait(40);
+  assert.equal(played.length, 1, 'Audio should be constructed for local-tts asset');
+  assert.equal(played[0].url, '/plugins/daily-english/api/days/2026-12-24/audio/q1');
+  assert.equal(played[0].playbackRate, 1.5);
+  await wait(20);
+  const pb = backend.playbackCalls.find((c) => c.qid === 'q1');
+  assert.ok(pb, 'playback report missing');
+  assert.equal(pb.status, 'played');
+  assert.equal(pb.method, 'local-tts');
+  assert.equal(backend.speakCalls, 0, 'no browser speech when local audio works');
+  assert.match(ui.byId.main.fullText(), /已播放/);
+
+  // Answer all + submit -> completion 6/8 75% rendered, excluded listening noted.
+  const articles = ui.byId.main.findAll((n) => n.dataset && n.dataset.qid);
+  articles[0].findAll((n) => n.tagName === 'input' && n.attrs.type === 'radio')[0].dispatch('change');
+  const clozeInput = articles[1].find((n) => n.tagName === 'input' && n.attrs.type === 'text');
+  clozeInput.value = 'go'; clozeInput.dispatch('input');
+  articles[2].findAll((n) => n.tagName === 'input' && n.attrs.type === 'radio')[0].dispatch('change');
+  const shortInput = articles[3].find((n) => n.tagName === 'input' && n.attrs.type === 'text');
+  shortInput.value = 'Fine.'; shortInput.dispatch('input');
+  ui.byId.main.byId('submit-btn').click();
+  await wait(80);
+  const text = ui.byId.main.fullText();
+  assert.match(text, /完成度：6\/8 完成度 75\.0%/);
+  assert.match(text, /未成功播放，未计入得分与完成度/);
+});
+
+test('DE-12: local audio failure falls back to browser voice, and no-voice shows explicit prompt', async (t) => {
+  class FailingAudio {
+    constructor(url) { this.url = url; }
+    play() { return Promise.reject(Object.assign(new Error('bad'), { name: 'NotSupportedError' })); }
+    pause() {}
+  }
+  const spoken = [];
+  const synth = {
+    getVoices: () => [{ name: 'Local EN', lang: 'en-US', localService: true }],
+    speak(u) { spoken.push(u); u.onstart && u.onstart(); u.onend && u.onend(); },
+    cancel() {},
+  };
+  const backend = makeLocalBackend();
+  const ui = await bootConsole({ backend, hash: '#/day/2026-12-24', speechSynthesis: synth, Audio: FailingAudio });
+  t.after(ui.restore);
+  const playBtn = ui.byId.main.find((n) => n.dataset && n.dataset.playListening === 'q1');
+  playBtn.click();
+  await wait(60);
+  assert.equal(spoken.length, 1, 'browser speech fallback should run after audio error');
+  assert.match(ui.byId.main.fullText(), /已回退浏览器本地音色/);
+  const failedReport = backend.playbackCalls.find((c) => c.status === 'failed');
+  assert.ok(failedReport, 'failed playback reported');
+  assert.equal(failedReport.method, 'local-tts');
+  assert.ok(spoken[0].text.includes('Listen and choose.'));
+
+  // No local voice + failing local audio -> explicit prompt, never counted as played.
+  const backend2 = makeLocalBackend();
+  const ui2 = await bootConsole({ backend: backend2, hash: '#/day/2026-12-24', speechSynthesis: backend2.speechSynthesis, Audio: FailingAudio });
+  t.after(ui2.restore);
+  const btn2 = ui2.byId.main.find((n) => n.dataset && n.dataset.playListening === 'q1');
+  btn2.click();
+  await wait(60);
+  const t2 = ui2.byId.main.fullText();
+  assert.match(t2, /没有本地英语音色/);
+  assert.match(t2, /听力未测/);
+  assert.ok(!backend2.playbackCalls.some((c) => c.status === 'played'), 'must never report played when no audio succeeded');
+});
+
+test('DE-13: legacy attempts without playback state are labelled unknown and never fabricated', () => {
+  const legacy = { earned: 8, maxScore: 8, percent: 100, items: [{ qid: 'q1', type: 'listening_mcq', correct: true, earned: 1, maxScore: 1 }] };
+  const sum = stateMod.summarizeResult(legacy, QUESTIONS, {});
+  assert.equal(sum.playbackKnown, false);
+  assert.equal(sum.completionPercent, 100);
+  assert.match(stateMod.completionLabel(sum), /完成度未知（旧记录）/);
+  assert.equal(stateMod.playbackLabel(null, false), '播放状态未知');
+  // New attempt: listening answer filled but not played -> not counted.
+  const comp = stateMod.summarizeCompletion(QUESTIONS, { q1: 'A', q2: { b1: 'go' }, q3: 'A', q4: 'x' }, { playback: { q1: { played: false, status: 'unplayed' } }, playbackKnown: true });
+  assert.equal(comp.counted, 3);
+  assert.equal(comp.total, 4);
+  assert.equal(comp.excludedListening, 1);
+  // After successful playback the same filled answer counts.
+  const comp2 = stateMod.summarizeCompletion(QUESTIONS, { q1: 'A', q2: { b1: 'go' }, q3: 'A', q4: 'x' }, { playback: { q1: { played: true, status: 'played' } }, playbackKnown: true });
+  assert.equal(comp2.counted, 4);
+  assert.equal(comp2.completionPercent, 100);
+  assert.equal(stateMod.playbackLabel({ played: true, status: 'played' }, true), '已播放');
+  assert.equal(stateMod.playbackLabel({ played: false, status: 'failed', reason: 'audio-error' }, true), '播放失败（audio-error）');
+});
+
+test('DE-14: local-tts plugin manifest keeps daily-english ACL and exposes chunked audio reader', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugins', 'local-tts', 'plugin.json'), 'utf8'));
+  assert.deepEqual(manifest.security.allowedCallers, ['daily-english']);
+  assert.equal(manifest.network.port, 18123);
+  const goSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'local-tts', 'internal', 'server', 'server.go'), 'utf8');
+  assert.match(goSrc, /GET \/api\/audio\/\{id\}\/chunk/);
+  assert.match(goSrc, /MaxAudioChunkBytes/);
+});
+
+
+test('DE-16: selection-speak word extraction, normalization and popover clamping', async () => {
+  const mod = await import('../../plugins/daily-english/ui/selection-speak.js');
+  assert.equal(mod.extractEnglishWordAt('My name is Anna.', 4), 'name');
+  assert.equal(mod.extractEnglishWordAt("I don't know.", 4), "don't");
+  assert.equal(mod.extractEnglishWordAt('well-known author', 6), 'well-known');
+  assert.equal(mod.extractEnglishWordAt('这是中文测试', 2), '');
+
+  assert.equal(mod.normalizeSpeakText('  Hello   world!  '), 'Hello world!');
+  assert.equal(mod.normalizeSpeakText('中文标点！？'), '');
+  assert.equal(mod.normalizeSpeakText('a'.repeat(600)).length, mod.MAX_SPEAK_CHARS);
+
+  const above = mod.computePopoverPosition({ left: 100, right: 200, top: 200, bottom: 220 }, { width: 800, height: 600 });
+  assert.ok(above.top < 200, 'popover should appear above selection when space allows');
+  const flipped = mod.computePopoverPosition({ left: 5, right: 20, top: 10, bottom: 30 }, { width: 390, height: 600 });
+  assert.ok(flipped.top >= 30, 'popover should flip below when near top edge');
+  assert.ok(flipped.left >= 8, 'popover should clamp inside left viewport margin');
+
+  const picked = mod.pickLocalEnglishVoice([
+    { name: 'Remote EN', lang: 'en-US', localService: false },
+    { name: 'Local ZH', lang: 'zh-CN', localService: true },
+    { name: 'Local EN-US', lang: 'en-US', localService: true },
+  ]);
+  assert.equal(picked && picked.name, 'Local EN-US');
+  assert.equal(mod.pickLocalEnglishVoice([{ name: 'Local ZH', lang: 'zh-CN', localService: true }]), null);
 });

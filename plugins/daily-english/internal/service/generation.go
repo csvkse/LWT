@@ -166,8 +166,10 @@ func (s *Service) Generate(opts GenerateOptions) (GenerateResult, error) {
 	}
 	s.recordJob(model.JobRecord{ID: jobID, Date: date, Source: source, Status: model.StatusGenerating, CreatedAt: now})
 
+	s.genWg.Add(1)
 	go func() {
 		defer func() {
+			s.genWg.Done()
 			s.mu.Lock()
 			s.genDate = ""
 			s.mu.Unlock()
@@ -274,9 +276,9 @@ func (s *Service) runGeneration(ctx context.Context, cfg model.Settings, key str
 		day.Error = msg
 		day.UpdatedAt = s.now().UTC()
 		day.GeneratedBy = model.GeneratedBy{LatencyMs: s.now().Sub(started).Milliseconds()}
-		_ = s.store.SaveDay(day)
 		s.finishJob(jobID, model.StatusFailed, msg)
 		s.store.AppendLog(fmt.Sprintf("generate date=%s job=%s failed=%s", date, jobID, msg))
+		_ = s.store.SaveDay(day)
 	}
 
 	if loc == nil {
@@ -391,9 +393,9 @@ func (s *Service) runGeneration(ctx context.Context, cfg model.Settings, key str
 	if lexicon.ExceedsMax(candidate.Lex, maxRatio) {
 		candidate.Quality.Warnings = appendUnique(candidate.Quality.Warnings, "new_ratio_exceeds")
 	}
-	s.persistReady(candidate, answers)
 	s.finishJob(jobID, model.StatusReady, "")
 	s.store.AppendLog(fmt.Sprintf("generate date=%s job=%s ready source=llm tokens=%d newRatio=%.4f attempts=%d", date, jobID, candidate.Lex.Tokens, candidate.Lex.NewRatio, attempts))
+	s.persistReady(candidate, answers)
 }
 
 func isRetryableErr(err error) bool {
@@ -942,9 +944,9 @@ func (s *Service) applyTemplate(day *model.DayArtifact, jobID string, cfg model.
 	if lexicon.ExceedsMax(art.Lex, cfg.Lex.MaxForLevel(day.Level)) {
 		art.Quality.Warnings = appendUnique(art.Quality.Warnings, "new_ratio_exceeds")
 	}
-	s.persistReady(art, answers)
 	s.finishJob(jobID, model.StatusReady, "")
 	s.store.AppendLog(fmt.Sprintf("generate date=%s job=%s ready source=template reason=%s", day.Date, jobID, llm.SanitizeSummary(reason, 120)))
+	s.persistReady(art, answers)
 }
 
 // persistReady writes the private answer sheet first, then the day artifact as
@@ -958,6 +960,12 @@ func (s *Service) persistReady(art *model.DayArtifact, answers *model.AnswersFil
 	}
 	if err := s.store.SaveDay(art); err != nil {
 		s.store.AppendLog(fmt.Sprintf("persist day failed date=%s err=%s", art.Date, llm.SanitizeSummary(err.Error(), 120)))
+		return
+	}
+	// Asynchronous audio pre-generation via local-tts (never blocks readiness,
+	// never truncates content; skipped in browser mode).
+	if s.ttsClient != nil && s.ttsClient.Available() && s.effectiveTTSMode() == model.TTSModeLocal {
+		_, _ = s.TriggerPrefetch(art.Date, false)
 	}
 }
 

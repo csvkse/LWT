@@ -142,6 +142,31 @@ export function createApi({ base, fetchImpl } = {}) {
     startAttempt: (date, payload = {}) => request('POST', `days/${encodeURIComponent(date)}/attempts`, payload),
     submit: (date, payload) => request('POST', `days/${encodeURIComponent(date)}/submit`, payload),
     attempts: (date) => request('GET', `days/${encodeURIComponent(date)}/attempts`),
+    getAudio: (date) => request('GET', `days/${encodeURIComponent(date)}/audio`),
+    prefetchAudio: (date, payload = {}) => request('POST', `days/${encodeURIComponent(date)}/audio/prefetch`, payload),
+    reportPlayback: (date, payload) => request('POST', `days/${encodeURIComponent(date)}/playback`, payload),
+    audioUrl: (date, key) => `${baseUrl}days/${encodeURIComponent(date)}/audio/${encodeURIComponent(key)}`,
+    speakSnippet: async (text, speed = 1.0, { signal } = {}) => {
+      const url = baseUrl + 'tts/speak';
+      const init = {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'audio/wav, application/json' },
+        body: JSON.stringify({ text, speed }),
+      };
+      if (signal) init.signal = signal;
+      const resp = await doFetch(url, init);
+      if (!resp.ok) {
+        let payload = null;
+        try { payload = await resp.json(); } catch {}
+        const err = new Error((payload && (payload.error || payload.message)) || `朗读请求失败（HTTP ${resp.status}）`);
+        err.status = resp.status;
+        err.code = payload && payload.code;
+        throw err;
+      }
+      return resp.blob();
+    },
+    lookupText: (text, context = '', { signal } = {}) => request('POST', 'lookup', { text, context }, { signal }),
     logs: () => request('GET', 'logs'),
   };
 }

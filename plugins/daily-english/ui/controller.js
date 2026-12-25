@@ -15,7 +15,7 @@ import {
   summarizeCompletion,
   validateSettingsForm,
 } from './state.js';
-import { LISTEN_STATE, createSpeechController } from './speech.js';
+import { LISTEN_STATE, createAudioPlayback, createSpeechController } from './speech.js';
 
 const POLL_MS = 1500;
 const POLL_MAX_TICKS = 240; // ~6 minutes
@@ -63,6 +63,20 @@ export function createController({ api, speech, onChange, now = () => new Date()
     genLevel: '',
     generatedDates: {},
     speech: { status: LISTEN_STATE.IDLE, message: '', voice: null, supported: true, playedText: '' },
+    playback: {},
+    playbackKnown: false,
+    audio: {
+      mode: 'browser-speech',
+      fallback: 'browser-speech',
+      items: {},
+      loading: false,
+      prefetching: false,
+      message: '',
+      playingKey: '',
+      playingKind: '',
+      rate: 1,
+      lastPlayedKey: '',
+    },
     listeningUntested: {},
     credentialInput: '',
     credentialMasked: '',
@@ -73,6 +87,7 @@ export function createController({ api, speech, onChange, now = () => new Date()
   let pollDate = '';
   let pollTicks = 0;
   let speechCtl = speech;
+  let audioCtl = null;
   let toastTimer = null;
 
   function emit() {
@@ -94,6 +109,8 @@ export function createController({ api, speech, onChange, now = () => new Date()
       result: state.result,
       attempts: state.attempts.slice(),
       speech: { ...state.speech },
+      playback: clonePlayback(state.playback),
+      audio: { ...state.audio, items: { ...(state.audio.items || {}) } },
       listeningUntested: { ...state.listeningUntested },
     };
   }
@@ -102,6 +119,12 @@ export function createController({ api, speech, onChange, now = () => new Date()
     state = { ...state, ...p };
     emit();
     return snapshot();
+  }
+
+  function clonePlayback(p) {
+    const out = {};
+    for (const k of Object.keys(p || {})) out[k] = { ...p[k] };
+    return out;
   }
 
   function cloneAnswers(a) {
@@ -127,7 +150,7 @@ export function createController({ api, speech, onChange, now = () => new Date()
     return friendlyError(err);
   }
 
-  // --- speech wiring --------------------------------------------------------
+  // --- speech / audio wiring ------------------------------------------------
   function ensureSpeech() {
     if (speechCtl) return speechCtl;
     const win = typeof window !== 'undefined' ? window : null;
@@ -141,24 +164,152 @@ export function createController({ api, speech, onChange, now = () => new Date()
     return speechCtl;
   }
 
+  function ensureAudio() {
+    if (audioCtl) return audioCtl;
+    const win = typeof window !== 'undefined' ? window : null;
+    audioCtl = createAudioPlayback({ windowLike: win });
+    return audioCtl;
+  }
+
   function speechAvailability() {
     const ctl = ensureSpeech();
     if (ctl && typeof ctl.availability === 'function') return ctl.availability();
     return { ok: false, reason: 'no-local-voice', message: '未检测到本地英语音色。' };
   }
 
-  /** Play text (passage or listening question). Marks the date's listening as
-   *  untested when no local English voice is available. */
-  function speak(text, { markListening = false, onDone } = {}) {
-    const ctl = ensureSpeech();
+  function audioMode() {
+    const day = state.dayView && state.dayView.day;
+    const fromDay = day && day.media && day.media.audio ? day.media.audio.mode : '';
+    return state.audio.mode || fromDay || 'browser-speech';
+  }
+
+  function audioItem(key) {
+    const day = state.dayView && state.dayView.day;
+    const items = (day && day.media && day.media.audio && day.media.audio.items) || state.audio.items || {};
+    return items[key] || null;
+  }
+
+  function localAudioReady(key) {
+    const it = audioItem(key);
+    return Boolean(it && it.status === 'ready' && it.url);
+  }
+
+  function markListeningUntested(date, on) {
+    if (!date) return;
+    const untested = { ...state.listeningUntested };
+    if (on) untested[date] = true;
+    else delete untested[date];
+    state = { ...state, listeningUntested: untested };
+    emit();
+  }
+
+  async function reportPlayback(qid, status, method, reason = '') {
     const date = state.selectedDate;
+    const attemptId = state.attemptId;
+    if (!date || !attemptId || !qid) return;
+    // Optimistic local mirror; server is the source of truth.
+    if (status === 'played') {
+      const prev = state.playback[qid] || {};
+      const next = { ...prev, played: true, status: 'played', method };
+      state = { ...state, playback: { ...state.playback, [qid]: next }, playbackKnown: true };
+      emit();
+    }
+    if (typeof api.reportPlayback !== 'function') return;
+    try {
+      const res = await api.reportPlayback(date, { attemptId, qid, status, method, reason });
+      const pa = res && res.attempt;
+      if (pa && pa.playback) {
+        state = {
+          ...state,
+          playback: clonePlayback(pa.playback),
+          playbackKnown: Boolean(pa.playbackKnown),
+        };
+        emit();
+      }
+    } catch { /* offline/legacy server: local state still guides UI */ }
+  }
+
+  async function refreshAudio(date) {
+    const target = date || state.selectedDate;
+    if (!target) return null;
+    const day = state.dayView && state.dayView.day;
+    const dayAudio = (day && day.media && day.media.audio) || {};
+    const items = dayAudio.items || {};
+    const hasLocal = dayAudio.mode === 'local-tts' || Object.keys(items).length > 0;
+    // Browser-only mode (legacy/fallback days): never probe the audio API.
+    if (!hasLocal && audioMode() !== 'local-tts') {
+      state = { ...state, audio: { ...state.audio, mode: 'browser-speech', loading: false } };
+      emit();
+      return null;
+    }
+    patch({ audio: { ...state.audio, loading: true } });
+    try {
+      if (typeof api.getAudio === 'function') {
+        const sum = await api.getAudio(target);
+        if (sum && (sum.items || sum.audio)) {
+          const items = sum.items || (sum.audio && sum.audio.items) || {};
+          const mode = sum.mode || (sum.audio && sum.audio.mode) || state.audio.mode;
+          const fallback = sum.fallback || 'browser-speech';
+          state = {
+            ...state,
+            audio: { ...state.audio, mode, fallback, items: { ...items }, loading: false },
+          };
+          emit();
+          return sum;
+        }
+      }
+    } catch (err) {
+      // 404 no_audio is normal before generation.
+      if (!(err && err.status === 404)) {
+        state = { ...state, audio: { ...state.audio, loading: false } };
+        emit();
+      } else {
+        state = { ...state, audio: { ...state.audio, loading: false } };
+        emit();
+      }
+    }
+    // Local mode with missing assets: request asynchronous historical backfill.
+    if (day && day.status === 'ready' && audioMode() === 'local-tts' && typeof api.prefetchAudio === 'function') {
+      try {
+        const res = await api.prefetchAudio(target, { force: false });
+        if (res && (res.started || res.running)) {
+          state = {
+            ...state,
+            audio: { ...state.audio, prefetching: true, message: '正在后台生成本地音频，完成后可倍速播放。' },
+          };
+          emit();
+        }
+      } catch { /* ignore */ }
+    }
+    return null;
+  }
+
+  function setAudioRate(rate) {
+    const n = Number(rate);
+    const next = Number.isFinite(n) && n > 0 ? Math.min(2, Math.max(0.5, n)) : 1;
+    patch({ audio: { ...state.audio, rate: next } });
+  }
+
+  function stopSpeech() {
+    if (speechCtl && typeof speechCtl.cancel === 'function') speechCtl.cancel();
+    if (audioCtl && typeof audioCtl.stop === 'function') audioCtl.stop();
+    if (state.audio.playingKey) {
+      state = { ...state, audio: { ...state.audio, playingKey: '', playingKind: '' } };
+      emit();
+    }
+  }
+
+  /** Speak via browser-local voice only. */
+  function speakBrowser(text, { markListening = false, qid = '', date = '', onDone } = {}) {
+    const ctl = ensureSpeech();
     const avail = speechAvailability();
     if (!avail.ok) {
-      const untested = { ...state.listeningUntested };
-      if (markListening && date) untested[date] = true;
+      if (markListening && date) {
+        markListeningUntested(date, true);
+        reportPlayback(qid, 'failed', 'browser-speech', avail.reason);
+      }
       state = {
         ...state,
-        listeningUntested: untested,
         speech: { ...state.speech, status: LISTEN_STATE.UNSUPPORTED, message: avail.message, supported: avail.reason === 'no-local-voice' ? state.speech.supported : false },
       };
       emit();
@@ -170,11 +321,17 @@ export function createController({ api, speech, onChange, now = () => new Date()
     };
     if (ctl && typeof ctl.speak === 'function') {
       return ctl.speak(text, {
+        rate: state.audio.rate && state.audio.rate !== 1 ? 0.95 * state.audio.rate : 0.95,
+        onStart: () => {
+          if (markListening && date && qid) {
+            markListeningUntested(date, false);
+            reportPlayback(qid, 'played', 'browser-speech');
+          }
+        },
         onDone: (res) => {
           if (!res.ok && res.reason === 'no-local-voice' && markListening && date) {
-            const untested = { ...state.listeningUntested, [state.selectedDate]: true };
-            state = { ...state, listeningUntested: untested };
-            emit();
+            markListeningUntested(date, true);
+            reportPlayback(qid, 'failed', 'browser-speech', res.reason);
           }
           handler(res);
         },
@@ -183,20 +340,113 @@ export function createController({ api, speech, onChange, now = () => new Date()
     return { ok: false, reason: 'no-local-voice' };
   }
 
-  function playListening(text) {
-    return speak(text, { markListening: true });
+  function playLocalAudio(key, { kind = 'passage', qid = '', date = '', text = '', markListening = false, onDone } = {}) {
+    const ctl = ensureAudio();
+    const day = state.dayView && state.dayView.day;
+    const item = audioItem(key);
+    if (!day || !item || item.status !== 'ready' || !item.url) {
+      return { ok: false, reason: 'audio-not-ready' };
+    }
+    const url = item.url.startsWith('./') ? item.url.slice(2) : item.url;
+    // Resolve relative to the current plugin mount (api base minus api/).
+    const apiBase = api.baseUrl || ['', 'api', ''].join('/');
+    const uiBase = apiBase.replace(/api\/$/, '');
+    const resolved = item.url.startsWith('/') ? item.url : `${uiBase}${url}`;
+    const res = ctl.play(resolved, {
+      rate: state.audio.rate,
+      onStart: () => {
+        state = {
+          ...state,
+          audio: { ...state.audio, playingKey: key, playingKind: kind, lastPlayedKey: key, message: '正在播放本地音频。' },
+        };
+        emit();
+        if (markListening && qid && date) {
+          markListeningUntested(date, false);
+          reportPlayback(qid, 'played', 'local-tts');
+        }
+      },
+      onEnded: () => {
+        state = {
+          ...state,
+          audio: { ...state.audio, playingKey: '', playingKind: '', message: '本地音频播放完成。' },
+        };
+        emit();
+        if (typeof onDone === 'function') onDone({ ok: true, method: 'local-tts' });
+      },
+      onError: (reason) => {
+        state = {
+          ...state,
+          audio: { ...state.audio, playingKey: '', playingKind: '', message: `本地音频播放失败（${reason}），已回退浏览器本地音色。` },
+        };
+        emit();
+        if (markListening && qid && date) reportPlayback(qid, 'failed', 'local-tts', reason);
+        // Fallback to browser-local speech (never to a network TTS service).
+        if (text) {
+          speakBrowser(text, { markListening, qid, date, onDone });
+        } else if (typeof onDone === 'function') {
+          onDone({ ok: false, reason });
+        }
+      },
+    });
+    return res;
+  }
+
+  /** Play text (passage or listening question). Prefers local-tts WAV when
+   *  ready, otherwise falls back to browser-local English voice. */
+  function speak(text, { key = '', kind = 'passage', qid = '', markListening = false, onDone } = {}) {
+    const date = state.selectedDate;
+    if (key && localAudioReady(key)) {
+      return playLocalAudio(key, { kind, qid, date, text, markListening, onDone });
+    }
+    return speakBrowser(text, { markListening, qid, date, onDone });
+  }
+
+  function playListening(qid, textOverride) {
+    const day = state.dayView && state.dayView.day;
+    const date = state.selectedDate;
+    let text = textOverride;
+    if (!text && day) {
+      const q = (state.questions || []).find((x) => x.id === qid) || (day.questions || []).find((x) => x.id === qid);
+      if (q) text = `${q.text} ${(q.options || []).map((o) => `${o.id}. ${o.text}`).join('. ')}`;
+    }
+    const res = speak(text || '', { key: qid, kind: 'listening', qid, markListening: true });
+    if (!res.ok && res.reason === 'audio-not-ready') {
+      // Local audio not generated yet: trigger backfill and fall back to browser voice.
+      if (audioMode() === 'local-tts' && typeof api.prefetchAudio === 'function' && date) {
+        api.prefetchAudio(date, { force: false }).catch(() => {});
+      }
+      return speakBrowser(text || '', { markListening: true, qid, date });
+    }
+    return res;
   }
 
   function playPassage() {
     const day = state.dayView && state.dayView.day;
     if (!day) return { ok: false, reason: 'no-day' };
     const text = (day.passage || []).map((p) => p.text).join('\n\n');
-    return speak(text, { markListening: false });
+    return speak(text, { key: 'passage', kind: 'passage', markListening: false });
   }
 
-  function stopSpeech() {
-    if (speechCtl && typeof speechCtl.cancel === 'function') speechCtl.cancel();
-    if (pollTimer) { clearT(pollTimer); pollTimer = null; }
+  /** Replay the last played asset (passage or listening) at the current rate. */
+  function replayAudio() {
+    const key = state.audio.lastPlayedKey;
+    if (!key) return { ok: false, reason: 'nothing-played' };
+    if (key === 'passage') return playPassage();
+    return playListening(key);
+  }
+
+  /** Explicitly retry generating local audio for the current day. */
+  async function prefetchAudio() {
+    const date = state.selectedDate;
+    if (!date || typeof api.prefetchAudio !== 'function') return { ok: false };
+    try {
+      const res = await api.prefetchAudio(date, { force: false });
+      patch({ audio: { ...state.audio, prefetching: Boolean(res && (res.started || res.running)) } });
+      if (res && (res.started || res.running)) notify('audio-prefetch', '已开始生成本地音频，完成后刷新即可播放。', 'info');
+      return res;
+    } catch (err) {
+      return { ok: false, error: openError(err) };
+    }
   }
 
   // --- settings ------------------------------------------------------------
@@ -401,6 +651,7 @@ export function createController({ api, speech, onChange, now = () => new Date()
       }
       const questions = active && active.questions ? active.questions : [];
       const result = active && active.submitted && active.result ? active.result : null;
+      const dayAudio = (day && day.media && day.media.audio) || {};
       patch({
         loadingDay: false,
         dayView: view,
@@ -409,9 +660,23 @@ export function createController({ api, speech, onChange, now = () => new Date()
         questions,
         answers: {},
         result,
+        playback: active && active.playback ? clonePlayback(active.playback) : {},
+        playbackKnown: Boolean(active && active.playbackKnown),
+        audio: {
+          ...state.audio,
+          mode: dayAudio.mode || state.audio.mode,
+          items: { ...(dayAudio.items || {}) },
+          playingKey: '',
+          playingKind: '',
+          message: '',
+          lastPlayedKey: '',
+        },
         selectedDate: date,
         view: 'day',
       });
+      if (day && day.status === 'ready') {
+        refreshAudio(date).catch(() => {});
+      }
       return view;
     } catch (err) {
       patch({ loadingDay: false, error: openError(err), dayStatus: 'failed' });
@@ -455,7 +720,11 @@ export function createController({ api, speech, onChange, now = () => new Date()
 
   function completion() {
     const date = state.selectedDate;
-    return summarizeCompletion(state.questions, state.answers, { listeningUntested: Boolean(state.listeningUntested[date]) });
+    return summarizeCompletion(state.questions, state.answers, {
+      listeningUntested: Boolean(state.listeningUntested[date]),
+      playback: state.playback,
+      playbackKnown: Boolean(state.playbackKnown),
+    });
   }
 
   async function submit() {
@@ -494,6 +763,8 @@ export function createController({ api, speech, onChange, now = () => new Date()
         answers: {},
         result: null,
         answerSubmitted: false,
+        playback: active && active.playback ? clonePlayback(active.playback) : {},
+        playbackKnown: Boolean(active && active.playbackKnown),
         dayView: state.dayView ? {
           ...state.dayView,
           activeAttempt: active,
@@ -601,10 +872,19 @@ export function createController({ api, speech, onChange, now = () => new Date()
     saveCredential,
     testEndpoint,
     speak,
+    speakBrowser,
     playListening,
     playPassage,
+    playLocalAudio,
+    replayAudio,
+    prefetchAudio,
+    refreshAudio,
+    setAudioRate,
+    reportPlayback,
     stopSpeech,
     speechAvailability,
+    audioMode,
+    _setAudio(s) { audioCtl = s; },
     setFormField(name, value) {
       state = { ...state, settingsForm: { ...(state.settingsForm || settingsToForm(state.settingsPayload || {})), [name]: value } };
       emit();

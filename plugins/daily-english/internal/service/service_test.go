@@ -70,7 +70,7 @@ func newTestService(t *testing.T, opts ...Option) (*Service, *store.Store, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := New(st, opts...)
+	svc, err := New(st, append([]Option{WithTTSClient(nil)}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,6 +250,12 @@ func TestGenerateCompleteFlowGradingAndNoAnswerLeak(t *testing.T) {
 			t.Fatalf("public attempt leaks %q", forbidden)
 		}
 	}
+	// Listening playback must be reported as actually played to be counted.
+	for _, qid := range []string{"q1", "q2"} {
+		if _, err := svc.ReportPlayback("2026-12-24", PlaybackRequest{AttemptID: att.AttemptID, QID: qid, Status: model.PlaybackPlayed, Method: model.TTSModeLocal}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	answers := map[string]any{
 		"q1": "B", "q2": "B",
 		"q3": map[string]any{"b1": "Home"}, "q4": map[string]any{"b1": "branch"},
@@ -296,6 +302,11 @@ func TestWrongAnswersAndPartialClozeAndShort(t *testing.T) {
 	att, err := svc.CreateAttempt("2026-12-24", false, false, false, 1)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, qid := range []string{"q1", "q2"} {
+		if _, err := svc.ReportPlayback("2026-12-24", PlaybackRequest{AttemptID: att.AttemptID, QID: qid, Status: model.PlaybackPlayed, Method: model.TTSModeBrowser}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	answers := map[string]any{
 		"q1": "A",                               // wrong
@@ -355,6 +366,11 @@ func TestRetestReshufflesAndDoesNotCallModel(t *testing.T) {
 		}
 	}
 	// Submit first attempt 4/8 (q1 right, q2 wrong, q3 right, q4 wrong, q5 right, q6 wrong, q7 right, q8 wrong).
+	for _, qid := range []string{"q1", "q2"} {
+		if _, err := svc.ReportPlayback("2026-12-24", PlaybackRequest{AttemptID: att.AttemptID, QID: qid, Status: model.PlaybackPlayed, Method: model.TTSModeLocal}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_, err = svc.Submit("2026-12-24", SubmitRequest{AttemptID: att.AttemptID, Answers: map[string]any{
 		"q1": "B", "q2": "A", "q3": map[string]any{"b1": "home"}, "q4": map[string]any{"b1": "park"},
 		"q5": "B", "q6": "B", "q7": "mother", "q8": "nothing",
@@ -405,6 +421,11 @@ func TestRetestReshufflesAndDoesNotCallModel(t *testing.T) {
 	}
 	// All-correct on retest using displayed letters: derive the correct letter
 	// from the option text to prove the permutation is graded properly.
+	for _, qid := range []string{"q1", "q2"} {
+		if _, err := svc.ReportPlayback("2026-12-24", PlaybackRequest{AttemptID: retest.AttemptID, QID: qid, Status: model.PlaybackPlayed, Method: model.TTSModeLocal}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	correctText := map[string]string{"q1": "On the bed.", "q2": "The children.", "q5": "A ball.", "q6": "A warm dinner."}
 	answers := map[string]any{}
 	for _, q := range retest.Questions {

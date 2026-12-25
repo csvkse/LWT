@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -70,6 +72,12 @@ func (s *Server) register() {
 	s.mux.HandleFunc("POST /api/days/{date}/retest", s.handleRetest)
 	s.mux.HandleFunc("POST /api/days/{date}/attempts", s.handleStartAttempt)
 	s.mux.HandleFunc("GET /api/days/{date}/audio", s.handleAudio)
+	s.mux.HandleFunc("GET /api/days/{date}/audio/{key}", s.handleAudioFile)
+	s.mux.HandleFunc("HEAD /api/days/{date}/audio/{key}", s.handleAudioFile)
+	s.mux.HandleFunc("POST /api/days/{date}/audio/prefetch", s.handleAudioPrefetch)
+	s.mux.HandleFunc("POST /api/days/{date}/playback", s.handlePlayback)
+	s.mux.HandleFunc("POST /api/tts/speak", s.handleTTSSpeak)
+	s.mux.HandleFunc("POST /api/lookup", s.handleLookup)
 	s.mux.HandleFunc("GET /api/logs", s.handleLogs)
 	s.mux.HandleFunc("GET /api/meta", s.handleMeta)
 	s.mux.HandleFunc("/api/", s.handleAPINotFound)
@@ -267,10 +275,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"llm": map[string]any{
 			"configured": cfg.Endpoint.BaseURL != "" && hasKey,
 		},
-		"tts": map[string]any{
-			"mode":   model.TTSModeBrowser,
-			"status": model.AudioStatusNone,
-		},
+		"tts":  s.svc.TTSStatus(),
 		"time": s.svc.Now().UTC().Format(time.RFC3339),
 	})
 }
@@ -280,7 +285,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"version":  service.Version,
 		"topics":   service.Topics(),
 		"levels":   []string{model.LevelA2, model.LevelB1},
-		"ttsModes": []string{model.TTSModeBrowser},
+		"ttsModes": []string{model.TTSModeAuto, model.TTSModeLocal, model.TTSModeBrowser},
 	})
 }
 
@@ -493,12 +498,88 @@ func (s *Server) handleAttempts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAudio(w http.ResponseWriter, r *http.Request) {
-	// First release never produces audio files: browser-local speech only.
-	writeJSON(w, http.StatusNotFound, map[string]any{
-		"reason":  "no_audio",
-		"mode":    model.TTSModeBrowser,
-		"message": "首版不生成音频文件，请在页面点击“本地朗读”使用浏览器语音。",
-	})
+	// Summary of persisted audio assets for the day; 404 no_audio when none
+	// exist yet (browser-speech fallback remains available client-side).
+	sum, err := s.svc.AudioSummary(r.PathValue("date"))
+	if err != nil {
+		s.handleServiceErr(w, err)
+		return
+	}
+	if len(sum.Items) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"reason":   "no_audio",
+			"mode":     sum.Mode,
+			"fallback": model.TTSModeBrowser,
+			"message":  "尚无已生成的音频，可在页面点击“本地朗读”使用浏览器语音。",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
+func (s *Server) handleAudioPrefetch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Force bool `json:"force"`
+	}
+	if r.ContentLength > 0 {
+		if err := decodeJSON(w, r, &req); err != nil {
+			s.handleServiceErr(w, err)
+			return
+		}
+	}
+	res, err := s.svc.TriggerPrefetch(r.PathValue("date"), req.Force)
+	if err != nil {
+		s.handleServiceErr(w, err)
+		return
+	}
+	status := http.StatusOK
+	if res.Started {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, res)
+}
+
+func (s *Server) handleAudioFile(w http.ResponseWriter, r *http.Request) {
+	date := r.PathValue("date")
+	key := r.PathValue("key")
+	data, err := s.svc.OpenAudio(date, key)
+	if err != nil {
+		var ve *service.ValidationError
+		if errors.As(err, &ve) {
+			writeJSON(w, http.StatusBadRequest, model.ErrorResponse{Error: ve.Message, Code: "invalid_request"})
+			return
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, http.StatusNotFound, map[string]any{
+				"reason":   "no_audio",
+				"mode":     s.svc.TTSStatus().Mode,
+				"fallback": model.TTSModeBrowser,
+				"message":  "该音频尚未生成，可使用浏览器本地朗读。",
+			})
+			return
+		}
+		s.handleServiceErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "audio/wav")
+	w.Header().Set("Content-Disposition", `inline; filename="daily-english-`+date+`-`+key+`.wav"`)
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Accept-Ranges", "bytes")
+	http.ServeContent(w, r, key+".wav", time.Now(), bytes.NewReader(data))
+}
+
+func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {
+	var req service.PlaybackRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		s.handleServiceErr(w, err)
+		return
+	}
+	pa, err := s.svc.ReportPlayback(r.PathValue("date"), req)
+	if err != nil {
+		s.handleServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"attempt": pa})
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
@@ -570,7 +651,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", ct)
 		}
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
 	if rs, ok := f.(io.ReadSeeker); ok {
 		http.ServeContent(w, r, rel, info.ModTime(), rs)
 		return
@@ -585,4 +666,56 @@ func allowedAsset(rel string) bool {
 		return true
 	}
 	return false
+}
+
+func (s *Server) handleTTSSpeak(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text  string  `json:"text"`
+		Speed float64 `json:"speed"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		s.handleServiceErr(w, err)
+		return
+	}
+	data, meta, err := s.svc.SpeakSnippet(r.Context(), req.Text, req.Speed)
+	if err != nil {
+		var ttsErr *service.TTSError
+		if errors.As(err, &ttsErr) {
+			status := ttsErr.Status
+			if status < 400 || status >= 600 {
+				status = http.StatusBadGateway
+			}
+			writeErr(w, status, ttsErr.Code, ttsErr.Message)
+			return
+		}
+		s.handleServiceErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "audio/wav")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	if meta.Backend != "" {
+		w.Header().Set("X-TTS-Backend", meta.Backend)
+	}
+	if meta.Voice != "" {
+		w.Header().Set("X-TTS-Voice", meta.Voice)
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text    string `json:"text"`
+		Context string `json:"context"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		s.handleServiceErr(w, err)
+		return
+	}
+	res, err := s.svc.Lookup(r.Context(), req.Text, req.Context)
+	if err != nil {
+		s.handleServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

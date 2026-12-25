@@ -4,6 +4,7 @@
 
 import { createApi, parseRoute, resolveApiBase, resolveUiBase } from './api.js';
 import { createController } from './controller.js';
+import { initSelectionSpeak } from './selection-speak.js';
 import {
   formatDateCN,
   formatDateTime,
@@ -16,6 +17,8 @@ import {
   statusLabel,
   summarizeCompletion,
   summarizeResult,
+  completionLabel,
+  playbackLabel,
   topicLabel,
   typeLabel,
 } from './state.js';
@@ -263,10 +266,17 @@ function renderDayView(snap) {
     h('div', { class: 'card-head', style: 'margin-bottom:6px' },
       h('h3', null, '短文'),
       h('div', { class: 'actions' },
-        h('button', { class: 'btn small', type: 'button', id: 'speak-passage-btn', onClick: () => ctl.playPassage() }, '🔊 本地朗读短文'),
+        h('button', { class: 'btn small', type: 'button', id: 'speak-passage-btn', onClick: () => ctl.playPassage() }, '🔊 播放短文'),
+        h('button', { class: 'btn small ghost', type: 'button', id: 'replay-audio-btn', onClick: () => ctl.replayAudio() }, '↻ 倍速重播'),
+        h('select', {
+          id: 'audio-rate', class: 'rate-select', value: String(snap.audio && snap.audio.rate ? snap.audio.rate : 1),
+          'aria-label': '播放倍速',
+          onChange: (e) => ctl.setAudioRate(e.target.value),
+        }, [0.75, 1, 1.25, 1.5].map((r) => h('option', { value: String(r), selected: Number(snap.audio && snap.audio.rate) === r }, `${r}x`))),
         h('button', { class: 'btn small ghost', type: 'button', id: 'stop-speech-btn', onClick: () => ctl.stopSpeech() }, '停止'),
       ),
     ),
+    renderAudioStatus(snap, day),
     h('div', { class: 'passage', lang: 'en' }, (day.passage || []).map((p) => h('p', null, p.text))),
     renderSpeechStatus(snap),
     day.lex ? h('p', { class: 'card-sub', style: 'margin-top:10px' },
@@ -297,7 +307,7 @@ function renderDayView(snap) {
     return wrap;
   }
 
-  const comp = summarizeCompletion(questions, snap.answers, { listeningUntested: untested });
+  const comp = summarizeCompletion(questions, snap.answers, { listeningUntested: untested, playback: snap.playback || {}, playbackKnown: Boolean(snap.playbackKnown) });
   const resSummary = snap.result ? summarizeResult(snap.result, questions, { listeningUntested: untested }) : null;
 
   if (snap.result) {
@@ -310,7 +320,7 @@ function renderDayView(snap) {
         h('h3', { id: 'questions-title' }, snap.result ? '本次作答与解析' : '练习题目'),
         h('p', { class: 'card-sub' }, snap.result
           ? '已提交：下方显示每题对错与解析。'
-          : `已作答 ${comp.answered}/${comp.total} 题。提交前不显示答案，判分在服务端完成。`),
+          : `已作答 ${comp.answered}/${comp.total} 题 · 有效计入 ${comp.counted}/${comp.total} 题（完成度 ${formatPercent(comp.completionPercent)}）。提交前不显示答案，判分在服务端完成。`),
       ),
       untested ? badge('听力：未测（无本地英语音色）', 'warn') : null,
     ),
@@ -357,6 +367,28 @@ function renderDayView(snap) {
   return wrap;
 }
 
+function renderAudioStatus(snap, day) {
+  const a = snap.audio || {};
+  const mode = a.mode || (day && day.media && day.media.audio && day.media.audio.mode) || 'browser-speech';
+  const items = a.items || (day && day.media && day.media.audio && day.media.audio.items) || {};
+  const keys = ['passage', ...((day.questions || []).filter((q) => q.type === 'listening_mcq').map((q) => q.id))];
+  const ready = keys.filter((k) => items[k] && items[k].status === 'ready').length;
+  const parts = [];
+  parts.push(mode === 'local-tts' ? `语音：local-tts 本地音频（已就绪 ${ready}/${keys.length}）` : '语音：浏览器本地音色（local-tts 未启用或不可用）');
+  if (a.prefetching) parts.push('后台生成中…');
+  if (a.message) parts.push(a.message);
+  const failed = keys.filter((k) => items[k] && items[k].status === 'failed');
+  if (failed.length) parts.push(`${failed.length} 段音频生成失败，已回退浏览器本地音色`);
+  const unsupported = mode === 'browser-speech' && !(snap.speech && snap.speech.supported !== false);
+  if (unsupported) parts.push('当前浏览器不支持本地朗读');
+  return h('div', { class: 'speech-status', role: 'status', id: 'audio-status' },
+    parts.join(' · '),
+    mode === 'local-tts' && ready < keys.length
+      ? h('button', { class: 'btn small ghost', type: 'button', id: 'prefetch-audio-btn', style: 'margin-left:8px', onClick: () => ctl.prefetchAudio() }, '生成本地音频')
+      : null,
+  );
+}
+
 function renderSpeechStatus(snap) {
   const sp = snap.speech || {};
   if (!sp.message) return null;
@@ -375,6 +407,15 @@ function renderResultCard(snap, summary, comp) {
       h('span', { class: 'score-big' }, summary ? `${summary.earned}/${summary.maxScore}` : '—'),
       h('span', { class: 'score-sub' }, summary ? `得分率 ${formatPercent(summary.percent)}` : ''),
     ),
+    summary ? h('p', { class: 'card-sub', id: 'completion-summary' }, `完成度：${completionLabel(summary)}` +
+      (summary.playbackKnown ? '' : '（旧记录未保存播放状态，不伪造已播放）')) : null,
+    summary && summary.playbackKnown && summary.listeningExcluded > 0
+      ? h('div', { class: 'alert warn', role: 'status' },
+          h('div', { class: 'alert-body' },
+            h('div', { class: 'alert-title' }, `${summary.listeningExcluded} 道听力题未成功播放，未计入得分与完成度`),
+            h('div', { class: 'alert-meta' }, '即使填写了答案也不计分；请点击“播放听力题目”成功播放后重测。'),
+          ))
+      : null,
     h('div', { class: 'progress', role: 'img', 'aria-label': `得分率 ${formatPercent(pct)}` },
       h('span', { style: `width:${Math.max(0, Math.min(100, pct))}%` }),
     ),
@@ -414,8 +455,14 @@ function renderQuestion(snap, q, idx, untested) {
       h('div', { class: 'actions', style: 'margin-bottom:8px' },
         h('button', {
           class: 'btn small', type: 'button', dataset: { playListening: q.id },
-          onClick: () => ctl.playListening(`${q.text} ${(q.options || []).map((o) => `${o.id}. ${o.text}`).join('. ')}`),
+          onClick: () => ctl.playListening(q.id),
         }, '▶ 播放听力题目'),
+        h('button', {
+          class: 'btn small ghost', type: 'button', dataset: { replayListening: q.id },
+          onClick: () => ctl.playListening(q.id),
+        }, '↻ 重播'),
+        h('span', { class: 'badge', dataset: { playbackBadge: q.id } },
+          playbackLabel(snap.playback && snap.playback[q.id], snap.playbackKnown)),
         untested ? badge('听力未测 · 可直接阅读作答', 'warn') : null,
       ),
       h('fieldset', { class: 'options' },
@@ -567,7 +614,7 @@ function renderHistory(snap) {
                 h('td', null, badge(statusLabel(d.status), d.status === 'ready' ? 'ok' : (d.status === 'failed' ? 'err' : 'warn'))),
                 h('td', null, sourceLabel(d.source)),
                 h('td', { class: 'num' }, formatRatio(d.newTokenRatio)),
-                h('td', { class: 'num' }, d.attempt ? `${formatPercent(d.attempt.best)} · ${d.attempt.count} 次` : '未测'),
+                h('td', { class: 'num' }, d.attempt ? `${formatPercent(d.attempt.best)} · ${d.attempt.count} 次${d.attempt.playbackKnown === false ? ' · 播放未知' : (d.attempt.excludedListening ? ` · 完成度 ${formatPercent(d.attempt.lastCompletion)}` : '')}` : '未测'),
                 h('td', null, h('div', { class: 'actions' },
                   h('a', { class: 'btn small ghost', href: `${uiBase}#/day/${d.date}` }, '打开'),
                   h('button', { class: 'btn small ghost', type: 'button', onClick: () => ctl.loadAttempts(d.date) }, '成绩'),
@@ -588,7 +635,7 @@ function renderHistory(snap) {
             h('div', { class: 'meta' },
               h('span', null, levelLabel(d.level)),
               h('span', null, `生词 ${formatRatio(d.newTokenRatio)}`),
-              h('span', null, d.attempt ? `最高 ${formatPercent(d.attempt.best)}（${d.attempt.count} 次）` : '未测'),
+              h('span', null, d.attempt ? `最高 ${formatPercent(d.attempt.best)}（${d.attempt.count} 次）${d.attempt.playbackKnown === false ? ' · 播放未知' : ''}` : '未测'),
             ),
             h('div', { class: 'actions', style: 'margin-top:8px' },
               h('a', { class: 'btn small primary', href: `${uiBase}#/day/${d.date}` }, '打开'),
@@ -605,7 +652,8 @@ function renderHistory(snap) {
       h('ul', { class: 'attempt-list' },
         snap.historyDayAttempts.map((a, i) => h('li', { class: 'attempt-item' },
           h('div', null, `第 ${snap.historyDayAttempts.length - i} 次 · ${a.retest ? '重测' : '首测'} · ${a.submittedAt ? formatDateTime(a.submittedAt) : '未提交'}${a.elapsedMs ? ` · 用时 ${Math.round(a.elapsedMs / 1000)} 秒` : ''}`),
-          h('div', { class: 'actions' }, a.result ? badge(`${a.result.earned}/${a.result.maxScore}（${formatPercent(a.result.percent)}）`, 'accent') : badge('未提交')),
+          h('div', { class: 'actions' }, a.result ? badge(`${a.result.earned}/${a.result.maxScore}（${formatPercent(a.result.percent)}）`, 'accent') : badge('未提交'),
+            a.result && a.result.playbackKnown === false ? badge('播放状态未知', 'warn') : (a.result ? badge(`完成度 ${formatPercent(a.result.completionPercent)}`, '') : null)),
         )),
       ),
     ));
@@ -699,7 +747,16 @@ function renderSettings(snap) {
         field('timeoutSec', '单次超时（秒，5–45）', h('input', { id: 'timeoutSec', type: 'number', min: '5', max: '45', step: '1', value: form.timeoutSec, onChange: (e) => ctl.setFormField('timeoutSec', e.target.value) }), '总计预算 95 秒；仅对 5xx/429/网络错误重试。'),
         field('maxRetries', '重试次数（0–2）', h('input', { id: 'maxRetries', type: 'number', min: '0', max: '2', step: '1', value: form.maxRetries, onChange: (e) => ctl.setFormField('maxRetries', e.target.value) })),
       ),
-      h('p', { class: 'card-sub', style: 'margin:0' }, '语音：首版仅浏览器本地英语朗读（speechSynthesis，localService=true），不调用任何外部语音/TTS 接口，也不自动探测上游语音能力。'),
+      h('div', { class: 'field-grid' },
+        field('ttsMode', '语音合成方式', h('select', { id: 'ttsMode', value: form.ttsMode, onChange: (e) => ctl.setFormField('ttsMode', e.target.value) },
+          h('option', { value: 'auto', selected: form.ttsMode === 'auto' }, '自动（local-tts 可用时优先，否则浏览器本地音色）'),
+          h('option', { value: 'local-tts', selected: form.ttsMode === 'local-tts' }, 'local-tts 本地语音合成（失败回退浏览器）'),
+          h('option', { value: 'browser-speech', selected: form.ttsMode === 'browser-speech' }, '仅浏览器本地音色'),
+        ), (sp && sp.endpoint && sp.endpoint.tts_available) ? `local-tts 可用；当前生效：${(sp.endpoint.tts_active === 'local-tts') ? 'local-tts' : '浏览器本地音色'}` : 'local-tts 不可用（未注入宿主互调环境或插件未运行），将使用浏览器本地音色'),
+        field('ttsVoice', 'local-tts 音色（可选，留空用插件默认）', h('input', { id: 'ttsVoice', type: 'text', value: form.ttsVoice, placeholder: 'en_US-lessac-medium', onChange: (e) => ctl.setFormField('ttsVoice', e.target.value) })),
+        field('ttsSpeed', '合成语速（0.5–2.0，播放倍速可另调）', h('input', { id: 'ttsSpeed', type: 'number', min: '0.5', max: '2', step: '0.05', value: form.ttsSpeed, onChange: (e) => ctl.setFormField('ttsSpeed', e.target.value) })),
+      ),
+      h('p', { class: 'card-sub', style: 'margin:0' }, '音频通过宿主互调网关调用受信任的 local-tts 插件生成并缓存于本插件状态目录；不可用或失败时回退浏览器本地英语音色（仅 localService=true），无音色时提示并记为未测/未播放。'),
     ),
 
     h('div', { class: 'actions', style: 'margin-top:16px' },
@@ -742,6 +799,7 @@ function renderSettings(snap) {
 
 // --- boot ---------------------------------------------------------------------------
 async function boot() {
+  initSelectionSpeak({ api });
   await ctl.init();
   // Reflect the initial route in the hash so deep links like #/day/2026-12-24 work.
   if (!location.hash) {

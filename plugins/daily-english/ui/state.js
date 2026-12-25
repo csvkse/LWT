@@ -151,28 +151,51 @@ export function buildAnswerPayload(questions, answers) {
 
 /**
  * Compute completion info.
- * listeningUntested=true means the device has no local English voice, so the
- * listening questions cannot be heard; they are reported separately and are
- * never counted as correct or as a full score.
+ * - answered: questions with a non-empty answer.
+ * - counted: answered questions that count toward completion/score. For new
+ *   attempts (playbackKnown=true) a listening question only counts when the
+ *   server-persisted playback state says it actually played; filled answers
+ *   without successful playback do NOT count.
+ * - listeningUntested=true means no usable voice/audio; reported separately
+ *   and never converted into a full score.
  */
-export function summarizeCompletion(questions, answers, { listeningUntested = false } = {}) {
+export function summarizeCompletion(questions, answers, { listeningUntested = false, playback = {}, playbackKnown = false } = {}) {
   const qs = Array.isArray(questions) ? questions : [];
   let answered = 0;
+  let counted = 0;
   let listeningTotal = 0;
   let listeningAnswered = 0;
+  let listeningPlayed = 0;
+  let excludedListening = 0;
   for (const q of qs) {
     const isAnswered = checkAnswered(q, answers);
     if (isAnswered) answered++;
     if (q.type === 'listening_mcq') {
       listeningTotal++;
       if (isAnswered) listeningAnswered++;
+      const ps = playback ? playback[q.id] : null;
+      const played = Boolean(ps && ps.played);
+      if (played) listeningPlayed++;
+      if (playbackKnown) {
+        if (isAnswered && played) counted++;
+        if (!played) excludedListening++;
+      } else if (isAnswered) {
+        counted++;
+      }
+      continue;
     }
+    if (isAnswered) counted++;
   }
   return {
     answered,
+    counted,
     total: qs.length,
+    completionPercent: qs.length > 0 ? Math.round((counted / qs.length) * 1000) / 10 : 0,
     listeningTotal,
     listeningAnswered,
+    listeningPlayed,
+    excludedListening,
+    playbackKnown: Boolean(playbackKnown),
     listeningUntested: Boolean(listeningUntested),
     allAnswered: qs.length > 0 && answered === qs.length,
   };
@@ -223,6 +246,7 @@ export function summarizeResult(result, questions, { listeningUntested = false }
   const qById = new Map((Array.isArray(questions) ? questions : []).map((q) => [q.id, q]));
   let listeningCount = 0;
   let listeningEarned = 0;
+  let listeningExcluded = 0;
   let testedMax = 0;
   let testedEarned = 0;
   for (const it of items) {
@@ -231,12 +255,20 @@ export function summarizeResult(result, questions, { listeningUntested = false }
     if (isListening) {
       listeningCount++;
       listeningEarned += Number(it.earned) || 0;
+      if (it.counted === false) listeningExcluded++;
     } else {
       testedMax += Number(it.maxScore) || 0;
       testedEarned += Number(it.earned) || 0;
     }
   }
+  const known = result.playbackKnown === true;
+  const excluded = Number(result.excludedListening) || listeningExcluded;
   const untested = Boolean(listeningUntested) && listeningCount > 0;
+  const totalQuestions = Number(result.totalQuestions) || items.length;
+  const countedQuestions = Number(result.countedQuestions) || items.length;
+  const completionPercent = result.completionPercent !== undefined
+    ? Number(result.completionPercent)
+    : (totalQuestions > 0 ? Math.round((countedQuestions / totalQuestions) * 1000) / 10 : 0);
   return {
     earned: result.earned,
     maxScore: result.maxScore,
@@ -244,11 +276,33 @@ export function summarizeResult(result, questions, { listeningUntested = false }
     needsReview: Boolean(result.needsReview),
     listeningCount,
     listeningEarned,
+    listeningExcluded: excluded,
     listeningUntested: untested,
+    playbackKnown: known,
+    totalQuestions,
+    countedQuestions,
+    completionPercent,
     testedMax,
     testedEarned,
     testedPercent: testedMax > 0 ? Math.round((testedEarned / testedMax) * 1000) / 10 : 0,
   };
+}
+
+/** Short label for a listening playback state (truthful, never fabricated). */
+export function playbackLabel(ps, playbackKnown) {
+  if (!playbackKnown) return '播放状态未知';
+  if (!ps) return '未播放';
+  if (ps.played) return '已播放';
+  if (ps.status === 'failed') return ps.reason ? `播放失败（${ps.reason}）` : '播放失败';
+  if (ps.status === 'playing') return '播放中';
+  return '未播放';
+}
+
+/** Completion badge text for a graded result: e.g. "6/6 完成度 75%". */
+export function completionLabel(summary) {
+  if (!summary) return '';
+  if (!summary.playbackKnown) return '完成度未知（旧记录）';
+  return `${summary.countedQuestions}/${summary.totalQuestions} 完成度 ${formatPercent(summary.completionPercent)}`;
 }
 
 /** Insert / update an answer and return a new answers object. */
@@ -282,7 +336,9 @@ export function settingsToForm(payload) {
     chatModel: ep.chat_model || '',
     timeoutSec: Number(ep.timeout_sec || 45),
     maxRetries: Number(ep.max_retries ?? 1),
-
+    ttsMode: ep.tts_mode || 'auto',
+    ttsVoice: ep.tts_voice || '',
+    ttsSpeed: Number(ep.tts_speed || 1),
   };
 }
 
@@ -312,6 +368,9 @@ export function formToSettingsPayload(form) {
       chat_model: String(form.chatModel || '').trim(),
       timeout_sec: Math.round(Number(form.timeoutSec) || 45),
       max_retries: Math.max(0, Math.min(2, Math.round(Number(form.maxRetries) || 0))),
+      tts_mode: ['auto', 'local-tts', 'browser-speech'].includes(form.ttsMode) ? form.ttsMode : 'auto',
+      tts_voice: String(form.ttsVoice || '').trim(),
+      tts_speed: Number.isFinite(Number(form.ttsSpeed)) ? Number(form.ttsSpeed) : 1,
     },
   };
 }
@@ -353,5 +412,11 @@ export function validateSettingsForm(form) {
   if (!Number.isFinite(t) || t < 5 || t > 45) errors.push('单次超时必须在 5 到 45 秒之间');
   const r = Number(form.maxRetries);
   if (!Number.isFinite(r) || r < 0 || r > 2) errors.push('重试次数必须在 0 到 2 之间');
+  if (form.ttsMode !== undefined && !['auto', 'local-tts', 'browser-speech'].includes(form.ttsMode)) errors.push('语音合成方式无效');
+  if (form.ttsVoice !== undefined && !/^[A-Za-z0-9._-]{0,64}$/.test(String(form.ttsVoice || '').trim())) errors.push('local-tts 音色名称仅支持字母、数字、点、下划线和连字符');
+  if (form.ttsSpeed !== undefined) {
+    const sp = Number(form.ttsSpeed);
+    if (!Number.isFinite(sp) || sp < 0.5 || sp > 2) errors.push('合成语速必须在 0.5 到 2.0 之间');
+  }
   return errors;
 }

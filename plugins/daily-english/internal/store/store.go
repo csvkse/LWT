@@ -475,6 +475,56 @@ func (s *Store) ReadLogTail(maxLines int) []string {
 	return lines
 }
 
+// mediaKeyRe constrains media keys to safe file-name characters.
+var mediaKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
+
+// MediaPath returns the on-disk path for a day media asset (e.g. passage or q1).
+func (s *Store) MediaPath(date, key string) (string, error) {
+	if !ValidDate(date) {
+		return "", ErrInvalidDate
+	}
+	if !mediaKeyRe.MatchString(key) {
+		return "", errors.New("invalid media key")
+	}
+	return filepath.Join(s.dir, "media", date+"-"+key+".wav"), nil
+}
+
+// SaveMedia writes a day media asset atomically (0600).
+func (s *Store) SaveMedia(date, key string, data []byte) error {
+	target, err := s.MediaPath(date, key)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return WriteBytesAtomic(target, data, 0o600)
+}
+
+// LoadMedia reads a day media asset; os.ErrNotExist when absent.
+func (s *Store) LoadMedia(date, key string) ([]byte, error) {
+	target, err := s.MediaPath(date, key)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return os.ReadFile(target)
+}
+
+// RemoveMedia deletes a day media asset if present.
+func (s *Store) RemoveMedia(date, key string) error {
+	target, err := s.MediaPath(date, key)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // NewRandomID returns a short random hex identifier with the given prefix.
 func NewRandomID(prefix string) string {
 	b := make([]byte, 8)
