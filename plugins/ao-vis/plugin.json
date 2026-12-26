@@ -1,0 +1,172 @@
+{
+  "manifestVersion": 3,
+  "id": "ao-vis",
+  "name": "AO 编排可视化管理",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "agent-orchestration 可视化只读视图 + 安全编辑：Go 原生常驻插件，通过 python -I -B agentctl.py JSON 接口访问数据（call-only, never-embed，对 skill 目录零侵入），提供 profiles / books / prompts / tools 四大域 REST 与 Vanilla ESM 零构建前端",
+  "icon": "🧭",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "ao-vis",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18105,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "ao-vis-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false,
+    "volumeRefs": [
+      "cloudcli",
+      "agents-hub"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "AO 编排可视化管理",
+    "icon": "🧭"
+  },
+  "layout": {
+    "sourceEntry": "cmd/ao-vis/main.go",
+    "targetArtifact": "ao-vis",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o ao-vis ./cmd/ao-vis",
+    "fallbackCommand": "go build -o ao-vis ./cmd/ao-vis",
+    "artifacts": [
+      "ao-vis"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go",
+      "ui/*"
+    ],
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "ao-vis"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/api/ao/health",
+    "services": {
+      "ao-vis": {
+        "description": "agent-orchestration 可视化只读视图 + 安全编辑（books/prompts 乐观锁写链路）",
+        "operations": [
+          "health",
+          "profiles",
+          "books",
+          "prompts",
+          "tools",
+          "credentials/keys",
+          "audit"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "256Mi",
+      "pids": 128
+    },
+    "requests": {
+      "cpu": "50m",
+      "memory": "24Mi"
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/api/ao/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/api/ao/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "customActions": [
+    {
+      "action": "status",
+      "label": "AO 自检",
+      "icon": "🩺"
+    }
+  ],
+  "permissions": [
+    "network:listen",
+    "process:spawn",
+    "filesystem:read",
+    "filesystem:write"
+  ]
+}

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AO 编排可视化管理</title>
+<link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-icon">🧭</span>
+    <div>
+      <h1>AO 编排可视化管理</h1>
+      <p class="subtitle">agent-orchestration · 只读视图 + 安全编辑（If-Match 乐观锁）</p>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <span id="healthBadge" class="badge badge-neutral">自检中…</span>
+    <button id="refreshBtn" class="btn" type="button">刷新</button>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button class="tab active" data-view="health" role="tab" type="button">健康概览</button>
+  <button class="tab" data-view="profiles" role="tab" type="button">配置 Profiles</button>
+  <button class="tab" data-view="books" role="tab" type="button">经验书 Books</button>
+  <button class="tab" data-view="prompts" role="tab" type="button">提示词 Prompts</button>
+  <button class="tab" data-view="tools" role="tab" type="button">工具与诊断</button>
+  <button class="tab" data-view="credentials" role="tab" type="button">凭据状态</button>
+</nav>
+
+<main>
+  <div id="banner" class="banner hidden" role="status"></div>
+
+  <!-- 1. 健康概览 -->
+  <section id="view-health" class="view active">
+    <h2>健康概览</h2>
+    <div id="healthRoots" class="cards"></div>
+    <div id="healthDetail" class="panel"></div>
+  </section>
+
+  <!-- 2. 配置 Profiles -->
+  <section id="view-profiles" class="view">
+    <h2>配置 Profiles（只读）</h2>
+    <div class="toolbar">
+      <button id="profilesReload" class="btn" type="button">重新加载</button>
+      <input id="profileValidateId" class="input" type="text" placeholder="profile id（留空则全量校验）" />
+      <button id="profileValidateBtn" class="btn btn-primary" type="button">校验</button>
+      <button id="profileCopyOut" class="btn btn-copy hidden" type="button">📋 复制输出</button>
+    </div>
+    <div id="profilesList" class="panel"></div>
+    <pre id="profileValidateOut" class="code hidden"></pre>
+  </section>
+
+  <!-- 3. 经验书 Books -->
+  <section id="view-books" class="view">
+    <h2>经验书 Books</h2>
+    <div class="toolbar">
+      <input id="booksQuery" class="input" type="text" placeholder="实时过滤 / 检索关键字…" />
+      <select id="booksScope" class="input">
+        <option value="">全部 scope</option>
+        <option value="workspace">workspace (local)</option>
+        <option value="global">global</option>
+      </select>
+      <button id="booksReload" class="btn" type="button">刷新</button>
+      <button id="booksNewBtn" class="btn btn-primary" type="button">+ 新建经验书</button>
+      <button id="booksToggleTree" class="btn" type="button">折叠目录</button>
+      <button id="booksLintAll" class="btn" type="button">全量 lint</button>
+    </div>
+    <div class="split">
+      <div id="booksList" class="panel list-panel tree-panel"></div>
+      <div class="editor-panel">
+        <div class="editor-head">
+          <div class="editor-title-wrap">
+            <strong id="bookEditorTitle">未选择经验书</strong>
+            <span id="bookVersion" class="badge badge-neutral">—</span>
+          </div>
+          <div class="copy-bar">
+            <button id="bookCopyId" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 ID</button>
+            <button id="bookCopyCli" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 --books</button>
+            <button id="bookCopyContent" class="btn btn-xs btn-copy" type="button" disabled>📋 复制正文</button>
+          </div>
+        </div>
+        <div id="bookCreateFields" class="create-fields hidden">
+          <input id="bookNewId" class="input" type="text" placeholder="新经验书 ID（如 general/my-sop）" />
+          <input id="bookNewTitle" class="input" type="text" placeholder="标题（如 我的排查手册）" />
+          <input id="bookNewSummary" class="input" type="text" placeholder="一句话摘要" />
+        </div>
+        <textarea id="bookEditor" class="editor" spellcheck="false" placeholder="选择左侧经验书后在此编辑（Markdown）" disabled></textarea>
+        <div class="editor-actions">
+          <input id="bookSummary" class="input grow" type="text" maxlength="200" placeholder="变更摘要（≤200 字符，写入审计）" />
+          <button id="bookSave" class="btn btn-primary" type="button" disabled>保存</button>
+          <button id="bookHistoryBtn" class="btn" type="button" disabled>历史</button>
+          <button id="bookRenameBtn" class="btn" type="button" disabled>重命名 ID</button>
+          <button id="bookRestoreBtn" class="btn" type="button" disabled>还原版本</button>
+          <button id="bookDeleteBtn" class="btn btn-danger" type="button" disabled>删除</button>
+        </div>
+        <div id="bookResult" class="result hidden"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 提示词 Prompts -->
+  <section id="view-prompts" class="view">
+    <h2>提示词 Prompts</h2>
+    <div class="toolbar">
+      <input id="promptsQuery" class="input" type="text" placeholder="实时过滤 / 检索关键字…" />
+      <select id="promptsScope" class="input">
+        <option value="">全部 scope</option>
+        <option value="workspace">workspace (local)</option>
+        <option value="global">global</option>
+      </select>
+      <button id="promptsReload" class="btn" type="button">刷新</button>
+      <button id="promptsNewBtn" class="btn btn-primary" type="button">+ 新建提示词</button>
+      <button id="promptsToggleTree" class="btn" type="button">折叠目录</button>
+      <button id="promptsLintAll" class="btn" type="button">全量 lint</button>
+    </div>
+    <div class="split">
+      <div id="promptsList" class="panel list-panel tree-panel"></div>
+      <div class="editor-panel">
+        <div class="editor-head">
+          <div class="editor-title-wrap">
+            <strong id="promptEditorTitle">未选择提示词</strong>
+            <span id="promptVersion" class="badge badge-neutral">—</span>
+          </div>
+          <div class="copy-bar">
+            <button id="promptCopyId" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 ID</button>
+            <button id="promptCopyCli" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 CLI</button>
+            <button id="promptCopyTpl" class="btn btn-xs btn-copy" type="button" disabled>📋 复制模板</button>
+            <button id="promptCopyManifest" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 Manifest</button>
+          </div>
+        </div>
+        <div id="promptCreateFields" class="create-fields hidden">
+          <input id="promptNewId" class="input" type="text" placeholder="新提示词 ID（如 engineering/my-prompt）" />
+          <input id="promptNewTitle" class="input" type="text" placeholder="标题" />
+          <input id="promptNewSummary" class="input" type="text" placeholder="一句话摘要" />
+        </div>
+        <label class="field-label">模板（template）</label>
+        <textarea id="promptTemplate" class="editor" spellcheck="false" placeholder="选择左侧提示词后在此编辑" disabled></textarea>
+        <label class="field-label">Manifest（JSON）</label>
+        <textarea id="promptManifest" class="editor editor-small" spellcheck="false" placeholder="{}"></textarea>
+        <div class="editor-actions">
+          <input id="promptSummary" class="input grow" type="text" maxlength="200" placeholder="变更摘要（≤200 字符）" />
+          <button id="promptSave" class="btn btn-primary" type="button" disabled>保存</button>
+          <button id="promptHistoryBtn" class="btn" type="button" disabled>历史</button>
+          <button id="promptRenameBtn" class="btn" type="button" disabled>重命名 ID</button>
+          <button id="promptRestoreBtn" class="btn" type="button" disabled>还原版本</button>
+          <button id="promptDeleteBtn" class="btn btn-danger" type="button" disabled>删除</button>
+        </div>
+        <div id="promptResult" class="result hidden"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. 工具与诊断 -->
+  <section id="view-tools" class="view">
+    <h2>工具与诊断</h2>
+    <div class="toolbar">
+      <button id="extReload" class="btn" type="button">扩展三型状态</button>
+      <button id="auditDiagBtn" class="btn" type="button">只读诊断（audit --diagnose --no-write）</button>
+      <button id="auditLogBtn" class="btn" type="button">插件审计日志</button>
+      <button id="toolsCopyOut" class="btn btn-copy hidden" type="button">📋 复制输出</button>
+    </div>
+    <div id="toolsExt" class="panel"></div>
+    <pre id="toolsAuditOut" class="code hidden"></pre>
+    <div id="auditLogPanel" class="panel hidden"></div>
+  </section>
+
+  <!-- 6. 凭据状态（只读键名） -->
+  <section id="view-credentials" class="view">
+    <h2>凭据状态（只读键名）</h2>
+    <p class="hint">本视图只显示键名与是否已设置，<strong>永不返回任何凭据值</strong>；Phase 1 不提供写接口。</p>
+    <div class="toolbar">
+      <button id="credReload" class="btn" type="button">刷新键名</button>
+    </div>
+    <div id="credList" class="panel"></div>
+  </section>
+</main>
+
+<footer class="footer">
+  <span>AO-Vis · 只读视图 + 安全编辑 · 数据访问全部经 <code>python -I -B agentctl.py</code></span>
+</footer>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
