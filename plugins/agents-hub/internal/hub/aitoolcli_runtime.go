@@ -648,10 +648,24 @@ func (a *aitoolRuntime) ensureRunningLocked(ctx context.Context, cfg store.Setti
 	}
 	cmd := exec.Command(hostBin, "--urls", "http://"+hostPort)
 	cmd.Dir = serviceDir
-	cmd.Env = append(filteredAitoolEnv(os.Environ()),
+	cmdEnv := append(filteredAitoolEnv(os.Environ()),
 		"AITOOL_DATA_ROOT="+a.dataRoot,
 		"AITOOL_FILE_ROOT="+a.dataRoot,
 	)
+	if st, err := store.Open(a.stateDir); err == nil {
+		if cfg, err := st.LoadSettings(""); err == nil {
+			if tier := strings.TrimSpace(cfg.AitoolCompactTier); tier != "" {
+				cmdEnv = append(cmdEnv, "AITOOL_COMPACT_TIER="+tier)
+			}
+			if cfg.AitoolCompactAtPercent >= 20 && cfg.AitoolCompactAtPercent <= 95 {
+				cmdEnv = append(cmdEnv, fmt.Sprintf("AITOOL_COMPACT_AT_PERCENT=%d", cfg.AitoolCompactAtPercent))
+			}
+			if cfg.AitoolCompactThresholdTokens > 0 {
+				cmdEnv = append(cmdEnv, fmt.Sprintf("AITOOL_COMPACT_THRESHOLD_TOKENS=%d", cfg.AitoolCompactThresholdTokens))
+			}
+		}
+	}
+	cmd.Env = cmdEnv
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

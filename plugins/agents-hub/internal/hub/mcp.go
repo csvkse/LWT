@@ -100,6 +100,14 @@ func (s *Server) mcpTargets() []mcp.AgentTarget {
 		ConfigPath: provider.PluginTargetUIAssistant,
 		Format:     provider.PluginTargetUIAssistant,
 	})
+	if endpoint := strings.TrimRight(strings.TrimSpace(resolveAitoolEndpoint(cfg)), "/"); endpoint != "" {
+		targets = append(targets, mcp.AgentTarget{
+			ID:         aitoolServiceMCPAgentID,
+			Name:       "AITool ServiceHost",
+			ConfigPath: endpoint + "/api/mcp/import",
+			Format:     aitoolMCPPluginFormat,
+		})
+	}
 	return targets
 }
 
@@ -118,6 +126,8 @@ func (s *Server) mcpAgentViews(forceRefresh bool) []mcpAgentView {
 		installed[status.ID] = status.Installed
 	}
 	installed["dsh"] = s.dshInstalled()
+	installed["aitool"] = installed["aitool"] || installed["aitoolcli"]
+	installed[aitoolServiceMCPAgentID] = strings.TrimSpace(resolveAitoolEndpoint(s.Settings())) != ""
 	out := make([]mcpAgentView, 0, len(targets))
 	for _, target := range targets {
 		out = append(out, mcpAgentView{
@@ -163,6 +173,8 @@ func (s *Server) installedAgentsMap(forceRefresh bool) map[string]bool {
 		out[status.ID] = status.Installed
 	}
 	out["dsh"] = s.dshInstalled()
+	out["aitool"] = out["aitool"] || out["aitoolcli"]
+	out[aitoolServiceMCPAgentID] = strings.TrimSpace(resolveAitoolEndpoint(s.Settings())) != ""
 	return out
 }
 
@@ -547,6 +559,21 @@ func (s *Server) handlePreviewMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		desired := mcp.DesiredForAgent(cat, agent)
+		if target.Format == aitoolMCPPluginFormat {
+			content, err := s.previewAitoolServiceMCP(r.Context(), s.Settings(), desired)
+			if err != nil {
+				writeErr(w, http.StatusBadGateway, "PREVIEW_FAILED", err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"agent":   agent,
+				"path":    target.ConfigPath,
+				"format":  target.Format,
+				"content": content,
+			})
+			return
+		}
 		snap, err := mcp.BuildSnapshot(desired)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "PREVIEW_FAILED", err.Error())
@@ -662,6 +689,9 @@ func (s *Server) handleSyncMCP(w http.ResponseWriter, r *http.Request) {
 // through the host interop gateway. The managed ledger is only updated after
 // the plugin accepts the snapshot.
 func (s *Server) syncPluginMCP(r *http.Request, st *mcp.Store, target mcp.AgentTarget, installed map[string]bool, forceAll bool) mcp.SyncResult {
+	if target.Format == aitoolMCPPluginFormat {
+		return s.syncAitoolServiceMCP(r.Context(), s.Settings(), st, target, installed, forceAll)
+	}
 	res := mcp.SyncResult{Agent: target.ID, Path: target.ConfigPath}
 	if !forceAll && !installed[target.ID] {
 		res.Status = "skipped"

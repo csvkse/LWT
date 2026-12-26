@@ -371,8 +371,11 @@ type ConfigPatch struct {
 	PromptSources       map[string]string `json:"promptSources"`
 	PromptMaster        *string           `json:"promptMaster"`
 	CloudcliVolume      *string           `json:"cloudcliVolume"`
-	AitoolEndpoint      *string           `json:"aitoolEndpoint"`
-	AitoolWorkspaceRoot *string           `json:"aitoolWorkspaceRoot"`
+	AitoolEndpoint               *string           `json:"aitoolEndpoint"`
+	AitoolWorkspaceRoot          *string           `json:"aitoolWorkspaceRoot"`
+	AitoolCompactTier            *string           `json:"aitoolCompactTier"`
+	AitoolCompactAtPercent       *int              `json:"aitoolCompactAtPercent"`
+	AitoolCompactThresholdTokens *int              `json:"aitoolCompactThresholdTokens"`
 	// ProviderTargets overrides where provider profiles are rendered, per agent.
 	ProviderTargets map[string]string `json:"providerTargets"`
 	AllowWrites     *bool             `json:"allowWrites"`
@@ -451,6 +454,35 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			value = "/data/lwt/works"
 		}
 		next.AitoolWorkspaceRoot = value
+	}
+	if patch.AitoolCompactTier != nil {
+		tier := strings.ToLower(strings.TrimSpace(*patch.AitoolCompactTier))
+		switch tier {
+		case "", "aggressive", "balanced", "conservative", "off":
+			next.AitoolCompactTier = tier
+		default:
+			s.mu.Unlock()
+			writeErr(w, http.StatusBadRequest, "BAD_AITOOL_COMPACT_TIER", "aitoolCompactTier must be aggressive, balanced, conservative, off, or empty")
+			return
+		}
+	}
+	if patch.AitoolCompactAtPercent != nil {
+		pct := *patch.AitoolCompactAtPercent
+		if pct != 0 && (pct < 20 || pct > 95) {
+			s.mu.Unlock()
+			writeErr(w, http.StatusBadRequest, "BAD_AITOOL_COMPACT_AT_PERCENT", "aitoolCompactAtPercent must be 0 or between 20 and 95")
+			return
+		}
+		next.AitoolCompactAtPercent = pct
+	}
+	if patch.AitoolCompactThresholdTokens != nil {
+		tok := *patch.AitoolCompactThresholdTokens
+		if tok < 0 {
+			s.mu.Unlock()
+			writeErr(w, http.StatusBadRequest, "BAD_AITOOL_COMPACT_THRESHOLD_TOKENS", "aitoolCompactThresholdTokens must be >= 0")
+			return
+		}
+		next.AitoolCompactThresholdTokens = tok
 	}
 	if patch.AllowWrites != nil {
 		next.AllowWrites = *patch.AllowWrites

@@ -213,6 +213,10 @@ func DefaultTargets(home string) []AgentTarget {
 		reordered = append(reordered, agyPaths[0])
 		agyPaths = reordered
 	}
+	aitoolHome := strings.TrimSpace(os.Getenv("AITOOL_PERSONAL_HOME"))
+	if aitoolHome == "" {
+		aitoolHome = filepath.Join(home, ".aitool")
+	}
 	return []AgentTarget{
 		{ID: "claude", Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude.json"), Format: formatJSONServers},
 		{ID: "codex", Name: "OpenAI Codex", ConfigPath: filepath.Join(home, ".codex", "config.toml"), Format: formatTOMLServers},
@@ -222,6 +226,7 @@ func DefaultTargets(home string) []AgentTarget {
 		{ID: "agy", Name: "Antigravity CLI", ConfigPath: agyPaths[0], Format: formatJSONServers, ExtraPaths: agyPaths[1:]},
 		{ID: "qwen", Name: "Qwen Code", ConfigPath: filepath.Join(home, ".qwen", "settings.json"), Format: formatJSONServers},
 		{ID: "dsh", Name: "DeepSeek Harness (dsh)", ConfigPath: dshPaths[0], Format: formatDSHCordis, ExtraPaths: dshPaths[1:]},
+		{ID: "aitool", Name: "AITool", ConfigPath: filepath.Join(aitoolHome, "mcp.json"), Format: formatJSONServers},
 	}
 }
 

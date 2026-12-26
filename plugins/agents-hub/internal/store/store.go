@@ -45,6 +45,12 @@ type Settings struct {
 	AitoolEndpoint string `json:"aitoolEndpoint,omitempty"`
 	// AitoolWorkspaceRoot is the allow-listed root for managed aitoolcli runs.
 	AitoolWorkspaceRoot string `json:"aitoolWorkspaceRoot,omitempty"`
+	// AitoolCompactTier controls automatic context compaction tier: aggressive(60%), balanced(80%), conservative(90%), off.
+	AitoolCompactTier string `json:"aitoolCompactTier,omitempty"`
+	// AitoolCompactAtPercent overrides compaction percentage (20-95) when AitoolCompactThresholdTokens is not set.
+	AitoolCompactAtPercent int `json:"aitoolCompactAtPercent,omitempty"`
+	// AitoolCompactThresholdTokens sets an explicit absolute token threshold for automatic context compaction.
+	AitoolCompactThresholdTokens int `json:"aitoolCompactThresholdTokens,omitempty"`
 }
 
 // ProviderProfile is the non-secret half of a model endpoint.
@@ -72,10 +78,12 @@ func DefaultSettings(root string) Settings {
 			"opencode": "/root/.config/opencode/skills",
 			"gemini":   "/root/.gemini/skills",
 			"agy":      "/root/.gemini/skills",
+			"aitool":   "/root/.aitool/skills",
 		},
 		PromptSources: map[string]string{
 			"claude": "/root/.claude/CLAUDE.md",
 			"codex":  "/root/.codex/AGENTS.md",
+			"aitool": "/root/.aitool/AGENTS.md",
 		},
 		PromptMaster:   filepath.Join(root, "CLAUDE.md"),
 		CloudcliVolume: "",
