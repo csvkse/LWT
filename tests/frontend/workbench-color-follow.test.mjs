@@ -145,3 +145,12 @@ test('COLOR-08: 深色工作区 (#070b14) 含浅色文字与高饱和按钮时�
   assert.ok(contrastRatio(palette.fgPrimary, palette.surface1) >= 4.5);
   assert.ok(contrastRatio(palette.action, palette.surface1) >= 4.5);
 });
+
+test('显式有彩强调色优先于高频灰白前景', () => {
+  const doc = { documentElement: {}, querySelectorAll: () => Array(60).fill({}) };
+  const win = { getComputedStyle: () => ({
+    color: '#f2f2f2', backgroundColor: '#191919',
+    getPropertyValue: key => key === '--colors-accent' ? '#20744a' : '',
+  }) };
+  assert.deepEqual(extractDominantColor(doc, win), [32, 116, 74]);
+});

@@ -671,7 +671,15 @@ test('ARCHIVE-14: PluginInspectorSheet 在已归档状态禁用运行/重启/自
     clearTimeout,
     queueMicrotask,
   });
+  const prefsMap = {};
   const dependencies = {
+    '../../store/pluginPrefs.js': {
+      pluginPrefsStore: { prefsMap },
+      updatePluginPreference: async (id, patch) => {
+        prefsMap[id] = patch;
+        return { ok: true, data: patch };
+      },
+    },
     vue: {
       computed: (getter) => ({ get value() { return getter(); } }),
       defineComponent: (options) => options,
@@ -680,7 +688,7 @@ test('ARCHIVE-14: PluginInspectorSheet 在已归档状态禁用运行/重启/自
     },
     '../../api/client.js': { http: async () => ({ ok: true, data: [] }) },
     '../../config.js': { API: { plugins: { logs: () => '/logs' } } },
-    '../../store/toast.js': { toast: { warning: (m) => toastMessages.push(m), error: () => {} } },
+    '../../store/toast.js': { toast: { success: () => {}, warning: (m) => toastMessages.push(m), error: () => {} } },
     '../../utils/pluginStateMachine.js': {
       PluginStateMachine: {
         canStart: () => true,
@@ -729,6 +737,14 @@ test('ARCHIVE-14: PluginInspectorSheet 在已归档状态禁用运行/重启/自
   assert.equal(state.canStart.value, false, '已归档时启动入口必须禁用');
   assert.equal(state.canRestart.value, false, '已归档时重启入口必须禁用');
   assert.equal(state.primaryLabel.value, '已归档，无法运行');
+
+  await state.togglePin();
+  assert.deepEqual(prefsMap, {});
+  const active = sheet.setup({ plugin, archived: false }, { emit: () => {} });
+  await active.togglePin();
+  assert.equal(active.pinned.value, true);
+  await active.togglePin();
+  assert.equal(active.pinned.value, false);
 
   state.handlePrimary();
   state.handleAction(plugin.manifest.customActions[0]);

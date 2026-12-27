@@ -2269,4 +2269,198 @@ console.log('✅ FE-FILES-RO-SEMANTICS：文件管理器只读源→可写目标
 }
 console.log('✅ TIME-NO-RAW-UTC / TIME-NO-ADHOC-ZERO-GUARD / TIME-SHARED-COPY-SYNC：全仓统一时间格式门禁通过');
 
+// =========================================================================
+// FE-QUICK-TOOLS-SSOT：托盘/快捷栏快捷工具单一事实源与归档过滤门禁
+// =========================================================================
+{
+  const failQuickTools = (msg) => {
+    console.error(`❌ [FE-QUICK-TOOLS-SSOT] ${msg}`);
+    process.exit(1);
+  };
+  const adapterFile = path.join(__dirname, 'app', 'utils', 'pluginVisualAdapter.js');
+  const trayFile = path.join(__dirname, 'app', 'components', 'GlobalTrayPopover.js');
+  const dockFile = path.join(__dirname, 'app', 'components', 'plugins', 'PluginQuickDock.js');
+  const inspectorFile = path.join(__dirname, 'app', 'components', 'plugins', 'PluginInspectorSheet.js');
+
+  const adapterSrc = fs.readFileSync(adapterFile, 'utf8');
+  if (!/export\s+function\s+selectQuickTools\s*\(/.test(adapterSrc)) {
+    failQuickTools('pluginVisualAdapter.js 缺少共享纯函数 export function selectQuickTools(...)');
+  }
+
+  for (const [label, filePath] of [
+    ['GlobalTrayPopover.js', trayFile],
+    ['PluginQuickDock.js', dockFile],
+  ]) {
+    const src = fs.readFileSync(filePath, 'utf8');
+    if (!/\bselectQuickTools\b/.test(src) || !/\bisPluginArchived\b/.test(src)) {
+      failQuickTools(`${label} 必须统一调用 selectQuickTools(..., isPluginArchived)，禁止各自手写过滤逻辑导致已归档插件残留`);
+    }
+    if (/\.pinToDock\b/.test(src) && /\bfavs\.slice\b/.test(src)) {
+      failQuickTools(`${label} 检测到散落的手写 pinToDock/favs.slice 筛选，请收口到 selectQuickTools`);
+    }
+  }
+
+  const inspectorSrc = fs.readFileSync(inspectorFile, 'utf8');
+  if (!/@click\s*=\s*["']togglePin\(\)["']/.test(inspectorSrc)) {
+    failQuickTools('PluginInspectorSheet.js 缺少显式调用 @click="togglePin()" 的移动端一键固定入口');
+  }
+}
+console.log('✅ FE-QUICK-TOOLS-SSOT：托盘/快捷栏单一事实源、归档过滤与移动端一键固定门禁通过');
+
+// =========================================================================
+// FE-TRAY-COLOR-FOLLOW-CONTRACT：工作台浮层动态配色一致性与采样契约
+// 根因：浮层各自手写取色、采样器只按 DOM 面积打分、视图白名单写死 workbench、
+//      浮层按钮继承全局颜色 transition，故以「契约」而非「单点补丁」立规。
+// =========================================================================
+{
+  const failTrayColor = (msg) => {
+    console.error(`❌ [FE-TRAY-COLOR-FOLLOW-CONTRACT] ${msg}`);
+    process.exit(1);
+  };
+  const trayColorUtil = path.join(gateAppRoot, 'utils', 'globalTrayColor.js');
+  const workbenchColorUtil = path.join(gateAppRoot, 'utils', 'workbenchColor.js');
+  const trayPopoverFile = path.join(gateAppRoot, 'components', 'GlobalTrayPopover.js');
+  const enhancePopoverFile = path.join(gateAppRoot, 'components', 'plugins', 'WorkbenchEnhancePopover.js');
+  const componentsCssFile = path.join(gateAppRoot, 'design-system', 'components.css');
+
+  // ① 单一取色入口：任何工作台内弹层都必须复用 resolveTrayColor + readTrayTheme，禁止各自手写取色
+  for (const [label, filePath] of [
+    ['GlobalTrayPopover.js', trayPopoverFile],
+    ['WorkbenchEnhancePopover.js', enhancePopoverFile],
+  ]) {
+    const src = fs.readFileSync(filePath, 'utf8');
+    if (!/\bresolveTrayColor\s*\(/.test(src) || !/\breadTrayTheme\s*\(/.test(src)) {
+      failTrayColor(`${label} 必须复用 utils/globalTrayColor.js 的 resolveTrayColor + readTrayTheme，禁止自行拼装动态配色变量`);
+    }
+    if (/sampledColor\s*\./.test(src)) {
+      failTrayColor(`${label} 直接消费 entry.sampledColor，绕过 resolveTrayColor 会导致托盘与增强弹窗视觉割裂`);
+    }
+  }
+
+  // ② 视图白名单：只允许排除 terminal，禁止按 activePane === 'workbench' 白名单误杀 console 视图同源插件
+  const trayColorSrc = fs.readFileSync(trayColorUtil, 'utf8');
+  if (/activePane\s*===\s*['"]workbench['"]/.test(trayColorSrc)) {
+    failTrayColor('globalTrayColor.js 禁止用 activePane === \'workbench\' 白名单，console 视图同源插件（如 ao-vis）会被整体回退到默认主题；应只排除 terminal');
+  }
+  if (!/activePane\s*===\s*['"]terminal['"]/.test(trayColorSrc)) {
+    failTrayColor('globalTrayColor.js 必须以 activePane === \'terminal\' 作为唯一排除项');
+  }
+  if (!/export\s+function\s+resolveTrayColor\s*\(/.test(trayColorSrc)) {
+    failTrayColor('globalTrayColor.js 必须导出 resolveTrayColor 作为唯一取色契约入口');
+  }
+
+  // ③ 采样器契约：显式有彩强调色优先，且前缀扫描覆盖 --*-accent / --*-brand
+  const workbenchColorSrc = fs.readFileSync(workbenchColorUtil, 'utf8');
+  if (!/--\[a-z0-9-\]\+-\(accent\|brand\)/.test(workbenchColorSrc)) {
+    failTrayColor('workbenchColor.js 必须具备 --*-accent / --*-brand 前缀变量扫描（如 --ao-accent），否则大面积灰白前景会淹没显式强调色');
+  }
+  if (!/\bsaturation\s*\(/.test(workbenchColorSrc)
+    || !/\b(?:ensureContrast|contrastRatio)\s*\(/.test(workbenchColorSrc)
+    || !/ensureContrast\s*\([^)]*,\s*4\.5\)/.test(workbenchColorSrc)) {
+    failTrayColor('workbenchColor.js 必须保留饱和度判据与对比度护栏（ensureContrast 4.5:1 文本 / 3:1 控件）');
+  }
+
+  // ④ 过渡闪烁：动态配色浮层内按钮必须关闭颜色过渡，避免切主题瞬间残留旧色
+  const cssSrc = fs.readFileSync(componentsCssFile, 'utf8');
+  if (!/\[data-global-tray\]\s+\.btn\s*\{[^}]*transition(?:-property)?:\s*(?:none|border-color)/.test(cssSrc)) {
+    failTrayColor('components.css 必须为 [data-global-tray] .btn 限制颜色过渡（transition: none 或 transition-property: border-color）');
+  }
+  if (!/\.workbench-enhance-panel\s+\.btn-primary[\s\S]{0,160}?\{[^}]*transition:\s*none/.test(cssSrc)) {
+    failTrayColor('components.css 必须为 .workbench-enhance-panel 的 .btn-primary/.btn-secondary 声明 transition: none');
+  }
+}
+console.log('✅ FE-TRAY-COLOR-FOLLOW-CONTRACT：浮层动态配色复用 resolveTrayColor、视图白名单仅排除 terminal、强调色前缀采样与按钮无过渡门禁通过');
+
+// =========================================================================
+// FE-DOCK-VIEWPORT-INSET-CONTRACT：移动端视口/软键盘避让与防重复叠加契约
+// 根因：Android resizes-content 下布局视口已缩，再用 threshold=0 + innerHeight 会把
+//      浏览器工具栏差值与键盘 inset 重复叠加；移动端新 CSS 未命中时又会回退到旧短屏规则。
+// =========================================================================
+{
+  const failDockViewport = (msg) => {
+    console.error(`❌ [FE-DOCK-VIEWPORT-INSET-CONTRACT] ${msg}`);
+    process.exit(1);
+  };
+  const dockFile = path.join(gateAppRoot, 'components', 'FloatingActionDock.js');
+  const componentsCssFile = path.join(gateAppRoot, 'design-system', 'components.css');
+  const dockSrc = fs.readFileSync(dockFile, 'utf8');
+
+  // ① 禁止 threshold=0 调用（Edge/Chrome 工具栏 20~56px 视口差值会被当作键盘高度重复叠加）
+  if (/computeKeyboardInset\s*\([^)]*,\s*0\s*[,)]/.test(dockSrc)) {
+    failDockViewport('FloatingActionDock.js 禁止以 threshold=0 调用 computeKeyboardInset，工具栏显隐差值会被重复叠加到基准底距上');
+  }
+  if (!/computeKeyboardInset\s*\(\s*vv\s*,\s*layoutHeight\s*\)/.test(dockSrc)) {
+    failDockViewport('FloatingActionDock.js 必须以默认阈值调用 computeKeyboardInset(vv, layoutHeight)');
+  }
+
+  // ② 布局高度必须以 documentElement.clientHeight 兜底（innerHeight 含工具栏，会放大差值）
+  if (!/document\.documentElement\??\.clientHeight/.test(dockSrc)) {
+    failDockViewport('FloatingActionDock.js 必须以 document.documentElement.clientHeight 兜底布局高度，禁止直接用 window.innerHeight');
+  }
+
+  // ③ 移动端工作台统一 JS 内联写入底距（避免清空内联 bottom 后命中旧 CSS 缓存短屏规则）
+  if (!/bottom:\s*keyboardBottom\.value\s*\+\s*['"]px['"]/.test(dockSrc)) {
+    failDockViewport('FloatingActionDock.js 在移动端工作台下必须内联写入 bottom = inset + clearance（px），不得把底距交回 CSS');
+  }
+  if (!/isMobile\.value\s*&&\s*overWorkbenchRef\.value/.test(dockSrc)) {
+    failDockViewport('FloatingActionDock.js 必须以「移动端 + 工作台」组合条件收敛内联底距');
+  }
+  if (!/Math\.min\(\s*108\s*,/.test(dockSrc)) {
+    failDockViewport('FloatingActionDock.js 必须保留极短屏 clearance 限幅（Math.min(108, height - 96)），防止顶出屏幕上沿');
+  }
+
+  // ④ CSS 基准底距与新契约对齐（108px），避免新旧基线上漂
+  const cssSrc = fs.readFileSync(componentsCssFile, 'utf8');
+  if (!/\.floating-dock\[data-over-workbench=["']true["']\]\s*\{[^}]*108px/.test(cssSrc)) {
+    failDockViewport('components.css 的 .floating-dock[data-over-workbench="true"] 基准底距必须与 JS 一致为 108px');
+  }
+
+  // ⑤ 移动端触摸拖拽子契约：拖拽逻辑必须独立成 useMobileDockDrag（宿主 ≤400 行预算），
+  //    移动端不得注册桌面碰撞协调器（translate3d 叠加 fixed 会把按钮推出视口）。
+  const mobileDragFile = path.join(gateAppRoot, 'composables', 'useMobileDockDrag.js');
+  if (!fs.existsSync(mobileDragFile)) {
+    failDockViewport('缺少 app/composables/useMobileDockDrag.js —— 移动端拖拽必须抽离为独立 composable（FloatingActionDock.js 需守住 400 行预算）');
+  }
+  const mobileDragSrc = fs.readFileSync(mobileDragFile, 'utf8');
+  if (!/import\s*\{[^}]*\buseMobileDockDrag\b[^}]*\}\s*from\s*['"][^'"]*useMobileDockDrag\.js['"]/.test(dockSrc)
+    || !/\buseMobileDockDrag\s*\(/.test(dockSrc)) {
+    failDockViewport('FloatingActionDock.js 必须复用 useMobileDockDrag，禁止内联第二套移动端拖拽实现');
+  }
+  if (!/dragEnabled\s*=\s*computed\(\(\)\s*=>\s*!isMobile\.value\s*&&/.test(dockSrc)
+    || !/dragTargetRef\s*=\s*computed\(\(\)\s*=>\s*\(?\s*dragEnabled\.value[^)]*\?\s*rootRef\.value/.test(dockSrc)) {
+    failDockViewport('FloatingActionDock.js 桌面拖拽/碰撞协调器必须以 !isMobile.value 门控（dragTargetRef 走 dragEnabled），移动端不得注册 getFloatingCoordinator');
+  }
+
+  // ⑥ 手势仲裁：拖拽阈值（>= 6px 才进入拖拽，避免吃掉单击/双击/长按）
+  const thresholdMatch = mobileDragSrc.match(/DRAG_THRESHOLD\s*=\s*(\d+)/);
+  if (!thresholdMatch || Number(thresholdMatch[1]) < 6) {
+    failDockViewport('useMobileDockDrag.js 必须声明 DRAG_THRESHOLD >= 6px，小于该位移仍属点击/双击/长按手势');
+  }
+
+  // ⑦ pointer capture + touch-action: none：防工作台 iframe 吞 pointermove / 页面误滚动
+  if (!/setPointerCapture/.test(mobileDragSrc)) {
+    failDockViewport('useMobileDockDrag.js 进入拖拽后必须 setPointerCapture，否则 iframe/子元素会吞掉 pointermove 导致拖拽中断');
+  }
+  if (!/touchAction:\s*['"]none['"]/.test(mobileDragSrc)) {
+    failDockViewport('useMobileDockDrag.js 必须声明 touchAction: \'none\'，否则移动端拖拽期间页面会被手势滚动');
+  }
+
+  // ⑧ 松手后短暂屏蔽 click（防拖拽末尾误触执行动作），且 window 级监听在卸载时清理
+  if (!/suppressClick/.test(mobileDragSrc) || !/onClickCapture/.test(mobileDragSrc)) {
+    failDockViewport('useMobileDockDrag.js 松手后必须屏蔽一次 click（suppressClick + onClickCapture 捕获阶段拦截），防拖拽误触动作');
+  }
+  if (!/onUnmounted\s*\(\(\)\s*=>\s*\{[^}]*cleanupListeners/.test(mobileDragSrc)) {
+    failDockViewport('useMobileDockDrag.js 必须在 onUnmounted 清理 window 级 pointermove/pointerup/pointercancel 监听，防止组件销毁后泄漏');
+  }
+
+  // ⑨ 松手贴边吸附 + 纵向底距持久化（左/右边缘与底距是同一事实源，必须一次写回）
+  if (!/\?\s*['"]left['"]\s*:\s*['"]right['"]/.test(mobileDragSrc)) {
+    failDockViewport('useMobileDockDrag.js 松手必须按中线判定贴左/贴右边（left/right 由位置推导，不得硬编码单边）');
+  }
+  if (!/lwt\.floatingDock\.mobilePos\.v1/.test(mobileDragSrc) || !/writeUiStorage\s*\(/.test(mobileDragSrc)) {
+    failDockViewport('useMobileDockDrag.js 必须持久化纵向底距（lwt.floatingDock.mobilePos.v1 + writeUiStorage），并在短屏/键盘弹出时按可视高度夹紧');
+  }
+}
+console.log('✅ FE-DOCK-VIEWPORT-INSET-CONTRACT：禁用 threshold=0 调用、clientHeight 兜底、移动端工作台内联底距、108px 基准对齐与移动端触摸拖拽子契约（useMobileDockDrag 复用/阈值/pointer capture/贴边持久化/卸载清理）门禁通过');
+
 console.log('✅ 前端架构门禁通过');

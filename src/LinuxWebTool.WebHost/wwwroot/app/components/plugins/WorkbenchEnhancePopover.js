@@ -1,6 +1,8 @@
-import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import AppIcon from '../AppIcon.js';
 import { toast } from '../../store/toast.js';
+import { activeEntry } from '../../store/workbenchTray.js';
+import { readTrayTheme, resolveTrayColor } from '../../utils/globalTrayColor.js';
 import {
   SCROLLBAR_OPTIONS, ENHANCER_ATOMS, loadWorkbenchPrefs,
   upsertCustomProfile, deleteCustomProfile, setPluginWorkbenchPref,
@@ -30,6 +32,22 @@ export default defineComponent({
     const prefs = ref(loadWorkbenchPrefs());
     const draft = ref(emptyDraft());
     let mediaQuery = null;
+
+    const forced = typeof window !== 'undefined' ? window.matchMedia?.('(forced-colors: active)') : null;
+    const theme = shallowRef(null);
+    function refreshTheme() {
+      if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return;
+      theme.value = forced?.matches ? null : readTrayTheme(getComputedStyle(document.documentElement));
+    }
+    const enhanceColor = computed(() => resolveTrayColor({
+      open: open.value,
+      theme: theme.value,
+      forcedColors: forced?.matches,
+      entry: activeEntry.value,
+    }));
+    watch(open, (isOpen) => {
+      if (isOpen) refreshTheme();
+    });
 
     const pluginId = computed(() => String(props.plugin?.id || ''));
     const patch = computed(() => prefs.value.perPluginWorkbench[pluginId.value] || {});
@@ -215,7 +233,7 @@ export default defineComponent({
 
     return {
       open, editing, isDesktop, triggerRef, panelRef, prefs, draft, pluginId, patch, trusted, statusText,
-      activeProfileId, activeColorPreset, canSaveDraft, desktopStyle,
+      activeProfileId, activeColorPreset, canSaveDraft, desktopStyle, enhanceColor,
       scrollbarOptions: SCROLLBAR_OPTIONS, atoms: ENHANCER_ATOMS, colorPresets: WORKBENCH_COLOR_PRESETS,
       toggleOpen, close, selectScrollbar, selectColorPreset, toggleAtom, isAtomOn, chooseProfile, toggleTrust,
       resetOff, startDraft, editDraft, saveDraft, cancelDraft, removeProfile,
@@ -236,10 +254,11 @@ export default defineComponent({
           :class="isDesktop ? 'pointer-events-none bg-transparent' : 'bg-scrim flex items-end justify-center p-2.5'"
           @click.self="close()">
           <div ref="panelRef"
-            class="panel panel-raised shadow-2xl flex flex-col overflow-y-auto overscroll-contain"
+            class="panel panel-raised workbench-enhance-panel shadow-2xl flex flex-col overflow-y-auto overscroll-contain"
             :class="isDesktop ? 'fixed pointer-events-auto' : 'w-full max-w-[26rem] max-h-[78vh]'"
-            :style="desktopStyle">
-            <div class="sticky top-0 z-sticky bg-surface-4 px-3 py-2 border-b border-line-subtle flex items-center justify-between gap-2">
+            :data-tray-color-mode="enhanceColor.mode"
+            :style="[desktopStyle, enhanceColor.vars]">
+            <div class="workbench-enhance-head sticky top-0 z-sticky bg-surface-4 px-3 py-2 border-b border-line-subtle flex items-center justify-between gap-2">
               <div class="flex items-center gap-2 min-w-0">
                 <AppIcon name="sliders" :size="14" class="text-fg-secondary" />
                 <h3 class="text-xs font-semibold text-fg-primary truncate">工作台增强</h3>

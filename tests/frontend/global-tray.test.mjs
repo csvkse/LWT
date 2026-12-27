@@ -148,3 +148,16 @@ test('GTRAY-05: 固定工具采用紧凑主面板 + 桌面端左侧弹出子菜�
   assert.match(css, /\.global-tray-body\s*\{[^}]*scrollbar-gutter:\s*stable/);
   assert.match(css, /\.global-tray-pinned-toggle:focus-visible/);
 });
+
+test('归档过滤先于固定优先和收藏限额，恢复后保留固定状态', async () => {
+  const { selectQuickTools } = await import('../../src/LinuxWebTool.WebHost/wwwroot/app/utils/pluginVisualAdapter.js');
+  const plugins = Array.from({ length: 9 }, (_, i) => ({ id: String(i) }));
+  const prefsMap = Object.fromEntries(plugins.map(({ id }) => [id, { pinToDock: id === '0', isFavorite: true }]));
+  const archived = reactive(new Set(['0', '1']));
+  const ids = computed(() => selectQuickTools(plugins, { prefsMap, groups: [] }, id => archived.has(id)).map(item => item.plugin.id));
+  assert.deepEqual(ids.value, ['2', '3', '4', '5', '6', '7']);
+  plugins.forEach(p => archived.add(p.id));
+  assert.deepEqual(ids.value, []);
+  archived.delete('0');
+  assert.deepEqual(ids.value, ['0']);
+});

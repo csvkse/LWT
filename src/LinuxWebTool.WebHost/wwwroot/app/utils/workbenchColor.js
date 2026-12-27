@@ -72,6 +72,20 @@ export function extractDominantColor(doc, win) {
     const meta = doc.querySelector?.("meta[name='theme-color']");
     if (meta) add(meta.getAttribute('content'), 3);
     const rootStyle = getStyle(doc.documentElement);
+    // 优先采用应用显式声明的有彩强调色，避免大量灰白正文淹没少量按钮。
+    const explicitAccentNames = ['--accent', '--color-accent', '--colors-accent', '--brand', '--vscode-focusBorder'];
+    if (rootStyle && typeof rootStyle.length === 'number') {
+      for (let i = 0; i < rootStyle.length; i += 1) {
+        const prop = rootStyle[i];
+        if (typeof prop === 'string' && /^--[a-z0-9-]+-(accent|brand)$/i.test(prop) && !explicitAccentNames.includes(prop)) {
+          explicitAccentNames.push(prop);
+        }
+      }
+    }
+    for (const name of explicitAccentNames) {
+      const accent = parseCssColor(rootStyle?.getPropertyValue?.(name));
+      if (accent && saturation(accent) >= 0.15 && Math.max(...accent) >= 48) return accent;
+    }
     for (const name of ['--primary', '--accent', '--brand', '--theme-color', '--color-primary', '--color-accent', '--vscode-focusBorder', '--background', '--bg']) {
       const value = rootStyle?.getPropertyValue?.(name);
       if (value) add(value, 4);

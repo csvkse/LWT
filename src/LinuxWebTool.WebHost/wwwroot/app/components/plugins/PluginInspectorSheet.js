@@ -1,6 +1,7 @@
 import { computed, defineComponent, ref, watch } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
+import { pluginPrefsStore, updatePluginPreference } from '../../store/pluginPrefs.js';
 import { toast } from '../../store/toast.js';
 import { PluginStateMachine } from '../../utils/pluginStateMachine.js';
 import { resolvePluginCapabilities } from '../../utils/pluginCapabilities.js';
@@ -42,6 +43,24 @@ export default defineComponent({
 
     const capabilities = computed(() => resolvePluginCapabilities(props.plugin, { archived: Boolean(props.archived) }));
     const isArchived = computed(() => capabilities.value.archived);
+    const pinSaving = ref(false);
+    const pinned = computed(() => Boolean(pluginPrefsStore.prefsMap[props.plugin?.id]?.pinToDock));
+
+    async function togglePin() {
+      if (!props.plugin || isArchived.value || pinSaving.value) return;
+      pinSaving.value = true;
+      const pinToDock = !pinned.value;
+      try {
+        const res = await updatePluginPreference(props.plugin.id, { pinToDock }, { suppressErrorToast: true });
+        if (!res.ok || !res.data) toast.error('快捷栏设置保存失败');
+        else toast.success(pinToDock ? '已固定到快捷栏' : '已取消固定');
+      } catch {
+        toast.error('快捷栏设置保存失败');
+      } finally {
+        pinSaving.value = false;
+      }
+    }
+
     const isRunning = computed(() => props.plugin?.state === 2);
     const canStart = computed(() => capabilities.value.canStart);
     const canStop = computed(() => PluginStateMachine.canStop(props.plugin));
@@ -145,6 +164,7 @@ export default defineComponent({
     });
 
     return {
+      pinned, pinSaving, togglePin,
       TABS, OPS, activeTab, logs, logsLoading, canStart, canStop, canRestart,
       capabilities, canToggleAutoStart, canExecute, canOpenWorkbench,
       stateMeta, runtimeMeta, visual, hasConfigSchema, configFields, envRefs, extraPortEntries,
@@ -209,6 +229,11 @@ export default defineComponent({
 
         <div class="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
           <template v-if="activeTab === '概览'">
+            <button v-if="!isArchived" type="button" class="btn btn-secondary btn-xs min-h-[38px] flex items-center justify-center gap-1.5"
+              :disabled="pinSaving" :aria-pressed="pinned" @click="togglePin()">
+              <AppIcon name="star" :size="16" />
+              {{ pinSaving ? '保存中…' : pinned ? '取消固定' : '固定到快捷栏' }}
+            </button>
             <div
               v-if="isArchived"
               class="panel p-3 border border-warning/40 bg-warning/10 text-xs text-warning flex items-start gap-2"

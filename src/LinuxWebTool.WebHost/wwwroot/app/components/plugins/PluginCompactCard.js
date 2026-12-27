@@ -61,7 +61,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="panel p-3 flex flex-col justify-between gap-2.5 border border-line-subtle/45 hover:border-line-control/80 transition-colors" :class="visual.accentBorderClass">
+    <div data-assistant-card="plugin" :data-assistant-title="plugin.name || plugin.id" :data-plugin-id="plugin.id" class="panel p-3 flex flex-col justify-between gap-2.5 border border-line-subtle/45 hover:border-line-control/80 transition-colors" :class="visual.accentBorderClass">
       <div class="flex items-center justify-between gap-2 cursor-pointer min-w-0" @click="emit('inspect', plugin)">
         <div class="flex items-center gap-2 min-w-0 flex-1">
           <div class="w-7 h-7 rounded-md flex items-center justify-center text-sm shrink-0 bg-surface-2/70 border border-line-subtle/40">

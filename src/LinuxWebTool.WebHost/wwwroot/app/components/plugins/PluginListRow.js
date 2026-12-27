@@ -63,7 +63,7 @@ export default defineComponent({
     };
   },
   template: `
-    <div class="px-3.5 py-2.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-3 hover:bg-surface-2/40 transition-colors">
+    <div data-assistant-card="plugin" :data-assistant-title="plugin.name || plugin.id" :data-plugin-id="plugin.id" class="px-3.5 py-2.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-3 hover:bg-surface-2/40 transition-colors">
       <div class="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer" @click="emit('inspect', plugin)">
         <button type="button" class="hidden md:inline-flex text-sm leading-none shrink-0 transition-colors" :class="visual.isFavorite ? 'text-warning' : 'text-fg-muted hover:text-warning'" title="收藏置顶" @click.stop="emit('toggle-favorite', plugin)"><AppIcon name="star" :size="15" /></button>
         <div class="w-7 h-7 rounded-md flex items-center justify-center text-sm shrink-0 bg-surface-2/70 border border-line-subtle/40">{{ visual.icon }}</div>

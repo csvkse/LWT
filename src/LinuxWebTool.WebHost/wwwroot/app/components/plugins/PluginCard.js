@@ -82,6 +82,9 @@ export default defineComponent({
   },
   template: `
     <div
+      data-assistant-card="plugin"
+      :data-assistant-title="plugin.name || plugin.id"
+      :data-plugin-id="plugin.id"
       class="panel p-3.5 flex flex-col justify-between h-full border border-line-subtle/45 hover:border-line-control/80 transition-colors cursor-pointer"
       :class="visual.accentBorderClass"
       @click="emit('inspect', plugin)"

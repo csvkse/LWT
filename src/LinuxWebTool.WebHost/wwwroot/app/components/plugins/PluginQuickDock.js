@@ -5,9 +5,9 @@ import { API } from '../../config.js';
 import { auth } from '../../store/auth.js';
 import { toast } from '../../store/toast.js';
 import AppIcon from '../AppIcon.js';
-import { loadPluginPreferences, pluginPrefsStore, trackPluginUsage } from '../../store/pluginPrefs.js';
+import { loadPluginPreferences, isPluginArchived, pluginPrefsStore, trackPluginUsage } from '../../store/pluginPrefs.js';
 import { PluginUrlResolver } from '../../utils/pluginUrlResolver.js';
-import { PluginVisualAdapter } from '../../utils/pluginVisualAdapter.js';
+import { selectQuickTools } from '../../utils/pluginVisualAdapter.js';
 import PluginWebviewModal from './PluginWebviewModal.js';
 
 export default defineComponent({
@@ -76,18 +76,7 @@ export default defineComponent({
       }
     }
 
-    const dockedItems = computed(() => {
-      const pinned = [];
-      const favs = [];
-      for (const p of plugins.value) {
-        const pref = pluginPrefsStore.prefsMap[p.id];
-        if (!pref) continue;
-        const visual = PluginVisualAdapter.adapt(p, pref, pluginPrefsStore.groups);
-        if (pref.pinToDock) pinned.push({ plugin: p, visual });
-        else if (pref.isFavorite) favs.push({ plugin: p, visual });
-      }
-      return pinned.length > 0 ? pinned : favs.slice(0, 6);
-    });
+    const dockedItems = computed(() => selectQuickTools(plugins.value, pluginPrefsStore, isPluginArchived));
 
     function launch(item) {
       const p = item.plugin;

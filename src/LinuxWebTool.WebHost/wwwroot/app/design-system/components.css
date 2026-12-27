@@ -989,6 +989,9 @@ button.badge:hover,
   .floating-dock {
     right: var(--space-4);
   }
+  .floating-dock[data-over-workbench="true"] {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 108px);
+  }
   .floating-dock-btn,
   .floating-dock-menu-item {
     width: 44px;
@@ -1028,6 +1031,10 @@ button.badge:hover,
 /* ---------- 工作台持久 iframe 宿主与工作区托盘 ----------
  * 保活策略：槽位始终保持完整布局盒，隐藏只切 visibility/opacity/pointer-events，
  * 禁止 display:none 或 DOM 移动，确保 iframe 浏览上下文永不重建。 */
+.workbench-enhance-panel .btn-primary,
+.workbench-enhance-panel .btn-secondary {
+  transition: none;
+}
 .floating-dock-badge {
   position: absolute;
   top: -4px;
@@ -1362,6 +1369,10 @@ button.badge:hover,
     border-radius: var(--radius-lg);
     overflow: hidden;
   }
+}
+/* 前景和底色同步切换，避免跨明暗主题插值时文字失去对比度。 */
+[data-global-tray] .btn {
+  transition-property: border-color;
 }
 .global-tray-body {
   scrollbar-gutter: stable;

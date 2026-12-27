@@ -109,3 +109,18 @@ export class PluginVisualAdapter {
     };
   }
 }
+
+export function selectQuickTools(plugins, { prefsMap, groups }, isArchived) {
+  const pinned = [];
+  const favorites = [];
+  for (const plugin of plugins) {
+    const pref = prefsMap[plugin.id];
+    if (!pref || isArchived(plugin.id)) continue;
+    if (pref.pinToDock) pinned.push(plugin);
+    else if (pref.isFavorite && favorites.length < 6) favorites.push(plugin);
+  }
+  return (pinned.length ? pinned : favorites).map(plugin => ({
+    plugin,
+    visual: PluginVisualAdapter.adapt(plugin, prefsMap[plugin.id], groups),
+  }));
+}
