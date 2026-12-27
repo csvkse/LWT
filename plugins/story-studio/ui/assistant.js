@@ -127,10 +127,17 @@ export function mountAssistant({ root, state, el, refreshAll }) {
     worldSel.value = (c.world_ids && c.world_ids[0]) || '';
     worldSel.onchange = () => { c.world_ids = worldSel.value ? [worldSel.value] : []; };
 
-    const ctxBar = el('div', { class: 'asst-ctx-bar' }, [
-      novelSel, chSel, charSel, worldSel,
-      el('span', { class: 'asst-hint', text: '聚焦章节时自动附带前序章节前情提要' }),
+    const novelTitle = (state.novels || []).find(n => n.id === c.novel_id)?.title || '未选小说';
+    const chObj = novelChapters.find(ch => ch.id === c.chapter_id);
+    const scopeLabel = chObj ? `第${chObj.chapter_no}章` : '全书视角';
+    const ctxFold = el('details', { class: 'asst-ctx-fold' }, [
+      el('summary', { text: `📌 ${novelTitle} · ${scopeLabel}（点击切换上下文）` }),
+      el('div', { class: 'asst-ctx-bar' }, [
+        novelSel, chSel, charSel, worldSel,
+        el('span', { class: 'asst-hint', text: '聚焦章节时自动附带前序章节前情提要' }),
+      ]),
     ]);
+    ctxFold.open = window.innerWidth > 768;
 
     // 2. Message Thread + Multi-Entity ChangeSet Cards
     const thread = el('div', { class: 'asst-thread' });
@@ -223,10 +230,10 @@ export function mountAssistant({ root, state, el, refreshAll }) {
         });
         active = res.session;
         input.value = '';
+        busy = false;
         await loadSessions(active.id);
       } catch (e) {
         errEl.textContent = '请求失败：' + e.message;
-      } finally {
         busy = false;
         sendBtn.disabled = false;
         sendBtn.textContent = '发送';
@@ -245,7 +252,7 @@ export function mountAssistant({ root, state, el, refreshAll }) {
       el('div', { class: 'asst-composer-row' }, [input, sendBtn]),
     ]);
 
-    main.append(ctxBar, thread, composer);
+    main.append(ctxFold, thread, composer);
     requestAnimationFrame(() => { thread.scrollTop = thread.scrollHeight; });
   }
 

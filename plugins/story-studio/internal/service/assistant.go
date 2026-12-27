@@ -157,7 +157,7 @@ func (s *Service) AssistantTurn(ctx context.Context, sess store.AssistantSession
    - novel_chapter: title, beat_sheet, summary, content_md
    - character_card: name, description, personality, scenario
    - world_bible: name, global_rules
-4. 必须严格使用上下文中给出的真实实体 ID。`
+4. 必须严格使用上下文中给出的真实实体 ID 填写 edits.target_id；但 answer 面向作者自然表达，严禁在 answer 中暴露内部 ID（如 ch_xxx、novel_xxx、char_xxx）。`
 
 	raw, err := s.complete(ctx, messages(system, fmt.Sprintf("上下文资料：\n%s\n近期对话：\n%s\n作者请求：%s", ctxText, hist.String(), userInput)), 3000, nil)
 	if err != nil {
