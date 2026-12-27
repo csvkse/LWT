@@ -24,12 +24,12 @@ export const ThinkingCard = defineComponent({
     return { expanded, title };
   },
   template: `
-    <div class="rounded-lg border border-line-subtle bg-surface-0 overflow-hidden">
-      <button type="button" class="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-xs text-fg-secondary hover:bg-surface-2" :aria-expanded="expanded ? 'true' : 'false'" @click="expanded = !expanded">
-        <AppIcon name="bulb" :size="14" />
+    <div class="shrink-0 rounded-lg border border-line-subtle bg-surface-0 overflow-hidden">
+      <button type="button" class="w-full flex items-center gap-1.5 px-2 py-1 text-left text-[11px] text-fg-secondary hover:bg-surface-2" :aria-expanded="expanded ? 'true' : 'false'" @click="expanded = !expanded">
+        <AppIcon name="bulb" :size="13" />
         <span :class="streaming ? 'text-accent' : ''">{{ title }}</span>
       </button>
-      <div v-show="expanded" class="px-2.5 pb-2 text-xs leading-relaxed text-fg-secondary whitespace-pre-wrap break-words max-h-48 overflow-y-auto font-mono border-t border-line-subtle pt-2">{{ text }}</div>
+      <div v-show="expanded" class="px-2 pb-1.5 text-xs leading-relaxed text-fg-secondary whitespace-pre-wrap break-words max-h-40 overflow-y-auto font-mono border-t border-line-subtle pt-1.5">{{ text }}</div>
     </div>
   `,
 });
@@ -57,16 +57,16 @@ export const ToolCard = defineComponent({
     return { expanded, risk, status, duration, argsJson, isError, hasFull, fullText };
   },
   template: `
-    <div class="rounded-lg border text-xs overflow-hidden" :class="isError ? 'border-danger/40 bg-danger/10' : 'border-line-subtle bg-surface-0'">
-      <button type="button" class="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-surface-2" :aria-expanded="expanded ? 'true' : 'false'" @click="expanded = !expanded">
-        <AppIcon :name="status.icon" :size="14" :class="status.cls" />
+    <div class="shrink-0 rounded-lg border text-[11px] overflow-hidden" :class="isError ? 'border-danger/40 bg-danger/10' : 'border-line-subtle bg-surface-0'">
+      <button type="button" class="w-full flex items-center gap-1.5 px-2 py-1 text-left hover:bg-surface-2" :title="card.argsSummary || card.name" :aria-expanded="expanded ? 'true' : 'false'" @click="expanded = !expanded">
+        <AppIcon :name="status.icon" :size="13" :class="status.cls" />
         <span class="font-medium text-fg-primary truncate">{{ card.title || card.name }}</span>
         <span class="font-mono text-fg-muted truncate">{{ card.name }}</span>
         <span class="badge" :class="risk.cls" :title="card.riskReason || risk.title">{{ risk.label }}</span>
         <span class="ml-auto shrink-0 text-fg-secondary" :class="status.cls">{{ status.label }}<span v-if="duration"> · {{ duration }}</span></span>
       </button>
-      <div class="px-2.5 pb-1.5 text-fg-secondary truncate" :title="card.argsSummary">{{ card.argsSummary || '无参数摘要' }}</div>
-      <div v-show="expanded" class="border-t border-line-subtle px-2.5 py-2 flex flex-col gap-2">
+      <div v-show="expanded" class="border-t border-line-subtle px-2 py-1.5 flex flex-col gap-1.5 text-xs">
+        <div v-if="card.argsSummary" class="text-fg-secondary break-words">{{ card.argsSummary }}</div>
         <div>
           <div class="text-fg-muted mb-1">参数</div>
           <pre class="output-block max-h-40 overflow-y-auto">{{ argsJson }}</pre>

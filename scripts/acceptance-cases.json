@@ -401,7 +401,7 @@
     {
       "id": "ASST-01",
       "module": "plugins.ui-assistant.runtime",
-      "title": "前端 UI 通用助手容器内回环监听、进程存活与控制面安全边界",
+      "title": "通用AI助手容器内回环监听、进程存活与控制面安全边界",
       "runner": "container-check",
       "requiresPlugin": "ui-assistant",
       "steps": [
@@ -436,7 +436,7 @@
     {
       "id": "ASST-02",
       "module": "plugins.ui-assistant.ingress",
-      "title": "前端 UI 通用助手 Ingress 鉴权边界与前端助手模块可达性",
+      "title": "通用AI助手 Ingress 鉴权边界与前端助手模块可达性",
       "runner": "http-probe",
       "requiresPlugin": "ui-assistant",
       "steps": [
@@ -556,13 +556,13 @@
     {
       "id": "UI-04",
       "module": "ui.assistant-workbenches",
-      "title": "AI 网关助手与前端 UI 通用助手工作台及主页面悬浮助手真机验收",
+      "title": "AI 网关助手与通用AI助手工作台及主页面悬浮助手真机验收",
       "runner": "ui-guided",
       "instructions": [
-        "浏览器登录后打开 /app/#/plugins，确认「AI 网关助手」与「前端 UI 通用助手」卡片状态均为「运行中」，页面无未捕获 Console Error（pageerror）。",
-        "点击页面悬浮「打开 UI 助手」按钮展开 AssistantPanel，确认显示「只读模式」「只读默认；写操作需审批」，可正常关闭且浏览器无 pageerror。",
+        "浏览器登录后打开 /app/#/plugins，确认「AI 网关助手」与「通用AI助手」卡片状态均为「运行中」，页面无未捕获 Console Error（pageerror）。",
+        "点击页面悬浮「打开 通用AI助手」按钮展开 AssistantPanel，确认显示「只读模式」「只读默认；写操作需审批」，可正常关闭且浏览器无 pageerror。",
         "打开 /app/#/workbench/ai-gateway，确认不再出现「未找到请求的静态插件资产文件 [404]」红色报错，状态概览显示「数据面: 已禁用」（默认关闭）、版本与快照，渠道/别名/ClientKey 表格与审计日志正常加载。",
-        "在 SPA 内切换到 /app/#/workbench/ui-assistant（或从插件中心打开），确认顶部标题为「前端 UI 通用助手」且状态为「运行中」，不出现「未运行」或卡在「正在加载插件控制台...」，iframe 内运行状态、配置表单与审计日志正常加载。",
+        "在 SPA 内切换到 /app/#/workbench/ui-assistant（或从插件中心打开），确认顶部标题为「通用AI助手」且状态为「运行中」，不出现「未运行」或卡在「正在加载插件控制台...」，iframe 内运行状态、配置表单与审计日志正常加载。",
         "在 ai-gateway 与 ui-assistant 两个工作台之间来回切换并刷新，确认均保持标题、运行状态与内容正常，浏览器 Console 无未捕获错误且 Network 无 404 失败请求。"
       ]
     },

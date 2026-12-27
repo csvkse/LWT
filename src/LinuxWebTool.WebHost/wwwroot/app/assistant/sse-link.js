@@ -51,7 +51,7 @@ export function createSseLink({ options, timers, tabId, state, emit, onRaw }) {
     }
     let source;
     try {
-      source = new EventSourceImpl(buildEventsUrl(target.sessionId, tabId));
+      source = new EventSourceImpl(buildEventsUrl(target.sessionId, tabId) + (options.delivery === false ? '' : '&delivery=1'));
     } catch {
       state.offline = true;
       scheduleReconnect(target);
@@ -59,7 +59,7 @@ export function createSseLink({ options, timers, tabId, state, emit, onRaw }) {
     }
     target.es = source;
     source.onopen = () => {
-      if (active !== target || target.manual) return;
+      if (active !== target || target.manual || target.es !== source) return;
       target.attempt = 0;
       state.connected = true;
       state.offline = false;
@@ -67,7 +67,7 @@ export function createSseLink({ options, timers, tabId, state, emit, onRaw }) {
       resetHeartbeat();
     };
     source.onerror = () => {
-      if (active !== target || target.manual) return;
+      if (active !== target || target.manual || target.es !== source) return;
       state.connected = false;
       state.offline = true;
       emit('connection', { status: 'disconnected' });
@@ -75,7 +75,7 @@ export function createSseLink({ options, timers, tabId, state, emit, onRaw }) {
       scheduleReconnect(target);
     };
     const deliver = (messageEvent) => {
-      if (active !== target || target.manual) return;
+      if (active !== target || target.manual || target.es !== source) return;
       resetHeartbeat();
       onRaw(messageEvent?.data);
     };

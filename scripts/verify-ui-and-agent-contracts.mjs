@@ -1091,6 +1091,170 @@ function verifyRemoteHostErrorAndDiagnosticsSemantics() {
   );
 }
 
+function verifyStoryStudioLinkageAndIsolationGates() {
+  console.log('[13] AI 故事工坊跨模式联动、隔离与真机验收门禁');
+  const repoRead = (rel) => fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+  const serverGo = repoRead('plugins/story-studio/internal/server/server.go');
+  const serviceNovelGo = repoRead('plugins/story-studio/internal/service/novel.go');
+  const serviceBridgeGo = repoRead('plugins/story-studio/internal/service/bridge.go');
+  const serviceCastGo = repoRead('plugins/story-studio/internal/service/cast.go');
+  const storeBridgeGo = repoRead('plugins/story-studio/internal/store/bridge.go');
+  const storeCastGo = repoRead('plugins/story-studio/internal/store/cast.go');
+  const bridgeTestGo = repoRead('plugins/story-studio/internal/server/bridge_test.go');
+  const liveAccept = repoRead('scripts/accept-story-studio-live.mjs');
+  const guideDoc = repoRead('docs/plugin-development-guide/17-story-studio-linkage-isolation-and-live-acceptance.md');
+  const guideReadme = repoRead('docs/plugin-development-guide/README.md');
+
+  check(
+    'STORY-GATE-01: story-studio 跨模式联动与健康检查路由及旁路防护完整',
+    /GET \/api\/novels\/\{id\}\/cast/.test(serverGo)
+      && /GET \/api\/rp\/sessions\/\{id\}\/cast/.test(serverGo)
+      && /POST \/api\/rp\/sessions\/preview/.test(serverGo)
+      && /POST \/api\/rp\/sessions\/apply/.test(serverGo)
+      && /r\.Kind == "import_excerpt"/.test(serviceNovelGo),
+    '缺少跨模式取材或来源健康检查路由/分支，可能导致联动与隔离契约退化',
+  );
+  check(
+    'STORY-GATE-02: 小说->RP 防剧透截断与 RP 双文件原子发布/幂等守卫完整',
+    /ch\.ChapterNo > uptoNo/.test(serviceBridgeGo)
+      && /func \(s \*Store\) CreateRPSessionAtomic/.test(storeBridgeGo)
+      && /os\.Rename\(turnsTmp,\s*turnsFinal\)/.test(storeBridgeGo)
+      && /os\.Rename\(sessTmp,\s*sessFinal\)/.test(storeBridgeGo)
+      && /existing\.IdempotencyKey == sess\.IdempotencyKey/.test(storeBridgeGo),
+    '缺少未来章节防剧透过滤、RP 双文件原子 rename 或幂等查重',
+  );
+  check(
+    'STORY-GATE-03: 字段级继承覆盖受删除保护且纳入并发版本校验',
+    /cp\.EffectiveMode\(\) == "linked"/.test(storeCastGo)
+      && /case "override":/.test(serviceCastGo)
+      && /case "resolve":/.test(serviceCastGo)
+      && /out\.Sources\["characters\/"\+c\.ID\] = c\.Revision/.test(serviceCastGo),
+    '继承覆盖模式未计入 usageLocked 删除保护或未纳入并发版本校验',
+  );
+  check(
+    'STORY-GATE-04: story-studio 隔离与双向取材回归测试覆盖完整',
+    /TestBridgeNovelToRPAndTimelineReview/.test(bridgeTestGo)
+      && /TestBridgeRPToNovelImportAndIdempotency/.test(bridgeTestGo)
+      && /TestOverrideAndConflictResolution/.test(bridgeTestGo),
+    'bridge_test.go 缺少核心隔离、防剧透、幂等或三方冲突解决测试用例',
+  );
+  check(
+    'STORY-GATE-05: 全流程真机验收脚本与经验书索引一致且契约有效',
+    /chapters:\s*\[/.test(liveAccept)
+      && /cleanup\.reverse\(\)/.test(liveAccept)
+      && /## 1\. 分析与处理流程/.test(guideDoc)
+      && /## 4\. 典型问题与解法/.test(guideDoc)
+      && /17-story-studio-linkage-isolation-and-live-acceptance\.md/.test(guideReadme),
+    '真机验收脚本缺少 chapters 契约/逆序清理，或经验书章节与 README 索引不一致',
+  );
+  const crudTestGo = repoRead('plugins/story-studio/internal/server/crud_test.go');
+  const workbenchJs = repoRead('plugins/story-studio/ui/workbench.js');
+  check(
+    'STORY-GATE-06: 章节删除/重排、回收站软删除、归档与自定义预设 CRUD 契约完整',
+    /POST \/api\/novels\/\{id\}\/trash/.test(serverGo)
+      && /POST \/api\/trash\/\{id\}\/restore/.test(serverGo)
+      && /DELETE \/api\/rp\/sessions\/\{id\}\/turns\/\{turnId\}\/candidates\/\{idx\}/.test(serverGo)
+      && /POST \/api\/presets/.test(serverGo)
+      && /delete_chapter/.test(serviceNovelGo)
+      && /reorder_chapters/.test(serviceNovelGo)
+      && /删除本章/.test(workbenchJs)
+      && /移入回收站/.test(workbenchJs)
+      && /TestCRUDChapterDeleteReorderAndUndo/.test(crudTestGo),
+    'story-studio 缺少章节删除/重排、回收站或自定义预设 CRUD 契约与测试',
+  );
+
+  // 根因 B/C 共性加固：高危删除必须带安全网（原子软删回收站 + 归档替代硬删 + 命名空间只读保护），
+  // 且真机验收必须覆盖 CRUD-01~06 与浏览器「删除本章」「回收站」可见性断言，禁止只补后端不补验收。
+  const storeTrashGo = repoRead('plugins/story-studio/internal/store/trash.go');
+  check(
+    'STORY-GATE-07: 回收站原子移动/还原防冲突、归档复制、内置预设只读保护与 CRUD 真机验收覆盖完整',
+    /func \(s \*Store\) TrashNovel/.test(storeTrashGo)
+      && /func \(s \*Store\) RestoreTrash/.test(storeTrashGo)
+      && /os\.Rename\(srcDir,\s*filepath\.Join\(dstDir,\s*"payload"\)\)/.test(storeTrashGo)
+      && /目标小说 ID 已存在，无法还原/.test(storeTrashGo)
+      && /ErrConflict/.test(storeTrashGo)
+      && /func \(s \*Store\) SetCharacterArchived/.test(storeTrashGo)
+      && /func \(s \*Store\) CloneCharacter/.test(storeTrashGo)
+      && /HasPrefix\(p\.ID, "preset_user_"\)/.test(storeTrashGo)
+      && /HasPrefix\(id, "preset_user_"\)/.test(storeTrashGo)
+      && /至少需保留 1 条候选/.test(storeTrashGo)
+      && /CRUD-01/.test(liveAccept)
+      && /CRUD-02/.test(liveAccept)
+      && /CRUD-03/.test(liveAccept)
+      && /CRUD-04/.test(liveAccept)
+      && /CRUD-05/.test(liveAccept)
+      && /CRUD-06/.test(liveAccept)
+      && /name: '删除本章'/.test(liveAccept)
+      && /name: '回收站'/.test(liveAccept)
+      && /pageErrors/.test(liveAccept),
+    '缺少回收站原子 rename / 还原防冲突(409)、角色归档与复制、preset_user_ 只读保护、单候选防删空，或真机验收未覆盖 CRUD-01~06 与浏览器删除本章/回收站可见性断言',
+  );
+}
+
+function verifyUiAssistantAndPluginReliabilityGates() {
+  console.log('[14] 通用AI助手投递/预算/快照Iframe/移动端与系统清理安全审计共性门禁');
+  const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const deliveryGo = readRel('plugins/ui-assistant/internal/agent/delivery.go');
+  const transportDeliveryJs = readRel('src/LinuxWebTool.WebHost/wwwroot/app/assistant/transport-delivery.js');
+  const budgetGo = readRel('plugins/ui-assistant/internal/agent/budget.go');
+  const storeGo = readRel('plugins/ui-assistant/internal/store/store.go');
+  const panelSessionJs = readRel('src/LinuxWebTool.WebHost/wwwroot/app/assistant/AssistantPanelSession.js');
+  const messagesJs = readRel('src/LinuxWebTool.WebHost/wwwroot/app/assistant/AssistantMessages.js');
+  const cardsJs = readRel('src/LinuxWebTool.WebHost/wwwroot/app/assistant/AssistantCards.js');
+  const cardStateJs = readRel('src/LinuxWebTool.WebHost/wwwroot/app/assistant/AssistantCardState.js');
+  const registryJs = readRel('src/LinuxWebTool.WebHost/wwwroot/app/assistant/registry.js');
+  const registryIframeJs = readRel('src/LinuxWebTool.WebHost/wwwroot/app/assistant/registry-iframe.js');
+  const pluginCardJs = readRel('src/LinuxWebTool.WebHost/wwwroot/app/components/plugins/PluginCard.js');
+  const cleanerClientGo = readRel('plugins/system-cleaner/internal/dockerclient/client.go');
+  const cleanerServerGo = readRel('plugins/system-cleaner/internal/server/server.go');
+  const guideDoc = readRel('docs/experience/ui-assistant-and-plugin-reliability-guide.md');
+
+  check(
+    'ASST-GATE-01: 投递回执幂等、定向投递与连续超时断路器契约',
+    /func \(e \*Engine\) Receipt\(/.test(deliveryGo)
+      && /func \(e \*Engine\) ProbeBrowser\(/.test(deliveryGo)
+      && /tool-received/.test(transportDeliveryJs)
+      && /tool-receipt/.test(transportDeliveryJs)
+      && /TOOL_RESULT_UNCONFIRMED/.test(transportDeliveryJs),
+    '缺少服务端回执查询/半开探测或前端收件确认/未确认防护',
+  );
+  check(
+    'ASST-GATE-02: 执行预算、死循环早停、截断横幅与轮次气泡隔离契约',
+    /MaxSteps:\s*25/.test(storeGo)
+      && /BudgetStopDoomLoop/.test(budgetGo)
+      && /finishTurnPaused/.test(budgetGo)
+      && /lastUserIdx/.test(panelSessionJs)
+      && /data-assistant-limit-banner/.test(messagesJs),
+    '缺少 MaxSteps=25、DoomLoopGuard、turn_completed 截断横幅或 lastUserIdx 气泡隔离',
+  );
+  check(
+    'ASST-GATE-03: 元素级引用校验、插件卡片语义与同源 Iframe 适配契约',
+    /refValidationStrategy === 'full_dom_signature'/.test(registryJs)
+      && /frame\.isConnected === false/.test(registryJs)
+      && /discoverSameOriginIframes/.test(registryJs)
+      && /crossOriginCount/.test(registryIframeJs)
+      && /data-assistant-card="plugin"/.test(pluginCardJs),
+    '缺少元素级 isConnected 校验、同源 iframe 跨域隔离适配器或插件卡片语义标记',
+  );
+  check(
+    'ASST-GATE-04: 移动端工具卡防压扁、多工具折叠与非正数计时防护契约',
+    /shrink-0 rounded-lg border/.test(cardsJs)
+      && /toolGroupSummary/.test(messagesJs)
+      && /value <= 0/.test(cardStateJs),
+    '缺少移动端 shrink-0 防压扁、多工具折叠总览或 formatDuration 非正数防护',
+  );
+  check(
+    'ASST-GATE-05: system-cleaner Docker 审计跳过全卷 du、Singleflight 合并与短超时缓存契约',
+    /\/system\/df\?type=image&type=container&type=build-cache/.test(cleanerClientGo)
+      && /dockerAuditInFlight/.test(cleanerServerGo)
+      && /cacheTTL = 120 \* time\.Second/.test(cleanerServerGo)
+      && /timeout := 10 \* time\.Second/.test(cleanerServerGo)
+      && /## 一、分析与处理流程/.test(guideDoc)
+      && /## 四、典型问题与解法/.test(guideDoc),
+    'system-cleaner Docker 审计缺少分类型 df、Singleflight/缓存/短超时防护或经验书结构不完整',
+  );
+}
+
 verifyPopoverPersistence();
 verifyEnhancerAtoms();
 verifyAgentShims();
@@ -1103,6 +1267,8 @@ verifyAgentsHubProbeAndCopyPathContracts();
 verifyOrcaPluginContract();
 verifyRepoWidePluginGates();
 verifyRemoteHostErrorAndDiagnosticsSemantics();
+verifyStoryStudioLinkageAndIsolationGates();
+verifyUiAssistantAndPluginReliabilityGates();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

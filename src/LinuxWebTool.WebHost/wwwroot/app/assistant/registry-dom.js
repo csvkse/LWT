@@ -228,7 +228,7 @@ export function collectActionLabels(el, max = 8, depth = 0, out = []) {
 
 export function nodeMatchesKeyword(node, keyword) {
   if (!keyword) return true;
-  const haystack = [node.title, node.text, node.ariaLabel, node.name, node.id, node.placeholder, node.tag, node.role, (node.actions || []).join(' ')]
+  const haystack = [node.title, node.context, node.text, node.ariaLabel, node.name, node.id, node.placeholder, node.tag, node.role, (node.actions || []).join(' ')]
     .filter(Boolean).join(' ').toLowerCase();
   return haystack.includes(keyword);
 }

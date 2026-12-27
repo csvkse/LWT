@@ -27,8 +27,9 @@ export function phaseLabelOf(phase) {
 }
 
 export function formatDuration(ms) {
+  if (ms === null || ms === undefined || ms === '') return '';
   const value = Number(ms);
-  if (!Number.isFinite(value) || value < 0) return '';
+  if (!Number.isFinite(value) || value <= 0) return '';
   if (value < 1000) return `${Math.round(value)}ms`;
   if (value < 10000) return `${(value / 1000).toFixed(1)}s`;
   return `${Math.round(value / 1000)}s`;
@@ -102,6 +103,11 @@ export function completeAssistantMessage(message, payload = {}) {
   message.thinkingStreaming = false;
   if (payload.durationMs !== undefined && payload.durationMs !== null) message.durationMs = Number(payload.durationMs);
   if (payload.usage) message.usage = payload.usage;
+  if (payload.limitReached) message.limitReached = true;
+  if (payload.doomLoop) message.doomLoop = true;
+  if (payload.stepsUsed !== undefined) message.stepsUsed = Number(payload.stepsUsed) || 0;
+  if (payload.maxSteps !== undefined) message.maxSteps = Number(payload.maxSteps) || 0;
+  if (payload.limitReason) message.limitReason = String(payload.limitReason);
   return message;
 }
 

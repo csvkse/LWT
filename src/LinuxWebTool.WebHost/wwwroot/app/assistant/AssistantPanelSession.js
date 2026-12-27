@@ -50,8 +50,14 @@ export function useAssistantSession(options = {}) {
       const matched = messages.value.find((item) => item.role === 'assistant' && item.messageId === messageId);
       if (matched) return matched;
     }
-    const pending = [...messages.value].reverse().find((item) => item.role === 'assistant' && !item.finalized);
-    if (pending) return pending;
+    const list = messages.value;
+    let lastUserIdx = -1;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i]?.role === 'user') { lastUserIdx = i; break; }
+    }
+    for (let i = list.length - 1; i > lastUserIdx; i -= 1) {
+      if (list[i]?.role === 'assistant' && !list[i].finalized) return list[i];
+    }
     const created = { ...createAssistantMessage(messageId), id: ++messageSeq };
     messages.value.push(created);
     return created;

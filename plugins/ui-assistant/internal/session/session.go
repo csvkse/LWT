@@ -111,9 +111,11 @@ type Event struct {
 
 // Subscriber is one SSE connection.
 type Subscriber struct {
-	Events chan Event
-	Done   chan struct{}
-	once   sync.Once
+	sequence uint64
+	modern   bool
+	Events   chan Event
+	Done     chan struct{}
+	once     sync.Once
 }
 
 func (s *Subscriber) close() { s.once.Do(func() { close(s.Done) }) }
@@ -129,6 +131,7 @@ type Session struct {
 	ControllerClientID string
 	CreatedAt          time.Time
 	ExpiresAt          time.Time
+	sequence           uint64
 	subs               map[*Subscriber]struct{}
 }
 
@@ -364,12 +367,20 @@ func (s *Session) broadcastLocked(eventType string, payload map[string]any) {
 
 // Subscribe registers an SSE writer.
 func (s *Session) Subscribe() (*Subscriber, error) {
+	return s.SubscribeController(s.Snapshot().ControllerClientID, false)
+}
+
+func (s *Session) SubscribeController(client string, modern bool) (*Subscriber, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.State == StateCancelled {
 		return nil, ErrSessionClosed
 	}
-	sub := &Subscriber{Events: make(chan Event, 256), Done: make(chan struct{})}
+	if client != s.ControllerClientID {
+		return nil, ErrSessionLocked
+	}
+	s.sequence++
+	sub := &Subscriber{sequence: s.sequence, modern: modern, Events: make(chan Event, 256), Done: make(chan struct{})}
 	s.subs[sub] = struct{}{}
 	return sub, nil
 }
@@ -503,4 +514,28 @@ func (m *Manager) Count() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.sessions)
+}
+
+// Dispatch targets only the latest controller stream. Never replay a command on an older stream.
+func (s *Session) Dispatch(client string, payload map[string]any) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if client != s.ControllerClientID || s.State == StateCancelled {
+		return "revoked"
+	}
+	for sub := range s.subs {
+		if sub.sequence != s.sequence {
+			continue
+		}
+		if !sub.modern {
+			delete(payload, "deliveryId")
+		}
+		select {
+		case sub.Events <- Event{Type: "tool_request", Payload: payload}:
+			return "queued"
+		default:
+			return "queue_full"
+		}
+	}
+	return "no_controller"
 }

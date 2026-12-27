@@ -119,7 +119,7 @@ func DefaultConfig() Config {
 		AllowAutoApprove:        true,
 		AllowLoopbackUpstream:   true,
 		DisabledToolGroups:      []string{},
-		MaxSteps:                12,
+		MaxSteps:                25,
 		RequestTimeoutSec:       60,
 		ToolTimeoutSec:          30,
 		ApprovalTimeoutSec:      120,

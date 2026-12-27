@@ -61,9 +61,9 @@ func NewCatalog() *Catalog {
 	tools := []ToolDescriptor{
 		// R0 read-only
 		{Name: "ui.get_route", Title: "读取当前路由", Description: "返回当前页面路由、标题与查询参数。", Risk: RiskR0, Source: "ui", Idempotent: true, InputSchema: obj(nil, nil)},
-		{Name: "ui.snapshot", Title: "获取页面可交互快照", Description: "默认返回精简树（仅可交互元素、标题/卡片与引用 ref，不含密码值）；可用 keyword 过滤、offset/limit 分页，detail=full 才返回完整节点。", Risk: RiskR0, Source: "ui", Idempotent: true, InputSchema: obj(nil, map[string]any{"maxNodes": integer(1, 300), "selector": str(200, ""), "keyword": str(200, ""), "offset": integer(0, 100000), "limit": integer(1, 300), "detail": str(8, "^(compact|full)$"), "interactiveOnly": map[string]any{"type": "boolean"}})},
+		{Name: "ui.snapshot", Title: "获取页面可交互快照", Description: "默认返回精简树（仅可交互元素、标题/卡片与引用 ref，不含密码值）；按钮自动附带所属卡片 context，可用 keyword 匹配卡片内按钮、rootRef 扫描指定卡片内部、offset/limit 分页，detail=full 才返回完整节点。", Risk: RiskR0, Source: "ui", Idempotent: true, InputSchema: obj(nil, map[string]any{"maxNodes": integer(1, 300), "selector": str(200, ""), "rootRef": str(40, `^el_[a-f0-9]{8,32}$`), "keyword": str(200, ""), "offset": integer(0, 100000), "limit": integer(1, 300), "detail": str(8, "^(compact|full)$"), "interactiveOnly": map[string]any{"type": "boolean"}})},
 		{Name: "ui.wait_for", Title: "等待元素出现", Description: "等待选择器对应元素出现，只读。", Risk: RiskR0, Source: "ui", Idempotent: true, InputSchema: obj([]string{"selector"}, map[string]any{"selector": str(200, ""), "timeoutMs": integer(100, 10000)})},
-		{Name: "api.get", Title: "调用后端只读 API", Description: "以当前页面登录态发起 GET 请求（无副作用）。", Risk: RiskR0, Source: "backend", Idempotent: true, InputSchema: obj([]string{"path"}, map[string]any{"path": str(300, `^/api/[A-Za-z0-9/_?&=.,%-]*$`)})},
+		{Name: "api.get", Title: "调用后端只读 API", Description: "只读查询。operation 与 path 二选一，优先使用 operation，系统状态用 system.status。", Risk: RiskR0, Source: "backend", Idempotent: true, InputSchema: obj(nil, map[string]any{"path": str(300, `^/api/[A-Za-z0-9/_?&=.,%-]*$`), "operation": map[string]any{"type": "string", "enum": readOperations}})},
 		{Name: "mcp.list_tools", Title: "列出 MCP 工具", Description: "列出平台内置 MCP 工具清单。", Risk: RiskR0, Source: "mcp", Idempotent: true, InputSchema: obj(nil, nil)},
 
 		// R1 low-risk reversible UI
@@ -74,7 +74,7 @@ func NewCatalog() *Catalog {
 		{Name: "ui.scroll", Title: "滚动区域", Description: "滚动 ref 或当前视口。", Risk: RiskR1, Source: "ui", Idempotent: true, InputSchema: obj(nil, map[string]any{"ref": str(40, refPattern), "delta": integer(-5000, 5000)})},
 
 		// R2 business writes (single approval in read_write)
-		{Name: "api.create", Title: "创建后端资源", Description: "创建业务资源（POST）。", Risk: RiskR2, Source: "backend", Idempotent: false, InputSchema: obj([]string{"path", "body"}, map[string]any{"path": str(300, `^/api/[A-Za-z0-9/_-]+$`), "body": map[string]any{"type": "object"}})},
+		{Name: "api.create", Title: "创建后端资源", Description: "创建业务资源（POST），或触发系统清理扫描/预览计划（/plugins/system-cleaner/api/scans|plans）。", Risk: RiskR2, Source: "backend", Idempotent: false, InputSchema: obj([]string{"path", "body"}, map[string]any{"path": str(300, `^(/api/[A-Za-z0-9/_-]+|/plugins/system-cleaner/api/(scans|plans))$`), "body": map[string]any{"type": "object"}})},
 		{Name: "api.update", Title: "更新后端资源", Description: "更新业务资源（PUT）。", Risk: RiskR2, Source: "backend", Idempotent: true, InputSchema: obj([]string{"path", "body"}, map[string]any{"path": str(300, `^/api/[A-Za-z0-9/_-]+$`), "body": map[string]any{"type": "object"}})},
 		{Name: "plugin_control", Title: "控制插件进程", Description: "启动或重启插件（stop 会自动升级为 R3）。", Risk: RiskR2, Source: "mcp", Idempotent: false, InputSchema: obj([]string{"pluginId", "action"}, map[string]any{"pluginId": str(128, `^[a-zA-Z0-9._-]+$`), "action": map[string]any{"type": "string", "enum": []any{"start", "restart", "stop"}}})},
 		{Name: "schedule_create", Title: "创建定时任务", Description: "创建定时任务。", Risk: RiskR2, Source: "mcp", Idempotent: false, InputSchema: obj([]string{"name", "cron"}, map[string]any{"name": str(120, ""), "cron": str(80, ""), "command": str(500, "")})},
@@ -343,4 +343,35 @@ func MarshalArgs(args any) json.RawMessage {
 		return json.RawMessage(`{}`)
 	}
 	return b
+}
+
+// Read operation names must match the browser allowlist. Paths remain owned by app/config.js.
+var readOperations = []any{
+	"overview.get",
+	"system.status",
+	"system.history",
+	"system.resource_history",
+	"plugins.list",
+	"plugins.discovery",
+	"plugins.groups",
+	"services.environment",
+	"mounts.list",
+	"smbmounts.list",
+	"smbmounts.support",
+	"rclonemounts.list",
+	"webdavmounts.list",
+	"history.list",
+	"commands.list",
+	"workflows.list",
+	"schedules.list",
+	"gateway.routes",
+	"gateway.tcp_routes",
+	"logs.operations",
+	"logs.files",
+	"easytier.nodes",
+	"easytier.status",
+	"system_cleaner.capabilities",
+	"system_cleaner.latest_scan",
+	"system_cleaner.docker_audit",
+	"system_cleaner.history",
 }

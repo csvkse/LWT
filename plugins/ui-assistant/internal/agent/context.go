@@ -82,11 +82,34 @@ func (e *Engine) snapshotHistory(run *runState) []provider.Message {
 
 func (e *Engine) toolDefs(cfg store.Config, sess *session.Session) []map[string]any {
 	defs := e.opts.Catalog.ToolDefsFiltered(cfg.DisabledToolGroups)
-	if sess == nil || cfg.IsToolGroupDisabled("mcp") {
+	if sess == nil {
+		return defs
+	}
+	mode := sess.GetMode()
+	allowed := func(risk policy.Risk) bool {
+		return policy.Evaluate(risk, mode, cfg.AllowR3).Allowed
+	}
+	paused := false
+	if r := e.getRunIfAny(sess.ID); r != nil {
+		paused = r.browserPaused()
+	}
+	filtered := defs[:0]
+	for _, def := range defs {
+		fn := def["function"].(map[string]any)
+		desc, ok := e.opts.Catalog.Lookup(fn["name"].(string))
+		if ok && !paused && allowed(desc.Risk) {
+			filtered = append(filtered, def)
+		}
+	}
+	defs = filtered
+	if cfg.IsToolGroupDisabled("mcp") {
 		return defs
 	}
 	local := e.localToolEntries(maxDynamicMCPTools)
 	defs = append(defs, localToolDefs(local)...)
+	if paused {
+		return defs
+	}
 	seenWire := make(map[string]bool, len(local))
 	for _, le := range local {
 		seenWire[le.wire] = true

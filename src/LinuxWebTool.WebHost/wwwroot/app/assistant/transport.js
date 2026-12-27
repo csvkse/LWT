@@ -8,6 +8,7 @@ import {
   buildEventsUrl, defaultRequest, parseEventEnvelope, pluginBaseUrl, pluginEndpoint,
 } from './protocol.js';
 import { createSseLink } from './sse-link.js';
+import { createDeliveryTracker } from './transport-delivery.js';
 import { createSessionOps } from './transport-session-ops.js';
 
 export { buildEventsUrl, parseEventEnvelope, pluginBaseUrl };
@@ -135,7 +136,7 @@ export function createTransport(options = {}) {
     }
     return call(sessionUrl(sessionId, 'messages'), { method: 'POST', body });
   }
-  async function submitToolResult(sessionId, payload) { return call(sessionUrl(sessionId, 'tool-results'), { method: 'POST', body: { clientId: tabId, ...payload } }); }
+  async function submitToolResult(sessionId, payload) { return call(sessionUrl(sessionId, 'tool-results'), { method: 'POST', body: { clientId: tabId, ...payload }, timeoutMs: 3000, suppressErrorToast: true }); }
 
   async function submitApproval(sessionId, approvalId, payload) {
     const body = {
@@ -175,12 +176,18 @@ export function createTransport(options = {}) {
     return backendInstance.execute(name, args, { enforcePolicy: false });
   }
 
-  async function postToolResult(sessionId, callId, ok, data, error, meta) {
+  const delivery = createDeliveryTracker({ call, sessionUrl, withClientQuery, submitToolResult });
+
+  async function postToolResult(event, ok, data, error, meta) {
+    const { sessionId, callId, deliveryId } = event;
     const body = { clientId: tabId, callId, ok: Boolean(ok) };
+    if (deliveryId) body.deliveryId = deliveryId;
     if (data !== undefined) body.data = data;
     if (error) body.error = { code: String(error.code || ERROR_CODES.INTERNAL_ERROR), message: truncateString(redactString(String(error.message || '')), 300) };
     if (meta && typeof meta === 'object') body.meta = meta;
-    return submitToolResult(sessionId, body);
+    const result = await delivery.sendAndConfirm(event, body, ok, data, error);
+    if (!event.probe && sessionId === state.sessionId) emit('tool_result', { callId, ...result });
+    return result;
   }
 
   function sanityData(data) {
@@ -196,6 +203,15 @@ export function createTransport(options = {}) {
     const sessionId = event.sessionId || state.sessionId;
     const callId = event.callId;
     const name = event.name;
+    delivery.trace(event, 'received');
+    if (event.deliveryId) {
+      const seen = await delivery.ackReceived(sessionId, event);
+      if (!seen.ok || sessionId !== state.sessionId || cancelledCalls.has(callId)) {
+        delivery.trace(event, 'not_executed', seen.status);
+        return { ok: false, error: { code: 'DELIVERY_REVOKED' } };
+      }
+    }
+    if (!event.probe) emit('tool_request', event);
     const args = event.arguments && typeof event.arguments === 'object' && !Array.isArray(event.arguments) ? event.arguments : {};
     const risk = event.risk || inferRisk(name);
     const binding = (event.approvalId && approvalBindings.get(event.approvalId)) || approvalBindings.get(`call:${callId}`) || null;
@@ -212,15 +228,18 @@ export function createTransport(options = {}) {
       autoApproved: Boolean(event.autoApproved),
     });
     if (!decision.allowed) {
-      await postToolResult(sessionId, callId, false, undefined, { code: decision.code, message: decision.reason }, { risk, deniedBy: 'client_policy' });
+
       emit('policy_denied', { callId, name, decision });
-      return { ok: false, error: { code: decision.code, message: decision.reason } };
+      return postToolResult(event, false, undefined, { code: decision.code, message: decision.reason }, { risk, deniedBy: 'client_policy' });
     }
     if (event.approvalId) approvalBindings.delete(event.approvalId);
 
-    const timeoutMs = Number.isFinite(Number(event.deadlineMs))
+    const budget = Number.isFinite(Number(event.deadlineMs))
       ? Math.max(100, Math.min(60000, Math.trunc(Number(event.deadlineMs))))
       : (options.toolTimeoutMs || 30000);
+    const remaining = event.deliveryId && event.expiresAtMs ? Math.min(budget, event.expiresAtMs - Date.now()) : budget;
+    if (remaining <= 0) return postToolResult(event, false, undefined, { code: ERROR_CODES.TOOL_TIMEOUT, message: '请求已过期，未执行' });
+    const timeoutMs = event.deliveryId ? remaining - Math.min(2000, Math.floor(remaining / 4)) : remaining;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const cancellation = {};
     const cancelPromise = new Promise((resolve) => { cancellation.resolve = resolve; });
@@ -252,16 +271,9 @@ export function createTransport(options = {}) {
       result = { ok: false, error: { code: ERROR_CODES.CANCELLED, message: 'tool cancelled by runtime' } };
     }
     if (!result || typeof result !== 'object') result = { ok: false, error: { code: ERROR_CODES.INTERNAL_ERROR, message: 'empty tool result' } };
-    if (result.ok) {
-      const safeData = sanityData(result.data);
-      await postToolResult(sessionId, callId, true, safeData, undefined, result.meta);
-      emit('tool_result', { callId, ok: true, data: safeData });
-      return { ok: true, data: safeData };
-    }
-    const error = result.error || { code: ERROR_CODES.INTERNAL_ERROR, message: 'tool failed' };
-    await postToolResult(sessionId, callId, false, undefined, error, result.meta);
-    emit('tool_result', { callId, ok: false, error });
-    return { ok: false, error };
+    return result.ok
+      ? postToolResult(event, true, sanityData(result.data), undefined, result.meta)
+      : postToolResult(event, false, undefined, result.error || { code: ERROR_CODES.INTERNAL_ERROR, message: 'tool failed' }, result.meta);
   }
 
   async function handleEvent(event) {
@@ -314,8 +326,11 @@ export function createTransport(options = {}) {
       case 'cancelled':
         emit('cancelled', event);
         return { ok: true };
-      case 'tool_request':
-        return runToolRequest(event);
+      case 'tool_request': {
+        if (event.controller && event.controller !== tabId) return { ok: false, error: { code: 'SESSION_LOCKED' } };
+        const sessionId = event.sessionId || state.sessionId;
+        return delivery.dedupe(sessionId, event, () => runToolRequest({ ...event, sessionId }));
+      }
       default:
         return { ok: false, error: { code: 'INVALID_EVENT', message: 'unhandled event type' } };
     }
@@ -357,6 +372,7 @@ export function createTransport(options = {}) {
 
   return {
     tabId,
+    getDiagnostics: () => delivery.getDiagnostics(),
     getState: () => ({ ...state }),
     createSession,
     getSession,

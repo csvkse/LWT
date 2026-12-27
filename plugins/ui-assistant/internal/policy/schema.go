@@ -25,6 +25,12 @@ func ValidateArgs(desc ToolDescriptor, raw json.RawMessage) (any, error) {
 	if err := validateSchema(desc.InputSchema, v, "$"); err != nil {
 		return nil, err
 	}
+	if desc.Name == "api.get" {
+		args, _ := v.(map[string]any)
+		if len(args) != 1 {
+			return nil, &SchemaError{Message: "provide either operation or path"}
+		}
+	}
 	return v, nil
 }
 

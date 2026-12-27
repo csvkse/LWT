@@ -264,9 +264,15 @@ test('REG-02: STALE_REF on DOM change, route change and expiry; register/unregis
   assert.equal(missing.error.code, ERROR_CODES.STALE_REF);
 
   dom.body.append(makeEl('div', { id: 'new-node' }, { text: 'changed' }));
-  const afterDomChange = await registry.execute('ui.click', { ref: buttonRef });
-  assert.equal(afterDomChange.ok, false);
-  assert.equal(afterDomChange.error.code, ERROR_CODES.STALE_REF);
+  const afterUnrelatedDomChange = await registry.execute('ui.click', { ref: buttonRef });
+  assert.equal(afterUnrelatedDomChange.ok, true);
+
+  const buttonEl = registry.getRefs().get(buttonRef).element;
+  buttonEl.isConnected = false;
+  const afterDisconnect = await registry.execute('ui.click', { ref: buttonRef });
+  assert.equal(afterDisconnect.ok, false);
+  assert.equal(afterDisconnect.error.code, ERROR_CODES.STALE_REF);
+  buttonEl.isConnected = true;
 
   const second = await registry.execute('ui.snapshot', {});
   const secondRef = second.data.nodes.find((node) => node.tag === 'button').ref;
@@ -546,7 +552,7 @@ test('TRANSPORT-03: SSE open, heartbeat/error reconnect backoff and manual close
   const seen = [];
   transport.connectEvents('s_9', { hello: (event) => seen.push(event.sessionId), connection: (status) => seen.push(status.status) });
   assert.equal(sources.length, 1);
-  assert.match(sources[0].url, /\/plugins\/ui-assistant\/api\/sessions\/s_9\/events\?clientId=tab-sse$/);
+  assert.match(sources[0].url, /\/plugins\/ui-assistant\/api\/sessions\/s_9\/events\?clientId=tab-sse&delivery=1$/);
   sources[0].onopen();
   assert.equal(transport.getState().connected, true);
   sources[0].emit('hello', { type: 'hello', sessionId: 's_9', session: { sessionId: 's_9', mode: 'read_only' } });
@@ -986,7 +992,7 @@ test('LAYOUT-01: three-state layout, fixed default height, persisted width/heigh
 test('REG-04: ui.snapshot and ref signatures exclude the assistant panel itself', async () => {
   const body = makeEl('body');
   const action = makeEl('button', { 'aria-label': '刷新' }, { text: '刷新' });
-  const panel = makeEl('section', { role: 'dialog', 'aria-label': 'UI 通用助手', 'data-assistant-panel': 'true' });
+  const panel = makeEl('section', { role: 'dialog', 'aria-label': '通用AI助手', 'data-assistant-panel': 'true' });
   panel.append(makeEl('button', { 'aria-label': '停止生成' }, { text: '停止' }).withText('停止'));
   panel.append(makeEl('div', {}, { text: '思考中 3351 字' }));
   body.append(action);
@@ -1258,7 +1264,7 @@ test('ASST-FAB-01: assistant trigger registers into unified FloatingActionDock w
   const setupResult = panel.setup({});
   const descriptor = fakeSession._dockDescriptor;
   assert.equal(descriptor.id, 'ui-assistant');
-  assert.equal(descriptor.label, 'UI 助手');
+  assert.equal(descriptor.label, '通用AI助手');
   assert.equal(descriptor.icon, 'bot');
   assert.equal(descriptor.variant, 'accent');
   assert.equal(descriptor.priority, 15);
@@ -1305,12 +1311,12 @@ test('ASST-RESP-01: narrow viewport panel bounds, header anti-overlap, layout sw
 
   // 顶栏防重叠：标题可截断让位，布局切换在 <640px 隐藏，拖拽把手仅桌面端启用。
   assert.match(source, /<header[^>]*data-assistant-header="true"/);
-  assert.match(source, /text-sm font-semibold text-fg-primary truncate min-w-0">UI 通用助手<\/span>/);
+  assert.match(source, /text-sm font-semibold text-fg-primary truncate min-w-0">通用AI助手<\/span>/);
   assert.match(source, /<span class="ml-1 hidden sm:inline">\{\{ modeLabel \}\}<\/span>/, '窄屏模式按钮仅显示图标，给标题留出可读宽度');
   assert.match(source, /class="hidden sm:flex items-center rounded border border-line-subtle overflow-hidden"[^>]*data-assistant-layout-switch="true"/);
   assert.match(source, /class="hidden md:block absolute left-0 top-0 bottom-0 w-(?:1\.5|2)[^\"]*cursor-ew-resize/);
   assert.match(source, /class="hidden md:block absolute left-0 right-0 top-0 h-(?:1\.5|2)[^\"]*cursor-ns-resize/);
-  assert.doesNotMatch(source, /whitespace-nowrap shrink-0">UI 通用助手/);
+  assert.doesNotMatch(source, /whitespace-nowrap shrink-0">通用AI助手/);
 
   // 层级：面板 z-modal 必须高于页面 .fab 与移动端导航，且低于审批/确认层 z-sheet。
   const tokens = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/design-system/tokens.primitive.css', import.meta.url), 'utf8');
@@ -1600,6 +1606,7 @@ async function loadClientErrorModule(fetch) {
   const client = new vm.SourceTextModule(source, { context });
   await client.link((specifier) => {
     if (specifier.endsWith('requestErrors.js')) return reqErrorsMod;
+    if (specifier.endsWith('uploadTransport.js')) return new vm.SyntheticModule(['xhrUploadWithProgress'], function () { this.setExport('xhrUploadWithProgress', () => assert.fail('unexpected upload')); }, { context });
     if (specifier.endsWith('terminalLocation.js')) return new vm.SyntheticModule(['normalizeTerminalTarget', 'sanitizeRestoredTerminalDirectory'], function () {
       this.setExport('normalizeTerminalTarget', (v) => String(v || ''));
       this.setExport('sanitizeRestoredTerminalDirectory', (v) => String(v || ''));
@@ -1740,4 +1747,82 @@ test('MSG-EMPTY-HINT: empty-state hint reflects current mode instead of hardcode
   assert.match(msgSource, /\{\{\s*emptyHint\s*\}\}/);
   assert.doesNotMatch(msgSource, /默认只读模式/);
   assert.match(panelSource, /<AssistantMessages[^>]*:mode="mode"/);
+});
+
+test('TRANSPORT: rejected result delivery never reports success or repeats execution', async () => {
+  const events = [];
+  let runs = 0;
+  const transport = createTransport({
+    tabId: 'tab-test',
+    request: async () => ({ ok: false, status: 409 }),
+    executeTool: async () => { runs++; return { ok: true, data: {} }; },
+    onEvent: (type, payload) => events.push({ type, payload }),
+  });
+  await transport.handleEvent({ type: 'hello', sessionId: 's_1', session: { sessionId: 's_1', mode: 'read_only' } });
+  const result = await transport.handleEvent({ type: 'tool_request', sessionId: 's_1', callId: 'c1', name: 'ui.get_route', arguments: {}, risk: 'R0' });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'TOOL_RESULT_UNCONFIRMED');
+  assert.equal(events.filter(e => e.type === 'tool_request').length, 1);
+  assert.equal(runs, 1);
+  assert.deepEqual(events.filter(e => e.type === 'tool_result').map(e => e.payload.ok), [false]);
+});
+
+test('delivery: duplicate event, lost acknowledgement and recovery by receipt', async () => {
+  let runs = 0;
+  const transport = createTransport({
+    tabId: 'tab-test',
+    request: async (url) => url.includes('tool-received') ? { ok: true, data: { state: 'RECEIVED' } } : url.includes('tool-receipt') ? { ok: true, data: { state: 'ACCEPTED' } } : { ok: false, status: 0 },
+    executeTool: async () => { runs++; return { ok: true, data: {} }; },
+  });
+  await transport.handleEvent({ type: 'hello', sessionId: 's_1', session: { sessionId: 's_1', mode: 'read_only' } });
+  const event = { type: 'tool_request', sessionId: 's_1', callId: 'c1', name: 'ui.get_route', arguments: {}, risk: 'R0', deliveryId: 'd1' };
+  const results = await Promise.all([transport.handleEvent(event), transport.handleEvent(event)]);
+  assert.equal(runs, 1);
+  assert.equal(results[0].ok, true);
+});
+
+test('IFRAME-01: same-origin plugin iframe snapshot, click, disconnect STALE_REF, cross-origin guard & password redaction', async () => {
+  const dom = makeDom();
+  let clicked = false;
+  const scanBtn = makeEl('button', { id: 'btn-scan' }, { text: '开始扫描' });
+  scanBtn.click = () => { clicked = true; };
+  const pwdInput = makeEl('input', { type: 'password', name: 'secret' }, { value: 'top-secret' });
+  const iframeBody = makeEl('body', {}, {});
+  iframeBody.append(scanBtn, pwdInput);
+  const sameOriginFrame = makeEl('iframe', { title: '系统清理与优化助手' }, {});
+  sameOriginFrame.offsetWidth = 360;
+  sameOriginFrame.offsetHeight = 600;
+  sameOriginFrame.contentDocument = { title: '系统清理与优化助手', body: iframeBody };
+
+  const crossOriginFrame = makeEl('iframe', { title: '外部页' }, {});
+  crossOriginFrame.offsetWidth = 360;
+  crossOriginFrame.offsetHeight = 600;
+  Object.defineProperty(crossOriginFrame, 'contentDocument', {
+    get() { throw new Error('SecurityError: cross-origin'); },
+  });
+
+  dom.doc.querySelectorAll = (sel) => (sel === 'iframe' ? [sameOriginFrame, crossOriginFrame] : []);
+
+  const registry = createUiRegistry({
+    document: dom.doc,
+    getRoute: () => ({ route: '#/workbench', title: dom.doc.title }),
+    navigate: () => {},
+  });
+
+  const snap = await registry.execute('ui.snapshot', { interactiveOnly: true, keyword: '扫描' });
+  assert.equal(snap.ok, true);
+  assert.equal(snap.data.crossOriginIframes, 1);
+  const target = snap.data.nodes.find((n) => n.text === '开始扫描');
+  assert.ok(target, 'should find button inside same-origin plugin iframe');
+  assert.ok(String(target.context || '').includes('系统清理与优化助手'));
+  assert.equal(snap.data.nodes.some((n) => n.name === 'secret'), false, 'password inside iframe must be skipped');
+
+  const clickRes = await registry.execute('ui.click', { ref: target.ref });
+  assert.equal(clickRes.ok, true);
+  assert.equal(clicked, true);
+
+  sameOriginFrame.isConnected = false;
+  const staleRes = await registry.execute('ui.click', { ref: target.ref });
+  assert.equal(staleRes.ok, false);
+  assert.equal(staleRes.error.code, ERROR_CODES.STALE_REF);
 });

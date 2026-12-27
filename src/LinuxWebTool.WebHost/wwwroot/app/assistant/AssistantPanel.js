@@ -1,4 +1,4 @@
-// 前端 UI 通用助手悬浮面板：组合会话控制器与三态布局，渲染消息、输入、历史与 HITL 审批。
+// 通用AI助手悬浮面板：组合会话控制器与三态布局，渲染消息、输入、历史与 HITL 审批。
 import { computed, defineComponent, watch } from 'vue';
 import AppIcon from '../components/AppIcon.js';
 import AssistantMessages from './AssistantMessages.js';
@@ -41,14 +41,14 @@ export default defineComponent({
     });
     const dockRegistration = props.trayHosted ? null : useFloatingActionRegistration({
       id: 'ui-assistant',
-      label: 'UI 助手',
+      label: '通用AI助手',
       icon: 'bot',
       variant: 'accent',
       priority: 15,
       order: 5,
       visible: () => !layout.open.value,
       badgeDotClass: assistantBadgeDotClass(session),
-      ariaLabel: '打开 UI 助手',
+      ariaLabel: '打开 通用AI助手',
       onClick: () => layout.toggleOpen(),
     });
     const syncState = () => {
@@ -84,13 +84,13 @@ export default defineComponent({
   },
   template: `
     <Teleport to="body">
-      <section v-if="open" :class="[layoutClass, 'flex flex-col panel-raised bg-surface-1 border border-line-strong shadow-2xl overflow-hidden']" :style="panelStyle" :data-fullscreen-overlay="fullscreen ? 'true' : undefined" :data-layout="layout" data-assistant-panel="true" role="dialog" aria-modal="false" aria-label="UI 通用助手">
+      <section v-if="open" :class="[layoutClass, 'flex flex-col panel-raised bg-surface-1 border border-line-strong shadow-2xl overflow-hidden']" :style="panelStyle" :data-fullscreen-overlay="fullscreen ? 'true' : undefined" :data-layout="layout" data-assistant-panel="true" role="dialog" aria-modal="false" aria-label="通用AI助手">
         <div v-if="!fullscreen" class="hidden md:block absolute left-0 top-0 bottom-0 w-2 z-10 touch-none cursor-ew-resize hover:bg-action/20" role="separator" aria-orientation="vertical" aria-label="调整助手面板宽度" tabindex="0" @pointerdown.prevent="startResize" @keydown="onResizeKeydown"></div>
         <div v-if="layout === 'float'" class="hidden md:block absolute left-0 right-0 top-0 h-2 z-10 touch-none cursor-ns-resize hover:bg-action/20" role="separator" aria-orientation="horizontal" aria-label="调整助手面板高度" tabindex="0" @pointerdown.prevent="startHeightResize" @keydown="onHeightResizeKeydown"></div>
         <header class="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-2 border-b border-line-subtle bg-surface-2 min-w-0 overflow-hidden select-none" :class="layout === 'float' ? (dragging ? 'cursor-grabbing touch-none' : 'cursor-grab touch-none') : ''" :title="layout === 'float' ? '拖拽可自由移动 · 双击还原位置' : ''" data-assistant-panel="true" data-assistant-header="true" @pointerdown="startMove($event)" @dblclick="resetPosition($event)">
           <div class="flex items-center gap-1.5 min-w-0 flex-1">
             <AppIcon name="bot" :size="16" class="shrink-0" />
-            <span class="text-sm font-semibold text-fg-primary truncate min-w-0">UI 通用助手</span>
+            <span class="text-sm font-semibold text-fg-primary truncate min-w-0">通用AI助手</span>
             <span v-if="showHeaderStatus" class="inline-flex items-center shrink-0" role="status" :title="statusLabel" :aria-label="statusLabel">
               <span class="inline-block w-2 h-2 rounded-full" :class="headerStatusClass"></span>
             </span>
@@ -106,7 +106,7 @@ export default defineComponent({
             <button type="button" class="btn btn-xs" :class="mode === 'read_only' ? '' : (mode === 'auto_approve' ? 'text-danger border-danger/60' : 'text-warning')" :aria-pressed="mode !== 'read_only'" :aria-label="'切换助手模式，当前' + modeLabel" :disabled="busy || connecting" :title="modeTitle" @click="toggleMode()">
               <AppIcon :name="mode === 'read_only' ? 'lock' : (mode === 'auto_approve' ? 'alert' : 'unlock')" :size="14" /><span class="ml-1 hidden sm:inline">{{ modeLabel }}</span>
             </button>
-            <button type="button" class="btn btn-xs" aria-label="关闭 UI 助手" @click="closePanel()"><AppIcon name="close" :size="16" /></button>
+            <button type="button" class="btn btn-xs" aria-label="关闭 通用AI助手" @click="closePanel()"><AppIcon name="close" :size="16" /></button>
           </div>
         </header>
         <div v-if="busy || phase !== 'idle'" class="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-line-subtle bg-surface-2 text-xs">

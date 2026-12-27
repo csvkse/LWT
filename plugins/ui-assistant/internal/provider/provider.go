@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -450,6 +451,14 @@ func (c *OpenAIClient) StreamEvents(ctx context.Context, req ChatRequest, cb Str
 		if backoff > 2*time.Second {
 			backoff = 2 * time.Second
 		}
+		if resp != nil {
+			if delay := retryAfter(resp.Header.Get("Retry-After"), time.Now()); delay > backoff {
+				if delay > 30*time.Second {
+					return ChatResponse{}, err
+				}
+				backoff = delay
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return ChatResponse{}, ctx.Err()
@@ -796,4 +805,14 @@ func parseJSONCompletion(r io.Reader, cb StreamCallbacks) (ChatResponse, error) 
 	}
 	splitter.flush()
 	return out, nil
+}
+
+func retryAfter(value string, now time.Time) time.Duration {
+	if sec, err := strconv.ParseUint(strings.TrimSpace(value), 10, 32); err == nil {
+		return time.Duration(sec) * time.Second
+	}
+	if date, err := http.ParseTime(value); err == nil && date.After(now) {
+		return date.Sub(now)
+	}
+	return 0
 }

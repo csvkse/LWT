@@ -79,6 +79,24 @@ export default defineComponent({
       nextTick(() => scrollToBottom('smooth'));
     }, { deep: true });
 
+    const expandedToolGroups = ref({});
+    function isToolsExpanded(msg) {
+      const key = String(msg?.id ?? '');
+      if (key in expandedToolGroups.value) return Boolean(expandedToolGroups.value[key]);
+      return (msg?.toolCards || []).some((c) => c.status === 'running' || c.status === 'awaiting');
+    }
+    function toggleTools(msg) {
+      const key = String(msg?.id ?? '');
+      expandedToolGroups.value = { ...expandedToolGroups.value, [key]: !isToolsExpanded(msg) };
+    }
+    function toolGroupSummary(cards = []) {
+      const total = cards.length;
+      const running = cards.filter((c) => c.status === 'running' || c.status === 'awaiting').length;
+      const failed = cards.filter((c) => c.status === 'error' || c.status === 'denied').length;
+      if (running) return `正在执行工具（共 ${total} 项，${running} 项进行中）`;
+      return failed ? `已完成 ${total} 项工具调用（${failed} 项失败）` : `已完成 ${total} 项工具调用`;
+    }
+
     function isEditing(msg) {
       return props.editingId === msg.id;
     }
@@ -93,6 +111,7 @@ export default defineComponent({
 
     return {
       copiedId, scrollEl, hasMessages, emptyHint, markCopied, copyMessage, onListClick, onScroll, isEditing,
+      isToolsExpanded, toggleTools, toolGroupSummary,
       renderMarkdown, formatBytes, presets: ASSISTANT_PRESETS,
       thumbOf: (att) => resolveLightboxSrc(att, props.clientId),
       previewMsgImage: (msg, att) => {
@@ -113,7 +132,7 @@ export default defineComponent({
           <button v-for="preset in presets" :key="preset.id" type="button" class="btn btn-xs justify-start text-left min-w-0" :title="preset.prompt" :aria-label="preset.label" @click="applyPreset(preset.prompt)">{{ preset.label }}</button>
         </div>
       </div>
-      <div v-else class="flex flex-col gap-3 min-w-0 max-w-full">
+      <div v-else class="flex flex-col gap-3 min-w-0 max-w-full pb-4">
         <div v-for="msg in messages" :key="msg.id" class="flex flex-col gap-1.5 min-w-0 max-w-full" :class="msg.role === 'user' ? 'items-end' : 'items-stretch'">
           <template v-if="msg.role === 'summary'">
             <SummaryCard :summary="msg.summary" />
@@ -151,14 +170,24 @@ export default defineComponent({
           <template v-else>
             <div class="text-sm rounded-lg px-2.5 py-2 bg-surface-2 text-fg-primary flex flex-col gap-2 min-w-0 max-w-full">
               <ThinkingCard v-if="msg.thinking" :text="msg.thinking" :streaming="Boolean(msg.thinkingStreaming)" :duration-ms="msg.durationMs" />
-              <div v-if="(msg.toolCards || []).length" class="flex flex-col gap-1.5 max-h-72 max-w-full min-w-0 overflow-y-auto">
-                <ToolCard v-for="card in (msg.toolCards || [])" :key="card.callId || card.name" :card="card" />
+              <div v-if="(msg.toolCards || []).length" class="flex flex-col gap-1 max-w-full min-w-0">
+                <button v-if="(msg.toolCards || []).length > 2" type="button" class="w-full flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-0 px-2 py-1 text-[11px] text-fg-secondary hover:bg-surface-2" :aria-expanded="isToolsExpanded(msg) ? 'true' : 'false'" @click="toggleTools(msg)">
+                  <span class="truncate">{{ toolGroupSummary(msg.toolCards) }}</span>
+                  <span class="shrink-0 text-fg-muted">{{ isToolsExpanded(msg) ? '收起' : '展开' }}</span>
+                </button>
+                <div v-if="(msg.toolCards || []).length <= 2 || isToolsExpanded(msg)" class="flex flex-col gap-1 max-h-44 max-w-full min-w-0 overflow-y-auto">
+                  <ToolCard v-for="card in (msg.toolCards || [])" :key="card.callId || card.name" :card="card" />
+                </div>
               </div>
               <div v-if="msg.text" class="assistant-markdown break-words min-w-0 max-w-full" v-html="renderMarkdown(msg.text)"></div>
               <div v-if="msg.streaming" class="flex items-center gap-1.5 text-xs text-fg-muted">
                 <span class="inline-block w-1.5 h-3.5 bg-action animate-pulse"></span><span>生成中…</span>
               </div>
               <div v-if="msg.cancelled" class="text-xs text-warning">已停止生成{{ msg.cancelReason ? '：' + msg.cancelReason : '' }}</div>
+              <div v-if="msg.limitReached || msg.doomLoop" class="w-full max-w-full rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 flex items-center justify-between gap-2 flex-wrap text-xs text-warning" data-assistant-limit-banner="true">
+                <span class="min-w-0 flex-1 break-words">{{ msg.limitReason || (msg.doomLoop ? '检测到重复无进展操作，已自动暂停。' : '已达单轮步数上限，任务尚未完成。') }}</span>
+                <button v-if="msg.limitReached && !busy" type="button" class="btn btn-primary btn-xs shrink-0" @click="applyPreset('继续执行剩余步骤')">继续执行</button>
+              </div>
             </div>
             <div class="flex items-center gap-1 flex-wrap">
               <button type="button" class="btn btn-xs" :aria-label="copiedId === msg.id ? '已复制' : '复制消息'" @click="copyMessage(msg)">

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { computeKeyboardInset } from '../../src/LinuxWebTool.WebHost/wwwroot/app/utils/visualViewport.js';
 import vm from 'node:vm';
 import { computed, effectScope, nextTick, reactive, ref, watch } from '../../src/LinuxWebTool.WebHost/wwwroot/app/vendor/vue.esm-browser.prod.js';
 
@@ -54,8 +55,17 @@ async function loadDockModule(storeNamespace, mobile = true, initialStorage = nu
     if (specifier === '../api/client.js') return clientMod;
     throw new Error(`unexpected import ${specifier}`);
   });
+  const mobileDragSrc = await readFile(new URL('../../src/LinuxWebTool.WebHost/wwwroot/app/composables/useMobileDockDrag.js', import.meta.url), 'utf8');
+  const mobileDragModule = new vm.SourceTextModule(mobileDragSrc, { context, identifier: 'useMobileDockDrag.js' });
+  await mobileDragModule.link((specifier) => {
+    if (specifier === 'vue') return vueMod;
+    if (specifier === '../api/client.js') return clientMod;
+    throw new Error(`unexpected import ${specifier}`);
+  });
+  await mobileDragModule.evaluate();
   const deps = {
     vue: vueMod,
+    '../utils/visualViewport.js': syntheticModule('visualViewport', { computeKeyboardInset }, context),
     './AppIcon.js': syntheticModule('AppIcon', { default: { name: 'AppIcon' } }, context),
     '../composables/useFloatingDrag.js': syntheticModule('useFloatingDrag', {
       useFloatingDrag: (elRef) => {
@@ -64,6 +74,7 @@ async function loadDockModule(storeNamespace, mobile = true, initialStorage = nu
       },
     }, context),
     '../composables/useFloatingDockState.js': stateModule,
+    '../composables/useMobileDockDrag.js': mobileDragModule,
     '../utils/floatingCollision.js': syntheticModule('floatingCollision', { getFloatingCoordinator: () => ({}) }, context),
     '../store/floatingActions.js': syntheticModule('floatingActions', {
       useFloatingActions: () => computed(() => storeNamespace.listFloatingActions()),
@@ -637,4 +648,48 @@ test('DOCK-16: 工作台默认贴边收起避免遮盖，普通桌面页支持�
   const restoredView = restored.dock.setup({ draggable: true, overWorkbench: false });
   assert.equal(restoredView.isCollapsed.value, true, '刷新后应恢复贴边收起状态');
   store.resetFloatingActions();
+});
+
+test('移动工作台键盘避让兼容布局缩小、可视视口平移、复位和缩放', async () => {
+  const dock = await loadDockModule(await loadStoreModule());
+  const { win } = dock;
+  const events = {};
+  win.innerHeight = 800;
+  const vv = win.visualViewport = {
+    height: 800, offsetTop: 0, scale: 1,
+    addEventListener(key, fn) { events[key] = fn; },
+    removeEventListener(key) { delete events[key]; },
+  };
+  const props = reactive({ draggable: true, overWorkbench: true });
+  const view = dock.dock.setup(props);
+  dock.mounted.forEach(fn => fn());
+  view.expandDock();
+  assert.equal(view.dockStyle.value.bottom, '108px');
+  // Android resizes-content：即使工具栏差值 40px（<=120），也不叠加额外 inset，与收起态同为 108px
+  win.innerHeight = 520;
+  vv.height = 480;
+  win.listeners.resize();
+  assert.equal(view.dockStyle.value.bottom, '108px');
+  // iOS 可视视口缩小 + 顶部平移：叠加真实键盘遮挡 inset + 108px
+  win.innerHeight = 800;
+  vv.offsetTop = 50;
+  events.scroll();
+  assert.equal(view.dockStyle.value.bottom, '378px');
+  props.overWorkbench = false;
+  assert.equal(view.dockStyle.value, null);
+  props.overWorkbench = true;
+  vv.scale = 2;
+  events.resize();
+  assert.equal(view.dockStyle.value, null);
+  vv.scale = 1;
+  vv.offsetTop = 0;
+  vv.height = win.innerHeight = 170;
+  win.listeners.resize();
+  assert.ok(parseInt(view.dockStyle.value.bottom) <= 78);
+  vv.height = win.innerHeight = 800;
+  events.resize();
+  assert.equal(view.dockStyle.value.bottom, '108px');
+  dock.unmounted.forEach(fn => fn());
+  assert.deepEqual(events, {});
+  assert.equal(win.listeners.resize, undefined);
 });

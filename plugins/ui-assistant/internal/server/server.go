@@ -242,6 +242,8 @@ func (s *Server) buildRoutes() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/attachments", s.handleAttachmentUpload)
 	mux.HandleFunc("GET /api/sessions/{id}/attachments/{attId}", s.handleAttachmentGet)
 	mux.HandleFunc("DELETE /api/sessions/{id}/attachments/{attId}", s.handleAttachmentDelete)
+	mux.HandleFunc("GET /api/sessions/{id}/tool-receipt", s.handleReceipt)
+	mux.HandleFunc("POST /api/sessions/{id}/tool-received", s.handleReceipt)
 	mux.HandleFunc("POST /api/sessions/{id}/tool-results", s.handleSessionToolResults)
 	mux.HandleFunc("POST /api/sessions/{id}/approvals/{aid}", s.handleSessionApproval)
 	mux.HandleFunc("POST /api/internal/integration/status", s.interop.HandleStatus)
@@ -696,6 +698,7 @@ func (s *Server) handleSessionTakeover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, policy.CodeSessionNotFound, "session not found")
 		return
 	}
+	previous := sess.Snapshot().ControllerClientID
 	if err := sess.Takeover(clientID); err != nil {
 		switch {
 		case errors.Is(err, session.ErrClientIDRequired):
@@ -707,13 +710,13 @@ func (s *Server) handleSessionTakeover(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if previous != clientID {
+		_, _ = s.engine.InterruptTurn(sess, clientID, "takeover")
+	}
 	_ = s.audit.Append(audit.Entry{
-		SessionID: sess.ID,
-		Actor:     actorFrom(r),
-		Mode:      string(sess.GetMode()),
-		Tool:      "takeover",
-		Result:    "ok",
-		ClientID:  clientID,
+		SessionID: sess.ID, Actor: actorFrom(r), Mode: string(sess.GetMode()), Tool: "takeover",
+		Result:   "ok",
+		ClientID: clientID,
 	})
 	writeJSON(w, http.StatusOK, sess.Snapshot())
 }
@@ -745,7 +748,7 @@ func (s *Server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, policy.CodeInternalError, "streaming unsupported")
 		return
 	}
-	sub, err := sess.Subscribe()
+	sub, err := sess.SubscribeController(clientID, r.URL.Query().Get("delivery") == "1")
 	if err != nil {
 		writeError(w, http.StatusConflict, policy.CodeSessionClosed, "session is closed")
 		return
@@ -763,6 +766,7 @@ func (s *Server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
+	go s.engine.ProbeBrowser(r.Context(), sess, clientID)
 	ticker := time.NewTicker(s.heartbeat)
 	defer ticker.Stop()
 	defer func() {
@@ -777,9 +781,15 @@ func (s *Server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-sub.Done:
+			if sess.ValidateLease(clientID) != nil {
+				return
+			}
 			for {
 				select {
 				case ev := <-sub.Events:
+					if sess.ValidateLease(clientID) != nil {
+						return
+					}
 					if _, err := w.Write(sseEnvelope(ev.Type, id, ev.Payload)); err != nil {
 						return
 					}
@@ -790,6 +800,9 @@ func (s *Server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case ev := <-sub.Events:
+			if sess.ValidateLease(clientID) != nil {
+				return
+			}
 			if _, err := w.Write(sseEnvelope(ev.Type, id, ev.Payload)); err != nil {
 				return
 			}
@@ -1155,15 +1168,27 @@ func (s *Server) handleAttachmentDelete(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) handleReceipt(w http.ResponseWriter, r *http.Request) {
+	client := resolveClientID(r, "")
+	sess, ok := s.loadSession(w, r.PathValue("id"), client)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	state := s.engine.Receipt(sess, client, r.URL.Query().Get("deliveryId"), r.Method == "POST")
+	writeJSON(w, http.StatusOK, map[string]string{"state": state})
+}
+
 func (s *Server) handleSessionToolResults(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		ClientID string           `json:"clientId"`
-		CallID   string           `json:"callId"`
-		OK       bool             `json:"ok"`
-		Data     json.RawMessage  `json:"data,omitempty"`
-		Error    *agent.ToolError `json:"error,omitempty"`
-		Meta     map[string]any   `json:"meta,omitempty"`
+		DeliveryID string           `json:"deliveryId,omitempty"`
+		ClientID   string           `json:"clientId"`
+		CallID     string           `json:"callId"`
+		OK         bool             `json:"ok"`
+		Data       json.RawMessage  `json:"data,omitempty"`
+		Error      *agent.ToolError `json:"error,omitempty"`
+		Meta       map[string]any   `json:"meta,omitempty"`
 	}
 	if err := decodeBody(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, policy.CodeInvalidRequest, "invalid JSON body")
@@ -1175,11 +1200,11 @@ func (s *Server) handleSessionToolResults(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.engine.SubmitToolResult(sess, clientID, agent.ToolResult{
-		CallID: body.CallID,
-		OK:     body.OK,
-		Data:   body.Data,
-		Error:  body.Error,
-		Meta:   body.Meta,
+		DeliveryID: body.DeliveryID, CallID: body.CallID,
+		OK:    body.OK,
+		Data:  body.Data,
+		Error: body.Error,
+		Meta:  body.Meta,
 	}); err != nil {
 		writeAgentError(w, err)
 		return

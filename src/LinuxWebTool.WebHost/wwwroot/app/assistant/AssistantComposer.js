@@ -198,7 +198,7 @@ export default defineComponent({
         class="input w-full resize-none max-h-40 overflow-y-auto"
         :disabled="disabled"
         :placeholder="placeholder"
-        aria-label="发送给 UI 助手的消息"
+        aria-label="发送给 通用AI助手的消息"
         @input="onInput"
         @keydown="onKeydown"
         @paste="onPaste"

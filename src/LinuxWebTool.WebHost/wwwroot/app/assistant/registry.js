@@ -1,5 +1,6 @@
 // 前端 UI Action Registry 与内置 ui.* 受控原语（无构建、无第三方依赖）。
 import { ERROR_CODES, RISK, redactString, truncateString } from './policy.js';
+import { discoverSameOriginIframes } from './registry-iframe.js';
 import {
   attrOf,
   childElements,
@@ -76,7 +77,10 @@ export function createUiRegistry(options = {}) {
       return { error: stale('ref expired') };
     }
     if (getRouteInfo().route !== entry.route) return { error: stale('route changed since snapshot') };
-    if (domSignature(doc) !== entry.signature) return { error: stale('DOM changed since snapshot') };
+    if (options.refValidationStrategy === 'full_dom_signature' && domSignature(doc) !== entry.signature) {
+      return { error: stale('DOM changed since snapshot') };
+    }
+    if (entry.frame && entry.frame.isConnected === false) return { error: stale('iframe left the document') };
     if (entry.element && entry.element.isConnected === false) return { error: stale('element left the document') };
     if (!entry.element) return { error: stale('element no longer available') };
     return { entry };
@@ -91,19 +95,24 @@ export function createUiRegistry(options = {}) {
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(300, Math.trunc(limitRaw))) : maxNodes;
     const keyword = typeof args.keyword === 'string' ? args.keyword.trim().toLowerCase().slice(0, 120) : '';
     const selector = typeof args.selector === 'string' ? args.selector.trim().slice(0, 200) : '';
+    const rootRef = typeof args.rootRef === 'string' ? args.rootRef.trim() : '';
     const detail = args.detail === 'full' ? 'full' : 'compact';
-    return { maxNodes, offset, limit, keyword, selector, detail, interactiveOnly: args.interactiveOnly === true };
+    return { maxNodes, offset, limit, keyword, selector, rootRef, detail, interactiveOnly: args.interactiveOnly === true };
   }
 
   function buildSnapshot(args = {}) {
-    const { maxNodes, offset, limit, keyword, selector, detail, interactiveOnly } = snapshotOptions(args);
+    const { maxNodes, offset, limit, keyword, selector, rootRef, detail, interactiveOnly } = snapshotOptions(args);
     const full = detail === 'full';
     const textBudget = full ? 200 : 96;
     const routeInfo = getRouteInfo();
     const signature = domSignature(doc);
     const expiresAt = nowMs(options) + refTtlMs;
     let root = doc?.body || doc?.documentElement || null;
-    if (selector) {
+    if (rootRef) {
+      const resolved = resolveRef(rootRef);
+      if (resolved.error) return { error: resolved.error.error?.message || 'stale rootRef' };
+      root = resolved.entry.element;
+    } else if (selector) {
       try {
         root = typeof doc?.querySelector === 'function' ? doc.querySelector(selector) : null;
       } catch {
@@ -116,20 +125,23 @@ export function createUiRegistry(options = {}) {
     snapshotState.signature = signature;
     snapshotState.expiresAt = expiresAt;
     const candidates = [];
-    function walk(el, depth) {
-      if (!el || candidates.length >= 4000 || depth > 60) return;
+    function walk(el, depth, context, frameRef = null) {
+      if (!el || candidates.length >= 2000 || depth > 40) return;
       const tag = tagOf(el);
       if (!tag || isSkippedTag(el) || isSensitiveElement(el)) return;
       const title = semanticTitleOf(el);
       const cardLike = hasAttr(el, 'data-assistant-card') || hasAttr(el, 'data-assistant-title')
-        || hasAttr(el, 'data-assistant-region') || tag === 'ARTICLE' || tag === 'LI';
+        || hasAttr(el, 'data-assistant-region') || hasAttr(el, 'data-plugin-id') || tag === 'ARTICLE' || tag === 'LI'
+        || (` ${attrOf(el, 'class')} `.includes(' panel '));
       const heading = /^H[1-6]$/.test(tag);
       const interactive = isInteractiveElement(el);
+      const nextContext = (cardLike && (title || collectText(el, 60))) ? truncateString(title || collectText(el, 60), 60) : context;
       const actions = (full || cardLike) ? collectActionLabels(el) : [];
       const text = collectText(el, textBudget);
       const node = { tag: tag.toLowerCase(), role: roleOf(el), interactive };
       if (full) node.depth = depth;
       if (title) node.title = title;
+      if (interactive && context && context !== text && context !== title) node.context = context;
       const redundantText = !interactive && Boolean(title) && (cardLike || heading || text === title);
       if (text && (full || !redundantText)) node.text = text;
       if (actions.length) node.actions = actions;
@@ -149,10 +161,18 @@ export function createUiRegistry(options = {}) {
         node.value = truncateString(redactString(String(value ?? '')), 200);
       }
       const semantic = interactive || Boolean(title) || Boolean(aria) || cardLike || heading || (full && Boolean(id));
-      candidates.push({ element: el, node, semantic });
-      for (const kid of childElements(el)) walk(kid, depth + 1);
+      candidates.push({ element: el, frame: frameRef, node, semantic });
+      for (const kid of childElements(el)) walk(kid, depth + 1, nextContext, frameRef);
     }
-    if (root) walk(root, 0);
+    if (root) walk(root, 0, '', null);
+    let crossOriginIframes = 0;
+    if (!rootRef && !selector && args.includeIframe !== false && options.includeIframe !== false) {
+      const discovered = discoverSameOriginIframes(doc);
+      crossOriginIframes = discovered.crossOriginCount;
+      for (const item of discovered.frames) {
+        walk(item.root, 0, item.context, item.frame);
+      }
+    }
     const filtered = candidates.filter((entry) => (full || entry.semantic)
       && (!interactiveOnly || entry.node.interactive) && nodeMatchesKeyword(entry.node, keyword));
     let ordered = filtered;
@@ -165,7 +185,7 @@ export function createUiRegistry(options = {}) {
       snapshotState.seq = seq;
       const tag = tagOf(entry.element);
       const ref = makeRef(seq, tag, `${attrOf(entry.element, 'id')}:${attrOf(entry.element, 'name')}:${index}`);
-      refs.set(ref, { element: entry.element, route: routeInfo.route, signature, expiresAt });
+      refs.set(ref, { element: entry.element, frame: entry.frame || null, route: routeInfo.route, signature, expiresAt });
       return { ref, ...entry.node };
     });
     return {
@@ -179,6 +199,7 @@ export function createUiRegistry(options = {}) {
       offset,
       limit,
       refTtlMs,
+      ...(crossOriginIframes > 0 ? { crossOriginIframes } : {}),
       ...(offset + nodes.length < filtered.length ? { hint: 'more nodes available: refine with keyword/selector or page with offset/limit; detail="full" shows non-interactive nodes' } : {}),
     };
   }

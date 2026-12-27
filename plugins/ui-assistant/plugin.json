@@ -1,7 +1,7 @@
 {
   "manifestVersion": 3,
   "id": "ui-assistant",
-  "name": "前端 UI 通用助手",
+  "name": "通用AI助手",
   "category": "AI",
   "version": "0.1.0",
   "description": "经登录态认证的通用 Agent：在用户权限范围内编排前端页面操作、LWT 后端 API 与 MCP 工具，带风险分级、人工确认与审计",
@@ -72,7 +72,7 @@
   },
   "ui": {
     "entry": "ui/index.html",
-    "title": "前端 UI 通用助手",
+    "title": "通用AI助手",
     "icon": "🤖"
   },
   "layout": {
@@ -120,6 +120,8 @@
           "events",
           "messages",
           "tool-results",
+          "tool-received",
+          "tool-receipt",
           "approvals",
           "takeover",
           "audit",

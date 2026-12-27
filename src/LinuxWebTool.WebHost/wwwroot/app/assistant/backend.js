@@ -70,6 +70,10 @@ const READ_OPERATIONS = Object.freeze({
   'logs.files': API.logs.files,
   'easytier.nodes': API.easytier.nodes,
   'easytier.status': API.easytier.engineStatus,
+  'system_cleaner.capabilities': '/plugins/system-cleaner/api/capabilities',
+  'system_cleaner.latest_scan': '/plugins/system-cleaner/api/scans/latest',
+  'system_cleaner.docker_audit': '/plugins/system-cleaner/api/docker/audit',
+  'system_cleaner.history': '/plugins/system-cleaner/api/history',
 });
 const READ_ITEM_RESOURCES = Object.freeze({
   plugins: ['Plugins', null],
@@ -85,6 +89,8 @@ const CREATE_ROUTES = Object.freeze({
   [API.schedules.list]: API.schedules.list,
   [API.commands.list]: API.commands.list,
   [API.workflows.list]: API.workflows.list,
+  '/plugins/system-cleaner/api/scans': '/plugins/system-cleaner/api/scans',
+  '/plugins/system-cleaner/api/plans': '/plugins/system-cleaner/api/plans',
 });
 const PROTECTED_PATTERN = /Auth|ApiKeys?|SecurityPolic|Credential|Secret/i;
 
@@ -125,7 +131,7 @@ function normalizeClientResult(result) {
   }
   if (result.ok === true) return { ok: true, data: result.data };
   const nested = result.data?.error;
-  const code = typeof nested?.code === 'string' ? nested.code : ERROR_CODES.INTERNAL_ERROR;
+  const code = typeof nested?.code === 'string' ? nested.code : (result.status ? `HTTP_${result.status}` : ERROR_CODES.INTERNAL_ERROR);
   const message = nested?.message || result.message || `request failed (${result.status ?? 'unknown'})`;
   return { ok: false, error: { code, message } };
 }
@@ -209,6 +215,9 @@ export function createBackend(options = {}) {
   const handlers = {
     'api.get': (args) => {
       const operation = typeof args?.operation === 'string' ? args.operation.trim().toLowerCase() : '';
+      if (operation && (args?.path !== undefined || !Object.hasOwn(READ_OPERATIONS, operation))) {
+        return fail(ERROR_CODES.POLICY_DENIED, 'use one known read operation or one allowlisted path');
+      }
       const rawPath = args?.path || (operation ? READ_OPERATIONS[operation] : '');
       if (operation && !rawPath) {
         return fail(ERROR_CODES.POLICY_DENIED, `unknown read operation; examples: ${Object.keys(READ_OPERATIONS).slice(0, 5).join(', ')}`);

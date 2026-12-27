@@ -8,9 +8,11 @@
  * - 根容器带 data-floating-dock 与 data-assistant-fab，供 UI 助手截图 / DOM 快照排除。
  */
 import { computed, defineComponent, onActivated, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computeKeyboardInset } from '../utils/visualViewport.js';
 import AppIcon from './AppIcon.js';
 import { useFloatingDrag } from '../composables/useFloatingDrag.js';
 import { useFloatingDockState } from '../composables/useFloatingDockState.js';
+import { useMobileDockDrag } from '../composables/useMobileDockDrag.js';
 import { getFloatingCoordinator } from '../utils/floatingCollision.js';
 import { useFloatingActions } from '../store/floatingActions.js';
 
@@ -82,9 +84,39 @@ export default defineComponent({
       threshold: 4,
     });
 
+    // 移动端工作台统一由 JS 写入 108px 基准底距（避免移动端浏览器缓存旧 CSS 的 12px 短屏规则）：
+    // - Android resizes-content：layoutHeight 与 vv.height 同步缩小，inset=0，收起/弹出均为 108px；
+    // - iOS 等非 resizes-content：用默认阈值 120 叠加真实键盘遮挡 inset + 108px；
+    // - 极短屏/横屏（可视高度 < 204px）：限幅防止顶出屏幕上沿。
+    const keyboardBottom = ref(null);
+    function syncDockViewport() {
+      const { innerHeight, visualViewport: vv } = window;
+      const layoutHeight = (typeof document !== 'undefined' && document.documentElement?.clientHeight) || innerHeight || 0;
+      const height = vv?.height || layoutHeight;
+      if (!height || !isMobile.value || vv?.scale > 1.01) {
+        keyboardBottom.value = null;
+        return;
+      }
+      const inset = computeKeyboardInset(vv, layoutHeight);
+      const clearance = Math.min(108, Math.max(0, Math.floor(height) - 96));
+      keyboardBottom.value = inset + clearance;
+    }
+
+    const mobileDrag = useMobileDockDrag({
+      getRootEl: () => rootRef.value,
+      isEnabled: () => isMobile.value && props.draggable,
+      onDragStart: () => { clearLongPress(); closeMenu(); },
+      onSnapEdge: (edge) => { dockState.setEdge(edge); },
+    });
     const dockStyle = computed(() => {
-      if (isCollapsed.value || isMobile.value || !props.draggable) return null;
-      return drag.floatStyle.value;
+      if (isMobile.value && props.draggable) {
+        if (mobileDrag.draggingPos.value || mobileDrag.savedBottom.value !== null || dockEdge.value === 'left') {
+          return mobileDrag.resolveMobileStyle(dockEdge.value, isCollapsed.value, overWorkbenchRef.value ? keyboardBottom.value : null);
+        }
+        return overWorkbenchRef.value && keyboardBottom.value !== null ? { bottom: keyboardBottom.value + 'px', touchAction: 'none' } : null;
+      }
+      if (isMobile.value && overWorkbenchRef.value && keyboardBottom.value !== null) return { bottom: keyboardBottom.value + 'px' };
+      return (isCollapsed.value || isMobile.value || !props.draggable) ? null : drag.floatStyle.value;
     });
 
     const closeMenu = () => { menuOpen.value = false; };
@@ -162,10 +194,11 @@ export default defineComponent({
     }
 
     function handlePointerDown(event) {
-      if (isNonPrimaryMouse(event)) return;
-      if (isMobile.value || !props.draggable || isCollapsed.value) return;
-      drag.onPointerDown(event);
+      if (isNonPrimaryMouse(event) || !props.draggable) return;
+      if (isMobile.value) { mobileDrag.onPointerDown(event); return; }
+      if (!isCollapsed.value) drag.onPointerDown(event);
     }
+    const onClickCapture = (event) => (isMobile.value ? mobileDrag.onClickCapture(event) : drag.onClickCapture(event));
 
     function handleKeydown(event) {
       if (!event || event.key !== 'Escape') return;
@@ -206,7 +239,7 @@ export default defineComponent({
 
     let mediaQuery = null;
     const onMediaChange = () => { isMobile.value = detectMobile(); };
-    const onWindowResize = () => { isMobile.value = detectMobile(); };
+    const onWindowResize = () => { onMediaChange(); syncDockViewport(); };
 
     onMounted(() => {
       if (typeof window === 'undefined') return;
@@ -214,9 +247,11 @@ export default defineComponent({
         mediaQuery = window.matchMedia(MOBILE_QUERY);
         if (typeof mediaQuery.addEventListener === 'function') mediaQuery.addEventListener('change', onMediaChange);
         else if (typeof mediaQuery.addListener === 'function') mediaQuery.addListener(onMediaChange);
-      } else {
-        window.addEventListener('resize', onWindowResize);
       }
+      window.addEventListener('resize', onWindowResize);
+      window.visualViewport?.addEventListener('resize', syncDockViewport);
+      window.visualViewport?.addEventListener('scroll', syncDockViewport);
+      syncDockViewport();
       window.addEventListener('keydown', handleKeydown);
       window.addEventListener('pointerdown', handleWindowPointerDown);
       window.addEventListener('contextmenu', handleWindowContextMenu, true);
@@ -231,9 +266,10 @@ export default defineComponent({
         if (typeof mediaQuery.removeEventListener === 'function') mediaQuery.removeEventListener('change', onMediaChange);
         else if (typeof mediaQuery.removeListener === 'function') mediaQuery.removeListener(onMediaChange);
         mediaQuery = null;
-      } else {
-        window.removeEventListener('resize', onWindowResize);
       }
+      window.removeEventListener('resize', onWindowResize);
+      window.visualViewport?.removeEventListener('resize', syncDockViewport);
+      window.visualViewport?.removeEventListener('scroll', syncDockViewport);
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('pointerdown', handleWindowPointerDown);
       window.removeEventListener('contextmenu', handleWindowContextMenu, true);
@@ -257,13 +293,13 @@ export default defineComponent({
     }
     // 离开桌面拖拽态（切到移动端 / 贴边收起 / 关闭 draggable）时清除协调器写入的行内位移。
     watch(dragEnabled, (active) => { const el = rootRef.value; if (el?.style && !active) el.style.transform = ''; });
-    watch(drag.isDragging, (dragging) => ctx?.emit?.('dragging-change', Boolean(dragging)));
+    watch(() => Boolean(drag.isDragging.value || mobileDrag.draggingPos.value), (dragging) => ctx?.emit?.('dragging-change', dragging));
 
     return {
       actions, rootRef, isMobile, menuOpen, singleAction, showSpeedDial, anyBadgeDot, totalBadgeCount,
       isCollapsed, dockEdge, showTuckBtn, dockStyle, runAction, closeMenu, toggleMenu, collapseDock,
       expandDock, shortcutHint, handleTriggerClick, handleTriggerPointerDown, clearLongPress,
-      handlePointerDown, onClickCapture: drag.onClickCapture,
+      handlePointerDown, onClickCapture,
     };
   },
   template: `
