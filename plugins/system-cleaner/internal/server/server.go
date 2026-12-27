@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"linuxwebtool.local/system-cleaner/internal/capabilities"
+	"linuxwebtool.local/system-cleaner/internal/diagnostics"
 	"linuxwebtool.local/system-cleaner/internal/dockerclient"
 	"linuxwebtool.local/system-cleaner/internal/model"
 	"linuxwebtool.local/system-cleaner/internal/monitor"
@@ -84,6 +85,7 @@ func (s *Server) Handler() http.Handler { return s.handler }
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/capabilities", s.handleCapabilities)
+	s.mux.HandleFunc("GET /api/runtime/diagnostics", s.handleRuntimeDiagnostics)
 	s.mux.HandleFunc("GET /api/rules", s.handleGetRules)
 	s.mux.HandleFunc("PUT /api/rules", s.handleSaveRules)
 	s.mux.HandleFunc("POST /api/scans", s.handleRunScan)
@@ -142,6 +144,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "true"
 	writeJSON(w, http.StatusOK, s.opts.Detector.Detect(force))
+}
+
+func (s *Server) handleRuntimeDiagnostics(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, diagnostics.Collect())
 }
 
 func (s *Server) handleGetRules(w http.ResponseWriter, _ *http.Request) {

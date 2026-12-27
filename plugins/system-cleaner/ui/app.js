@@ -352,16 +352,18 @@ async function loadDockerAudit() {
     box.innerHTML = `
       <div class="docker-grid">
         <div class="card"><div class="card-label">Docker 版本</div><div class="card-value">${esc(d.version)}</div><div class="card-foot">${esc(d.socketPath)}</div></div>
-        <div class="card"><div class="card-label">镜像占用 / 虚悬</div><div class="card-value">${fmtBytes(d.imagesTotalBytes)}</div><div class="card-foot">共 ${d.imagesCount} 个 · 虚悬 ${d.danglingImagesCount} 个（${fmtBytes(d.danglingImagesBytes)}）</div></div>
+        <div class="card"><div class="card-label">镜像占用 / 未使用</div><div class="card-value">${fmtBytes(d.imagesTotalBytes)}</div><div class="card-foot">共 ${d.imagesCount} 个 · 未使用 ${d.unusedImagesCount || 0} 个（${fmtBytes(d.unusedImagesBytes || 0)}）· 虚悬 ${d.danglingImagesCount} 个</div></div>
         <div class="card"><div class="card-label">BuildKit 缓存</div><div class="card-value">${fmtBytes(d.buildCacheTotalBytes)}</div><div class="card-foot">可回收 ${fmtBytes(d.buildCacheReclaimBytes)}</div></div>
-        <div class="card"><div class="card-label">容器 / 未使用卷</div><div class="card-value">${d.containersCount} / ${d.unusedVolumesCount}</div><div class="card-foot">已停止容器 ${d.stoppedContainers} 个 · 卷总计 ${fmtBytes(d.volumesTotalBytes)}</div></div>
+        <div class="card"><div class="card-label">容器 / 未使用卷</div><div class="card-value">${d.containersCount} / ${d.unusedVolumesCount}</div><div class="card-foot">已停止容器 ${d.stoppedContainers} 个 · 匿名孤儿卷 ${d.unusedAnonVolumesCount || 0} 个（${fmtBytes(d.unusedAnonVolumesBytes || 0)}）· 具名未挂载 ${d.unusedNamedVolumesCount || 0} 个</div></div>
       </div>
       <div class="actions">
         <button class="btn btn-primary" data-prune="dangling_images">清理虚悬镜像</button>
+        <button class="btn" data-prune="unused_images">清理未使用镜像（含旧 tag）</button>
         <button class="btn" data-prune="build_cache">清理 BuildKit 缓存（保留 3GB）</button>
+        <button class="btn" data-prune="anonymous_volumes">清理匿名孤儿卷（保留具名卷）</button>
         <button class="btn btn-danger" data-prune="stopped_containers">清理已停止容器</button>
       </div>
-      <p class="muted" style="margin-top:10px">提示：未使用命名卷可能含业务数据，本插件不提供一键删除卷按钮。</p>`;
+      <p class="muted" style="margin-top:10px">提示：匿名孤儿卷清理仅删除 64 位哈希匿名未挂载卷，自动保留所有具名业务卷。</p>`;
     box.querySelectorAll('button[data-prune]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const target = btn.dataset.prune;

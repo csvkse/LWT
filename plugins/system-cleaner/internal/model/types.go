@@ -199,31 +199,67 @@ type ScanReport struct {
 
 // DockerAudit reports read-only disk usage from Docker Engine API.
 type DockerAudit struct {
-	Reachable            bool      `json:"reachable"`
-	SocketPath           string    `json:"socketPath"`
-	Version              string    `json:"version,omitempty"`
-	Error                string    `json:"error,omitempty"`
-	ImagesCount          int       `json:"imagesCount"`
-	ImagesTotalBytes     int64     `json:"imagesTotalBytes"`
-	DanglingImagesCount  int       `json:"danglingImagesCount"`
-	DanglingImagesBytes  int64     `json:"danglingImagesBytes"`
-	ContainersCount      int       `json:"containersCount"`
-	StoppedContainers    int       `json:"stoppedContainers"`
-	ContainersRWBytes    int64     `json:"containersRwBytes"`
-	VolumesCount         int       `json:"volumesCount"`
-	UnusedVolumesCount   int       `json:"unusedVolumesCount"`
-	VolumesTotalBytes    int64     `json:"volumesTotalBytes"`
-	BuildCacheCount      int       `json:"buildCacheCount"`
-	BuildCacheTotalBytes int64     `json:"buildCacheTotalBytes"`
-	BuildCacheReclaim    int64     `json:"buildCacheReclaimBytes"`
-	AuditedAt            time.Time `json:"auditedAt"`
+	Reachable               bool      `json:"reachable"`
+	SocketPath              string    `json:"socketPath"`
+	Version                 string    `json:"version,omitempty"`
+	Error                   string    `json:"error,omitempty"`
+	ImagesCount             int       `json:"imagesCount"`
+	ImagesTotalBytes        int64     `json:"imagesTotalBytes"`
+	DanglingImagesCount     int       `json:"danglingImagesCount"`
+	DanglingImagesBytes     int64     `json:"danglingImagesBytes"`
+	UnusedImagesCount       int       `json:"unusedImagesCount"`
+	UnusedImagesBytes       int64     `json:"unusedImagesBytes"`
+	ContainersCount         int       `json:"containersCount"`
+	StoppedContainers       int       `json:"stoppedContainers"`
+	ContainersRWBytes       int64     `json:"containersRwBytes"`
+	VolumesCount            int       `json:"volumesCount"`
+	UnusedVolumesCount      int       `json:"unusedVolumesCount"`
+	UnusedAnonVolumesCount  int       `json:"unusedAnonVolumesCount"`
+	UnusedAnonVolumesBytes  int64     `json:"unusedAnonVolumesBytes"`
+	UnusedNamedVolumesCount int       `json:"unusedNamedVolumesCount"`
+	VolumesTotalBytes       int64     `json:"volumesTotalBytes"`
+	BuildCacheCount         int       `json:"buildCacheCount"`
+	BuildCacheTotalBytes    int64     `json:"buildCacheTotalBytes"`
+	BuildCacheReclaim       int64     `json:"buildCacheReclaimBytes"`
+	AuditedAt               time.Time `json:"auditedAt"`
 }
 
 // DockerPruneRequest specifies user-selected Docker prune targets.
 type DockerPruneRequest struct {
-	Target          string `json:"target"` // dangling_images | build_cache | stopped_containers
+	Target          string `json:"target"` // dangling_images | unused_images | build_cache | stopped_containers | anonymous_volumes
 	KeepStorageGB   int    `json:"keepStorageGb,omitempty"`
 	ConfirmAccepted bool   `json:"confirmAccepted"`
+}
+
+// ProcessSwapItem describes a process consuming Swap/RSS memory.
+type ProcessSwapItem struct {
+	PID       int    `json:"pid"`
+	Name      string `json:"name"`
+	SwapBytes int64  `json:"swapBytes"`
+	RSSBytes  int64  `json:"rssBytes"`
+}
+
+// StaleProcessHint highlights potentially duplicate or long-running idle helper processes.
+type StaleProcessHint struct {
+	Category string `json:"category"`
+	Count    int    `json:"count"`
+	Summary  string `json:"summary"`
+	Tip      string `json:"tip"`
+}
+
+// RuntimeDiagnostics summarizes live host/container CPU load, memory/swap pressure, and process hints.
+type RuntimeDiagnostics struct {
+	CollectedAt     time.Time          `json:"collectedAt"`
+	Load1           float64            `json:"load1"`
+	Load5           float64            `json:"load5"`
+	Load15          float64            `json:"load15"`
+	MemTotalBytes   int64              `json:"memTotalBytes"`
+	MemAvailBytes   int64              `json:"memAvailBytes"`
+	SwapTotalBytes  int64              `json:"swapTotalBytes"`
+	SwapUsedBytes   int64              `json:"swapUsedBytes"`
+	SwapUsePercent  int                `json:"swapUsePercent"`
+	TopSwap         []ProcessSwapItem  `json:"topSwap"`
+	ProcessHints    []StaleProcessHint `json:"processHints,omitempty"`
 }
 
 // DockerPruneResult reports reclaimed bytes from Docker API prune.

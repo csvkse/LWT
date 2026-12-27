@@ -123,6 +123,7 @@ func (c *Client) AuditDiskUsage(ctx context.Context) model.DockerAudit {
 			SizeRw int64  `json:"SizeRw"`
 		} `json:"Containers"`
 		Volumes []struct {
+			Name      string `json:"Name"`
 			UsageData *struct {
 				Size     int64 `json:"Size"`
 				RefCount int   `json:"RefCount"`
@@ -143,10 +144,16 @@ func (c *Client) AuditDiskUsage(ctx context.Context) model.DockerAudit {
 			audit.ImagesTotalBytes += im.Size
 		}
 		dangling := len(im.RepoTags) == 0 || (len(im.RepoTags) == 1 && im.RepoTags[0] == "<none>:<none>")
-		if dangling && im.Containers == 0 {
-			audit.DanglingImagesCount++
+		if im.Containers == 0 {
+			audit.UnusedImagesCount++
 			if im.Size > 0 {
-				audit.DanglingImagesBytes += im.Size
+				audit.UnusedImagesBytes += im.Size
+			}
+			if dangling {
+				audit.DanglingImagesCount++
+				if im.Size > 0 {
+					audit.DanglingImagesBytes += im.Size
+				}
 			}
 		}
 	}
@@ -167,6 +174,14 @@ func (c *Client) AuditDiskUsage(ctx context.Context) model.DockerAudit {
 			}
 			if v.UsageData.RefCount == 0 {
 				audit.UnusedVolumesCount++
+				if isAnonymousVolumeName(v.Name) {
+					audit.UnusedAnonVolumesCount++
+					if v.UsageData.Size > 0 {
+						audit.UnusedAnonVolumesBytes += v.UsageData.Size
+					}
+				} else {
+					audit.UnusedNamedVolumesCount++
+				}
 			}
 		}
 	}
@@ -194,6 +209,10 @@ func (c *Client) Prune(ctx context.Context, req model.DockerPruneRequest) (model
 		filters := url.QueryEscape(`{"dangling":["true"]}`)
 		endpoint = "http://docker/images/prune?filters=" + filters
 		msg = "已清理未被使用的虚悬镜像 (<none>:<none>)"
+	case "unused_images":
+		filters := url.QueryEscape(`{"dangling":["false"]}`)
+		endpoint = "http://docker/images/prune?filters=" + filters
+		msg = "已清理未被任何容器使用的旧镜像（含带 tag 镜像）"
 	case "build_cache":
 		keep := req.KeepStorageGB
 		if keep <= 0 {
@@ -205,6 +224,9 @@ func (c *Client) Prune(ctx context.Context, req model.DockerPruneRequest) (model
 	case "stopped_containers":
 		endpoint = "http://docker/containers/prune"
 		msg = "已清理已停止的容器"
+	case "anonymous_volumes":
+		endpoint = "http://docker/volumes/prune"
+		msg = "已清理未被挂载的匿名孤儿卷（保留所有具名卷）"
 	default:
 		return model.DockerPruneResult{}, fmt.Errorf("不支持的清理目标: %s", req.Target)
 	}
@@ -226,11 +248,12 @@ func (c *Client) Prune(ctx context.Context, req model.DockerPruneRequest) (model
 		ImagesDeleted     json.RawMessage `json:"ImagesDeleted"`
 		CachesDeleted     json.RawMessage `json:"CachesDeleted"`
 		ContainersDeleted json.RawMessage `json:"ContainersDeleted"`
+		VolumesDeleted    json.RawMessage `json:"VolumesDeleted"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&raw); err != nil {
 		return model.DockerPruneResult{}, err
 	}
-	count := countJSONArray(raw.ImagesDeleted) + countJSONArray(raw.CachesDeleted) + countJSONArray(raw.ContainersDeleted)
+	count := countJSONArray(raw.ImagesDeleted) + countJSONArray(raw.CachesDeleted) + countJSONArray(raw.ContainersDeleted) + countJSONArray(raw.VolumesDeleted)
 	return model.DockerPruneResult{
 		Target:         req.Target,
 		SpaceReclaimed: raw.SpaceReclaimed,
@@ -238,6 +261,19 @@ func (c *Client) Prune(ctx context.Context, req model.DockerPruneRequest) (model
 		ExecutedAt:     time.Now(),
 		Message:        msg,
 	}, nil
+}
+
+func isAnonymousVolumeName(name string) bool {
+	if len(name) != 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func countJSONArray(raw json.RawMessage) int {
