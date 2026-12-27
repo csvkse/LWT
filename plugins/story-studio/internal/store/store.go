@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -52,7 +53,19 @@ func New(dir string) (*Store, error) {
 			return nil, fmt.Errorf("mkdir %s: %w", sub, err)
 		}
 	}
-	return &Store{dir: abs}, nil
+	st := &Store{dir: abs}
+	entries, err := os.ReadDir(filepath.Join(abs, "novels"))
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.IsDir() && validateID(e.Name()) == nil {
+			if err := st.recoverBook(e.Name()); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return st, nil
 }
 
 // NewID generates a URL-safe random identifier with prefix.
@@ -240,6 +253,7 @@ func (s *Store) GetWorld(id string) (model.WorldBible, error) {
 }
 
 func (s *Store) SaveWorld(w model.WorldBible) (model.WorldBible, error) {
+	creating := w.ID == ""
 	if w.ID == "" {
 		w.ID = NewID("world")
 	}
@@ -256,6 +270,18 @@ func (s *Store) SaveWorld(w model.WorldBible) (model.WorldBible, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if creating {
+		w.Revision = 1
+	} else {
+		var prev model.WorldBible
+		if err := readJSON(filepath.Join(s.dir, "worlds", w.ID+".json"), &prev); err != nil {
+			return model.WorldBible{}, err
+		}
+		if prev.Revision != w.Revision {
+			return model.WorldBible{}, ErrConflict
+		}
+		w.Revision++
+	}
 	if err := writeJSON(filepath.Join(s.dir, "worlds", w.ID+".json"), w, 0o600); err != nil {
 		return model.WorldBible{}, err
 	}
@@ -268,6 +294,9 @@ func (s *Store) DeleteWorld(id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.guardDeleteLocked("worlds", id); err != nil {
+		return err
+	}
 	err := os.Remove(filepath.Join(s.dir, "worlds", id+".json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return ErrNotFound
@@ -312,6 +341,7 @@ func (s *Store) GetCharacter(id string) (model.CharacterCard, error) {
 }
 
 func (s *Store) SaveCharacter(c model.CharacterCard) (model.CharacterCard, error) {
+	creating := c.ID == ""
 	if c.ID == "" {
 		c.ID = NewID("char")
 	}
@@ -325,6 +355,18 @@ func (s *Store) SaveCharacter(c model.CharacterCard) (model.CharacterCard, error
 	c.UpdatedAt = now
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if creating {
+		c.Revision = 1
+	} else {
+		var prev model.CharacterCard
+		if err := readJSON(filepath.Join(s.dir, "characters", c.ID+".json"), &prev); err != nil {
+			return model.CharacterCard{}, err
+		}
+		if prev.Revision != c.Revision {
+			return model.CharacterCard{}, ErrConflict
+		}
+		c.Revision++
+	}
 	if err := writeJSON(filepath.Join(s.dir, "characters", c.ID+".json"), c, 0o600); err != nil {
 		return model.CharacterCard{}, err
 	}
@@ -337,6 +379,9 @@ func (s *Store) DeleteCharacter(id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.guardDeleteLocked("characters", id); err != nil {
+		return err
+	}
 	err := os.Remove(filepath.Join(s.dir, "characters", id+".json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return ErrNotFound
@@ -442,6 +487,24 @@ func (s *Store) SaveRPSession(sess model.RPSession, turns []model.RPTurn) (model
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if turns == nil {
+		var old model.RPSession
+		err := readJSON(filepath.Join(s.dir, "rp", sess.ID+".json"), &old)
+		if err == nil {
+			if old.Pinned != sess.Pinned || old.WorldID != sess.WorldID || !slices.Equal(old.CharacterIDs, sess.CharacterIDs) {
+				return model.RPSessionDetail{}, ErrConflict
+			}
+			sess.FixedCharacters = old.FixedCharacters
+			sess.FixedWorld = old.FixedWorld
+		} else if !errors.Is(err, ErrNotFound) {
+			return model.RPSessionDetail{}, err
+		}
+	}
+	if !sess.Pinned {
+		if _, _, _, err := s.resolveLocked(sess.WorldID, sess.CharacterIDs); err != nil {
+			return model.RPSessionDetail{}, err
+		}
+	}
 	if turns != nil {
 		if err := s.writeTurnsLocked(sess.ID, turns); err != nil {
 			return model.RPSessionDetail{}, err
@@ -501,8 +564,11 @@ func (s *Store) GetNovel(id string) (model.NovelDetail, error) {
 	if err := validateID(id); err != nil {
 		return model.NovelDetail{}, err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.recoverBook(id); err != nil {
+		return model.NovelDetail{}, err
+	}
 	var p model.NovelProject
 	if err := readJSON(filepath.Join(s.dir, "novels", id, "project.json"), &p); err != nil {
 		return model.NovelDetail{}, err
@@ -530,9 +596,13 @@ func (s *Store) listChaptersLocked(projectID string) ([]model.NovelChapter, erro
 			continue
 		}
 		var ch model.NovelChapter
-		if err := readJSON(filepath.Join(chDir, e.Name()), &ch); err == nil {
-			out = append(out, ch)
+		if err := readJSON(filepath.Join(chDir, e.Name()), &ch); err != nil {
+			return nil, err
 		}
+		if validateID(ch.ID) != nil || ch.ID+".json" != e.Name() || ch.ProjectID != projectID {
+			return nil, ErrInvalidID
+		}
+		out = append(out, ch)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].ChapterNo != out[j].ChapterNo {
@@ -544,23 +614,24 @@ func (s *Store) listChaptersLocked(projectID string) ([]model.NovelChapter, erro
 }
 
 func (s *Store) SaveNovel(p model.NovelProject) (model.NovelProject, error) {
-	if p.ID == "" {
-		p.ID = NewID("novel")
+	if p.ID != "" {
+		saved, _, err := s.Commit(p, nil, nil)
+		return saved, err
 	}
-	if err := validateID(p.ID); err != nil {
-		return model.NovelProject{}, err
-	}
-	now := time.Now().UTC()
-	if p.CreatedAt.IsZero() {
-		p.CreatedAt = now
-	}
-	p.UpdatedAt = now
+	p.ID = NewID("novel")
+	p.Revision = 1
+	p.CreatedAt = time.Now().UTC()
+	p.UpdatedAt = p.CreatedAt
+	p.ChapterCount = 0
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := writeJSON(filepath.Join(s.dir, "novels", p.ID, "project.json"), p, 0o600); err != nil {
-		return model.NovelProject{}, err
+	if len(p.Cast) > 0 || p.FixedWorld != nil {
+		return p, ErrInvalidID
 	}
-	return p, nil
+	if _, _, _, err := s.resolveLocked(p.WorldID, p.CharacterIDs); err != nil {
+		return p, err
+	}
+	return p, writeJSON(filepath.Join(s.dir, "novels", p.ID, "project.json"), p, 0600)
 }
 
 func (s *Store) DeleteNovel(id string) error {
@@ -577,37 +648,15 @@ func (s *Store) DeleteNovel(id string) error {
 }
 
 func (s *Store) SaveChapter(ch model.NovelChapter) (model.NovelChapter, error) {
-	if err := validateID(ch.ProjectID); err != nil {
-		return model.NovelChapter{}, err
+	d, err := s.GetNovel(ch.ProjectID)
+	if err != nil {
+		return ch, err
 	}
-	if ch.ID == "" {
-		ch.ID = NewID("ch")
+	_, saved, err := s.Commit(d.Project, []model.NovelChapter{ch}, nil)
+	if err != nil {
+		return ch, err
 	}
-	if err := validateID(ch.ID); err != nil {
-		return model.NovelChapter{}, err
-	}
-	now := time.Now().UTC()
-	if ch.CreatedAt.IsZero() {
-		ch.CreatedAt = now
-	}
-	ch.UpdatedAt = now
-	if ch.Status == "" {
-		ch.Status = "draft"
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var p model.NovelProject
-	if err := readJSON(filepath.Join(s.dir, "novels", ch.ProjectID, "project.json"), &p); err != nil {
-		return model.NovelChapter{}, err
-	}
-	if err := writeJSON(filepath.Join(s.dir, "novels", ch.ProjectID, "chapters", ch.ID+".json"), ch, 0o600); err != nil {
-		return model.NovelChapter{}, err
-	}
-	chs, _ := s.listChaptersLocked(ch.ProjectID)
-	p.ChapterCount = len(chs)
-	p.UpdatedAt = now
-	_ = writeJSON(filepath.Join(s.dir, "novels", ch.ProjectID, "project.json"), p, 0o600)
-	return ch, nil
+	return saved[0], nil
 }
 
 func (s *Store) GetChapter(projectID, chID string) (model.NovelChapter, error) {
@@ -617,8 +666,11 @@ func (s *Store) GetChapter(projectID, chID string) (model.NovelChapter, error) {
 	if err := validateID(chID); err != nil {
 		return model.NovelChapter{}, err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.recoverBook(projectID); err != nil {
+		return model.NovelChapter{}, err
+	}
 	var ch model.NovelChapter
 	if err := readJSON(filepath.Join(s.dir, "novels", projectID, "chapters", chID+".json"), &ch); err != nil {
 		return model.NovelChapter{}, err
@@ -633,11 +685,10 @@ func (s *Store) DeleteChapter(projectID, chID string) error {
 	if err := validateID(chID); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	err := os.Remove(filepath.Join(s.dir, "novels", projectID, "chapters", chID+".json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return ErrNotFound
+	d, err := s.GetNovel(projectID)
+	if err != nil {
+		return err
 	}
+	_, _, err = s.Commit(d.Project, nil, []string{chID})
 	return err
 }

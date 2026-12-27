@@ -257,6 +257,19 @@ func (s *Service) CreateRPSession(in model.RPSession) (model.RPSessionDetail, er
 	if len(in.CharacterIDs) == 0 {
 		return model.RPSessionDetail{}, errors.New("at least one character_id is required")
 	}
+	world, chars, _, err := s.Store.Resolve(in.WorldID, in.CharacterIDs)
+	if err != nil {
+		return model.RPSessionDetail{}, err
+	}
+	in.FixedCharacters = nil
+	in.FixedWorld = nil
+	if in.Pinned {
+		for i := range chars {
+			chars[i].Avatar = ""
+		}
+		in.FixedCharacters = chars
+		in.FixedWorld = world
+	}
 	if strings.TrimSpace(in.Title) == "" {
 		if c, err := s.Store.GetCharacter(in.CharacterIDs[0]); err == nil {
 			in.Title = "与 " + c.Name + " 的故事"
@@ -273,7 +286,7 @@ func (s *Service) CreateRPSession(in model.RPSession) (model.RPSessionDetail, er
 	}
 
 	var turns []model.RPTurn
-	if c, err := s.Store.GetCharacter(in.CharacterIDs[0]); err == nil && strings.TrimSpace(c.FirstMes) != "" {
+	if c := chars[0]; strings.TrimSpace(c.FirstMes) != "" {
 		now := time.Now().UTC()
 		turns = append(turns, model.RPTurn{
 			ID:                 store.NewID("turn"),
@@ -292,22 +305,6 @@ func (s *Service) CreateRPSession(in model.RPSession) (model.RPSessionDetail, er
 		})
 	}
 	return s.Store.SaveRPSession(in, turns)
-}
-
-func (s *Service) loadContextEntities(worldID string, charIDs []string) (*model.WorldBible, []model.CharacterCard) {
-	var world *model.WorldBible
-	if worldID != "" {
-		if w, err := s.Store.GetWorld(worldID); err == nil {
-			world = &w
-		}
-	}
-	chars := make([]model.CharacterCard, 0, len(charIDs))
-	for _, cid := range charIDs {
-		if c, err := s.Store.GetCharacter(cid); err == nil {
-			chars = append(chars, c)
-		}
-	}
-	return world, chars
 }
 
 // detectDirective checks whether user input is an explicit narrator/OOC directive.
@@ -399,7 +396,10 @@ func (s *Service) TriggerRPTwist(
 	if err != nil {
 		return model.RPTurn{}, err
 	}
-	world, chars := s.loadContextEntities(detail.Session.WorldID, detail.Session.CharacterIDs)
+	world, chars, err := s.rpSources(detail.Session)
+	if err != nil {
+		return model.RPTurn{}, err
+	}
 	var ctxBuf strings.Builder
 	if world != nil {
 		ctxBuf.WriteString(fmt.Sprintf("世界观：%s (%s) - %s\n", world.Name, world.Genre, world.GlobalRules))
@@ -458,7 +458,10 @@ func (s *Service) TriggerRPTwist(
 }
 
 func (s *Service) generateRPTurn(ctx context.Context, detail model.RPSessionDetail, speakerID, replaceTurnID, lengthPreset, stylePreset, modelOverride string, onDelta func(string) error) (model.RPTurn, error) {
-	world, chars := s.loadContextEntities(detail.Session.WorldID, detail.Session.CharacterIDs)
+	world, chars, err := s.rpSources(detail.Session)
+	if err != nil {
+		return model.RPTurn{}, err
+	}
 	var targetChar *model.CharacterCard
 	if speakerID != "" {
 		for i := range chars {
@@ -649,7 +652,15 @@ func (s *Service) BranchRPSession(sessionID, turnID, title string) (model.RPSess
 	charIDs := make([]string, len(detail.Session.CharacterIDs))
 	copy(charIDs, detail.Session.CharacterIDs)
 
+	world, chars, err := s.rpSources(detail.Session)
+	if err != nil {
+		return model.RPSessionDetail{}, err
+	}
+	for i := range chars {
+		chars[i].Avatar = ""
+	}
 	newSess := model.RPSession{
+		Pinned: true, FixedCharacters: chars, FixedWorld: world,
 		Title:              newTitle,
 		WorldID:            detail.Session.WorldID,
 		CharacterIDs:       charIDs,
@@ -804,20 +815,26 @@ func (s *Service) GenerateNovelOutline(ctx context.Context, novelID, instruction
 	if err != nil {
 		return model.NovelProject{}, err
 	}
-	world, chars := s.loadContextEntities(detail.Project.WorldID, detail.Project.CharacterIDs)
-	msgs := storyctx.AssembleNovelOutline(detail.Project, world, chars, instruction)
+	world, chars, refs, err := s.novelSources(detail.Project)
+	if err != nil {
+		return model.NovelProject{}, err
+	}
+	msgs := storyctx.AssembleNovelOutline(detail.Project, world, chars, detail.Project.Bible+"\n"+instruction)
 	opts, _, err := s.llmOpts(msgs)
+	opts.RequireComplete = true
 	if err != nil {
 		return model.NovelProject{}, err
 	}
 	out, streamErr := s.LLM.StreamChat(ctx, opts, onDelta)
-	if strings.TrimSpace(out) != "" {
-		detail.Project.OutlineMD = out
-		if saved, saveErr := s.Store.SaveNovel(detail.Project); saveErr == nil {
-			detail.Project = saved
-		}
+	if streamErr != nil {
+		return detail.Project, streamErr
 	}
-	return detail.Project, streamErr
+	if strings.TrimSpace(out) == "" {
+		return detail.Project, llm.ErrEmptyResponse
+	}
+	detail.Project.OutlineMD = out
+	saved, _, err := s.Store.CommitReviewed(detail.Project, nil, nil, refs)
+	return saved, err
 }
 
 func (s *Service) GenerateNovelChapter(ctx context.Context, novelID, chID, mode string, targetWords int, instruction string, onDelta func(string) error) (model.NovelChapter, error) {
@@ -833,14 +850,17 @@ func (s *Service) GenerateNovelChapter(ctx context.Context, novelID, chID, mode 
 			target = &detail.Chapters[i]
 			break
 		}
-		if strings.TrimSpace(ch.Summary) != "" {
+		if !ch.SummaryStale && strings.TrimSpace(ch.Summary) != "" {
 			prevSummaries = append(prevSummaries, fmt.Sprintf("第%d章 %s: %s", ch.ChapterNo, ch.Title, ch.Summary))
 		}
 	}
 	if target == nil {
 		return model.NovelChapter{}, store.ErrNotFound
 	}
-	world, chars := s.loadContextEntities(detail.Project.WorldID, detail.Project.CharacterIDs)
+	world, chars, refs, err := s.novelSources(detail.Project)
+	if err != nil {
+		return model.NovelChapter{}, err
+	}
 	cfg, _ := s.Store.GetSettings()
 	if targetWords <= 0 {
 		targetWords = cfg.DefaultNovelWords
@@ -848,8 +868,9 @@ func (s *Service) GenerateNovelChapter(ctx context.Context, novelID, chID, mode 
 	if targetWords <= 0 {
 		targetWords = 2000
 	}
-	msgs := storyctx.AssembleNovelChapter(detail.Project, world, chars, prevSummaries, *target, mode, targetWords, instruction)
+	msgs := storyctx.AssembleNovelChapter(detail.Project, world, chars, prevSummaries, *target, mode, targetWords, detail.Project.Bible+"\n"+instruction)
 	opts, _, err := s.llmOpts(msgs)
+	opts.RequireComplete = true
 	if err != nil {
 		return model.NovelChapter{}, err
 	}
@@ -861,22 +882,24 @@ func (s *Service) GenerateNovelChapter(ctx context.Context, novelID, chID, mode 
 		opts.MaxOutputTokens = minTokens
 	}
 	out, streamErr := s.LLM.StreamChat(ctx, opts, onDelta)
-	if strings.TrimSpace(out) != "" {
-		if mode == "continue" && strings.TrimSpace(target.ContentMD) != "" {
-			target.ContentMD = strings.TrimRight(target.ContentMD, "\n") + "\n\n" + out
-		} else {
-			target.ContentMD = out
-		}
-		if streamErr != nil {
-			target.Status = "interrupted"
-		} else {
-			target.Status = "generated"
-		}
-		if saved, saveErr := s.Store.SaveChapter(*target); saveErr == nil {
-			*target = saved
-		}
+	if streamErr != nil {
+		return *target, streamErr
 	}
-	return *target, streamErr
+	if strings.TrimSpace(out) == "" {
+		return *target, llm.ErrEmptyResponse
+	}
+	if mode == "continue" && target.ContentMD != "" {
+		out = target.ContentMD + "\n\n" + out
+	}
+	target.ContentMD = out
+	target.Status = "generated"
+	target.SummaryStale = false
+	target.Summary = ""
+	_, saved, err := s.Store.CommitReviewed(detail.Project, []model.NovelChapter{*target}, nil, refs)
+	if err != nil {
+		return *target, err
+	}
+	return saved[0], nil
 }
 
 func (s *Service) RewriteNovelExcerpt(ctx context.Context, novelID, chID, selectedText, action, instruction string, onDelta func(string) error) (string, error) {
@@ -888,8 +911,13 @@ func (s *Service) RewriteNovelExcerpt(ctx context.Context, novelID, chID, select
 	if err != nil {
 		return "", err
 	}
-	msgs := storyctx.AssembleNovelRewrite(detail.Project, ch, selectedText, action, instruction)
+	world, chars, _, err := s.novelSources(detail.Project)
+	if err != nil {
+		return "", err
+	}
+	msgs := storyctx.AssembleNovelRewrite(detail.Project, ch, selectedText, action, sourceNotes(world, chars)+detail.Project.Bible+"\n"+instruction)
 	opts, _, err := s.llmOpts(msgs)
+	opts.RequireComplete = true
 	if err != nil {
 		return "", err
 	}
@@ -926,6 +954,7 @@ func (s *Service) SummarizeNovelChapter(ctx context.Context, novelID, chID strin
 		{Role: "user", Content: ch.ContentMD},
 	}
 	opts, _, err := s.llmOpts(msgs)
+	opts.RequireComplete = true
 	if err != nil {
 		return model.NovelChapter{}, err
 	}
@@ -933,6 +962,7 @@ func (s *Service) SummarizeNovelChapter(ctx context.Context, novelID, chID strin
 	if err != nil {
 		return model.NovelChapter{}, err
 	}
+	ch.SummaryStale = false
 	ch.Summary = strings.TrimSpace(sum)
 	return s.Store.SaveChapter(ch)
 }
@@ -946,11 +976,16 @@ func (s *Service) SplitNovelOutline(ctx context.Context, novelID string) ([]mode
 	if strings.TrimSpace(detail.Project.OutlineMD) == "" {
 		return nil, errors.New("outline_md is empty")
 	}
+	world, chars, refs, err := s.novelSources(detail.Project)
+	if err != nil {
+		return nil, err
+	}
 	msgs := []llm.Message{
 		{Role: "system", Content: "请将用户提供的小说总纲拆解为结构化章节 JSON 数组，严格只输出合法 JSON，不要包含 Markdown 代码块或多余文字。格式：[{\"chapter_no\":1,\"title\":\"章节名\",\"beat_sheet\":\"本章核心节拍与冲突\"}]"},
-		{Role: "user", Content: detail.Project.OutlineMD},
+		{Role: "user", Content: sourceNotes(world, chars) + detail.Project.Bible + "\n" + detail.Project.OutlineMD},
 	}
 	opts, _, err := s.llmOpts(msgs)
+	opts.RequireComplete = true
 	if err != nil {
 		return nil, err
 	}
@@ -959,43 +994,10 @@ func (s *Service) SplitNovelOutline(ctx context.Context, novelID string) ([]mode
 		return nil, err
 	}
 	raw = strings.TrimSpace(raw)
-	if start := strings.Index(raw, "["); start >= 0 {
-		if end := strings.LastIndex(raw, "]"); end > start {
-			raw = raw[start : end+1]
-		}
+	chs, err := splitPlan(detail, raw)
+	if err != nil || len(chs) == 0 {
+		return chs, err
 	}
-	var parsed []struct {
-		ChapterNo int    `json:"chapter_no"`
-		Title     string `json:"title"`
-		BeatSheet string `json:"beat_sheet"`
-	}
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return nil, fmt.Errorf("failed to parse split chapters json: %w", err)
-	}
-	if len(parsed) == 0 {
-		return nil, errors.New("no chapters extracted from outline")
-	}
-	var created []model.NovelChapter
-	baseNo := len(detail.Chapters)
-	for i, item := range parsed {
-		no := item.ChapterNo
-		if no <= 0 {
-			no = baseNo + i + 1
-		}
-		title := strings.TrimSpace(item.Title)
-		if title == "" {
-			title = fmt.Sprintf("第%d章", no)
-		}
-		ch, saveErr := s.Store.SaveChapter(model.NovelChapter{
-			ProjectID: novelID,
-			ChapterNo: no,
-			Title:     title,
-			BeatSheet: strings.TrimSpace(item.BeatSheet),
-			Status:    "draft",
-		})
-		if saveErr == nil {
-			created = append(created, ch)
-		}
-	}
-	return created, nil
+	_, saved, err := s.Store.CommitReviewed(detail.Project, chs, nil, refs)
+	return saved, err
 }

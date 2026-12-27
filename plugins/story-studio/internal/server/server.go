@@ -27,7 +27,9 @@ type Options struct {
 
 // Server exposes REST + SSE endpoints and embedded UI assets.
 type Server struct {
-	svc     *service.Service
+	reviews   reviews
+	rpReviews rpReviews
+	svc       *service.Service
 	ui      fs.FS
 	presets fs.FS
 	logger  *log.Logger
@@ -58,12 +60,24 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/credential", s.handlePutCredential)
 	s.mux.HandleFunc("GET /api/models", s.handleListModels)
 	s.mux.HandleFunc("GET /api/presets", s.handleListPresets)
+	s.mux.HandleFunc("GET /api/presets/custom", s.handleListUserPresets)
+	s.mux.HandleFunc("POST /api/presets", s.handleSaveUserPreset)
+	s.mux.HandleFunc("PUT /api/presets/{id}", s.handleSaveUserPreset)
+	s.mux.HandleFunc("DELETE /api/presets/{id}", s.handleDeleteUserPreset)
+
+	// Trash / Soft-Delete
+	s.mux.HandleFunc("GET /api/trash", s.handleListTrash)
+	s.mux.HandleFunc("POST /api/trash/{id}/restore", s.handleRestoreTrash)
+	s.mux.HandleFunc("DELETE /api/trash/{id}", s.handlePurgeTrash)
 
 	// Worlds & Lorebook
+	s.mux.HandleFunc("GET /api/characters/{id}/usage", s.libraryUsage)
+	s.mux.HandleFunc("GET /api/worlds/{id}/usage", s.libraryUsage)
 	s.mux.HandleFunc("GET /api/worlds", s.handleListWorlds)
 	s.mux.HandleFunc("POST /api/worlds", s.handleSaveWorld)
 	s.mux.HandleFunc("GET /api/worlds/{id}", s.handleGetWorld)
 	s.mux.HandleFunc("PUT /api/worlds/{id}", s.handleUpdateWorld)
+	s.mux.HandleFunc("POST /api/worlds/{id}/archive", s.handleArchiveWorld)
 	s.mux.HandleFunc("DELETE /api/worlds/{id}", s.handleDeleteWorld)
 
 	// Characters & Card V2
@@ -71,6 +85,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/characters", s.handleSaveCharacter)
 	s.mux.HandleFunc("GET /api/characters/{id}", s.handleGetCharacter)
 	s.mux.HandleFunc("PUT /api/characters/{id}", s.handleUpdateCharacter)
+	s.mux.HandleFunc("POST /api/characters/{id}/clone", s.handleCloneCharacter)
+	s.mux.HandleFunc("POST /api/characters/{id}/archive", s.handleArchiveCharacter)
 	s.mux.HandleFunc("DELETE /api/characters/{id}", s.handleDeleteCharacter)
 	s.mux.HandleFunc("POST /api/characters/import-v2", s.handleImportCardV2)
 	s.mux.HandleFunc("POST /api/characters/import-v2-png", s.handleImportCardV2PNG)
@@ -78,11 +94,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/characters/{id}/enrich", s.handleEnrichCharacter)
 
 	// Roleplay
+	s.mux.HandleFunc("POST /api/rp/sessions/preview", s.handlePreviewRPFromNovel)
+	s.mux.HandleFunc("POST /api/rp/sessions/apply", s.handleApplyRPFromNovel)
+	s.mux.HandleFunc("GET /api/rp/sessions/{id}/cast", s.handleGetRPCast)
 	s.mux.HandleFunc("GET /api/rp/sessions", s.handleListRPSessions)
 	s.mux.HandleFunc("POST /api/rp/sessions", s.handleCreateRPSession)
 	s.mux.HandleFunc("GET /api/rp/sessions/{id}", s.handleGetRPSession)
 	s.mux.HandleFunc("PUT /api/rp/sessions/{id}", s.handleUpdateRPSession)
 	s.mux.HandleFunc("DELETE /api/rp/sessions/{id}", s.handleDeleteRPSession)
+	s.mux.HandleFunc("POST /api/rp/sessions/{id}/trash", s.handleTrashRPSession)
+	s.mux.HandleFunc("DELETE /api/rp/sessions/{id}/turns/{turnId}/candidates/{idx}", s.handleDeleteRPCandidate)
 	s.mux.HandleFunc("POST /api/rp/sessions/{id}/messages", s.handleSendRPMessage)
 	s.mux.HandleFunc("POST /api/rp/sessions/{id}/twist", s.handleTriggerRPTwist)
 	s.mux.HandleFunc("POST /api/rp/sessions/{id}/turns/{turnId}/regenerate", s.handleRegenerateRPTurn)
@@ -92,11 +113,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/rp/sessions/{id}/summarize", s.handleSummarizeRPSession)
 
 	// Novel Studio
+	s.mux.HandleFunc("GET /api/novels/{id}/cast", s.handleGetNovelCast)
+	s.mux.HandleFunc("GET /api/novels/{id}/history", s.novelHistory)
+	s.mux.HandleFunc("POST /api/novels/{id}/preview", s.previewNovel)
+	s.mux.HandleFunc("POST /api/novels/{id}/apply", s.applyNovel)
+	s.mux.HandleFunc("DELETE /api/novels/{id}/preview", s.applyNovel)
+	s.mux.HandleFunc("PUT /api/novels/{id}/draft", s.draftNovel)
 	s.mux.HandleFunc("GET /api/novels", s.handleListNovels)
 	s.mux.HandleFunc("POST /api/novels", s.handleSaveNovel)
 	s.mux.HandleFunc("GET /api/novels/{id}", s.handleGetNovel)
 	s.mux.HandleFunc("PUT /api/novels/{id}", s.handleUpdateNovel)
 	s.mux.HandleFunc("DELETE /api/novels/{id}", s.handleDeleteNovel)
+	s.mux.HandleFunc("POST /api/novels/{id}/trash", s.handleTrashNovel)
+	s.mux.HandleFunc("POST /api/novels/{id}/clone", s.handleCloneNovel)
 	s.mux.HandleFunc("POST /api/novels/{id}/outline/generate", s.handleGenerateOutline)
 	s.mux.HandleFunc("POST /api/novels/{id}/outline/split", s.handleSplitOutline)
 	s.mux.HandleFunc("GET /api/novels/{id}/export", s.handleExportNovel)
@@ -107,12 +136,27 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/novels/{id}/chapters/{chId}/rewrite", s.handleRewriteExcerpt)
 	s.mux.HandleFunc("POST /api/novels/{id}/chapters/{chId}/summarize", s.handleSummarizeChapter)
 
+	// Unified AI Assistant
+	s.mux.HandleFunc("GET /api/assistant/sessions", s.handleListAssistantSessions)
+	s.mux.HandleFunc("POST /api/assistant/sessions", s.handleCreateAssistantSession)
+	s.mux.HandleFunc("GET /api/assistant/sessions/{id}", s.handleGetAssistantSession)
+	s.mux.HandleFunc("DELETE /api/assistant/sessions/{id}", s.handleDeleteAssistantSession)
+	s.mux.HandleFunc("POST /api/assistant/sessions/{id}/messages", s.handleAssistantMessage)
+	s.mux.HandleFunc("POST /api/assistant/sessions/{id}/apply", s.handleApplyAssistantChanges)
+
 	// TTS interop (local-tts)
 	s.mux.HandleFunc("GET /api/tts/status", s.handleTTSStatus)
 	s.mux.HandleFunc("POST /api/tts/synthesize", s.handleTTSSynthesize)
 
 	if s.ui != nil {
-		s.mux.Handle("GET /", http.FileServer(http.FS(s.ui)))
+		fsHandler := http.FileServer(http.FS(s.ui))
+		s.mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Path
+			if p == "/" || strings.HasSuffix(p, ".html") || strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".css") {
+				w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+			}
+			fsHandler.ServeHTTP(w, r)
+		})
 	}
 }
 
@@ -125,6 +169,8 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func writeErr(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	switch {
+	case errors.Is(err, store.ErrConflict):
+		code = http.StatusConflict
 	case errors.Is(err, store.ErrNotFound):
 		code = http.StatusNotFound
 	case errors.Is(err, store.ErrInvalidID):
@@ -393,7 +439,7 @@ func (s *Server) handleDeleteCharacter(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleImportCardV2(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		WorldID string                 `json:"world_id"`
+		WorldID string                  `json:"world_id"`
 		Card    model.SillyTavernCardV2 `json:"card"`
 	}
 	if err := decodeJSON(r, &in); err != nil {
@@ -448,6 +494,10 @@ func (s *Server) handleCreateRPSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if in.ID != "" {
+		writeErr(w, store.ErrInvalidID)
+		return
+	}
 	detail, err := s.svc.CreateRPSession(in)
 	if err != nil {
 		writeErr(w, err)
@@ -472,6 +522,10 @@ func (s *Server) handleUpdateRPSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.ID = r.PathValue("id")
+	if _, err := s.svc.Store.GetRPSession(in.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
 	saved, err := s.svc.Store.SaveRPSession(in, nil)
 	if err != nil {
 		writeErr(w, err)
@@ -643,6 +697,10 @@ func (s *Server) handleSaveNovel(w http.ResponseWriter, r *http.Request) {
 	var in model.NovelProject
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, err)
+		return
+	}
+	if in.ID != "" {
+		writeErr(w, store.ErrInvalidID)
 		return
 	}
 	saved, err := s.svc.Store.SaveNovel(in)

@@ -1,3 +1,5 @@
+import { workbench } from './workbench.js?v=20261228c';
+import { mountAssistant } from './assistant.js?v=20261228c';
 import { apiJSON, apiStreamSSE, apiUrl } from './api.js';
 
 const state = {
@@ -19,7 +21,6 @@ const state = {
   selectedPackKeys: new Set(),
   novelWords: 2000,
   autoSummarize: true,
-  rewriteUndo: '',
   streaming: false,
   abortCtrl: null,
   lastError: '',
@@ -181,7 +182,7 @@ function openModal(title, bodyNodes, onSubmit, submitText = '保存') {
           try {
             const ok = await onSubmit();
             if (ok !== false) close();
-          } finally {
+          } catch (err) { setStatus(friendlyError(err.message)); } finally {
             btn.disabled = false;
             btn.textContent = origText;
           }
@@ -221,6 +222,7 @@ function render() {
   $workspace.innerHTML = '';
   if (state.tab === 'rp') renderRP();
   else if (state.tab === 'novel') renderNovel();
+  else if (state.tab === 'assistant') mountAssistant({ root: workspace, state, el, refreshAll });
   else if (state.tab === 'bible') renderBible();
   else if (state.tab === 'settings') renderSettings();
 }
@@ -336,7 +338,7 @@ function renderRP() {
         title: '展开/收起会话列表',
         onclick: () => { state.sidebarOpen = !state.sidebarOpen; render(); },
       }),
-      el('strong', { text: sess.title, style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }),
+      el('strong', { text: sess.title + (sess.pinned ? ' · 固定快照' : ' · 跟随共享'), style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }),
     ];
     if (sess.parent_session_id) {
       headerTitleChildren.push(el('button', {
@@ -532,7 +534,7 @@ function renderRP() {
       body.appendChild(card);
     }
 
-    const sessChars = (sess.character_ids || []).map((cid) => state.characters.find((c) => c.id === cid)).filter(Boolean);
+    const sessChars = sess.pinned ? sess.fixed_characters : (sess.character_ids || []).map((cid) => state.characters.find((c) => c.id === cid)).filter(Boolean);
     let speakerSelect = null;
     if (sessChars.length > 1) {
       speakerSelect = el('select', { style: 'width:130px;flex:0 0 130px;' },
@@ -600,12 +602,17 @@ function openCreateRPSessionModal() {
   }
   const titleIn = el('input', { value: `与 ${state.characters[0].name} 的故事` });
   const personaIn = el('input', { value: state.settings?.default_persona || '旅行者' });
+  const pinned = el('input', { type: 'checkbox' });
+  pinned.checked = true;
+  const includeWorld = el('input', { type: 'checkbox' });
   const checks = state.characters.map((c, i) => {
     const cb = el('input', { type: 'checkbox', value: c.id });
     if (i === 0) cb.checked = true;
     return { cb, node: el('label', { class: 'check-item' }, [cb, el('span', { text: c.name })]) };
   });
   openModal('新建角色扮演会话（支持多角色群聊）', [
+    el('label', { class: 'check-item' }, [pinned, '固定角色与所选世界观快照（取消则跟随共享更新）']),
+    el('label', { class: 'check-item' }, [includeWorld, '同时使用首位角色关联的世界观和世界书']),
     el('div', { class: 'field' }, [el('label', { text: '会话标题' }), titleIn]),
     el('div', { class: 'field' }, [el('label', { text: '你的扮演身份 (Persona)' }), personaIn]),
     el('div', { class: 'field' }, [el('label', { text: '选择参与角色（可多选）' }), ...checks.map((x) => x.node)]),
@@ -618,7 +625,7 @@ function openCreateRPSessionModal() {
       body: JSON.stringify({
         title: titleIn.value.trim() || '新会话',
         persona_name: personaIn.value.trim() || '旅行者',
-        world_id: firstChar?.world_id || '',
+        pinned: pinned.checked, world_id: includeWorld.checked ? firstChar?.world_id || '' : '',
         character_ids: chosen,
       }),
     });
@@ -865,6 +872,7 @@ async function regenerateTurn(sessionId, turnId) {
 }
 
 // --- Novel Studio View ---
+const studio = workbench({ state, el, render, setStatus, countWords, speakText, addChapter: openAddChapterModal });
 function renderNovel() {
   const showSidebar = state.sidebarOpen || !state.activeNovel;
   const sidebarBackdrop = el('div', {
@@ -874,12 +882,12 @@ function renderNovel() {
   const sidebar = el('aside', { class: `sidebar ${showSidebar ? '' : 'collapsed'}` }, [
     el('div', { class: 'sidebar-header' }, [
       el('strong', { text: '小说作品' }),
-      el('button', { class: 'btn btn-primary btn-sm', text: '+ 新建', onclick: openCreateNovelModal }),
+      el('button', { class: 'btn btn-primary btn-sm', text: '+ 新建', onclick: studio.safe(async () => { await studio.flush(); openCreateNovelModal(); }) }),
     ]),
     el('div', { class: 'sidebar-list' }, state.novels.map((n) =>
       el('div', {
         class: `list-item ${state.activeNovel?.project?.id === n.id ? 'active' : ''}`,
-        onclick: () => { state.sidebarOpen = false; loadNovel(n.id); },
+        onclick: studio.safe(() => studio.load(n.id)),
       }, [
         el('div', {}, [
           el('div', { class: 'list-item-title', text: n.title }),
@@ -893,132 +901,7 @@ function renderNovel() {
   if (!state.activeNovel) {
     main.appendChild(el('div', { class: 'empty-hint', text: '请选择或新建一部小说作品。' }));
   } else {
-    const proj = state.activeNovel.project;
-    const chapters = state.activeNovel.chapters || [];
-    const activeCh = chapters.find((c) => c.id === state.activeChapterId) || chapters[0] || null;
-    const totalWords = chapters.reduce((acc, c) => acc + countWords(c.content_md), 0);
-
-    const header = el('div', { class: 'pane-header' }, [
-      el('div', { style: 'display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;' }, [
-        el('button', {
-          class: 'btn btn-sm', text: '☰', title: '展开/收起作品列表',
-          onclick: () => { state.sidebarOpen = !state.sidebarOpen; render(); },
-        }),
-        el('strong', { text: `《${proj.title}》`, style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }),
-        el('span', { class: 'brand-sub', text: `  (全书 ${totalWords} 字 · ${chapters.length} 章)` }),
-      ]),
-      el('div', { class: 'btn-group' }, [
-        el('button', { class: 'btn btn-sm', text: '+ 新增章节', onclick: () => openAddChapterModal(proj.id, chapters.length + 1) }),
-        el('button', { class: 'btn btn-sm', text: '✨ 生成总纲', onclick: () => genOutline(proj.id) }),
-        el('button', { class: 'btn btn-sm', text: '📑 拆解章节', onclick: () => splitOutline(proj.id) }),
-        el('a', { class: 'btn btn-sm', href: apiUrl(`/novels/${proj.id}/export`), download: `${proj.title}.md`, text: '⬇ 导出 MD', style: 'text-decoration:none;' }),
-      ]),
-    ]);
-
-    const body = el('div', { class: 'pane-body' });
-    const outlineArea = el('textarea', { rows: 4, placeholder: '作品总纲 (Markdown)...' });
-    outlineArea.value = proj.outline_md || '';
-    body.appendChild(el('div', { class: 'card-box' }, [
-      el('label', { text: '作品总纲' }),
-      outlineArea,
-      el('div', { class: 'btn-group', style: 'margin-top:8px;' }, [
-        el('button', {
-          class: 'btn btn-sm', text: '💾 保存总纲',
-          onclick: async () => {
-            proj.outline_md = outlineArea.value;
-            await apiJSON(`/novels/${proj.id}`, { method: 'PUT', body: JSON.stringify(proj) });
-            setStatus('总纲已保存');
-          },
-        }),
-      ]),
-    ]));
-
-    if (activeCh) {
-      const chSelect = el('select', { onchange: (e) => { state.activeChapterId = e.target.value; state.rewriteUndo = ''; render(); } },
-        chapters.map((c) => {
-          const opt = el('option', { value: c.id, text: `第 ${c.chapter_no} 章：${c.title} (${countWords(c.content_md)}字)` });
-          if (c.id === activeCh.id) opt.selected = true;
-          return opt;
-        })
-      );
-      const wordsSelect = el('select', { style: 'width:auto;', onchange: (e) => { state.novelWords = parseInt(e.target.value, 10) || 2000; } }, [
-        el('option', { value: '1000', text: '目标 ~1000字' }),
-        el('option', { value: '2000', text: '目标 ~2000字' }),
-        el('option', { value: '3000', text: '目标 ~3000字+' }),
-      ]);
-      wordsSelect.value = String(state.novelWords);
-
-      const beatInput = el('textarea', { rows: 2, placeholder: '本章细纲/节拍...' });
-      beatInput.value = activeCh.beat_sheet || '';
-      const wordLabel = el('label', { text: `章节正文（当前 ${countWords(activeCh.content_md)} 字 · 选中片段可改写）` });
-      const contentInput = el('textarea', { rows: 14, placeholder: '章节正文...' });
-      contentInput.value = activeCh.content_md || '';
-      contentInput.addEventListener('input', () => {
-        wordLabel.textContent = `章节正文（当前 ${countWords(contentInput.value)} 字 · 选中片段可改写）`;
-      });
-      const sumInput = el('textarea', { rows: 2, placeholder: '本章剧情摘要（供后续章节作为前情提要）...' });
-      sumInput.value = activeCh.summary || '';
-
-      const autoSumCb = el('input', { type: 'checkbox' });
-      autoSumCb.checked = state.autoSummarize;
-      autoSumCb.onchange = () => { state.autoSummarize = autoSumCb.checked; };
-
-      const btnGroup = el('div', { class: 'btn-group' }, [
-        wordsSelect,
-        el('button', {
-          class: 'btn btn-primary btn-sm', text: '✨ 生成本章',
-          onclick: () => streamChapter(proj.id, activeCh.id, 'generate', contentInput, sumInput),
-        }),
-        el('button', {
-          class: 'btn btn-sm', text: '➕ 续写',
-          onclick: () => streamChapter(proj.id, activeCh.id, 'continue', contentInput, sumInput),
-        }),
-        el('button', {
-          class: 'btn btn-sm', text: '🪄 改写选中',
-          onclick: () => openRewriteModal(proj.id, activeCh.id, contentInput),
-        }),
-        state.rewriteUndo ? el('button', {
-          class: 'btn btn-sm', text: '↩ 撤销改写',
-          onclick: () => { contentInput.value = state.rewriteUndo; state.rewriteUndo = ''; render(); setStatus('已撤销改写'); },
-        }) : null,
-        el('button', {
-          class: 'btn btn-sm', text: '📝 提取摘要',
-          onclick: async () => {
-            setStatus('正在提取本章摘要...');
-            try {
-              const updated = await apiJSON(`/novels/${proj.id}/chapters/${activeCh.id}/summarize`, { method: 'POST' });
-              sumInput.value = updated.summary || '';
-              setStatus('本章摘要已提取并保存');
-            } catch (err) { setStatus(friendlyError(err.message)); }
-          },
-        }),
-        el('button', {
-          class: 'btn btn-sm', text: '🔊 朗读',
-          onclick: () => speakText(contentInput.value),
-        }),
-        el('button', {
-          class: 'btn btn-sm', text: '💾 保存章节',
-          onclick: async () => {
-            activeCh.beat_sheet = beatInput.value;
-            activeCh.content_md = contentInput.value;
-            activeCh.summary = sumInput.value;
-            await apiJSON(`/novels/${proj.id}/chapters/${activeCh.id}`, { method: 'PUT', body: JSON.stringify(activeCh) });
-            await loadNovel(proj.id);
-            setStatus('章节已保存');
-          },
-        }),
-      ]);
-
-      body.appendChild(el('div', { class: 'card-box' }, [
-        el('div', { class: 'field' }, [el('label', { text: '切换章节' }), chSelect]),
-        el('div', { class: 'field' }, [el('label', { text: '本章细纲' }), beatInput]),
-        el('div', { class: 'field' }, [wordLabel, contentInput]),
-        el('div', { class: 'field' }, [el('label', { text: '本章摘要' }), sumInput]),
-        el('label', { class: 'check-item', style: 'margin-bottom:10px;' }, [autoSumCb, el('span', { text: '生成正文后自动提取本章摘要' })]),
-        btnGroup,
-      ]));
-    }
-    main.append(header, body);
+    studio.pane(main);
   }
   $workspace.append(sidebarBackdrop, sidebar, main);
 }
@@ -1038,11 +921,11 @@ function openCreateNovelModal() {
       method: 'POST',
       body: JSON.stringify({
         title, premise: premiseIn.value.trim(), style_guide: styleIn.value.trim(),
-        world_id: state.worlds[0]?.id || '', character_ids: state.characters.slice(0, 4).map((c) => c.id),
+        world_id: '', character_ids: [],
       }),
     });
     await refreshAll();
-    await loadNovel(proj.id);
+    await studio.load(proj.id);
   }, '创建作品');
 }
 
@@ -1056,93 +939,26 @@ function openAddChapterModal(projectId, no) {
     const ch = await apiJSON(`/novels/${projectId}/chapters`, {
       method: 'POST', body: JSON.stringify({ chapter_no: no, title: titleIn.value.trim() || `第${no}章`, beat_sheet: beatIn.value.trim() }),
     });
-    await loadNovel(projectId);
-    state.activeChapterId = ch.id;
-    render();
+    await studio.load(projectId, ch.id);
   }, '创建章节');
 }
 
-async function loadNovel(id) {
-  state.sidebarOpen = false;
-  state.activeNovel = await apiJSON(`/novels/${id}`);
-  if (!state.activeChapterId || !state.activeNovel.chapters?.some((c) => c.id === state.activeChapterId)) {
-    state.activeChapterId = state.activeNovel.chapters?.[0]?.id || null;
-  }
-  render();
-}
-
-async function genOutline(projectId) {
-  setStatus('正在流式生成总纲...');
-  try {
-    await apiStreamSSE(`/novels/${projectId}/outline/generate`, {}, {});
-    setStatus('总纲生成完成');
-  } catch (err) { setStatus(friendlyError(err.message)); }
-  await loadNovel(projectId);
-}
-
-async function splitOutline(projectId) {
-  setStatus('正在从总纲拆解章节...');
-  try {
-    const res = await apiJSON(`/novels/${projectId}/outline/split`, { method: 'POST' });
-    setStatus(`成功拆解并创建 ${res.chapters?.length || 0} 个章节`);
-    await loadNovel(projectId);
-  } catch (err) { setStatus(friendlyError(err.message)); }
-}
-
-async function streamChapter(projectId, chId, mode, textarea, sumInput) {
-  setStatus(mode === 'continue' ? '正在续写...' : `正在生成章节正文（目标 ~${state.novelWords}字）...`);
-  if (mode === 'generate') textarea.value = '';
-  else if (textarea.value) textarea.value += '\n\n';
-  const scroller = attachSmartScroll(textarea);
-  try {
-    await apiStreamSSE(`/novels/${projectId}/chapters/${chId}/generate`, { mode, target_words: state.novelWords }, {
-      onDelta: (t) => { textarea.value += t; scroller.follow(); },
-    });
-    scroller.detach();
-    setStatus('章节生成完成');
-    if (state.autoSummarize) {
-      setStatus('正在自动提取本章摘要...');
-      try {
-        const updated = await apiJSON(`/novels/${projectId}/chapters/${chId}/summarize`, { method: 'POST' });
-        if (sumInput) sumInput.value = updated.summary || '';
-        setStatus('章节与摘要均已完成');
-      } catch { /* ignore summary error */ }
-    }
-  } catch (err) { setStatus(friendlyError(err.message)); }
-  await loadNovel(projectId);
-}
-
-function openRewriteModal(projectId, chId, textarea) {
-  const start = textarea.selectionStart;
-  const end = textarea.selectionEnd;
-  const selected = textarea.value.slice(start, end);
-  if (!selected.trim()) { alert('请先在正文框中选中一段文本。'); return; }
-  const actionSel = el('select', {}, [
-    el('option', { value: '扩写', text: '扩写（增加环境/心理/动作细节）' }),
-    el('option', { value: '润色', text: '润色（提升文笔与节奏）' }),
-    el('option', { value: '改写风格', text: '改写风格' }),
-  ]);
-  const instIn = el('input', { placeholder: '可选补充指令，如：更紧张悬疑、增加对话...' });
-  openModal('划词改写选中片段', [
-    el('div', { class: 'field' }, [el('label', { text: '操作类型' }), actionSel]),
-    el('div', { class: 'field' }, [el('label', { text: '补充指令' }), instIn]),
-  ], async () => {
-    state.rewriteUndo = textarea.value;
-    setStatus(`正在${actionSel.value}...`);
-    let replaced = '';
-    try {
-      await apiStreamSSE(`/novels/${projectId}/chapters/${chId}/rewrite`, {
-        selected_text: selected, action: actionSel.value, instruction: instIn.value.trim(),
-      }, { onDelta: (t) => { replaced += t; } });
-      if (replaced) {
-        textarea.value = textarea.value.slice(0, start) + replaced + textarea.value.slice(end);
-        setStatus('改写完成（可撤销或保存章节）');
-      }
-    } catch (err) { setStatus(friendlyError(err.message)); }
-  }, '开始改写');
-}
-
 // --- Story Bible View ---
+async function confirmShared(path, action) {
+  const { books, sessions } = await apiJSON(path + '/usage');
+  return (!books && !sessions && action !== '删除') ||
+    confirm(action + '共享资料？当前有 ' + books + ' 部小说和 ' + sessions + ' 个 RP 会话跟随，固定快照不受影响。');
+}
+
+async function deleteShared(path) {
+  try {
+    if (!await confirmShared(path, '删除')) return;
+    await apiJSON(path, { method: 'DELETE' });
+    await refreshAll();
+    render();
+  } catch (error) { alert(error.message); }
+}
+
 function renderBible() {
   const main = el('section', { class: 'main-pane' }, [
     el('div', { class: 'pane-header' }, [
@@ -1174,7 +990,7 @@ function renderBible() {
                   el('a', { class: 'btn btn-sm', href: apiUrl(`/characters/${c.id}/export-v2`), download: `${c.name}.v2.json`, text: '导出 V2', style: 'text-decoration:none;' }),
                   el('button', {
                     class: 'btn btn-danger btn-sm', text: '删除',
-                    onclick: async () => { await apiJSON(`/characters/${c.id}`, { method: 'DELETE' }); await refreshAll(); render(); },
+                    onclick: () => deleteShared(`/characters/${c.id}`),
                   }),
                 ]),
               ]))
@@ -1196,7 +1012,7 @@ function renderBible() {
                     el('button', { class: 'btn btn-sm', text: '+ 词条', onclick: () => openLorebookModal(w, -1) }),
                     el('button', {
                       class: 'btn btn-danger btn-sm', text: '删除',
-                      onclick: async () => { await apiJSON(`/worlds/${w.id}`, { method: 'DELETE' }); await refreshAll(); render(); },
+                      onclick: () => deleteShared(`/worlds/${w.id}`),
                     }),
                   ]),
                 ]),
@@ -1210,17 +1026,23 @@ function renderBible() {
                     el('button', {
                       class: 'btn btn-sm', text: lb.enabled ? '停用' : '启用',
                       onclick: async () => {
-                        w.lorebook[idx].enabled = !w.lorebook[idx].enabled;
-                        await apiJSON(`/worlds/${w.id}`, { method: 'PUT', body: JSON.stringify(w) });
-                        await refreshAll(); render();
+                        try {
+                          if (!await confirmShared(`/worlds/${w.id}`, '修改世界书')) return;
+                          const lorebook = w.lorebook.map((entry, i) => i === idx ? { ...entry, enabled: !entry.enabled } : entry);
+                          await apiJSON(`/worlds/${w.id}`, { method: 'PUT', body: JSON.stringify({ ...w, lorebook }) });
+                          await refreshAll(); render();
+                        } catch (error) { alert(error.message); }
                       },
                     }),
                     el('button', {
                       class: 'btn btn-danger btn-sm', text: '删',
                       onclick: async () => {
-                        w.lorebook.splice(idx, 1);
-                        await apiJSON(`/worlds/${w.id}`, { method: 'PUT', body: JSON.stringify(w) });
-                        await refreshAll(); render();
+                        try {
+                          if (!await confirmShared(`/worlds/${w.id}`, '修改世界书')) return;
+                          const lorebook = w.lorebook.filter((_, i) => i !== idx);
+                          await apiJSON(`/worlds/${w.id}`, { method: 'PUT', body: JSON.stringify({ ...w, lorebook }) });
+                          await refreshAll(); render();
+                        } catch (error) { alert(error.message); }
                       },
                     }),
                   ]),
@@ -1261,6 +1083,7 @@ function openEnrichCharacterModal(c) {
     ]),
     feedback,
   ], async () => {
+    if (!await confirmShared(`/characters/${c.id}`, 'AI 补全')) return false;
     const presets = boxes.filter((b) => b.cb.checked).map((b) => b.cb.value);
     feedback.style.display = 'block';
     feedback.className = '';
@@ -1396,6 +1219,7 @@ function openCharModal(existing) {
       system_prompt: sysIn.value,
       world_id: c.world_id || state.worlds[0]?.id || '',
     };
+    if (existing && !await confirmShared(`/characters/${c.id}`, '修改')) return false;
     if (existing) await apiJSON(`/characters/${c.id}`, { method: 'PUT', body: JSON.stringify(payload) });
     else await apiJSON('/characters', { method: 'POST', body: JSON.stringify(payload) });
     await refreshAll();
@@ -1418,6 +1242,7 @@ function openWorldModal(existing) {
     const name = nameIn.value.trim();
     if (!name) { alert('世界观名称不能为空'); return false; }
     const payload = { ...w, name, genre: genreIn.value.trim(), global_rules: rulesIn.value, lorebook: w.lorebook || [] };
+    if (existing && !await confirmShared(`/worlds/${w.id}`, '修改')) return false;
     if (existing) await apiJSON(`/worlds/${w.id}`, { method: 'PUT', body: JSON.stringify(payload) });
     else await apiJSON('/worlds', { method: 'POST', body: JSON.stringify(payload) });
     await refreshAll();
@@ -1446,6 +1271,7 @@ function openLorebookModal(world, idx) {
     const next = [...(world.lorebook || [])];
     if (idx >= 0) next[idx] = entry;
     else next.push(entry);
+    if (!await confirmShared(`/worlds/${world.id}`, '修改世界书')) return false;
     await apiJSON(`/worlds/${world.id}`, { method: 'PUT', body: JSON.stringify({ ...world, lorebook: next }) });
     await refreshAll();
     render();
@@ -1889,10 +1715,11 @@ function renderSettings() {
 }
 
 document.querySelectorAll('#main-tabs .tab').forEach((btn) => {
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', studio.safe(async () => {
+    if (state.tab === 'novel') await studio.flush();
     state.tab = btn.dataset.tab;
     render();
-  });
+  }));
 });
 
 (async function init() {

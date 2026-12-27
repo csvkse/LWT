@@ -52,6 +52,8 @@ func DefaultSettings() Settings {
 
 // WorldBible groups shared world rules and lorebook entries.
 type WorldBible struct {
+	Revision    int64           `json:"revision"`
+	Archived    bool            `json:"archived,omitempty"`
 	ID          string          `json:"id"`
 	Name        string          `json:"name"`
 	Genre       string          `json:"genre"`
@@ -73,6 +75,8 @@ type LorebookEntry struct {
 
 // CharacterCard is compatible with SillyTavern Character Card V2 fields.
 type CharacterCard struct {
+	Revision     int64     `json:"revision"`
+	Archived     bool      `json:"archived,omitempty"`
 	ID           string    `json:"id"`
 	WorldID      string    `json:"world_id,omitempty"`
 	Name         string    `json:"name"`
@@ -111,27 +115,35 @@ type SillyTavernCardV2Data struct {
 
 // RPSession represents a single-character or group-chat roleplay session.
 type RPSession struct {
-	ID                 string    `json:"id"`
-	Title              string    `json:"title"`
-	WorldID            string    `json:"world_id,omitempty"`
-	CharacterIDs       []string  `json:"character_ids"`
-	PersonaName        string    `json:"persona_name"`
-	PersonaDesc        string    `json:"persona_desc,omitempty"`
-	AuthorNote         string    `json:"author_note,omitempty"`
-	RollingSummary     string    `json:"rolling_summary,omitempty"`
-	SummaryUptoTurn    int       `json:"summary_upto_turn"`
-	TurnCount          int       `json:"turn_count"`
-	RPLength           string    `json:"rp_length,omitempty"`
-	RPStyle            string    `json:"rp_style,omitempty"`
-	RPModel            string    `json:"rp_model,omitempty"`
-	ShowStatusPanel    bool      `json:"show_status_panel,omitempty"`
-	ParentSessionID    string    `json:"parent_session_id,omitempty"`
-	BranchedFromTurnID string    `json:"branched_from_turn_id,omitempty"`
-	NarrativeState     string    `json:"narrative_state,omitempty"`
-	StateTurns         int       `json:"state_turns,omitempty"`
-	ActiveStrategies   []string  `json:"active_strategies,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	Revision           int64           `json:"revision"`
+	Pinned             bool            `json:"pinned,omitempty"`
+	FixedCharacters    []CharacterCard `json:"fixed_characters,omitempty"`
+	FixedWorld         *WorldBible     `json:"fixed_world,omitempty"`
+	SourceNovelID      string          `json:"source_novel_id,omitempty"`
+	SourceChapterID    string          `json:"source_chapter_id,omitempty"`
+	SourceChapterNo    int             `json:"source_chapter_no,omitempty"`
+	IdempotencyKey     string          `json:"idempotency_key,omitempty"`
+	ID                 string          `json:"id"`
+	Title              string          `json:"title"`
+	WorldID            string          `json:"world_id,omitempty"`
+	CharacterIDs       []string        `json:"character_ids"`
+	PersonaName        string          `json:"persona_name"`
+	PersonaDesc        string          `json:"persona_desc,omitempty"`
+	AuthorNote         string          `json:"author_note,omitempty"`
+	RollingSummary     string          `json:"rolling_summary,omitempty"`
+	SummaryUptoTurn    int             `json:"summary_upto_turn"`
+	TurnCount          int             `json:"turn_count"`
+	RPLength           string          `json:"rp_length,omitempty"`
+	RPStyle            string          `json:"rp_style,omitempty"`
+	RPModel            string          `json:"rp_model,omitempty"`
+	ShowStatusPanel    bool            `json:"show_status_panel,omitempty"`
+	ParentSessionID    string          `json:"parent_session_id,omitempty"`
+	BranchedFromTurnID string          `json:"branched_from_turn_id,omitempty"`
+	NarrativeState     string          `json:"narrative_state,omitempty"`
+	StateTurns         int             `json:"state_turns,omitempty"`
+	ActiveStrategies   []string        `json:"active_strategies,omitempty"`
+	CreatedAt          time.Time       `json:"created_at"`
+	UpdatedAt          time.Time       `json:"updated_at"`
 }
 
 // RPTurn is one conversation turn supporting multiple swipe candidates.
@@ -185,8 +197,38 @@ type RPSessionDetail struct {
 	Turns   []RPTurn  `json:"turns"`
 }
 
+// NovelPerson deliberately excludes RP instructions, dialogue and creator notes.
+type NovelPerson struct {
+	ID             string            `json:"id"`
+	Mode           string            `json:"mode,omitempty"` // "local" | "pinned" | "linked"
+	SourceID       string            `json:"source_id,omitempty"`
+	SourceRevision int64             `json:"source_revision,omitempty"`
+	Name           string            `json:"name"`
+	Description    string            `json:"description"`
+	Personality    string            `json:"personality"`
+	Overrides      map[string]string `json:"overrides,omitempty"`
+}
+
+// EffectiveMode returns the normalized binding mode for a NovelPerson.
+func (p NovelPerson) EffectiveMode() string {
+	if p.Mode != "" {
+		return p.Mode
+	}
+	if p.SourceID != "" {
+		return "pinned"
+	}
+	return "local"
+}
+
 // NovelProject represents a structured novel workspace.
 type NovelProject struct {
+	Cast            []NovelPerson `json:"cast,omitempty"`
+	FixedWorld      *WorldBible   `json:"fixed_world,omitempty"`
+	Revision        int64         `json:"revision"`
+	Bible           string        `json:"bible,omitempty"`
+	ImportedKeys    []string      `json:"imported_keys,omitempty"`
+	LegacyConfirmed bool          `json:"legacy_confirmed,omitempty"`
+
 	ID           string    `json:"id"`
 	WorldID      string    `json:"world_id,omitempty"`
 	CharacterIDs []string  `json:"character_ids,omitempty"`
@@ -201,6 +243,9 @@ type NovelProject struct {
 
 // NovelChapter represents one chapter within a NovelProject.
 type NovelChapter struct {
+	SummaryStale bool  `json:"summary_stale,omitempty"`
+	Revision     int64 `json:"revision"`
+
 	ID        string    `json:"id"`
 	ProjectID string    `json:"project_id"`
 	ChapterNo int       `json:"chapter_no"`

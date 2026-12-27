@@ -53,6 +53,7 @@ type Message struct {
 
 // RequestOptions configures one completion call.
 type RequestOptions struct {
+	RequireComplete   bool // Novel updates cannot accept truncated streams.
 	BaseURL           string
 	APIKey            string
 	Model             string
@@ -311,6 +312,7 @@ func (c *Client) StreamChat(ctx context.Context, opts RequestOptions, onDelta fu
 
 	var full strings.Builder
 	var finishReason string
+	complete := false
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 	for sc.Scan() {
@@ -323,10 +325,14 @@ func (c *Client) StreamChat(ctx context.Context, opts RequestOptions, onDelta fu
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
+			complete = true
 			break
 		}
 		var chunk streamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			if opts.RequireComplete {
+				return full.String(), errors.New("模型流格式错误，已停止生成")
+			}
 			continue
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
@@ -355,6 +361,21 @@ func (c *Client) StreamChat(ctx context.Context, opts RequestOptions, onDelta fu
 			return "", ErrContentFiltered
 		}
 		return "", ErrEmptyResponse
+	}
+	if !opts.RequireComplete {
+		return full.String(), nil
+	}
+	if ctx.Err() != nil {
+		return full.String(), ctx.Err()
+	}
+	if finishReason == "length" {
+		return full.String(), errors.New("生成达到模型输出上限，请缩短目标篇幅或分批生成")
+	}
+	if !complete && finishReason == "" {
+		return full.String(), io.ErrUnexpectedEOF
+	}
+	if finishReason == "content_filter" {
+		return full.String(), ErrContentFiltered
 	}
 	return full.String(), nil
 }
