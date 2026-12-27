@@ -84,6 +84,33 @@ func (p *Proxy) acquire(max int) bool {
 	return true
 }
 
+// acquireWithWait attempts to acquire a concurrency slot, waiting briefly up to maxWait
+// when saturated so bursty multi-agent requests smooth out instead of hard-failing with 429.
+func (p *Proxy) acquireWithWait(ctx context.Context, max int, maxWait time.Duration) bool {
+	if p.acquire(max) {
+		return true
+	}
+	if maxWait <= 0 {
+		return false
+	}
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-ticker.C:
+			if p.acquire(max) {
+				return true
+			}
+		}
+	}
+}
+
 func (p *Proxy) release() {
 	p.concMu.Lock()
 	p.active--
@@ -149,6 +176,12 @@ func (p *Proxy) writeError(w http.ResponseWriter, ls *logState, ge *protocol.Gat
 	if ls.entry.ErrorCode == "" {
 		ls.entry.ErrorCode = ge.Code
 	}
+	w.Header().Set("X-Gateway-Error-Category", ge.Code)
+	if isRetryableStatus(ge.Status) {
+		w.Header().Set("X-Gateway-Retryable", "true")
+	} else {
+		w.Header().Set("X-Gateway-Retryable", "false")
+	}
 	body := protocol.ErrorBody(ls.proto, ge)
 	p.writeJSON(w, ls, ge.Status, body)
 }
@@ -204,7 +237,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.writeError(w, ls, protocol.NewError(http.StatusTooManyRequests, "rate_limited", "client rate limit exceeded"))
 		return
 	}
-	if !p.acquire(snap.Settings.MaxConcurrency) {
+	if !p.acquireWithWait(r.Context(), snap.Settings.MaxConcurrency, 2*time.Second) {
 		w.Header().Set("Retry-After", "1")
 		p.writeError(w, ls, protocol.NewError(http.StatusTooManyRequests, "rate_limited", "gateway concurrency limit reached"))
 		return

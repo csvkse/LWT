@@ -34,12 +34,30 @@ type Event struct {
 }
 
 type channelState struct {
-	state       State
-	failures    int
-	authFailures int
-	openedUntil time.Time
-	probeInFlight bool
-	lastError   string
+	state            State
+	failures         int
+	authFailures     int
+	consecutiveOpens int
+	openedUntil      time.Time
+	probeInFlight    bool
+	lastError        string
+}
+
+const maxExponentialCooldown = 5 * time.Minute
+
+func (b *Breaker) nextCooldownLocked(st *channelState, retryAfter time.Duration) time.Duration {
+	if retryAfter > 0 {
+		return retryAfter
+	}
+	shift := st.consecutiveOpens
+	if shift > 4 {
+		shift = 4
+	}
+	d := b.cooldown << uint(shift)
+	if d > maxExponentialCooldown {
+		return maxExponentialCooldown
+	}
+	return d
 }
 
 // Breaker is an in-memory circuit breaker per upstream channel.
@@ -138,6 +156,7 @@ func (b *Breaker) Record(id string, outcome Outcome, reason string, retryAfter t
 	case OutcomeSuccess:
 		st.failures = 0
 		st.authFailures = 0
+		st.consecutiveOpens = 0
 		st.probeInFlight = false
 		st.lastError = ""
 		if st.state != StateClosed {
@@ -153,7 +172,8 @@ func (b *Breaker) Record(id string, outcome Outcome, reason string, retryAfter t
 		st.lastError = reason
 		if st.state == StateHalfOpen {
 			st.probeInFlight = false
-			st.openedUntil = b.now().Add(b.cooldown)
+			st.consecutiveOpens++
+			st.openedUntil = b.now().Add(b.nextCooldownLocked(st, retryAfter))
 			b.transitionLocked(id, st, StateOpen, reason)
 			return
 		}
