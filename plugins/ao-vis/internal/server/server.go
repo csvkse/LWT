@@ -125,17 +125,30 @@ func ResolvePaths(getenv func(string) string) Paths {
 	}
 	agentctl := getenv("AO_AGENTCTL")
 	if agentctl == "" {
-		candidates := []string{
-			filepath.Join(skillsHome, "scripts", "agentctl.py"),
-			"/data/lwt/.agents/skills/agent-orchestration/scripts/agentctl.py",
-			filepath.Join(home, ".gemini", "skills", "agent-orchestration", "scripts", "agentctl.py"),
-			filepath.Join(home, ".agents", "skills", "agent-orchestration", "scripts", "agentctl.py"),
-			"/app/data/plugins_data/volumes/paseo/home/.gemini/skills/agent-orchestration/scripts/agentctl.py",
-			filepath.Join(skillsHome, "agentctl.py"),
-			filepath.Join(skillsHome, "bin", "agentctl.py"),
+		root := strings.TrimSpace(getenv("LWT_VOLUMES_ROOT"))
+		paseo := strings.TrimSpace(getenv("LWT_VOLUME_PASEO"))
+		explicitRoot := root != "" || paseo != ""
+		candidates := []string{filepath.Join(skillsHome, "scripts", "agentctl.py")}
+		if !explicitRoot {
+			root = "/app/data/plugins_data/volumes/"
+			candidates = append(candidates,
+				"/data/lwt/.agents/skills/agent-orchestration/scripts/agentctl.py",
+				filepath.Join(home, ".gemini", "skills", "agent-orchestration", "scripts", "agentctl.py"),
+				filepath.Join(home, ".agents", "skills", "agent-orchestration", "scripts", "agentctl.py"))
 		}
-		if matches, err := filepath.Glob("/app/data/plugins_data/volumes/*/home/.gemini/skills/agent-orchestration/scripts/agentctl.py"); err == nil {
-			candidates = append(candidates, matches...)
+		const script = "home/.gemini/skills/agent-orchestration/scripts/agentctl.py"
+		if paseo == "" {
+			paseo = filepath.Join(root, "paseo")
+		}
+		candidates = append(candidates, filepath.Join(paseo, script),
+			filepath.Join(skillsHome, "agentctl.py"), filepath.Join(skillsHome, "bin", "agentctl.py"))
+		if root != "" {
+			entries, _ := os.ReadDir(root)
+			for _, entry := range entries {
+				if entry.IsDir() && entry.Name() != "paseo" {
+					candidates = append(candidates, filepath.Join(root, entry.Name(), script))
+				}
+			}
 		}
 		for _, c := range candidates {
 			if st, err := os.Stat(c); err == nil && !st.IsDir() {

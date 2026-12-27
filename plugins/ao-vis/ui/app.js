@@ -12,6 +12,22 @@ const PLUGIN_BASE = (() => {
 })();
 const API = `${PLUGIN_BASE}/api/ao`;
 const VIEWS = ['health', 'profiles', 'books', 'prompts', 'tools', 'credentials'];
+const LAST_VIEW_KEY = 'ao-vis:last-view';
+
+function getSavedView() {
+  try {
+    const v = window.localStorage.getItem(LAST_VIEW_KEY);
+    if (v && VIEWS.includes(v)) return v;
+  } catch { /* ignore storage errors */ }
+  return 'health';
+}
+
+function saveView(name) {
+  if (!VIEWS.includes(name)) return;
+  try {
+    window.localStorage.setItem(LAST_VIEW_KEY, name);
+  } catch { /* ignore storage errors */ }
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -64,8 +80,8 @@ async function copyText(text, label = '内容') {
   }
 }
 
-/** 通用树状目录渲染器（按 `/` 分组，支持折叠/展开与实时过滤）。 */
-function renderTree(box, items, { activeId, collapsed, query, onSelect, emptyText }) {
+/** 通用树状目录渲染器（按 `/` 分组，支持折叠/展开、实时过滤与外层快捷复制）。 */
+function renderTree(box, items, { activeId, collapsed, query, onSelect, quickCopy = [], emptyText }) {
   const kw = (query || '').trim().toLowerCase();
   const filtered = kw
     ? items.filter((it) => it.id.toLowerCase().includes(kw) || (it.meta || '').toLowerCase().includes(kw))
@@ -96,13 +112,18 @@ function renderTree(box, items, { activeId, collapsed, query, onSelect, emptyTex
       </button>
       <div class="tree-children">
         ${children.map((c) => `
-          <button class="tree-leaf${c.id === activeId ? ' active' : ''}" data-item-id="${esc(c.id)}" data-item-scope="${esc(c.scope || '')}" title="${esc(c.id)}" type="button">
-            <span class="tree-leaf-name">${esc(c.leaf)}</span>
-            <span class="tree-leaf-meta">
-              ${c.scope ? `<span class="scope-tag">${esc(c.scope)}</span>` : ''}
-              <span>${esc(c.meta || '')}</span>
-            </span>
-          </button>`).join('')}
+          <div class="tree-leaf${c.id === activeId ? ' active' : ''}" data-item-id="${esc(c.id)}" data-item-scope="${esc(c.scope || '')}">
+            <button class="tree-leaf-main" title="${esc(c.id)}" type="button">
+              <span class="tree-leaf-name">${esc(c.leaf)}</span>
+              <span class="tree-leaf-meta">
+                ${c.scope ? `<span class="scope-tag">${esc(c.scope)}</span>` : ''}
+                <span>${esc(c.meta || '')}</span>
+              </span>
+            </button>
+            ${quickCopy.length ? `<div class="tree-leaf-actions">${quickCopy.map((q, idx) => `
+              <button class="btn btn-xs btn-copy tree-copy-btn" type="button" data-copy-idx="${idx}" title="${esc(q.title || q.label)}" aria-label="${esc(q.title || q.label)}">${esc(q.label)}</button>`).join('')}
+            </div>` : ''}
+          </div>`).join('')}
       </div>
     </div>`;
   }).join('');
@@ -116,7 +137,19 @@ function renderTree(box, items, { activeId, collapsed, query, onSelect, emptyTex
     });
   }
   for (const leaf of box.querySelectorAll('.tree-leaf')) {
-    leaf.addEventListener('click', () => onSelect(leaf.dataset.itemId, leaf.dataset.itemScope));
+    const id = leaf.dataset.itemId;
+    const scope = leaf.dataset.itemScope;
+    const mainBtn = leaf.querySelector('.tree-leaf-main');
+    if (mainBtn) {
+      mainBtn.addEventListener('click', () => onSelect(id, scope));
+    }
+    for (const copyBtn of leaf.querySelectorAll('.tree-copy-btn')) {
+      copyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const cfg = quickCopy[Number(copyBtn.dataset.copyIdx)];
+        if (cfg) copyText(cfg.getText(id, scope), cfg.toastLabel || cfg.label);
+      });
+    }
   }
 }
 
@@ -282,6 +315,8 @@ function openModal({ title, message = '', input = false, defaultValue = '',
 /* ---------------- 视图切换 ---------------- */
 
 function switchView(name, force = false) {
+  if (!VIEWS.includes(name)) name = 'health';
+  saveView(name);
   closeAllSheets();
   for (const v of VIEWS) {
     $(`view-${v}`).classList.toggle('active', v === name);
@@ -444,6 +479,10 @@ function renderBooksTree() {
     collapsed: state.booksCollapsed,
     query: $('booksQuery').value,
     onSelect: (id, sc) => openBook(id, sc),
+    quickCopy: [
+      { label: 'ID', title: '复制 Book ID', getText: (id) => id, toastLabel: 'Book ID' },
+      { label: '--books', title: '复制 --books 参数', getText: (id) => `--books ${id}`, toastLabel: '--books 参数' },
+    ],
     emptyText: '无经验书。',
   });
 }
@@ -701,6 +740,10 @@ function renderPromptsTree() {
     collapsed: state.promptsCollapsed,
     query: $('promptsQuery').value,
     onSelect: (id, sc) => openPrompt(id, sc),
+    quickCopy: [
+      { label: 'ID', title: '复制 Prompt ID', getText: (id) => id, toastLabel: 'Prompt ID' },
+      { label: 'CLI', title: '复制 --prompt-template 参数', getText: (id) => `--prompt-template ${id}`, toastLabel: '--prompt-template 参数' },
+    ],
     emptyText: '无提示词。',
   });
 }
@@ -1141,4 +1184,4 @@ function bind() {
 }
 
 bind();
-switchView('health');
+switchView(getSavedView());

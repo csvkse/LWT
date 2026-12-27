@@ -46,6 +46,12 @@ type Server struct {
 	tasks    *scanner.TaskManager
 	scanMu   sync.Mutex
 	scanning bool
+
+	dockerAuditMu            sync.Mutex
+	dockerAuditInFlight      chan struct{}
+	dockerAuditCache         model.DockerAudit
+	dockerAuditCachedAt      time.Time
+	dockerAuditCacheWithVols bool
 }
 
 // New constructs a Server.
@@ -326,9 +332,53 @@ func sendSSE(w http.ResponseWriter, f http.Flusher, event string, payload any) {
 }
 
 func (s *Server) handleDockerAudit(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	writeJSON(w, http.StatusOK, s.opts.DockerClient.AuditDiskUsage(ctx))
+	includeVolumes := r.URL.Query().Get("includeVolumes") == "true"
+	refresh := r.URL.Query().Get("refresh") == "true"
+	const cacheTTL = 120 * time.Second
+
+	for {
+		s.dockerAuditMu.Lock()
+		if !refresh && !s.dockerAuditCachedAt.IsZero() && time.Since(s.dockerAuditCachedAt) < cacheTTL && (!includeVolumes || s.dockerAuditCacheWithVols) {
+			cached := s.dockerAuditCache
+			s.dockerAuditMu.Unlock()
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
+		if ch := s.dockerAuditInFlight; ch != nil {
+			s.dockerAuditMu.Unlock()
+			select {
+			case <-ch:
+				refresh = false
+				continue
+			case <-r.Context().Done():
+				writeJSON(w, http.StatusGatewayTimeout, model.DockerAudit{Error: "docker audit cancelled"})
+				return
+			}
+		}
+		ch := make(chan struct{})
+		s.dockerAuditInFlight = ch
+		s.dockerAuditMu.Unlock()
+
+		timeout := 10 * time.Second
+		if includeVolumes {
+			timeout = 25 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		res := s.opts.DockerClient.AuditDiskUsageWithOptions(ctx, includeVolumes)
+		cancel()
+
+		s.dockerAuditMu.Lock()
+		if res.Error == "" {
+			s.dockerAuditCache = res
+			s.dockerAuditCachedAt = time.Now()
+			s.dockerAuditCacheWithVols = includeVolumes
+		}
+		s.dockerAuditInFlight = nil
+		close(ch)
+		s.dockerAuditMu.Unlock()
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
 }
 
 func (s *Server) handleDockerPrune(w http.ResponseWriter, r *http.Request) {

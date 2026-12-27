@@ -20,7 +20,7 @@
   ],
   "network": {
     "mode": "port",
-    "port": 18105,
+    "port": 18112,
     "portEnv": "PORT",
     "portConflictPolicy": "avoid",
     "authMode": "inherit"
@@ -70,6 +70,7 @@
   "storage": {
     "enableKv": false,
     "volumeRefs": [
+      "paseo",
       "cloudcli",
       "agents-hub"
     ]

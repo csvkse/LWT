@@ -80,8 +80,14 @@ func (c *Client) PingVersion(ctx context.Context) (string, bool, error) {
 	return ver.Version, true, nil
 }
 
-// AuditDiskUsage queries GET /system/df for a read-only storage breakdown.
+// AuditDiskUsage queries GET /system/df for a read-only storage breakdown (skipping heavy volume walks by default).
 func (c *Client) AuditDiskUsage(ctx context.Context) model.DockerAudit {
+	return c.AuditDiskUsageWithOptions(ctx, false)
+}
+
+// AuditDiskUsageWithOptions queries GET /system/df; when includeVolumes is false it restricts
+// to image/container/build-cache metadata to avoid recursive host volume du I/O spikes.
+func (c *Client) AuditDiskUsageWithOptions(ctx context.Context, includeVolumes bool) model.DockerAudit {
 	audit := model.DockerAudit{
 		SocketPath: c.socketPath,
 		AuditedAt:  time.Now(),
@@ -96,7 +102,11 @@ func (c *Client) AuditDiskUsage(ctx context.Context) model.DockerAudit {
 	audit.Reachable = true
 	audit.Version = ver
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/system/df", nil)
+	dfURL := "http://docker/system/df?type=image&type=container&type=build-cache"
+	if includeVolumes {
+		dfURL = "http://docker/system/df"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dfURL, nil)
 	if err != nil {
 		audit.Error = err.Error()
 		return audit

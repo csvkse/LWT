@@ -69,7 +69,7 @@
 - I1【推断】可视化层应以**独立 LWT 插件 + 调用 `agentctl.py` JSON 接口**的方式落地，从而天然满足 C1/C2/C3（因为它完全不进入 skill 的模块图）。
 - I2【推断】`agentctl.py` 现有子命令集合（`profiles list|show|validate`、books `init/add/update/snapshot/list/search/show/history/diff/restore/reindex/lint/recommend/bundle/compose`、prompts `init/add/update/snapshot/list/show/search/render/compose/history/diff/restore/reindex/lint/bundle`、`verify --profile <id> [--level l0|l1|l2]`、`ready --auto-verify`、`bench`、`audit --diagnose`、`ab`）**已足以支撑 Phase 1/2 的全部读与写操作**，无需新增 skill 侧命令。
 - I3【推断】版本标识（books 的 `YYYYMMDD-NNN` + SHA-256 账本 `versions.jsonl`）可直接充当 REST 层的 `etag` / `expectedVersion`，用于乐观并发控制。
-- I4【推断】插件需要独立端口；候选端口 18105 及后续号段为**未分配**（事实包未列出任何 ≥18105 的占用）——需按【待验证项】核实。
+- I4【已核实】18105 已由 orca 使用，AO-Vis 默认分配 18112。
 - I5【推断】并发锁可用 Python 标准库 `fcntl.flock` 实现文件锁（LWT 宿主为 Linux，符合事实包环境描述），无需第三方库。
 
 **待验证项**：
@@ -208,7 +208,7 @@
 #### 2.4.3 端口与 Ingress 路由隔离
 
 - 【事实】已占用：18084 / 18096 / 18097 / 18098 / 18101 / 18104；`mcp-bridge` 走路径 `/plugins/mcp-bridge`。
-- 【推断】AO-Vis 使用**独立端口**（候选 18105，需 V4 核实未占用），Ingress 路由建议 `/plugins/ao-vis`（前缀命名规则需 V4 确认）。
+- 【推断】AO-Vis 使用**独立端口**（默认 18112），Ingress 路由建议 `/plugins/ao-vis`（前缀命名规则需 V4 确认）。
 - **不共享**任何既有插件的 Ingress 前缀，**不复用** `agents-hub` 的 ServiceHost（避免其生命周期与 AO-Vis 耦合）。
 - 前端所有请求走**相对路径**（同源），不硬编码端口，避免容器端口映射变化导致的跨域/鉴权失效。
 - 仅暴露**一个 HTTP 面**：静态资源 + `/api/ao/*`；**不开放**任何直连 `agentctl.py` 的通用透传端点（杜绝命令注入面，见 §3.4.2）。
@@ -343,7 +343,7 @@ flowchart LR
     AUTH["平台会话鉴权<br/>platform_session"]
   end
 
-  subgraph Plugin["AO-Vis 插件 (Go 单进程, 候选端口 18105)"]
+  subgraph Plugin["AO-Vis 插件 (Go 单进程, 默认端口 18112)"]
     API["REST API 层<br/>/api/ao/*"]
     MW["中间件链<br/>参数白名单 -> 路径校验 -> 版本校验 -> 锁 -> 快照 -> 审计"]
     ADP["适配器层 Adapter<br/>CLI JSON -> 领域 DTO"]
@@ -805,7 +805,7 @@ flowchart TB
 
 ### 5.1 推荐方案
 
-**采用方案 A：新增独立 LWT 常驻插件（CLI-backed，`agentctl.py` JSON 接口唯一数据入口）**，前端为 Vanilla ESM 零构建页面，鉴权复用平台会话，路由独占 `/plugins/ao-vis` 与独立端口（候选 18105，待 V4 核实）。
+**采用方案 A：新增独立 LWT 常驻插件（CLI-backed，`agentctl.py` JSON 接口唯一数据入口）**，前端为 Vanilla ESM 零构建页面，鉴权复用平台会话，路由独占 `/plugins/ao-vis` 与独立端口（默认 18112）。
 
 ### 5.2 决策依据（按权重）
 

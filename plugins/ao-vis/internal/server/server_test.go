@@ -344,3 +344,30 @@ func TestParseCredentialKeys(t *testing.T) {
 		t.Error("garbage-key must be rejected by the key-name pattern")
 	}
 }
+
+func TestAgentctlVolumeIsolation(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "volumes[1]")
+	env := map[string]string{"LWT_VOLUMES_ROOT": root, "AGENT_SKILLS_HOME": t.TempDir()}
+	resolve := func() string { return ResolvePaths(func(k string) string { return env[k] }).Agentctl }
+	for _, name := range []string{"cloudcli", "paseo", "custom"} {
+		volume := filepath.Join(root, name)
+		if name == "custom" {
+			volume = t.TempDir()
+			env["LWT_VOLUME_PASEO"] = volume
+		}
+		want := filepath.Join(volume, "home/.gemini/skills/agent-orchestration/scripts/agentctl.py")
+		if err := os.MkdirAll(filepath.Dir(want), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(want, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolve(); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	env["AO_AGENTCTL"] = "/explicit/agentctl.py"
+	if resolve() != env["AO_AGENTCTL"] {
+		t.Fatal("explicit agentctl ignored")
+	}
+}

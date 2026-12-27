@@ -1,6 +1,6 @@
 // ao-vis 是 agent-orchestration 可视化管理的 LWT 常驻插件。
 //
-// 用法：ao-vis serve --listen 127.0.0.1:18105 --state-dir <stateDir>
+// 用法：ao-vis serve --listen 127.0.0.1:18112 --state-dir <stateDir>
 package main
 
 import (
@@ -23,7 +23,7 @@ func main() {
 		os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
 	}
 
-	defaultListen := "127.0.0.1:18105"
+	defaultListen := "127.0.0.1:18112"
 	if p := os.Getenv("PORT"); p != "" {
 		defaultListen = "127.0.0.1:" + p
 	}

@@ -669,16 +669,12 @@ table.grid td.mono { font-family: var(--ao-mono); }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 8px 7px 11px;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
   border: 0;
   border-radius: var(--ao-radius-sm);
   background: transparent;
   color: var(--ao-text);
-  font-size: 12.5px;
-  cursor: pointer;
-  text-align: left;
-  touch-action: manipulation;
   transition: background 0.15s ease, color 0.15s ease;
 }
 .tree-leaf:hover { background: var(--ao-panel-hi); }
@@ -697,6 +693,46 @@ table.grid td.mono { font-family: var(--ao-mono); }
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--ao-accent);
+}
+.tree-leaf-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 4px 5px 11px;
+  border: 0;
+  border-radius: var(--ao-radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: inherit;
+  cursor: pointer;
+  text-align: left;
+  touch-action: manipulation;
+}
+.tree-leaf-main:focus-visible {
+  outline: 2px solid var(--ao-accent-border);
+  outline-offset: -2px;
+}
+.tree-leaf-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.tree-copy-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  border-color: var(--ao-border);
+  background: var(--ao-bg-soft);
+  color: var(--ao-text-dim);
+}
+.tree-copy-btn:hover:not(:disabled) {
+  border-color: var(--ao-accent-border);
+  color: var(--ao-accent);
 }
 .tree-leaf-name {
   overflow: hidden;
@@ -919,6 +955,8 @@ dialog.modal::backdrop { background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(2
   .editor { padding: 10px; line-height: 1.55; min-height: 46vh; }
   .editor-small { min-height: 120px; }
   .tree-leaf { min-height: 44px; font-size: 13px; }
+  .tree-leaf-main { min-height: 40px; font-size: 13px; }
+  .tree-copy-btn { min-height: 32px; padding: 4px 8px; font-size: 11.5px; }
   .tree-folder { min-height: 44px; }
   .tree-children { margin-left: 6px; padding-left: 6px; }
   .field-label { font-size: 12px; }
@@ -996,7 +1034,7 @@ dialog.modal::backdrop { background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(2
     line-height: 1;
     flex: 0 0 auto;
   }
-  .editor-head { flex-direction: row; align-items: center; flex-wrap: nowrap; gap: 4px; }
+  .editor-head { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 4px; }
   .editor-title-wrap {
     flex: 1 1 auto;
     min-width: 0;
@@ -1019,8 +1057,26 @@ dialog.modal::backdrop { background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(2
     color: var(--ao-text-dim);
   }
 
-  /* 低频复制/变更操作收进 Bottom Sheet，桌面端的内联复制栏在移动端隐藏。 */
-  .copy-bar { display: none; }
+  /* 移动端也将复制栏外露在编辑器头部下方，单行横向滚动，便于快速复制。 */
+  .copy-bar {
+    display: flex;
+    flex: 1 0 100%;
+    order: 3;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 6px;
+    padding: 4px 2px 2px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .copy-bar::-webkit-scrollbar { display: none; }
+  .copy-bar .btn-xs {
+    flex: 0 0 auto;
+    min-height: 34px;
+    padding: 4px 10px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
   .sheet { display: none; }
 
   /* ---- 吸底操作栏：仅保留变更摘要 + 唯一主按钮（保存），嵌入模式右侧避开宿主悬浮球 ---- */

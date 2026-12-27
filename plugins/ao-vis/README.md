@@ -8,7 +8,7 @@ AO-Vis 是 agent-orchestration skill 的**只读优先可视化控制台**插件
 
 - **薄壳（thin shell）**：所有数据访问都通过 `exec agentctl.py`（call-only, never-embed）完成；
   插件自身不直接读写 `books/`、`prompts/`，不内置业务规则，不重写 CLI 的 lint/verify 逻辑。
-- **单端口**：默认监听 `127.0.0.1:18105`（`-addr` 可覆盖），仅本机回环，静态资源与 API 同源。
+- **单端口**：默认监听 `127.0.0.1:18112`（`--listen` 可覆盖），仅本机回环，静态资源与 API 同源。
 - **状态目录**：锁文件、临时文件、审计落盘全部写在插件 stateDir（`--state-dir`，默认
   `<userCache>/ao-vis`），**绝不写 workspace，也绝不修改 skill 目录**（子进程以 `python3 -I -B`
   启动，`-B` 保证不产生 `__pycache__`）。
@@ -62,14 +62,16 @@ go test -v ./...
 # 构建
 go build ./cmd/ao-vis
 
-# 本机启动（默认 127.0.0.1:18105）
-./ao-vis            # 或：go run ./cmd/ao-vis -addr 127.0.0.1:18105
+# 本机启动（默认 127.0.0.1:18112）
+./ao-vis            # 或：go run ./cmd/ao-vis --listen 127.0.0.1:18112
 
 # 常用环境变量
 #   AGENT_SKILLS_HOME   skill 根（agentctl.py 所在）
 #   AO_STATE_DIR        数据根（books/ prompts/ 的父目录）
 #   AO_BOOKS_DIR / AO_PROMPTS_DIR  单独覆盖两个数据根
 #   AO_AGENTCTL         agentctl.py 绝对路径
+#   LWT_VOLUME_PASEO    平台指定的 Paseo 卷，优先于卷根下的 paseo
+#   LWT_VOLUMES_ROOT    插件卷根，指定后不再扫描默认宿主卷
 #   AO_PYTHON_BIN       解释器（默认 python3）
 ```
 

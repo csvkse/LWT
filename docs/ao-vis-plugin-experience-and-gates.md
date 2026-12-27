@@ -78,10 +78,11 @@ python3 -I -B /app/data/plugins_data/volumes/paseo/home/.gemini/skills/agent-orc
 - **根治解法**：抽象 `pathID(r)`、`scopedID(id, scope)`、`cliScope(scope)` 统一适配层；`update` 统一经 `--file <tmp>` + `--note` 传入；多段 ID 允许 1–4 段分类路径。
 - **固化门禁**：`AO-VIS-G3`。
 
-### 根因 R3：跨节点容器卷路径遮蔽与资产定位偏差
-- **涵盖现象**：`pfd71` 未同步 `.agents` 时降级；`pfd70` 空 `/root/.agent-skills-data` 遮蔽真实共享卷；`extensions.json` 在数据目录找不到。
-- **根因**：混淆了“skill 源码目录”与“运行时数据目录”，且默认查找顺序将易为空的 `$HOME` 放在了容器共享挂载 `/data/lwt/.agents/.agent-skills-data` 之前。
-- **根治解法**：`ResolvePaths` 优先共享挂载目录与 `filepath.Glob` 扫描 LWT 标准插件卷；`extensions.json` 优先从 `agentctl.py` 所在 skill 源码根目录读取；不可见时显式返回 `degraded: true` 只读降级。
+### 根因 R3：跨节点容器卷路径遮蔽、显式卷根穿透与平台契约声明脱节（G3 / G8 / G13）
+- **涵盖现象**：`pfd71` 未同步 `.agents` 时降级；`pfd70` 空 `/root/.agent-skills-data` 遮蔽真实共享卷；显式指定卷根后仍优先探测默认宿主卷（触发仓库级 `G3`）；`ao-vis` 与 `orca` 冲突声明 `18105` 端口（触发 `G8`）；`plugin.json` 漏声明 `storage.volumeRefs: ["paseo"]`（触发 `G13`）。
+- **根因**：混淆了“显式指定卷根 / 平台注入卷 / 宿主默认路径”的优先级，且插件 `plugin.json` 未与全仓契约门禁（`scripts/verify-ui-and-agent-contracts.mjs`）保持声明同步。
+- **根治解法**：`ResolvePaths` 在显式指定卷根时严格短路、不再回退默认宿主卷（配 `server_test.go` 回归单测）；`ao-vis` 端口迁至未占用的 `18112`（保留 `orca` 的 `18105`）；`plugin.json` 补齐 `storage.volumeRefs: ["paseo"]`；仓库跟踪的预编译二进制按远端优先构建门禁在 `pfd71-container` 重建并校验。
+- **固化门禁**：仓库级 `scripts/verify-ui-and-agent-contracts.mjs`（`G3` / `G8` / `G13`）+ `plugins/ao-vis/internal/server/server_test.go`。
 
 ### 根因 R4：CLI 冷启动放大交互延迟
 - **涵盖现象**：切换 Tab、切换不同经验书/提示词每次耗时 ~512ms–529ms。
