@@ -135,6 +135,50 @@ try {
   record('AO-VIS-G5', false, e.message);
 }
 
+// AO-VIS-G6: 禁止前端使用原生阻塞式 window.prompt / window.confirm
+try {
+  const uiDir = path.join(PLUGIN_DIR, 'ui');
+  const violations = [];
+  for (const ent of fs.readdirSync(uiDir, { withFileTypes: true })) {
+    if (!ent.isFile() || !ent.name.endsWith('.js')) continue;
+    const text = fs.readFileSync(path.join(uiDir, ent.name), 'utf8');
+    if (/\bwindow\.(?:prompt|confirm)\s*\(/.test(text)) {
+      violations.push(ent.name);
+    }
+  }
+  record(
+    'AO-VIS-G6',
+    violations.length === 0,
+    violations.length === 0 ? 'ui/*.js 无原生 window.prompt/confirm 残留' : `存在原生弹窗: ${violations.join(', ')}`,
+  );
+} catch (e) {
+  record('AO-VIS-G6', false, e.message);
+}
+
+// AO-VIS-G7: 嵌入式移动端响应式基线（.is-embedded 去重顶栏 + 安全区避让 + 16px 防缩放）
+try {
+  const appJs = fs.readFileSync(path.join(PLUGIN_DIR, 'ui', 'app.js'), 'utf8');
+  const styleCss = fs.readFileSync(path.join(PLUGIN_DIR, 'ui', 'style.css'), 'utf8');
+  const hasEmbedDetect = appJs.includes('is-embedded') && appJs.includes('window.self !== window.top');
+  const hasEmbedTopbarHide = /\.is-embedded\s+\.topbar\s*\{[^}]*display:\s*none/.test(styleCss);
+  const hasEmbedFabSafe = /\.is-embedded\s+\.editor-actions\s*\{[^}]*padding-right:/.test(styleCss);
+  const hasMobileFont16 = /@media\s*\(max-width:\s*768px\)[\s\S]*font-size:\s*16px/.test(styleCss);
+  const missing = [];
+  if (!hasEmbedDetect) missing.push('app.js:is-embedded-detect');
+  if (!hasEmbedTopbarHide) missing.push('style.css:is-embedded-topbar-hide');
+  if (!hasEmbedFabSafe) missing.push('style.css:is-embedded-fab-safezone');
+  if (!hasMobileFont16) missing.push('style.css:mobile-font-16px');
+  record(
+    'AO-VIS-G7',
+    missing.length === 0,
+    missing.length === 0
+      ? '嵌入式去重顶栏、吸底栏安全区避让与移动端 16px 防缩放规则完整'
+      : `缺失移动端基线: ${missing.join(', ')}`,
+  );
+} catch (e) {
+  record('AO-VIS-G7', false, e.message);
+}
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\nAO-Vis Gates Summary: ${results.length - failed.length}/${results.length} passed.`);
 process.exit(failed.length === 0 ? 0 : 1);

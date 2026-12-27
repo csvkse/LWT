@@ -111,3 +111,32 @@ python3 -I -B /app/data/plugins_data/volumes/paseo/home/.gemini/skills/agent-orc
 - **业界主流方案对比（按需演进）**：
   - **Contract Testing（如 Pact / Golden Snapshot Tests）**：适合在 Phase 2 为 `agentctl.py` 各子命令冻结 JSON golden snapshots，自动捕获上游 skill 输出字段变更；当前阶段通过 `AO-VIS-G3` + 真机烟雾测试已覆盖核心风险，避免过早引入重型框架。
   - **静态规则引擎（如 Semgrep / ESLint 自定义规则）**：适合多插件规模化（>10 个 Go/JS 插件）时统一跨插件安全与路由规范；当前单插件阶段用轻量 `check-ao-vis-gates.mjs`（~120 行零依赖）性价比最高，且未来可直接并入 LWT 统一 `scripts/verify-fast.mjs`。
+
+
+---
+
+## 六、移动端响应式、嵌入式交互与 UI 精修复盘（2026-12-26）
+
+> 模板依据：`engineering/experience-and-gates@20261223-002`；覆盖三轮递进迭代（`aitool-cli` 派单 `20261226T222038-1887df`、Playwright + 手机宿主壳实拍排障、`aitool-cli` + `ui/polish` 派单 `20261226T224503-29a40e`）与 `pfd70` 零停机热更新验证。
+
+### 1. 新增根因与统一解法（R6–R9）
+
+- **根因 R6：Master-Detail 移动端上下堆叠导致双滚动条与编辑区失焦**
+  - **现象**：`<=900px` 时 `.split` 单列堆叠，点击目录树条目后编辑器仍在视口下方；进入编辑态时列表工具栏与 `h2` 仍占顶部 ~220px。
+  - **解法**：`<=768px` 切换为列表/编辑双态（`data-mode="list|editor"`），编辑态通过 `:has(.split[data-mode="editor"])` 自动隐藏列表 `h2`、`.toolbar` 与 `.footer`，编辑区去套娃边框并撑满视口（`390×668px`，垂直屏占比 ~79%）。
+- **根因 R7：宿主 iframe 嵌入态双层 Chrome 与右下角悬浮球遮挡**
+  - **现象**：独立页面 Playwright 验收未暴露问题，但手机端在 LWT 宿主壳内打开时出现“四层顶栏套娃”，且宿主右下角悬浮助手球压住 `⋯ 更多` 按钮。
+  - **解法**：启动检测 `window.self !== window.top` 挂 `.is-embedded` 隐藏重复 `.topbar`；将 `⋯` 移入单行编辑页 App Bar（`← | 标题+小字版本 | ⋯`）；吸底操作栏仅留 `[变更摘要] [保存]` 并在 `.is-embedded` 下右侧预留 `68px` 安全区。
+- **根因 R8：原生弹窗阻塞与抽屉状态残留**
+  - **现象**：`window.prompt/confirm` 在移动端/iframe 中体验割裂；打开 Bottom Sheet 后切 Tab 未自动关闭。
+  - **解法**：统一替换为原生 `<dialog>` 轻量模态 + Bottom Sheet 分区抽屉（高危删除独立分区）；`switchView()` 入口强制 `closeAllSheets()`。
+- **根因 R9：触控热区过小、iOS 聚焦放大与跨平台 Emoji 豆腐块**
+  - **现象**：`.btn-xs`/`.tree-leaf` `<44px`、表单字体 `<16px` 触发 iOS 自动缩放；无彩色 Emoji 字体的 Linux 浏览器中 `🧭`/`📋`/`📁` 渲染为 `□`；健康概览直出原始 JSON 且卡片冗长。
+  - **解法**：交互目标 `min-height: 44px; touch-action: manipulation`，移动端表单 `font-size: 16px`；图标改用轻量内联 SVG；健康概览重构为总览条 + `2×2` 紧凑状态网格 + 默认折叠 `<details>` 原始 JSON。
+
+### 2. 新增共性门禁（`AO-VIS-G6`/`G7` 已接入 `scripts/check-ao-vis-gates.mjs`，`G8` 为 Playwright 运行时巡检）
+| 门禁 ID | 对应根因 | 检查内容 |
+|---|---|---|
+| `AO-VIS-G6` (`FE-NO-NATIVE-DIALOG`) | R8 | 静态扫描 `ui/*.js`，禁止新增 `window.prompt(` / `window.confirm(` |
+| `AO-VIS-G7` (`FE-PLUGIN-EMBED-CHROME`) | R7 | 检查 `ui/app.js` 与 `ui/style.css` 存在 `.is-embedded` 顶栏去重与吸底栏安全区避让 |
+| `AO-VIS-G8` (`FE-MOBILE-TOUCH-TARGET`) | R9 | Playwright `390×844` 巡检：零横向溢出、零 `<40px` 可点击目标、零 `<16px` 表单输入框、零 Console Error |

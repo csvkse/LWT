@@ -15,6 +15,11 @@ const VIEWS = ['health', 'profiles', 'books', 'prompts', 'tools', 'credentials']
 
 const $ = (id) => document.getElementById(id);
 
+// 嵌入 LWT 宿主 iframe 时隐藏重复的插件顶栏，避免双层 Chrome 占用移动端首屏空间。
+if (window.self !== window.top) {
+  document.documentElement.classList.add('is-embedded');
+}
+
 const state = {
   book: null,      // { id, scope, version, content }
   prompt: null,    // { id, scope, version, template, manifest }
@@ -82,10 +87,10 @@ function renderTree(box, items, { activeId, collapsed, query, onSelect, emptyTex
     const children = groups.get(dir);
     const isCollapsed = collapsed && !kw;
     return `<div class="tree-group${isCollapsed ? ' collapsed' : ''}" data-dir="${esc(dir)}">
-      <button class="tree-folder" type="button">
+      <button class="tree-folder" type="button" aria-expanded="${isCollapsed ? 'false' : 'true'}">
         <span class="tree-folder-left">
-          <span class="tree-chevron">▾</span>
-          <span>📁 ${esc(dir)}</span>
+          <svg class="tree-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          <span class="tree-folder-name">${esc(dir)}</span>
         </span>
         <span class="tree-count">${children.length}</span>
       </button>
@@ -104,7 +109,10 @@ function renderTree(box, items, { activeId, collapsed, query, onSelect, emptyTex
 
   for (const folder of box.querySelectorAll('.tree-folder')) {
     folder.addEventListener('click', () => {
-      folder.closest('.tree-group')?.classList.toggle('collapsed');
+      const group = folder.closest('.tree-group');
+      if (!group) return;
+      const collapsedNow = group.classList.toggle('collapsed');
+      folder.setAttribute('aria-expanded', collapsedNow ? 'false' : 'true');
     });
   }
   for (const leaf of box.querySelectorAll('.tree-leaf')) {
@@ -170,9 +178,111 @@ function normEtag(v) {
   return String(v || '').trim().replace(/^W\//, '').replace(/^"|"$/g, '');
 }
 
+/* ---------------- 移动端：Master-Detail（Drill-down）双态切换 ---------------- */
+
+/** 仅 <=768px 的 CSS 消费 data-mode；桌面端始终左右分栏。 */
+function setDetailMode(domain, mode) {
+  const split = $(`${domain}Split`);
+  if (split) split.dataset.mode = mode;
+}
+
+/* ---------------- 移动端 Bottom Sheet（低频操作抽屉） ---------------- */
+
+function openSheet(id) {
+  const sheet = $(id);
+  if (!sheet) return;
+  // 抽屉按钮与桌面端真实按钮保持一致的可用状态
+  for (const proxy of sheet.querySelectorAll('[data-proxy]')) {
+    const target = $(proxy.dataset.proxy);
+    proxy.disabled = !target || target.disabled;
+  }
+  sheet.classList.add('open');
+  sheet.setAttribute('aria-hidden', 'false');
+}
+
+function closeSheet(id) {
+  const sheet = $(id);
+  if (!sheet) return;
+  sheet.classList.remove('open');
+  sheet.setAttribute('aria-hidden', 'true');
+}
+
+function closeAllSheets() {
+  for (const sheet of document.querySelectorAll('.sheet.open')) closeSheet(sheet.id);
+}
+
+/* ---------------- 轻量模态（替代浏览器原生阻塞式输入/确认弹窗） ---------------- */
+
+/**
+ * 原生 <dialog> 模态：支持 ESC / 遮罩关闭与回车确认。
+ * @returns {Promise<boolean|string|null>} 确认为 true（或输入值），取消为 null。
+ */
+function openModal({ title, message = '', input = false, defaultValue = '',
+  confirmText = '确定', danger = false, emptyHint = '请输入内容后再确认。' }) {
+  return new Promise((resolve) => {
+    const dlg = $('modal');
+    const titleEl = $('modalTitle');
+    const msgEl = $('modalMessage');
+    const inputEl = $('modalInput');
+    const hintEl = $('modalHint');
+    const okBtn = $('modalOk');
+    const cancelBtn = $('modalCancel');
+
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    msgEl.classList.toggle('hidden', !message);
+    inputEl.classList.toggle('hidden', !input);
+    inputEl.value = input ? defaultValue : '';
+    hintEl.textContent = emptyHint;
+    hintEl.classList.add('hidden');
+    okBtn.textContent = confirmText;
+    okBtn.className = `btn ${danger ? 'btn-danger' : 'btn-primary'}`;
+
+    let settled = false;
+    function cleanup() {
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      dlg.removeEventListener('cancel', onCancelEvent);
+      dlg.removeEventListener('close', onCloseEvent);
+      dlg.removeEventListener('click', onBackdrop);
+      inputEl.removeEventListener('keydown', onKeydown);
+    }
+    function finish(val) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (dlg.open) dlg.close();
+      resolve(val);
+    }
+    function onOk() {
+      if (!input) { finish(true); return; }
+      const v = inputEl.value.trim();
+      if (!v) { hintEl.classList.remove('hidden'); inputEl.focus(); return; }
+      finish(v);
+    }
+    function onCancel() { finish(null); }
+    function onCancelEvent(e) { e.preventDefault(); finish(null); }
+    function onCloseEvent() { finish(null); }
+    function onBackdrop(e) { if (e.target === dlg) finish(null); }
+    function onKeydown(e) { if (e.key === 'Enter') { e.preventDefault(); onOk(); } }
+
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+    dlg.addEventListener('cancel', onCancelEvent);
+    dlg.addEventListener('close', onCloseEvent);
+    dlg.addEventListener('click', onBackdrop);
+    inputEl.addEventListener('keydown', onKeydown);
+
+    if (!dlg.open) dlg.showModal();
+    (input ? inputEl : okBtn).focus();
+  });
+}
+
+
 /* ---------------- 视图切换 ---------------- */
 
 function switchView(name, force = false) {
+  closeAllSheets();
   for (const v of VIEWS) {
     $(`view-${v}`).classList.toggle('active', v === name);
     document.querySelector(`.tab[data-view="${v}"]`)?.classList.toggle('active', v === name);
@@ -191,6 +301,13 @@ function switchView(name, force = false) {
 /* ---------------- 1. 健康概览 ---------------- */
 
 async function loadHealth() {
+  const ROOT_LABELS = {
+    ao_state: '编排状态',
+    books: '经验书',
+    prompts: '提示词',
+    plugin_state: '插件状态',
+  };
+  const dot = (kind) => `<span class="dot dot-${kind}" aria-hidden="true"></span>`;
   try {
     const { data } = await api('/health');
     state.health = data;
@@ -199,21 +316,62 @@ async function loadHealth() {
     badge.className = `badge ${degraded ? 'badge-warn' : 'badge-ok'}`;
     badge.textContent = degraded ? '只读降级' : '健康';
 
+    // 顶部系统状态总览条：整体健康 + schema 版本 + 能力胶囊
+    const caps = (data?.capabilities && typeof data.capabilities === 'object') ? data.capabilities : {};
+    const capPills = Object.keys(caps).map((k) => {
+      const v = caps[k];
+      if (typeof v === 'boolean') {
+        return `<span class="cap-pill ${v ? 'on' : 'off'}">${dot(v ? 'ok' : 'off')}${esc(k)}</span>`;
+      }
+      return `<span class="cap-pill">${esc(k)} · ${esc(v)}</span>`;
+    }).join('');
+    $('healthSummary').innerHTML = `<div class="health-summary ${degraded ? 'is-warn' : 'is-ok'}">
+      <div class="health-summary-main">
+        <span class="pulse-dot ${degraded ? 'pulse-warn' : 'pulse-ok'}" aria-hidden="true"></span>
+        <div class="health-summary-text">
+          <strong>${degraded ? '只读降级' : '系统健康'}</strong>
+          <span>aoSchema ${esc(data?.aoSchemaVersion ?? '—')} · 只读视图 + 安全编辑</span>
+        </div>
+      </div>
+      <div class="cap-pills">${capPills || `<span class="cap-pill off">${dot('off')}capabilities</span>`}</div>
+    </div>`;
+
     const roots = Array.isArray(data?.roots) ? data.roots : [];
     $('healthRoots').innerHTML = roots.map((r) => `
-      <div class="card">
-        <h3>${esc(r.role)}</h3>
-        <div class="kv"><span>可见</span><strong>${r.visible ? '✅' : '❌'}</strong></div>
-        <div class="kv"><span>可写</span><strong>${r.writable ? '✅' : '❌'}</strong></div>
-      </div>`).join('') || '<div class="card"><h3>无根信息</h3></div>';
+      <div class="root-card">
+        <div class="root-card-head">
+          ${dot(r.visible ? 'ok' : 'err')}
+          <h3 title="${esc(r.role)}">${esc(r.role)}</h3>
+        </div>
+        ${ROOT_LABELS[r.role] ? `<p class="root-card-sub">${esc(ROOT_LABELS[r.role])}</p>` : ''}
+        <div class="root-flags">
+          <span class="micro-flag${r.visible ? '' : ' bad'}">${dot(r.visible ? 'ok' : 'err')}可读</span>
+          <span class="micro-flag${r.writable ? '' : ' bad'}">${dot(r.writable ? 'ok' : 'err')}可写</span>
+        </div>
+      </div>`).join('') || '<div class="root-card"><div class="root-card-head"><h3>无根信息</h3></div></div>';
 
-    $('healthDetail').innerHTML = `<pre class="code">${esc(pretty(data))}</pre>`;
+    // 原始诊断 JSON 默认折叠，保持首屏干净
+    $('healthDetail').innerHTML = `<details class="raw-json-details">
+      <summary>查看原始诊断 JSON</summary>
+      <pre class="code">${esc(pretty(data))}</pre>
+    </details>`;
     if (degraded) {
       banner('服务处于只读降级模式：写接口将返回 503 AO_ROOT_NOT_VISIBLE。', 'warn');
     }
   } catch (e) {
     $('healthBadge').className = 'badge badge-err';
     $('healthBadge').textContent = '不可用';
+    $('healthSummary').innerHTML = `<div class="health-summary is-err">
+      <div class="health-summary-main">
+        <span class="pulse-dot pulse-err" aria-hidden="true"></span>
+        <div class="health-summary-text">
+          <strong>自检失败</strong>
+          <span>无法连接后端诊断接口</span>
+        </div>
+      </div>
+    </div>`;
+    $('healthRoots').innerHTML = '';
+    $('healthDetail').innerHTML = '';
     banner(`健康检查失败：${e.message}`, 'error');
   }
 }
@@ -235,12 +393,12 @@ async function loadProfiles() {
         const id = typeof p === 'string' ? p : (p.id ?? p.name ?? '');
         const cmd = `python3 -I -B scripts/agentctl.py run --profile ${id} --task task.json`;
         return `<tr>
-          <td class="mono">${esc(id)}</td>
-          <td class="mono">${esc(p.adapter ?? '—')}</td>
-          <td class="mono">${esc(p.model ?? p.mode ?? '—')}</td>
-          <td><div class="row-actions">
-            <button class="btn btn-xs btn-copy" data-copy="${esc(id)}" data-label="Profile ID" type="button">📋 ID</button>
-            <button class="btn btn-xs btn-copy" data-copy="${esc(cmd)}" data-label="派单命令" type="button">📋 命令</button>
+          <td class="mono" data-label="ID">${esc(id)}</td>
+          <td class="mono" data-label="Adapter">${esc(p.adapter ?? '—')}</td>
+          <td class="mono" data-label="Model">${esc(p.model ?? p.mode ?? '—')}</td>
+          <td class="row-actions-cell" data-label="操作"><div class="row-actions">
+            <button class="btn btn-xs btn-copy" data-copy="${esc(id)}" data-label="Profile ID" type="button">复制 ID</button>
+            <button class="btn btn-xs btn-copy" data-copy="${esc(cmd)}" data-label="派单命令" type="button">复制命令</button>
             <button class="btn btn-xs" data-validate-id="${esc(id)}" type="button">校验</button>
           </div></td>
         </tr>`;
@@ -326,7 +484,7 @@ async function openBook(id, itemScope = '') {
     const version = normEtag(etag) || versionOf(d);
     state.book = { id, scope, version, content };
 
-    $('bookEditorTitle').textContent = `经验书：${id}`;
+    $('bookEditorTitle').textContent = id;
     $('bookVersion').textContent = version || '未知版本';
     $('bookVersion').className = `badge ${version ? 'badge-ok' : 'badge-warn'}`;
     const ed = $('bookEditor');
@@ -346,6 +504,7 @@ async function openBook(id, itemScope = '') {
     for (const el of $('booksList').querySelectorAll('.tree-leaf')) {
       el.classList.toggle('active', el.dataset.itemId === id);
     }
+    setDetailMode('books', 'editor');
   } catch (e) {
     banner(`打开失败：${e.code} — ${e.message}`, 'error');
   }
@@ -354,6 +513,7 @@ async function openBook(id, itemScope = '') {
 function startCreateBook() {
   state.book = null;
   state.bookCreating = true;
+  setDetailMode('books', 'editor');
   $('bookCreateFields').classList.remove('hidden');
   $('bookNewId').value = '';
   $('bookNewTitle').value = '';
@@ -436,16 +596,22 @@ async function saveBook() {
 async function renameBook() {
   if (!state.book) return;
   const oldId = state.book.id;
-  const newId = window.prompt(`输入新的经验书 ID（支持分类目录，如 engineering/new-name）：`, oldId);
-  if (!newId || !newId.trim() || newId.trim() === oldId) return;
+  const newId = await openModal({
+    title: '重命名经验书 ID',
+    message: `当前 ID：${oldId}｜支持分类目录，如 engineering/new-name`,
+    input: true,
+    defaultValue: oldId,
+    confirmText: '重命名',
+  });
+  if (!newId || newId === oldId) return;
   try {
     await api(`/books/${encodeURIComponent(oldId)}/rename`, {
       method: 'POST',
-      body: { newId: newId.trim() },
+      body: { newId },
     });
-    showToast(`✓ 已重命名为 ${newId.trim()}`);
+    showToast(`✓ 已重命名为 ${newId}`);
     await loadBooks();
-    await openBook(newId.trim(), 'global');
+    await openBook(newId, 'global');
   } catch (e) {
     banner(`重命名失败：${e.code} — ${e.message}`, 'error');
   }
@@ -453,8 +619,13 @@ async function renameBook() {
 
 async function restoreBook() {
   if (!state.book) return;
-  const ver = window.prompt(`输入要还原的历史版本号（当前 ${state.book.version}）：`);
-  if (!ver || !ver.trim()) return;
+  const ver = await openModal({
+    title: '还原历史版本',
+    message: `当前版本：${state.book.version || '未知'}｜请输入要还原的历史版本号`,
+    input: true,
+    confirmText: '还原',
+  });
+  if (!ver) return;
   try {
     await api(`/books/${encodeURIComponent(state.book.id)}/restore`, {
       method: 'POST',
@@ -470,11 +641,18 @@ async function restoreBook() {
 async function deleteBook() {
   if (!state.book) return;
   const id = state.book.id;
-  if (!window.confirm(`确认软删除经验书 "${id}"？（文件将归档至插件 trash 目录，可恢复）`)) return;
+  const ok = await openModal({
+    title: '确认软删除经验书',
+    message: `确认软删除经验书 "${id}"？（文件将归档至插件 trash 目录，可恢复）`,
+    confirmText: '软删除',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api(`/books/${encodeURIComponent(id)}`, { method: 'DELETE' });
     showToast(`✓ 已软删除 ${id}`);
     state.book = null;
+    setDetailMode('books', 'list');
     $('bookEditorTitle').textContent = '未选择经验书';
     $('bookEditor').value = '';
     $('bookEditor').disabled = true;
@@ -564,7 +742,7 @@ async function openPrompt(id, itemScope = '') {
     const version = normEtag(etag) || versionOf(d);
     state.prompt = { id, scope, version, template, manifest };
 
-    $('promptEditorTitle').textContent = `提示词：${id}`;
+    $('promptEditorTitle').textContent = id;
     $('promptVersion').textContent = version || '未知版本';
     $('promptVersion').className = `badge ${version ? 'badge-ok' : 'badge-warn'}`;
     const tpl = $('promptTemplate');
@@ -586,6 +764,7 @@ async function openPrompt(id, itemScope = '') {
     for (const el of $('promptsList').querySelectorAll('.tree-leaf')) {
       el.classList.toggle('active', el.dataset.itemId === id);
     }
+    setDetailMode('prompts', 'editor');
   } catch (e) {
     banner(`打开失败：${e.code} — ${e.message}`, 'error');
   }
@@ -594,6 +773,7 @@ async function openPrompt(id, itemScope = '') {
 function startCreatePrompt() {
   state.prompt = null;
   state.promptCreating = true;
+  setDetailMode('prompts', 'editor');
   $('promptCreateFields').classList.remove('hidden');
   $('promptNewId').value = '';
   $('promptNewTitle').value = '';
@@ -689,16 +869,22 @@ async function savePrompt() {
 async function renamePrompt() {
   if (!state.prompt) return;
   const oldId = state.prompt.id;
-  const newId = window.prompt(`输入新的提示词 ID（支持分类目录，如 project/execute）：`, oldId);
-  if (!newId || !newId.trim() || newId.trim() === oldId) return;
+  const newId = await openModal({
+    title: '重命名提示词 ID',
+    message: `当前 ID：${oldId}｜支持分类目录，如 project/execute`,
+    input: true,
+    defaultValue: oldId,
+    confirmText: '重命名',
+  });
+  if (!newId || newId === oldId) return;
   try {
     await api(`/prompts/${encodeURIComponent(oldId)}/rename`, {
       method: 'POST',
-      body: { newId: newId.trim() },
+      body: { newId },
     });
-    showToast(`✓ 已重命名为 ${newId.trim()}`);
+    showToast(`✓ 已重命名为 ${newId}`);
     await loadPrompts();
-    await openPrompt(newId.trim(), 'global');
+    await openPrompt(newId, 'global');
   } catch (e) {
     banner(`重命名失败：${e.code} — ${e.message}`, 'error');
   }
@@ -706,8 +892,13 @@ async function renamePrompt() {
 
 async function restorePrompt() {
   if (!state.prompt) return;
-  const ver = window.prompt(`输入要还原的历史版本号（当前 ${state.prompt.version}）：`);
-  if (!ver || !ver.trim()) return;
+  const ver = await openModal({
+    title: '还原历史版本',
+    message: `当前版本：${state.prompt.version || '未知'}｜请输入要还原的历史版本号`,
+    input: true,
+    confirmText: '还原',
+  });
+  if (!ver) return;
   try {
     await api(`/prompts/${encodeURIComponent(state.prompt.id)}/restore`, {
       method: 'POST',
@@ -723,11 +914,18 @@ async function restorePrompt() {
 async function deletePrompt() {
   if (!state.prompt) return;
   const id = state.prompt.id;
-  if (!window.confirm(`确认软删除提示词 "${id}"？（文件将归档至插件 trash 目录，可恢复）`)) return;
+  const ok = await openModal({
+    title: '确认软删除提示词',
+    message: `确认软删除提示词 "${id}"？（文件将归档至插件 trash 目录，可恢复）`,
+    confirmText: '软删除',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api(`/prompts/${encodeURIComponent(id)}`, { method: 'DELETE' });
     showToast(`✓ 已软删除 ${id}`);
     state.prompt = null;
+    setDetailMode('prompts', 'list');
     $('promptEditorTitle').textContent = '未选择提示词';
     $('promptTemplate').value = '';
     $('promptTemplate').disabled = true;
@@ -815,12 +1013,12 @@ async function loadAuditLog() {
     panel.innerHTML = `<table class="grid">
       <thead><tr><th>时间</th><th>操作</th><th>域</th><th>ID</th><th>版本</th><th>结果</th></tr></thead>
       <tbody>${entries.slice().reverse().map((a) => `<tr>
-        <td class="mono">${esc(a.time)}</td>
-        <td class="mono">${esc(a.action)}</td>
-        <td class="mono">${esc(a.domain)}</td>
-        <td class="mono">${esc(a.id)}</td>
-        <td class="mono">${esc(a.expectedVersion || '—')} → ${esc(a.newVersion || '—')}</td>
-        <td class="mono">${esc(a.result)} (${esc(a.status)})</td>
+        <td class="mono" data-label="时间">${esc(a.time)}</td>
+        <td class="mono" data-label="操作">${esc(a.action)}</td>
+        <td class="mono" data-label="域">${esc(a.domain)}</td>
+        <td class="mono" data-label="ID">${esc(a.id)}</td>
+        <td class="mono" data-label="版本">${esc(a.expectedVersion || '—')} → ${esc(a.newVersion || '—')}</td>
+        <td class="mono" data-label="结果">${esc(a.result)} (${esc(a.status)})</td>
       </tr>`).join('')}</tbody></table>`;
   } catch (e) {
     panel.innerHTML = `<p class="hint">加载失败：${esc(e.message)}</p>`;
@@ -843,9 +1041,9 @@ async function loadCredentials() {
     box.innerHTML = `<table class="grid">
       <thead><tr><th>键名</th><th>已设置</th><th>操作</th></tr></thead>
       <tbody>${keys.map((k) => `<tr>
-        <td class="mono">${esc(k.name)}</td>
-        <td>${k.isSet ? '✅ 已设置' : '— 未设置'}</td>
-        <td><button class="btn btn-xs btn-copy" data-copy-key="${esc(k.name)}" type="button">📋 复制键名</button></td>
+        <td class="mono" data-label="键名">${esc(k.name)}</td>
+        <td data-label="已设置"><span class="micro-flag${k.isSet ? '' : ' bad'}"><span class="dot dot-${k.isSet ? 'ok' : 'off'}" aria-hidden="true"></span>${k.isSet ? '已设置' : '未设置'}</span></td>
+        <td data-label="操作"><button class="btn btn-xs btn-copy" data-copy-key="${esc(k.name)}" type="button">复制键名</button></td>
       </tr>`).join('')}</tbody></table>`;
     for (const btn of box.querySelectorAll('[data-copy-key]')) {
       btn.addEventListener('click', () => copyText(btn.dataset.copyKey, '凭据键名'));
@@ -876,7 +1074,8 @@ function bind() {
   $('booksQuery').addEventListener('input', renderBooksTree);
   $('booksToggleTree').addEventListener('click', () => {
     state.booksCollapsed = !state.booksCollapsed;
-    $('booksToggleTree').textContent = state.booksCollapsed ? '展开目录' : '折叠目录';
+    $('booksToggleTree').textContent = state.booksCollapsed ? '展开' : '折叠';
+    $('booksToggleTree').setAttribute('aria-pressed', state.booksCollapsed ? 'true' : 'false');
     renderBooksTree();
   });
   $('booksLintAll').addEventListener('click', lintBooks);
@@ -895,7 +1094,8 @@ function bind() {
   $('promptsQuery').addEventListener('input', renderPromptsTree);
   $('promptsToggleTree').addEventListener('click', () => {
     state.promptsCollapsed = !state.promptsCollapsed;
-    $('promptsToggleTree').textContent = state.promptsCollapsed ? '展开目录' : '折叠目录';
+    $('promptsToggleTree').textContent = state.promptsCollapsed ? '展开' : '折叠';
+    $('promptsToggleTree').setAttribute('aria-pressed', state.promptsCollapsed ? 'true' : 'false');
     renderPromptsTree();
   });
   $('promptsLintAll').addEventListener('click', lintPrompts);
@@ -915,6 +1115,29 @@ function bind() {
   $('toolsCopyOut').addEventListener('click', () => copyText(state.toolsLastOut, '诊断/扩展输出'));
 
   $('credReload').addEventListener('click', loadCredentials);
+
+  // 移动端 Master-Detail：返回列表 + Bottom Sheet（<=768px 生效）
+  setDetailMode('books', 'list');
+  setDetailMode('prompts', 'list');
+  $('booksBackBtn').addEventListener('click', () => setDetailMode('books', 'list'));
+  $('promptsBackBtn').addEventListener('click', () => setDetailMode('prompts', 'list'));
+  $('bookMoreBtn').addEventListener('click', () => openSheet('bookSheet'));
+  $('promptMoreBtn').addEventListener('click', () => openSheet('promptSheet'));
+  for (const sheet of document.querySelectorAll('.sheet')) {
+    sheet.addEventListener('click', (e) => {
+      if (e.target.closest('[data-sheet-close]')) closeSheet(sheet.id);
+    });
+  }
+  for (const proxy of document.querySelectorAll('[data-proxy]')) {
+    proxy.addEventListener('click', () => {
+      const target = $(proxy.dataset.proxy);
+      closeAllSheets();
+      if (target && !target.disabled) target.click();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAllSheets();
+  });
 }
 
 bind();

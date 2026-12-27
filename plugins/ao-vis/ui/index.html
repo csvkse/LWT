@@ -2,14 +2,14 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>AO 编排可视化管理</title>
 <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
-    <span class="brand-icon">🧭</span>
+    <span class="brand-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span>
     <div>
       <h1>AO 编排可视化管理</h1>
       <p class="subtitle">agent-orchestration · 只读视图 + 安全编辑（If-Match 乐观锁）</p>
@@ -36,8 +36,10 @@
   <!-- 1. 健康概览 -->
   <section id="view-health" class="view active">
     <h2>健康概览</h2>
-    <div id="healthRoots" class="cards"></div>
-    <div id="healthDetail" class="panel"></div>
+    <div id="healthSummary" class="health-summary-host"></div>
+    <p class="section-label">存储根状态</p>
+    <div id="healthRoots" class="root-grid"></div>
+    <div id="healthDetail" class="raw-json-host"></div>
   </section>
 
   <!-- 2. 配置 Profiles -->
@@ -47,7 +49,7 @@
       <button id="profilesReload" class="btn" type="button">重新加载</button>
       <input id="profileValidateId" class="input" type="text" placeholder="profile id（留空则全量校验）" />
       <button id="profileValidateBtn" class="btn btn-primary" type="button">校验</button>
-      <button id="profileCopyOut" class="btn btn-copy hidden" type="button">📋 复制输出</button>
+      <button id="profileCopyOut" class="btn btn-copy hidden" type="button">复制输出</button>
     </div>
     <div id="profilesList" class="panel"></div>
     <pre id="profileValidateOut" class="code hidden"></pre>
@@ -56,31 +58,39 @@
   <!-- 3. 经验书 Books -->
   <section id="view-books" class="view">
     <h2>经验书 Books</h2>
-    <div class="toolbar">
-      <input id="booksQuery" class="input" type="text" placeholder="实时过滤 / 检索关键字…" />
-      <select id="booksScope" class="input">
+    <div class="toolbar toolbar-l1">
+      <div class="search-field">
+        <span class="search-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg></span>
+        <input id="booksQuery" class="input search-input" type="search" placeholder="过滤 / 检索关键字…" />
+      </div>
+      <button id="booksNewBtn" class="btn btn-primary" type="button">+ 新建</button>
+    </div>
+    <div class="toolbar toolbar-l2">
+      <select id="booksScope" class="input select-compact" aria-label="Scope 筛选">
         <option value="">全部 scope</option>
         <option value="workspace">workspace (local)</option>
         <option value="global">global</option>
       </select>
-      <button id="booksReload" class="btn" type="button">刷新</button>
-      <button id="booksNewBtn" class="btn btn-primary" type="button">+ 新建经验书</button>
-      <button id="booksToggleTree" class="btn" type="button">折叠目录</button>
-      <button id="booksLintAll" class="btn" type="button">全量 lint</button>
+      <span class="toolbar-spacer"></span>
+      <button id="booksReload" class="btn btn-quiet" type="button">刷新</button>
+      <button id="booksToggleTree" class="btn btn-quiet" type="button">折叠</button>
+      <button id="booksLintAll" class="btn btn-quiet" type="button">Lint</button>
     </div>
-    <div class="split">
+    <div id="booksSplit" class="split">
       <div id="booksList" class="panel list-panel tree-panel"></div>
       <div class="editor-panel">
         <div class="editor-head">
+          <button id="booksBackBtn" class="btn btn-back" type="button" aria-label="返回列表" title="返回列表">←</button>
           <div class="editor-title-wrap">
             <strong id="bookEditorTitle">未选择经验书</strong>
             <span id="bookVersion" class="badge badge-neutral">—</span>
           </div>
           <div class="copy-bar">
-            <button id="bookCopyId" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 ID</button>
-            <button id="bookCopyCli" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 --books</button>
-            <button id="bookCopyContent" class="btn btn-xs btn-copy" type="button" disabled>📋 复制正文</button>
+            <button id="bookCopyId" class="btn btn-xs btn-copy" type="button" disabled>复制 ID</button>
+            <button id="bookCopyCli" class="btn btn-xs btn-copy" type="button" disabled>复制 --books</button>
+            <button id="bookCopyContent" class="btn btn-xs btn-copy" type="button" disabled>复制正文</button>
           </div>
+          <button id="bookMoreBtn" class="btn btn-more" type="button" aria-haspopup="dialog" aria-label="更多操作" title="更多操作">⋯</button>
         </div>
         <div id="bookCreateFields" class="create-fields hidden">
           <input id="bookNewId" class="input" type="text" placeholder="新经验书 ID（如 general/my-sop）" />
@@ -91,10 +101,10 @@
         <div class="editor-actions">
           <input id="bookSummary" class="input grow" type="text" maxlength="200" placeholder="变更摘要（≤200 字符，写入审计）" />
           <button id="bookSave" class="btn btn-primary" type="button" disabled>保存</button>
-          <button id="bookHistoryBtn" class="btn" type="button" disabled>历史</button>
-          <button id="bookRenameBtn" class="btn" type="button" disabled>重命名 ID</button>
-          <button id="bookRestoreBtn" class="btn" type="button" disabled>还原版本</button>
-          <button id="bookDeleteBtn" class="btn btn-danger" type="button" disabled>删除</button>
+          <button id="bookHistoryBtn" class="btn low-freq" type="button" disabled>历史</button>
+          <button id="bookRenameBtn" class="btn low-freq" type="button" disabled>重命名 ID</button>
+          <button id="bookRestoreBtn" class="btn low-freq" type="button" disabled>还原版本</button>
+          <button id="bookDeleteBtn" class="btn btn-danger low-freq" type="button" disabled>删除</button>
         </div>
         <div id="bookResult" class="result hidden"></div>
       </div>
@@ -104,32 +114,40 @@
   <!-- 4. 提示词 Prompts -->
   <section id="view-prompts" class="view">
     <h2>提示词 Prompts</h2>
-    <div class="toolbar">
-      <input id="promptsQuery" class="input" type="text" placeholder="实时过滤 / 检索关键字…" />
-      <select id="promptsScope" class="input">
+    <div class="toolbar toolbar-l1">
+      <div class="search-field">
+        <span class="search-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg></span>
+        <input id="promptsQuery" class="input search-input" type="search" placeholder="过滤 / 检索关键字…" />
+      </div>
+      <button id="promptsNewBtn" class="btn btn-primary" type="button">+ 新建</button>
+    </div>
+    <div class="toolbar toolbar-l2">
+      <select id="promptsScope" class="input select-compact" aria-label="Scope 筛选">
         <option value="">全部 scope</option>
         <option value="workspace">workspace (local)</option>
         <option value="global">global</option>
       </select>
-      <button id="promptsReload" class="btn" type="button">刷新</button>
-      <button id="promptsNewBtn" class="btn btn-primary" type="button">+ 新建提示词</button>
-      <button id="promptsToggleTree" class="btn" type="button">折叠目录</button>
-      <button id="promptsLintAll" class="btn" type="button">全量 lint</button>
+      <span class="toolbar-spacer"></span>
+      <button id="promptsReload" class="btn btn-quiet" type="button">刷新</button>
+      <button id="promptsToggleTree" class="btn btn-quiet" type="button">折叠</button>
+      <button id="promptsLintAll" class="btn btn-quiet" type="button">Lint</button>
     </div>
-    <div class="split">
+    <div id="promptsSplit" class="split">
       <div id="promptsList" class="panel list-panel tree-panel"></div>
       <div class="editor-panel">
         <div class="editor-head">
+          <button id="promptsBackBtn" class="btn btn-back" type="button" aria-label="返回列表" title="返回列表">←</button>
           <div class="editor-title-wrap">
             <strong id="promptEditorTitle">未选择提示词</strong>
             <span id="promptVersion" class="badge badge-neutral">—</span>
           </div>
           <div class="copy-bar">
-            <button id="promptCopyId" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 ID</button>
-            <button id="promptCopyCli" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 CLI</button>
-            <button id="promptCopyTpl" class="btn btn-xs btn-copy" type="button" disabled>📋 复制模板</button>
-            <button id="promptCopyManifest" class="btn btn-xs btn-copy" type="button" disabled>📋 复制 Manifest</button>
+            <button id="promptCopyId" class="btn btn-xs btn-copy" type="button" disabled>复制 ID</button>
+            <button id="promptCopyCli" class="btn btn-xs btn-copy" type="button" disabled>复制 CLI</button>
+            <button id="promptCopyTpl" class="btn btn-xs btn-copy" type="button" disabled>复制模板</button>
+            <button id="promptCopyManifest" class="btn btn-xs btn-copy" type="button" disabled>复制 Manifest</button>
           </div>
+          <button id="promptMoreBtn" class="btn btn-more" type="button" aria-haspopup="dialog" aria-label="更多操作" title="更多操作">⋯</button>
         </div>
         <div id="promptCreateFields" class="create-fields hidden">
           <input id="promptNewId" class="input" type="text" placeholder="新提示词 ID（如 engineering/my-prompt）" />
@@ -143,10 +161,10 @@
         <div class="editor-actions">
           <input id="promptSummary" class="input grow" type="text" maxlength="200" placeholder="变更摘要（≤200 字符）" />
           <button id="promptSave" class="btn btn-primary" type="button" disabled>保存</button>
-          <button id="promptHistoryBtn" class="btn" type="button" disabled>历史</button>
-          <button id="promptRenameBtn" class="btn" type="button" disabled>重命名 ID</button>
-          <button id="promptRestoreBtn" class="btn" type="button" disabled>还原版本</button>
-          <button id="promptDeleteBtn" class="btn btn-danger" type="button" disabled>删除</button>
+          <button id="promptHistoryBtn" class="btn low-freq" type="button" disabled>历史</button>
+          <button id="promptRenameBtn" class="btn low-freq" type="button" disabled>重命名 ID</button>
+          <button id="promptRestoreBtn" class="btn low-freq" type="button" disabled>还原版本</button>
+          <button id="promptDeleteBtn" class="btn btn-danger low-freq" type="button" disabled>删除</button>
         </div>
         <div id="promptResult" class="result hidden"></div>
       </div>
@@ -160,7 +178,7 @@
       <button id="extReload" class="btn" type="button">扩展三型状态</button>
       <button id="auditDiagBtn" class="btn" type="button">只读诊断（audit --diagnose --no-write）</button>
       <button id="auditLogBtn" class="btn" type="button">插件审计日志</button>
-      <button id="toolsCopyOut" class="btn btn-copy hidden" type="button">📋 复制输出</button>
+      <button id="toolsCopyOut" class="btn btn-copy hidden" type="button">复制输出</button>
     </div>
     <div id="toolsExt" class="panel"></div>
     <pre id="toolsAuditOut" class="code hidden"></pre>
@@ -181,6 +199,81 @@
 <footer class="footer">
   <span>AO-Vis · 只读视图 + 安全编辑 · 数据访问全部经 <code>python -I -B agentctl.py</code></span>
 </footer>
+
+<!-- 移动端 Bottom Sheet：经验书低频操作（desktop 由顶部复制栏与操作行直接承载） -->
+<div id="bookSheet" class="sheet" aria-hidden="true">
+  <div class="sheet-backdrop" data-sheet-close></div>
+  <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="经验书更多操作">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-title">经验书操作</div>
+    <div class="sheet-group">
+      <p class="sheet-label">复制</p>
+      <div class="sheet-grid">
+        <button class="btn sheet-btn" type="button" data-proxy="bookCopyId">复制 ID</button>
+        <button class="btn sheet-btn" type="button" data-proxy="bookCopyCli">复制 --books</button>
+        <button class="btn sheet-btn" type="button" data-proxy="bookCopyContent">复制正文</button>
+      </div>
+    </div>
+    <div class="sheet-group">
+      <p class="sheet-label">变更</p>
+      <div class="sheet-grid">
+        <button class="btn sheet-btn" type="button" data-proxy="bookHistoryBtn">历史</button>
+        <button class="btn sheet-btn" type="button" data-proxy="bookRenameBtn">重命名 ID</button>
+        <button class="btn sheet-btn" type="button" data-proxy="bookRestoreBtn">还原版本</button>
+      </div>
+    </div>
+    <div class="sheet-group sheet-danger">
+      <p class="sheet-label">危险操作</p>
+      <button class="btn sheet-btn btn-danger" type="button" data-proxy="bookDeleteBtn">软删除经验书</button>
+    </div>
+    <button class="btn sheet-close" type="button" data-sheet-close>关闭</button>
+  </div>
+</div>
+
+<!-- 移动端 Bottom Sheet：提示词低频操作 -->
+<div id="promptSheet" class="sheet" aria-hidden="true">
+  <div class="sheet-backdrop" data-sheet-close></div>
+  <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="提示词更多操作">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-title">提示词操作</div>
+    <div class="sheet-group">
+      <p class="sheet-label">复制</p>
+      <div class="sheet-grid">
+        <button class="btn sheet-btn" type="button" data-proxy="promptCopyId">复制 ID</button>
+        <button class="btn sheet-btn" type="button" data-proxy="promptCopyCli">复制 CLI</button>
+        <button class="btn sheet-btn" type="button" data-proxy="promptCopyTpl">复制模板</button>
+        <button class="btn sheet-btn" type="button" data-proxy="promptCopyManifest">复制 Manifest</button>
+      </div>
+    </div>
+    <div class="sheet-group">
+      <p class="sheet-label">变更</p>
+      <div class="sheet-grid">
+        <button class="btn sheet-btn" type="button" data-proxy="promptHistoryBtn">历史</button>
+        <button class="btn sheet-btn" type="button" data-proxy="promptRenameBtn">重命名 ID</button>
+        <button class="btn sheet-btn" type="button" data-proxy="promptRestoreBtn">还原版本</button>
+      </div>
+    </div>
+    <div class="sheet-group sheet-danger">
+      <p class="sheet-label">危险操作</p>
+      <button class="btn sheet-btn btn-danger" type="button" data-proxy="promptDeleteBtn">软删除提示词</button>
+    </div>
+    <button class="btn sheet-close" type="button" data-sheet-close>关闭</button>
+  </div>
+</div>
+
+<!-- 轻量模态：替代 window.prompt / window.confirm（重命名、还原版本、软删除） -->
+<dialog id="modal" class="modal" aria-labelledby="modalTitle">
+  <div class="modal-body">
+    <h3 id="modalTitle">请确认</h3>
+    <p id="modalMessage" class="modal-msg"></p>
+    <input id="modalInput" class="input modal-input hidden" type="text" autocomplete="off" spellcheck="false" />
+    <p id="modalHint" class="modal-hint hidden">请输入内容后再确认。</p>
+    <div class="modal-actions">
+      <button id="modalCancel" class="btn" type="button">取消</button>
+      <button id="modalOk" class="btn btn-primary" type="button">确定</button>
+    </div>
+  </div>
+</dialog>
 
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 <script type="module" src="./app.js"></script>
