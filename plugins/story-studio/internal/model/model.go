@@ -1,0 +1,220 @@
+package model
+
+import "time"
+
+// Settings stores non-secret runtime configuration.
+type Settings struct {
+	BaseURL                string    `json:"base_url"`
+	Model                  string    `json:"model"`
+	FallbackBaseURL        string    `json:"fallback_base_url,omitempty"`
+	FallbackModel          string    `json:"fallback_model,omitempty"`
+	DetectSoftRefusal      bool      `json:"detect_soft_refusal"`
+	Temperature            float64   `json:"temperature"`
+	TopP                   float64   `json:"top_p"`
+	MinP                   float64   `json:"min_p,omitempty"`
+	RepetitionPenalty      float64   `json:"repetition_penalty,omitempty"`
+	MaxOutputTokens        int       `json:"max_output_tokens"`
+	ContextWindow          int       `json:"context_window"`
+	SummaryTrigger         int       `json:"summary_trigger_turns"`
+	DefaultPersona         string    `json:"default_persona"`
+	DefaultRPLength        string    `json:"default_rp_length,omitempty"`
+	DefaultNovelWords      int       `json:"default_novel_words,omitempty"`
+	CustomSystemPrompt     string    `json:"custom_system_prompt,omitempty"`
+	PostHistoryInstruction string    `json:"post_history_instruction,omitempty"`
+	TTSEnabled             bool      `json:"tts_enabled"`
+	TTSVoice               string    `json:"tts_voice"`
+	TTSSpeed               float64   `json:"tts_speed"`
+	HasAPIKey              bool      `json:"has_api_key,omitempty"`
+	HasFallbackAPIKey      bool      `json:"has_fallback_api_key,omitempty"`
+	UpdatedAt              time.Time `json:"updated_at"`
+}
+
+// DefaultSettings returns safe defaults pointing to local ai-gateway.
+func DefaultSettings() Settings {
+	return Settings{
+		BaseURL:           "http://127.0.0.1:18096/v1",
+		Model:             "default",
+		DetectSoftRefusal: true,
+		Temperature:       0.85,
+		TopP:              0.95,
+		MaxOutputTokens:   4096,
+		ContextWindow:     32768,
+		SummaryTrigger:    12,
+		DefaultPersona:    "旅行者",
+		DefaultRPLength:   "long",
+		DefaultNovelWords: 2000,
+		TTSEnabled:        false,
+		TTSVoice:          "",
+		TTSSpeed:          1.0,
+		UpdatedAt:         time.Now().UTC(),
+	}
+}
+
+// WorldBible groups shared world rules and lorebook entries.
+type WorldBible struct {
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Genre       string          `json:"genre"`
+	GlobalRules string          `json:"global_rules"`
+	Lorebook    []LorebookEntry `json:"lorebook"`
+	CreatedAt   time.Time       `json:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at"`
+}
+
+// LorebookEntry is a keyword-triggered world info snippet.
+type LorebookEntry struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Keys     []string `json:"keys"`
+	Content  string   `json:"content"`
+	Priority int      `json:"priority"`
+	Enabled  bool     `json:"enabled"`
+}
+
+// CharacterCard is compatible with SillyTavern Character Card V2 fields.
+type CharacterCard struct {
+	ID           string    `json:"id"`
+	WorldID      string    `json:"world_id,omitempty"`
+	Name         string    `json:"name"`
+	Avatar       string    `json:"avatar,omitempty"`
+	Description  string    `json:"description"`
+	Personality  string    `json:"personality"`
+	Scenario     string    `json:"scenario"`
+	FirstMes     string    `json:"first_mes"`
+	MesExample   string    `json:"mes_example"`
+	SystemPrompt string    `json:"system_prompt"`
+	Tags         []string  `json:"tags,omitempty"`
+	CreatorNotes string    `json:"creator_notes,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// SillyTavernCardV2 is the standard V2 JSON interchange format.
+type SillyTavernCardV2 struct {
+	Spec        string                `json:"spec"`
+	SpecVersion string                `json:"spec_version"`
+	Data        SillyTavernCardV2Data `json:"data"`
+}
+
+// SillyTavernCardV2Data holds V2 card payload fields.
+type SillyTavernCardV2Data struct {
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	Personality  string   `json:"personality"`
+	Scenario     string   `json:"scenario"`
+	FirstMes     string   `json:"first_mes"`
+	MesExample   string   `json:"mes_example"`
+	SystemPrompt string   `json:"system_prompt"`
+	CreatorNotes string   `json:"creator_notes"`
+	Tags         []string `json:"tags"`
+}
+
+// RPSession represents a single-character or group-chat roleplay session.
+type RPSession struct {
+	ID                 string    `json:"id"`
+	Title              string    `json:"title"`
+	WorldID            string    `json:"world_id,omitempty"`
+	CharacterIDs       []string  `json:"character_ids"`
+	PersonaName        string    `json:"persona_name"`
+	PersonaDesc        string    `json:"persona_desc,omitempty"`
+	AuthorNote         string    `json:"author_note,omitempty"`
+	RollingSummary     string    `json:"rolling_summary,omitempty"`
+	SummaryUptoTurn    int       `json:"summary_upto_turn"`
+	TurnCount          int       `json:"turn_count"`
+	RPLength           string    `json:"rp_length,omitempty"`
+	RPStyle            string    `json:"rp_style,omitempty"`
+	RPModel            string    `json:"rp_model,omitempty"`
+	ShowStatusPanel    bool      `json:"show_status_panel,omitempty"`
+	ParentSessionID    string    `json:"parent_session_id,omitempty"`
+	BranchedFromTurnID string    `json:"branched_from_turn_id,omitempty"`
+	NarrativeState     string    `json:"narrative_state,omitempty"`
+	StateTurns         int       `json:"state_turns,omitempty"`
+	ActiveStrategies   []string  `json:"active_strategies,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+// RPTurn is one conversation turn supporting multiple swipe candidates.
+type RPTurn struct {
+	ID                 string        `json:"id"`
+	Role               string        `json:"role"` // "user" | "assistant" | "system"
+	SpeakerID          string        `json:"speaker_id,omitempty"`
+	SpeakerName        string        `json:"speaker_name,omitempty"`
+	ActiveCandidateIdx int           `json:"active_candidate_idx"`
+	Candidates         []RPCandidate `json:"candidates"`
+	CreatedAt          time.Time     `json:"created_at"`
+	UpdatedAt          time.Time     `json:"updated_at"`
+}
+
+// ActiveContent returns the currently selected candidate content.
+func (t RPTurn) ActiveContent() string {
+	if len(t.Candidates) == 0 {
+		return ""
+	}
+	idx := t.ActiveCandidateIdx
+	if idx < 0 || idx >= len(t.Candidates) {
+		idx = 0
+	}
+	return t.Candidates[idx].Content
+}
+
+// ActiveStatus returns the status of the currently selected candidate.
+func (t RPTurn) ActiveStatus() string {
+	if len(t.Candidates) == 0 {
+		return ""
+	}
+	idx := t.ActiveCandidateIdx
+	if idx < 0 || idx >= len(t.Candidates) {
+		idx = 0
+	}
+	return t.Candidates[idx].Status
+}
+
+// RPCandidate is one generated or edited variant of a turn.
+type RPCandidate struct {
+	Content       string    `json:"content"`
+	Model         string    `json:"model,omitempty"`
+	Status        string    `json:"status,omitempty"` // "done" | "interrupted" | "edited" | "refused"
+	TokenEstimate int       `json:"token_estimate,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// RPSessionDetail bundles session metadata with its turns.
+type RPSessionDetail struct {
+	Session RPSession `json:"session"`
+	Turns   []RPTurn  `json:"turns"`
+}
+
+// NovelProject represents a structured novel workspace.
+type NovelProject struct {
+	ID           string    `json:"id"`
+	WorldID      string    `json:"world_id,omitempty"`
+	CharacterIDs []string  `json:"character_ids,omitempty"`
+	Title        string    `json:"title"`
+	Premise      string    `json:"premise"`
+	StyleGuide   string    `json:"style_guide"`
+	OutlineMD    string    `json:"outline_md"`
+	ChapterCount int       `json:"chapter_count"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// NovelChapter represents one chapter within a NovelProject.
+type NovelChapter struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	ChapterNo int       `json:"chapter_no"`
+	Title     string    `json:"title"`
+	BeatSheet string    `json:"beat_sheet"`
+	ContentMD string    `json:"content_md"`
+	Summary   string    `json:"summary"`
+	Status    string    `json:"status"` // "draft" | "generated" | "interrupted" | "revised"
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// NovelDetail bundles a novel project with its ordered chapters.
+type NovelDetail struct {
+	Project  NovelProject   `json:"project"`
+	Chapters []NovelChapter `json:"chapters"`
+}

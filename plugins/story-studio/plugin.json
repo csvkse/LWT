@@ -1,0 +1,156 @@
+{
+  "manifestVersion": 3,
+  "id": "story-studio",
+  "name": "AI 故事工坊",
+  "category": "AI",
+  "version": "0.1.0",
+  "description": "AI 角色扮演（RP）与小说创作一体化插件：统一设定库（世界观/角色卡/Lorebook 世界书，兼容 SillyTavern Card V2 导入导出）、单角色与多角色群聊流式扮演（Swipe 重生成/编辑/导演注释/滚动摘要）、结构化小说工坊（总纲/章纲/正文流式生成/划词改写/Markdown 导出）及可选 local-tts 语音朗读联动。",
+  "icon": "📖",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "story-studio",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18125,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "supportHttp": true
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "story-studio-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "unbuffered"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "AI 故事工坊",
+    "icon": "📖"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/story-studio/main.go",
+    "targetArtifact": "story-studio",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o story-studio ./cmd/story-studio",
+    "fallbackCommand": "go build -o story-studio ./cmd/story-studio",
+    "artifacts": [
+      "story-studio"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go",
+      "ui/**/*"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "story-studio"
+    ]
+  },
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  },
+  "permissions": [
+    "network:listen",
+    "network:egress",
+    "filesystem:read",
+    "filesystem:write"
+  ],
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "story-studio-api": {
+        "description": "统一设定库、角色扮演流式会话、小说工坊大纲与章节生成、SillyTavern V2 导入导出与 TTS 联动",
+        "operations": [
+          "health",
+          "settings",
+          "credential",
+          "worlds",
+          "characters",
+          "lorebook",
+          "rp-sessions",
+          "rp-messages-sse",
+          "novels",
+          "novel-chapters-sse",
+          "tts-synthesize"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "500m",
+      "memory": "128Mi",
+      "pids": 30
+    },
+    "requests": {
+      "cpu": "20m",
+      "memory": "16Mi"
+    }
+  }
+}
