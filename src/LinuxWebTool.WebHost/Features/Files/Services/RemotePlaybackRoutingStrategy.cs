@@ -5,7 +5,7 @@ public sealed record HlsTranscodeTuning(
     string ResolutionCap = "",
     string BitrateTier = "auto",
     string SegmentStrategy = "balanced",
-    string Container = "mpegts",
+    string Container = "fmp4",
     string HardwarePolicy = "auto",
     int ThrottleAheadSec = 60,
     string VideoCodec = "h264")
@@ -48,7 +48,12 @@ public sealed record HlsTranscodeTuning(
             _ => "balanced",
         };
         var vcodec = string.Equals((videoCodec ?? "h264").Trim(), "hevc", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
-        var fmt = (vcodec == "hevc" || string.Equals((container ?? "mpegts").Trim(), "fmp4", StringComparison.OrdinalIgnoreCase)) ? "fmp4" : "mpegts";
+        var rawContainer = (container ?? string.Empty).Trim();
+        var fmt = (vcodec == "hevc"
+            || string.IsNullOrEmpty(rawContainer)
+            || string.Equals(rawContainer, "fmp4", StringComparison.OrdinalIgnoreCase))
+            ? "fmp4"
+            : "mpegts";
         var hw = (hardwarePolicy ?? "auto").Trim().ToLowerInvariant() switch
         {
             "hw_encode_only" => "hw_encode_only",
