@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ReferenceRAG 控制台</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+    }
+    .grid { display: grid; gap: 12px; max-width: 960px; margin: 0 auto; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #334155;
+    }
+    .badge.HEALTHY { background: rgba(34, 197, 94, 0.2); color: var(--ok); }
+    .badge.DEGRADED, .badge.STARTING_GRACE { background: rgba(245, 158, 11, 0.2); color: var(--warn); }
+    .badge.FAILED, .badge.COOLING_DOWN { background: rgba(239, 68, 68, 0.2); color: var(--err); }
+    label { display: block; margin: 8px 0 4px; color: var(--muted); font-size: 12px; }
+    input, select {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+    }
+    .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    button {
+      padding: 8px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0284c7;
+      color: #fff;
+      cursor: pointer;
+      font-weight: 500;
+    }
+    button.secondary { background: #334155; }
+    button.danger { background: #b91c1c; }
+    pre {
+      margin: 8px 0 0;
+      padding: 10px;
+      background: #020617;
+      border-radius: 6px;
+      max-height: 200px;
+      overflow: auto;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <div class="grid">
+    <div class="card">
+      <div class="row">
+        <div>
+          <strong>📚 ReferenceRAG 知识库控制台</strong>
+          <span id="fsmBadge" class="badge">LOADING</span>
+        </div>
+        <div class="row">
+          <button id="btnStart">启动</button>
+          <button id="btnRestart" class="secondary">重启</button>
+          <button id="btnStop" class="danger">停止</button>
+          <button id="btnRefresh" class="secondary">刷新</button>
+        </div>
+      </div>
+      <div id="statusMeta" style="margin-top:8px;color:var(--muted);font-size:12px;"></div>
+    </div>
+
+    <div class="card">
+      <strong>运行时适配器与防抖配置</strong>
+      <div class="cols">
+        <div>
+          <label for="mode">运行模式（适配器）</label>
+          <select id="mode">
+            <option value="embedded-remote">方案 A：容器内嵌 Remote/Slim 进程（推荐）</option>
+            <option value="external-endpoint">外部实例接入（Windows 桌面端 / 局域网）</option>
+            <option value="docker-sidecar">Docker 侧车（本地 GPU 满血版）</option>
+          </select>
+        </div>
+        <div>
+          <label for="externalUrl">外部实例地址（external-endpoint 模式）</label>
+          <input id="externalUrl" placeholder="http://192.0.2.10:5123" />
+        </div>
+        <div>
+          <label for="remoteEmbeddingBaseUrl">远端 Embedding API（可选，支持 ai-gateway）</label>
+          <input id="remoteEmbeddingBaseUrl" placeholder="https://api.example.com/v1" />
+        </div>
+        <div>
+          <label for="gcHeapHardLimitMb">GC 堆内存硬上限 (MB)</label>
+          <input id="gcHeapHardLimitMb" type="number" min="128" max="2048" value="384" />
+        </div>
+        <div>
+          <label for="indexerDebounceMs">文件变更防抖窗口 (ms)</label>
+          <input id="indexerDebounceMs" type="number" min="300" max="10000" value="1500" />
+        </div>
+        <div>
+          <label for="upstreamApiKey">上游 X-API-Key（留空保持不变）</label>
+          <input id="upstreamApiKey" type="password" placeholder="sk-..." />
+        </div>
+      </div>
+      <div style="margin-top:12px;">
+        <button id="btnSave">保存配置</button>
+        <span id="saveMsg" style="margin-left:10px;color:var(--muted);font-size:12px;"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>状态机与运行日志</strong>
+      <pre id="logBox">加载中...</pre>
+    </div>
+  </div>
+
+  <script>
+    const apiBase = './';
+    async function api(path, opts) {
+      const res = await fetch(apiBase + path, opts);
+      return res.json();
+    }
+    async function refresh() {
+      const [st, cfg, lg] = await Promise.all([
+        api('status'),
+        api('config/get'),
+        api('logs')
+      ]);
+      const badge = document.getElementById('fsmBadge');
+      const state = st.fsm ? st.fsm.state : 'UNKNOWN';
+      badge.textContent = state;
+      badge.className = 'badge ' + state;
+      document.getElementById('statusMeta').textContent =
+        `模式: ${st.mode || '-'} | 上游: ${st.endpoint || '未连接'} | 连续探活失败: ${st.fsm?.consecutiveLivenessFailures ?? 0}/${st.fsm?.failureThreshold ?? 3}`;
+      if (cfg.config) {
+        document.getElementById('mode').value = cfg.config.mode;
+        document.getElementById('externalUrl').value = cfg.config.externalUrl || '';
+        document.getElementById('remoteEmbeddingBaseUrl').value = cfg.config.remoteEmbeddingBaseUrl || '';
+        document.getElementById('gcHeapHardLimitMb').value = cfg.config.gcHeapHardLimitMb;
+        document.getElementById('indexerDebounceMs').value = cfg.config.indexerDebounceMs;
+      }
+      document.getElementById('logBox').textContent = (lg.logs || []).join('\n') || '(暂无日志)';
+    }
+    document.getElementById('btnRefresh').onclick = refresh;
+    document.getElementById('btnStart').onclick = async () => { await api('start', { method: 'POST' }); refresh(); };
+    document.getElementById('btnStop').onclick = async () => { await api('stop', { method: 'POST' }); refresh(); };
+    document.getElementById('btnRestart').onclick = async () => { await api('restart', { method: 'POST' }); refresh(); };
+    document.getElementById('btnSave').onclick = async () => {
+      const payload = {
+        config: {
+          mode: document.getElementById('mode').value,
+          externalUrl: document.getElementById('externalUrl').value,
+          remoteEmbeddingBaseUrl: document.getElementById('remoteEmbeddingBaseUrl').value,
+          gcHeapHardLimitMb: Number(document.getElementById('gcHeapHardLimitMb').value),
+          indexerDebounceMs: Number(document.getElementById('indexerDebounceMs').value)
+        }
+      };
+      const key = document.getElementById('upstreamApiKey').value.trim();
+      if (key) payload.secrets = { upstreamApiKey: key };
+      const res = await api('config/set', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      document.getElementById('saveMsg').textContent = res.ok ? '已保存' : ('失败: ' + res.error);
+      refresh();
+    };
+    refresh();
+  </script>
+</body>
+</html>

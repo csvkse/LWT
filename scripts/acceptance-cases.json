@@ -1560,6 +1560,59 @@
         }
       ],
       "cleanup": []
+    },
+    {
+      "id": "RAG-01",
+      "module": "plugins.reference-rag",
+      "title": "reference-rag 插件清单加载与控制面健康检查通过",
+      "runner": "http-probe",
+      "requiresPlugin": "reference-rag",
+      "steps": [
+        {
+          "name": "控制面 /health 返回 200 且包含 reference-rag",
+          "method": "GET",
+          "path": "/plugins/reference-rag/_control/status",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "reference-rag",
+            "fsm"
+          ]
+        }
+      ],
+      "cleanup": []
+    },
+    {
+      "id": "RAG-02",
+      "module": "plugins.reference-rag",
+      "title": "reference-rag 配置读取脱敏与硬件探测接口可用",
+      "runner": "http-probe",
+      "requiresPlugin": "reference-rag",
+      "steps": [
+        {
+          "name": "读取配置返回脱敏结构",
+          "method": "GET",
+          "path": "/plugins/reference-rag/_control/config/get",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "gcHeapHardLimitMb",
+            "indexerDebounceMs"
+          ]
+        },
+        {
+          "name": "硬件探测返回合法策略档案",
+          "method": "GET",
+          "path": "/plugins/reference-rag/_control/probe-hardware",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "hardware",
+            "imageTag"
+          ]
+        }
+      ],
+      "cleanup": []
     }
   ]
 }

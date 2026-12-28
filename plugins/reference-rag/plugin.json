@@ -1,0 +1,175 @@
+{
+  "manifestVersion": 3,
+  "id": "reference-rag",
+  "name": "ReferenceRAG 知识库检索",
+  "category": "AI",
+  "version": "1.0.0",
+  "description": "ReferenceRAG Web 插件（方案 A 容器内独立常驻内嵌版）：支持 Remote/Slim 远端向量内嵌进程、外部实例接入与 Docker 侧车三种适配器策略，内置防抖状态机、平台会话鉴权桥接与同源子路径 Web 仪表盘",
+  "icon": "📚",
+  "profile": "Resident",
+  "runtime": "Bash",
+  "entrypoint": "hooks/boot.sh",
+  "source": "package",
+  "target": "container",
+  "network": {
+    "mode": "port",
+    "port": 18126,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "extraPorts": [
+      { "name": "web", "port": 18127, "env": "REFERENCERAG_WEB_PORT" }
+    ]
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "controlPlane": {
+      "enabled": true,
+      "prefix": "/_control",
+      "stripControlPrefix": true,
+      "auth": "platform_session"
+    },
+    "routes": [
+      {
+        "name": "reference-rag-manifest",
+        "match": {
+          "path": "/manifest.webmanifest",
+          "pathType": "Exact",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "security": {
+          "auth": "none"
+        },
+        "fallback": {}
+      },
+      {
+        "name": "reference-rag-web",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": true,
+    "volumeRefs": [
+      "obsidian-vault"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 30,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "ReferenceRAG 控制台",
+    "icon": "📚"
+  },
+  "dependencies": [
+    {
+      "id": "bash",
+      "name": "Bash 解释器",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "常驻镜像已内置 /bin/bash，用于引导桥接进程",
+      "probe": { "command": "bash", "args": ["--version"] }
+    },
+    {
+      "id": "node-runtime",
+      "name": "Node.js 运行时",
+      "scope": "container",
+      "kind": "runner",
+      "required": true,
+      "recommended": true,
+      "description": "控制面桥接基于 Node，镜像自带 Node 24；缺失时由共享引导脚本在卷内准备",
+      "probe": { "command": "node", "args": ["--version"] }
+    }
+  ],
+  "layout": {
+    "sourceEntry": "hooks/boot.sh",
+    "targetArtifact": "lib/bridge.js",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "Interpreted",
+    "protocol": "Http",
+    "language": "sh"
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "reference-rag": {
+        "description": "ReferenceRAG 知识库检索、防抖生命周期控制与跨插件透明互调服务",
+        "operations": [
+          "health",
+          "status",
+          "config/get",
+          "config/set",
+          "start",
+          "stop",
+          "restart",
+          "probe-hardware",
+          "rag/search",
+          "rag/chat",
+          "rag/sources"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": { "cpu": "1000m", "memory": "512Mi", "pids": 128 },
+    "requests": { "cpu": "100m", "memory": "96Mi" }
+  },
+  "probes": {
+    "liveness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 },
+    "readiness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 }
+  },
+  "permissions": ["network:listen", "process:spawn"]
+}
