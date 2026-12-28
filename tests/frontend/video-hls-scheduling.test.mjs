@@ -52,7 +52,7 @@ test('HLS-SCHED-03: 匿名阶段计时含首次进入控制器、取消与失败
     '计时必须从进入控制器即开始，早于路径准备与探测');
   assert.match(controller, /RecordRejectedRequest\(trace,/);
   assert.match(controller, /X-LWT-Hls-Request-Id/);
-  assert.match(controller, /StartOrReuseSessionAsync\([\s\S]*audioIndex, trace\)/);
+  assert.match(controller, /StartOrReuseSessionAsync\([\s\S]*audioIndex, trace, tuning\)/);
   assert.match(service, /public sealed class HlsRequestTrace/);
   assert.match(service, /RandomNumberGenerator\.GetBytes\(8\)/);
   assert.match(service, /"HLS request \{RequestId\} route=\{Route\} result=\{Result\} prepareMs=\{PrepareMs\} probeMs=\{ProbeMs\} scheduleWaitMs=\{ScheduleWaitMs\} createMs=\{CreateMs\} readyMs=\{ReadyMs\} totalMs=\{TotalMs\} budgetMs=\{BudgetMs\}"/);
@@ -62,7 +62,7 @@ test('HLS-SCHED-03: 匿名阶段计时含首次进入控制器、取消与失败
   assert.match(service, /AttachRequestTimings\(/);
   assert.match(service, /CleanupIfAbandoned\(flight, outcome\)/);
   assert.match(service, /StopPendingSession\(flight\)/);
-  assert.match(service, /TryDeleteRemoteSession\(remoteId\)/);
+  assert.match(service, /TryDeleteRemoteSession\(cfgSnapshot, remoteId\)/);
   assert.match(service, /StatusHlsClientClosed/);
 });
 

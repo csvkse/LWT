@@ -318,12 +318,20 @@ function extractPythonFunction(source, name) {
 // ---------------------------------------------------------------------------
 {
   const rel = 'src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoHlsClient.js';
+  const routerRel = 'src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoHlsDirectRouter.js';
   const errs = [];
   const src = readText(rel, errs);
   if (src) {
-    const capability = extractBlock(src, 'function canPlayNativeHls');
+    // canPlayNativeHls 可定义在 videoHlsClient.js 或拆分后的 videoHlsDirectRouter.js；客户端必须仍导出该函数。
+    let capability = extractBlock(src, 'function canPlayNativeHls');
+    if (!capability && fs.existsSync(path.join(ROOT, routerRel))) {
+      const routerSrc = fs.readFileSync(path.join(ROOT, routerRel), 'utf8');
+      capability = extractBlock(routerSrc, 'function canPlayNativeHls');
+    }
     if (!capability) {
       errs.push('未找到 canPlayNativeHls()');
+    } else if (!/export\s*\{[^}]*canPlayNativeHls[^}]*\}|export\s+(?:async\s+)?function\s+canPlayNativeHls/.test(src + '\n' + (fs.existsSync(path.join(ROOT, routerRel)) ? fs.readFileSync(path.join(ROOT, routerRel), 'utf8') : ''))) {
+      errs.push('videoHlsDirectRouter.js 必须导出 canPlayNativeHls');
     } else {
       if (!/canPlayType\s*\(/.test(capability)) {
         errs.push('canPlayNativeHls() 必须通过 canPlayType() 探测原生支持');
@@ -571,9 +579,11 @@ function extractPythonFunction(source, name) {
   const worker = readText('plugins/remote-transcode/worker.py', errs);
   const diag = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoMediaDiagnostics.js', errs);
 
-  const hostReasons = ['ready_timeout', 'create_timeout', 'poll_timeout', 'poll_error', 'worker_failed', 'create_http_error', 'hdr_filters_missing'];
+  const hostReasons = ['ready_timeout', 'create_timeout', 'poll_timeout', 'poll_error', 'worker_failed', 'worker_auth', 'unsupported_plan', 'worker_busy', 'worker_unavailable', 'worker_connection', 'create_http_error', 'create_invalid'];
   const workerReasons = ['no_progress', 'no_segment', 'ffmpeg_exit', 'path_cooldown'];
-  const uiReasons = [...hostReasons, ...workerReasons];
+  // Host now maps HTTP 415/422 to unsupported_plan; the worker still emits hdr_filters_missing and the UI keeps its label.
+  const legacyReasons = ['hdr_filters_missing'];
+  const uiReasons = [...hostReasons, ...workerReasons, ...legacyReasons];
 
   if (service) {
     for (const code of hostReasons) {

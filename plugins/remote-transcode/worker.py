@@ -21,6 +21,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import shutil
@@ -775,12 +776,14 @@ class Manager:
     def create_hls(self, body):
         request_started = time.monotonic()
         url = self.validate_url(body.get("source_url"))
-        start = body.get("start", 0)
+        start = body.get("start", body.get("start_time", 0))
         try:
             start = float(start)
-        except (TypeError, ValueError):
+            if "start_time" in body and float(body["start_time"]) != start:
+                raise ApiError(400, "invalid_start", "conflicting start aliases")
+        except (TypeError, ValueError, OverflowError):
             raise ApiError(400, "invalid_start", "start must be a number")
-        if start < 0 or start > 24 * 3600:
+        if not math.isfinite(start) or start < 0 or start > 24 * 3600:
             raise ApiError(400, "invalid_start", "start out of range")
         preset = body.get("preset") or "remux"
         if preset not in PRSETS_OK:

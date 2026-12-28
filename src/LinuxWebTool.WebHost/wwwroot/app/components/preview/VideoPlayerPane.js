@@ -111,6 +111,18 @@ export default defineComponent({
       stallWatchdog.cleanup();
       exitHlsMode({ restoreOriginal: false });
     });
+    // Direct playback bypasses LWT segment reads. Keep the lease alive only during playback.
+    watch(hlsSessionId, (id, _, cleanup) => {
+      if (!id) return;
+      let lastPosition = -1;
+      const timer = setInterval(() => {
+        const video = player.videoRef.value;
+        if (!video || video.ended || video.currentTime === lastPosition) return;
+        lastPosition = video.currentTime;
+        fetchHlsDiagnostics(id, true).catch(() => {});
+      }, 15000);
+      cleanup(() => clearInterval(timer));
+    });
     const diagnostic = ref(null);
     watch([player.showDiagnostics, hlsSessionId], ([open, id], _, cleanup) => {
       diagnostic.value = null;

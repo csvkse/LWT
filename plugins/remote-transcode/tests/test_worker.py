@@ -336,6 +336,15 @@ class RemoteTranscodeWorkerTests(unittest.TestCase):
         return self._wait_for(poll, timeout=timeout,
                               desc="HLS playlist with %d segments" % min_segments)
 
+    def test_shared_hls_rejections(self):
+        h = self._create_worker(self.long_host)
+        cases = json.loads(Path(__file__).with_name("hls-rejections.json").read_text())
+        for case in cases:
+            with self.subTest(case=case):
+                r = h.call("POST", "/v1/hls/sessions", body={
+                    "source_url": self.long_url, **case["request"]})
+                self.assertEqual(r.status, case["python"])
+
     def test_hls_multisegment_and_seek(self):
         h = self._create_worker(self.long_host)
         with self.long_lock:

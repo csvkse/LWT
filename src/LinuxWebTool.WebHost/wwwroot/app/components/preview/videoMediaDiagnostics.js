@@ -1,9 +1,9 @@
 import { http, fetchTextAsset } from '../../api/client.js';
 import { API } from '../../config.js';
 
-export async function fetchHlsDiagnostics(sessionId) {
+export async function fetchHlsDiagnostics(sessionId, heartbeat = false) {
   if (!sessionId) return null;
-  const result = await http(API.files.hlsDiagnostics, { method: 'GET', params: { sessionId }, timeoutMs: 5000, suppressErrorToast: true });
+  const result = await http(API.files.hlsDiagnostics, { method: 'GET', params: heartbeat ? { sessionId, heartbeat: 1 } : { sessionId }, timeoutMs: 5000, suppressErrorToast: true });
   return result && result.ok && result.data && typeof result.data === 'object' ? result.data : null;
 }
 
@@ -31,7 +31,9 @@ export function formatHlsDiagnostics(d = {}, extra = {}) {
     no_progress: '转码无进展', no_segment: '没有生成首片', ffmpeg_exit: '转码进程提前退出',
     create_timeout: '远程会话创建超时', ready_timeout: '远端首片超时', path_cooldown: '失败路径冷却中',
     worker_failed: '远端转码失败', poll_timeout: '远端状态查询超时', hdr_filters_missing: '远端缺少 HDR 滤镜',
-    create_http_error: '远端拒绝创建会话', poll_error: '远端状态查询失败',
+    worker_connection: '远端连接失败', worker_auth: '远端认证失败', unsupported_plan: '远端不支持所选转码参数',
+    worker_busy: '远端槽位已满', worker_unavailable: '远端服务暂不可用',
+    create_http_error: '远端拒绝创建会话', create_invalid: '远端会话响应格式不兼容', poll_error: '远端状态查询失败',
     mixed_content_blocked: 'HTTPS 页面拦截 HTTP 直连', mode_proxy: '已配置仅走 LWT 代理',
     direct_ticket_unavailable: '远端未签发直连票据', direct_network_fallback: '直连不可达自动回退代理',
   };
@@ -55,8 +57,11 @@ export function formatHlsDiagnostics(d = {}, extra = {}) {
   };
   const mediaPathText = mediaPathMap[extra.playbackRoute] || (d.route === 'remote' ? 'LWT 代理中转 (3-Hop)' : '本机直出');
   const mediaReasonSuffix = extra.playbackFallbackReason ? `（${reason(extra.playbackFallbackReason)}）` : '';
+  const targetNodeLine = (d.targetNode || extra.targetNode) ? `目标节点：${d.targetNode || extra.targetNode}` : '';
+  const filePathLine = (d.filePath || extra.filePath) ? `文件路径：${d.filePath || extra.filePath}` : '';
   return [
-    `路由：${routeText}${d.stale ? '（上次快照）' : ''} · 实际节点：${d.node || '—'}`,
+    ...(filePathLine ? [filePathLine] : []),
+    `路由：${routeText}${d.stale ? '（上次快照）' : ''} · 实际节点：${d.node || '—'}${targetNodeLine ? ` · ${targetNodeLine}` : ''}`,
     `媒体路径：${mediaPathText}${mediaReasonSuffix}`,
     `编码：${d.encoder || '—'} · 解码：${d.decoder || (d.encoder === 'copy' ? '直通' : '默认解码')} · 音频：${d.audioEncoder || '—'} · HDR色调映射：${d.hdrTonemap ? '开启' : '关闭'}`,
     `是否回退：${fallbackText}`, `尝试历史（${attempts.length}）：\n${historyText}`,

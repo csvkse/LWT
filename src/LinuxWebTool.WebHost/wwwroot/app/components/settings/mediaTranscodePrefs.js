@@ -37,7 +37,7 @@ export const DEFAULT_MEDIA_TRANSCODE_PREFS = Object.freeze({
   resolutionCap: '1080p',
   bitrateTier: 'auto',
   segmentStrategy: 'balanced',
-  containerFormat: 'mpegts',
+  containerFormat: 'fmp4',
   videoCodec: 'h264',
   hardwarePolicy: 'auto',
   throttleAheadSec: 60,
@@ -62,7 +62,7 @@ export function normalizeMediaTranscodePrefs(raw) {
   const bitrateTier = ['auto', 'saver', 'balanced', 'high', 'extreme'].includes(src.bitrateTier) ? src.bitrateTier : 'auto';
   const segmentStrategy = ['auto', 'ramp_segment', 'ramp_two_stage', 'fast_start', 'balanced', 'long_chunk'].includes(src.segmentStrategy) ? src.segmentStrategy : 'balanced';
   const videoCodec = src.videoCodec === 'hevc' ? 'hevc' : 'h264';
-  const containerFormat = (videoCodec === 'hevc' || src.containerFormat === 'fmp4') ? 'fmp4' : 'mpegts';
+  const containerFormat = (videoCodec === 'hevc' || (src.containerFormat ?? DEFAULT_MEDIA_TRANSCODE_PREFS.containerFormat) === 'fmp4') ? 'fmp4' : 'mpegts';
   const hardwarePolicy = ['auto', 'hw_encode_only', 'software'].includes(src.hardwarePolicy) ? src.hardwarePolicy : 'auto';
   const rawTh = Number(src.throttleAheadSec);
   const throttleAheadSec = [30, 60, 120].includes(rawTh) ? rawTh : 60;

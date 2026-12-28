@@ -10,6 +10,7 @@ public sealed record HlsTranscodeTuning(
     int ThrottleAheadSec = 60,
     string VideoCodec = "h264")
 {
+    public string ViewerGeneration { get; init; } = "";
     public static readonly HlsTranscodeTuning Default = new();
 
     public static HlsTranscodeTuning Normalize(

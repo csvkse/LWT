@@ -688,6 +688,8 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
             q["hardwarePolicy"].FirstOrDefault(),
             int.TryParse(q["throttleAheadSec"].FirstOrDefault(), out var thVal) ? thVal : null,
             q["videoCodec"].FirstOrDefault());
+        if (Guid.TryParseExact(q["viewerGeneration"].FirstOrDefault(), "N", out var generation))
+            tuning = tuning with { ViewerGeneration = generation.ToString("N") };
         var (response, error, statusCode) = await hls.StartOrReuseSessionAsync(
             normalized, start, profile, replace, ExtractResourceTicket(), HttpContext.RequestAborted, allowRemux, allowTranscode, audioIndex, trace, tuning);
         HttpContext.Response.Headers["X-LWT-Hls-Request-Id"] = trace.RequestId;
@@ -719,6 +721,11 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
     public async Task<IResult> GetHlsDiagnostics([FromQuery] string sessionId)
     {
         var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
+        if (HttpContext.Request.Query["heartbeat"] == "1")
+        {
+            HttpContext.Response.Headers.CacheControl = "no-store";
+            return hls.RenewPlayback(sessionId) ? Results.NoContent() : Results.NotFound();
+        }
         var diagnostics = await hls.GetHlsDiagnosticsAsync(sessionId, HttpContext.RequestAborted);
         if (diagnostics is null)
         {

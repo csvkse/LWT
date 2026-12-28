@@ -34,20 +34,24 @@ test('MEDIA-SET-01: 切片与转码独立配置、旧版 enabled 字段向后兼
   const { readMediaTranscodePrefs, writeMediaTranscodePrefs, normalizeMediaTranscodePrefs } = await loadPrefs();
   const plain = (v) => JSON.parse(JSON.stringify(v));
 
+  const plan = { bitrateTier: 'auto', containerFormat: 'fmp4', defaultPlaybackMode: 'native',
+    hardwarePolicy: 'auto', segmentStrategy: 'balanced', throttleAheadSec: 60, videoCodec: 'h264' };
+  assert.equal(normalizeMediaTranscodePrefs({ containerFormat: 'mpegts' }).containerFormat, 'mpegts');
   assert.deepEqual(plain(readMediaTranscodePrefs()), {
+    ...plan, resolutionCap: '1080p',
     allowRemux: true, allowTranscode: true, enabled: true, profile: 'smooth', autoFallbackOnStall: false,
   });
   // 旧版仅含 enabled: false 自动映射为双关
   assert.deepEqual(plain(normalizeMediaTranscodePrefs({ enabled: false, profile: 'hd' })), {
-    allowRemux: false, allowTranscode: false, enabled: false, profile: 'hd', autoFallbackOnStall: false,
+    ...plan, resolutionCap: '1080p', allowRemux: false, allowTranscode: false, enabled: false, profile: 'hd', autoFallbackOnStall: false,
   });
   // 历史 localStorage 中的 autoFallbackOnStall: true 兼容读取但归一化为 false（不再自动切换）
   assert.deepEqual(plain(normalizeMediaTranscodePrefs({ allowRemux: true, allowTranscode: true, autoFallbackOnStall: true })), {
-    allowRemux: true, allowTranscode: true, enabled: true, profile: 'smooth', autoFallbackOnStall: false,
+    ...plan, resolutionCap: '720p', allowRemux: true, allowTranscode: true, enabled: true, profile: 'smooth', autoFallbackOnStall: false,
   });
   // 允许只开切片、关闭转码
   const saved = plain(writeMediaTranscodePrefs({ allowRemux: true, allowTranscode: false, profile: 'smooth', autoFallbackOnStall: true }));
-  assert.deepEqual(saved, { allowRemux: true, allowTranscode: false, enabled: true, profile: 'smooth', autoFallbackOnStall: false });
+  assert.deepEqual(saved, { ...plan, resolutionCap: '720p', allowRemux: true, allowTranscode: false, enabled: true, profile: 'smooth', autoFallbackOnStall: false });
   assert.deepEqual(plain(readMediaTranscodePrefs()), saved);
 });
 

@@ -4,23 +4,11 @@ import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
 import { readMediaTranscodePrefs } from '../settings/mediaTranscodePrefs.js';
-import { attachWithDirectFallback } from './videoHlsDirectRouter.js';
+import { attachWithDirectFallback, canPlayNativeHls } from './videoHlsDirectRouter.js';
 
 let hlsScriptPromise = null;
 
-export function canPlayNativeHls(videoEl) {
-  try {
-    const el = videoEl || (typeof document !== 'undefined' && typeof document.createElement === 'function' ? document.createElement('video') : null);
-    if (!el || typeof el.canPlayType !== 'function') return false;
-    const res = String(el.canPlayType('application/vnd.apple.mpegurl') || el.canPlayType('application/x-mpegURL') || '').trim().toLowerCase();
-    // Chromium may report 'maybe' yet fail to demux our authenticated EVENT playlists.
-    const mse = typeof window !== 'undefined' && window.MediaSource;
-    const preferMse = mse && mse.isTypeSupported?.('video/mp4; codecs="avc1.42E01E"');
-    return res === 'probably' || (res === 'maybe' && !preferMse);
-  } catch {
-    return false;
-  }
-}
+export { canPlayNativeHls };
 
 export function loadHlsJs() {
   const win = typeof window !== 'undefined' ? window : null;
@@ -65,6 +53,11 @@ export function loadHlsJs() {
 
 export async function startHlsSession({ path, target = 'container', start = 0, profile = 'smooth', replace = '', allowRemux = true, allowTranscode = true, audioIndex = null, resolutionCap = '', bitrateTier = 'auto', segmentStrategy = 'balanced', container = 'mpegts', videoCodec = 'h264', hardwarePolicy = 'auto', throttleAheadSec = 60, signal = null } = {}) {
   const params = { path, target: target || 'container', start: Math.max(0, Number(start) || 0), profile: profile === 'hd' ? 'hd' : 'smooth', allowRemux: allowRemux ? 'true' : 'false', allowTranscode: allowTranscode ? 'true' : 'false', resolutionCap, bitrateTier, segmentStrategy, container, videoCodec, hardwarePolicy, throttleAheadSec };
+  // Isolate generations so a late DELETE cannot stop another viewer or a newer seek.
+  if (globalThis.crypto?.getRandomValues) {
+    params.viewerGeneration = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      b => b.toString(16).padStart(2, '0')).join('');
+  }
   if (replace) params.replace = replace;
   const idx = Number(audioIndex);
   if (audioIndex !== null && audioIndex !== '' && Number.isInteger(idx) && idx >= 0) params.audioIndex = idx;

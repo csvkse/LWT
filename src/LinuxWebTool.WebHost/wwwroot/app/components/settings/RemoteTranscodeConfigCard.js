@@ -8,8 +8,11 @@ export default defineComponent({
   emits: ['updated'],
   setup(_, { emit }) {
     const remoteForm = reactive({
-      enabled: false, workerUrl: '', token: '', sourceBaseUrl: '', publicBaseUrl: '', playbackMode: 'auto', hasToken: false, source: 'none', clearToken: false,
+      enabled: false, workerUrl: '', token: '', sourceBaseUrl: '', publicBaseUrl: '', playbackMode: 'auto', hasToken: false, source: 'none', clearToken: false, activeNodeId: '',
     });
+    const remoteNodes = ref([]);
+    const showAddNode = ref(false);
+    const newNode = reactive({ name: '', workerUrl: '', token: '', publicBaseUrl: '' });
     const remoteSaving = ref(false);
     const remoteTesting = ref(false);
     const remoteTestResult = ref(null);
@@ -28,6 +31,8 @@ export default defineComponent({
         remoteForm.playbackMode = res.data.playbackMode || 'auto';
         remoteForm.hasToken = Boolean(res.data.hasToken);
         remoteForm.source = res.data.source || 'none';
+        remoteForm.activeNodeId = res.data.activeNodeId || '';
+        remoteNodes.value = Array.isArray(res.data.nodes) ? res.data.nodes : [];
         remoteForm.token = '';
         remoteForm.clearToken = false;
       }
@@ -99,16 +104,69 @@ export default defineComponent({
       }
     }
 
-    async function testRemoteConfig() {
+    async function persistNodes(nodesList, nextActiveId) {
+      remoteSaving.value = true;
+      try {
+        const res = await http(API.transcode.remoteConfig, {
+          method: 'PUT',
+          body: {
+            enabled: remoteForm.enabled,
+            sourceBaseUrl: remoteForm.sourceBaseUrl.trim(),
+            playbackMode: remoteForm.playbackMode || 'auto',
+            activeNodeId: nextActiveId ?? remoteForm.activeNodeId,
+            nodes: nodesList,
+          },
+        });
+        if (res.ok) {
+          toast.success(res.data?.message || '远端节点池已更新');
+          await loadRemoteConfig();
+          emit('updated');
+        }
+      } finally {
+        remoteSaving.value = false;
+      }
+    }
+
+    async function setActiveNode(nodeId) {
+      await persistNodes(remoteNodes.value, nodeId);
+    }
+
+    async function addRemoteNode() {
+      const url = newNode.workerUrl.trim();
+      if (!url) return toast.error('请填写远端节点地址');
+      const id = `node-${Date.now().toString(36)}`;
+      const next = [...remoteNodes.value, {
+        id,
+        name: newNode.name.trim() || url.replace(/^https?:\/\//, ''),
+        workerUrl: url,
+        token: newNode.token.trim(),
+        publicBaseUrl: newNode.publicBaseUrl.trim(),
+        enabled: true,
+        priority: remoteNodes.value.length + 1,
+      }];
+      newNode.name = '';
+      newNode.workerUrl = '';
+      newNode.token = '';
+      newNode.publicBaseUrl = '';
+      showAddNode.value = false;
+      await persistNodes(next, remoteForm.activeNodeId || id);
+    }
+
+    async function removeRemoteNode(nodeId) {
+      const next = remoteNodes.value.filter(n => n.id !== nodeId);
+      const nextActive = remoteForm.activeNodeId === nodeId ? (next[0]?.id || '') : remoteForm.activeNodeId;
+      await persistNodes(next, nextActive);
+    }
+
+    async function testRemoteConfig(nodeId = '') {
       remoteTesting.value = true;
       remoteTestResult.value = null;
       try {
         const res = await http(API.transcode.remoteConfigTest, {
           method: 'POST',
-          body: {
-            workerUrl: remoteForm.workerUrl.trim(),
-            token: remoteForm.token.trim(),
-          },
+          body: nodeId
+            ? { nodeId, forceRefresh: true }
+            : { workerUrl: remoteForm.workerUrl.trim(), token: remoteForm.token.trim(), forceRefresh: true },
         });
         if (res.ok && res.data) {
           remoteTestResult.value = res.data;
@@ -137,9 +195,9 @@ export default defineComponent({
     });
 
     return {
-      remoteForm, remoteSaving, remoteTesting, remoteTestResult, mixedContentWarning,
+      remoteForm, remoteNodes, showAddNode, newNode, remoteSaving, remoteTesting, remoteTestResult, mixedContentWarning,
       managedHosts, autoSetupForm, autoSettingUp, showManualConnection,
-      fillCurrentOrigin, autoSetupRemote, saveRemoteConfig, testRemoteConfig,
+      fillCurrentOrigin, autoSetupRemote, saveRemoteConfig, testRemoteConfig, setActiveNode, addRemoteNode, removeRemoteNode,
     };
   },
   template: `
@@ -184,6 +242,38 @@ export default defineComponent({
         </label>
         <div v-if="mixedContentWarning" class="sm:col-span-2 px-3 py-2 rounded-lg border border-warning/40 bg-warning/10 text-warning text-xs">
           当前页面为 HTTPS，直连目标为非本机 HTTP 地址，浏览器会拦截混合内容并自动回退为 LWT 代理；如需直连请为远端节点配置 HTTPS 反代地址。
+        </div>
+      </div>
+
+      <div class="rounded-lg border border-line-subtle bg-surface-2/40 p-3 flex flex-col gap-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-medium text-fg-primary">多远端节点池（{{ remoteNodes.length }} 个节点）</span>
+          <button type="button" class="text-xs text-action-soft hover:underline" @click="showAddNode = !showAddNode">
+            {{ showAddNode ? '取消添加' : '+ 添加远端节点' }}
+          </button>
+        </div>
+        <div v-if="remoteNodes.length" class="flex flex-col gap-1.5 max-h-60 overflow-y-auto">
+          <div v-for="n in remoteNodes" :key="n.id" class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded border border-line-subtle bg-surface-1/60 text-xs">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="font-medium text-fg-primary truncate">{{ n.name }}</span>
+              <span class="font-mono text-fg-muted truncate">{{ n.workerUrl }}</span>
+              <span v-if="n.id === remoteForm.activeNodeId" class="badge border-success/50 text-success">当前主节点</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button v-if="n.id !== remoteForm.activeNodeId" type="button" class="btn btn-xs" :disabled="remoteSaving" @click="setActiveNode(n.id)">设为主节点</button>
+              <button type="button" class="btn btn-xs" :disabled="remoteTesting" @click="testRemoteConfig(n.id)">测试</button>
+              <button v-if="remoteNodes.length > 1" type="button" class="btn btn-xs text-danger" :disabled="remoteSaving" @click="removeRemoteNode(n.id)">删除</button>
+            </div>
+          </div>
+        </div>
+        <div v-if="showAddNode" class="grid gap-2 sm:grid-cols-2 border-t border-line-subtle pt-2">
+          <input class="input text-xs" v-model="newNode.name" placeholder="节点名称（如：S8 MobileTool GPU）" />
+          <input class="input text-xs font-mono" v-model="newNode.workerUrl" placeholder="Worker URL（如：http://192.0.2.22:18121）" />
+          <input class="input text-xs font-mono" type="password" v-model="newNode.token" placeholder="内部密钥（X-LWT-Internal-Secret）" />
+          <div class="flex gap-2">
+            <input class="input text-xs font-mono flex-1" v-model="newNode.publicBaseUrl" placeholder="客户端直连地址（可选）" />
+            <button type="button" class="btn btn-primary btn-xs shrink-0" :disabled="remoteSaving" @click="addRemoteNode()">添加</button>
+          </div>
         </div>
       </div>
 

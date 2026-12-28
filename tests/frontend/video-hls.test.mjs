@@ -27,7 +27,9 @@ async function loadHlsClient(window = undefined, request = null) {
     readMediaTranscodePrefs: () => ({ enabled: true, allowTranscode: true, profile: 'smooth', autoFallbackOnStall: false }),
   }, context);
   const mod = new vm.SourceTextModule(await readFile(HLS_CLIENT_URL, 'utf8'), { context, identifier: 'hlsClient' });
+  const router = new vm.SourceTextModule(await readFile(new URL('./videoHlsDirectRouter.js', HLS_CLIENT_URL), 'utf8'), { context });
   await mod.link((s) => {
+    if (s === './videoHlsDirectRouter.js') return router;
     if (s === 'vue') return vue;
     if (s === '../../api/client.js') return client;
     if (s === '../../config.js') return config;
@@ -420,4 +422,25 @@ test('HLS-11: 过期挂载不污染新源，旧失败恢复不覆盖新一代源
   hls2.enterHlsMode(20);
   await nextTick();
   assert.equal(video.src, '/raw/new-source.mp4', '过期失败恢复不得回写旧源');
+});
+
+test('直连仅对网络错误降级一次，媒体错误保留原因', async () => {
+  const { attachWithDirectFallback, isDirectPlaylistSafe } = await import(
+    new URL('./videoHlsDirectRouter.js', HLS_CLIENT_URL)
+  );
+  assert.equal(isDirectPlaylistSafe('data:text/plain,abc'), false);
+  for (const type of ['networkError', 'mediaError']) {
+    const urls = [], errors = [];
+    const callbacks = [];
+    await attachWithDirectFallback({
+      video: {}, session: { playbackRoute: 'direct', directPlaylistUrl: 'https://worker.example/list', proxyPlaylistUrl: '/proxy' },
+      attachHlsSource: async (_, url, options) => { urls.push(url); callbacks.push(options.onFatalError); return {}; },
+      isStale: () => false, destroyAttachment() {}, setAttachment() {}, safePlay() {},
+      onFinalError: error => errors.push(error.type),
+    });
+    callbacks[0]({ type });
+    if (type === 'networkError') callbacks[1]({ type });
+    assert.equal(urls.length, type === 'networkError' ? 2 : 1);
+    assert.deepEqual(errors, [type]);
+  }
 });

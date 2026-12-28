@@ -1,0 +1,6 @@
+[
+  {"request":{"start":5,"start_time":6},"python":400,"android":400},
+  {"request":{"start_time":-1},"python":400,"android":400},
+  {"request":{"segment_seconds":0},"python":400,"android":400},
+  {"request":{"preset":"hd","allow_transcode":false},"python":403,"android":422}
+]
