@@ -14,11 +14,12 @@ import (
 )
 
 type createItemReq struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Summary string `json:"summary"`
-	Content string `json:"content"`
-	Scope   string `json:"scope"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Summary     string `json:"summary"`
+	Description string `json:"description"`
+	Content     string `json:"content"`
+	Scope       string `json:"scope"`
 }
 
 type restoreItemReq struct {
@@ -86,6 +87,9 @@ func (s *Server) handleDomainCreate(w http.ResponseWriter, r *http.Request, doma
 		"--title", body.Title,
 		"--summary", body.Summary,
 		"--file", tmpPath,
+	}
+	if domain == "prompts" && strings.TrimSpace(body.Description) != "" {
+		args = append(args, "--description", strings.TrimSpace(body.Description))
 	}
 	obj, res, cerr := s.runner.RunJSON(r.Context(), domain, args...)
 	if cerr != nil {

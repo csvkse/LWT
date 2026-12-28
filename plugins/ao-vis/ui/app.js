@@ -84,7 +84,10 @@ async function copyText(text, label = '内容') {
 function renderTree(box, items, { activeId, collapsed, query, onSelect, quickCopy = [], emptyText }) {
   const kw = (query || '').trim().toLowerCase();
   const filtered = kw
-    ? items.filter((it) => it.id.toLowerCase().includes(kw) || (it.meta || '').toLowerCase().includes(kw))
+    ? items.filter((it) =>
+        it.id.toLowerCase().includes(kw)
+        || (it.meta || '').toLowerCase().includes(kw)
+        || (it.desc || '').toLowerCase().includes(kw))
     : items;
   if (!filtered.length) {
     box.innerHTML = `<p class="hint">${esc(kw ? `未找到匹配 "${kw}" 的条目。` : emptyText)}</p>`;
@@ -113,8 +116,11 @@ function renderTree(box, items, { activeId, collapsed, query, onSelect, quickCop
       <div class="tree-children">
         ${children.map((c) => `
           <div class="tree-leaf${c.id === activeId ? ' active' : ''}" data-item-id="${esc(c.id)}" data-item-scope="${esc(c.scope || '')}">
-            <button class="tree-leaf-main" title="${esc(c.id)}" type="button">
-              <span class="tree-leaf-name">${esc(c.leaf)}</span>
+            <button class="tree-leaf-main" title="${esc(c.desc ? `${c.id}\n备注：${c.desc}` : c.id)}" type="button">
+              <span class="tree-leaf-info">
+                <span class="tree-leaf-name">${esc(c.leaf)}</span>
+                ${c.desc ? `<span class="tree-leaf-desc">${esc(c.desc)}</span>` : ''}
+              </span>
               <span class="tree-leaf-meta">
                 ${c.scope ? `<span class="scope-tag">${esc(c.scope)}</span>` : ''}
                 <span>${esc(c.meta || '')}</span>
@@ -764,6 +770,7 @@ async function loadPrompts() {
       id: typeof p === 'string' ? p : (p.name ?? p.id ?? ''),
       scope: typeof p === 'string' ? '' : (p.scope ?? ''),
       meta: typeof p === 'string' ? '' : (p.version ?? ''),
+      desc: typeof p === 'string' ? '' : (p.description ?? ''),
     }));
     renderPromptsTree();
   } catch (e) {
@@ -791,6 +798,9 @@ async function openPrompt(id, itemScope = '') {
     const tpl = $('promptTemplate');
     tpl.disabled = false;
     tpl.value = typeof template === 'string' ? template : pretty(template);
+    const descEl = $('promptDescription');
+    descEl.disabled = false;
+    descEl.value = (typeof manifest?.description === 'string' ? manifest.description : (d.description ?? '')) || '';
     $('promptManifest').value = pretty(manifest);
     $('promptCreateFields').classList.add('hidden');
     state.promptCreating = false;
@@ -827,6 +837,9 @@ function startCreatePrompt() {
   const tpl = $('promptTemplate');
   tpl.disabled = false;
   tpl.value = '请针对 {{scope}} 完成分析并给出可执行结论。\n';
+  const descEl = $('promptDescription');
+  descEl.disabled = false;
+  descEl.value = '';
   $('promptManifest').value = '{}';
   $('promptSave').textContent = '创建';
   $('promptSave').disabled = false;
@@ -842,10 +855,11 @@ async function savePrompt() {
     const title = $('promptNewTitle').value.trim() || id;
     const summary = $('promptNewSummary').value.trim() || title;
     const content = $('promptTemplate').value;
+    const description = $('promptDescription').value.trim();
     if (!id) { banner('请填写新提示词 ID（如 engineering/my-prompt）', 'warn'); return; }
     $('promptSave').disabled = true;
     try {
-      await api('/prompts', { method: 'POST', body: { id, title, summary, content } });
+      await api('/prompts', { method: 'POST', body: { id, title, summary, description, content } });
       showToast(`✓ 已创建提示词 ${id}`);
       state.promptCreating = false;
       $('promptCreateFields').classList.add('hidden');
@@ -870,6 +884,9 @@ async function savePrompt() {
     result.textContent = `Manifest 不是合法 JSON：${e.message}`;
     return;
   }
+  const description = $('promptDescription').value.trim();
+  manifest.description = description;
+  $('promptManifest').value = pretty(manifest);
   $('promptSave').disabled = true;
   try {
     const { data } = await api(`/prompts/${encodeURIComponent(id)}`, {
@@ -886,6 +903,13 @@ async function savePrompt() {
     result.className = 'result ok';
     result.textContent = `✅ 已保存\n${pretty(data)}`;
     state.prompt.version = data?.newVersion || version;
+    state.prompt.manifest = manifest;
+    const cached = state.promptsRaw.find((p) => p.id === id);
+    if (cached) {
+      cached.desc = description;
+      cached.meta = state.prompt.version;
+      renderPromptsTree();
+    }
     $('promptVersion').textContent = state.prompt.version;
     $('promptVersion').className = 'badge badge-ok';
     banner('');
@@ -970,6 +994,8 @@ async function deletePrompt() {
     state.prompt = null;
     setDetailMode('prompts', 'list');
     $('promptEditorTitle').textContent = '未选择提示词';
+    $('promptDescription').value = '';
+    $('promptDescription').disabled = true;
     $('promptTemplate').value = '';
     $('promptTemplate').disabled = true;
     $('promptManifest').value = '{}';
@@ -1151,6 +1177,13 @@ function bind() {
   $('promptCopyCli').addEventListener('click', () => state.prompt && copyText(`--prompt-template ${state.prompt.id}`, '--prompt-template 参数'));
   $('promptCopyTpl').addEventListener('click', () => copyText($('promptTemplate').value, '提示词模板'));
   $('promptCopyManifest').addEventListener('click', () => copyText($('promptManifest').value, 'Manifest JSON'));
+  $('promptDescription').addEventListener('input', () => {
+    try {
+      const m = JSON.parse($('promptManifest').value || '{}');
+      m.description = $('promptDescription').value;
+      $('promptManifest').value = pretty(m);
+    } catch { /* Manifest 非合法 JSON 时暂不覆盖 */ }
+  });
 
   $('extReload').addEventListener('click', loadExtensions);
   $('auditDiagBtn').addEventListener('click', runDiagnoseAudit);
