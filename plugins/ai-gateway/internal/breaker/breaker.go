@@ -1,6 +1,7 @@
 package breaker
 
 import (
+	"math/rand/v2"
 	"sync"
 	"time"
 )
@@ -55,9 +56,24 @@ func (b *Breaker) nextCooldownLocked(st *channelState, retryAfter time.Duration)
 	}
 	d := b.cooldown << uint(shift)
 	if d > maxExponentialCooldown {
-		return maxExponentialCooldown
+		d = maxExponentialCooldown
+	}
+	if b.jitter != nil {
+		return b.jitter(d)
 	}
 	return d
+}
+
+// DefaultFullJitter scales cooldown into [0.5*d, 1.0*d] to prevent half-open thundering herds.
+func DefaultFullJitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	half := d / 2
+	if half <= 0 {
+		return d
+	}
+	return half + time.Duration(rand.Int64N(int64(d-half)+1))
 }
 
 // Breaker is an in-memory circuit breaker per upstream channel.
@@ -66,6 +82,7 @@ type Breaker struct {
 	threshold int
 	cooldown  time.Duration
 	now       func() time.Time
+	jitter    func(time.Duration) time.Duration
 	states    map[string]*channelState
 	events    []Event
 }
@@ -91,6 +108,13 @@ func (b *Breaker) SetNow(fn func() time.Time) {
 	if fn != nil {
 		b.now = fn
 	}
+}
+
+// SetJitter configures an optional cooldown jitter function (e.g. DefaultFullJitter).
+func (b *Breaker) SetJitter(fn func(time.Duration) time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.jitter = fn
 }
 
 func (b *Breaker) get(id string) *channelState {

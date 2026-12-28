@@ -52,6 +52,7 @@ func run(args []string) error {
 	}
 	snap := st.Snapshot()
 	br := breaker.New(snap.Settings.CircuitFailureThreshold, time.Duration(snap.Settings.DefaultCooldownMs)*time.Millisecond)
+	br.SetJitter(breaker.DefaultFullJitter)
 	px := proxy.New(st, br)
 
 	ln, err := net.Listen("tcp", *listen)

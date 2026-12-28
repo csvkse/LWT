@@ -41,3 +41,13 @@ func TestHalfOpenFailureUsesExponentialCooldownAndResetsOnSuccess(t *testing.T) 
 		t.Fatalf("state = %s, want closed", st)
 	}
 }
+
+func TestDefaultFullJitterBounds(t *testing.T) {
+	base := 20 * time.Second
+	for i := 0; i < 64; i++ {
+		got := DefaultFullJitter(base)
+		if got < 10*time.Second || got > 20*time.Second {
+			t.Fatalf("DefaultFullJitter(%v) = %v, want in [10s, 20s]", base, got)
+		}
+	}
+}
