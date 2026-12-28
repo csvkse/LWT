@@ -26,6 +26,7 @@ echo "[3/4] Installing APK on $ADB_SERIAL..."
 adb -s "$ADB_SERIAL" install --no-incremental -r \
   src/MobileTool.Host.Android/bin/Debug/net11.0-android37.0/android-arm64/com.csvkse.mobiletool-Signed.apk
 adb -s "$ADB_SERIAL" shell am start -n com.csvkse.mobiletool/crc64d5d1e21be717edeb.MainActivity >/dev/null 2>&1
+sleep 4
 
 echo "[4/4] Starting remote.transcode on port $S8_PORT..."
 adb -s "$ADB_SERIAL" shell input keyevent KEYCODE_WAKEUP
@@ -42,7 +43,7 @@ adb -s "$ADB_SERIAL" shell input tap 600 570
 sleep 0.3
 adb -s "$ADB_SERIAL" shell input keyevent KEYCODE_MOVE_END
 for _ in $(seq 1 10); do adb -s "$ADB_SERIAL" shell input keyevent KEYCODE_DEL; done
-adb -s "$ADB_SERIAL" shell "input text '{\"port\":${S8_PORT}}'"
+adb -s "$ADB_SERIAL" shell "input text '{\\\"port\\\":${S8_PORT}}'"
 sleep 0.5
 adb -s "$ADB_SERIAL" shell input tap 1760 432
 sleep 2
