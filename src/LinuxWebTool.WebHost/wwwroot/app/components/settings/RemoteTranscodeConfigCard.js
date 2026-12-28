@@ -310,7 +310,7 @@ export default defineComponent({
            :class="remoteTestResult.ok ? 'border-success/40 bg-success/10 text-success' : 'border-danger/40 bg-danger/10 text-danger'">
         <div class="font-medium">{{ remoteTestResult.message }}（{{ remoteTestResult.latencyMs }} ms）</div>
         <div v-if="remoteTestResult.ok" class="text-fg-secondary font-mono">
-          编码器：{{ remoteTestResult.hardwareEncoder }} · 后端：{{ remoteTestResult.hardwareBackend }} · {{ remoteTestResult.ffmpegVersion }}
+          编码器：{{ remoteTestResult.hardwareEncoder }} · 后端：{{ remoteTestResult.hardwareBackend }} · {{ remoteTestResult.ffmpegVersion || (remoteTestResult.mediaCodecAvailable ? 'MediaCodec + EGL 零拷贝 (fMP4 / MPEG-TS)' : '原生转码节点') }}
         </div>
       </div>
 
