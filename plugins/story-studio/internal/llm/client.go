@@ -45,10 +45,37 @@ var (
 	ErrEmptyResponse   = errors.New("upstream returned empty response")
 )
 
-// Message is one OpenAI chat message.
+// ContentPart represents one multimodal element in an OpenAI chat message.
+type ContentPart struct {
+	Type     string    `json:"type"` // "text" | "image_url"
+	Text     string    `json:"text,omitempty"`
+	ImageURL *ImageURL `json:"image_url,omitempty"`
+}
+
+// ImageURL carries a data URI or URL for Vision-capable models.
+type ImageURL struct {
+	URL string `json:"url"`
+}
+
+// Message is one OpenAI chat message (plain text or multimodal parts).
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string        `json:"role"`
+	Content string        `json:"content"`
+	Parts   []ContentPart `json:"-"`
+}
+
+// MarshalJSON encodes plain-text messages as string and multimodal messages as content array.
+func (m Message) MarshalJSON() ([]byte, error) {
+	if len(m.Parts) > 0 {
+		return json.Marshal(struct {
+			Role    string        `json:"role"`
+			Content []ContentPart `json:"content"`
+		}{Role: m.Role, Content: m.Parts})
+	}
+	return json.Marshal(struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}{Role: m.Role, Content: m.Content})
 }
 
 // RequestOptions configures one completion call.

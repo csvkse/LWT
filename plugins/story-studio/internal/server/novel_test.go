@@ -19,7 +19,7 @@ func TestNovelInterruptedAndStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := service.New(st, &fakeLLM{chunks: []string{"partial"}})
-	_, err = svc.GenerateNovelOutline(context.Background(), p.ID, "", func(string) error { return errors.New("cut") })
+	_, err = svc.Preview(context.Background(), p.ID, service.Request{Revision: p.Revision, Kind: "outline", OnDelta: func(string) error { return errors.New("cut") }})
 	if err == nil {
 		t.Fatal("missing interruption")
 	}

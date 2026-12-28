@@ -1189,6 +1189,17 @@ function verifyStoryStudioLinkageAndIsolationGates() {
       && /pageErrors/.test(liveAccept),
     '缺少回收站原子 rename / 还原防冲突(409)、角色归档与复制、preset_user_ 只读保护、单候选防删空，或真机验收未覆盖 CRUD-01~06 与浏览器删除本章/回收站可见性断言',
   );
+  check(
+    'STORY-GATE-08: 禁止 5 条旧直写生成路由回流、静态资源强制 no-cache 且小说页快捷跳转统一 AI 助手',
+    !/outline\/generate/.test(serverGo)
+      && !/outline\/split/.test(serverGo)
+      && !/chapters\/\{chId\}\/generate/.test(serverGo)
+      && !/chapters\/\{chId\}\/rewrite/.test(serverGo)
+      && !/chapters\/\{chId\}\/summarize/.test(serverGo)
+      && /__openStoryAssistant/.test(workbenchJs)
+      && /Cache-Control/.test(serverGo),
+    '检测到旧直写生成路由回流、缺少统一 AI 助手跳转或缺少 Cache-Control 响应头',
+  );
 }
 
 function verifyUiAssistantAndPluginReliabilityGates() {

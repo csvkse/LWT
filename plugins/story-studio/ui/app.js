@@ -1,5 +1,7 @@
-import { workbench } from './workbench.js?v=20261228c';
-import { mountAssistant } from './assistant.js?v=20261228c';
+import { workbench } from './workbench.js?v=20261228d';
+import { mountAssistant } from './assistant.js?v=20261228d';
+import { renderBibleView } from './bible.js?v=20261228d';
+import { createPresetsPanel } from './presets-panel.js?v=20261228d';
 import { apiJSON, apiStreamSSE, apiUrl } from './api.js';
 
 const state = {
@@ -222,9 +224,18 @@ function render() {
   $workspace.innerHTML = '';
   if (state.tab === 'rp') renderRP();
   else if (state.tab === 'novel') renderNovel();
-  else if (state.tab === 'assistant') mountAssistant({ root: workspace, state, el, refreshAll });
-  else if (state.tab === 'bible') renderBible();
+  else if (state.tab === 'assistant') mountAssistant({ root: $workspace, state, el, refreshAll });
+  else if (state.tab === 'bible') renderBibleView({
+    workspace: $workspace, state, el, refreshAll, render,
+    openCharModal, openImportV2Modal, openWorldModal, openEnrichCharacterModal, openLorebookModal, deleteShared,
+  });
   else if (state.tab === 'settings') renderSettings();
+  window.__openStoryAssistant = (novelId, chapterId) => {
+    state.assistantContext = { novel_id: novelId || '', chapter_id: chapterId || '' };
+    state.tab = 'assistant';
+    document.querySelectorAll('#main-tabs .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === 'assistant'));
+    render();
+  };
 }
 
 // --- Roleplay View ---
@@ -518,6 +529,19 @@ function renderRP() {
           });
         },
       }));
+      if ((t.candidates || []).length > 1) {
+        actions.appendChild(el('button', {
+          class: 'btn btn-sm', text: '删此候选',
+          onclick: async () => {
+            if (!confirm('删除当前这条废稿候选？')) return;
+            try {
+              state.activeSession = await apiJSON(`/rp/sessions/${sess.id}/turns/${t.id}/candidates/${t.active_candidate_idx || 0}`, { method: 'DELETE' });
+              setStatus('已删除废稿候选');
+              render();
+            } catch (err) { setStatus('删除候选失败: ' + err.message); }
+          },
+        }));
+      }
       actions.appendChild(el('button', {
         class: 'btn btn-danger btn-sm', text: '🗑 回档',
         onclick: () => {
@@ -959,102 +983,6 @@ async function deleteShared(path) {
   } catch (error) { alert(error.message); }
 }
 
-function renderBible() {
-  const main = el('section', { class: 'main-pane' }, [
-    el('div', { class: 'pane-header' }, [
-      el('strong', { text: '统一设定库（世界观 / 角色卡 / Lorebook）' }),
-      el('div', { class: 'btn-group' }, [
-        el('button', { class: 'btn btn-primary btn-sm', text: '+ 新建角色卡', onclick: () => openCharModal(null) }),
-        el('button', { class: 'btn btn-sm', text: '+ 新建世界观', onclick: () => openWorldModal(null) }),
-        el('button', { class: 'btn btn-sm', text: '📥 导入 V2 JSON', onclick: openImportV2Modal }),
-        el('button', { class: 'btn btn-sm', text: '🖼️ 导入 V2 PNG', onclick: importCardV2PNG }),
-      ]),
-    ]),
-    el('div', { class: 'pane-body' }, [
-      el('div', { class: 'card-box' }, [
-        el('strong', { text: `角色卡 (${state.characters.length})` }),
-        el('div', { style: 'margin-top:10px;display:flex;flex-direction:column;gap:8px;' },
-          state.characters.length === 0
-            ? [el('div', { class: 'list-item-sub', text: '暂无角色卡' })]
-            : state.characters.map((c) => el('div', { class: 'list-item' }, [
-                el('div', {}, [
-                  el('div', { class: 'list-item-title', text: c.name }),
-                  el('div', { class: 'list-item-sub', text: c.description || c.personality || '无简介' }),
-                ]),
-                el('div', { class: 'btn-group' }, [
-                  el('button', {
-                    class: 'btn btn-sm', text: '✨ 丰满人设',
-                    onclick: () => openEnrichCharacterModal(c),
-                  }),
-                  el('button', { class: 'btn btn-sm', text: '✎ 编辑', onclick: () => openCharModal(c) }),
-                  el('a', { class: 'btn btn-sm', href: apiUrl(`/characters/${c.id}/export-v2`), download: `${c.name}.v2.json`, text: '导出 V2', style: 'text-decoration:none;' }),
-                  el('button', {
-                    class: 'btn btn-danger btn-sm', text: '删除',
-                    onclick: () => deleteShared(`/characters/${c.id}`),
-                  }),
-                ]),
-              ]))
-        ),
-      ]),
-      el('div', { class: 'card-box' }, [
-        el('strong', { text: `世界观与世界书 (${state.worlds.length})` }),
-        el('div', { style: 'margin-top:10px;display:flex;flex-direction:column;gap:8px;' },
-          state.worlds.length === 0
-            ? [el('div', { class: 'list-item-sub', text: '暂无世界观' })]
-            : state.worlds.map((w) => el('div', { class: 'card-box', style: 'padding:12px;' }, [
-                el('div', { class: 'row', style: 'justify-content:space-between;' }, [
-                  el('div', {}, [
-                    el('div', { class: 'list-item-title', text: `${w.name} (${w.genre || '通用'})` }),
-                    el('div', { class: 'list-item-sub', text: `Lorebook 词条: ${w.lorebook?.length || 0}` }),
-                  ]),
-                  el('div', { class: 'btn-group' }, [
-                    el('button', { class: 'btn btn-sm', text: '✎ 编辑', onclick: () => openWorldModal(w) }),
-                    el('button', { class: 'btn btn-sm', text: '+ 词条', onclick: () => openLorebookModal(w, -1) }),
-                    el('button', {
-                      class: 'btn btn-danger btn-sm', text: '删除',
-                      onclick: () => deleteShared(`/worlds/${w.id}`),
-                    }),
-                  ]),
-                ]),
-                ...(w.lorebook || []).map((lb, idx) => el('div', { class: 'list-item', style: 'margin-top:6px;' }, [
-                  el('div', {}, [
-                    el('div', { class: 'list-item-title', text: `${lb.enabled ? '🟢' : '⚪'} ${lb.name} [${(lb.keys || []).join(', ')}]` }),
-                    el('div', { class: 'list-item-sub', text: lb.content }),
-                  ]),
-                  el('div', { class: 'btn-group' }, [
-                    el('button', { class: 'btn btn-sm', text: '✎', onclick: () => openLorebookModal(w, idx) }),
-                    el('button', {
-                      class: 'btn btn-sm', text: lb.enabled ? '停用' : '启用',
-                      onclick: async () => {
-                        try {
-                          if (!await confirmShared(`/worlds/${w.id}`, '修改世界书')) return;
-                          const lorebook = w.lorebook.map((entry, i) => i === idx ? { ...entry, enabled: !entry.enabled } : entry);
-                          await apiJSON(`/worlds/${w.id}`, { method: 'PUT', body: JSON.stringify({ ...w, lorebook }) });
-                          await refreshAll(); render();
-                        } catch (error) { alert(error.message); }
-                      },
-                    }),
-                    el('button', {
-                      class: 'btn btn-danger btn-sm', text: '删',
-                      onclick: async () => {
-                        try {
-                          if (!await confirmShared(`/worlds/${w.id}`, '修改世界书')) return;
-                          const lorebook = w.lorebook.filter((_, i) => i !== idx);
-                          await apiJSON(`/worlds/${w.id}`, { method: 'PUT', body: JSON.stringify({ ...w, lorebook }) });
-                          await refreshAll(); render();
-                        } catch (error) { alert(error.message); }
-                      },
-                    }),
-                  ]),
-                ])),
-              ]))
-        ),
-      ]),
-    ]),
-  ]);
-  $workspace.appendChild(main);
-}
-
 function openEnrichCharacterModal(c) {
   const presetDefs = [
     { id: 'vivid_daily', label: '活人感与烟火气（真实小习惯、口癖、去 AI 味）', checked: true },
@@ -1473,6 +1401,17 @@ function renderSettings() {
   detectSoftRefusal.checked = cfg.detect_soft_refusal !== false;
   const temp = el('input', { type: 'number', step: '0.05', value: cfg.temperature ?? 0.85 });
   const maxOut = el('input', { type: 'number', value: cfg.max_output_tokens ?? 4096 });
+  const ctxWin = el('input', { type: 'number', step: '1024', value: cfg.context_window ?? 32768 });
+  const compactThresh = el('input', { type: 'number', step: '0.05', min: '0.50', max: '0.95', value: cfg.agent_compact_threshold ?? 0.78 });
+  const compactRatio = el('input', { type: 'number', step: '0.05', min: '0.15', max: '0.60', value: cfg.agent_compact_target_ratio ?? 0.35 });
+  const keepTurns = el('input', { type: 'number', min: '2', max: '12', value: cfg.agent_keep_recent_turns ?? 4 });
+  const maxToolSteps = el('input', { type: 'number', min: '1', max: '12', value: cfg.agent_max_tool_steps ?? 6 });
+  const toolBudgetChars = el('input', { type: 'number', step: '200', min: '800', max: '8000', value: cfg.agent_tool_budget_chars ?? 2400 });
+  const maxUploadMB = el('input', { type: 'number', min: '1', max: '25', value: cfg.agent_max_upload_mb ?? 10 });
+  const autoCompact = el('input', { type: 'checkbox' });
+  autoCompact.checked = cfg.agent_auto_compact !== false;
+  const pauseOnChangeset = el('input', { type: 'checkbox' });
+  pauseOnChangeset.checked = cfg.agent_queue_pause_on_changeset !== false;
   const minP = el('input', { type: 'number', step: '0.01', value: cfg.min_p ?? 0, placeholder: '0 表示不传（开源 RP 推荐 0.05）' });
   const repPen = el('input', { type: 'number', step: '0.05', value: cfg.repetition_penalty ?? 0, placeholder: '0 表示不传（开源 RP 推荐 1.05~1.12）' });
   const apiKey = el('input', { type: 'password', placeholder: cfg.has_api_key ? '已配置（留空不修改）' : '填写 ai-gateway 客户端 Key 或外部 API Key' });
@@ -1649,6 +1588,31 @@ function renderSettings() {
         el('details', { style: 'margin:10px 0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(0,0,0,0.16);' }, [
           el('summary', {
             style: 'cursor:pointer;font-size:12px;color:var(--muted);user-select:none;',
+            text: '🤖 Agent 与上下文管理配置（上下文限额 / 压缩阈值与比例 / 工具预算 / 排队策略）',
+          }),
+          el('div', { class: 'row', style: 'margin-top:10px;' }, [
+            el('div', { class: 'field' }, [el('label', { text: '上下文窗口限额 (Context Window)' }), ctxWin]),
+            el('div', { class: 'field' }, [el('label', { text: '自动压缩触发阈值 (0.50~0.95)' }), compactThresh]),
+          ]),
+          el('div', { class: 'row' }, [
+            el('div', { class: 'field' }, [el('label', { text: '压缩目标保留比例 (0.15~0.60)' }), compactRatio]),
+            el('div', { class: 'field' }, [el('label', { text: '压缩时强制保留最近轮数 (2~12)' }), keepTurns]),
+          ]),
+          el('div', { class: 'row' }, [
+            el('div', { class: 'field' }, [el('label', { text: 'Agent 单轮最大工具步数 (1~12)' }), maxToolSteps]),
+            el('div', { class: 'field' }, [el('label', { text: '单次工具返回字数上限 (800~8000)' }), toolBudgetChars]),
+          ]),
+          el('div', { class: 'row' }, [
+            el('div', { class: 'field' }, [el('label', { text: '单附件上传体积上限 (MB, 1~25)' }), maxUploadMB]),
+            el('div', { class: 'field' }, [
+              el('label', { class: 'check-item' }, [autoCompact, el('span', { text: '超过阈值自动压缩上下文' })]),
+              el('label', { class: 'check-item', style: 'margin-top:6px;' }, [pauseOnChangeset, el('span', { text: '排队遇未应用修改卡片时自动暂停' })]),
+            ]),
+          ]),
+        ]),
+        el('details', { style: 'margin:10px 0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(0,0,0,0.16);' }, [
+          el('summary', {
+            style: 'cursor:pointer;font-size:12px;color:var(--muted);user-select:none;',
             text: '⚙️ 高级全局覆写（建议留空，优先在「设定库 → 角色卡」和会话文风中配置）',
           }),
           el('div', { class: 'field', style: 'margin-top:10px;' }, [el('label', { text: '自定义全局创作指令 (Custom System Prompt)' }), customSys]),
@@ -1672,6 +1636,15 @@ function renderSettings() {
                     min_p: parseFloat(minP.value) || 0,
                     repetition_penalty: parseFloat(repPen.value) || 0,
                     max_output_tokens: parseInt(maxOut.value, 10) || 4096,
+                    context_window: parseInt(ctxWin.value, 10) || 32768,
+                    agent_compact_threshold: parseFloat(compactThresh.value) || 0.78,
+                    agent_compact_target_ratio: parseFloat(compactRatio.value) || 0.35,
+                    agent_keep_recent_turns: parseInt(keepTurns.value, 10) || 4,
+                    agent_max_tool_steps: parseInt(maxToolSteps.value, 10) || 6,
+                    agent_tool_budget_chars: parseInt(toolBudgetChars.value, 10) || 2400,
+                    agent_max_upload_mb: parseInt(maxUploadMB.value, 10) || 10,
+                    agent_auto_compact: autoCompact.checked,
+                    agent_queue_pause_on_changeset: pauseOnChangeset.checked,
                     custom_system_prompt: customSys.value,
                     post_history_instruction: phiIn.value,
                   }),
@@ -1711,6 +1684,7 @@ function renderSettings() {
       ]),
     ]),
   ]);
+  main.appendChild(createPresetsPanel({ el, setStatus }));
   $workspace.appendChild(main);
 }
 

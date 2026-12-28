@@ -260,33 +260,14 @@ export function workbench({ state, el, render, setStatus, countWords, speakText,
     if (immediate) request(kind);
   }
 
+  let viewMode = 'write';
+
   function pane(main) {
     const { project, chapters } = state.activeNovel;
     const ch = active(), index = chapters.indexOf(ch);
-    badge = el('span', { role: 'status', text: queue.dirty ? '未保存' : '已保存' });
-    const header = el('div', { class: 'pane-header book-header' }, [
-      button('☰ 作品', () => { state.sidebarOpen = !state.sidebarOpen; render(); }),
-      el('strong', { text: project.title + ' · ' + chapters.length + '章 · ' + chapters.reduce((n, c) => n + countWords(c.content_md), 0) + '字' }),
-      button('作品对话', () => run('chat', '作品对话'), true),
-    ]);
-    const body = el('div', { class: 'pane-body book-body' });
-    const history = el('select', { 'aria-label': '恢复历史版本', style: 'width:auto' });
-    const resetHistory = () => history.replaceChildren(el('option', { value: '', text: '恢复历史版本…' }));
-    resetHistory();
-    history.onchange = safe(() => {
-      const target = history.value;
-      history.value = '';
-      if (target) run('restore', '恢复至版本 ' + target, null, Number(target));
-    });
-    const showHistory = button('历史版本', async () => {
-      await flush();
-      const revisions = await apiJSON(path() + '/history');
-      if (!revisions.length) { status('暂无历史版本'); return; }
-      resetHistory();
-      history.append(...revisions.map(n => el('option', { value: n, text: '版本 ' + n })));
-      showHistory.replaceWith(history);
-      history.focus();
-    });
+    if (!ch && viewMode !== 'settings') viewMode = 'settings';
+    badge = el('span', { class: 'book-save-pill', role: 'status', title: '点击立即保存', text: queue.dirty ? '未保存' : '已保存', onclick: safe(flush) });
+
     async function openTrashDialog() {
       const dialog = el('dialog', { class: 'book-dialog', 'aria-label': '回收站' });
       const listBox = el('div', { class: 'trash-list' }, [el('p', { text: '加载中…' })]);
@@ -310,123 +291,262 @@ export function workbench({ state, el, render, setStatus, countWords, speakText,
       };
       await refresh();
     }
-    body.append(group(
-      button('新增章节', async () => { await flush(); addChapter(project.id, Math.max(0, ...chapters.map(c => c.chapter_no)) + 1); }),
-      button('生成总纲', () => run('outline', '生成总纲')),
-      button('拆解章节', () => run('split', '拆解章节 · 仅新增')),
-      button('撤销上次保存', () => run('undo', '撤销上次保存')),
-      showHistory, button('导出 MD', async () => { await flush(); el('a', { href: apiUrl(path() + '/export'), download: project.title + '.md' }).click(); }),
-      button('复制作品', safe(async () => { await flush(); const cloned = await apiJSON(path() + '/clone', { method: 'POST' }); await load(cloned.project.id, cloned.chapters?.[0]?.id, true); })),
-      button('移入回收站', safe(async () => { if (!confirm(`将作品《${project.title}》移入回收站？（可随时还原）`)) return; await apiJSON(path() + '/trash', { method: 'POST' }); location.reload(); })),
-      button('回收站', safe(openTrashDialog)),
-    ));
-    const settingsPanel = castPanel({
-      project, chapters, state, el, button, field, group, apiJSON, run,
-      propose: (kind, mode, source_id, person, extra = {}) => {
-        const labels = {
-          local: '保存独立人物',
-          linked: '跟随共享更新',
-          pinned: '固定当前快照',
-          override: '继承并覆盖本书字段',
-          resolve: '解决共享卡冲突',
-          confirm_legacy: '确认存量引用',
-          remove: '解除关联',
-        };
-        run(kind, labels[mode] || '更新人物关联', null, undefined, { mode, source_id, person, ...extra });
-      },
-    });
-    const settings = el('details', { class: 'card-box' }, [
-      el('summary', { text: '作品总纲 · 人物与世界观 · 文风' }),
-      settingsPanel,
-      ...['title', 'premise', 'style_guide', 'bible', 'outline_md'].map(key => field(names[key], bind(project, key, key === 'outline_md' ? 7 : 3))),
-    ]);
-    settings.open = !ch;
-    body.append(settings);
-    const save = group(badge, button('立即保存', flush), button('重新载入', async () => {
-      if (queue.dirty && !confirm('放弃未保存的本地修改并重新载入？')) return;
-      await load(project.id, ch?.id, true);
-    }));
-    body.append(save);
-    if (ch) {
+
+    function openMoreMenu() {
+      const dialog = el('dialog', { class: 'book-dialog', 'aria-label': '更多作品操作' });
+      const act = (label, fn, danger = false) => {
+        const b = button(label, async () => { dialog.close(); await fn(); });
+        if (danger) b.className = 'btn btn-danger btn-sm';
+        return b;
+      };
+      const histSel = el('select', { 'aria-label': '恢复历史版本' }, [el('option', { value: '', text: '加载历史版本…' })]);
+      histSel.onchange = safe(() => {
+        const target = histSel.value;
+        if (target) { dialog.close(); run('restore', '恢复至版本 ' + target, null, Number(target)); }
+      });
+      dialog.append(
+        el('strong', { text: `作品操作 · ${project.title}` }),
+        el('div', { class: 'book-menu-group' }, [
+          el('span', { class: 'book-menu-label', text: '创作工具' }),
+          group(
+            act('+ 新增章节', async () => { await flush(); addChapter(project.id, Math.max(0, ...chapters.map(c => c.chapter_no)) + 1); }),
+            act('生成总纲', () => run('outline', '生成总纲')),
+            act('拆解章节', () => run('split', '拆解章节 · 仅新增')),
+          ),
+        ]),
+        el('div', { class: 'book-menu-group' }, [
+          el('span', { class: 'book-menu-label', text: '版本与同步' }),
+          group(
+            act('撤销上次保存', () => run('undo', '撤销上次保存')),
+            act('重新载入', async () => {
+              if (queue.dirty && !confirm('放弃未保存的本地修改并重新载入？')) return;
+              await load(project.id, ch?.id, true);
+            }),
+          ),
+          histSel,
+        ]),
+        el('div', { class: 'book-menu-group' }, [
+          el('span', { class: 'book-menu-label', text: '作品管理' }),
+          group(
+            act('导出 MD', async () => { await flush(); el('a', { href: apiUrl(path() + '/export'), download: project.title + '.md' }).click(); }),
+            act('复制作品', safe(async () => { await flush(); const cloned = await apiJSON(path() + '/clone', { method: 'POST' }); await load(cloned.project.id, cloned.chapters?.[0]?.id, true); })),
+            act('回收站', safe(openTrashDialog)),
+          ),
+        ]),
+        el('div', { class: 'book-menu-group' }, [
+          el('span', { class: 'book-menu-label', text: '危险操作' }),
+          group(
+            act('移入回收站', safe(async () => { if (!confirm(`将作品《${project.title}》移入回收站？（可随时还原）`)) return; await apiJSON(path() + '/trash', { method: 'POST' }); location.reload(); }), true),
+          ),
+        ]),
+        group(button('关闭', () => dialog.close())),
+      );
+      dialog.onclose = () => dialog.remove();
+      document.body.append(dialog);
+      dialog.showModal();
+      apiJSON(path() + '/history').then(revs => {
+        histSel.replaceChildren(
+          el('option', { value: '', text: revs?.length ? '选择历史版本恢复…' : '暂无历史版本' }),
+          ...(revs || []).map(n => el('option', { value: n, text: '恢复至版本 ' + n })),
+        );
+      }).catch(() => {});
+    }
+
+    function openCatalogDialog() {
+      const dialog = el('dialog', { class: 'book-dialog', 'aria-label': '章节目录管理' });
       const search = el('input', { type: 'search', placeholder: '搜索章号、标题或章纲' });
-      const list = el('select', { 'aria-label': '章节目录' });
-      function filter() {
-        const matches = chapters.filter(c => [c.chapter_no, c.title, c.beat_sheet].join(' ').includes(search.value.trim()));
-        list.replaceChildren(el('option', { value: '', text: matches.length ? '选择章节' : '没有匹配章节' }),
-          ...matches.map(c => el('option', { value: c.id, text: '第' + c.chapter_no + '章 · ' + c.title })));
-        list.value = matches.includes(ch) ? ch.id : '';
+      const listBox = el('div', { style: 'display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow-y:auto;margin:8px 0;' });
+      const moveChapter = (idx, delta) => {
+        const ids = chapters.map(c => c.id);
+        const targetIdx = idx + delta;
+        if (targetIdx < 0 || targetIdx >= ids.length) return;
+        [ids[idx], ids[targetIdx]] = [ids[targetIdx], ids[idx]];
+        dialog.close();
+        run('reorder_chapters', delta < 0 ? '上移章节' : '下移章节', null, undefined, { chapter_ids: ids });
+      };
+      function drawList() {
+        const q = search.value.trim();
+        const matches = chapters.filter(c => !q || [c.chapter_no, c.title, c.beat_sheet].join(' ').includes(q));
+        listBox.replaceChildren();
+        for (const c of matches) {
+          const idx = chapters.indexOf(c);
+          const delBtn = button('删除本章', () => { dialog.close(); run('delete_chapter', `删除第${c.chapter_no}章`, null, undefined, { chapter: c.id, renumber: true }); });
+          delBtn.className = 'btn btn-danger btn-sm';
+          const upBtn = button('↑', () => moveChapter(idx, -1));
+          const downBtn = button('↓', () => moveChapter(idx, 1));
+          upBtn.disabled = !idx;
+          downBtn.disabled = idx === chapters.length - 1;
+          listBox.append(el('div', { class: 'cast-row' }, [
+            el('strong', { text: `第${c.chapter_no}章 · ${c.title} (${countWords(c.content_md)}字)`, style: 'cursor:pointer', onclick: () => { dialog.close(); jump(c.id); } }),
+            group(upBtn, downBtn, delBtn),
+          ]));
+        }
       }
-      search.oninput = filter;
-      filter();
+      search.oninput = drawList;
+      drawList();
+      dialog.append(
+        el('strong', { text: `章节目录 (${chapters.length}章)` }),
+        search,
+        listBox,
+        group(
+          button('+ 新增章节', async () => { dialog.close(); await flush(); addChapter(project.id, Math.max(0, ...chapters.map(c => c.chapter_no)) + 1); }, true),
+          button('关闭', () => dialog.close()),
+        ),
+      );
+      dialog.onclose = () => dialog.remove();
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+
+    const header = el('div', { class: 'pane-header book-header' }, [
+      button('☰ 作品', () => { state.sidebarOpen = !state.sidebarOpen; render(); }),
+      el('div', { style: 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;justify-content:center;' }, [
+        el('strong', { text: project.title, style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }),
+        badge,
+      ]),
+      group(
+        button('✨ AI 助手', () => {
+          if (typeof window.__openStoryAssistant === 'function') {
+            window.__openStoryAssistant(project.id, ch?.id || '');
+          } else {
+            run('chat', '作品对话');
+          }
+        }, true),
+        button('⋯', openMoreMenu),
+      ),
+    ]);
+
+    const body = el('div', { class: 'pane-body book-body' });
+
+    // Three-segment focus switcher (Write | Plan | Settings)
+    const segTabs = el('div', { class: 'seg-tabs', role: 'tablist' }, [
+      ['write', '✍️ 正文'],
+      ['plan', '📝 细纲与摘要'],
+      ['settings', '⚙️ 作品设定'],
+    ].map(([mode, label]) => {
+      const b = el('button', {
+        class: 'seg-tab' + (viewMode === mode ? ' active' : ''),
+        role: 'tab',
+        text: label,
+        onclick: () => { viewMode = mode; render(); },
+      });
+      if (!ch && mode !== 'settings') b.disabled = true;
+      return b;
+    }));
+    body.append(segTabs);
+
+    if (viewMode === 'settings' || !ch) {
+      const settingsPanel = castPanel({
+        project, chapters, state, el, button, field, group, apiJSON, run,
+        propose: (kind, mode, source_id, person, extra = {}) => {
+          const labels = {
+            local: '保存独立人物',
+            linked: '跟随共享更新',
+            pinned: '固定当前快照',
+            override: '继承并覆盖本书字段',
+            resolve: '解决共享卡冲突',
+            confirm_legacy: '确认存量引用',
+            remove: '解除关联',
+          };
+          run(kind, labels[mode] || '更新人物关联', null, undefined, { mode, source_id, person, ...extra });
+        },
+      });
+      body.append(
+        settingsPanel,
+        ...['title', 'premise', 'style_guide', 'bible', 'outline_md'].map(key => field(names[key], bind(project, key, key === 'outline_md' ? 7 : 3))),
+      );
+      if (!ch) {
+        body.append(group(button('+ 新增第1章开始写作', async () => { await flush(); addChapter(project.id, 1); }, true)));
+      }
+    } else {
+      // Compact single-row chapter switcher (prev | select | next | manage)
+      const list = el('select', { 'aria-label': '章节目录' },
+        chapters.map(c => el('option', { value: c.id, text: `第${c.chapter_no}章 · ${c.title}` })));
+      list.value = ch.id;
       list.onchange = safe(async () => {
         const id = list.value;
         list.value = ch.id;
         if (id) await jump(id);
       });
-      const prev = button('上一章', () => jump(chapters[index-1].id));
-      const next = button('下一章', () => jump(chapters[index+1].id));
+      const prev = button('‹', () => jump(chapters[index - 1].id));
+      const next = button('›', () => jump(chapters[index + 1].id));
       prev.disabled = !index;
       next.disabled = index === chapters.length - 1;
-      const moveChapter = (delta) => {
-        const ids = chapters.map(c => c.id);
-        const targetIdx = index + delta;
-        if (targetIdx < 0 || targetIdx >= ids.length) return;
-        [ids[index], ids[targetIdx]] = [ids[targetIdx], ids[index]];
-        run('reorder_chapters', delta < 0 ? '上移本章' : '下移本章', null, undefined, { chapter_ids: ids });
-      };
-      const moveUp = button('上移', () => moveChapter(-1));
-      const moveDown = button('下移', () => moveChapter(1));
-      moveUp.disabled = !index;
-      moveDown.disabled = index === chapters.length - 1;
-      const delChapter = button('删除本章', () => run('delete_chapter', `删除第${ch.chapter_no}章`, null, undefined, { chapter: ch.id, renumber: true }));
-      const text = bind(ch, 'content_md', 16);
-      const count = el('span', { text: countWords(text.value) + ' 字' });
-      const remember = () => positions.set(ch.id, [text.selectionStart, text.selectionEnd, text.scrollTop, body.scrollTop]);
-      text.onselect = text.onkeyup = text.onclick = text.onscroll = body.onscroll = remember;
-      const sum = bind(ch, 'summary', 2);
-      const summaryLabel = el('span', { text: ch.summary_stale ? '本章摘要（已过期，不参与后续生成）' : '本章摘要' });
-      sum.addEventListener('input', () => { ch.summary_stale = false; summaryLabel.textContent = '本章摘要'; });
-      text.addEventListener('input', () => {
-        if (ch.summary && !ch.summary_stale) {
-          ch.summary_stale = true;
-          sum.placeholder = '正文已变化，请重新提取或修改摘要';
-          summaryLabel.textContent = '本章摘要（已过期，不参与后续生成）';
+      body.append(el('div', { class: 'book-chapter-bar' }, [prev, list, next, button('目录', openCatalogDialog)]));
+
+      if (viewMode === 'plan') {
+        const sum = bind(ch, 'summary', 4);
+        const summaryLabel = el('span', { text: ch.summary_stale ? '本章摘要（已过期，不参与后续生成）' : '本章摘要' });
+        sum.addEventListener('input', () => { ch.summary_stale = false; summaryLabel.textContent = '本章摘要'; });
+        const auto = el('input', { type: 'checkbox' });
+        auto.checked = state.autoSummarize;
+        auto.onchange = () => { state.autoSummarize = auto.checked; };
+        body.append(
+          field('本章标题', bind(ch, 'title', 1)),
+          field('本章细纲', bind(ch, 'beat_sheet', 5)),
+          field(summaryLabel, sum),
+          group(button('✨ 提取摘要', () => run('summary', '提取摘要'), true), el('label', { class: 'check-item' }, [auto, '生成时自动提取摘要'])),
+        );
+      } else {
+        // Focused Write Mode: Content First (>=65% viewport)
+        const text = bind(ch, 'content_md', 18);
+        const wordNum = countWords(text.value);
+        const count = el('span', { class: 'book-save-pill', text: wordNum + ' 字' });
+        const remember = () => positions.set(ch.id, [text.selectionStart, text.selectionEnd, text.scrollTop, body.scrollTop]);
+        text.onselect = text.onkeyup = text.onclick = text.onscroll = body.onscroll = remember;
+        text.addEventListener('input', () => {
+          if (ch.summary && !ch.summary_stale) ch.summary_stale = true;
+          count.textContent = countWords(text.value) + ' 字';
+          remember();
+        });
+
+        if (wordNum === 0) {
+          body.append(el('div', { class: 'book-empty-guide' }, [
+            el('span', { text: `第${ch.chapter_no}章暂无正文` }),
+            group(
+              button('✨ 生成本章', () => run('generate', '生成本章'), true),
+              button('先让 AI 助手构思', () => window.__openStoryAssistant?.(project.id, ch.id)),
+            ),
+          ]));
         }
-        count.textContent = countWords(text.value) + ' 字';
-        remember();
-      });
-      const words = el('select', { 'aria-label': '目标字数', style: 'width:auto' },
-        [1000, 2000, 3000, 4000].map(n => el('option', { value: n, text: '约' + n + '字' })));
-      words.value = String(state.novelWords);
-      words.onchange = () => { state.novelWords = Number(words.value); };
-      const auto = el('input', { type: 'checkbox' });
-      auto.checked = state.autoSummarize;
-      auto.onchange = () => { state.autoSummarize = auto.checked; };
-      const rewrite = button('改写本段 / 选区', () => {
-        const range = rangeFor(text.value, text.selectionStart, text.selectionEnd);
-        if (!range) { status('请定位到正文段落，或手动选中待改写内容'); return; }
-        const raw = ch.content_md;
-        if (raw.includes('\r')) {
-          const offset = n => raw.match(/\r\n|[\s\S]/g).slice(0, n).join('').length;
-          range.start = offset(range.start);
-          range.end = offset(range.end);
-          range.original = raw.slice(range.start, range.end);
-        }
-        run('rewrite', '改写片段', range);
-      }, true);
-      body.append(el('div', { class: 'book-nav' }, [search, prev, list, next, moveUp, moveDown, delChapter]),
-        field('本章标题', bind(ch, 'title', 1)), field('本章细纲', bind(ch, 'beat_sheet', 2)),
-        group(count, rewrite, button('朗读', () => speakText(text.value))), text,
-        group(words, button('生成本章', () => run('generate', '生成本章')), button('续写', () => run('continue', '续写')),
-          el('label', { class: 'check-item' }, [auto, '生成时提取摘要'])),
-        field(summaryLabel, sum), group(button('提取摘要', () => run('summary', '提取摘要')), button('保存章节', flush)));
-      const pos = positions.get(ch.id);
-      if (pos) requestAnimationFrame(() => {
-        if (!text.isConnected) return;
-        text.setSelectionRange(pos[0], pos[1]);
-        text.scrollTop = pos[2];
-        body.scrollTop = pos[3];
-      });
+
+        const words = el('select', { 'aria-label': '目标字数', style: 'width:auto' },
+          [1000, 2000, 3000, 4000].map(n => el('option', { value: n, text: '约' + n + '字' })));
+        words.value = String(state.novelWords);
+        words.onchange = () => { state.novelWords = Number(words.value); };
+
+        const rewrite = button('改写选区', () => {
+          const range = rangeFor(text.value, text.selectionStart, text.selectionEnd);
+          if (!range) { status('请定位到正文段落，或手动选中待改写内容'); return; }
+          const raw = ch.content_md;
+          if (raw.includes('\r')) {
+            const offset = n => raw.match(/\r\n|[\s\S]/g).slice(0, n).join('').length;
+            range.start = offset(range.start);
+            range.end = offset(range.end);
+            range.original = raw.slice(range.start, range.end);
+          }
+          run('rewrite', '改写片段', range);
+        });
+
+        body.append(
+          text,
+          group(
+            count,
+            words,
+            button('生成本章', () => run('generate', '生成本章'), wordNum === 0),
+            button('续写', () => run('continue', '续写'), wordNum > 0),
+            rewrite,
+            button('朗读', () => speakText(text.value)),
+          ),
+        );
+        const pos = positions.get(ch.id);
+        if (pos) requestAnimationFrame(() => {
+          if (!text.isConnected) return;
+          text.setSelectionRange(pos[0], pos[1]);
+          text.scrollTop = pos[2];
+          body.scrollTop = pos[3];
+        });
+      }
     }
     main.append(header, body);
   }

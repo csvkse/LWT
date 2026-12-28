@@ -139,11 +139,20 @@ func TestEndToEndRPAndNovelFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save chapter: %v", err)
 	}
-	res, err = http.Post(ts.URL+"/api/novels/"+proj.ID+"/chapters/"+ch.ID+"/generate", "application/json", strings.NewReader(`{"mode":"generate"}`))
+	// Generate via unified preview -> apply
+	dNow, _ := st.GetNovel(proj.ID)
+	res, err = http.Post(ts.URL+"/api/novels/"+proj.ID+"/preview", "application/json",
+		strings.NewReader(`{"revision":`+itoa(dNow.Project.Revision)+`,"kind":"generate","chapter":"`+ch.ID+`","words":1000}`))
 	if err != nil || res.StatusCode != 200 {
-		t.Fatalf("generate chapter failed: %v", err)
+		t.Fatalf("preview generate chapter failed: %v", err)
 	}
-	_, _ = io.ReadAll(res.Body)
+	var genPrev struct{ Token string }
+	_ = json.NewDecoder(res.Body).Decode(&genPrev)
+	res.Body.Close()
+	res, err = http.Post(ts.URL+"/api/novels/"+proj.ID+"/apply", "application/json", strings.NewReader(`{"token":"`+genPrev.Token+`"}`))
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("apply generate chapter failed: %v", err)
+	}
 	res.Body.Close()
 
 	md, err := svc.ExportNovelMarkdown(proj.ID)
@@ -151,17 +160,25 @@ func TestEndToEndRPAndNovelFlow(t *testing.T) {
 		t.Fatalf("unexpected exported markdown: %q (err=%v)", md, err)
 	}
 
-	// 5. Chapter auto-summary
+	// 5. Chapter auto-summary via unified preview -> apply
 	fake.chunks = []string{"主角登船启程。"}
-	res, err = http.Post(ts.URL+"/api/novels/"+proj.ID+"/chapters/"+ch.ID+"/summarize", "application/json", nil)
+	dNow, _ = st.GetNovel(proj.ID)
+	res, err = http.Post(ts.URL+"/api/novels/"+proj.ID+"/preview", "application/json",
+		strings.NewReader(`{"revision":`+itoa(dNow.Project.Revision)+`,"kind":"summary","chapter":"`+ch.ID+`"}`))
 	if err != nil || res.StatusCode != 200 {
-		t.Fatalf("summarize chapter failed: %v", err)
+		t.Fatalf("preview summarize chapter failed: %v", err)
 	}
-	var sumCh model.NovelChapter
-	_ = json.NewDecoder(res.Body).Decode(&sumCh)
+	var sumPrev struct{ Token string }
+	_ = json.NewDecoder(res.Body).Decode(&sumPrev)
 	res.Body.Close()
-	if sumCh.Summary != "主角登船启程。" {
-		t.Fatalf("unexpected chapter summary: %q", sumCh.Summary)
+	res, err = http.Post(ts.URL+"/api/novels/"+proj.ID+"/apply", "application/json", strings.NewReader(`{"token":"`+sumPrev.Token+`"}`))
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("apply summarize chapter failed: %v", err)
+	}
+	res.Body.Close()
+	dAfter, _ := st.GetNovel(proj.ID)
+	if dAfter.Chapters[0].Summary != "主角登船启程。" {
+		t.Fatalf("unexpected chapter summary: %q", dAfter.Chapters[0].Summary)
 	}
 
 	// 6. Card V2 PNG import

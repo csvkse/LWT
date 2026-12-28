@@ -8,16 +8,22 @@ import (
 	"strings"
 	"time"
 
+	"linuxwebtool.local/story-studio/internal/llm"
 	"linuxwebtool.local/story-studio/internal/model"
 	"linuxwebtool.local/story-studio/internal/store"
 )
 
 type assistantRawReply struct {
-	Answer string `json:"answer"`
-	Edits  []struct {
+	Answer   string `json:"answer"`
+	ToolCall *struct {
+		Name string         `json:"name"`
+		Args map[string]any `json:"args"`
+	} `json:"tool_call,omitempty"`
+	Edits []struct {
 		TargetKind string `json:"target_kind"` // "novel_project" | "novel_chapter" | "character_card" | "world_bible"
 		TargetID   string `json:"target_id"`
 		Field      string `json:"field"`
+		OldText    string `json:"old_text,omitempty"` // optional: exact local patch replacement
 		Value      string `json:"value"`
 	} `json:"edits"`
 }
@@ -76,7 +82,7 @@ func (s *Service) BuildAssistantContext(ref store.AssistantContextRef) (string, 
 				if recap == "" {
 					recap = strings.TrimSpace(ch.BeatSheet)
 				}
-				fmt.Fprintf(&b, "- ID=%s 第%d章《%s》前情：%s\n", ch.ID, ch.ChapterNo, ch.Title, recap)
+				fmt.Fprintf(&b, "- ID=%s 第%d章《%s》[正文%d字] 前情：%s\n", ch.ID, ch.ChapterNo, ch.Title, len([]rune(strings.TrimSpace(ch.ContentMD))), recap)
 			}
 		}
 	}
@@ -96,6 +102,26 @@ func (s *Service) BuildAssistantContext(ref store.AssistantContextRef) (string, 
 		for _, wid := range ref.WorldIDs {
 			if w, err := s.Store.GetWorld(wid); err == nil {
 				fmt.Fprintf(&b, "- ID=%s 名称=%s 规则=%s\n", w.ID, w.Name, w.GlobalRules)
+			}
+		}
+	}
+
+	if len(ref.RPSessionIDs) > 0 {
+		b.WriteString("【显式挂载的 RP 试演片段（仅供取材参考）】\n")
+		for _, sid := range ref.RPSessionIDs {
+			if detail, err := s.Store.GetRPSession(sid); err == nil {
+				fmt.Fprintf(&b, "会话《%s》最近回合：\n", detail.Session.Title)
+				turns := detail.Turns
+				if len(turns) > 6 {
+					turns = turns[len(turns)-6:]
+				}
+				for _, t := range turns {
+					speaker := t.SpeakerName
+					if speaker == "" {
+						speaker = t.Role
+					}
+					fmt.Fprintf(&b, "  [%s] %s\n", speaker, trimRunes(t.ActiveContent(), 240))
+				}
 			}
 		}
 	}
@@ -125,12 +151,24 @@ func headTailRunes(s string, half int) string {
 	return string(r[:half]) + " … " + string(r[len(r)-half:])
 }
 
-// AssistantTurn runs one unified assistant turn, returning the persisted session and any reviewable ChangeSet.
-func (s *Service) AssistantTurn(ctx context.Context, sess store.AssistantSession, userInput string, ref store.AssistantContextRef) (store.AssistantSession, store.AssistantMessage, error) {
+// AssistantTurn runs one unified assistant turn without attachments (backward-compatible wrapper).
+func (s *Service) AssistantTurn(ctx context.Context, sess store.AssistantSession, userInput string, ref store.AssistantContextRef, onDelta func(string) error) (store.AssistantSession, store.AssistantMessage, error) {
+	return s.AssistantTurnWithAttachments(ctx, sess, userInput, ref, nil, onDelta)
+}
+
+// AssistantTurnWithAttachments runs one unified assistant turn with optional uploaded attachments,
+// dynamic agent config limits, usage tracking, and automatic non-destructive compaction.
+func (s *Service) AssistantTurnWithAttachments(ctx context.Context, sess store.AssistantSession, userInput string, ref store.AssistantContextRef, attachmentIDs []string, onDelta func(string) error) (store.AssistantSession, store.AssistantMessage, error) {
 	userInput = strings.TrimSpace(userInput)
-	if userInput == "" {
+	if userInput == "" && len(attachmentIDs) == 0 {
 		return sess, store.AssistantMessage{}, errors.New("invalid: 请输入对话内容")
 	}
+	if userInput == "" {
+		userInput = "请结合我上传的附件内容进行分析或提供创作建议。"
+	}
+	cfg, _ := s.Store.GetSettings()
+	cfg.NormalizeAgentSettings()
+
 	sess.Context = ref
 	ctxText, err := s.BuildAssistantContext(ref)
 	if err != nil {
@@ -138,41 +176,88 @@ func (s *Service) AssistantTurn(ctx context.Context, sess store.AssistantSession
 	}
 
 	var hist strings.Builder
-	start := 0
-	if len(sess.Messages) > 8 {
-		start = len(sess.Messages) - 8
+	if sess.CompactSummary != "" {
+		fmt.Fprintf(&hist, "【早期对话摘要】\n%s\n\n", sess.CompactSummary)
 	}
-	for _, m := range sess.Messages[start:] {
+	activeMsgs := activeMessagesAfterAnchor(sess)
+	maxHist := max(cfg.AgentKeepRecentTurns*2, 8)
+	start := 0
+	if len(activeMsgs) > maxHist {
+		start = len(activeMsgs) - maxHist
+	}
+	for _, m := range activeMsgs[start:] {
 		fmt.Fprintf(&hist, "%s: %s\n", m.Role, trimRunes(m.Content, 400))
 	}
 
-	system := `你是 AI 故事工坊的统一创作助手，同时掌握当前小说（含前情提要）、角色设定与世界观。
+	system := `你是 AI 故事工坊的统一创作助手，同时掌握当前小说工作区、角色设定与世界观。
 严格返回 JSON 对象（不要在 JSON 外输出多余内容）：
-{"answer":"给作者的清晰回复","edits":[{"target_kind":"novel_project|novel_chapter|character_card|world_bible","target_id":"实体ID","field":"字段名","value":"修改后的完整内容"}]}
+1. 如需读取某章正文原文、全文检索或统计节奏（避免凭残缺摘要猜测），请先调用只读工具：
+{"tool_call":{"name":"read_chapter|grep_novel|style_metrics","args":{"chapter":"1","start_line":1,"end_line":80,"query":"关键词"}}}
+2. 信息足够时直接给出最终回复（纯问答时 edits 为 []）：
+{"answer":"给作者的清晰回复","edits":[{"target_kind":"novel_project|novel_chapter|character_card|world_bible","target_id":"实体ID","field":"字段名","old_text":"可选：局部精准替换的原片段","value":"修改后的内容或替换片段"}]}
 规则：
-1. 纯提问/头脑风暴时 edits 为空数组 []。
-2. 涉及修改时，将每项具体修改放入 edits，供作者勾选审阅。
-3. 允许字段：
-   - novel_project: title, premise, style_guide, bible, outline_md
-   - novel_chapter: title, beat_sheet, summary, content_md
-   - character_card: name, description, personality, scenario
-   - world_bible: name, global_rules
-4. 必须严格使用上下文中给出的真实实体 ID 填写 edits.target_id；但 answer 面向作者自然表达，严禁在 answer 中暴露内部 ID（如 ch_xxx、novel_xxx、char_xxx）。`
+- 若章节标注[正文N字](N>0)且作者问该章写了什么，必须先调用 read_chapter 读取原文再回答，严禁说“正文没存进来”。
+- 局部修改正文时优先提供 old_text + value，避免重写整章。
+- 允许字段：novel_project(title,premise,style_guide,bible,outline_md)、novel_chapter(title,beat_sheet,summary,content_md)、character_card(name,description,personality,scenario)、world_bible(name,global_rules)。
+- 严禁在 answer 中暴露内部 ID（如 ch_xxx、novel_xxx、char_xxx），ID 仅用于 edits.target_id。`
 
-	raw, err := s.complete(ctx, messages(system, fmt.Sprintf("上下文资料：\n%s\n近期对话：\n%s\n作者请求：%s", ctxText, hist.String(), userInput)), 3000, nil)
-	if err != nil {
-		return sess, store.AssistantMessage{}, err
-	}
-
+	tools := s.StoryTools()
+	var toolTrace strings.Builder
 	var parsed assistantRawReply
-	if err := strict(raw, &parsed); err != nil {
-		// Graceful fallback: treat as plain answer if model returned prose without JSON
-		parsed = assistantRawReply{Answer: strings.TrimSpace(raw)}
+	maxToolSteps := cfg.AgentMaxToolSteps
+	if maxToolSteps < 1 {
+		maxToolSteps = 6
+	}
+	var attachedMetas []store.AssistantAttachment
+	for step := 0; step <= maxToolSteps; step++ {
+		prompt := fmt.Sprintf("上下文资料：\n%s\n近期对话：\n%s\n作者请求：%s", ctxText, hist.String(), userInput)
+		if toolTrace.Len() > 0 {
+			prompt += "\n\n已调用工具返回结果：\n" + toolTrace.String()
+		}
+		if step == maxToolSteps {
+			prompt += "\n\n（已达工具调用预算上限，请立即基于已有资料输出最终 JSON answer，不要再调用 tool_call。）"
+		}
+		var deltaFn func(string) error
+		if step == maxToolSteps || onDelta != nil {
+			deltaFn = onDelta
+		}
+		userLLM, metas, _ := s.buildUserMessageWithAttachments(prompt, attachmentIDs)
+		if step == 0 {
+			attachedMetas = metas
+		}
+		msgs := []llm.Message{
+			{Role: "system", Content: system},
+			userLLM,
+		}
+		raw, err := s.complete(ctx, msgs, 3000, deltaFn)
+		if err != nil {
+			return sess, store.AssistantMessage{}, err
+		}
+		parsed = assistantRawReply{}
+		if err := strict(raw, &parsed); err != nil {
+			parsed = assistantRawReply{Answer: strings.TrimSpace(raw)}
+			break
+		}
+		if parsed.ToolCall == nil || step == maxToolSteps {
+			break
+		}
+		args := parsed.ToolCall.Args
+		if args == nil {
+			args = map[string]any{}
+		}
+		if strArg(args, "novel_id") == "" && ref.NovelID != "" {
+			args["novel_id"] = ref.NovelID
+		}
+		resText, callErr := tools.CallTool(ctx, parsed.ToolCall.Name, args)
+		if callErr != nil {
+			resText = "工具调用错误：" + callErr.Error()
+		}
+		fmt.Fprintf(&toolTrace, "[%s] %s\n", parsed.ToolCall.Name, trimRunes(resText, cfg.AgentToolBudgetChars))
 	}
 
 	var changes []store.AssistantChangeItem
 	for _, e := range parsed.Edits {
-		item, ok := s.buildChangeItem(ref.NovelID, e.TargetKind, e.TargetID, e.Field, e.Value)
+		item, ok := s.buildChangeItem(ref.NovelID, e.TargetKind, e.TargetID, e.Field, e.OldText, e.Value)
 		if ok {
 			changes = append(changes, item)
 		}
@@ -183,10 +268,11 @@ func (s *Service) AssistantTurn(ctx context.Context, sess store.AssistantSession
 		sess.Title = trimRunes(userInput, 18)
 	}
 	userMsg := store.AssistantMessage{
-		ID:        store.NewID("amsg"),
-		Role:      "user",
-		Content:   userInput,
-		CreatedAt: now,
+		ID:          store.NewID("amsg"),
+		Role:        "user",
+		Content:     userInput,
+		Attachments: attachedMetas,
+		CreatedAt:   now,
 	}
 	asstMsg := store.AssistantMessage{
 		ID:        store.NewID("amsg"),
@@ -199,20 +285,37 @@ func (s *Service) AssistantTurn(ctx context.Context, sess store.AssistantSession
 		asstMsg.Token = store.NewID("acset") + "_" + store.NewID("key")
 	}
 	sess.Messages = append(sess.Messages, userMsg, asstMsg)
+	u := s.EstimateSessionUsage(sess)
+	sess.Usage = &u
 	saved, err := s.Store.SaveAssistantSession(sess)
 	if err != nil {
 		return sess, asstMsg, err
 	}
+	if cfg.AgentAutoCompact != nil && *cfg.AgentAutoCompact && u.Ratio >= cfg.AgentCompactThreshold {
+		if compacted, _, _, cerr := s.CompactAssistantSession(ctx, saved, ""); cerr == nil {
+			saved = compacted
+		}
+	}
 	return saved, asstMsg, nil
 }
 
-func (s *Service) buildChangeItem(novelID, kind, targetID, field, value string) (store.AssistantChangeItem, bool) {
+func (s *Service) buildChangeItem(novelID, kind, targetID, field, oldText, value string) (store.AssistantChangeItem, bool) {
 	item := store.AssistantChangeItem{
 		ID:         store.NewID("chg"),
 		TargetKind: kind,
 		TargetID:   targetID,
 		Field:      field,
 		After:      value,
+	}
+	applyPatch := func(before string) (string, bool) {
+		if oldText == "" {
+			return value, before != value
+		}
+		if !strings.Contains(before, oldText) {
+			return "", false
+		}
+		patched := strings.Replace(before, oldText, value, 1)
+		return patched, patched != before
 	}
 	switch kind {
 	case "novel_project":
@@ -267,7 +370,12 @@ func (s *Service) buildChangeItem(novelID, kind, targetID, field, value string) 
 				default:
 					return item, false
 				}
-				return item, item.Before != item.After
+				patched, ok := applyPatch(item.Before)
+				if !ok {
+					return item, false
+				}
+				item.After = patched
+				return item, true
 			}
 		}
 		return item, false

@@ -1,0 +1,297 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"linuxwebtool.local/story-studio/internal/store"
+)
+
+// ToolSchema mirrors MCP Tool definition for seamless internal/external MCP interop.
+type ToolSchema struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	ReadOnly    bool           `json:"read_only"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+// ToolProvider is the unified contract shared by built-in story tools and external MCP clients.
+type ToolProvider interface {
+	ListTools() []ToolSchema
+	CallTool(ctx context.Context, name string, args map[string]any) (string, error)
+}
+
+// WorkspaceBackend abstracts novel storage (StoreWorkspace vs future LocalDirWorkspace).
+type WorkspaceBackend interface {
+	Manifest(novelID string) (string, error)
+	ReadChapter(novelID, chapterRef string, startLine, endLine int) (string, error)
+	GrepNovel(novelID, query string, maxHits int) (string, error)
+	StyleMetrics(novelID, chapterRef string) (string, error)
+}
+
+// StoreWorkspace implements WorkspaceBackend over story-studio's atomic JSON store.
+type StoreWorkspace struct {
+	Store *store.Store
+}
+
+func (w *StoreWorkspace) Manifest(novelID string) (string, error) {
+	d, err := w.Store.GetNovel(novelID)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "【工作区索引】小说《%s》(ID=%s, 共%d章)\n", d.Project.Title, d.Project.ID, len(d.Chapters))
+	if strings.TrimSpace(d.Project.Premise) != "" {
+		fmt.Fprintf(&b, "简介：%s\n", trimRunes(d.Project.Premise, 200))
+	}
+	if strings.TrimSpace(d.Project.OutlineMD) != "" {
+		fmt.Fprintf(&b, "总纲：%s\n", trimRunes(d.Project.OutlineMD, 400))
+	}
+	b.WriteString("章节目录（正文可通过 read_chapter/grep_novel 按需读取）：\n")
+	for _, ch := range d.Chapters {
+		words := utf8.RuneCountInString(strings.TrimSpace(ch.ContentMD))
+		summary := strings.TrimSpace(ch.Summary)
+		if summary == "" {
+			summary = strings.TrimSpace(ch.BeatSheet)
+		}
+		fmt.Fprintf(&b, "- 第%d章《%s》[ID=%s, 正文%d字] 摘要：%s\n", ch.ChapterNo, ch.Title, ch.ID, words, trimRunes(summary, 120))
+	}
+	return b.String(), nil
+}
+
+func findChapterByRef(d *store.Store, novelID, ref string) (string, int, string, string, error) {
+	detail, err := d.GetNovel(novelID)
+	if err != nil {
+		return "", 0, "", "", err
+	}
+	ref = strings.TrimSpace(ref)
+	for _, ch := range detail.Chapters {
+		if ch.ID == ref || fmt.Sprintf("%d", ch.ChapterNo) == ref || fmt.Sprintf("第%d章", ch.ChapterNo) == ref || ch.Title == ref {
+			return ch.ID, ch.ChapterNo, ch.Title, ch.ContentMD, nil
+		}
+	}
+	return "", 0, "", "", store.ErrNotFound
+}
+
+func (w *StoreWorkspace) ReadChapter(novelID, chapterRef string, startLine, endLine int) (string, error) {
+	chID, chNo, title, content, err := findChapterByRef(w.Store, novelID, chapterRef)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(content) == "" {
+		return fmt.Sprintf("第%d章《%s》(ID=%s) 当前正文为空（0字）。", chNo, title, chID), nil
+	}
+	lines := strings.Split(content, "\n")
+	if startLine <= 0 {
+		startLine = 1
+	}
+	if endLine <= 0 || endLine > len(lines) {
+		endLine = len(lines)
+	}
+	if startLine > len(lines) {
+		return fmt.Sprintf("第%d章共 %d 行，请求的起始行 %d 超出范围。", chNo, len(lines), startLine), nil
+	}
+	if endLine < startLine {
+		endLine = startLine
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "【第%d章《%s》第%d-%d行 / 共%d行】\n", chNo, title, startLine, endLine, len(lines))
+	totalRunes := 0
+	for i := startLine - 1; i < endLine; i++ {
+		line := lines[i]
+		rLen := utf8.RuneCountInString(line)
+		if totalRunes+rLen > 2400 {
+			fmt.Fprintf(&b, "...(已达单次读取上限 2400 字，可用 start_line=%d 继续读取)\n", i+1)
+			break
+		}
+		fmt.Fprintf(&b, "%d: %s\n", i+1, line)
+		totalRunes += rLen
+	}
+	return b.String(), nil
+}
+
+func (w *StoreWorkspace) GrepNovel(novelID, query string, maxHits int) (string, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return "", errors.New("invalid: query 不能为空")
+	}
+	if maxHits <= 0 || maxHits > 20 {
+		maxHits = 12
+	}
+	d, err := w.Store.GetNovel(novelID)
+	if err != nil {
+		return "", err
+	}
+	re, err := regexp.Compile("(?i)" + query)
+	if err != nil {
+		// Fallback to literal substring search if not valid regex
+		re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
+	}
+	var b strings.Builder
+	hits := 0
+	for _, ch := range d.Chapters {
+		lines := strings.Split(ch.ContentMD, "\n")
+		for idx, line := range lines {
+			if re.MatchString(line) {
+				fmt.Fprintf(&b, "第%d章《%s》[ID=%s] L%d: %s\n", ch.ChapterNo, ch.Title, ch.ID, idx+1, trimRunes(line, 140))
+				hits++
+				if hits >= maxHits {
+					fmt.Fprintf(&b, "...(已达最大命中数 %d)\n", maxHits)
+					return b.String(), nil
+				}
+			}
+		}
+	}
+	if hits == 0 {
+		return fmt.Sprintf("全书未找到匹配 %q 的正文片段。", query), nil
+	}
+	return b.String(), nil
+}
+
+func (w *StoreWorkspace) StyleMetrics(novelID, chapterRef string) (string, error) {
+	_, chNo, title, content, err := findChapterByRef(w.Store, novelID, chapterRef)
+	if err != nil {
+		return "", err
+	}
+	total := utf8.RuneCountInString(strings.TrimSpace(content))
+	if total == 0 {
+		return fmt.Sprintf("第%d章《%s》正文为空。", chNo, title), nil
+	}
+	paragraphs := 0
+	dialogueChars := 0
+	quoteRe := regexp.MustCompile(`[“「"]([^”」"]+)[”」"]`)
+	for _, p := range strings.Split(content, "\n") {
+		if strings.TrimSpace(p) != "" {
+			paragraphs++
+		}
+	}
+	for _, m := range quoteRe.FindAllStringSubmatch(content, -1) {
+		dialogueChars += utf8.RuneCountInString(m[1])
+	}
+	ratio := float64(dialogueChars) * 100 / float64(total)
+	return fmt.Sprintf("第%d章《%s》统计：总字数 %d 字，有效段落 %d 段，对白占比 %.1f%%。", chNo, title, total, paragraphs, ratio), nil
+}
+
+// StoryToolProvider exposes standard MCP-compatible tools backed by WorkspaceBackend.
+type StoryToolProvider struct {
+	Backend WorkspaceBackend
+}
+
+func (p *StoryToolProvider) ListTools() []ToolSchema {
+	return []ToolSchema{
+		{
+			Name:        "workspace_manifest",
+			Description: "获取当前小说的轻量目录索引（总纲、各章字数与摘要，低 Token 消耗）",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"novel_id": map[string]any{"type": "string"}},
+				"required":   []string{"novel_id"},
+			},
+		},
+		{
+			Name:        "read_chapter",
+			Description: "按章号或章节ID与行号范围精准读取章节原文（避免靠摘要猜测）",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"novel_id":   map[string]any{"type": "string"},
+					"chapter":    map[string]any{"type": "string", "description": "章号如 1 或章节ID"},
+					"start_line": map[string]any{"type": "integer"},
+					"end_line":   map[string]any{"type": "integer"},
+				},
+				"required": []string{"novel_id", "chapter"},
+			},
+		},
+		{
+			Name:        "grep_novel",
+			Description: "在整部小说正文中检索关键词或正则表达式，返回命中的章号与行号",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"novel_id": map[string]any{"type": "string"},
+					"query":    map[string]any{"type": "string"},
+				},
+				"required": []string{"novel_id", "query"},
+			},
+		},
+		{
+			Name:        "style_metrics",
+			Description: "统计指定章节的字数、段落数与对白占比，辅助节奏精修",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"novel_id": map[string]any{"type": "string"},
+					"chapter":  map[string]any{"type": "string"},
+				},
+				"required": []string{"novel_id", "chapter"},
+			},
+		},
+	}
+}
+
+func strArg(args map[string]any, key string) string {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		return fmt.Sprintf("%.0f", x)
+	default:
+		b, _ := json.Marshal(x)
+		return strings.Trim(string(b), `"`)
+	}
+}
+
+func intArg(args map[string]any, key string) int {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	default:
+		return 0
+	}
+}
+
+func (p *StoryToolProvider) CallTool(_ context.Context, name string, args map[string]any) (string, error) {
+	// PolicyGuard: reject path traversal in any argument
+	for _, v := range args {
+		if s, ok := v.(string); ok && strings.Contains(s, "..") {
+			return "", errors.New("forbidden: 检测到非法路径越界参数")
+		}
+	}
+	novelID := strArg(args, "novel_id")
+	switch name {
+	case "workspace_manifest":
+		return p.Backend.Manifest(novelID)
+	case "read_chapter":
+		return p.Backend.ReadChapter(novelID, strArg(args, "chapter"), intArg(args, "start_line"), intArg(args, "end_line"))
+	case "grep_novel":
+		return p.Backend.GrepNovel(novelID, strArg(args, "query"), intArg(args, "max_hits"))
+	case "style_metrics":
+		return p.Backend.StyleMetrics(novelID, strArg(args, "chapter"))
+	default:
+		return "", fmt.Errorf("unknown tool: %s", name)
+	}
+}
+
+// StoryTools returns the default MCP-compatible ToolProvider for this Service.
+func (s *Service) StoryTools() *StoryToolProvider {
+	return &StoryToolProvider{Backend: &StoreWorkspace{Store: s.Store}}
+}

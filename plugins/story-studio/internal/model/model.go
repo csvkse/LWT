@@ -13,10 +13,18 @@ type Settings struct {
 	TopP                   float64   `json:"top_p"`
 	MinP                   float64   `json:"min_p,omitempty"`
 	RepetitionPenalty      float64   `json:"repetition_penalty,omitempty"`
-	MaxOutputTokens        int       `json:"max_output_tokens"`
-	ContextWindow          int       `json:"context_window"`
-	SummaryTrigger         int       `json:"summary_trigger_turns"`
-	DefaultPersona         string    `json:"default_persona"`
+	MaxOutputTokens            int       `json:"max_output_tokens"`
+	ContextWindow              int       `json:"context_window"`
+	SummaryTrigger             int       `json:"summary_trigger_turns"`
+	AgentCompactThreshold      float64   `json:"agent_compact_threshold,omitempty"`
+	AgentCompactTargetRatio    float64   `json:"agent_compact_target_ratio,omitempty"`
+	AgentKeepRecentTurns       int       `json:"agent_keep_recent_turns,omitempty"`
+	AgentMaxToolSteps          int       `json:"agent_max_tool_steps,omitempty"`
+	AgentToolBudgetChars       int       `json:"agent_tool_budget_chars,omitempty"`
+	AgentMaxUploadMB           int       `json:"agent_max_upload_mb,omitempty"`
+	AgentAutoCompact           *bool     `json:"agent_auto_compact,omitempty"`
+	AgentQueuePauseOnChangeSet *bool     `json:"agent_queue_pause_on_changeset,omitempty"`
+	DefaultPersona             string    `json:"default_persona"`
 	DefaultRPLength        string    `json:"default_rp_length,omitempty"`
 	DefaultNovelWords      int       `json:"default_novel_words,omitempty"`
 	CustomSystemPrompt     string    `json:"custom_system_prompt,omitempty"`
@@ -31,14 +39,23 @@ type Settings struct {
 
 // DefaultSettings returns safe defaults pointing to local ai-gateway.
 func DefaultSettings() Settings {
+	t := true
 	return Settings{
-		BaseURL:           "http://127.0.0.1:18096/v1",
-		Model:             "default",
-		DetectSoftRefusal: true,
-		Temperature:       0.85,
-		TopP:              0.95,
-		MaxOutputTokens:   4096,
-		ContextWindow:     32768,
+		BaseURL:                    "http://127.0.0.1:18096/v1",
+		Model:                      "default",
+		DetectSoftRefusal:          true,
+		Temperature:                0.85,
+		TopP:                       0.95,
+		MaxOutputTokens:            4096,
+		ContextWindow:              32768,
+		AgentCompactThreshold:      0.78,
+		AgentCompactTargetRatio:    0.35,
+		AgentKeepRecentTurns:       4,
+		AgentMaxToolSteps:          6,
+		AgentToolBudgetChars:       2400,
+		AgentMaxUploadMB:           10,
+		AgentAutoCompact:           &t,
+		AgentQueuePauseOnChangeSet: &t,
 		SummaryTrigger:    12,
 		DefaultPersona:    "旅行者",
 		DefaultRPLength:   "long",
@@ -47,6 +64,75 @@ func DefaultSettings() Settings {
 		TTSVoice:          "",
 		TTSSpeed:          1.0,
 		UpdatedAt:         time.Now().UTC(),
+	}
+}
+
+// NormalizeAgentSettings clamps and backfills agent/context parameters to safe bounds.
+func (s *Settings) NormalizeAgentSettings() {
+	if s.ContextWindow < 4096 {
+		s.ContextWindow = 32768
+	}
+	if s.AgentCompactThreshold <= 0 {
+		s.AgentCompactThreshold = 0.78
+	}
+	if s.AgentCompactThreshold < 0.50 {
+		s.AgentCompactThreshold = 0.50
+	}
+	if s.AgentCompactThreshold > 0.95 {
+		s.AgentCompactThreshold = 0.95
+	}
+	if s.AgentCompactTargetRatio <= 0 {
+		s.AgentCompactTargetRatio = 0.35
+	}
+	if s.AgentCompactTargetRatio < 0.15 {
+		s.AgentCompactTargetRatio = 0.15
+	}
+	if s.AgentCompactTargetRatio > 0.60 {
+		s.AgentCompactTargetRatio = 0.60
+	}
+	if s.AgentCompactTargetRatio >= s.AgentCompactThreshold-0.10 {
+		s.AgentCompactTargetRatio = s.AgentCompactThreshold - 0.15
+		if s.AgentCompactTargetRatio < 0.15 {
+			s.AgentCompactTargetRatio = 0.15
+		}
+	}
+	if s.AgentKeepRecentTurns <= 0 {
+		s.AgentKeepRecentTurns = 4
+	}
+	if s.AgentKeepRecentTurns < 2 {
+		s.AgentKeepRecentTurns = 2
+	}
+	if s.AgentKeepRecentTurns > 12 {
+		s.AgentKeepRecentTurns = 12
+	}
+	if s.AgentMaxToolSteps <= 0 {
+		s.AgentMaxToolSteps = 6
+	}
+	if s.AgentMaxToolSteps > 12 {
+		s.AgentMaxToolSteps = 12
+	}
+	if s.AgentToolBudgetChars <= 0 {
+		s.AgentToolBudgetChars = 2400
+	}
+	if s.AgentToolBudgetChars < 800 {
+		s.AgentToolBudgetChars = 800
+	}
+	if s.AgentToolBudgetChars > 8000 {
+		s.AgentToolBudgetChars = 8000
+	}
+	if s.AgentMaxUploadMB <= 0 {
+		s.AgentMaxUploadMB = 10
+	}
+	if s.AgentMaxUploadMB > 25 {
+		s.AgentMaxUploadMB = 25
+	}
+	if s.AgentAutoCompact == nil {
+		t := true
+		s.AgentAutoCompact = &t
+	}
+	if s.AgentQueuePauseOnChangeSet == nil {
+		t := true
+		s.AgentQueuePauseOnChangeSet = &t
 	}
 }
 

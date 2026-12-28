@@ -152,6 +152,7 @@ func (s *Store) GetSettings() (model.Settings, error) {
 		return model.Settings{}, err
 	}
 	sf, _ := s.getSecretsLocked()
+	cfg.NormalizeAgentSettings()
 	cfg.HasAPIKey = strings.TrimSpace(sf.APIKey) != ""
 	cfg.HasFallbackAPIKey = strings.TrimSpace(sf.FallbackAPIKey) != ""
 	return cfg, nil
@@ -160,6 +161,7 @@ func (s *Store) GetSettings() (model.Settings, error) {
 func (s *Store) SaveSettings(cfg model.Settings) (model.Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	cfg.NormalizeAgentSettings()
 	cfg.UpdatedAt = time.Now().UTC()
 	cfg.HasAPIKey = false
 	cfg.HasFallbackAPIKey = false

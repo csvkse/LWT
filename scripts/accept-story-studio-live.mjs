@@ -368,7 +368,7 @@ async function run() {
     });
     track('assistant/sessions', asstSess.id);
     const asstTurn = await api(`/assistant/sessions/${asstSess.id}/messages`, {
-      message: '结合前情给当前章写一句细纲，并把挂载角色的性格改为外冷内热。',
+      message: '结合前情给当前章写一句细纲，并把挂载角色的性格改为外冷内热。请务必直接生成 edits 修改提案。',
       context: { novel_id: book.id, chapter_id: ch2Latest.id, character_ids: [char.id] },
     });
     assert(asstTurn.reply?.changes?.length >= 1 && asstTurn.reply?.token, '统一 AI 助手应产出可勾选 ChangeSet');
@@ -414,17 +414,22 @@ async function run() {
         await page.goto(`${root}/`);
         await page.locator('[data-tab="novel"]').click();
         await page.getByText(tag + '_book').first().click();
-        await page.getByRole('button', { name: '删除本章', exact: true }).waitFor({ state: 'visible' });
+        // 第一性原理重构后：「删除本章」位于目录抽屉，「回收站」位于 ⋯ 更多菜单，「人物与世界观」位于 ⚙️ 作品设定 分段
+        await page.getByRole('button', { name: '目录' }).click();
+        await page.getByRole('button', { name: '删除本章', exact: true }).first().waitFor({ state: 'visible' });
+        await page.getByRole('button', { name: '关闭' }).click();
+        await page.getByRole('button', { name: '⋯' }).click();
         await page.getByRole('button', { name: '回收站', exact: true }).waitFor({ state: 'visible' });
-        await page.getByText('作品总纲 · 人物与世界观 · 文风').click();
+        await page.getByRole('button', { name: '关闭' }).click();
+        await page.locator('.seg-tab', { hasText: '设定' }).click();
         await page.waitForSelector('.book-cast');
         // 切换手机窄屏校验无横向溢出
         await page.setViewportSize({ width: 390, height: 844 });
         const noOverflow = await page.locator('.book-body').evaluate(el => el.scrollWidth <= el.clientWidth + 2);
         assert(noOverflow, '手机窄屏下正文区不得出现横向溢出');
-        // 切至独立顶级「✨ AI 助手」页签校验渲染与无横向溢出
+        // 切至独立顶级「✨ AI 助手」页签校验渲染（含上下文用量条）与无横向溢出
         await page.locator('[data-tab="assistant"]').click();
-        await page.waitForSelector('.asst-shell');
+        await page.waitForSelector('.asst-usage-bar');
         const asstNoOverflow = await page.locator('.asst-main').evaluate(el => el.scrollWidth <= el.clientWidth + 2);
         assert(asstNoOverflow, '手机窄屏下统一 AI 助手页不得出现横向溢出');
         assert.deepEqual(pageErrors, [], `页面存在未捕获异常: ${pageErrors.join('; ')}`);

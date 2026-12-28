@@ -126,15 +126,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/novels/{id}", s.handleDeleteNovel)
 	s.mux.HandleFunc("POST /api/novels/{id}/trash", s.handleTrashNovel)
 	s.mux.HandleFunc("POST /api/novels/{id}/clone", s.handleCloneNovel)
-	s.mux.HandleFunc("POST /api/novels/{id}/outline/generate", s.handleGenerateOutline)
-	s.mux.HandleFunc("POST /api/novels/{id}/outline/split", s.handleSplitOutline)
 	s.mux.HandleFunc("GET /api/novels/{id}/export", s.handleExportNovel)
 	s.mux.HandleFunc("POST /api/novels/{id}/chapters", s.handleSaveChapter)
 	s.mux.HandleFunc("PUT /api/novels/{id}/chapters/{chId}", s.handleUpdateChapter)
 	s.mux.HandleFunc("DELETE /api/novels/{id}/chapters/{chId}", s.handleDeleteChapter)
-	s.mux.HandleFunc("POST /api/novels/{id}/chapters/{chId}/generate", s.handleGenerateChapter)
-	s.mux.HandleFunc("POST /api/novels/{id}/chapters/{chId}/rewrite", s.handleRewriteExcerpt)
-	s.mux.HandleFunc("POST /api/novels/{id}/chapters/{chId}/summarize", s.handleSummarizeChapter)
+
+	// Built-in MCP Server (exposes workspace & story tools over JSON-RPC 2.0)
+	s.mux.HandleFunc("POST /mcp", s.handleMCP)
 
 	// Unified AI Assistant
 	s.mux.HandleFunc("GET /api/assistant/sessions", s.handleListAssistantSessions)
@@ -143,6 +141,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/assistant/sessions/{id}", s.handleDeleteAssistantSession)
 	s.mux.HandleFunc("POST /api/assistant/sessions/{id}/messages", s.handleAssistantMessage)
 	s.mux.HandleFunc("POST /api/assistant/sessions/{id}/apply", s.handleApplyAssistantChanges)
+	s.mux.HandleFunc("GET /api/assistant/sessions/{id}/usage", s.handleAssistantUsage)
+	s.mux.HandleFunc("POST /api/assistant/sessions/{id}/compact", s.handleCompactAssistantSession)
+	s.mux.HandleFunc("POST /api/assistant/uploads", s.handleUploadAssistantFile)
+	s.mux.HandleFunc("GET /api/assistant/uploads/{attId}", s.handleGetAssistantUpload)
 
 	// TTS interop (local-tts)
 	s.mux.HandleFunc("GET /api/tts/status", s.handleTTSStatus)
@@ -743,26 +745,6 @@ func (s *Server) handleDeleteNovel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) handleGenerateOutline(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Instruction string `json:"instruction"`
-	}
-	_ = decodeJSON(r, &in)
-	flusher, ok := startSSE(w)
-	if !ok {
-		writeErr(w, errors.New("streaming unsupported"))
-		return
-	}
-	proj, err := s.svc.GenerateNovelOutline(r.Context(), r.PathValue("id"), in.Instruction, func(chunk string) error {
-		return writeSSE(w, flusher, "delta", map[string]string{"text": chunk})
-	})
-	if err != nil {
-		_ = writeSSE(w, flusher, "error", map[string]any{"message": err.Error(), "project": proj})
-		return
-	}
-	_ = writeSSE(w, flusher, "done", map[string]any{"project": proj})
-}
-
 func (s *Server) handleExportNovel(w http.ResponseWriter, r *http.Request) {
 	md, err := s.svc.ExportNovelMarkdown(r.PathValue("id"))
 	if err != nil {
@@ -813,65 +795,6 @@ func (s *Server) handleDeleteChapter(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) handleGenerateChapter(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Mode        string `json:"mode"`
-		TargetWords int    `json:"target_words"`
-		Instruction string `json:"instruction"`
-	}
-	_ = decodeJSON(r, &in)
-	if in.Mode == "" {
-		in.Mode = "generate"
-	}
-	flusher, ok := startSSE(w)
-	if !ok {
-		writeErr(w, errors.New("streaming unsupported"))
-		return
-	}
-	ch, err := s.svc.GenerateNovelChapter(r.Context(), r.PathValue("id"), r.PathValue("chId"), in.Mode, in.TargetWords, in.Instruction, func(chunk string) error {
-		return writeSSE(w, flusher, "delta", map[string]string{"text": chunk})
-	})
-	if err != nil {
-		_ = writeSSE(w, flusher, "error", map[string]any{"message": err.Error(), "chapter": ch})
-		return
-	}
-	_ = writeSSE(w, flusher, "done", map[string]any{"chapter": ch})
-}
-
-func (s *Server) handleSplitOutline(w http.ResponseWriter, r *http.Request) {
-	chapters, err := s.svc.SplitNovelOutline(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "chapters": chapters})
-}
-
-func (s *Server) handleRewriteExcerpt(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		SelectedText string `json:"selected_text"`
-		Action       string `json:"action"`
-		Instruction  string `json:"instruction"`
-	}
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	flusher, ok := startSSE(w)
-	if !ok {
-		writeErr(w, errors.New("streaming unsupported"))
-		return
-	}
-	out, err := s.svc.RewriteNovelExcerpt(r.Context(), r.PathValue("id"), r.PathValue("chId"), in.SelectedText, in.Action, in.Instruction, func(chunk string) error {
-		return writeSSE(w, flusher, "delta", map[string]string{"text": chunk})
-	})
-	if err != nil {
-		_ = writeSSE(w, flusher, "error", map[string]any{"message": err.Error()})
-		return
-	}
-	_ = writeSSE(w, flusher, "done", map[string]any{"text": out})
-}
-
 func (s *Server) handleImportCardV2PNG(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	worldID := r.URL.Query().Get("world_id")
@@ -886,15 +809,6 @@ func (s *Server) handleImportCardV2PNG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, saved)
-}
-
-func (s *Server) handleSummarizeChapter(w http.ResponseWriter, r *http.Request) {
-	ch, err := s.svc.SummarizeNovelChapter(r.Context(), r.PathValue("id"), r.PathValue("chId"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, ch)
 }
 
 func (s *Server) handleTTSStatus(w http.ResponseWriter, r *http.Request) {
