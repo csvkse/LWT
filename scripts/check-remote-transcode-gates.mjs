@@ -115,6 +115,30 @@ function extractBlock(source, marker) {
   return null;
 }
 
+// Return the full text of a call starting at `(` with balanced parens (strings/comments aware).
+function balancedParenCall(source, openIdx) {
+  if (openIdx < 0 || source[openIdx] !== '(') return null;
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  for (let i = openIdx; i < source.length; i += 1) {
+    const ch = source[i];
+    if (quote) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return source.slice(openIdx, i + 1);
+    }
+  }
+  return null;
+}
+
 function extractPythonFunction(source, name) {
   const re = new RegExp(`^([ \\t]*)def ${name}\\b[^\\n]*\\n`, 'm');
   const match = re.exec(source);
@@ -362,18 +386,21 @@ function extractPythonFunction(source, name) {
 
     if (!enter) errs.push('未找到 enterHlsMode()');
     else {
-      if (!/if\s*\(\s*prevSession\s*\)\s*\{[^}]*destroyHlsAttachment\s*\(\s*\)[^}]*hlsSessionId\.value\s*=\s*''[^}]*\}/.test(enter)) {
+      // 命名漂移修复：实际实现为 destroyAttachment()（旧门禁误写 destroyHlsAttachment 导致永久红灯）
+      if (!/if\s*\(\s*prevSession\s*\)\s*\{[^}]*destroyAttachment\s*\(\s*\)[^}]*hlsSessionId\.value\s*=\s*''[^}]*\}/.test(enter)) {
         errs.push('enterHlsMode() 重建前必须在 if (prevSession) 内 teardown 旧 HLS 加载器并清空旧 sessionId');
       }
       const startIdx = enter.indexOf('startHlsSession');
-      const destroys = [...enter.matchAll(/destroyHlsAttachment\s*\(\s*\)/g)].map((m) => m.index);
+      const destroys = [...enter.matchAll(/destroyAttachment\s*\(\s*\)/g)].map((m) => m.index);
       if (startIdx < 0) errs.push('enterHlsMode() 未调用 startHlsSession()');
-      if (destroys.length === 0) errs.push('enterHlsMode() 缺少 destroyHlsAttachment() teardown');
-      if (startIdx >= 0 && destroys.length > 0 && destroys.some((idx) => idx > startIdx)) {
+      if (destroys.length === 0) errs.push('enterHlsMode() 缺少 destroyAttachment() teardown');
+      // 必须在 startHlsSession() 之前先完成旧加载器 teardown（catch/finally 中的失败清理属正常路径，不计入）
+      if (startIdx >= 0 && destroys.length > 0 && !destroys.some((idx) => idx < startIdx)) {
         errs.push('enterHlsMode() 禁止在 startHlsSession() 之后才销毁旧 HLS 加载器（旧分片会继续请求并 404）');
       }
-      if (!/if\s*\(\s*token\s*!==\s*hlsEpoch\s*\)\s*\{[^}]*stopHlsSession\s*\(\s*session\.sessionId\s*\)[^}]*return/.test(enter)) {
-        errs.push('enterHlsMode() 必须在 epoch 失配时停止过期响应会话并放弃挂载');
+      // 命名漂移修复：实际实现为 releaseSession()（内部即 stopHlsSession + 去重），旧门禁写 stopHlsSession 直接调用导致红灯
+      if (!/if\s*\(\s*token\s*!==\s*hlsEpoch\s*\)\s*\{[^}]*releaseSession\s*\(\s*session\.sessionId\s*\)[^}]*return/.test(enter)) {
+        errs.push('enterHlsMode() 必须在 epoch 失配时释放过期响应会话并放弃挂载');
       }
       if (!/if\s*\(\s*token\s*!==\s*hlsEpoch\s*\)\s*return/.test(enter)) {
         errs.push('enterHlsMode() 在 nextTick/挂载前必须再次校验 epoch');
@@ -392,7 +419,7 @@ function extractPythonFunction(source, name) {
     else {
       if (!/hlsSeekStartedAt\s*=\s*0/.test(exit)) errs.push('exitHlsMode() 必须复位 hlsSeekStartedAt');
       if (!/hlsSeekMs\.value\s*=\s*null/.test(exit)) errs.push('exitHlsMode() 必须清空 hlsSeekMs');
-      if (!/destroyHlsAttachment\s*\(\s*\)/.test(exit)) errs.push('exitHlsMode() 必须销毁 HLS 附件');
+      if (!/destroyAttachment\s*\(\s*\)/.test(exit)) errs.push('exitHlsMode() 必须销毁 HLS 附件');
     }
 
     if (!progressUp) errs.push('未找到 onPaneProgressUp()');
@@ -452,7 +479,8 @@ function extractPythonFunction(source, name) {
     if (!/"-hls_playlist_type",\s*"event"/.test(worker)) {
       errs.push('worker.py HLS 输出必须声明 -hls_playlist_type event');
     }
-    if (!/if\s+sess\.start\s*>\s*0\s*:\s*\r?\n\s*cmd\s*\+=\s*\["-ss"/.test(worker)) {
+    // 命名漂移修复：实际实现先算 eff_start（stage2 追加 2s 偏移）再在输入前 -ss
+    if (!/if\s+eff_start\s*>\s*0\s*:\s*\r?\n\s*cmd\s*\+=\s*\["-ss"/.test(worker)) {
       errs.push('worker.py 必须按请求 start 在输入前 -ss 切片，使清单 0s 对应请求起点');
     }
   }
@@ -643,6 +671,16 @@ function extractPythonFunction(source, name) {
         if (blk) allowedSpans.push([idx, idx + pane.slice(idx).indexOf(blk) + blk.length]);
       }
     }
+    // 例外：用户显式把「默认播放方案」设为 transcode 时，切换文件允许直接进入 HLS
+    // （defaultPlaybackMode 计算式本身要求 allowTranscode===true，仍属用户手动偏好而非自动兜底）
+    const watchBlocks = [];
+    for (const w of pane.matchAll(/\bwatch\s*\(/g)) {
+      const call = balancedParenCall(pane, pane.indexOf('(', w.index));
+      if (!call) continue;
+      const span = [w.index, w.index + call.length];
+      watchBlocks.push({ span, body: call });
+      if (/defaultPlaybackMode\??\.value\s*===\s*'transcode'/.test(call)) allowedSpans.push(span);
+    }
     for (const m of pane.matchAll(/enterHlsMode\s*\(/g)) {
       const idx = m.index;
       const lineStart = pane.lastIndexOf('\n', idx) + 1;
@@ -654,11 +692,10 @@ function extractPythonFunction(source, name) {
         errs.push(`VideoPlayerPane.js:${pane.slice(0, idx).split(/\r?\n/).length} enterHlsMode() 仅允许由用户手动点击/显式入口触发`);
       }
     }
-    // 禁止在 watch 回调体内自动调用 enterHlsMode
-    for (const w of pane.matchAll(/\bwatch\s*\(/g)) {
-      const blk = extractBlock(pane, pane.slice(w.index).match(/^watch\s*\(/)[0]);
-      if (blk && /enterHlsMode\s*\(/.test(blk)) {
-        errs.push('VideoPlayerPane.js 的 watch 回调禁止自动调用 enterHlsMode()');
+    // 禁止在 watch 回调体内自动调用 enterHlsMode（唯一例外：用户显式偏好 defaultPlaybackMode==='transcode'）
+    for (const { body: wb } of watchBlocks) {
+      if (/enterHlsMode\s*\(/.test(wb) && !/defaultPlaybackMode\??\.value\s*===\s*'transcode'/.test(wb)) {
+        errs.push('VideoPlayerPane.js 的 watch 回调禁止自动调用 enterHlsMode()（除用户显式偏好 defaultPlaybackMode=transcode）');
       }
     }
     if (!/data-testid="video-hls-unsupported"[\s\S]*?enterHlsMode\s*\(\s*0\s*\)/.test(pane) && !/data-testid="video-hls-failed"[\s\S]*?enterHlsMode\s*\(\s*0\s*\)/.test(pane)) {
@@ -730,6 +767,320 @@ function extractPythonFunction(source, name) {
     fail('RT-VP-DIAG-HEIGHT-GUARD', errs.join('; '));
   } else {
     pass('RT-VP-DIAG-HEIGHT-GUARD', '诊断面板纵向 Flex + 相对父容器 max-height + overflow hidden，文本区 min-height:0 内部滚动，含矮屏 @media 适配');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 13: RT-DIRECT-PLAYBACK-SECURITY
+// 根因类 1：直连安全与协议边界 —— 一旦缺失，内部密钥会被推到公网或任意站点可越权拉流
+// ---------------------------------------------------------------------------
+{
+  const errs = [];
+  const worker = readText('plugins/remote-transcode/worker.py', errs);
+  if (worker) {
+    // 1. 无状态 HMAC-SHA256 播放票据：签发 + 验签 + scope + 常量时间比较
+    const issueFn = extractPythonFunction(worker, 'issue_playback_ticket');
+    const verifyFn = extractPythonFunction(worker, 'verify_playback_ticket');
+    if (!issueFn) errs.push('缺少 issue_playback_ticket()（无法签发会话级只读播放票据）');
+    if (!verifyFn) errs.push('缺少 verify_playback_ticket()（无法无状态验签）');
+    if (issueFn) {
+      if (!/hmac\.new\s*\(/.test(issueFn) || !/hashlib\.sha256/.test(issueFn)) errs.push('issue_playback_ticket() 必须用 HMAC-SHA256 签名');
+      if (!/scope=hls_read/.test(issueFn)) errs.push('issue_playback_ticket() 载荷必须绑定 scope=hls_read（权限最小化）');
+      if (!/sid=/.test(issueFn)) errs.push('issue_playback_ticket() 载荷必须绑定 sid（防跨会话越权）');
+      if (!/MIN_PLAYBACK_TICKET_TTL/.test(issueFn) || !/MAX_PLAYBACK_TICKET_TTL/.test(issueFn)) {
+        errs.push('issue_playback_ticket() 必须钳制 TTL 上下界（防永久票据）');
+      }
+    }
+    if (verifyFn) {
+      if (!/hmac\.compare_digest\s*\(/.test(verifyFn)) errs.push('verify_playback_ticket() 必须用 hmac.compare_digest 常量时间比较');
+      if (!/scope\s*!=\s*"hls_read"/.test(verifyFn)) errs.push('verify_playback_ticket() 必须校验 scope == hls_read');
+      if (!/sid\s*!=\s*expected_sid/.test(verifyFn)) errs.push('verify_playback_ticket() 必须校验 sid 与请求路径 sessionId 一致（越权隔离）');
+      if (!/exp\s*>=/.test(verifyFn)) errs.push('verify_playback_ticket() 必须校验 exp 未过期');
+    }
+    // 2. 票据签发是显式 opt-in，且必须依赖内部 secret
+    if (!/issue_playback_ticket"?\s*,\s*False/.test(worker)) {
+      errs.push('worker.py 必须显式 opt-in（issue_playback_ticket 默认 False）才签发播放票据');
+    }
+    if (!/issue_playback_ticket\s*\(\s*self\.opts\.secret/.test(worker)) {
+      errs.push('播放票据必须用 opts.secret 签发');
+    }
+    // 3. 媒体面允许无 Bearer 但仅限票据路径；验签失败必须 401
+    if (!/via_playback_ticket\s*=\s*True/.test(worker)) errs.push('worker.py 必须支持播放票据授权分支（via_playback_ticket）');
+    if (!/if not via_playback_ticket:/.test(worker)) errs.push('worker.py 必须存在未授权（含票据验签失败）401 分支');
+    // 4. 绝不向客户端回传内部密钥
+    if (/"secret"\s*:/.test(worker)) errs.push('worker.py 响应体禁止包含 "secret" 字段（绝不向客户端暴露 LWT_INTERNAL_SECRET）');
+    if (/playbackTicket"?\s*:\s*self\.opts\.secret/.test(worker)) errs.push('禁止把 opts.secret 当作 playbackTicket 返回');
+    // 5. CORS 白名单（不得回显任意 Origin）
+    if (!/def _cors_origin\s*\(/.test(worker)) errs.push('worker.py 缺少 _cors_origin() 白名单实现');
+    if (!/def _write_cors_headers\s*\(/.test(worker)) errs.push('worker.py 缺少 _write_cors_headers()');
+    if (/Access-Control-Allow-Origin",\s*"\*"/.test(worker)) errs.push('CORS 禁止 Access-Control-Allow-Origin: *（必须走 allow_hosts 白名单）');
+    if (!/for entry in \(self\.manager\.opts\.allow_hosts/.test(worker)) errs.push('_cors_origin() 必须按 allow_hosts 白名单匹配');
+    if (!/Access-Control-Allow-Origin/.test(worker) || !/Vary",\s*"Origin"/.test(worker)) errs.push('CORS 响应必须带 Access-Control-Allow-Origin 与 Vary: Origin');
+    if (!/Access-Control-Max-Age/.test(worker)) errs.push('worker.py 必须处理 OPTIONS 预检并返回 Access-Control-Max-Age');
+    // 6. m3u8 与 #EXT-X-MAP 的 ?pt= 注入
+    const rewriteFn = extractPythonFunction(worker, '_rewrite_m3u8_with_ticket');
+    if (!rewriteFn) {
+      errs.push('缺少 _rewrite_m3u8_with_ticket()（直连时分片请求会 401）');
+    } else {
+      if (!/EXT-X-MAP/.test(rewriteFn)) errs.push('_rewrite_m3u8_with_ticket() 必须处理 #EXT-X-MAP:URI（fMP4 init 段同样需票据）');
+      if (!/segments\//.test(rewriteFn)) errs.push('_rewrite_m3u8_with_ticket() 必须补齐 segments/ 相对前缀（否则 init/分片 404）');
+      if (!/pt=%s/.test(rewriteFn)) errs.push('_rewrite_m3u8_with_ticket() 必须注入 ?pt= 票据参数');
+      if (!/quote\(ticket/.test(rewriteFn)) errs.push('_rewrite_m3u8_with_ticket() 必须对票据做 URL 编码');
+    }
+    if (!/via_playback_ticket and pt_token/.test(worker)) {
+      errs.push('worker.py 必须仅在票据直连路径重写 m3u8（Bearer 代理路径不应注入 pt）');
+    }
+  }
+  // 7. 前端策略：Mixed Content 前置检测 + 直连失败无感回退 proxy
+  const router = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoHlsDirectRouter.js', errs);
+  if (router) {
+    if (!/isSecureContext|protocol\s*===\s*'https:'/.test(router)) {
+      errs.push('videoHlsDirectRouter.js 必须做 Mixed Content 前置检测（HTTPS 页面禁止直连 HTTP worker）');
+    }
+    if (!/proxyPlaylistUrl/.test(router)) errs.push('videoHlsDirectRouter.js 必须保留 proxyPlaylistUrl 回退地址');
+    if (!/directPlaylistUrl/.test(router)) errs.push('videoHlsDirectRouter.js 必须消费 directPlaylistUrl');
+  }
+  const service = readText('src/LinuxWebTool.WebHost/Features/Files/Services/VideoHlsStreamService.cs', errs);
+  if (service) {
+    if (!/IPlaybackRoutingStrategy/.test(service)) errs.push('VideoHlsStreamService.cs 必须通过 IPlaybackRoutingStrategy 抽象路由决策');
+    if (!/RemotePlaybackTicket/.test(service)) errs.push('VideoHlsStreamService.cs 必须透传远端 playbackTicket');
+    if (!/ProxyPlaylistUrl/.test(service)) errs.push('VideoHlsStreamService.cs 必须同时下发 ProxyPlaylistUrl 兜底地址');
+  }
+  if (errs.length > 0) {
+    fail('RT-DIRECT-PLAYBACK-SECURITY', errs.join('; '));
+  } else {
+    pass('RT-DIRECT-PLAYBACK-SECURITY', 'HMAC-SHA256 播放票据（sid + scope=hls_read + TTL 钳制 + 常量时间比较）· 不暴露内部密钥 · CORS 走 allow_hosts 白名单 · m3u8/#EXT-X-MAP 注入 ?pt= 并补齐 segments/ · Mixed Content 前置检测 + proxyPlaylistUrl 兜底');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 14: RT-HLS-SEGMENT-CONTRACT
+// 根因类 2：HLS 切片清单与封装契约 —— 缺失会导致 hls.js 事件模式丢片、fMP4 首片 675B 假就绪、双 FFmpeg 抢 MediaCodec
+// ---------------------------------------------------------------------------
+{
+  const errs = [];
+  const worker = readText('plugins/remote-transcode/worker.py', errs);
+  if (worker) {
+    // 1. ramp_segment 必须 -segment_list_size 0（防滚动窗口丢片）+ 递增切点
+    const rampFn = extractPythonFunction(worker, 'build_ramp_segment_times');
+    if (!rampFn) errs.push('缺少 build_ramp_segment_times()（递增动态切片 1+2+4 无实现）');
+    const rampIdx = worker.indexOf('if seg_mode == "ramp_segment" and not use_fmp4 and stage == 0:');
+    const rampSegBlock = rampIdx >= 0 ? worker.slice(rampIdx, rampIdx + 900) : '';
+    if (!rampSegBlock) {
+      errs.push('worker.py 缺少 ramp_segment 切片分支');
+    } else {
+      if (!/"-segment_list_size"\s*,\s*"0"/.test(rampSegBlock)) {
+        errs.push('ramp_segment 必须带 -segment_list_size 0（否则滚动窗口丢片，与 hls.js EVENT 模式冲突）');
+      }
+      if (!/"-segment_times"/.test(rampSegBlock)) errs.push('ramp_segment 必须用 -segment_times 显式切点');
+      if (/\+live/.test(rampSegBlock)) errs.push('ramp_segment 禁止 +live 滚动窗口（会导致已播分片被移出清单）');
+    }
+    if (/hls_playlist_type"?\s*,\s*"live"/.test(worker)) errs.push('worker.py 禁止 -hls_playlist_type live（滚动窗口与增量清单冲突）');
+    // 2. fMP4 必须 CMAF movflags
+    if (!/"-movflags"\s*,\s*"\+frag_keyframe\+empty_moov\+default_base_moof"/.test(worker)) {
+      errs.push('fMP4 必须使用 CMAF movflags +frag_keyframe+empty_moov+default_base_moof');
+    }
+    if (!/"-fflags"\s*,\s*"\+genpts"/.test(worker) || !/"-avoid_negative_ts"\s*,\s*"make_zero"/.test(worker)) {
+      errs.push('worker.py 必须带 -fflags +genpts -avoid_negative_ts make_zero（防 fMP4/pipe 负时间戳导致首片不可播）');
+    }
+    // 3. 有效分片体积门控 + 扩展名识别
+    const probeFn = extractPythonFunction(worker, '_playlist_probe');
+    if (!probeFn) {
+      errs.push('缺少 _playlist_probe()（无法判定有效分片就绪）');
+    } else {
+      if (!/min_seg_bytes\s*=\s*8192/.test(probeFn)) {
+        errs.push('_playlist_probe() 必须对 fMP4 应用 >= 8KB 有效分片体积门控（过滤 675B 1 帧微首片）');
+      }
+      if (!/container",\s*"mpegts"\)\s*==\s*"fmp4"/.test(probeFn)) errs.push('_playlist_probe() 必须按 container 区分 mpegts/fmp4 门控');
+    }
+    if (!/SEGMENT_RE\s*=\s*re\.compile/.test(worker) || !/\(\?:ts\|m4s\)|\(ts\|m4s\)/.test(worker)) {
+      errs.push('worker.py 必须用白名单正则识别分片扩展名（.ts/.m4s/init.mp4）');
+    }
+    // 4. ramp_two_stage 必须串行接力（Stage1 仅 -t 2 后退出，Stage2 才起）
+    if (!/raw_seg_mode = "ramp_two_stage"/.test(worker)) errs.push('fMP4 下 ramp_segment 必须自动升级为 ramp_two_stage（单进程 TS 策略不适用于 fMP4）');
+    if (!/if stage == 1:\s*\r?\n\s*cmd \+= \["-t", "2"\]/.test(worker)) {
+      errs.push('ramp_two_stage Stage1 必须 -t 2 只转前 2s 后退出（否则与 Stage2 争抢唯一 MediaCodec 管线）');
+    }
+    if (!/eff_start = sess\.start \+ \(2\.0 if stage == 2 else 0\.0\)/.test(worker)) {
+      errs.push('ramp_two_stage Stage2 必须从 start+2.0s 串行接力');
+    }
+    if (!/merge_two_stage_m3u8/.test(worker)) errs.push('ramp_two_stage 必须合并两阶段清单（merge_two_stage_m3u8）');
+    // 5. 首片微等：250ms 双片门控，避免首片仅 1 帧就宣告就绪
+    if (!/wait_2nd_end\s*=\s*time\.monotonic\(\)\s*\+\s*0\.25/.test(worker)) {
+      errs.push('worker.py 必须做 250ms 双片微等（首刷仅 1 片时易在切点处卡顿）');
+    }
+    // 6. 无头环境 Vulkan/libplacebo 阻塞防护
+    if (!/fast_bilinear/.test(worker)) errs.push('worker.py 必须保留 fast_bilinear 软缩放回退（无头 Termux 下 Vulkan/libplacebo 会阻塞超时）');
+  }
+  if (errs.length > 0) {
+    fail('RT-HLS-SEGMENT-CONTRACT', errs.join('; '));
+  } else {
+    pass('RT-HLS-SEGMENT-CONTRACT', 'ramp_segment 带 -segment_list_size 0 且无 +live 滚动 · fMP4 CMAF movflags + genpts/make_zero · _playlist_probe 8KB 体积门控 + 扩展名白名单 · ramp_two_stage Stage1 -t 2 串行接力 · 250ms 双片微等 · fast_bilinear 安全回退');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 15: RT-CAPS-AOT-ANTIFLICKER
+// 根因类 3：Native AOT 与并发探测防抖契约 —— 缺失会导致多标签打爆 Worker、UI 闪烁与配置回弹、HTTP 下复制诊断静默失败
+// ---------------------------------------------------------------------------
+{
+  const errs = [];
+  const service = readText('src/LinuxWebTool.WebHost/Features/Files/Services/VideoHlsStreamService.cs', errs);
+  if (service) {
+    // 1. Singleflight 合并 + 60s TTL
+    if (!/_capsInFlight/.test(service)) errs.push('能力探测必须用 _capsInFlight 实现 Singleflight（多标签并发会打爆 Worker）');
+    if (!/if \(!forceRefresh && _capsCacheKey == cacheKey && _capsCacheJson is not null/.test(service)) {
+      errs.push('能力探测必须走 cacheKey + forceRefresh 判定（避免跨节点串缓存）');
+    }
+    if (!/TimeSpan\.FromSeconds\(60\)/.test(service)) errs.push('能力探测缓存必须有 60s TTL（无 TTL 会退化为每次实时探测）');
+    if (!/_capsInFlight is \{ IsCompleted: false \}/.test(service)) errs.push('Singleflight 必须复用未完成的在途任务而非重复发起');
+    // 2. 滞回：连续失败 >= 2 才标离线，单次失败保留 degraded 旧快照
+    if (!/_capsConsecutiveFailures\+\+/.test(service)) errs.push('能力探测必须累计连续失败次数（滞回状态机）');
+    if (!/if \(_capsConsecutiveFailures < 2 && _capsCacheKey == cacheKey && _capsCacheJson is not null\)/.test(service)) {
+      errs.push('单次探测失败必须保留 degraded 旧快照（连续失败 >=2 次才标 offline）');
+    }
+    if (!/\["consecutiveFailures"\]/.test(service)) errs.push('降级响应必须回传 consecutiveFailures 供前端展示');
+    // 3. Native AOT：禁止反射式 JsonArray.Add(string)
+    if (/JsonArray\s*\(\s*\)/.test(service)) {
+      const badAdd = /\.Add\s*\(\s*(?!System\.Text\.Json\.Nodes\.JsonValue\.Create)[A-Za-z_][A-Za-z0-9_.]*\s*\)/g;
+      const arrayDecl = /new System\.Text\.Json\.Nodes\.JsonArray\(\)/;
+      if (arrayDecl.test(service)) {
+        // 只在 JsonArray 变量上检查裸 Add(string)；允许 JsonValue.Create(...)
+        const blocks = service.split('new System.Text.Json.Nodes.JsonArray()').slice(1);
+        for (const blk of blocks) {
+          const head = blk.slice(0, 900);
+          for (const m of head.matchAll(badAdd)) {
+            const arg = m[0];
+            if (/JsonValue\.Create/.test(arg)) continue;
+            errs.push(`Native AOT 禁止反射式 JsonArray.Add(string)（发现 ${arg}），必须 JsonValue.Create(...)`);
+            break;
+          }
+        }
+      }
+    }
+    if (!/JsonValue\.Create\(/.test(service)) errs.push('Native AOT 下 JsonArray 元素必须用 JsonValue.Create(...) 构造');
+    // 4. 零冗余探测：source_probe_hint 透传
+    if (!/source_probe_hint/.test(service)) errs.push('VideoHlsStreamService.cs 必须透传 source_probe_hint 跳过远端重复 ffprobe');
+  }
+  const worker = readText('plugins/remote-transcode/worker.py', errs);
+  if (worker) {
+    if (!/body\.get\("source_probe_hint"\)/.test(worker)) errs.push('worker.py 必须消费 source_probe_hint 跳过重复 ffprobe');
+    if (!/capabilityHash/.test(worker)) errs.push('worker.py 必须在 /v1/capabilities 返回 capabilityHash（前端零成本差量比对）');
+  }
+  // 5. 前端 SWR 快照 + Desired/Effective 对账 + 渐进揭露
+  const prefs = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/settings/mediaTranscodePrefs.js', errs);
+  if (prefs) {
+    if (!/lwt\.video\.capsSnapshot/.test(prefs)) errs.push('前端必须用 lwt.video.capsSnapshot 做 SWR 首屏快照');
+    if (!/export function readCapabilitiesSnapshot/.test(prefs) || !/export function writeCapabilitiesSnapshot/.test(prefs)) {
+      errs.push('必须提供 readCapabilitiesSnapshot/writeCapabilitiesSnapshot');
+    }
+    if (!/export function reconcileTranscodePrefs/.test(prefs)) errs.push('必须提供 reconcileTranscodePrefs(desired, caps) 纯函数');
+    if (!/return \{ desired, effective, notices \}/.test(prefs)) {
+      errs.push('reconcileTranscodePrefs 必须返回 { desired, effective, notices }（Desired 不得被探测结果篡改）');
+    }
+    if (/desired\.videoCodec\s*=\s*effective\.videoCodec/.test(prefs)) errs.push('禁止把 effective 回写到 desired（配置回弹抖动）');
+    if (!/notices\.push\(/.test(prefs)) errs.push('降级必须产出 notices 内联提示而非静默改写偏好');
+  }
+  const tab = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/settings/SettingsMediaTab.js', errs);
+  if (tab) {
+    if (!/readCapabilitiesSnapshot\(\)/.test(tab)) errs.push('SettingsMediaTab.js 首屏必须用 SWR 快照初始化（0ms 渲染，无加载闪烁）');
+    if (!/reconcileTranscodePrefs\(/.test(tab)) errs.push('SettingsMediaTab.js 必须用 reconcileTranscodePrefs 计算生效配置');
+    if (!/capabilityHash/.test(tab)) errs.push('SettingsMediaTab.js 必须按 capabilityHash 差量更新（hash 未变不重渲染）');
+    if (!/showAdvancedTranscode/.test(tab)) errs.push('SettingsMediaTab.js 必须保留渐进揭露（高级选项默认折叠）');
+  }
+  // 6. 剪贴板统一走 copyToClipboard（HTTP 非安全上下文 navigator.clipboard 不可用）
+  const ctrl = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoPlayerController.js', errs);
+  if (ctrl) {
+    if (!/import \{ copyToClipboard \}/.test(ctrl)) errs.push('videoPlayerController.js 必须复用 utils/markdown.js 的 copyToClipboard');
+    if (/navigator\.clipboard\.writeText/.test(ctrl)) errs.push('videoPlayerController.js 禁止直调 navigator.clipboard.writeText（HTTP 非安全上下文会抛错）');
+    if (!/async function copyDiagnostics/.test(ctrl)) errs.push('videoPlayerController.js 必须保留 copyDiagnostics 诊断复制入口');
+  }
+  const pane = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/preview/VideoPlayerPane.js', errs);
+  if (pane) {
+    if (/navigator\.clipboard\.writeText/.test(pane)) errs.push('VideoPlayerPane.js 禁止直调 navigator.clipboard.writeText');
+    if (!/copyDiagnostics\s*:/.test(pane)) errs.push('VideoPlayerPane.js 必须暴露 copyDiagnostics 给诊断面板按钮');
+  }
+  const client = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoHlsClient.js', errs);
+  if (client) {
+    // 7. 起播早刷：首刷分片 <=2 时 350ms 主动 startLoad()
+    if (!/\(d\.details\.fragments\?\.length \|\| 0\) <= 2/.test(client) || !/setTimeout\(\(\) => \{ earlyTimer = null; if \(!isStale\?\.\(\)\) try \{ hls\.startLoad\(\); \}/.test(client)) {
+      errs.push('videoHlsClient.js 必须在首刷分片 <=2 时 350ms 主动早刷（否则起播单次卡顿）');
+    }
+    if (!/350\); \}/.test(client)) errs.push('videoHlsClient.js 早刷定时器必须为 350ms');
+    // 8. 运行时致命错误无感回退 proxy
+    if (!/directPlaylistUrl/.test(client) && !/attachWithDirectFallback/.test(client)) {
+      errs.push('videoHlsClient.js 必须实现直连致命错误无感回退 proxy（attachWithDirectFallback）');
+    }
+  }
+  if (errs.length > 0) {
+    fail('RT-CAPS-AOT-ANTIFLICKER', errs.join('; '));
+  } else {
+    pass('RT-CAPS-AOT-ANTIFLICKER', 'Singleflight + 60s TTL + 连续失败>=2 滞回 · Native AOT 无反射 JsonArray.Add(string) · source_probe_hint 零冗余探测 · 前端 SWR 快照 + Desired/Effective 对账 + 渐进揭露 · copyToClipboard 统一剪贴板 · 首刷 <=2 分片 350ms 早刷');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gate 16: RT-TUNING-WHITELIST-CONTRACT
+// 根因类 4：配置白名单与联动约束 —— 缺失会退化为客户端可注入任意 FFmpeg 参数，或关闭转码后仍强行进转码
+// ---------------------------------------------------------------------------
+{
+  const errs = [];
+  const routing = readText('src/LinuxWebTool.WebHost/Features/Files/Services/RemotePlaybackRoutingStrategy.cs', errs);
+  if (routing) {
+    if (!/public sealed record HlsTranscodeTuning/.test(routing)) errs.push('缺少 HlsTranscodeTuning 多维配置模型');
+    if (!/public static HlsTranscodeTuning Normalize/.test(routing)) errs.push('HlsTranscodeTuning 必须有白名单归一化 Normalize()');
+    // 6 维白名单取值必须全部落地
+    const dims = [
+      ['分辨率上限', /"original" => "original"[\s\S]*?"1080p" => "1080p"[\s\S]*?"720p" => "720p"[\s\S]*?"480p" => "480p"/],
+      ['码率档', /"saver" => "saver"[\s\S]*?"balanced" => "balanced"[\s\S]*?"high" => "high"[\s\S]*?"extreme" => "extreme"/],
+      ['切片策略', /"ramp_segment" => "ramp_segment"[\s\S]*?"ramp_two_stage" => "ramp_two_stage"/],
+      ['硬件策略', /"hw_encode_only" => "hw_encode_only"[\s\S]*?"software" => "software"/],
+    ];
+    for (const [name, re] of dims) {
+      if (!re.test(routing)) errs.push(`HlsTranscodeTuning.Normalize() 缺少「${name}」白名单分支`);
+    }
+    if (!/hevc/.test(routing) || !/h264/.test(routing)) errs.push('HlsTranscodeTuning 必须支持 videoCodec h264/hevc 白名单');
+    if (!/"fmp4" : "mpegts"/.test(routing)) errs.push('containerFormat 必须归一化为 fmp4/mpegts，且 HEVC 强制 fmp4');
+    if (!/Math\.Clamp\(v,\s*12,\s*180\)/.test(routing)) errs.push('throttleAheadSec 必须钳制到安全区间（防客户端传 0 或超大值）');
+    if (!/public interface IPlaybackRoutingStrategy/.test(routing)) errs.push('缺少 IPlaybackRoutingStrategy 策略抽象（auto/direct/proxy）');
+    if (!/"auto"/.test(routing) || !/"direct"/.test(routing) || !/"proxy"/.test(routing)) {
+      errs.push('IPlaybackRoutingStrategy 必须支持 auto/direct/proxy 三模式');
+    }
+  }
+  // 关闭转码时必须强制回退 native（避免 watch 自动进 HLS）
+  const prefs = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/settings/mediaTranscodePrefs.js', errs);
+  if (prefs) {
+    if (!/allowTranscode\s*&&\s*src\.defaultPlaybackMode === 'transcode'\)\s*\?\s*'transcode'\s*:\s*'native'/.test(prefs)) {
+      errs.push('mediaTranscodePrefs.js 归一化必须在关闭转码时把 defaultPlaybackMode 强制回退 native');
+    }
+    if (!/throttleAheadSec/.test(prefs) || !/resolutionCap/.test(prefs) || !/bitrateTier/.test(prefs)) {
+      errs.push('前端偏好必须覆盖 resolutionCap/bitrateTier/throttleAheadSec 等新维度');
+    }
+  }
+  const client = readText('src/LinuxWebTool.WebHost/wwwroot/app/components/preview/videoHlsClient.js', errs);
+  if (client) {
+    if (!/transcodePrefs\.value\.allowTranscode && transcodePrefs\.value\.defaultPlaybackMode === 'transcode' \? 'transcode' : 'native'/.test(client)) {
+      errs.push('videoHlsClient.js 的 defaultPlaybackMode 计算属性必须在 allowTranscode=false 时回退 native');
+    }
+    // 前端透传 6 维参数（白名单在服务端，前端只透传）
+    for (const key of ['resolutionCap', 'bitrateTier', 'segmentStrategy', 'containerFormat', 'videoCodec', 'hardwarePolicy', 'throttleAheadSec']) {
+      if (!new RegExp(`\\b${key}\\b`).test(client)) errs.push(`videoHlsClient.js 未透传配置维度 ${key}`);
+    }
+  }
+  const filesController = readText('src/LinuxWebTool.WebHost/Features/Files/Routes/FilesController.cs', errs);
+  if (filesController) {
+    if (!/HlsTranscodeTuning\.Normalize\(/.test(filesController)) errs.push('FilesController.cs 必须调用 HlsTranscodeTuning.Normalize()（白名单唯一入口）');
+  }
+  const service = readText('src/LinuxWebTool.WebHost/Features/Files/Services/VideoHlsStreamService.cs', errs);
+  if (service) {
+    if (!/public HlsTranscodeTuning Tuning \{ get; init; \} = HlsTranscodeTuning\.Default;/.test(service)) {
+      errs.push('会话快照必须携带已归一化的 Tuning');
+    }
+  }
+  if (errs.length > 0) {
+    fail('RT-TUNING-WHITELIST-CONTRACT', errs.join('; '));
+  } else {
+    pass('RT-TUNING-WHITELIST-CONTRACT', 'HlsTranscodeTuning 六维白名单归一化（resolutionCap/bitrateTier/segmentStrategy/container/hardwarePolicy/throttleAheadSec/videoCodec）· throttle 钳制 12~180s · auto/direct/proxy 三模式策略 · 关闭转码时 defaultPlaybackMode 强制回退 native · 前端 7 维透传');
   }
 }
 

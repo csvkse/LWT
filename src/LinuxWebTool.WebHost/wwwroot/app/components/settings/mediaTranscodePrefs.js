@@ -2,11 +2,46 @@
 import { readUiStorage, writeUiStorage } from '../../api/client.js';
 
 export const MEDIA_TRANSCODE_PREFS_KEY = 'lwt.video.transcodePrefs';
+export const MEDIA_CAPS_SNAPSHOT_KEY = 'lwt.video.capsSnapshot';
+
+export function readCapabilitiesSnapshot() {
+  const snap = readUiStorage(MEDIA_CAPS_SNAPSHOT_KEY, null);
+  return snap && typeof snap === 'object' ? snap : null;
+}
+
+export function writeCapabilitiesSnapshot(caps) {
+  if (caps && typeof caps === 'object' && caps.ok) {
+    writeUiStorage(MEDIA_CAPS_SNAPSHOT_KEY, caps);
+  }
+}
+
+export function reconcileTranscodePrefs(desired, caps) {
+  const effective = { ...desired };
+  const notices = [];
+  const hevcCap = caps?.codecs?.hevc;
+  if (desired.videoCodec === 'hevc' && caps && caps.state !== 'unknown') {
+    if (caps.state === 'offline' || (hevcCap && !hevcCap.available)) {
+      effective.videoCodec = 'h264';
+      notices.push('当前节点暂不支持 HEVC，已保留你的偏好，运行时自动回退 H.264');
+    } else if (hevcCap && !hevcCap.hardware && desired.hardwarePolicy !== 'software') {
+      notices.push('当前节点无 HEVC 硬编，将使用 libx265 软编（耗时较高）');
+    }
+  }
+  return { desired, effective, notices };
+}
 
 export const DEFAULT_MEDIA_TRANSCODE_PREFS = Object.freeze({
   allowRemux: true,
   allowTranscode: true,
   profile: 'smooth',
+  resolutionCap: '1080p',
+  bitrateTier: 'auto',
+  segmentStrategy: 'balanced',
+  containerFormat: 'mpegts',
+  videoCodec: 'h264',
+  hardwarePolicy: 'auto',
+  throttleAheadSec: 60,
+  defaultPlaybackMode: 'native',
   // 已取消自动识别/卡顿自动切换流畅播放，保留字段以兼容历史本地持久化配置。
   autoFallbackOnStall: false,
 });
@@ -23,9 +58,23 @@ export function normalizeMediaTranscodePrefs(raw) {
     ? src.allowTranscode
     : (hasLegacyEnabled ? src.enabled : DEFAULT_MEDIA_TRANSCODE_PREFS.allowTranscode);
   const profile = src.profile === 'hd' ? 'hd' : 'smooth';
+  const resolutionCap = ['original', '1080p', '720p', '480p'].includes(src.resolutionCap) ? src.resolutionCap : (profile === 'hd' ? '1080p' : '720p');
+  const bitrateTier = ['auto', 'saver', 'balanced', 'high', 'extreme'].includes(src.bitrateTier) ? src.bitrateTier : 'auto';
+  const segmentStrategy = ['auto', 'ramp_segment', 'ramp_two_stage', 'fast_start', 'balanced', 'long_chunk'].includes(src.segmentStrategy) ? src.segmentStrategy : 'balanced';
+  const videoCodec = src.videoCodec === 'hevc' ? 'hevc' : 'h264';
+  const containerFormat = (videoCodec === 'hevc' || src.containerFormat === 'fmp4') ? 'fmp4' : 'mpegts';
+  const hardwarePolicy = ['auto', 'hw_encode_only', 'software'].includes(src.hardwarePolicy) ? src.hardwarePolicy : 'auto';
+  const rawTh = Number(src.throttleAheadSec);
+  const throttleAheadSec = [30, 60, 120].includes(rawTh) ? rawTh : 60;
+  // 关闭转码时自动回退为原生播放，禁止默认转码。
+  const defaultPlaybackMode = (allowTranscode && src.defaultPlaybackMode === 'transcode') ? 'transcode' : 'native';
   // 自动切换已移除：无论历史配置为何值，均归一化为 false，不抛错。
   const autoFallbackOnStall = false;
-  return { allowRemux, allowTranscode, enabled: Boolean(allowRemux || allowTranscode), profile, autoFallbackOnStall };
+  return {
+    allowRemux, allowTranscode, enabled: Boolean(allowRemux || allowTranscode),
+    profile, resolutionCap, bitrateTier, segmentStrategy, containerFormat, videoCodec, hardwarePolicy, throttleAheadSec,
+    defaultPlaybackMode, autoFallbackOnStall,
+  };
 }
 
 export function readMediaTranscodePrefs() {

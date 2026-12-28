@@ -140,7 +140,10 @@ export function useVideoPlayer(props, emit) {
   }
   async function copyDiagnostics(getText) {
     updateDiagnostics();
-    try { if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable'); await navigator.clipboard.writeText(typeof getText === 'function' ? getText() : diagnosticsText.value); toast.success('诊断信息已复制'); } catch { toast.error('复制失败，请手动选择文本'); }
+    const text = typeof getText === 'function' ? getText() : diagnosticsText.value;
+    const ok = await copyToClipboard(text);
+    if (ok) toast.success('诊断信息已复制');
+    else toast.error('复制失败，请手动选择文本');
   }
   function scheduleDiagnostics() {
     if (diagTimer) return;

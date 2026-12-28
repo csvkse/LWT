@@ -679,8 +679,17 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         }
 
         var hls = HttpContext.RequestServices.GetRequiredService<VideoHlsStreamService>();
+        var q = HttpContext.Request.Query;
+        var tuning = HlsTranscodeTuning.Normalize(
+            q["resolutionCap"].FirstOrDefault(),
+            q["bitrateTier"].FirstOrDefault(),
+            q["segmentStrategy"].FirstOrDefault(),
+            q["container"].FirstOrDefault(),
+            q["hardwarePolicy"].FirstOrDefault(),
+            int.TryParse(q["throttleAheadSec"].FirstOrDefault(), out var thVal) ? thVal : null,
+            q["videoCodec"].FirstOrDefault());
         var (response, error, statusCode) = await hls.StartOrReuseSessionAsync(
-            normalized, start, profile, replace, ExtractResourceTicket(), HttpContext.RequestAborted, allowRemux, allowTranscode, audioIndex, trace);
+            normalized, start, profile, replace, ExtractResourceTicket(), HttpContext.RequestAborted, allowRemux, allowTranscode, audioIndex, trace, tuning);
         HttpContext.Response.Headers["X-LWT-Hls-Request-Id"] = trace.RequestId;
         if (hls.GetRequestTimings(trace.RequestId) is { } timings)
         {

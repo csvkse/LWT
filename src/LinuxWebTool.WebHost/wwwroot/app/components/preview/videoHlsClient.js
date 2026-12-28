@@ -4,6 +4,7 @@ import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
 import { readMediaTranscodePrefs } from '../settings/mediaTranscodePrefs.js';
+import { attachWithDirectFallback } from './videoHlsDirectRouter.js';
 
 let hlsScriptPromise = null;
 
@@ -62,8 +63,8 @@ export function loadHlsJs() {
   return hlsScriptPromise;
 }
 
-export async function startHlsSession({ path, target = 'container', start = 0, profile = 'smooth', replace = '', allowRemux = true, allowTranscode = true, audioIndex = null, signal = null } = {}) {
-  const params = { path, target: target || 'container', start: Math.max(0, Number(start) || 0), profile: profile === 'hd' ? 'hd' : 'smooth', allowRemux: allowRemux ? 'true' : 'false', allowTranscode: allowTranscode ? 'true' : 'false' };
+export async function startHlsSession({ path, target = 'container', start = 0, profile = 'smooth', replace = '', allowRemux = true, allowTranscode = true, audioIndex = null, resolutionCap = '', bitrateTier = 'auto', segmentStrategy = 'balanced', container = 'mpegts', videoCodec = 'h264', hardwarePolicy = 'auto', throttleAheadSec = 60, signal = null } = {}) {
+  const params = { path, target: target || 'container', start: Math.max(0, Number(start) || 0), profile: profile === 'hd' ? 'hd' : 'smooth', allowRemux: allowRemux ? 'true' : 'false', allowTranscode: allowTranscode ? 'true' : 'false', resolutionCap, bitrateTier, segmentStrategy, container, videoCodec, hardwarePolicy, throttleAheadSec };
   if (replace) params.replace = replace;
   const idx = Number(audioIndex);
   if (audioIndex !== null && audioIndex !== '' && Number.isInteger(idx) && idx >= 0) params.audioIndex = idx;
@@ -137,8 +138,9 @@ export async function attachHlsSource(videoEl, playlistUrl, { onFatalError, isSt
     manifestLoadingMaxRetry: 4, fragLoadingMaxRetry: 4, fragLoadingTimeOut: 20000,
   });
 
-  let retryCount = 0, retryTimer = null;
+  let retryCount = 0, retryTimer = null, earlyPolls = 0, earlyTimer = null;
   const RETRY_DELAYS = [500, 1500, 3000];
+  hls.on(Hls.Events.LEVEL_LOADED, (_e, d) => { if (!isStale?.() && earlyPolls < 2 && d?.details?.live && (d.details.fragments?.length || 0) <= 2) { earlyPolls += 1; if (earlyTimer) clearTimeout(earlyTimer); earlyTimer = setTimeout(() => { earlyTimer = null; if (!isStale?.()) try { hls.startLoad(); } catch { /* ignore */ } }, 350); } });
   hls.on(Hls.Events.FRAG_LOADED, () => { retryCount = 0; });
   hls.on(Hls.Events.ERROR, (_event, data) => {
     if (isStale?.() || !data || !data.fatal) return;
@@ -162,6 +164,7 @@ export async function attachHlsSource(videoEl, playlistUrl, { onFatalError, isSt
     instance: hls,
     destroy() {
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      if (earlyTimer) { clearTimeout(earlyTimer); earlyTimer = null; }
       try { hls.destroy(); } catch { /* ignore */ }
     },
   };
@@ -172,6 +175,7 @@ export function useVideoHls({ props, player, onResetStall }) {
   const hlsPhase = ref('idle'), hlsPopupBusy = ref(false), hlsFailed = ref(false), hlsError = ref(''), hlsRequestMs = ref(0);
   const hlsMode = ref(''), hlsStartOffset = ref(0), hlsDuration = ref(0), hlsScrubTime = ref(null), hlsPendingSeekTime = ref(null);
   const hlsDragging = ref(false), hlsAudioIndex = ref(-1), hlsSeekMs = ref(null);
+  const hlsPlaybackRoute = ref(''), hlsPlaybackFallbackReason = ref('');
   let hlsSeekStartedAt = 0, hlsPointerId = null, hlsAttachment = null, hlsEpoch = 0;
   let hlsRequestController = null, hlsRequestStartedAt = 0, hlsRequestTimer = null, hlsRequestOrigin = 0, hlsToastPending = false;
   const releasedSessions = new Set();
@@ -218,7 +222,7 @@ export function useVideoHls({ props, player, onResetStall }) {
     hlsAudioIndex.value = next;
     if (changed && hlsActive.value && !hlsLoading.value) enterHlsMode(effectiveDisplayTime.value);
   }
-  const transcodeEnabled = computed(() => Boolean(transcodePrefs.value.allowRemux || transcodePrefs.value.allowTranscode));
+  const transcodeEnabled = computed(() => Boolean(transcodePrefs.value.allowRemux || transcodePrefs.value.allowTranscode)), defaultPlaybackMode = computed(() => (transcodePrefs.value.allowTranscode && transcodePrefs.value.defaultPlaybackMode === 'transcode' ? 'transcode' : 'native'));
   const hlsProfile = computed(() => (transcodePrefs.value.profile === 'hd' ? 'hd' : 'smooth'));
   const showStallHls = computed(() => Boolean(transcodePrefs.value.allowRemux || transcodePrefs.value.allowTranscode));
   function refreshTranscodePrefs() { transcodePrefs.value = readMediaTranscodePrefs(); }
@@ -243,7 +247,7 @@ export function useVideoHls({ props, player, onResetStall }) {
     hlsEpoch += 1; abortRequest();
     const oldSession = hlsSessionId.value;
     hlsSessionId.value = ''; hlsActive.value = false; hlsLoading.value = false; hlsPopupBusy.value = false;
-    hlsFailed.value = false; hlsError.value = ''; hlsMode.value = ''; markPhase('idle');
+    hlsFailed.value = false; hlsError.value = ''; hlsMode.value = ''; hlsPlaybackRoute.value = ''; hlsPlaybackFallbackReason.value = ''; markPhase('idle');
     hlsStartOffset.value = 0; hlsDuration.value = 0; hlsScrubTime.value = null; hlsPendingSeekTime.value = null;
     hlsDragging.value = false; hlsSeekMs.value = null; hlsSeekStartedAt = 0; hlsPointerId = null;
     hlsToastPending = false; destroyAttachment();
@@ -274,10 +278,8 @@ export function useVideoHls({ props, player, onResetStall }) {
     let createdSession = null, phaseFailure = 'request';
     const cleanupOwned = (id) => { if (!id) return; if (hlsSessionId.value === id) hlsSessionId.value = ''; releaseSession(id); };
     try {
-      const session = await startHlsSession({
-        path: props.filePath, target: props.target || 'container', start: currentGlobal, profile: hlsProfile.value,
-        replace: prevSession, allowRemux: Boolean(transcodePrefs.value.allowRemux), allowTranscode: Boolean(transcodePrefs.value.allowTranscode),
-        audioIndex: hlsAudioIndex.value >= 0 ? hlsAudioIndex.value : null, signal: requestController ? requestController.signal : null,
+      const p = transcodePrefs.value, session = await startHlsSession({
+        path: props.filePath, target: props.target || 'container', start: currentGlobal, profile: hlsProfile.value, replace: prevSession, allowRemux: Boolean(p.allowRemux), allowTranscode: Boolean(p.allowTranscode), resolutionCap: p.resolutionCap || '', bitrateTier: p.bitrateTier || 'auto', segmentStrategy: p.segmentStrategy || 'balanced', container: p.containerFormat || 'mpegts', videoCodec: p.videoCodec || 'h264', hardwarePolicy: p.hardwarePolicy || 'auto', throttleAheadSec: Number(p.throttleAheadSec) || 60, audioIndex: hlsAudioIndex.value >= 0 ? hlsAudioIndex.value : null, signal: requestController ? requestController.signal : null,
       });
       if (requestController && hlsRequestController === requestController) stopClock();
       if (token !== hlsEpoch) { releaseSession(session.sessionId); return; }
@@ -295,8 +297,11 @@ export function useVideoHls({ props, player, onResetStall }) {
       if (!video) throw new Error('视频元素尚未就绪');
       // HLS 流从 startOffset 起点开始切片，local 0s 已对应目标时间，避免 onLoadedMetadata 再次叠加 restoreProgress。
       player.skipNextRestore?.();
-      const attachment = await attachHlsSource(video, session.playlistUrl, {
-        onFatalError: () => { if (token === hlsEpoch) toast.error('流畅流出现异常，可点击重载续播'); }, isStale: () => token !== hlsEpoch,
+      const attachment = await attachWithDirectFallback({
+        video, session, attachHlsSource, destroyAttachment, safePlay,
+        setAttachment: (next) => { hlsAttachment = next; }, isStale: () => token !== hlsEpoch,
+        onRouteChange: (route, reason) => { hlsPlaybackRoute.value = route || ''; hlsPlaybackFallbackReason.value = reason || ''; },
+        onFinalError: () => toast.error('流畅流出现异常，可点击重载续播'),
       });
       if (token !== hlsEpoch || !attachment) { try { attachment?.destroy?.(); } catch { /* ignore */ } cleanupOwned(createdSession); return; }
       hlsAttachment = attachment; hlsPendingSeekTime.value = null; syncHlsProgressBar(hlsStartOffset.value);
@@ -383,9 +388,9 @@ export function useVideoHls({ props, player, onResetStall }) {
   const HLS_PHASE_LABELS = { requesting: '等待会话', attaching: '正在挂载流畅流', 'waiting-play': '等待播放', 'waiting-user': '等待播放', playable: '流畅播放中', failed: '流畅切换失败', canceled: '已取消', idle: '' };
   const hlsPhaseLabel = computed(() => HLS_PHASE_LABELS[hlsPhase.value] || ''), hlsOriginalPlaying = computed(() => Boolean(player.playing?.value));
   return {
-    transcodeEnabled, hlsProfile, showStallHls, refreshTranscodePrefs,
+    transcodeEnabled, defaultPlaybackMode, hlsProfile, showStallHls, refreshTranscodePrefs,
     hlsActive, hlsLoading, hlsSessionId, hlsPhase, hlsPhaseLabel, hlsOriginalPlaying, hlsPopupBusy, hlsFailed, hlsError, hlsRequestMs,
-    hlsMode, hlsDragging, hlsStartOffset, hlsAudioIndex, hlsSeekMs, setAudioIndex,
+    hlsMode, hlsPlaybackRoute, hlsPlaybackFallbackReason, hlsDragging, hlsStartOffset, hlsAudioIndex, hlsSeekMs, setAudioIndex,
     effectiveDuration, effectiveDisplayTime, effectiveProgressVars,
     exitHlsMode, enterHlsMode, cancelHlsRequest, toggleSmoothMode, onPanePlaying, onPlaying: onPanePlaying,
     onPaneProgressDown, onPaneProgressMove, onPaneProgressUp,

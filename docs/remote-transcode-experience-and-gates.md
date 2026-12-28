@@ -270,3 +270,74 @@
 - 四节结构、脱敏占位符与三份过程文档数字已交叉核对；本文未修改任何代码、未入库 books、未执行 Git 写操作。
 - 合并后复核：提交 `4a9a468` 的差异（`worker.py` 两行：移除 `mpeg4`、调换回退顺序）与真机数据（修复前 `route=local / worker_failed after 25045 ms / totalMs=25592ms`，修复后 `route=remote / workerFirstSegmentMs=1421ms / pollCount=1 / totalMs=2517ms`）已合并入四节；提交 `a0ae63a` 的缓冲条双坐标系错位、`bin/wwwroot` 热同步要点与 G13/G14 门禁已合并入四节；模板 `engineering/experience-and-gates@20261223-002`。未修改业务源码，仅更新本文档。
 - 验证缺口：本轮未重新运行单元测试/真机采样（引用 `a0ae63a` 阶段实测：51/51 前端视频测试、`frontend-gate.cjs` 通过、双节点 HTTP SHA256 一致）；G1/G2/G3 仍为人工/探针验证，G10/G11 为待接入的静态/单元门禁提案；G12 仅单点样本已验证；缓冲条多文件/多清晰档/多次 Seek 矩阵回归待补；O 类（`start>0` 且 `frames==0` 超时后补写冷却）为已确认根因但未修复，需后续代码任务处理；`workerFirstSegmentMs` 二级拆分字段（`firstFrameMs` 等）与前端并发晚到回调的端到端验证仍待补充。
+
+---
+
+## 五、架构演进沉淀（直连 2-Hop · 多维配置 · 动态能力防抖 · 递增动态切片）
+
+> 适用范围：远程转码直连播放（Control/Media Plane 分离）、多维正交调优矩阵、远端能力自探测与防抖动、递增动态切片与 `fMP4` 封装、以及 Android Termux (`MediaCodec`) 硬件边界治理。全部结论均经 `<PFD70_HOST>` ↔ `<S8_WORKER_HOST>` 链路追踪 A/B 真机实测验证，并已固化为可执行静态门禁（16/16 全绿）。
+
+### 5.1 分析与处理流程（4 步闭环）
+
+1. **先分层定位瓶颈（控制面 vs 媒体面 vs 硬件管线）**
+   - **控制面**：检查 `probeMs` / `workerSourceProbeMs` / `workerCreateMs`。若 `workerSourceProbeMs > 0`，说明未命中 `source_probe_hint` 透传，发生了远端重复 `ffprobe`。
+   - **媒体面**：检查 `playbackRoute`（`direct` vs `proxy`）与 `fallbackReason`。3-Hop 代理链路让 LWT 承担 3 倍媒体流量与 64MB 缓存拷贝；2-Hop 直连仅保留供源流量。
+   - **硬件管线**：区分“编码器瞬时倍率（诊断面板 `speed`）”与“分片实际落盘速率（`playlist.m3u8` 增长节奏）”。例如 4K60 VP9 缩放到 1080p 时 CPU 缩放成为瓶颈，实测倍率跌破 `1.0x`。
+2. **先做真机 A/B 对照，再定默认值**
+   - 任何新参数（`fMP4`、`1+2+4`、`HEVC`、`original` 原画）必须跑同片源链路追踪 A/B，记录 `workerSourceProbeMs`、`workerFirstSegmentMs`、首片体积、`#EXTINF` 序列与实测倍率，禁止凭直觉设默认。
+3. **区分“协议/软件缺陷”与“硬件驱动物理边界”**
+   - 软件缺陷（如 `segment` 漏 `-segment_list_size 0`、`fMP4` 1 帧 `675B` 微首片、HTTP 剪贴板不可用）必须根治并加门禁；
+   - 硬件驱动边界（如 S8 `hevc_mediacodec` 忽略 `-force_key_frames`、`h264_mediacodec` 单进程直出漏标 `AV_PKT_FLAG_KEY`、无头 Termux Vulkan 初始化阻塞）必须通过**探测自适配 + 安全回退**隔离。
+4. **先收敛共性根因，再固化静态门禁**
+   - 不写单点补丁，将同类故障归并为 4 类共性门禁（`RT-DIRECT-PLAYBACK-SECURITY`、`RT-HLS-SEGMENT-CONTRACT`、`RT-CAPS-AOT-ANTIFLICKER`、`RT-TUNING-WHITELIST-CONTRACT`），接入 `scripts/check-remote-transcode-gates.mjs`。
+
+### 5.2 经验技巧（真机数据支撑）
+
+| 场景 | 推荐做法 | 真机实测证据 | 适用边界 |
+| :--- | :--- | :--- | :--- |
+| **消除 LWT 中转带宽** | `auto` 路由优先 2-Hop 直连，Mixed Content / 不可达自动降级 `proxy` | LWT 代理流量 **-100%**，总媒体面带宽 **-58.0%**，拉取耗时 **-40.1%** | HTTPS 页面直连 HTTP 节点会被浏览器拦截，必须前置判定回退 |
+| **消除远端重复 `ffprobe`** | WebHost 透传 `_probeCache` 的 `source_probe_hint` | `workerSourceProbeMs` 从 `75ms` 降至 **`0ms`**，建会话从 `503ms` 降至 **`1.6ms`** | 仅当 WebHost 已缓存完整音视频流元数据时透传 |
+| **4K 硬编节点提速 70%** | 局域网/远端硬编就绪时，最大分辨率选 **`original`（不缩放）** | S8 4K60 VP9 WebM：`1080p`（CPU 缩放）`0.817x`（卡顿）→ `original`（零缩放）**`1.39x`**（流畅 + 满血 4K） | 仅适用于远端硬编且局域网宽带充足；公网弱网仍选 `720p`/`480p` |
+| **极限起播 + 长播省流** | TS 用 **方案 A `1+2+4`（`ramp_segment`）**；fMP4 用 **方案 B `2+4`（`ramp_two_stage`）** | 4K120fps MKV：`1+2+4` 首片 **`2.77s`**（`395KB`），实测 `#EXTINF: [1.0, 2.0, 4.0]`；常规稳态默认 `balanced (2s)` | 极端 4K120fps（S8 硬解极限 `~0.55x`）仍受物理算力限制 |
+| **消除起播后单次卡顿** | Worker **250ms 双片微等** + 前端 `hls.js` 首刷分片 `≤2` 时 **350ms 主动早刷** | 避免首刷仅 1 片时等到 `EXT-X-TARGETDURATION`（4s）才拉第 2 片导致的边缘卡顿 | 重负载片源超时 250ms 立即放行，不拖慢首帧 |
+| **fMP4 替代 MPEG-TS** | 补齐 CMAF `movflags` + `genpts/make_zero` + `>=8KB` 首片门控 | 4K60 VP9 WebM 首片比 TS 快 **`1.08s`**（`2.11s` vs `3.20s`），封装体积省 **2.6%**，消灭 `675B` 1 帧微首片 | S8 `hevc_mediacodec` 实时 HLS 首片仍约 `4.5s`，实时播优先 H.264 |
+| **设置页零抖动与降噪** | 后端 Singleflight + 60s TTL + 连续失败 `≥2` 滞回；前端 SWR 快照 + Desired/Effective 分离 + 渐进揭露 | 首次强制探测 `69ms`，命中缓存 **`10ms`**；节点瞬断不回弹用户偏好 | 关闭「允许实时转码」时强制将 `defaultPlaybackMode` 回退 `native` |
+
+### 5.3 通用脚本（已固化至 `scripts/`）
+
+| 脚本 | 用途 | 执行命令 |
+| :--- | :--- | :--- |
+| **16 项共性根因门禁** | 静态验证安全、切片、AOT、防抖、白名单与前端契约 | `node scripts/check-remote-transcode-gates.mjs` |
+| **Proxy vs Direct A/B** | 3-Hop vs 2-Hop 带宽、延迟、CORS 预检与 HMAC 越权验收 | `python3 scripts/accept-remote-transcode-direct-ab.py` |
+| **多维配置矩阵 A/B** | 探测透传、`1s+4s`、`fMP4` vs `TS`、`original/720p/480p` 对照 | `python3 scripts/accept-remote-transcode-matrix-ab.py` |
+| **S8 H.264 vs HEVC A/B** | 真机端到端 `h264_mediacodec` vs `hevc_mediacodec` + `fMP4 (hvc1)` 对照 | `python3 scripts/accept-s8-hevc-ab.py` |
+| **Python Worker 单测** | 验证 HMAC 票据、越权隔离、`m3u8` 注入、`1+2+4` 切点与 `fMP4` 门控 | `python3 -B -m unittest plugins/remote-transcode/tests/test_worker.py -k DirectPlaybackTicketTests` |
+
+### 5.4 典型问题与解法（按 4 类共性根因合并）
+
+| 共性根因类 | 典型故障现象 | 根因 | 根治解法 | 对应门禁 |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. 直连安全与协议边界** | 浏览器直连 401/CORS 拦截；`init.mp4` 404；潜在密钥泄露 | 缺少无状态会话票据、`#EXT-X-MAP:URI` 未补 `segments/` 与 `?pt=`、HTTPS 混合内容未前置降级 | Worker 签发绑定 `sid` + `scope=hls_read` 的 HMAC-SHA256 `?pt=`（常量时间验签 + TTL 钳制），CORS 走 `allow_hosts` 白名单，前端 Mixed Content 自动回退 `proxyPlaylistUrl` | `RT-DIRECT-PLAYBACK-SECURITY` |
+| **2. HLS 切片清单与封装契约** | 起播变快但播放明显卡顿；`fMP4` 首片仅 `675B`（0.03s）；双阶段争抢算力 | `ramp_segment` 漏 `-segment_list_size 0` 且带 `+live` 滚动丢片；`pipe` 转 `fMP4` 产生 1 帧微首片；Stage1/Stage2 并发抢唯一 MediaCodec | `ramp_segment` 强制 `-segment_list_size 0` 禁 `+live`；`fMP4` 加 CMAF `movflags` + `genpts/make_zero` + `_playlist_probe` `>=8KB` 门控；`ramp_two_stage` Stage1 `-t 2` 退出后 Stage2 串行接力；250ms 双片微等 | `RT-HLS-SEGMENT-CONTRACT` |
+| **3. Native AOT 与并发探测防抖** | 能力探测接口 AOT 序列化报错；多标签打爆 Worker；节点瞬断致 UI 闪烁/配置回弹；HTTP 局域网复制诊断失败 | 反射式 `JsonArray.Add(string)`；无 Singleflight/滞回；直调 `navigator.clipboard.writeText`（非安全上下文被禁用） | 全部改用无反射 `JsonValue.Create`；后端 Singleflight + 60s TTL + 连续失败 `≥2` 滞回；前端 SWR 快照 + Desired/Effective 分离 + 渐进揭露；剪贴板统一复用 `copyToClipboard` | `RT-CAPS-AOT-ANTIFLICKER` |
+| **4. 配置白名单与联动约束** | 非法参数注入 FFmpeg；关闭转码仍自动进 HLS；4K60 缩放反降速 | 缺少统一白名单归一化；开关联动缺失；未针对硬编节点推荐原分辨率 | `HlsTranscodeTuning.Normalize()` 统一 6 维白名单 + `throttleAheadSec` `[12,180]` 钳制；关闭转码强制 `defaultPlaybackMode='native'`；硬编就绪时动态推荐 `original` 跳过 CPU 缩放 | `RT-TUNING-WHITELIST-CONTRACT` |
+
+### 5.5 基础设施 / 第三方库复用与业界主流方案对比
+
+- **本地基础设施零新增重型依赖复用**：
+  - 供源鉴权复用 `ResourceTicketService`（`windowed` 票据）；
+  - 前端播放复用内置 `vendor/hls.min.js` 与 Safari 原生 `<video>`，剪贴板复用 `utils/format.js#copyToClipboard`；
+  - Worker 坚持零第三方依赖 Python 标准库（`hmac`、`hashlib`、`urllib.parse`、`subprocess`），保证 Termux/Alpine 任意节点免 `pip install` 秒级热部署。
+- **与业界主流方案对比与借鉴**：
+  - **控制面/媒体面分离与 Signed URL**：借鉴 Jellyfin/Plex 播放协商与 Cloudflare Stream Signed URL，用短时效只读 HMAC `?pt=` 注入 `m3u8` 与 `#EXT-X-MAP`，同时兼容 MSE 与 iOS 原生 HLS。
+  - **状态防抖与配置对账**：借鉴 SWR（Stale-While-Revalidate）、Go `singleflight` 与 Kubernetes `Desired vs Effective` 状态分离，在零引入前端状态库前提下根治 UI 闪烁与配置回弹。
+  - **GPU 硬件缩放选型边界**：Linux GPU 节点（NVIDIA/Intel/AMD）可走 `scale_cuda` / `scale_vaapi` / `vpp_qsv` 显存零拷贝缩放；Android 非 Root Termux 无头环境受 SELinux 与无 EGL Surface 限制，**跳过缩放（`original` 原画硬编）**是实测最优解。
+
+### 5.6 新增共性门禁实施状态（已全部接入 `scripts/check-remote-transcode-gates.mjs`）
+
+| 编号 | 门禁 ID | 覆盖共性根因 | 实施与验证状态 |
+| :--- | :--- | :--- | :--- |
+| G15 | `RT-DIRECT-PLAYBACK-SECURITY` | HMAC 播放票据、越权隔离、零密钥泄露、CORS 白名单、`?pt=` 注入、Mixed Content 回退 | **已接入并全绿**（16/16） |
+| G16 | `RT-HLS-SEGMENT-CONTRACT` | `-segment_list_size 0`、CMAF `movflags`、`genpts/make_zero`、`8KB` fMP4 门控、双阶段串行接力、250ms 微等、`fast_bilinear` | **已接入并全绿**（16/16） |
+| G17 | `RT-CAPS-AOT-ANTIFLICKER` | Singleflight + 60s TTL + 滞回、无反射 AOT JSON、`source_probe_hint`、SWR + Desired/Effective、渐进揭露、`copyToClipboard`、350ms 早刷 | **已接入并全绿**（16/16） |
+| G18 | `RT-TUNING-WHITELIST-CONTRACT` | `HlsTranscodeTuning.Normalize()` 6 维白名单、`throttle` 钳制、`auto/direct/proxy` 策略、关转码回退 `native`、前端 7 维透传 | **已接入并全绿**（16/16） |

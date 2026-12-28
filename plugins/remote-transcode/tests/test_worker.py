@@ -686,5 +686,56 @@ class StartupRecoveryTests(unittest.TestCase):
         self.assertFalse(self.manager.cooldown)
 
 
+class DirectPlaybackTicketTests(unittest.TestCase):
+    def test_ticket_issue_verify_and_scope(self):
+        secret = "test-secret-0123456789"
+        sid = "abcdef1234567890"
+        ticket, exp = worker.issue_playback_ticket(secret, sid, ttl_sec=300)
+        self.assertGreater(exp, int(time.time()))
+        self.assertTrue(worker.verify_playback_ticket(secret, ticket, sid))
+        # Wrong session id rejected
+        self.assertFalse(worker.verify_playback_ticket(secret, ticket, "0000000000000000"))
+        # Wrong secret rejected
+        self.assertFalse(worker.verify_playback_ticket("wrong-secret", ticket, sid))
+        # Tampered ticket rejected
+        self.assertFalse(worker.verify_playback_ticket(secret, ticket + "x", sid))
+        # Empty / malformed rejected
+        self.assertFalse(worker.verify_playback_ticket(secret, "", sid))
+        self.assertFalse(worker.verify_playback_ticket(secret, "no-dot-ticket", sid))
+
+    def test_m3u8_rewrite_appends_ticket(self):
+        raw = b'#EXTM3U\n#EXT-X-MAP:URI="segments/init.mp4"\n#EXTINF:1.0,\nsegments/seg_00000.m4s\n#EXTINF:4.0,\nsegments/seg_00001.m4s\n'
+        rewritten = worker._rewrite_m3u8_with_ticket(raw, "abc.def").decode("utf-8")
+        self.assertIn('URI="segments/init.mp4?pt=abc.def"', rewritten)
+        self.assertIn("segments/seg_00000.m4s?pt=abc.def", rewritten)
+        self.assertIn("segments/seg_00001.m4s?pt=abc.def", rewritten)
+
+    def test_compute_video_target_original_and_clamping(self):
+        preset = worker.PRESETS["hd"]
+        # Original 4K: width/height None (no downscale), high tier
+        w, h, br, _ = worker.compute_video_target({"video_height": 2160, "bit_rate": 18000000}, preset, "original", "high")
+        self.assertIsNone(w)
+        self.assertIsNone(h)
+        self.assertEqual(br, "16000k")
+        # Low-bitrate source clamping: 1080p @ 1500kbps should not inflate to 5000k
+        w2, h2, br2, _ = worker.compute_video_target({"video_height": 1080, "bit_rate": 1500000}, preset, "1080p", "balanced")
+        self.assertEqual((w2, h2), (1920, 1080))
+        self.assertEqual(br2, "1725k")
+
+    def test_ramp_segment_times_and_two_stage_merge(self):
+        times = worker.build_ramp_segment_times(4, 60)
+        self.assertTrue(times.startswith("1,3,7,11,15,19"))
+        self.assertTrue(times.endswith(",63"))
+        s1 = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MAP:URI="segments/init.mp4"\n#EXTINF:1.0,\nsegments/seg_00000.m4s\n#EXT-X-ENDLIST\n'
+        s2 = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI="segments/init.mp4"\n#EXTINF:4.0,\nsegments/seg_00000.m4s\n#EXT-X-ENDLIST\n'
+        merged = worker.merge_two_stage_m3u8(s1, s2)
+        self.assertIn('URI="segments/s1_init.mp4"', merged)
+        self.assertIn("segments/s1_seg_00000.m4s", merged)
+        self.assertIn("#EXT-X-DISCONTINUITY", merged)
+        self.assertIn('URI="segments/s2_init.mp4"', merged)
+        self.assertIn("segments/s2_seg_00000.m4s", merged)
+        self.assertIn("#EXT-X-ENDLIST", merged)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

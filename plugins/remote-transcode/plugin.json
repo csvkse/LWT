@@ -106,6 +106,7 @@
     "properties": {
       "enabled": { "type": "boolean", "title": "启用远程转码（默认关闭，前端仅在此开关开启时露出入口）", "default": false },
       "allowHosts": { "type": "string", "title": "允许的来源主机白名单（逗号分隔 host 或 host:port，防 SSRF，例如 10.126.1.70:5272）", "default": "" },
+      "corsAllowOrigins": { "type": "string", "title": "直连播放允许的 CORS Origin 白名单（逗号分隔，留空时自动继承 allowHosts）", "default": "" },
       "allowLoopback": { "type": "boolean", "title": "允许回环/私网源（仅测试/本地开发，默认关闭）", "default": false },
       "hlsIdleTtlSeconds": { "type": "integer", "title": "HLS 空闲回收 TTL（秒）", "default": 60 },
       "jobTtlSeconds": { "type": "integer", "title": "任务产物保留 TTL（秒）", "default": 1800 },

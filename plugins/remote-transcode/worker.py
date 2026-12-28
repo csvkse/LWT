@@ -17,6 +17,8 @@ Security model:
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import hmac
 import json
 import os
@@ -30,11 +32,114 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse, urlsplit
+from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 PROTOCOL_VERSION = 1
 MAX_BODY_BYTES = 64 * 1024
 DEFAULT_SEGMENT_SECONDS = 4
+DEFAULT_PLAYBACK_TICKET_TTL = 1800
+MAX_PLAYBACK_TICKET_TTL = 7200
+MIN_PLAYBACK_TICKET_TTL = 60
+
+
+def issue_playback_ticket(secret: str, sid: str, ttl_sec: int = DEFAULT_PLAYBACK_TICKET_TTL):
+    ttl = max(MIN_PLAYBACK_TICKET_TTL, min(int(ttl_sec or DEFAULT_PLAYBACK_TICKET_TTL), MAX_PLAYBACK_TICKET_TTL))
+    exp = int(time.time()) + ttl
+    payload = "sid=%s&exp=%d&scope=hls_read" % (sid, exp)
+    payload_b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+    sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+    return "%s.%s" % (payload_b64, sig_b64), exp
+
+
+def verify_playback_ticket(secret: str, ticket: str, expected_sid: str) -> bool:
+    if not secret or not ticket or not expected_sid or "." not in ticket:
+        return False
+    parts = ticket.split(".", 1)
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return False
+    payload_b64, sig_b64 = parts
+    expected_sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
+    expected_sig_b64 = base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=")
+    if not hmac.compare_digest(sig_b64, expected_sig_b64):
+        return False
+    try:
+        pad = "=" * ((4 - len(payload_b64) % 4) % 4)
+        payload = base64.urlsafe_b64decode(payload_b64 + pad).decode("utf-8")
+        qs = parse_qs(payload, strict_parsing=True)
+        sid = (qs.get("sid") or [""])[0]
+        scope = (qs.get("scope") or [""])[0]
+        exp = int((qs.get("exp") or ["0"])[0])
+    except Exception:
+        return False
+    if scope != "hls_read" or sid != expected_sid:
+        return False
+    return exp >= int(time.time())
+
+
+def _rewrite_m3u8_with_ticket(data: bytes, ticket: str) -> bytes:
+    if not ticket:
+        return data
+    q_ticket = quote(ticket, safe="._-")
+    out_lines = []
+    for raw_line in data.decode("utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if line.startswith("#EXT-X-MAP:") and 'URI="' in line:
+            def _map_uri(m):
+                u = m.group(1)
+                if not u.startswith("segments/") and not u.startswith("/") and "://" not in u:
+                    u = "segments/" + u
+                return 'URI="%s%spt=%s"' % (u, "&" if "?" in u else "?", q_ticket)
+            out_lines.append(re.sub(r'URI="([^"]+)"', _map_uri, raw_line))
+        elif line and not line.startswith("#") and ("segments/" in line or line.endswith((".ts", ".m4s", ".mp4"))):
+            sep = "&" if "?" in line else "?"
+            out_lines.append("%s%spt=%s" % (line, sep, q_ticket))
+        else:
+            out_lines.append(raw_line)
+    return ("\n".join(out_lines) + "\n").encode("utf-8")
+
+
+RESOLUTION_CAPS = {
+    "original": (None, None),
+    "1080p": (1920, 1080),
+    "720p": (1280, 720),
+    "480p": (854, 480),
+}
+BITRATE_MULTIPLIERS = {
+    "auto": 1.0,
+    "saver": 0.7,
+    "balanced": 1.0,
+    "high": 1.6,
+    "extreme": 2.4,
+}
+
+
+def compute_video_target(src_info, preset_cfg, resolution_cap="", bitrate_tier="auto"):
+    cap = str(resolution_cap or "").strip().lower()
+    tier = str(bitrate_tier or "auto").strip().lower()
+    if tier not in BITRATE_MULTIPLIERS:
+        tier = "auto"
+    if cap in RESOLUTION_CAPS:
+        w, h = RESOLUTION_CAPS[cap]
+    else:
+        w, h = preset_cfg.get("width"), preset_cfg.get("height")
+    src_h = int((src_info or {}).get("video_height") or 0)
+    eff_h = src_h if (h is None) else (min(src_h, h) if src_h > 0 else h)
+    if eff_h >= 2000:
+        base_kbps = 10000
+    elif eff_h >= 1000:
+        base_kbps = 5000
+    elif eff_h >= 680:
+        base_kbps = 2500
+    else:
+        base_kbps = 1200
+    target_kbps = int(round(base_kbps * BITRATE_MULTIPLIERS[tier]))
+    src_bps = int((src_info or {}).get("bit_rate") or 0)
+    if src_bps > 0:
+        max_from_src = max(800, int(round((src_bps / 1000.0) * 1.15)))
+        target_kbps = min(target_kbps, max_from_src)
+    target_kbps = max(600, min(target_kbps, 20000))
+    return w, h, "%dk" % target_kbps, "%dk" % (target_kbps * 2)
 
 # Fixed, restricted presets. Clients pass only the preset id.
 PRESETS = {
@@ -88,7 +193,71 @@ RELEVANT_FILTERS = (
 HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
 COPY_SAFE_PIX_FMTS = ("", "yuv420p", "yuvj420p", "nv12", "nv21")
 
-SEGMENT_RE = re.compile(r"^seg_\d{5}\.ts$")
+SEGMENT_RE = re.compile(r"^(?:(?:s[12]_)?init\.mp4|(?:s[12]_)?seg_\d{5}\.(?:ts|m4s))$")
+
+
+def build_ramp_segment_times(steady_sec: int = 4, max_duration: int = 7200) -> str:
+    # 1+2+4 指数递增：第1片1s、第2片2s(累计3s)，之后每4s一片 -> 1,3,7,11,15...
+    pts = [1, 3]
+    t = 3
+    step = max(2, int(steady_sec or 4))
+    limit = max(60, min(int(max_duration or 7200), 14400))
+    while t < limit:
+        t += step
+        pts.append(t)
+    return ",".join(str(x) for x in pts)
+
+
+def merge_two_stage_m3u8(s1_text: str, s2_text: str = "") -> str:
+    def _parse(txt, prefix):
+        header_ver = "7"
+        target_dur = 1
+        body = []
+        ended = False
+        for raw in (txt or "").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("#EXT-X-VERSION:"):
+                header_ver = line.split(":", 1)[1].strip() or header_ver
+            elif line.startswith("#EXT-X-TARGETDURATION:"):
+                try:
+                    target_dur = max(target_dur, int(line.split(":", 1)[1].strip()))
+                except ValueError:
+                    pass
+            elif line == "#EXT-X-ENDLIST":
+                ended = True
+            elif line.startswith("#EXTM3U") or line.startswith("#EXT-X-MEDIA-SEQUENCE") or line.startswith("#EXT-X-PLAYLIST-TYPE") or line.startswith("#EXT-X-INDEPENDENT-SEGMENTS"):
+                continue
+            elif line.startswith("#EXT-X-MAP:") and 'URI="' in line:
+                body.append(re.sub(r'URI="(?:segments/)?([^"]+)"', lambda m: 'URI="segments/%s%s"' % (prefix, m.group(1)), line))
+            elif not line.startswith("#"):
+                fname = line.split("segments/", 1)[1] if line.startswith("segments/") else line
+                body.append("segments/%s%s" % (prefix, fname))
+            else:
+                body.append(line)
+        return header_ver, target_dur, body, ended
+
+    v1, d1, b1, e1 = _parse(s1_text, "s1_")
+    v2, d2, b2, e2 = _parse(s2_text, "s2_") if s2_text else ("7", 4, [], False)
+    out = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:%s" % max(int(v1) if v1.isdigit() else 7, int(v2) if v2.isdigit() else 7),
+        "#EXT-X-TARGETDURATION:%d" % max(d1, d2, 4),
+        "#EXT-X-MEDIA-SEQUENCE:0",
+        "#EXT-X-PLAYLIST-TYPE:EVENT",
+        "#EXT-X-INDEPENDENT-SEGMENTS",
+    ]
+    out.extend(b1)
+    if e1 and b2:
+        out.append("#EXT-X-DISCONTINUITY")
+        out.extend(b2)
+        if e2:
+            out.append("#EXT-X-ENDLIST")
+    elif e1 and not s2_text:
+        # Stage2 尚未就绪时暂不写 ENDLIST，保持 EVENT 增长态
+        pass
+    return "\n".join(out) + "\n"
 ID_RE = re.compile(r"^[0-9a-f]{12,32}$")
 
 
@@ -319,11 +488,42 @@ class Capabilities:
             except OSError:
                 pass
             caps["mediaCodec"]["available"] = ok
-            caps["mediaCodec"]["encoders"] = {"h264": "h264_mediacodec" if ok else ""}
+            caps["mediaCodec"]["encoders"] = {"h264": "h264_mediacodec" if ok else "", "hevc": ""}
             if ok:
                 caps["hardware"] = {"backend": "mediacodec", "encoder": "h264_mediacodec", "device": "", "available": True, "fallback": "libx264", "reason": ""}
+                # 试探 h264_mediacodec 单进程直出 HLS（省去双进程 pipe 拷贝开销）
+                dm_dir = os.path.join(trial_dir, "dm_%s" % uuid.uuid4().hex[:8])
+                os.makedirs(dm_dir, exist_ok=True)
+                dm_cmd = [self.ffmpeg_bin, "-hide_banner", "-y", "-f", "lavfi",
+                          "-i", "testsrc2=size=640x360:rate=30:duration=2",
+                          "-c:v", "h264_mediacodec", "-b:v", "1500k", "-g", "30", "-pix_fmt", "yuv420p", "-an",
+                          "-f", "hls", "-hls_time", "1", "-hls_flags", "independent_segments",
+                          "-hls_segment_filename", os.path.join(dm_dir, "seg_%05d.ts"),
+                          os.path.join(dm_dir, "index.m3u8")]
+                drc, _, _ = _run_capture(dm_cmd, timeout=5)
+                dm_ok = False
+                if drc == 0 and os.path.isfile(os.path.join(dm_dir, "index.m3u8")):
+                    segs = [fn for fn in os.listdir(dm_dir) if fn.startswith("seg_") and fn.endswith(".ts") and os.path.getsize(os.path.join(dm_dir, fn)) > 1000]
+                    dm_ok = len(segs) >= 2
+                shutil.rmtree(dm_dir, ignore_errors=True)
+                caps["mediaCodec"]["directMux"] = dm_ok
             else:
                 caps["mediaCodec"]["reason"] = "trial encode failed"
+                caps["mediaCodec"]["directMux"] = False
+            if "hevc_mediacodec" in enc_video:
+                hevc_out = os.path.join(trial_dir, "mc_hevc_%s.mp4" % uuid.uuid4().hex[:8])
+                hcmd = [self.ffmpeg_bin, "-hide_banner", "-y", "-f", "lavfi",
+                        "-i", "testsrc2=size=640x360:rate=30:duration=1",
+                        "-c:v", "hevc_mediacodec", "-b:v", "1200k", "-g", "30", "-pix_fmt", "yuv420p",
+                        "-tag:v", "hvc1", "-an", "-movflags", "+faststart", hevc_out]
+                hrc, _, _ = _run_capture(hcmd, timeout=20)
+                hok = hrc == 0 and os.path.isfile(hevc_out) and os.path.getsize(hevc_out) > 0
+                try:
+                    os.remove(hevc_out)
+                except OSError:
+                    pass
+                if hok:
+                    caps["mediaCodec"]["encoders"]["hevc"] = "hevc_mediacodec"
         else:
             caps["mediaCodec"]["reason"] = "h264_mediacodec not compiled in"
         # 2. Linux GPU hardware encoders (nvenc -> vaapi -> qsv) if MediaCodec not active
@@ -363,8 +563,24 @@ class Capabilities:
                 reasons.append("%s trial encode failed" % enc_name)
             if not caps["hardware"]["available"]:
                 caps["hardware"]["reason"] = "; ".join(reasons) if reasons else "no usable hardware encoder detected"
+        # GPU 缩放能力默认标记（Android Termux 无头环境 Vulkan/OpenCL 不可用时零阻塞直接回退 fast_bilinear）
+        caps["gpuScale"] = {"available": False, "filter": "fast_bilinear"}
         rc, _, _ = _run_capture([self.ffprobe_bin, "-version"], timeout=5)
         caps["ffprobe"]["available"] = rc == 0
+        caps["directPlayback"] = {
+            "supported": True,
+            "corsEnabled": True,
+            "ticketScheme": "hmac-sha256-v1",
+        }
+        sig_payload = json.dumps({
+            "encoders": caps.get("encoders"),
+            "decoders": caps.get("decoders"),
+            "mediaCodec": caps.get("mediaCodec"),
+            "hardware": caps.get("hardware"),
+            "filterSupport": caps.get("filterSupport"),
+            "directPlayback": caps.get("directPlayback"),
+        }, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        caps["capabilityHash"] = hashlib.sha256(sig_payload).hexdigest()[:12]
         return caps
 
     def get(self, refresh: bool = False) -> dict:
@@ -578,14 +794,51 @@ class Manager:
             raise ApiError(403, "remux_disabled", "remux not allowed for this request")
         replace = body.get("replace")
         segment_seconds = int(body.get("segment_seconds", DEFAULT_SEGMENT_SECONDS))
-        if segment_seconds not in (2, 4, 6):
-            raise ApiError(400, "invalid_segment_seconds", "segment_seconds must be 2, 4 or 6")
+        if segment_seconds not in (1, 2, 4, 6):
+            raise ApiError(400, "invalid_segment_seconds", "segment_seconds must be 1, 2, 4 or 6")
         sid = uuid.uuid4().hex[:16]
         directory = os.path.join(self.work_dir, "hls", sid)
         audio_index = self._parse_audio_index(body)
         sess = HlsSession(sid, directory, url, preset, start, segment_seconds, audio_index)
+        raw_init_seg = body.get("init_segment_seconds")
+        try:
+            init_seg = int(raw_init_seg) if raw_init_seg is not None else segment_seconds
+        except (TypeError, ValueError):
+            init_seg = segment_seconds
+        sess.init_segment_seconds = init_seg if init_seg in (1, 2, 4, 6) else segment_seconds
+        container = str(body.get("container") or "mpegts").strip().lower()
+        target_vcodec = str(body.get("video_codec") or "h264").strip().lower()
+        sess.target_video_codec = "hevc" if target_vcodec == "hevc" else "h264"
+        sess.container = "fmp4" if (container == "fmp4" or sess.target_video_codec == "hevc") else "mpegts"
+        raw_seg_mode = str(body.get("segment_mode") or "fixed").strip().lower()
+        if raw_seg_mode == "ramp_segment" and sess.container == "fmp4":
+            raw_seg_mode = "ramp_two_stage"
+        sess.segment_mode = raw_seg_mode if raw_seg_mode in ("fixed", "ramp_segment", "ramp_two_stage") else "fixed"
+        sess.stage2_proc = None
+        sess.stage2_started = False
+        res_cap = str(body.get("resolution_cap") or "").strip().lower()
+        sess.resolution_cap = res_cap if res_cap in RESOLUTION_CAPS else ""
+        b_tier = str(body.get("bitrate_tier") or "auto").strip().lower()
+        sess.bitrate_tier = b_tier if b_tier in BITRATE_MULTIPLIERS else "auto"
+        hw_pol = str(body.get("hardware_policy") or "auto").strip().lower()
+        sess.hardware_policy = hw_pol if hw_pol in ("auto", "hw_encode_only", "software") else "auto"
+        try:
+            th_sec = int(body.get("throttle_ahead_seconds") or 60)
+        except (TypeError, ValueError):
+            th_sec = 60
+        sess.throttle_ahead_seconds = max(12, min(th_sec, 180))
+        sess.playback_ticket = ""
+        sess.playback_ticket_expires_at = 0
+        if bool(body.get("issue_playback_ticket", False)) and self.opts.secret:
+            try:
+                pt_ttl = int(body.get("playback_ticket_ttl", DEFAULT_PLAYBACK_TICKET_TTL))
+            except (TypeError, ValueError):
+                pt_ttl = DEFAULT_PLAYBACK_TICKET_TTL
+            pt, pt_exp = issue_playback_ticket(self.opts.secret, sid, pt_ttl)
+            sess.playback_ticket = pt
+            sess.playback_ticket_expires_at = pt_exp
         sess.timings["validateMs"] = int((time.monotonic() - request_started) * 1000)
-        prefer_hw = bool(body.get("prefer_hw", True))
+        prefer_hw = bool(body.get("prefer_hw", True)) and (sess.hardware_policy != "software")
         caps_started = time.monotonic()
         self.caps.get()
         sess.timings["capsMs"] = int((time.monotonic() - caps_started) * 1000)
@@ -593,7 +846,23 @@ class Manager:
         plan_v, plan_a, kind, used_hw, fb_reason = self.encode_plan(preset, allow_transcode, prefer_hw)
         sess.timings["planMs"] = int((time.monotonic() - plan_started) * 1000)
         probe_started = time.monotonic()
-        src_info = self._probe_source_info(url)
+        hint = body.get("source_probe_hint")
+        if isinstance(hint, dict) and str(hint.get("video_codec") or "").strip():
+            src_info = {
+                "video_codec": str(hint.get("video_codec") or "").lower(),
+                "video_width": int(hint.get("video_width") or 0),
+                "video_height": int(hint.get("video_height") or 0),
+                "pix_fmt": str(hint.get("pix_fmt") or "").lower(),
+                "color_transfer": str(hint.get("color_transfer") or "").lower(),
+                "color_primaries": str(hint.get("color_primaries") or "").lower(),
+                "audio_codec": str(hint.get("audio_codec") or "").lower(),
+                "audio_channels": int(hint.get("audio_channels") or 2),
+                "audio_streams": list(hint.get("audio_streams") or []),
+                "bit_rate": int(hint.get("bit_rate") or 0),
+                "shape": (int(hint.get("video_width") or 0), int(hint.get("video_height") or 0), ""),
+            }
+        else:
+            src_info = self._probe_source_info(url)
         sess.timings["sourceProbeMs"] = int((time.monotonic() - probe_started) * 1000)
         audio_track = self._audio_track(src_info, audio_index)
         sess.source_info = src_info
@@ -620,7 +889,23 @@ class Manager:
         if plan_a != "copy" and audio_track.get("codec") == "aac" and int(audio_track.get("channels") or 2) <= 2:
             plan_a = "copy"
         caps = self.caps.get()
-        hw_decoder = self._choose_hw_decoder(caps, src_info, prefer_hw and used_hw and plan_v not in ("copy", "libx264"))
+        if sess.target_video_codec == "hevc" and plan_v != "copy":
+            mc_hevc = ((caps.get("mediaCodec") or {}).get("encoders") or {}).get("hevc") or ""
+            hevc_encs = (caps.get("encoders") or {}).get("hevc") or []
+            if prefer_hw and mc_hevc:
+                plan_v = mc_hevc
+                used_hw = True
+            elif "libx265" in hevc_encs:
+                plan_v = "libx265"
+                used_hw = False
+        hw_decoder = self._choose_hw_decoder(
+            caps, src_info,
+            prefer_hw and used_hw and sess.hardware_policy == "auto" and plan_v not in ("copy", "libx264", "libx265"))
+        tw, th, t_bitrate, t_bufsize = compute_video_target(src_info, PRESETS[sess.preset], sess.resolution_cap, sess.bitrate_tier)
+        sess.target_width = tw
+        sess.target_height = th
+        sess.target_bitrate = t_bitrate
+        sess.target_bufsize = t_bufsize
         sess.audio_encoder = plan_a
         sess.ten_bit = self._is_10bit(src_info)
         filters = caps.get("filterSupport") or {}
@@ -803,9 +1088,10 @@ class Manager:
         try:
             max_seg = -1
             for name in os.listdir(sess.dir):
-                if name.startswith("seg_") and name.endswith(".ts"):
+                if name.startswith("seg_") and (name.endswith(".ts") or name.endswith(".m4s")):
                     try:
-                        n = int(name[4:-3])
+                        stem = name[4:].split(".", 1)[0]
+                        n = int(stem)
                         if n > max_seg:
                             max_seg = n
                     except ValueError:
@@ -813,17 +1099,20 @@ class Manager:
             if max_seg < 0:
                 return
             ahead = max_seg - max(0, sess.last_served_seg)
+            th_sec = int(getattr(sess, "throttle_ahead_seconds", 60) or 60)
+            pause_segs = max(4, int(round(th_sec / max(1, sess.segment_seconds))))
+            resume_segs = max(2, pause_segs // 2)
             pgid = os.getpgid(sess.proc.pid)
-            if ahead >= 6 and not sess.paused:
+            if ahead >= pause_segs and not sess.paused:
                 os.killpg(pgid, signal.SIGSTOP)
                 sess.paused = True
-            elif ahead <= 3 and sess.paused:
+            elif ahead <= resume_segs and sess.paused:
                 os.killpg(pgid, signal.SIGCONT)
                 sess.paused = False
         except OSError:
             pass
 
-    def _hls_cmd(self, sess, video_enc, audio_enc):
+    def _hls_cmd(self, sess, video_enc, audio_enc, stage=0):
         p = PRESETS[sess.preset]
         o = self.opts
         cmd = [o.ffmpeg_bin, "-hide_banner", "-y", "-nostdin", "-loglevel", "error"]
@@ -838,54 +1127,94 @@ class Manager:
         hw_decoder = sess.decoder
         if hw_decoder and video_enc != "copy":
             cmd += ["-c:v", hw_decoder]
-        if sess.start > 0:
-            cmd += ["-ss", ("%.3f" % sess.start)]
+        eff_start = sess.start + (2.0 if stage == 2 else 0.0)
+        if eff_start > 0:
+            cmd += ["-ss", ("%.3f" % eff_start)]
         cmd += ["-probesize", "512k", "-analyzeduration", "500000", "-i", sess.source_url]
+        if stage == 1:
+            cmd += ["-t", "2"]
         cmd += ["-map", "0:v:0", "-map", "0:a:%d" % sess.audio_index if sess.audio_index is not None else "0:a:0?"]
+        seg_mode = getattr(sess, "segment_mode", "fixed")
+        eff_seg_sec = 2 if stage == 1 else (4 if stage == 2 else sess.segment_seconds)
         if video_enc == "copy":
             cmd += ["-c:v", "copy"]
         else:
             cmd += ["-c:v", video_enc]
             fps = p.get("fps", 30)
-            vf_parts = ["fps=%d" % fps] if p.get("width") else []
+            tw = getattr(sess, "target_width", p.get("width"))
+            th = getattr(sess, "target_height", p.get("height"))
+            t_br = getattr(sess, "target_bitrate", p.get("video_bitrate", "2500k"))
+            t_buf = getattr(sess, "target_bufsize", "5000k")
+            vf_parts = ["fps=%d" % fps] if tw else []
             vf_parts += self._adaptive_filter_parts(
                 getattr(sess, "source_info", {}) or {},
-                p.get("width"), p.get("height"),
+                tw, th,
                 hw=(video_enc == "h264_vaapi"),
                 transcode=True,
-            ) if p.get("width") else (
-                self._adaptive_filter_parts(getattr(sess, "source_info", {}) or {},
-                                            None, None, hw=False, transcode=True))
+            )
             if video_enc == "libx264":
-                cmd += ["-preset", "ultrafast", "-profile:v", "main", "-level", "3.1", "-crf", "26", "-maxrate", p.get("video_bitrate", "2500k"), "-bufsize", "5000k", "-pix_fmt", "yuv420p"]
+                cmd += ["-preset", "ultrafast", "-profile:v", "main", "-level", "4.1", "-crf", "26", "-maxrate", t_br, "-bufsize", t_buf, "-pix_fmt", "yuv420p"]
+            elif video_enc == "libx265":
+                cmd += ["-preset", "ultrafast", "-crf", "28", "-maxrate", t_br, "-bufsize", t_buf, "-pix_fmt", "yuv420p", "-tag:v", "hvc1"]
+            elif video_enc == "hevc_mediacodec":
+                cmd += ["-b:v", t_br, "-maxrate", t_br, "-bufsize", t_buf, "-pix_fmt", "yuv420p", "-bf", "0", "-tag:v", "hvc1"]
             elif video_enc == "h264_vaapi":
-                cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-maxrate", p.get("video_bitrate", "2500k"), "-bufsize", "5000k"]
+                cmd += ["-b:v", t_br, "-maxrate", t_br, "-bufsize", t_buf]
             else:  # h264_mediacodec / h264_nvenc / h264_qsv
-                cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-maxrate", p.get("video_bitrate", "2500k"), "-bufsize", "5000k", "-pix_fmt", "yuv420p"]
+                cmd += ["-b:v", t_br, "-maxrate", t_br, "-bufsize", t_buf, "-pix_fmt", "yuv420p"]
             if vf_parts:
-                cmd += ["-vf", ",".join(vf_parts)]
-            if p.get("width"):
+                cmd += ["-sws_flags", "fast_bilinear", "-vf", ",".join(vf_parts)]
+            if tw or video_enc == "hevc_mediacodec":
                 cmd += ["-r", str(fps)]
-            cmd += ["-g", str(int(fps * sess.segment_seconds)),
-                    "-keyint_min", str(int(fps * sess.segment_seconds)),
+            init_seg_for_gop = int(getattr(sess, "init_segment_seconds", eff_seg_sec) or eff_seg_sec)
+            gop_sec = 1 if (seg_mode == "ramp_segment" or stage == 1) else (
+                min(init_seg_for_gop, 2) if (video_enc == "hevc_mediacodec" or init_seg_for_gop < eff_seg_sec) else eff_seg_sec
+            )
+            cmd += ["-g", str(int(fps * gop_sec)),
+                    "-keyint_min", str(int(fps * gop_sec)),
                     "-sc_threshold", "0",
-                    "-force_key_frames", "expr:gte(t,n_forced*%d)" % sess.segment_seconds]
+                    "-force_key_frames", "expr:gte(t,n_forced*%d)" % gop_sec]
         if audio_enc == "copy":
             cmd += ["-c:a", "copy"]
         else:
             cmd += ["-c:a", audio_enc if audio_enc != "aac" else "aac", "-ac", "2", "-ar", "44100", "-b:a", p.get("audio_bitrate", "128k")]
             if getattr(sess, "audio_index", None) is not None:
                 cmd += ["-af", "aformat=channel_layouts=stereo"]
+        out_dir = os.path.join(sess.dir, "s1" if stage == 1 else "s2") if stage in (1, 2) else sess.dir
+        os.makedirs(out_dir, exist_ok=True)
+        use_fmp4 = getattr(sess, "container", "mpegts") == "fmp4"
+        if seg_mode == "ramp_segment" and not use_fmp4 and stage == 0:
+            cmd += [
+                "-f", "segment",
+                "-segment_format", "mpegts",
+                "-segment_times", build_ramp_segment_times(4, 7200),
+                "-segment_list", os.path.join(out_dir, "index.m3u8"),
+                "-segment_list_type", "m3u8",
+                "-segment_list_size", "0",
+                "-segment_list_entry_prefix", "segments/",
+                os.path.join(out_dir, "seg_%05d.ts"),
+            ]
+            return cmd
+        init_seg = 2 if stage == 1 else (4 if stage == 2 else int(getattr(sess, "init_segment_seconds", eff_seg_sec) or eff_seg_sec))
+        hls_flags = "independent_segments+temp_file+split_by_time" if init_seg < eff_seg_sec else "independent_segments+temp_file"
         cmd += [
             "-f", "hls",
             "-hls_playlist_type", "event",
-            "-hls_time", str(sess.segment_seconds),
+            "-hls_init_time", str(init_seg),
+            "-hls_time", str(eff_seg_sec),
             "-hls_list_size", "0",
-            "-hls_flags", "independent_segments+temp_file",
-            "-hls_segment_type", "mpegts",
-            "-hls_segment_filename", os.path.join(sess.dir, "seg_%05d.ts"),
+            "-hls_flags", hls_flags,
+            "-hls_segment_type", "fmp4" if use_fmp4 else "mpegts",
+        ]
+        if use_fmp4:
+            cmd += [
+                "-hls_fmp4_init_filename", "init.mp4",
+                "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+            ]
+        cmd += [
+            "-hls_segment_filename", os.path.join(out_dir, "seg_%05d.m4s" if use_fmp4 else "seg_%05d.ts"),
             "-hls_base_url", "segments/",
-            os.path.join(sess.dir, "index.m3u8"),
+            os.path.join(out_dir, "index.m3u8"),
         ]
         return cmd
 
@@ -933,16 +1262,19 @@ class Manager:
     def _playlist_probe(self, sess):
         """Return (first_segment_ready, first_segment_bytes, playlist_has_ts)."""
         try:
-            playlist = os.path.join(sess.dir, "index.m3u8")
+            probe_dir = os.path.join(sess.dir, "s1") if getattr(sess, "segment_mode", "fixed") == "ramp_two_stage" else sess.dir
+            playlist = os.path.join(probe_dir, "index.m3u8")
             if not os.path.isfile(playlist):
                 return False, 0, False
             with open(playlist, "r", encoding="utf-8", errors="ignore") as f:
-                if ".ts" not in f.read():
+                pl_txt = f.read()
+                if ".ts" not in pl_txt and ".m4s" not in pl_txt:
                     return False, 0, True
-            for name in sorted(os.listdir(sess.dir)):
-                if SEGMENT_RE.match(name):
-                    size = os.path.getsize(os.path.join(sess.dir, name))
-                    if size > 0:
+            min_seg_bytes = 8192 if getattr(sess, "container", "mpegts") == "fmp4" else 1
+            for name in sorted(os.listdir(probe_dir)):
+                if name.startswith("seg_") and SEGMENT_RE.match(name):
+                    size = os.path.getsize(os.path.join(probe_dir, name))
+                    if size >= min_seg_bytes:
                         return True, size, True
         except OSError:
             return False, 0, False
@@ -967,15 +1299,18 @@ class Manager:
                         return
                     sess.decoder, sess.encoder = pair
                     stats = sess.progress = {"start": now, "last": now, "encoder": pair[1], "decoder": pair[0]}
-                    cmd = self._hls_cmd(sess, sess.encoder, audio)
+                    stage = 1 if getattr(sess, "segment_mode", "fixed") == "ramp_two_stage" else 0
+                    cmd = self._hls_cmd(sess, sess.encoder, audio, stage=stage)
                     # Reparse Annex B IDRs before HLS: Android encoders can
                     # omit AV_PKT_FLAG_KEY even when the bitstream has IDRs.
                     sess.mux = None
                     spawn_started = time.monotonic()
-                    if sess.encoder == "h264_mediacodec":
+                    use_direct_mux = bool(((self.caps.get().get("mediaCodec") or {}).get("directMux")))
+                    if sess.encoder == "h264_mediacodec" and not use_direct_mux:
                         split = cmd.index("-f")
-                        mux = [cmd[0], "-nostdin", "-loglevel", "error", "-f", "mpegts",
-                               "-analyzeduration", "200000", "-probesize", "256k",
+                        mux = [cmd[0], "-nostdin", "-loglevel", "error",
+                               "-fflags", "+genpts", "-avoid_negative_ts", "make_zero",
+                               "-f", "mpegts", "-analyzeduration", "200000", "-probesize", "256k",
                                "-i", "pipe:0", "-c", "copy"] + cmd[split:]
                         proc = sess.proc = _spawn(cmd[:split] + ["-f", "mpegts", "pipe:1"],
                                                   sess.dir, stdout=subprocess.PIPE)
@@ -1000,6 +1335,17 @@ class Manager:
                     if playlist_has_ts and "firstPlaylistMs" not in stats:
                         stats["firstPlaylistMs"] = int((time.monotonic() - now) * 1000)
                     if ready:
+                        # 双片微等（上限 250ms）：常规/直通片源顺带等第 2 片落盘，消除起播后第 1 次卡顿；重负载片源超时立即放行
+                        wait_2nd_end = time.monotonic() + 0.25
+                        probe_dir = os.path.join(sess.dir, "s1") if getattr(sess, "segment_mode", "fixed") == "ramp_two_stage" else sess.dir
+                        while time.monotonic() < wait_2nd_end and not sess.cancelled.is_set():
+                            try:
+                                seg_cnt = sum(1 for fn in os.listdir(probe_dir) if fn.startswith("seg_") and SEGMENT_RE.match(fn) and os.path.getsize(os.path.join(probe_dir, fn)) > 0)
+                                if seg_cnt >= 2:
+                                    break
+                            except OSError:
+                                break
+                            sess.cancelled.wait(0.04)
                         ready_ms = int((time.monotonic() - now) * 1000)
                         stats.setdefault("firstPlaylistMs", ready_ms)
                         stats["readyMs"] = ready_ms
@@ -1016,6 +1362,14 @@ class Manager:
                             sess.timings["firstFrameMs"] = stats.get("firstFrameMs", 0)
                         sess.ready_event.set()
                         sess.returncode = output.wait()
+                        # 串行硬件接力：等 Stage1 (0~20s) 完成后再拉起 Stage2，避免双进程争抢 MediaCodec
+                        if stage == 1 and not getattr(sess, "stage2_started", False) and not sess.cancelled.is_set() and not self._stop.is_set():
+                            sess.stage2_started = True
+                            try:
+                                s2_cmd = self._hls_cmd(sess, sess.encoder, audio, stage=2)
+                                sess.stage2_proc = _spawn(s2_cmd, sess.dir)
+                            except Exception:
+                                sess.stage2_proc = None
                         return
                     elapsed = time.monotonic() - now
                     if exited:
@@ -1074,7 +1428,7 @@ class Manager:
         timings["elapsedMs"] = int((time.time() - sess.created_at) * 1000)
         timings["encoder"] = sess.encoder or ""
         timings["decoder"] = sess.decoder or ""
-        return {
+        snap = {
             "id": sess.id,
             "state": state,
             "preset": sess.preset,
@@ -1098,6 +1452,11 @@ class Manager:
             "error": sess.error,
             "expiresInSeconds": self.opts.hls_idle_ttl,
         }
+        pt = getattr(sess, "playback_ticket", "")
+        if pt:
+            snap["playbackTicket"] = pt
+            snap["playbackTicketExpiresAt"] = int(getattr(sess, "playback_ticket_expires_at", 0) or 0)
+        return snap
 
     def get_hls(self, sid, touch=True, wait_ready=False, timeout_ms=0):
         with self._lock:
@@ -1124,6 +1483,18 @@ class Manager:
             raise ApiError(404, "session_not_found", "session not found")
         sess.last_access = time.time()
         if name == "index.m3u8":
+            if getattr(sess, "segment_mode", "fixed") == "ramp_two_stage":
+                p1 = os.path.join(sess.dir, "s1", "index.m3u8")
+                if not os.path.isfile(p1):
+                    raise ApiError(404, "playlist_not_ready", "playlist not ready")
+                with open(p1, "r", encoding="utf-8", errors="ignore") as f1:
+                    s1_txt = f1.read()
+                p2 = os.path.join(sess.dir, "s2", "index.m3u8")
+                s2_txt = ""
+                if os.path.isfile(p2):
+                    with open(p2, "r", encoding="utf-8", errors="ignore") as f2:
+                        s2_txt = f2.read()
+                return "application/vnd.apple.mpegurl", merge_two_stage_m3u8(s1_txt, s2_txt).encode("utf-8")
             path = os.path.join(sess.dir, "index.m3u8")
             if not os.path.isfile(path):
                 raise ApiError(404, "playlist_not_ready", "playlist not ready")
@@ -1133,17 +1504,26 @@ class Manager:
             return "application/vnd.apple.mpegurl", data
         if not SEGMENT_RE.match(name):
             raise ApiError(400, "invalid_segment", "invalid segment name")
-        path = os.path.join(sess.dir, name)
+        if name.startswith("s1_"):
+            path = os.path.join(sess.dir, "s1", name[3:])
+            real_name = name[3:]
+        elif name.startswith("s2_"):
+            path = os.path.join(sess.dir, "s2", name[3:])
+            real_name = name[3:]
+        else:
+            path = os.path.join(sess.dir, name)
+            real_name = name
         if not os.path.isfile(path):
             raise ApiError(404, "segment_not_found", "segment not found")
-        if name.startswith("seg_") and name.endswith(".ts"):
+        if real_name.startswith("seg_") and (real_name.endswith(".ts") or real_name.endswith(".m4s")):
             try:
-                sess.last_served_seg = max(sess.last_served_seg, int(name[4:-3]))
+                sess.last_served_seg = max(sess.last_served_seg, int(real_name[4:].split(".", 1)[0]))
             except ValueError:
                 pass
         self._update_throttle(sess)
+        ctype = "video/mp4" if real_name == "init.mp4" else ("video/iso.segment" if real_name.endswith(".m4s") else "video/mp2t")
         with open(path, "rb") as f:
-            return "video/mp2t", f.read()
+            return ctype, f.read()
 
     def delete_hls(self, sid):
         if not ID_RE.match(str(sid or "")):
@@ -1160,6 +1540,7 @@ class Manager:
         with sess._lock:
             _kill_process_group(sess.proc)
             _kill_process_group(sess.mux)
+            _kill_process_group(getattr(sess, "stage2_proc", None))
             sess.finished = True
             self._clean_dir(sess.dir)
 
@@ -1217,7 +1598,7 @@ class Manager:
             else:
                 cmd += ["-b:v", p.get("video_bitrate", "2500k"), "-pix_fmt", "yuv420p"]
             if vf_parts:
-                cmd += ["-vf", ",".join(vf_parts)]
+                cmd += ["-sws_flags", "fast_bilinear", "-vf", ",".join(vf_parts)]
             if p.get("width"):
                 cmd += ["-r", str(fps)]
             cmd += ["-g", str(int(fps * 2))]
@@ -1526,26 +1907,63 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # silence default logging (no URLs/tokens)
         pass
 
+    def _cors_origin(self):
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return ""
+        allowed = getattr(self.manager.opts, "cors_allow_origins", None) or []
+        if "*" in allowed:
+            return origin
+        if origin in allowed:
+            return origin
+        try:
+            u = urlsplit(origin)
+            if u.scheme in ("http", "https") and u.netloc:
+                netloc = u.netloc.lower()
+                host = (u.hostname or "").lower()
+                for entry in (self.manager.opts.allow_hosts or []):
+                    e = entry.strip().lower()
+                    if e == netloc or e == host:
+                        return origin
+        except Exception:
+            pass
+        return ""
+
+    def _write_cors_headers(self, origin):
+        if not origin:
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Range")
+        self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range")
+        self.send_header("Vary", "Origin")
+
     def _send_json(self, status, obj):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        origin = self._cors_origin()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._write_cors_headers(origin)
         self.end_headers()
         try:
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _send_bytes(self, status, ctype, data, cache=False):
+    def _send_bytes(self, status, ctype, data, cache=False, head_only=False):
+        origin = self._cors_origin()
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "public, max-age=30" if cache else "no-store")
+        self.send_header("Cache-Control", "private, max-age=3600, immutable" if cache else "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._write_cors_headers(origin)
         self.end_headers()
+        if head_only:
+            return
         try:
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -1597,15 +2015,33 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, resp)
         if not path.startswith("/v1"):
             raise ApiError(404, "not_found", "not found")
-        if not self._authorized():
-            self.send_response(401)
-            body = json.dumps({"ok": False, "error": "unauthorized"}).encode()
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("WWW-Authenticate", "Bearer")
+        if method == "OPTIONS":
+            origin = self._cors_origin()
+            self.send_response(204)
+            self._write_cors_headers(origin)
+            self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Content-Length", "0")
             self.end_headers()
-            self.wfile.write(body)
             return
+        hls_media_match = re.match(r"^/v1/hls/sessions/([0-9a-fA-F]{1,32})/(playlist\.m3u8|segments/[^/]+)$", path)
+        qs_all = parse_qs(urlparse(self.path).query)
+        pt_token = (qs_all.get("pt") or [""])[0].strip()
+        via_playback_ticket = False
+        if not self._authorized():
+            if hls_media_match and method in ("GET", "HEAD") and pt_token:
+                req_sid = hls_media_match.group(1).lower()
+                if verify_playback_ticket(self.manager.opts.secret, pt_token, req_sid):
+                    via_playback_ticket = True
+            if not via_playback_ticket:
+                self.send_response(401)
+                body = json.dumps({"ok": False, "error": "unauthorized"}).encode()
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("WWW-Authenticate", "Bearer")
+                self._write_cors_headers(self._cors_origin())
+                self.end_headers()
+                self.wfile.write(body)
+                return
         m = self.manager
         if path == "/v1/capabilities" and method == "GET":
             return self._send_json(200, {"ok": True, **m.caps.get()})
@@ -1632,13 +2068,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": True, "session": m.get_hls(sid, wait_ready=wait_ready, timeout_ms=timeout_ms)})
             if method == "DELETE":
                 return self._send_json(200, m.delete_hls(sid))
-        mm = re.match(r"^/v1/hls/sessions/([0-9a-fA-F]{1,32})/(playlist\.m3u8|segments/[^/]+)$", path)
-        if mm and method == "GET":
+        mm = hls_media_match
+        if mm and method in ("GET", "HEAD"):
             sid = mm.group(1).lower()
             rest = mm.group(2)
             name = "index.m3u8" if rest == "playlist.m3u8" else rest.split("/", 1)[1]
             ctype, data = m.hls_file(sid, name)
-            return self._send_bytes(200, ctype, data, cache=(name != "index.m3u8"))
+            if name == "index.m3u8" and via_playback_ticket and pt_token:
+                data = _rewrite_m3u8_with_ticket(data, pt_token)
+            return self._send_bytes(200, ctype, data, cache=(name != "index.m3u8"), head_only=(method == "HEAD"))
         if path == "/v1/jobs" and method == "GET":
             return self._send_json(200, {"ok": True, "jobs": m.list_jobs()})
         if path == "/v1/jobs" and method == "POST":
@@ -1727,6 +2165,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._handle("DELETE")
 
+    def do_OPTIONS(self):
+        self._handle("OPTIONS")
+
 
 def build_server(opts):
     manager = Manager(opts)
@@ -1743,6 +2184,8 @@ def parse_args(argv=None):
     p.add_argument("--secret", default=os.environ.get("LWT_INTERNAL_SECRET") or os.environ.get("RT_SECRET", ""))
     p.add_argument("--allow-host", action="append", default=[],
                    help="Allowed source host or host:port (env RT_ALLOW_HOSTS comma separated)")
+    p.add_argument("--cors-allow-origin", action="append", default=[],
+                   help="Allowed CORS origins for direct playback (env RT_CORS_ALLOW_ORIGINS comma separated)")
     p.add_argument("--allow-loopback", action="store_true", default=os.environ.get("RT_ALLOW_LOOPBACK", "") == "1")
     p.add_argument("--work-dir", default=os.environ.get("RT_WORK_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "run", "work")))
     p.add_argument("--ffmpeg", dest="ffmpeg_bin", default=os.environ.get("RT_FFMPEG_BIN", "ffmpeg"))
@@ -1780,6 +2223,9 @@ def parse_args(argv=None):
     env_hosts = [h.strip() for h in os.environ.get("RT_ALLOW_HOSTS", "").split(",") if h.strip()]
     cfg_hosts = [h.strip() for h in str(cfg_data.get("allowHosts") or "").split(",") if h.strip()]
     opts.allow_hosts = list(opts.allow_host or []) + env_hosts + [h for h in cfg_hosts if h not in env_hosts]
+    env_cors = [o.strip() for o in os.environ.get("RT_CORS_ALLOW_ORIGINS", "").split(",") if o.strip()]
+    cfg_cors = [o.strip() for o in str(cfg_data.get("corsAllowOrigins") or "").split(",") if o.strip()]
+    opts.cors_allow_origins = list(opts.cors_allow_origin or []) + env_cors + [o for o in cfg_cors if o not in env_cors]
     if not opts.allow_loopback and cfg_data.get("allowLoopback") is True:
         opts.allow_loopback = True
     if "RT_HLS_IDLE_TTL" not in os.environ and cfg_data.get("hlsIdleTtlSeconds"):

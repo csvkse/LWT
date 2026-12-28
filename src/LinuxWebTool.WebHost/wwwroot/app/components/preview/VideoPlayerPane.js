@@ -127,12 +127,16 @@ export default defineComponent({
     }, { immediate: true });
     const tracks = ref(null), subtitle = ref(-1), trackError = ref('');
     const source = computed(() => ({ path: props.filePath, target: props.target || 'container' }));
-    watch(source, () => {
+    watch(source, (file) => {
       tracks.value = null;
       subtitle.value = -1;
       trackError.value = '';
       hls.hlsAudioIndex.value = -1;
-    });
+      hls.refreshTranscodePrefs?.();
+      if (file?.path && hls.defaultPlaybackMode?.value === 'transcode' && !hlsActive.value && !hlsLoading.value) {
+        enterHlsMode(0);
+      }
+    }, { immediate: true });
     watch([player.moreOpen, source], async ([open, file], _, cleanup) => {
       if (!open || !file.path || file.target !== 'container' || tracks.value) return;
       let disposed = false;
@@ -180,6 +184,8 @@ export default defineComponent({
       if (hlsActive.value) lines.push(formatHlsDiagnostics(diagnostic.value, {
         bufferAhead: computeBufferAhead(player.videoRef.value, player.videoRef.value?.currentTime || 0),
         seekMs: hls.hlsSeekMs.value,
+        playbackRoute: hls.hlsPlaybackRoute?.value || '',
+        playbackFallbackReason: hls.hlsPlaybackFallbackReason?.value || '',
       }));
       return base ? `${base}\n\n${lines.join('\n')}` : lines.join('\n');
     });

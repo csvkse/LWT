@@ -32,6 +32,8 @@ export function formatHlsDiagnostics(d = {}, extra = {}) {
     create_timeout: '远程会话创建超时', ready_timeout: '远端首片超时', path_cooldown: '失败路径冷却中',
     worker_failed: '远端转码失败', poll_timeout: '远端状态查询超时', hdr_filters_missing: '远端缺少 HDR 滤镜',
     create_http_error: '远端拒绝创建会话', poll_error: '远端状态查询失败',
+    mixed_content_blocked: 'HTTPS 页面拦截 HTTP 直连', mode_proxy: '已配置仅走 LWT 代理',
+    direct_ticket_unavailable: '远端未签发直连票据', direct_network_fallback: '直连不可达自动回退代理',
   };
   const reason = code => Object.hasOwn(reasons, code) ? reasons[code] : code;
   const fallbackText = d.fallbackReason ? `是（${d.route === 'local' ? '远端转本机' : '远端内部降级'} · ${reason(d.fallbackReason)}）` : (attempts.length ? '是（已自动切换路径）' : '否');
@@ -45,8 +47,17 @@ export function formatHlsDiagnostics(d = {}, extra = {}) {
   const timingLine = r
     ? `启动耗时：准备${r.prepareMs ?? 0}ms（探测${r.probeMs ?? 0}ms）· 排队${r.scheduleWaitMs ?? 0}ms · 创建${r.createMs ?? 0}ms · 就绪${r.readyMs ?? 0}ms · 总${r.totalMs ?? 0}ms`
     : (t ? `启动耗时：解析${t.sourceProbeMs ?? 0}ms · 编码启动${t.ffmpegSpawnMs ?? 0}ms · 首片${t.firstSegmentMs ?? 0}ms` : '');
+  const mediaPathMap = {
+    direct: '远端直连 (2-Hop · 省 LWT 中转)',
+    proxy: 'LWT 代理中转 (3-Hop)',
+    'proxy-fallback': '直连降级 → LWT 代理 (3-Hop)',
+    local: '本机直出',
+  };
+  const mediaPathText = mediaPathMap[extra.playbackRoute] || (d.route === 'remote' ? 'LWT 代理中转 (3-Hop)' : '本机直出');
+  const mediaReasonSuffix = extra.playbackFallbackReason ? `（${reason(extra.playbackFallbackReason)}）` : '';
   return [
     `路由：${routeText}${d.stale ? '（上次快照）' : ''} · 实际节点：${d.node || '—'}`,
+    `媒体路径：${mediaPathText}${mediaReasonSuffix}`,
     `编码：${d.encoder || '—'} · 解码：${d.decoder || (d.encoder === 'copy' ? '直通' : '默认解码')} · 音频：${d.audioEncoder || '—'} · HDR色调映射：${d.hdrTonemap ? '开启' : '关闭'}`,
     `是否回退：${fallbackText}`, `尝试历史（${attempts.length}）：\n${historyText}`,
     `冷却：${Number(d.cooldownSeconds) || 0}s · 编码节流：${d.paused ? '是' : '否'}`,

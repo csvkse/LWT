@@ -1,4 +1,4 @@
-import { defineComponent, onMounted, reactive, ref } from 'vue';
+import { computed, defineComponent, onMounted, reactive, ref } from 'vue';
 import { http } from '../../api/client.js';
 import { API } from '../../config.js';
 import { toast } from '../../store/toast.js';
@@ -8,7 +8,7 @@ export default defineComponent({
   emits: ['updated'],
   setup(_, { emit }) {
     const remoteForm = reactive({
-      enabled: false, workerUrl: '', token: '', sourceBaseUrl: '', hasToken: false, source: 'none', clearToken: false,
+      enabled: false, workerUrl: '', token: '', sourceBaseUrl: '', publicBaseUrl: '', playbackMode: 'auto', hasToken: false, source: 'none', clearToken: false,
     });
     const remoteSaving = ref(false);
     const remoteTesting = ref(false);
@@ -16,6 +16,7 @@ export default defineComponent({
     const managedHosts = ref([]);
     const autoSetupForm = reactive({ remoteHostId: '', port: 18120 });
     const autoSettingUp = ref(false);
+    const showManualConnection = ref(false);
 
     async function loadRemoteConfig() {
       const res = await http(API.transcode.remoteConfig, { method: 'GET' });
@@ -23,6 +24,8 @@ export default defineComponent({
         remoteForm.enabled = Boolean(res.data.enabled);
         remoteForm.workerUrl = res.data.workerUrl || '';
         remoteForm.sourceBaseUrl = res.data.sourceBaseUrl || '';
+        remoteForm.publicBaseUrl = res.data.publicBaseUrl || '';
+        remoteForm.playbackMode = res.data.playbackMode || 'auto';
         remoteForm.hasToken = Boolean(res.data.hasToken);
         remoteForm.source = res.data.source || 'none';
         remoteForm.token = '';
@@ -82,6 +85,8 @@ export default defineComponent({
             token: remoteForm.token.trim(),
             clearToken: remoteForm.clearToken,
             sourceBaseUrl: remoteForm.sourceBaseUrl.trim(),
+            publicBaseUrl: remoteForm.publicBaseUrl.trim(),
+            playbackMode: remoteForm.playbackMode || 'auto',
           },
         });
         if (res.ok) {
@@ -115,14 +120,25 @@ export default defineComponent({
       }
     }
 
+    const mixedContentWarning = computed(() => {
+      if (remoteForm.playbackMode === 'proxy') return false;
+      if (typeof window === 'undefined' || window.location?.protocol !== 'https:') return false;
+      const target = (remoteForm.publicBaseUrl || remoteForm.workerUrl || '').trim();
+      if (!target) return false;
+      try {
+        const u = new URL(target);
+        return u.protocol === 'http:' && !['localhost', '127.0.0.1', '::1'].includes((u.hostname || '').toLowerCase());
+      } catch { return false; }
+    });
+
     onMounted(() => {
       loadRemoteConfig();
       loadManagedHosts();
     });
 
     return {
-      remoteForm, remoteSaving, remoteTesting, remoteTestResult,
-      managedHosts, autoSetupForm, autoSettingUp,
+      remoteForm, remoteSaving, remoteTesting, remoteTestResult, mixedContentWarning,
+      managedHosts, autoSetupForm, autoSettingUp, showManualConnection,
       fillCurrentOrigin, autoSetupRemote, saveRemoteConfig, testRemoteConfig,
     };
   },
@@ -158,22 +174,46 @@ export default defineComponent({
       </label>
 
       <div class="grid gap-3 sm:grid-cols-2">
-        <label class="block">
-          <span class="text-xs text-fg-muted mb-1 block">远程节点地址（Worker URL）</span>
-          <input class="input font-mono" v-model="remoteForm.workerUrl" placeholder="例如：http://192.0.2.22:18120" />
-        </label>
-        <label class="block">
-          <span class="text-xs text-fg-muted mb-1 block">内部密钥（X-LWT-Internal-Secret）</span>
-          <input class="input font-mono" type="password" v-model="remoteForm.token"
-                 :placeholder="remoteForm.hasToken ? '已保存密钥（留空保持不变）' : '填写远端节点密钥'" />
-        </label>
         <label class="block sm:col-span-2">
-          <span class="text-xs text-fg-muted mb-1 flex items-center justify-between">
-            <span>本机回调地址（供远端拉取本地媒体文件）</span>
-            <button type="button" class="text-action-soft hover:underline text-xs" @click="fillCurrentOrigin()">填入当前地址</button>
-          </span>
-          <input class="input font-mono" v-model="remoteForm.sourceBaseUrl" placeholder="例如：http://192.0.2.10:5270" />
+          <span class="text-xs text-fg-muted mb-1 block">远端播放路由模式（直连省一层中转）</span>
+          <select class="input" v-model="remoteForm.playbackMode">
+            <option value="auto">智能直连（优先直连远端，失败自动回退 LWT 代理）</option>
+            <option value="direct">强制直连远端（仅在客户端可达 Worker 时使用）</option>
+            <option value="proxy">仅 LWT 代理中转（兼容模式）</option>
+          </select>
         </label>
+        <div v-if="mixedContentWarning" class="sm:col-span-2 px-3 py-2 rounded-lg border border-warning/40 bg-warning/10 text-warning text-xs">
+          当前页面为 HTTPS，直连目标为非本机 HTTP 地址，浏览器会拦截混合内容并自动回退为 LWT 代理；如需直连请为远端节点配置 HTTPS 反代地址。
+        </div>
+      </div>
+
+      <div class="rounded-lg border border-line-subtle bg-surface-2/40 p-3 flex flex-col gap-3">
+        <button type="button" class="flex flex-wrap items-center justify-between gap-2 text-left w-full" @click="showManualConnection = !showManualConnection">
+          <span class="text-xs font-medium text-fg-primary">手动连接参数（Worker URL / 密钥 / 回调与直连地址）</span>
+          <span class="text-xs text-fg-muted font-mono">{{ remoteForm.workerUrl || '未配置' }} · {{ showManualConnection ? '收起' : '展开' }}</span>
+        </button>
+        <div v-if="showManualConnection" class="grid gap-3 sm:grid-cols-2 border-t border-line-subtle pt-3">
+          <label class="block">
+            <span class="text-xs text-fg-muted mb-1 block">远程节点地址（Worker URL）</span>
+            <input class="input font-mono" v-model="remoteForm.workerUrl" placeholder="例如：http://192.0.2.22:18120" />
+          </label>
+          <label class="block">
+            <span class="text-xs text-fg-muted mb-1 block">内部密钥（X-LWT-Internal-Secret）</span>
+            <input class="input font-mono" type="password" v-model="remoteForm.token"
+                   :placeholder="remoteForm.hasToken ? '已保存密钥（留空保持不变）' : '填写远端节点密钥'" />
+          </label>
+          <label class="block sm:col-span-2">
+            <span class="text-xs text-fg-muted mb-1 flex items-center justify-between">
+              <span>本机回调地址（供远端拉取本地媒体文件）</span>
+              <button type="button" class="text-action-soft hover:underline text-xs" @click="fillCurrentOrigin()">填入当前地址</button>
+            </span>
+            <input class="input font-mono" v-model="remoteForm.sourceBaseUrl" placeholder="例如：http://192.0.2.10:5270" />
+          </label>
+          <label class="block sm:col-span-2">
+            <span class="text-xs text-fg-muted mb-1 block">客户端直连地址（可选，留空复用 Worker URL）</span>
+            <input class="input font-mono" v-model="remoteForm.publicBaseUrl" placeholder="例如：http://192.0.2.22:18120 或 https://transcode.example.com" />
+          </label>
+        </div>
       </div>
 
       <div v-if="remoteTestResult" class="px-3 py-2 rounded-lg border text-xs flex flex-col gap-1"
