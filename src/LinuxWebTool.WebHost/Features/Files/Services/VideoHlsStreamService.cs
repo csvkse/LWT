@@ -1796,10 +1796,25 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             using var createCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             createCts.CancelAfter(createCap <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(200) : createCap);
             var createWatch = Stopwatch.StartNew();
-            using var createResp = await _remoteHttp.SendAsync(createReq, HttpCompletionOption.ResponseContentRead, createCts.Token);
-            if (!createResp.IsSuccessStatusCode)
+            var createResp = await _remoteHttp.SendAsync(createReq, HttpCompletionOption.ResponseContentRead, createCts.Token);
+            // 方案 A：当远端节点不支持 mpegts 返回 422 时，自动协商为 fmp4 重试一次，避免无谓回退本机 CPU。
+            if ((int)createResp.StatusCode == 422
+                && string.Equals(tuning.Container, "mpegts", StringComparison.OrdinalIgnoreCase))
             {
-                reason = (int)createResp.StatusCode switch
+                var negotiated = PreferRemoteFmp4NegotiationStrategy.Instance.Negotiate(
+                    new ContainerNegotiationContext("mpegts", StrictContainer: false, WorkerContainers: ["fmp4"]));
+                if (negotiated.Negotiated)
+                {
+                    createResp.Dispose();
+                    bodyObj["container"] = negotiated.EffectiveContainer;
+                    using var retryReq = CreateWorkerRequest(cfgSnapshot, HttpMethod.Post, "/v1/hls/sessions", bodyObj.ToJsonString());
+                    createResp = await _remoteHttp.SendAsync(retryReq, HttpCompletionOption.ResponseContentRead, createCts.Token);
+                }
+            }
+            using var finalCreateResp = createResp;
+            if (!finalCreateResp.IsSuccessStatusCode)
+            {
+                reason = (int)finalCreateResp.StatusCode switch
                 {
                     401 or 403 => "worker_auth",
                     415 or 422 => "unsupported_plan",
@@ -1809,7 +1824,7 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 };
                 return (null, reason, last);
             }
-            var createJson = await createResp.Content.ReadAsStringAsync(createCts.Token);
+            var createJson = await finalCreateResp.Content.ReadAsStringAsync(createCts.Token);
             flight.CreateMs = createWatch.ElapsedMilliseconds;
             trace.WorkerCreateMs = flight.CreateMs;
             var created = ParseHlsSession(createJson);

@@ -85,6 +85,61 @@ public sealed record HlsTranscodeTuning(
     };
 }
 
+/// <summary>容器协商上下文。</summary>
+public sealed record ContainerNegotiationContext(
+    string RequestedContainer,
+    bool StrictContainer = false,
+    IReadOnlyCollection<string>? WorkerContainers = null);
+
+/// <summary>容器协商结果。</summary>
+public sealed record ContainerNegotiationResult(
+    string EffectiveContainer,
+    bool Negotiated,
+    string Reason);
+
+/// <summary>策略模式：远程转码容器协商策略。</summary>
+public interface IContainerNegotiationStrategy
+{
+    string Name { get; }
+    ContainerNegotiationResult Negotiate(ContainerNegotiationContext ctx);
+}
+
+/// <summary>严格容器策略：仅按请求容器下发，不做自动协商。</summary>
+public sealed class StrictContainerStrategy : IContainerNegotiationStrategy
+{
+    public static readonly StrictContainerStrategy Instance = new();
+    public string Name => "strict";
+
+    public ContainerNegotiationResult Negotiate(ContainerNegotiationContext ctx)
+    {
+        var req = string.IsNullOrWhiteSpace(ctx.RequestedContainer) ? "fmp4" : ctx.RequestedContainer.Trim().ToLowerInvariant();
+        return new ContainerNegotiationResult(req, false, string.Empty);
+    }
+}
+
+/// <summary>自动协商策略：当远端节点仅支持 fMP4 而客户端请求 MPEG-TS 时，自动协商为 fMP4 以避免回退本机 CPU。</summary>
+public sealed class PreferRemoteFmp4NegotiationStrategy : IContainerNegotiationStrategy
+{
+    public static readonly PreferRemoteFmp4NegotiationStrategy Instance = new();
+    public string Name => "prefer_remote_fmp4";
+
+    public ContainerNegotiationResult Negotiate(ContainerNegotiationContext ctx)
+    {
+        var req = string.IsNullOrWhiteSpace(ctx.RequestedContainer) ? "fmp4" : ctx.RequestedContainer.Trim().ToLowerInvariant();
+        if (ctx.StrictContainer || req == "fmp4")
+            return new ContainerNegotiationResult(req, false, string.Empty);
+
+        if (ctx.WorkerContainers is { Count: > 0 })
+        {
+            var supportsReq = ctx.WorkerContainers.Any(c => string.Equals(c, req, StringComparison.OrdinalIgnoreCase));
+            var supportsFmp4 = ctx.WorkerContainers.Any(c => string.Equals(c, "fmp4", StringComparison.OrdinalIgnoreCase));
+            if (!supportsReq && supportsFmp4)
+                return new ContainerNegotiationResult("fmp4", true, "worker_fmp4_only");
+        }
+        return new ContainerNegotiationResult(req, false, string.Empty);
+    }
+}
+
 /// <summary>远程转码播放路由上下文。</summary>
 public sealed record PlaybackRoutingContext(
     bool IsRemoteSession,
