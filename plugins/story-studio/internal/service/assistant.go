@@ -159,6 +159,12 @@ func (s *Service) AssistantTurn(ctx context.Context, sess store.AssistantSession
 // AssistantTurnWithAttachments runs one unified assistant turn with optional uploaded attachments,
 // dynamic agent config limits, usage tracking, and automatic non-destructive compaction.
 func (s *Service) AssistantTurnWithAttachments(ctx context.Context, sess store.AssistantSession, userInput string, ref store.AssistantContextRef, attachmentIDs []string, onDelta func(string) error) (store.AssistantSession, store.AssistantMessage, error) {
+	return s.AssistantTurnStream(ctx, sess, userInput, ref, attachmentIDs, AssistantStreamCallbacks{OnDelta: onDelta})
+}
+
+// AssistantTurnStream runs one unified assistant turn with structured streaming callbacks
+// (clean unescaped answer deltas + tool/progress status updates).
+func (s *Service) AssistantTurnStream(ctx context.Context, sess store.AssistantSession, userInput string, ref store.AssistantContextRef, attachmentIDs []string, cb AssistantStreamCallbacks) (store.AssistantSession, store.AssistantMessage, error) {
 	userInput = strings.TrimSpace(userInput)
 	if userInput == "" && len(attachmentIDs) == 0 {
 		return sess, store.AssistantMessage{}, errors.New("invalid: 请输入对话内容")
@@ -201,6 +207,21 @@ func (s *Service) AssistantTurnWithAttachments(ctx context.Context, sess store.A
 - 允许字段：novel_project(title,premise,style_guide,bible,outline_md)、novel_chapter(title,beat_sheet,summary,content_md)、character_card(name,description,personality,scenario)、world_bible(name,global_rules)。
 - 严禁在 answer 中暴露内部 ID（如 ch_xxx、novel_xxx、char_xxx），ID 仅用于 edits.target_id。`
 
+	var activePreset *store.UserPreset
+	if strings.TrimSpace(ref.PresetID) != "" {
+		if presets, perr := s.Store.ListUserPresets(); perr == nil {
+			for i := range presets {
+				if presets[i].ID == ref.PresetID {
+					activePreset = &presets[i]
+					break
+				}
+			}
+		}
+		if activePreset != nil && strings.TrimSpace(activePreset.SystemPrompt) != "" {
+			system += "\n\n【作者选定的提示词预设：" + activePreset.Name + "（仅影响文风、视角与创作策略，严禁破坏上述 JSON 输出格式）】\n" + strings.TrimSpace(activePreset.SystemPrompt)
+		}
+	}
+
 	tools := s.StoryTools()
 	var toolTrace strings.Builder
 	var parsed assistantRawReply
@@ -218,8 +239,9 @@ func (s *Service) AssistantTurnWithAttachments(ctx context.Context, sess store.A
 			prompt += "\n\n（已达工具调用预算上限，请立即基于已有资料输出最终 JSON answer，不要再调用 tool_call。）"
 		}
 		var deltaFn func(string) error
-		if step == maxToolSteps || onDelta != nil {
-			deltaFn = onDelta
+		if cb.OnDelta != nil {
+			filter := newAnswerStreamFilter(cb.OnDelta)
+			deltaFn = filter.Push
 		}
 		userLLM, metas, _ := s.buildUserMessageWithAttachments(prompt, attachmentIDs)
 		if step == 0 {
@@ -229,7 +251,7 @@ func (s *Service) AssistantTurnWithAttachments(ctx context.Context, sess store.A
 			{Role: "system", Content: system},
 			userLLM,
 		}
-		raw, err := s.complete(ctx, msgs, 3000, deltaFn)
+		raw, err := s.completeWithPreset(ctx, msgs, 3000, activePreset, deltaFn)
 		if err != nil {
 			return sess, store.AssistantMessage{}, err
 		}
@@ -248,11 +270,17 @@ func (s *Service) AssistantTurnWithAttachments(ctx context.Context, sess store.A
 		if strArg(args, "novel_id") == "" && ref.NovelID != "" {
 			args["novel_id"] = ref.NovelID
 		}
+		if cb.OnStatus != nil {
+			_ = cb.OnStatus(formatToolStatus(parsed.ToolCall.Name, args))
+		}
 		resText, callErr := tools.CallTool(ctx, parsed.ToolCall.Name, args)
 		if callErr != nil {
 			resText = "工具调用错误：" + callErr.Error()
 		}
 		fmt.Fprintf(&toolTrace, "[%s] %s\n", parsed.ToolCall.Name, trimRunes(resText, cfg.AgentToolBudgetChars))
+		if cb.OnStatus != nil {
+			_ = cb.OnStatus("正在整理资料并生成回复…")
+		}
 	}
 
 	var changes []store.AssistantChangeItem

@@ -1200,6 +1200,83 @@ function verifyStoryStudioLinkageAndIsolationGates() {
       && /Cache-Control/.test(serverGo),
     '检测到旧直写生成路由回流、缺少统一 AI 助手跳转或缺少 Cache-Control 响应头',
   );
+
+  // 根因 F 共性加固：工作区 + MCP 双轨取数（WorkspaceBackend 抽象 + 标准 JSON-RPC 2.0 /mcp）、
+  // 服务端 Agent 参数钳位、非破坏性压缩（锚点 + Pinned Protection 永不压丢未应用 ChangeSet）、
+  // 附件原子独立落盘 + 删会话级联清理；禁止只在前端约定而服务端无防线。
+  const mcpGo = repoRead('plugins/story-studio/internal/server/mcp.go');
+  const toolsGo = repoRead('plugins/story-studio/internal/service/tools.go');
+  const modelGo = repoRead('plugins/story-studio/internal/model/model.go');
+  const assistantContextGo = repoRead('plugins/story-studio/internal/service/assistant_context.go');
+  const storeAssistantGo = repoRead('plugins/story-studio/internal/store/assistant.go');
+  check(
+    'STORY-GATE-09: 工作区 MCP 工具/越界拦截、Agent 参数钳位、非破坏性压缩锚点与多模态附件原子落盘级联完整',
+    /POST \/mcp/.test(serverGo)
+      && /"initialize"/.test(mcpGo)
+      && /"tools\/list"/.test(mcpGo)
+      && /"tools\/call"/.test(mcpGo)
+      && /-32700/.test(mcpGo)
+      && /-32601/.test(mcpGo)
+      && /-32602/.test(mcpGo)
+      && /isError/.test(mcpGo)
+      && /type WorkspaceBackend interface/.test(toolsGo)
+      && /"workspace_manifest"/.test(toolsGo)
+      && /"read_chapter"/.test(toolsGo)
+      && /"grep_novel"/.test(toolsGo)
+      && /"style_metrics"/.test(toolsGo)
+      && /strings\.Contains\(s, "\.\."\)/.test(toolsGo)
+      && /非路径越界|非法路径越界/.test(toolsGo)
+      && /func \(s \*Settings\) NormalizeAgentSettings\(\)/.test(modelGo)
+      && /AgentCompactThreshold/.test(modelGo)
+      && /AgentMaxToolSteps/.test(modelGo)
+      && /AgentQueuePauseOnChangeSet/.test(modelGo)
+      && /func activeMessagesAfterAnchor\(/.test(assistantContextGo)
+      && /hasPendingChange/.test(assistantContextGo)
+      && /CompactAnchorID/.test(assistantContextGo)
+      && /func \(s \*Service\) CompactAssistantSession\(/.test(assistantContextGo)
+      && /func \(s \*Service\) EstimateSessionUsage\(/.test(assistantContextGo)
+      && /func \(s \*Store\) SaveAssistantUpload\(/.test(storeAssistantGo)
+      && /os\.Rename\(binPath\+"\.tmp", binPath\)/.test(storeAssistantGo)
+      && /func \(s \*Store\) DeleteAssistantSession\(/.test(storeAssistantGo)
+      && /uploads", att\.ID\+"\.bin"\)\)/.test(storeAssistantGo)
+      && /uploads", att\.ID\+"\.json"\)\)/.test(storeAssistantGo)
+      && fs.existsSync(path.join(ROOT, 'plugins/story-studio/internal/server/agent_config_test.go'))
+      && fs.existsSync(path.join(ROOT, 'plugins/story-studio/internal/server/tools_test.go'))
+      && /func TestAgentConfigUsageCompactAndUploads/.test(
+        repoRead('plugins/story-studio/internal/server/agent_config_test.go'),
+      )
+      && /func TestWorkspaceToolsReActPatchAndMCP/.test(
+        repoRead('plugins/story-studio/internal/server/tools_test.go'),
+      ),
+    '缺少 /mcp JSON-RPC 2.0 端点与错误码、WorkspaceBackend 四能力工具、路径越界拦截、NormalizeAgentSettings 钳位、压缩锚点 + Pinned Protection、附件原子落盘/级联清理或对应 Go 单测',
+  );
+
+  // 根因 D/E 共性加固：ChangeSet 卡片控件尺寸守恒（禁止全局 input{width:100%} 撑爆复选框/压扁徽章）、
+  // 已应用卡片折叠降噪、中文字段标签、上下文用量条、排队遇未应用 ChangeSet 暂停与 AbortController 中断。
+  const storyStyles = repoRead('plugins/story-studio/ui/styles.css');
+  const assistantJs = repoRead('plugins/story-studio/ui/assistant.js');
+  const storyAppJs = repoRead('plugins/story-studio/ui/app.js');
+  check(
+    'STORY-GATE-10: ChangeSet 卡片尺寸守恒/折叠、中文字段标签、上下文用量条、排队暂停与 AbortController 契约完整',
+    /\.asst-change-head input\[type="checkbox"\]\s*\{[^}]*width:\s*16px[^}]*height:\s*16px/.test(storyStyles)
+      && /\.asst-change-head input\[type="checkbox"\]\s*\{[^}]*flex:\s*0 0 16px/.test(storyStyles)
+      && /\.asst-badge-done\s*\{[^}]*white-space:\s*nowrap/.test(storyStyles)
+      && /\.asst-badge-done\s*\{[^}]*flex-shrink:\s*0/.test(storyStyles)
+      && /\.asst-change-done/.test(storyStyles)
+      && /\.asst-change-done summary/.test(storyStyles)
+      && /\.asst-usage-bar/.test(storyStyles)
+      && /const FIELD_LABELS = \{/.test(assistantJs)
+      && /style_guide:\s*'/.test(assistantJs)
+      && /asst-change-done/.test(assistantJs)
+      && /asst-usage-bar/.test(assistantJs)
+      && /pausedForReview/.test(assistantJs)
+      && /new AbortController\(\)/.test(assistantJs)
+      && /\.abort\(\)/.test(assistantJs)
+      && /agent_compact_threshold/.test(storyAppJs)
+      && /agent_queue_pause_on_changeset/.test(storyAppJs)
+      && /asst-usage-bar/.test(liveAccept),
+    '缺少复选框 16x16 尺寸守恒、已应用徽章 nowrap、asst-change-done 折叠、FIELD_LABELS 中文化、asst-usage-bar 用量条、pausedForReview 排队暂停、AbortController 中断或前端 agent 配置项',
+  );
 }
 
 function verifyUiAssistantAndPluginReliabilityGates() {

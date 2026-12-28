@@ -1,4 +1,7 @@
 import { apiJSON, apiStreamSSE, apiUrl } from './api.js';
+import { SmartScrollFSM, ScrollState } from './smart-scroll.js';
+import { defaultMarkdownRenderer } from './markdown-renderer.js';
+import { PresetApiAdapter, QUICK_PROMPT_SNIPPETS, openPromptManagerModal } from './prompt-picker.js';
 
 const FIELD_LABELS = {
   title: '标题',
@@ -22,18 +25,8 @@ function fmtK(n) {
   return v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v);
 }
 
-// Safe lightweight Markdown renderer (HTML-escaped first, zero XSS risk).
-function renderSafeMarkdown(raw) {
-  const esc = String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-  return esc
-    .replace(/^### (.+)$/gm, '<strong>$1</strong>')
-    .replace(/^## (.+)$/gm, '<strong>$1</strong>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\n/g, '<br>');
+function renderSafeMarkdown(raw, opts) {
+  return defaultMarkdownRenderer.render(raw, opts);
 }
 
 // Client-side Canvas image downscale (max 1280px, WebP/JPEG 0.82) to prevent token/JSON bloat.
@@ -71,6 +64,7 @@ export function mountAssistant({ root, state, el, refreshAll }) {
   let sessions = [];
   let active = null;
   let novelChapters = [];
+  let customPresets = [];
   let usageInfo = null;
   let busy = false;
   let abortCtrl = null;
@@ -78,8 +72,14 @@ export function mountAssistant({ root, state, el, refreshAll }) {
   let sendQueue = []; // [{ text, attachments }]
   let pausedForReview = false;
   let draftInput = '';
+  let activeScrollFSM = null;
+  const presetAdapter = new PresetApiAdapter();
 
-  const ctx = () => active?.context || { novel_id: '', chapter_id: '', character_ids: [], world_ids: [] };
+  const ctx = () => active?.context || { novel_id: '', chapter_id: '', character_ids: [], world_ids: [], preset_id: '' };
+
+  async function refreshPresets() {
+    customPresets = await presetAdapter.listCustom();
+  }
 
   async function loadChapters(novelId) {
     novelChapters = [];
@@ -119,7 +119,7 @@ export function mountAssistant({ root, state, el, refreshAll }) {
       sessions = [active, ...sessions];
       await loadChapters(active.context?.novel_id);
     }
-    await refreshUsage();
+    await Promise.all([refreshUsage(), refreshPresets()]);
     render();
   }
 
@@ -237,13 +237,35 @@ export function mountAssistant({ root, state, el, refreshAll }) {
     rpSel.value = (c.rp_session_ids && c.rp_session_ids[0]) || '';
     rpSel.onchange = () => { c.rp_session_ids = rpSel.value ? [rpSel.value] : []; };
 
+    const presetSel = el('select', { 'aria-label': '提示词预设' }, [
+      el('option', { value: '', text: '🎨 默认助手提示词' }),
+      ...customPresets.map(p => el('option', { value: p.id, text: `🎨 ${p.name} (${p.mode || 'general'})` })),
+    ]);
+    presetSel.value = c.preset_id || '';
+    presetSel.onchange = () => { c.preset_id = presetSel.value; };
+
+    const managePresetsBtn = el('button', {
+      class: 'btn btn-sm',
+      text: '⚙ 管理提示词',
+      title: '新建、编辑或删除自定义提示词预设',
+      onclick: () => openPromptManagerModal({
+        el,
+        onChange: async () => {
+          await refreshPresets();
+          renderMain();
+        },
+      }),
+    });
+
     const novelTitle = (state.novels || []).find(n => n.id === c.novel_id)?.title || '未选小说';
     const chObj = novelChapters.find(ch => ch.id === c.chapter_id);
     const scopeLabel = chObj ? `第${chObj.chapter_no}章` : '全书视角';
+    const activePresetName = customPresets.find(p => p.id === c.preset_id)?.name;
+    const presetBadge = activePresetName ? ` · 🎨 ${activePresetName}` : '';
     const ctxFold = el('details', { class: 'asst-ctx-fold' }, [
-      el('summary', { text: `📌 ${novelTitle} · ${scopeLabel}（点击切换上下文）` }),
+      el('summary', { text: `📌 ${novelTitle} · ${scopeLabel}${presetBadge}（点击切换上下文与提示词）` }),
       el('div', { class: 'asst-ctx-bar' }, [
-        novelSel, chSel, charSel, worldSel, rpSel,
+        novelSel, chSel, charSel, worldSel, rpSel, presetSel, managePresetsBtn,
         el('span', { class: 'asst-hint', text: '聚焦章节时自动附带前序章节前情提要' }),
       ]),
     ]);
@@ -272,7 +294,26 @@ export function mountAssistant({ root, state, el, refreshAll }) {
     ].filter(Boolean));
 
     // 2. Message Thread + Multi-Entity ChangeSet Cards
+    if (activeScrollFSM) {
+      activeScrollFSM.detach();
+      activeScrollFSM = null;
+    }
+    const threadWrap = el('div', { class: 'asst-thread-wrap' });
     const thread = el('div', { class: 'asst-thread' });
+    const jumpBottomBtn = el('button', {
+      class: 'btn btn-sm asst-jump-bottom',
+      text: '↓ 回到底部',
+      style: 'display:none;',
+      onclick: () => activeScrollFSM?.resumeFollow(),
+    });
+    threadWrap.append(thread, jumpBottomBtn);
+    activeScrollFSM = new SmartScrollFSM(thread, {
+      onStateChange: (st) => {
+        const show = st === ScrollState.USER_DETACHED;
+        jumpBottomBtn.style.display = show ? 'inline-flex' : 'none';
+        if (show) jumpBottomBtn.textContent = busy ? '↓ 有新内容' : '↓ 回到底部';
+      },
+    });
     if (!(active.messages || []).length) {
       thread.append(el('div', {
         class: 'asst-empty',
@@ -474,9 +515,10 @@ export function mountAssistant({ root, state, el, refreshAll }) {
       renderMain();
 
       const liveThread = main.querySelector('.asst-thread');
+      const liveRole = el('div', { class: 'asst-msg-role', text: '✨ AI 助手（流式生成中）' });
       const liveBody = el('div', { class: 'asst-msg-body', text: '正在思考…' });
       const liveBubble = el('div', { class: 'asst-msg asst-assistant' }, [
-        el('div', { class: 'asst-msg-role', text: '✨ AI 助手（流式生成中）' }),
+        liveRole,
         liveBody,
       ]);
       liveThread?.append(
@@ -486,21 +528,39 @@ export function mountAssistant({ root, state, el, refreshAll }) {
         ]),
         liveBubble,
       );
-      if (liveThread) liveThread.scrollTop = liveThread.scrollHeight;
+      activeScrollFSM?.resumeFollow();
 
       let streamed = '';
       let donePayload = null;
+      let renderScheduled = false;
+      const flushLiveRender = () => {
+        renderScheduled = false;
+        liveBody.innerHTML = defaultMarkdownRenderer.renderStreaming(streamed);
+        activeScrollFSM?.follow();
+      };
       try {
         await apiStreamSSE(
           `/assistant/sessions/${active.id}/messages`,
           { message: text, context: c, attachment_ids: attachments.map(a => a.id) },
           {
             signal: abortCtrl.signal,
-            onDelta: (data) => {
-              if (data?.text) {
-                streamed += data.text;
-                liveBody.textContent = streamed;
-                if (liveThread) liveThread.scrollTop = liveThread.scrollHeight;
+            onStatus: (statusText) => {
+              if (!statusText) return;
+              liveRole.textContent = `✨ AI 助手（${statusText}）`;
+              if (!streamed) {
+                liveBody.textContent = statusText;
+              }
+            },
+            onDelta: (chunk) => {
+              const piece = typeof chunk === 'string' ? chunk : (chunk?.text || '');
+              if (!piece) return;
+              if (!streamed) {
+                liveRole.textContent = '✨ AI 助手（流式生成中）';
+              }
+              streamed += piece;
+              if (!renderScheduled) {
+                renderScheduled = true;
+                requestAnimationFrame(flushLiveRender);
               }
             },
             onDone: (data) => { donePayload = data; },
@@ -562,16 +622,28 @@ export function mountAssistant({ root, state, el, refreshAll }) {
       }
     };
 
+    const quickPromptBar = el('div', { class: 'asst-quick-prompts' }, QUICK_PROMPT_SNIPPETS.map(item => el('button', {
+      class: 'btn btn-sm asst-quick-chip',
+      text: item.label,
+      title: item.text,
+      onclick: () => {
+        input.value = input.value ? `${input.value}\n${item.text}` : item.text;
+        draftInput = input.value;
+        input.focus();
+      },
+    })));
+
     const composer = el('div', { class: 'asst-composer' }, [
       errEl,
       queueBox,
       attChips,
+      quickPromptBar,
       filePicker,
       el('div', { class: 'asst-composer-row' }, [attachBtn, input, sendBtn, stopBtn].filter(Boolean)),
     ].filter(Boolean));
 
-    main.append(ctxFold, usageBar, thread, composer);
-    requestAnimationFrame(() => { thread.scrollTop = thread.scrollHeight; });
+    main.append(ctxFold, usageBar, threadWrap, composer);
+    requestAnimationFrame(() => { activeScrollFSM?.resumeFollow(); });
   }
 
   function render() {

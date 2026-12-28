@@ -271,9 +271,21 @@ func editPlan(d model.NovelDetail, r Request, edits []Edit) (Proposal, error) {
 }
 
 func (s *Service) complete(ctx context.Context, msgs []llm.Message, words int, delta func(string) error) (string, error) {
+	return s.completeWithPreset(ctx, msgs, words, nil, delta)
+}
+
+func (s *Service) completeWithPreset(ctx context.Context, msgs []llm.Message, words int, preset *store.UserPreset, delta func(string) error) (string, error) {
 	opts, _, err := s.llmOpts(msgs)
 	if err != nil {
 		return "", err
+	}
+	if preset != nil {
+		if preset.Temperature > 0 {
+			opts.Temperature = preset.Temperature
+		}
+		if preset.TopP > 0 {
+			opts.TopP = preset.TopP
+		}
 	}
 	opts.RequireComplete = true
 	// Reserve enough headroom for reasoning/thinking tokens + Chinese prose or structured JSON.

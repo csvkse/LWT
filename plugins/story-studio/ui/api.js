@@ -38,7 +38,7 @@ export async function apiJSON(path, options = {}) {
   return data;
 }
 
-export async function apiStreamSSE(path, body, { onDelta, onDone, onError, signal } = {}) {
+export async function apiStreamSSE(path, body, { onDelta, onStatus, onDone, onError, signal } = {}) {
   const res = await fetch(apiUrl(path), {
     method: 'POST',
     credentials: 'same-origin',
@@ -63,6 +63,10 @@ export async function apiStreamSSE(path, body, { onDelta, onDone, onError, signa
     buf = lines.pop() || '';
     for (const raw of lines) {
       const line = raw.trimEnd();
+      if (!line) {
+        currentEvent = 'message';
+        continue;
+      }
       if (line.startsWith('event:')) {
         currentEvent = line.slice(6).trim();
       } else if (line.startsWith('data:')) {
@@ -71,6 +75,7 @@ export async function apiStreamSSE(path, body, { onDelta, onDone, onError, signa
         let payload = {};
         try { payload = JSON.parse(rawData); } catch { payload = { text: rawData }; }
         if (currentEvent === 'delta' && onDelta) onDelta(payload.text || '');
+        else if (currentEvent === 'status' && onStatus) onStatus(payload.text || '');
         else if (currentEvent === 'done' && onDone) onDone(payload);
         else if (currentEvent === 'error' && onError) onError(payload);
       }

@@ -1,7 +1,7 @@
 import { apiJSON } from './api.js';
 
 // Standalone user-customizable presets CRUD panel for Settings tab.
-export function createPresetsPanel({ el, setStatus }) {
+export function createPresetsPanel({ el, setStatus, onChange } = {}) {
   const box = el('div', { class: 'card-box', style: 'margin-top:16px;' });
   const listEl = el('div', { style: 'margin-top:10px;display:flex;flex-direction:column;gap:8px;' });
 
@@ -9,6 +9,7 @@ export function createPresetsPanel({ el, setStatus }) {
     const dialog = el('dialog', { class: 'book-dialog', 'aria-label': preset ? '编辑自定义预设' : '新建自定义预设' });
     const nameIn = el('input', { type: 'text', value: preset?.name || '', placeholder: '预设名称，如：古风悬疑' });
     const modeIn = el('select', {}, [
+      el('option', { value: 'assistant', text: 'AI 助手' }),
       el('option', { value: 'novel', text: '小说创作' }),
       el('option', { value: 'rp', text: '角色扮演' }),
       el('option', { value: 'general', text: '通用' }),
@@ -38,6 +39,7 @@ export function createPresetsPanel({ el, setStatus }) {
           dialog.close();
           setStatus?.('自定义预设已保存');
           await refresh();
+          onChange?.();
         } catch (err) {
           setStatus?.('保存预设失败: ' + err.message);
         }
@@ -82,6 +84,7 @@ export function createPresetsPanel({ el, setStatus }) {
                 await apiJSON(`/presets/${p.id}`, { method: 'DELETE' });
                 setStatus?.('自定义预设已删除');
                 await refresh();
+                onChange?.();
               },
             }),
           ]),

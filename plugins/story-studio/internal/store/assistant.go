@@ -68,6 +68,7 @@ type AssistantContextRef struct {
 	CharacterIDs []string `json:"character_ids,omitempty"`
 	WorldIDs     []string `json:"world_ids,omitempty"`
 	RPSessionIDs []string `json:"rp_session_ids,omitempty"`
+	PresetID     string   `json:"preset_id,omitempty"`
 }
 
 // AssistantSession persists a multi-turn unified AI assistant conversation.

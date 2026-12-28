@@ -70,7 +70,7 @@ func (s *Server) handleAssistantMessage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var stream http.Flusher
-	var onDelta func(string) error
+	var cb service.AssistantStreamCallbacks
 	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 		var ok bool
 		stream, ok = startSSE(w)
@@ -78,9 +78,10 @@ func (s *Server) handleAssistantMessage(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, errors.New("streaming unsupported"))
 			return
 		}
-		onDelta = func(text string) error { return writeSSE(w, stream, "delta", map[string]string{"text": text}) }
+		cb.OnDelta = func(text string) error { return writeSSE(w, stream, "delta", map[string]string{"text": text}) }
+		cb.OnStatus = func(text string) error { return writeSSE(w, stream, "status", map[string]string{"text": text}) }
 	}
-	saved, reply, err := s.svc.AssistantTurnWithAttachments(r.Context(), sess, in.Message, in.Context, in.AttachmentIDs, onDelta)
+	saved, reply, err := s.svc.AssistantTurnStream(r.Context(), sess, in.Message, in.Context, in.AttachmentIDs, cb)
 	if err != nil {
 		if stream != nil {
 			_ = writeSSE(w, stream, "error", map[string]string{"message": err.Error()})

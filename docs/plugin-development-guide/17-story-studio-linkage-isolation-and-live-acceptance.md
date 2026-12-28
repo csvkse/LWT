@@ -73,7 +73,7 @@ stateDiagram-v2
 ### 1.7 构建、发布与真机验收闭环
 1. **远端优先构建**：使用 `scripts/build-remote-first.mjs --check-only` 选定远端节点（如 `pfd71-container`）执行 `go test ./...` 与静态 ELF 编译，禁止静默回退本地构建。
 2. **零容器停机热更**：通过 `scripts/hot-update-plugin.mjs` 对目标节点（`pfd70`）执行原子 Inode 替换（防 `ETXTBSY`）+ REST API 平滑重启，核对 `/proc/<pid>/exe` SHA256 与构建产物一致。
-3. **21 项全流程真机验收**：运行 `scripts/accept-story-studio-live.mjs`，使用带时间戳的临时数据跑通真实模型与 Playwright 桌面/手机窄屏检查，结束时逆序 `DELETE` 并逐一校验 HTTP 404，确认零污染。
+3. **22 项全流程真机验收**：运行 `scripts/accept-story-studio-live.mjs`，使用带时间戳的临时数据跑通真实模型与 Playwright 桌面/手机窄屏检查（含三段式分段器、目录抽屉、`⋯` 更多菜单与 `asst-usage-bar` 上下文用量条，且 `pageErrors` 必须为空），结束时逆序 `DELETE` 并逐一校验 HTTP 404，确认零污染。
 
 ### 1.8 统一 AI 助手与工作区 + MCP 双轨工具架构
 
@@ -151,6 +151,22 @@ stateDiagram-v2
 - **并发与幂等设计技巧**：
   - 所有写操作统一走 `preview -> token -> apply`，`Sources`（依赖的共享卡/世界观版本号）由服务端随令牌保存，绝不信任客户端上传的依赖版本；
   - 跨模式创建/导入均绑定 `idempotency_key`，在 Store 锁内查重，确保网络重试或重复点击不产生重复会话或重复段落。
+- **本轮新能力继续沿用零重型依赖边界**：
+  - **复用 `plugins/ui-assistant/internal/agent/budget.go` 的分桶预算范式**：`System / Workspace / History / ToolOutput` 四桶 + `DoomLoopGuard` + 截断横幅是仓库已有范式；story-studio 直接沿用「分桶计量 + 硬熔断 + 截断可见」，把 Agent 工具步数改为 `Settings.AgentMaxToolSteps` 配置化、单次工具返回按 `AgentToolBudgetChars` 截断，**不引入 LangChain / 任何外部 Agent 框架**。
+  - **Go 标准库实现全部新能力**：MCP 用 `encoding/json` + `net/http` 手写 JSON-RPC 2.0（`initialize` / `tools/list` / `tools/call`）；附件原子落盘用 `os.WriteFile(.tmp)` + `os.Rename`；参数钳位用纯函数 `NormalizeAgentSettings()`，无需 schema 校验库；SSE 中断用 `http.Request.Context().Done()`，无需协程池库。
+  - **浏览器原生 API 实现多模态与取消**：图片压缩用 `HTMLCanvasElement.toBlob('image/webp', 0.82)`（或 `OffscreenCanvas`），上传用 `FormData` + `fetch`，停止生成用 `AbortController.abort()` 贯通 SSE；**零新增 npm 包**。
+  - **高级参数收口**：参考 SillyTavern 的 Context Window / Reserve 精细滑块，但全部折叠进模型设置页的「高级 Agent 配置」`<details>`，默认不展开（`agent_max_tool_steps` / `agent_compact_threshold` / `agent_queue_pause_on_changeset` 均在其中），避免界面臃肿。
+
+### 2.3 上下文 / 队列 / 折叠卡片的业界对照（本轮能力的取舍依据）
+
+| 方案 | 上下文压缩 | 排队与中断 | 工具与卡片 | 本项目取舍（已落地） |
+| :--- | :--- | :--- | :--- | :--- |
+| **Claude Code / Codex** | `/compact` 手动压缩 + ~80% 阈值自动压缩，锚点式摘要，顶部显示剩余占比 | 生成中可继续输入排队，`Esc` 立即中断 | 按需读文件（read / grep 工具）；Diff 应用后折叠为单行 | 采用「`CompactAnchorID` 锚点 + 手动压缩 + `EstimateSessionUsage` 用量条」；排队用 `AssistantQueueFSM` 并在未应用 `ChangeSet` 时转 `PausedForReview`（比纯串行更安全）；中断用 `AbortController` |
+| **Cursor Composer** | Context Pill 分层，超限时优先裁剪旧工具输出 | Follow-up Queue 追加排队 | **按需工具 + 已应用 Diff 卡片自动折叠** | 采用 `applied === true -> <details class="asst-change-done">` 单行折叠；工具输出按 `AgentToolBudgetChars` 截断，不让模型全文吞下 |
+| **SillyTavern** | 高级滑块（Context Window / Reserve / Smart Context） | 单轮阻塞、无队列 | 单图 Vision | 借鉴滑块但**折叠进「高级 Agent 配置」**；压缩阈值/队列策略由 `Settings` 持久化 + 服务端钳位，滑不到非法区间 |
+| **本仓库 `plugins/ui-assistant`** | 分桶预算 + DoomLoop 早停 + 截断横幅 | 单轮 + 收件确认幂等 | 投递回执幂等 | 直接复用其分桶与熔断范式，保持仓库「零重型依赖」一致性 |
+
+**通用结论**：凡是「模型自己不知道上下文里有什么 / 不知道还剩多少」的场景，业界统一解法都是**把预算显式化 + 让模型按需取数 + 把已完成信息折叠掉**；而不是加大 prompt 或加长 `max_output_tokens`。
 
 ---
 
@@ -158,26 +174,27 @@ stateDiagram-v2
 
 | 脚本 | 用途 | 标准执行命令 |
 | :--- | :--- | :--- |
-| [`scripts/accept-story-studio-live.mjs`](../../scripts/accept-story-studio-live.mjs) | AI 故事工坊 **21 项**全流程自动化真机验收（`ISO-01~07` + `CRUD-01~06` + 浏览器「删除本章」「回收站」控件与零 `pageerror` + 404 清理） | `node scripts/accept-story-studio-live.mjs --target pfd70`（支持 `--skip-browser` / `--target pfd71`） |
+| [`scripts/accept-story-studio-live.mjs`](../../scripts/accept-story-studio-live.mjs) | AI 故事工坊 **22 项**全流程自动化真机验收（`ISO-01~07` + `CRUD-01~06` + `UAA-01~05` + 三段式分段器/目录抽屉/`⋯` 更多菜单/上下文用量条 `asst-usage-bar` 可见性 + 零 `pageerror` + 404 清理） | `node scripts/accept-story-studio-live.mjs --target pfd70`（支持 `--skip-browser` / `--target pfd71`） |
 | [`scripts/hot-update-plugin.mjs`](../../scripts/hot-update-plugin.mjs) | 插件零容器停机在线热更新（原子替换二进制 + UI + API 重启 + SHA256 校验） | `node scripts/hot-update-plugin.mjs --plugin story-studio --target pfd70` |
 | [`scripts/build-remote-first.mjs`](../../scripts/build-remote-first.mjs) | 远端优先构建节点探测与门禁 | `node scripts/build-remote-first.mjs --check-only` |
-| [`scripts/verify-ui-and-agent-contracts.mjs`](../../scripts/verify-ui-and-agent-contracts.mjs) | 仓库级 UI / Agent / 插件静态契约门禁（含 `STORY-GATE-01~07`） | `node scripts/verify-ui-and-agent-contracts.mjs` |
+| [`scripts/verify-ui-and-agent-contracts.mjs`](../../scripts/verify-ui-and-agent-contracts.mjs) | 仓库级 UI / Agent / 插件静态契约门禁（含 `STORY-GATE-01~10`） | `node scripts/verify-ui-and-agent-contracts.mjs` |
 
-### 3.1 21 项真机验收矩阵（`accept-story-studio-live.mjs`）
+### 3.1 22 项真机验收矩阵（`accept-story-studio-live.mjs`）
 | 分组 | 覆盖项 |
 | :--- | :--- |
 | **健康检查 / 基础流程（ISO-01）** | 插件健康探活与模型列表；新书创建默认零共享关联；总纲生成与审阅采用；自动拆章；章节草稿保存与过期 `revision` 返回 409；段落改写 + 撤销还原；历史版本查询与 Markdown 导出 |
 | **CRUD 闭环（CRUD-01~06）** | `CRUD-01/02`：章节重排 →「删除本章」（`renumber: true` 顺延）→ 一键 `undo` 完整还原；`CRUD-03`：`POST /clone` 复制作品 → `POST /novels/{id}/trash` 软删除（原 GET 404）→ `GET /trash` 可见 → `POST /trash/{id}/restore` 还原可用；`CRUD-04`：角色卡 `archive: true/false` 与 `/clone`（名称含「副本」）；`CRUD-05`：RP 仅剩 1 条候选时 `DELETE .../candidates/0` 返回 409；`CRUD-06`：自定义预设创建/改名/删除 + 内置预设 `DELETE` 返回 409 |
 | **人物联动（ISO-02/03/05/06）** | 固定快照字段隔离（排除 RP 密语）；继承覆盖 + 删除保护 409 + 共享卡变更后旧令牌 409 + 三方冲突检测与解决；作品对话读取覆盖后设定且无密语泄漏；转为独立人物不影响共享卡；世界观固定快照 |
 | **双向取材（ISO-04/07）** | 小说→RP 未来章节防剧透截点、幂等创建、章节重排后 `needs_review: true`；RP→小说 `import_excerpt` 写入 `bible` 且重复幂等键跳过 |
-| **浏览器验收** | Playwright 桌面（1280×850）+ 手机窄屏（390×844）：点击进入临时作品后断言「删除本章」「回收站」按钮均可见、`.book-cast` 容器就绪、正文区无横向溢出、`pageErrors` 必须为空数组 |
+| **浏览器验收** | Playwright 桌面（1280×850）+ 手机窄屏（390×844）：三段式分段器（正文/设定/统一 AI 助手）可达、点击「目录」抽屉后「删除本章」可见、`⋯` 更多菜单内「回收站」可见、统一助手页 `asst-usage-bar` 上下文用量条就绪、`.book-cast` 容器就绪、正文区无横向溢出（`scrollWidth <= clientWidth + 2`）、`pageErrors` 必须为空数组 |
+| **统一助手与 UI 收敛（UAA）** | 三段式分段器切换、目录抽屉内「删除本章」、`⋯` 更多菜单内「回收站」、统一助手页 `asst-usage-bar` 上下文用量条与 `asst-change-done` 折叠条、窄屏无横向溢出——合计 **22 项**真机验收，任一失败即整体退出码非 0 |
 | **清理校验** | `finally` 内逆序 `DELETE` 所有 `track()` 资源（小说/角色/世界观/RP 会话），逐个 `GET` 校验 HTTP 404；仅对 HTTP 500 `upstream returned empty response` 退避重试 1 次 |
 
 ---
 
 ## 4. 典型问题与解法（按共性根因归类）
 
-为避免单点补丁与流水账，将全链路真实踩坑合并为五类共性根因，并全部沉淀为自动化门禁（`STORY-GATE-01~07`）：
+为避免单点补丁与流水账，将全链路真实踩坑合并为七类共性根因（A~G），并全部沉淀为自动化门禁（`STORY-GATE-01~10`）。禁止按“一次 Bug 一条补丁”记账——每条根因都必须给出可复用的架构解法与门禁：
 
 ### 根因 A：契约漂移与 Revision 演进
 - **典型表现**：
@@ -219,7 +236,49 @@ stateDiagram-v2
   - 自定义预设强制 `preset_user_` 前缀命名空间，内置 `builtin: true` 的写/删一律 409；
   - 纳入静态门禁 `STORY-GATE-06`、`STORY-GATE-07` 与真机 `CRUD-01~06`。
 
-### 根因 D：真机/UI 验收对非确定性环境脆弱
+### 根因 D：状态竞态与生命周期失配（派生状态由重绘时机决定）
+- **典型表现**：
+  - **发送按钮被重绘卡死**：`renderFooter()` 在 `busy` 置位后立刻重绘，但异步分支中 `setBusy(false)` 之后又调用 `renderAll()`，导致按钮 DOM 被替换成新节点、旧节点上的 `disabled` 已失效或新节点沿用旧闭包状态，出现「按钮永久禁用」或「生成中仍可点发送」；
+  - **排队发送与 HITL `ChangeSet` 竞态**：队列自动出队下一条时，上一条的 `ChangeSet` 尚未应用，Agent 在“未落盘的旧稿”上继续生成，轻则语义错乱（同一章被改两次），重则 `preview token` 过期直接 409；
+  - **自动压缩误伤未应用提案**：上下文达到阈值时触发压缩，把含待审阅 `ChangeSet` 的轮次摘要成一句话，导致作者在下一条消息里看到的是摘要而非原始提案，审批链路断链；
+  - **跨会话串台**：队列/`AbortController` 未绑定会话 ID，切换会话后旧请求的回包写进了新会话的 `messages` 数组。
+- **根治解法**：
+  - 状态一律**由单一源派生**：`setBusy()` 内部只更新 `state.busy` 并调用一次 `renderFooter()`，禁止在异步回调里散落 `renderXxx()`；重绘后所有事件都通过委托绑定在稳定容器上，避免 DOM 替换丢监听；
+  - 队列引入 **`pausedForReview`** 显式状态：响应落盘后若「存在未应用 `ChangeSet` 且队列非空」，暂停出队并展示横幅「队列已暂停等待审阅变更（剩余 N 条）」+「继续发送 / 清空队列」，待应用或跳过再恢复；纯问答/只读分析则无缝串行；
+  - 压缩落点必须是**锚点而非删除**：`CompactAnchorID` 记录摘要锚点，`activeMessagesAfterAnchor()` 在计算活跃窗口时对「锚点之前且 `hasPendingChange`」的轮次做 **Pinned Protection** 钉选保留；
+  - `AbortController` + `sessionId` 双校验：`stop()` 调用 `abort()`，回包时先比对 `currentSessionId === startedSessionId` 才写入状态；
+  - 纳入门禁 `STORY-GATE-09`（后端锚点/钉选/级联）与 `STORY-GATE-10`（前端 `pausedForReview` / `AbortController`）。
+
+### 根因 E：全局 CSS 污染与窄屏挤压（控件尺寸不守恒）
+- **典型表现**（390×844 手机真机截图）：
+  - 全局 `input { width: 100% }` 把 `input[type="checkbox"]` 撑到占满左侧 60% 宽度，卡片标题被挤折行；
+  - `.asst-badge-done` 缺少 `white-space: nowrap`，被压成竖排三行「已 / 应 / 用」；
+  - 工作台顶部「按钮墙」（新建/生成/重排/回收站…）把首屏正文挤出视口，作者要滚动才能看到字；
+  - 卡片标题直接暴露 `· title`、`· summary` 等英文列名，与创作语境割裂；
+  - 已应用的 `ChangeSet` 仍完整展开红绿 Diff，占掉半屏对话流。
+- **根治解法**：
+  - **控件尺寸守恒**：`.asst-change-head input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 16px; margin: 0; padding: 0; }` 显式压过全局 `100%`；`.asst-badge-done { white-space: nowrap; flex-shrink: 0; }`；标题 `flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;`；
+  - **低频收口**：顶部只留三段式 `.seg-tab` 分段器（正文 / 作品设定 / 统一 AI 助手），章节管理进「目录」抽屉（`<dialog class="book-dialog">`）、回收站/导出/历史进 `⋯` 更多菜单，首屏恒为正文；
+  - **生命周期折叠**：`applied === false` 展开审阅，`applied === true` 渲染 `<details class="asst-change-done">` 单行 `✅ 已应用 · 第1章 摘要`，点击可回看 Diff；
+  - **领域语言本地化**：`FIELD_LABELS` 把 `title/premise/style_guide/bible/outline_md/beat_sheet/summary/content_md/name/description/personality/scenario/global_rules` 映射为中文；
+  - 真机窄屏追加强断言：正文区 `scrollWidth <= clientWidth + 2`、复选框宽 `<= 20px`、已应用徽章高 `<= 26px`；纳入门禁 `STORY-GATE-10`。
+
+### 根因 F：上下文盲视与 Token 浪费（看不到 / 传不动 / 传错了）
+- **典型表现**：
+  - **思维链模型耗尽 `max_output_tokens`**：推理模型把预算全花在思维链上，正文返回空或半截，前端只看到空白气泡；
+  - **全书视角仅传残缺摘要误判正文丢失**：把「目录 + 若干摘要」当全书塞进提示词，模型据此断言“第 3 章正文缺失”，进而凭空续写覆盖真稿；
+  - **Base64 塞进会话 JSON 膨胀**：3MB 参考图转 Base64 写进 `state/assistant/*.json`，会话加载卡死、单文件失写；
+  - **multipart 上传被误加 `Content-Type: application/json`**：手写 header 覆盖了浏览器自动生成的 `multipart/form-data; boundary=...`，后端解析不到文件字段，上传静默失败；
+  - **Token 估算失真**：字符数 ÷ 4 对中文低估 2~3 倍，压缩触发时机全错（要么永不触发，要么刚开局就压）。
+- **根治解法**：
+  - **按需取数替代全文注入**：`WorkspaceBackend` 四能力（`workspace_manifest` / `read_chapter` / `grep_novel` / `style_metrics`）+ `POST /mcp` JSON-RPC 2.0 端点，正文由模型按行区间自取，绝不让模型“靠摘要推断正文”；工具步数受 `AgentMaxToolSteps` 熔断、单次返回受 `AgentToolBudgetChars` 截断；
+  - **输出预算分离**：`max_output_tokens` 与上下文窗口解耦，用量条按「系统 / 索引 / 历史 / 附件 / 预留输出」分桶展示，预留输出永不参与压缩计算；
+  - **双语分桶估算**：`EstimateSessionUsage` 中文 ≈ 1.5 char/token、英文 ≈ 4 char/token，图片按 512~1024 token/张估，缺上游 `usage` 时仍能给出可信比例；
+  - **附件独立落盘**：`SaveAssistantUpload` 原子写 `state/assistant/uploads/<id>.bin`（`.tmp` + `os.Rename`），会话 JSON 只留元数据（ID/名称/MIME/大小）；`DeleteAssistantSession` 级联清理被引用附件；前端 Canvas 缩放最长边 ≤ 1280px；上传必须用 `FormData` 且**不手工设置 `Content-Type`**；
+  - **服务端参数钳位**：`Settings.NormalizeAgentSettings()` 统一钳位并回填缺省值（含 `threshold - 0.10 >= target_ratio` 的耦合约束），杜绝前端传参越界；
+  - 纳入门禁 `STORY-GATE-09`（MCP / 越界拦截 / 钳位 / 压缩锚点 / 落盘级联 + Go 单测存在性）。
+
+### 根因 G：真机/UI 验收对非确定性环境脆弱
 - **典型表现**：
   - 页面多区域复用同名按钮（「复制为固定快照」）或 `<details>` 在有章节时默认折叠，导致 Playwright 严格选择器超时；
   - 「删除本章」标题在多个章节段落重复出现，`getByText` 精确选择失效；
