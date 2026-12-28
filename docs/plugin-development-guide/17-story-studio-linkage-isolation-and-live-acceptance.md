@@ -13,8 +13,10 @@
 flowchart LR
     A["1. 边界与模式建模<br/>Local / Pinned / Linked / Override"] --> B["2. 统一状态机与原子存储<br/>Preview -> Token -> Apply + 双文件原子发布"]
     B --> C["3. 全实体生命周期与回收站<br/>Active / Archived / Trashed / Purged"]
-    C --> D["4. 远端优先构建与真机验收<br/>pfd71 构建 -> pfd70 热更 -> 21 项真机验收 + 404 清理"]
+    C --> D["4. 远端优先构建与真机验收<br/>pfd71 构建 -> pfd70 热更 -> 22 项真机验收 + 404 清理"]
 ```
+
+> **能力边界说明**：本册同时覆盖 story-studio 的「工具与 Agent 运行时」（1.8~1.9：`WorkspaceBackend` + MCP、上下文压缩、多模态附件、排队发送）与「第一性原理 UI 收敛」（1.10：正文直达 / 低频收口 / 生命周期折叠 / 控件尺寸守恒）。两条线共享同一根因族（状态竞态、全局 CSS 污染、上下文盲视），因此统一在本册归档与门禁化。
 
 ### 1.1 人物与世界观四态模型（隔离与联动并存）
 | 模式 | 存储语义 | 共享卡更新影响 | 删除保护 | 典型场景 |
@@ -72,6 +74,61 @@ stateDiagram-v2
 1. **远端优先构建**：使用 `scripts/build-remote-first.mjs --check-only` 选定远端节点（如 `pfd71-container`）执行 `go test ./...` 与静态 ELF 编译，禁止静默回退本地构建。
 2. **零容器停机热更**：通过 `scripts/hot-update-plugin.mjs` 对目标节点（`pfd70`）执行原子 Inode 替换（防 `ETXTBSY`）+ REST API 平滑重启，核对 `/proc/<pid>/exe` SHA256 与构建产物一致。
 3. **21 项全流程真机验收**：运行 `scripts/accept-story-studio-live.mjs`，使用带时间戳的临时数据跑通真实模型与 Playwright 桌面/手机窄屏检查，结束时逆序 `DELETE` 并逐一校验 HTTP 404，确认零污染。
+
+### 1.8 统一 AI 助手与工作区 + MCP 双轨工具架构
+
+统一 AI 助手不再把小说数据塞进 prompt，而是「**Agent 按需调工具取数**」；同时让同一套工具既被内置 Agent 调用、又对外暴露标准 MCP，避免维护两份取数逻辑：
+
+```mermaid
+flowchart LR
+    AG["内置 ReAct Agent<br/>受 AgentMaxToolSteps 熔断"] --> TP["ToolProvider 契约<br/>ListTools / CallTool"]
+    EXT["外部 MCP 客户端<br/>POST /mcp (JSON-RPC 2.0)"] --> MCPH["handleMCP<br/>initialize / tools/list / tools/call"]
+    MCPH --> TP
+    TP --> WB["WorkspaceBackend 抽象<br/>Manifest / ReadChapter / GrepNovel / StyleMetrics"]
+    WB --> SW["StoreWorkspace<br/>原子 JSON 存储实现"]
+    WB -. "未来可扩展" .-> LD["LocalDirWorkspace<br/>纯目录工作区"]
+    TP --> CS["ChangeSet 提案<br/>old_text + value 局部补丁"]
+```
+
+落地要点：
+- **`WorkspaceBackend` 抽象 + `ToolProvider` 统一契约**（`internal/service/tools.go`）：`WorkspaceBackend` 只声明 4 个能力（`Manifest` / `ReadChapter` / `GrepNovel` / `StyleMetrics`），`StoreWorkspace` 用 story-studio 的原子 JSON 存储实现。取数只回传**目录 + 摘要**，正文由 `read_chapter` 按行区间（`start_line`/`end_line`）分页读取，`grep_novel` 定位命中片段（`max_hits` 上限），`style_metrics` 输出字数/段落/对白占比等可量化指标——彻底取代「全书正文一把塞进上下文」。
+- **标准 JSON-RPC 2.0 `/mcp` 端点**（`internal/server/mcp.go`）：`POST /mcp` 支持 `initialize`（`protocolVersion: 2024-11-05`）、`tools/list`、`tools/call`；解析失败 `-32700`、参数非法 `-32602`、方法未知 `-32601`；工具自身错误以 `result.isError: true` 返回（而非 HTTP 500），符合 MCP 客户端的错误语义。
+- **路径越界拦截（PolicyGuard）**：`CallTool` 在分派前扫描**所有**字符串参数，命中 `..` 立即返回 `forbidden: 检测到非法路径越界参数`，与 `validateID` 一起构成参数白名单，杜绝通过 `novel_id`/`chapter` 读取工作区外文件。
+- **ReAct 预算熔断**：工具步数由 `Settings.AgentMaxToolSteps` 控制（默认 6、服务端钳位 1~12），单次工具返回字数受 `AgentToolBudgetChars`（默认 2400）截断；超出即停止工具循环并要求模型用已有证据作答，避免无限自问自答烧 Token。
+- **局部补丁接入 `ChangeSet`**：Agent 的每次写操作不直接落盘，而是产出 `old_text + value` 的局部补丁提案，交由作者在卡片上勾选「应用」，写盘仍走 `preview -> token -> apply -> undo` 历史链（见 1.4）。这样 AI 生成与人工审阅是**同一份提案模型**，可撤销、可折叠、可回看。
+
+### 1.9 Agent 参数与上下文管理闭环（非破坏性压缩 + 多模态 + 排队发送）
+
+这一组能力全部围绕同一条原则：**上下文是稀缺预算，必须可观测、可回收、不可丢失**。
+
+| 能力 | 落点 | 关键设计 |
+| :--- | :--- | :--- |
+| **参数钳位** | `model.go` → `NormalizeAgentSettings()` | 服务端钳位并回填缺省值：`context_window >= 4096`、`AgentCompactThreshold ∈ [0.50, 0.95]`、`AgentCompactTargetRatio ∈ [0.15, 0.60]` 且强制 `<= threshold - 0.10`（防「目标比例高于触发阈值」导致压缩后仍超标）、`AgentKeepRecentTurns ∈ [2, 12]`、`AgentMaxToolSteps ∈ [1, 12]`、`AgentToolBudgetChars ∈ [800, 8000]`、`AgentMaxUploadMB <= 25` |
+| **双语分桶估算** | `service/assistant_context.go` → `EstimateSessionUsage` | 中文按 ~1.5 char/token、英文按 ~4 char/token 分桶估算（纯字符除以 4 会让中文低估 2~3 倍），并按「系统提示 / 小说索引 / 历史对话 / 附件 / 预留输出」分桶返回前端，供用量条与诊断抽屉展示 |
+| **非破坏性压缩** | `CompactAssistantSession` + `CompactAnchorID` | 压缩**只写锚点不删消息**：把锚点前的轮次压成结构化摘要（核心决策 / 已确认设定 / 待办伏笔）作为系统摘要消息，`sess.CompactAnchorID` 指向该锚点，原始消息全部保留可回看/可回溯 |
+| **Pinned Protection** | `activeMessagesAfterAnchor` + `hasPendingChange` | 计算活跃消息时：锚点之后的消息全保留，**锚点之前若存在未应用 `ChangeSet`（`hasPendingChange`）所在轮次一律钉选保留**。杜绝「自动压缩把待审阅提案摘要掉 → 审批失效或模型基于摘要重改」 |
+| **多模态附件独立落盘** | `store/assistant.go` → `SaveAssistantUpload` / `DeleteAssistantSession` | 附件二进制写 `state/assistant/uploads/<id>.bin`（`WriteFile(.tmp)` + `os.Rename` 原子发布），元数据旁路 `<id>.json`；会话 JSON 只存轻量元数据（ID/名称/MIME/大小），彻底避免 Base64 撑爆 `state/assistant/*.json`；删除会话时级联清理该会话引用到的全部 `uploads/<id>.bin|json`。前端 Canvas 缩放最长边 ≤ 1280px 后再上传，且上传走 `FormData`（禁设 `Content-Type: application/json`，否则会覆盖 multipart boundary） |
+| **排队发送状态机** | 前端 `pausedForReview` + `AbortController` | 生成期间允许继续输入并入队；若上一条响应产出**未应用 `ChangeSet`** 且队列非空，立即进入 `PausedForReview`（横幅提示「队列已暂停等待审阅变更（剩余 N 条）」+「继续发送」/「清空队列」），防止基于旧稿连环误改引发 `revision` 409 或语义错乱；「停止生成」用 `AbortController.abort()` 掐断 SSE 并保留已生成片段。该暂停策略由 `agent_queue_pause_on_changeset` 开关控制（默认开启） |
+
+### 1.10 第一性原理 UI/UX 收敛（正文直达 + 低频收口 + 控件尺寸守恒）
+
+真机 390×844 截图暴露的问题不是“样式不好看”，而是**视觉层级与控件固有尺寸被破坏**。收敛策略如下：
+
+```mermaid
+stateDiagram-v2
+    [*] --> PendingExpanded : 助手产出变更提案（默认展开审阅 Diff）
+    PendingExpanded --> Applying : 勾选并点击「应用选中修改」
+    Applying --> AppliedCollapsed : 落盘成功 -> 自动折叠为单行 ✅
+    AppliedCollapsed --> AppliedExpanded : 点击展开回看原值/新值 Diff
+    AppliedExpanded --> AppliedCollapsed : 再次点击收起
+```
+
+1. **正文直达（三段式分段器）**：作品页顶部只留「📖 正文 / ⚙️ 作品设定 / ✨ 统一 AI 助手」三段式 `.seg-tab` 分段器，把「人物与世界观」「设定素材」「预设」等低频面板收进「作品设定」段，**首屏永远是正文**。
+2. **低频收口**：章节列表、删除/重排等管理动作收进「目录」抽屉（`<dialog class="book-dialog">`）；「回收站」「导出」「历史版本」等低频动作收进 `⋯` 更多菜单；两个入口都带「关闭」。这样既保住“按钮可见性可被真机断言”，又不让按钮墙挤掉正文。
+3. **ChangeSet 卡片生命周期折叠（`CardDensityPolicy`）**：`applied === false` 渲染固定 `16×16px` 勾选框 + 中文标签 + 影响提示 + 原值/新值 Diff；`applied === true` 渲染原生 `<details class="asst-change-done">`，默认单行 `✅ 已应用 · 第1章 摘要`，点击可展开回看 Diff——**已完成信息降噪，待审阅信息保密度**。
+4. **控件尺寸守恒**：`.asst-change-head input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 16px; margin: 0; padding: 0; }` 显式锁定复选框；`.asst-badge-done { white-space: nowrap; flex-shrink: 0; }` 保证徽章单行；标题 `.asst-change-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }` 允许省略而不折行。
+5. **字段本地化（`FieldLabelMapper`）**：`FIELD_LABELS` 把 `title/premise/style_guide/bible/outline_md/beat_sheet/summary/content_md/name/description/personality/scenario/global_rules` 映射为中文，卡片标题不再裸露英文列名。
+6. **上下文用量条**：`.asst-usage-bar` 常驻助手页顶部，展示 `14.2k / 128k · 11%` 与分桶占比，超阈值时给出压缩建议；窄屏下 `flex-wrap` 不横向溢出（真机以 `scrollWidth <= clientWidth + 2` 断言）。
 
 ---
 
