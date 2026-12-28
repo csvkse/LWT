@@ -69,7 +69,7 @@ async function runPlayerUi(videoPath, password, base) {
     if (!login.ok()) throw new Error('UI login failed: ' + login.status());
     await context.addInitScript(() => {
       localStorage.setItem('lwt.video.transcodePrefs', JSON.stringify({
-        allowTranscode: true, allowRemux: true, profile: 'hd', containerFormat: 'fmp4',
+        allowTranscode: true, allowRemux: true, profile: 'hd', containerFormat: process.env.LWT_CONTAINER || 'fmp4',
         segmentStrategy: 'balanced', bitrateTier: 'balanced', resolutionCap: '1080p',
       }));
     });
@@ -168,7 +168,7 @@ async function main() {
     resolutionCap: '1080p',
     bitrateTier: 'balanced',
     videoCodec: 'h264',
-    container: 'fmp4',
+    container: process.env.LWT_CONTAINER || 'fmp4',
     segmentStrategy: 'balanced',
     trace: '1',
   });

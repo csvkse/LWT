@@ -116,7 +116,7 @@ def main() -> int:
     print("Shared rejection cases passed")
     active_sid = ""
 
-    def run_round(round_no: int, start_sec: float):
+    def run_round(round_no: int, start_sec: float, container: str = "fmp4"):
         nonlocal active_sid
         qs_dict = {
             "path": video_path,
@@ -128,7 +128,7 @@ def main() -> int:
             "resolutionCap": "1080p",
             "bitrateTier": "balanced",
             "videoCodec": "h264",
-            "container": "fmp4",
+            "container": container,
             "segmentStrategy": "balanced",
             "trace": "1",
         }
@@ -173,19 +173,29 @@ def main() -> int:
             with urllib.request.build_opener(NoRedirect()).open(url, timeout=10) as response:
                 return response.read()
 
-        init = re.search(r'^#EXT-X-MAP:URI="([^"]+)"', m3u8, re.M)
-        assert init, "Missing initialization map"
         segs = [line.strip() for line in m3u8.splitlines() if line.strip() and not line.startswith("#")]
         assert len(segs) >= 1, "Playlist contains no media segments"
 
-        init_bytes = fetch_segment(init.group(1))
-        seg0_bytes = fetch_segment(segs[0])
-        print(f"[R{round_no} 3/4] 2-Hop Direct Fetch: m3u8={m3u8_ms} ms, init={len(init_bytes)} B, seg0={len(seg0_bytes)} B")
-        assert len(init_bytes) > 100 and len(seg0_bytes) > 8192, "Init or first segment unexpectedly small"
+        if container == "mpegts":
+            assert "#EXT-X-MAP" not in m3u8, "MPEG-TS playlist must not contain EXT-X-MAP"
+            assert ".ts" in segs[0], f"Expected .ts segment for mpegts, got {segs[0]}"
+            seg0_bytes = fetch_segment(segs[0])
+            print(f"[R{round_no} 3/4] 2-Hop Direct Fetch (mpegts): m3u8={m3u8_ms} ms, seg0={len(seg0_bytes)} B")
+            assert len(seg0_bytes) > 8192 and len(seg0_bytes) % 188 == 0 and seg0_bytes[0] == 0x47, "Invalid MPEG-TS segment"
+            probe_suffix = ".ts"
+            probe_payload = seg0_bytes
+        else:
+            init = re.search(r'^#EXT-X-MAP:URI="([^"]+)"', m3u8, re.M)
+            assert init, "Missing initialization map"
+            init_bytes = fetch_segment(init.group(1))
+            seg0_bytes = fetch_segment(segs[0])
+            print(f"[R{round_no} 3/4] 2-Hop Direct Fetch (fmp4): m3u8={m3u8_ms} ms, init={len(init_bytes)} B, seg0={len(seg0_bytes)} B")
+            assert len(init_bytes) > 100 and len(seg0_bytes) > 8192, "Init or first segment unexpectedly small"
+            probe_suffix = ".mp4"
+            probe_payload = init_bytes + seg0_bytes
 
-        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=True) as tf:
-            tf.write(init_bytes)
-            tf.write(seg0_bytes)
+        with tempfile.NamedTemporaryFile(suffix=probe_suffix, delete=True) as tf:
+            tf.write(probe_payload)
             tf.flush()
             probe_out = subprocess.check_output(
                 [
@@ -206,16 +216,19 @@ def main() -> int:
         assert int(st.get("width") or 0) > 0 and int(st.get("height") or 0) > 0, "Invalid decoded resolution (0x0)"
         assert frames > 0, "Zero frames decoded"
 
+    container_mode = os.environ.get("LWT_CONTAINER", "fmp4").strip().lower()
+    containers = ["fmp4", "mpegts"] if container_mode == "both" else [container_mode]
     rounds = int(os.environ.get("LWT_ROUNDS", "2"))
     if not 2 <= rounds <= 100:
         raise ValueError("LWT_ROUNDS must be 2..100")
     for number in range(1, rounds + 1):
         start = (0, 5, 37.5, 120)[(number - 1) % 4]
+        container = containers[(number - 1) % len(containers)]
         if worker_status("/health")["activeSessions"]:
             raise RuntimeError("S8 is busy, refusing to displace another session")
         active_sid = ""
         try:
-            run_round(number, start)
+            run_round(number, start, container)
         finally:
             if active_sid:
                 lwt_get("/api/Files/Hls/Session?session=" + urllib.parse.quote(active_sid), "DELETE")
