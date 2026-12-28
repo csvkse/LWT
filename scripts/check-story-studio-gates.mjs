@@ -6,14 +6,18 @@
  * Usage: node scripts/check-story-studio-gates.mjs
  */
 import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { execSync } from 'node:child_process';
 
 const root = 'plugins/story-studio';
 const failures = [];
+let totalChecks = 0;
 
-function check(id, name, fn) {
+async function check(id, name, fn) {
+  totalChecks++;
   try {
-    const detail = fn();
+    const detail = await fn();
     console.log(`[PASS] ${id} ${name}: ${detail || 'OK'}`);
   } catch (err) {
     failures.push({ id, name, error: err.message });
@@ -73,11 +77,62 @@ check('SS-GATE-05', '流式生成触摸接管滚动门禁', () => {
   return 'attachSmartScroll + touchstart + scroll preservation ok';
 });
 
-// SS-GATE-06: Go vet & unit tests (SSRF, Lorebook, SSE, Card V2 PNG, Summary)
-check('SS-GATE-06', 'Go 静态检查与单元测试', () => {
+// SS-GATE-06: Go vet & unit tests (SSRF, Lorebook, SSE, Card V2 PNG, Summary, Stream Filter)
+await check('SS-GATE-06', 'Go 静态检查与单元测试', () => {
   execSync('go vet ./... && go test ./...', { cwd: root, stdio: 'pipe' });
   return 'go vet & go test PASS';
 });
 
-console.log(`\n=== story-studio 回归门禁汇总: ${6 - failures.length}/6 PASS ===`);
+// SS-GATE-07: SSE contract consistency & streaming JSON answer filter (RC-5)
+await check('SS-GATE-07', 'SSE 契约一致性与流式 JSON 协议过滤门禁', () => {
+  const apiJs = fs.readFileSync(`${root}/ui/api.js`, 'utf8');
+  const asstJs = fs.readFileSync(`${root}/ui/assistant.js`, 'utf8');
+  const svcAsst = fs.readFileSync(`${root}/internal/service/assistant.go`, 'utf8');
+  const srvAsst = fs.readFileSync(`${root}/internal/server/assistant.go`, 'utf8');
+  assert(apiJs.includes("currentEvent === 'status' && onStatus"), 'api.js must support SSE status event');
+  assert(!/onDelta:\s*\(\s*data\s*\)\s*=>\s*\{\s*if\s*\(\s*data\?\.text\s*\)/.test(asstJs), 'assistant.js must not treat string onDelta chunk as object-only data?.text');
+  assert(svcAsst.includes('newAnswerStreamFilter'), 'service/assistant.go must filter raw JSON stream via newAnswerStreamFilter');
+  assert(srvAsst.includes('"status"'), 'server/assistant.go must emit SSE status events');
+  return 'onDelta string contract + answerStreamFilter + SSE status event ok';
+});
+
+// SS-GATE-08: Assistant SmartScrollFSM & mobile scroll takeover gate (RC-6)
+await check('SS-GATE-08', 'AI 助手流式滚动状态机与移动端防抢占门禁', () => {
+  const scrollJs = fs.readFileSync(`${root}/ui/smart-scroll.js`, 'utf8');
+  const asstJs = fs.readFileSync(`${root}/ui/assistant.js`, 'utf8');
+  const css = fs.readFileSync(`${root}/ui/styles.css`, 'utf8');
+  for (const st of ['FOLLOWING', 'PROGRAMMATIC_SCROLL', 'USER_TOUCHING', 'USER_DETACHED']) {
+    assert(scrollJs.includes(st), `smart-scroll.js missing FSM state ${st}`);
+  }
+  assert(asstJs.includes('new SmartScrollFSM(') && asstJs.includes('activeScrollFSM?.follow()'), 'assistant.js must use SmartScrollFSM.follow()');
+  assert(!/liveThread\.scrollTop\s*=\s*liveThread\.scrollHeight/.test(asstJs), 'assistant.js must not force-overwrite liveThread.scrollTop during streaming');
+  assert(css.includes('overscroll-behavior: contain') && css.includes('touch-action: pan-y'), 'styles.css missing mobile scroll containment rules');
+  return '4-state SmartScrollFSM + no unconditional scrollTop + mobile CSS ok';
+});
+
+// SS-GATE-09: Strategy Markdown renderer behavior & XSS gate (RC-7)
+await check('SS-GATE-09', '安全 Markdown 策略渲染与 XSS 行为门禁', async () => {
+  const modUrl = pathToFileURL(path.resolve(`${root}/ui/markdown-renderer.js`)).href;
+  const { defaultMarkdownRenderer } = await import(modUrl);
+  const quoteHtml = defaultMarkdownRenderer.render('> 第一行\n>\n> 第二行');
+  assert(quoteHtml.includes('<blockquote class="md-quote">') && !quoteHtml.includes('&gt;'), `blockquote failed: ${quoteHtml}`);
+  const xssHtml = defaultMarkdownRenderer.render('<img src=x onerror=alert(1)> [x](javascript:alert(1))');
+  assert(!xssHtml.includes('<img') && !xssHtml.includes('javascript:'), `XSS sanitization failed: ${xssHtml}`);
+  const streamHtml = defaultMarkdownRenderer.renderStreaming('```go\nfmt.Println("hi")');
+  assert(streamHtml.includes('<pre class="md-pre" data-lang="go"><code>'), `streaming unclosed fence failed: ${streamHtml}`);
+  return 'blockquote + streaming fence + XSS sanitization PASS';
+});
+
+// SS-GATE-10: Prompt preset end-to-end wiring & protocol protection gate (RC-8)
+await check('SS-GATE-10', '提示词预设前后端闭环与核心协议保护门禁', () => {
+  const storeAsst = fs.readFileSync(`${root}/internal/store/assistant.go`, 'utf8');
+  const svcAsst = fs.readFileSync(`${root}/internal/service/assistant.go`, 'utf8');
+  const asstJs = fs.readFileSync(`${root}/ui/assistant.js`, 'utf8');
+  assert(storeAsst.includes('PresetID') && storeAsst.includes('preset_id'), 'store/assistant.go missing PresetID');
+  assert(svcAsst.includes('completeWithPreset') && svcAsst.includes('严禁破坏上述 JSON 输出格式'), 'service/assistant.go missing preset injection or JSON protocol guard');
+  assert(asstJs.includes('PresetApiAdapter') && asstJs.includes('openPromptManagerModal'), 'assistant.js missing prompt preset picker/manager');
+  return 'PresetID persistence + protocol-safe injection + UI picker/manager ok';
+});
+
+console.log(`\n=== story-studio 回归门禁汇总: ${totalChecks - failures.length}/${totalChecks} PASS ===`);
 if (failures.length > 0) process.exit(1);
