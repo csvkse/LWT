@@ -576,17 +576,25 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
             }
             using var doc = JsonDocument.Parse(text);
             var root = doc.RootElement;
-            var ffmpegVer = root.TryGetProperty("ffmpeg", out var ff) && ff.TryGetProperty("version", out var fv) ? (fv.GetString() ?? "") : "";
-            var mcAvail = root.TryGetProperty("mediaCodec", out var mc) && mc.TryGetProperty("available", out var ma) && ma.ValueKind == JsonValueKind.True;
-            var mcHevc = root.TryGetProperty("mediaCodec", out var mc2) && mc2.TryGetProperty("encoders", out var mce) && mce.TryGetProperty("hevc", out var mch) ? (mch.GetString() ?? "") : "";
-            var hwBackend = root.TryGetProperty("hardware", out var hw) && hw.TryGetProperty("backend", out var hb) ? (hb.GetString() ?? "none") : (mcAvail ? "mediacodec" : "none");
-            var hwEncoder = root.TryGetProperty("hardware", out var hw2) && hw2.TryGetProperty("encoder", out var he) ? (he.GetString() ?? "") : (mcAvail ? "h264_mediacodec" : "");
+            var ffmpegVer = root.TryGetProperty("ffmpeg", out var ff) && ff.ValueKind == JsonValueKind.Object && ff.TryGetProperty("version", out var fv) ? (fv.GetString() ?? "") : "";
+            var mcAvail = root.TryGetProperty("mediaCodec", out var mc) && mc.ValueKind == JsonValueKind.Object && mc.TryGetProperty("available", out var ma) && ma.ValueKind == JsonValueKind.True;
+            var mcHevc = root.TryGetProperty("mediaCodec", out var mc2) && mc2.ValueKind == JsonValueKind.Object && mc2.TryGetProperty("encoders", out var mce) && mce.ValueKind == JsonValueKind.Object && mce.TryGetProperty("hevc", out var mch) ? (mch.GetString() ?? "") : "";
+            var hwBackend = root.TryGetProperty("hardware", out var hw) && hw.ValueKind == JsonValueKind.Object && hw.TryGetProperty("backend", out var hb) ? (hb.GetString() ?? "none") : (mcAvail ? "mediacodec" : "none");
+            var hwEncoder = root.TryGetProperty("hardware", out var hw2) && hw2.ValueKind == JsonValueKind.Object && hw2.TryGetProperty("encoder", out var he) ? (he.GetString() ?? "") : (mcAvail ? "h264_mediacodec" : "");
             var capHash = root.TryGetProperty("capabilityHash", out var ch) && ch.ValueKind == JsonValueKind.String ? (ch.GetString() ?? "") : "";
             var hevcSwAvail = false;
-            if (root.TryGetProperty("encoders", out var encs) && encs.TryGetProperty("hevc", out var hevcArr) && hevcArr.ValueKind == JsonValueKind.Array)
+            if (root.TryGetProperty("encoders", out var encs))
             {
-                foreach (var item in hevcArr.EnumerateArray())
-                    if (string.Equals(item.GetString(), "libx265", StringComparison.OrdinalIgnoreCase)) { hevcSwAvail = true; break; }
+                if (encs.ValueKind == JsonValueKind.Object && encs.TryGetProperty("hevc", out var hevcArr) && hevcArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in hevcArr.EnumerateArray())
+                        if (string.Equals(item.GetString(), "libx265", StringComparison.OrdinalIgnoreCase)) { hevcSwAvail = true; break; }
+                }
+                else if (encs.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in encs.EnumerateArray())
+                        if (string.Equals(item.GetString(), "libx265", StringComparison.OrdinalIgnoreCase)) { hevcSwAvail = true; break; }
+                }
             }
             var hwDecs = new System.Text.Json.Nodes.JsonArray();
             if (root.TryGetProperty("decoders", out var decArr) && decArr.ValueKind == JsonValueKind.Array)
@@ -594,10 +602,10 @@ public sealed class VideoHlsStreamService : IRemoteTranscodeSourceProvider, IDis
                 foreach (var item in decArr.EnumerateArray())
                     if (item.ValueKind == JsonValueKind.String) hwDecs.Add(System.Text.Json.Nodes.JsonValue.Create(item.GetString()));
             }
-            var hdrTonemap = root.TryGetProperty("filterSupport", out var fs)
+            var hdrTonemap = root.TryGetProperty("filterSupport", out var fs) && fs.ValueKind == JsonValueKind.Object
                 && fs.TryGetProperty("zscale", out var zs) && zs.ValueKind == JsonValueKind.True
                 && fs.TryGetProperty("tonemap", out var tm) && tm.ValueKind == JsonValueKind.True;
-            var directOk = root.TryGetProperty("directPlayback", out var dp) && dp.TryGetProperty("supported", out var dps) && dps.ValueKind == JsonValueKind.True;
+            var directOk = root.TryGetProperty("directPlayback", out var dp) && dp.ValueKind == JsonValueKind.Object && dp.TryGetProperty("supported", out var dps) && dps.ValueKind == JsonValueKind.True;
             var result = new System.Text.Json.Nodes.JsonObject
             {
                 ["ok"] = true,
