@@ -27,6 +27,7 @@ type Account struct {
 	SnapshotVersion int               `json:"snapshotVersion"`
 	CapturedFrom    string            `json:"capturedFrom,omitempty"`
 	HasSnapshot     bool              `json:"hasSnapshot"`
+	EmailHash       string            `json:"emailHash,omitempty"`
 	Applied         map[string]string `json:"applied,omitempty"`
 }
 

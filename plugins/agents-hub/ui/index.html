@@ -2294,6 +2294,7 @@ function fmtLocalTime(v) {
 
 const ACCOUNT_STATE_META = {
   valid:         { label: '有效', cls: 'ok' },
+  refreshable:   { label: '可自动续期', cls: 'ok' },
   expiring_soon: { label: '即将过期', cls: 'warn' },
   expired:       { label: '已过期', cls: 'err' },
   revoked:       { label: '已失效/被撤销', cls: 'err' },
@@ -2332,9 +2333,9 @@ function renderHomeStatusChips(homeStatuses) {
     const roleLabel = HOME_ROLE_LABELS[h.role] || h.role || 'HOME';
     let cls = '';
     let stateLabel = '缺失';
-    if (h.state === 'valid' || h.mode === 'oauth') {
+    if (h.state === 'valid' || h.state === 'refreshable' || h.mode === 'oauth') {
       cls = h.syncedWithActive === false ? 'warn' : 'ok';
-      stateLabel = h.syncedWithActive === false ? '未同步' : (h.state === 'expired' ? '已过期' : 'OAuth');
+      stateLabel = h.syncedWithActive === false ? '未同步' : (h.state === 'expired' ? '已过期' : (h.state === 'refreshable' ? '可续期' : 'OAuth'));
       if (h.state === 'expired') cls = 'err';
       else if (h.state === 'expiring_soon') { cls = 'warn'; stateLabel = '快过期'; }
     } else if (h.mode === 'api-key') {

@@ -222,8 +222,99 @@ const routes = {
   'GET /daemon/status': (_req, res) => {
     const report = supervisor.probeDaemonStatus();
     json(res, report.ok ? 200 : 502, { ...report, supervisor: supervisor.describe() });
+  },
+
+  'POST /api/v1/recycle-agent': async (req, res) => {
+    const body = await readBody(req, MAX_BODY_BYTES);
+    const agent = String((body && body.agent) || '').trim().toLowerCase();
+    const supported = new Set(['agy', 'codex', 'claude', 'cmdc']);
+    if (!supported.has(agent)) {
+      return json(res, 400, { ok: false, error: 'unsupported agent; expected agy, codex, claude, or cmdc' });
+    }
+    const result = recyclePaseoAgentProcesses(agent);
+    json(res, 200, { ok: true, agent, ...result });
   }
 };
+
+/**
+ * Find and gracefully terminate (SIGTERM) resident agent subprocesses spawned
+ * under the Paseo daemon tree so subsequent turns reload freshly switched
+ * subscription credentials instead of reusing stale in-memory OAuth tokens.
+ */
+function recyclePaseoAgentProcesses(agent) {
+  const fs = require('fs');
+  const procs = new Map();
+  let entries = [];
+  try {
+    entries = fs.readdirSync('/proc');
+  } catch {
+    return { recycledPids: [], count: 0 };
+  }
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const rparen = stat.lastIndexOf(')');
+      if (rparen === -1) continue;
+      const fields = stat.slice(rparen + 2).split(' ');
+      const ppid = Number(fields[1]);
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+/g, ' ').trim();
+      procs.set(pid, { pid, ppid, cmdline });
+    } catch { /* process exited */ }
+  }
+
+  // Collect Paseo root PIDs (bridge itself + any Paseo daemon/server process).
+  const paseoRoots = new Set([process.pid]);
+  for (const p of procs.values()) {
+    if (p.cmdline.includes('@getpaseo/') || p.cmdline.includes('paseo daemon run')) {
+      paseoRoots.add(p.pid);
+    }
+  }
+  // BFS descendants of Paseo roots.
+  const inPaseoTree = new Set(paseoRoots);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const p of procs.values()) {
+      if (!inPaseoTree.has(p.pid) && inPaseoTree.has(p.ppid)) {
+        inPaseoTree.add(p.pid);
+        grew = true;
+      }
+    }
+  }
+
+  const matchesAgent = (cmd) => {
+    if (!cmd) return false;
+    switch (agent) {
+      case 'agy':
+        return /(?:^|\/)agy\s+acp\b/.test(cmd);
+      case 'codex':
+        return /(?:^|\/)codex\s+app-server\b/.test(cmd);
+      case 'claude':
+        return /(?:^|\/)claude(?:\s|$)/.test(cmd) && !cmd.includes('claude-code-router');
+      case 'cmdc':
+        return /(?:^|\/)cmdc(?:\s|$)/.test(cmd);
+      default:
+        return false;
+    }
+  };
+
+  const recycledPids = [];
+  for (const pid of inPaseoTree) {
+    if (paseoRoots.has(pid)) continue;
+    const p = procs.get(pid);
+    if (!p || !matchesAgent(p.cmdline)) continue;
+    try {
+      process.kill(pid, 'SIGTERM');
+      recycledPids.push(pid);
+    } catch { /* already exited */ }
+  }
+  if (recycledPids.length > 0) {
+    console.log(`[paseo-bridge] recycled ${recycledPids.length} resident ${agent} process(es) after account switch: ${recycledPids.join(', ')}`);
+  }
+  return { recycledPids, count: recycledPids.length };
+}
 
 function resolveRoute(method, urlPath) {
   if (isWebPath(urlPath)) return webProxy.handle;

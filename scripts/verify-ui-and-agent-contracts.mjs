@@ -1279,6 +1279,134 @@ function verifyStoryStudioLinkageAndIsolationGates() {
   );
 }
 
+function verifyInfraPluginsAntiJitterAndBrokerGates() {
+  console.log('[15] 基础设施插件防抖、受控代理与交互完整性共性门禁');
+  const readRel = (rel) => {
+    const file = path.join(ROOT, rel);
+    if (!fs.existsSync(file)) { fail(rel, '文件不存在'); return ''; }
+    return fs.readFileSync(file, 'utf8');
+  };
+  const infraIds = ['server-probe', 'service-manager', 'k8s-manager'];
+  const { spawnSync } = require('node:child_process');
+
+  // ---------- INFRA-GATE-01: 共享防抖状态机内核 ----------
+  const fsmGo = readRel('plugins/_shared/lwtkit/fsm.go');
+  check(
+    'INFRA-GATE-01: lwtkit/fsm.go 实现 N-of-M 确认 + 迟滞 + 熔断退避',
+    /FailThreshold/.test(fsmGo)
+      && /RecoverThreshold/.test(fsmGo)
+      && /DegradeHighMark/.test(fsmGo)
+      && /DegradeLowMark/.test(fsmGo)
+      && /StateCircuitOpen/.test(fsmGo)
+      && /StateHalfOpen/.test(fsmGo)
+      && /BaseBackoff/.test(fsmGo)
+      && /MaxBackoff/.test(fsmGo),
+    'fsm.go 缺少 N-of-M / Hysteresis / CircuitOpen 退避任一实现（共防抖状态机会退化为单点阈值）',
+  );
+  const fsmTest = spawnSync('go', ['test', '-race', './...'], {
+    cwd: path.join(ROOT, 'plugins', '_shared', 'lwtkit'),
+    encoding: 'utf8',
+    timeout: 180000,
+  });
+  check(
+    'INFRA-GATE-01: lwtkit 共享内核 go test -race 通过',
+    fsmTest.status === 0,
+    (fsmTest.stderr || fsmTest.stdout || 'go test -race ./... 失败').slice(0, 400),
+  );
+
+  // ---------- INFRA-GATE-02: 清单三件套 + 端口唯一 + notify-center 登记 ----------
+  const notifyCenter = JSON.parse(readRel('plugins/notify-center/plugin.json'));
+  const allowedCallers = notifyCenter?.security?.allowedCallers || [];
+  const portOwners = new Map();
+  for (const dir of fs.readdirSync(path.join(ROOT, 'plugins'), { withFileTypes: true })) {
+    if (!dir.isDirectory()) continue;
+    const manifest = path.join(ROOT, 'plugins', dir.name, 'plugin.json');
+    if (!fs.existsSync(manifest)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      const port = parsed?.network?.port;
+      if (port) portOwners.set(port, [...(portOwners.get(port) || []), parsed.id || dir.name]);
+    } catch { /* 非法清单由其它门禁负责 */ }
+  }
+  for (const id of infraIds) {
+    const manifest = JSON.parse(readRel(`plugins/${id}/plugin.json`));
+    const raw = JSON.stringify(manifest);
+    const port = manifest?.network?.port;
+    check(
+      `INFRA-GATE-02: ${id} 声明 manifestVersion:3 + subpath_proxy + platform_session + 端口不冲突 + notify-center 登记`,
+      manifest.manifestVersion === 3
+        && /subpath_proxy/.test(raw)
+        && /platform_session/.test(raw)
+        && typeof port === 'number' && port > 0
+        && (portOwners.get(port) || []).length === 1
+        && allowedCallers.includes(id),
+      `清单缺 manifestVersion:3/subpath_proxy/platform_session，端口 ${port} 冲突(${(portOwners.get(port) || []).join('+')})，或未登记在 notify-center security.allowedCallers`,
+    );
+  }
+
+  // ---------- INFRA-GATE-03: 受控 Broker 最小权限 + 零私钥透传 ----------
+  const privateKeyPattern = /id_rsa|id_ed25519|\.ssh\/|BEGIN [A-Z ]*PRIVATE KEY|IdentityFile|-i\s+\/root\/\.ssh/;
+  for (const id of infraIds) {
+    const goSrc = readRel(`plugins/${id}/cmd/${id}/main.go`);
+    const manifest = JSON.parse(readRel(`plugins/${id}/plugin.json`));
+    const caps = manifest?.security?.hostCapabilities || [];
+    const performsConfirm = /PrepareConfirm|ConsumeConfirm/.test(goSrc);
+    check(
+      `INFRA-GATE-03: ${id} 经 PluginHostBroker 零私钥复用远程主机（最小能力声明）`,
+      /NewLwtBrokerClientFromEnv\(\)/.test(goSrc)
+        && /ListRemoteHosts|ExecRemote/.test(goSrc)
+        && caps.includes('remote-hosts:read')
+        && caps.includes('remote-hosts:exec')
+        && (!performsConfirm || caps.includes('high-risk:confirm'))
+        && !privateKeyPattern.test(goSrc),
+      `未使用 lwtkit Broker / 能力声明不足(需 remote-hosts:read+exec${performsConfirm ? '+high-risk:confirm' : ''}) / 硬编码私钥路径绕过 Broker`,
+    );
+  }
+
+  // ---------- INFRA-GATE-04: 持久化 + 非阻塞 /health + UI 交互完整 ----------
+  for (const id of infraIds) {
+    const goSrc = readRel(`plugins/${id}/cmd/${id}/main.go`);
+    const manifest = JSON.parse(readRel(`plugins/${id}/plugin.json`));
+    const uiHtml = readRel(`plugins/${id}/ui/index.html`);
+    const healthBlock = (goSrc.match(/HandleFunc\("\/health"[\s\S]{0,400}?\n\t\}\)/) || [''])[0];
+    const healthNonBlocking = healthBlock.length > 0
+      && /json\.NewEncoder\(w\)/.test(healthBlock)
+      && !/ExecRemote|ListRemoteHosts|http\.Get|http\.Post|Dial\(/.test(healthBlock);
+    check(
+      `INFRA-GATE-04: ${id} {stateDir} 持久化 + 非阻塞 /health + liveness 指向 /health`,
+      Array.isArray(manifest.arguments)
+        && manifest.arguments.includes('{stateDir}')
+        && /AtomicSaveJSON|LoadJSON/.test(goSrc)
+        && healthNonBlocking
+        && manifest?.probes?.liveness?.path === '/health',
+      '缺 {stateDir} 参数 / 未用 AtomicSaveJSON+LoadJSON 持久化 / /health 内做了远端 I/O（会拖死 liveness）/ liveness 未指向 /health',
+    );
+    check(
+      `INFRA-GATE-04: ${id} UI 无阻塞弹窗 + Toast 反馈 + overflow 安全布局`,
+      !/\b(alert|confirm|prompt)\s*\(/.test(uiHtml)
+        && /toast/i.test(uiHtml)
+        && /box-sizing\s*:\s*border-box/.test(uiHtml)
+        && /flex-wrap\s*:\s*wrap/.test(uiHtml)
+        && /repeat\(\s*auto-fill\s*,\s*minmax\(/.test(uiHtml),
+      'UI 使用 alert/confirm/prompt 阻塞弹窗、缺 Toast 反馈、或缺少 box-sizing/flex-wrap/auto-fill 安全布局（subpath iframe 窄屏会横向溢出）',
+    );
+  }
+
+  // ---------- INFRA-GATE-05: 经验书与索引 ----------
+  const infraGuide = readRel('docs/plugin-development-guide/18-infra-plugins-anti-jitter-and-remote-broker-experience-and-gates.md');
+  const guideReadme = readRel('docs/plugin-development-guide/README.md');
+  check(
+    'INFRA-GATE-05: 第 18 册经验书存在且已在指南 README 登记',
+    /## 一、分析与处理流程/.test(infraGuide)
+      && /## 二、经验技巧/.test(infraGuide)
+      && /## 三、通用脚本与命令范式/.test(infraGuide)
+      && /## 四、典型问题与共性根因解法/.test(infraGuide)
+      && /INFRA-GATE-01/.test(infraGuide)
+      && /18-infra-plugins-anti-jitter-and-remote-broker-experience-and-gates\.md/.test(guideReadme),
+    '经验书缺四大章节 / 未含门禁映射 / README 未登记链接',
+  );
+}
+
 function verifyUiAssistantAndPluginReliabilityGates() {
   console.log('[14] 通用AI助手投递/预算/快照Iframe/移动端与系统清理安全审计共性门禁');
   const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -1357,6 +1485,7 @@ verifyRepoWidePluginGates();
 verifyRemoteHostErrorAndDiagnosticsSemantics();
 verifyStoryStudioLinkageAndIsolationGates();
 verifyUiAssistantAndPluginReliabilityGates();
+verifyInfraPluginsAntiJitterAndBrokerGates();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

@@ -212,6 +212,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /accounts", s.auth(s.handleAccounts))
 	mux.HandleFunc("POST /accounts/probe", s.auth(s.handleAccountProbe))
+	mux.HandleFunc("POST /accounts/{id}/probe", s.auth(s.handleAccountProbeSingle))
 	mux.HandleFunc("POST /accounts/quota", s.auth(s.handleAccountQuota))
 	mux.HandleFunc("PUT /accounts/{id}", s.auth(s.handlePutAccount))
 	mux.HandleFunc("DELETE /accounts/{id}", s.auth(s.handleDeleteAccount))

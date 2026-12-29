@@ -843,9 +843,11 @@ func (s *Server) fetchAgyQuota(ctx context.Context, accountID, activeID string, 
 	}
 	if expiresAt != "" {
 		if exp, err := time.Parse(time.RFC3339, expiresAt); err == nil && now.After(exp) {
-			base.State = quotaStateExpired
-			base.Reason = "本地 OAuth 凭据已过期（未自动刷新）"
-			return base
+			if !credentialHasRefreshToken(provider.AgentAgy, cred.name, cred.data) {
+				base.State = quotaStateExpired
+				base.Reason = "本地 OAuth 凭据已过期且无 refresh_token，请重新登录"
+				return base
+			}
 		}
 	}
 	if accountID != "" && accountID != activeID {

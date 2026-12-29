@@ -54,8 +54,15 @@ func TestDeriveStaticStatusTiers(t *testing.T) {
 		t.Fatalf("expiring soon = %q, want %q", got, accountStateExpiringSoon)
 	}
 
-	// Expired Claude token (Unix ms).
-	expiredClaude := []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":%d}}`,
+	// Expired Claude access token with refreshToken is refreshable.
+	refreshableClaude := []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":%d}}`,
+		now.Add(-5*time.Minute).UnixMilli()))
+	if got := deriveStaticStatus(provider.AgentClaude, ".credentials.json", refreshableClaude, now).State; got != accountStateRefreshable {
+		t.Fatalf("refreshable claude = %q, want %q", got, accountStateRefreshable)
+	}
+
+	// Expired Claude access token without refreshToken is expired.
+	expiredClaude := []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"a","expiresAt":%d}}`,
 		now.Add(-5*time.Minute).UnixMilli()))
 	if got := deriveStaticStatus(provider.AgentClaude, ".credentials.json", expiredClaude, now).State; got != accountStateExpired {
 		t.Fatalf("expired claude = %q, want %q", got, accountStateExpired)

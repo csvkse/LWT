@@ -258,6 +258,9 @@ func TestSyncSkillsHTTPWritesConfirmAndAudit(t *testing.T) {
 		"opencode": filepath.Join(base, "opencode", "skills"),
 		"gemini":   filepath.Join(base, ".gemini", "skills"),
 		"agy":      filepath.Join(base, ".gemini", "skills"),
+		// Override the built-in /root/.aitool/skills default so the test never
+		// writes outside its temp HOME when run as root in a real container.
+		"aitool": filepath.Join(base, "aitool", "skills"),
 	}
 	code, _ = do(t, srv, http.MethodPut, "/config", map[string]any{
 		"targets":     targets,

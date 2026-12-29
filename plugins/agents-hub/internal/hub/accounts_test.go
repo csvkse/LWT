@@ -1212,3 +1212,125 @@ func TestAccountValidationDeleteAndStagingCleanup(t *testing.T) {
 		t.Errorf("invalid-id staging dir removed: %v", err)
 	}
 }
+
+func TestAgyDeriveStaticStatusRefreshable(t *testing.T) {
+	now := time.Now().UTC()
+	expiredAt := now.Add(-2 * time.Hour).Format(time.RFC3339)
+
+	withRefresh := []byte(`{"token":{"access_token":"tok-old","refresh_token":"rt-valid","expiry":"` + expiredAt + `"},"id_token_email":"alice@example.com"}`)
+	st := deriveStaticStatus("agy", agyCredentialFilename, withRefresh, now)
+	if st.State != accountStateRefreshable {
+		t.Fatalf("with refresh_token state = %q, want %q (reason=%s)", st.State, accountStateRefreshable, st.Reason)
+	}
+
+	withoutRefresh := []byte(`{"token":{"access_token":"tok-old","expiry":"` + expiredAt + `"},"id_token_email":"alice@example.com"}`)
+	st2 := deriveStaticStatus("agy", agyCredentialFilename, withoutRefresh, now)
+	if st2.State != accountStateExpired {
+		t.Fatalf("without refresh_token state = %q, want %q (reason=%s)", st2.State, accountStateExpired, st2.Reason)
+	}
+}
+
+func TestAccountSwitchAutoWritebackSameEmailAndBlockDifferentEmail(t *testing.T) {
+	srv, home := newAccountTestServer(t)
+	primaryToken := filepath.Join(home, ".gemini", "antigravity-cli", agyCredentialFilename)
+
+	t1 := time.Now().UTC().Add(1 * time.Hour).Format(time.RFC3339)
+	t2 := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339)
+	aliceOld := `{"token":{"access_token":"alice-v1","refresh_token":"rt-alice","expiry":"` + t1 + `"},"id_token_email":"alice@example.com"}`
+	aliceRefreshed := `{"token":{"access_token":"alice-v2","refresh_token":"rt-alice","expiry":"` + t2 + `"},"id_token_email":"alice@example.com"}`
+	bobCred := `{"token":{"access_token":"bob-v1","refresh_token":"rt-bob","expiry":"` + t1 + `"},"id_token_email":"bob@example.com"}`
+	charlieCred := `{"token":{"access_token":"charlie-v1","refresh_token":"rt-charlie","expiry":"` + t2 + `"},"id_token_email":"charlie@example.com"}`
+
+	writeCredentialFile(t, primaryToken, aliceOld)
+	_, _ = do(t, srv, http.MethodPut, "/accounts/alice", map[string]any{"agent": "agy", "label": "Alice", "confirm": true})
+	if code, body := do(t, srv, http.MethodPost, "/accounts/alice/capture", map[string]any{"confirm": true, "source": "active"}); code != http.StatusOK {
+		t.Fatalf("capture alice = %d: %v", code, body)
+	}
+
+	_, _ = do(t, srv, http.MethodPut, "/accounts/bob", map[string]any{"agent": "agy", "label": "Bob", "confirm": true})
+	_, session := do(t, srv, http.MethodPost, "/accounts/bob/login-session", map[string]any{"confirm": true})
+	stagingDir, _ := session["stagingDir"].(string)
+	writeCredentialFile(t, filepath.Join(stagingDir, ".gemini", "antigravity-cli", agyCredentialFilename), bobCred)
+	if code, body := do(t, srv, http.MethodPost, "/accounts/bob/capture", map[string]any{"confirm": true, "source": "staging"}); code != http.StatusOK {
+		t.Fatalf("capture bob = %d: %v", code, body)
+	}
+
+	// Simulate agy refreshing Alice's token in-place while Alice is active.
+	writeCredentialFile(t, primaryToken, aliceRefreshed)
+
+	// Switching to Bob without force=true should auto-writeback Alice's refreshed token and succeed.
+	code, body, job := mustSwitch(t, srv, "bob", false)
+	if code != http.StatusAccepted || job["state"] != "succeeded" {
+		t.Fatalf("switch to bob after same-email refresh = %d body=%v job=%v", code, body, job)
+	}
+	files, _, err := srv.loadAccountSnapshot("agy", "alice")
+	if err != nil || string(files[agyCredentialFilename]) != aliceRefreshed {
+		t.Fatalf("alice snapshot was not auto-written back: err=%v got=%q", err, string(files[agyCredentialFilename]))
+	}
+
+	// Now simulate an external switch to a completely different email (Charlie) while Bob is active.
+	writeCredentialFile(t, primaryToken, charlieCred)
+	code, body, _ = mustSwitch(t, srv, "alice", false)
+	if code != http.StatusConflict || body["code"] != "ACCOUNT_DRIFT" {
+		t.Fatalf("different-email drift must be blocked, got %d: %v", code, body)
+	}
+	bobFiles, _, err := srv.loadAccountSnapshot("agy", "bob")
+	if err != nil || string(bobFiles[agyCredentialFilename]) != bobCred {
+		t.Fatalf("bob snapshot must not be overwritten by charlie: err=%v got=%q", err, string(bobFiles[agyCredentialFilename]))
+	}
+}
+
+func TestAccountProbeSingleEndpoint(t *testing.T) {
+	srv, _ := newAccountTestServer(t)
+	if code, body := do(t, srv, http.MethodPost, "/accounts/missing-id/probe", map[string]any{}); code != http.StatusNotFound {
+		t.Fatalf("probe missing = %d: %v", code, body)
+	}
+	_, _ = do(t, srv, http.MethodPut, "/accounts/empty-agy", map[string]any{"agent": "agy", "label": "Empty", "confirm": true})
+	if code, body := do(t, srv, http.MethodPost, "/accounts/empty-agy/probe", map[string]any{}); code != http.StatusConflict || body["code"] != "ACCOUNT_SNAPSHOT_MISSING" {
+		t.Fatalf("probe without snapshot = %d: %v", code, body)
+	}
+}
+
+func TestCodexSwitchAutoWritebackSameAccountIDAndBlockDifferentAccountID(t *testing.T) {
+	srv, home := newAccountTestServer(t)
+	primaryAuth := filepath.Join(home, ".codex", "auth.json")
+
+	t1 := time.Now().UTC().Add(-1 * time.Hour).Format(time.RFC3339)
+	t2 := time.Now().UTC().Format(time.RFC3339)
+	acctAOld := `{"auth_mode":"chatgpt","tokens":{"access_token":"a-v1","refresh_token":"rt-a-v1","account_id":"acct-uuid-a"},"last_refresh":"` + t1 + `"}`
+	acctARotated := `{"auth_mode":"chatgpt","tokens":{"access_token":"a-v2","refresh_token":"rt-a-v2","account_id":"acct-uuid-a"},"last_refresh":"` + t2 + `"}`
+	acctB := `{"auth_mode":"chatgpt","tokens":{"access_token":"b-v1","refresh_token":"rt-b-v1","account_id":"acct-uuid-b"},"last_refresh":"` + t1 + `"}`
+	acctC := `{"auth_mode":"chatgpt","tokens":{"access_token":"c-v1","refresh_token":"rt-c-v1","account_id":"acct-uuid-c"},"last_refresh":"` + t2 + `"}`
+
+	writeCredentialFile(t, primaryAuth, acctAOld)
+	_, _ = do(t, srv, http.MethodPut, "/accounts/codex-a", map[string]any{"agent": "codex", "label": "Codex A", "confirm": true})
+	if code, body := do(t, srv, http.MethodPost, "/accounts/codex-a/capture", map[string]any{"confirm": true, "source": "active"}); code != http.StatusOK {
+		t.Fatalf("capture codex-a = %d: %v", code, body)
+	}
+
+	_, _ = do(t, srv, http.MethodPut, "/accounts/codex-b", map[string]any{"agent": "codex", "label": "Codex B", "confirm": true})
+	_, session := do(t, srv, http.MethodPost, "/accounts/codex-b/login-session", map[string]any{"confirm": true})
+	stagingDir, _ := session["stagingDir"].(string)
+	writeCredentialFile(t, filepath.Join(stagingDir, "auth.json"), acctB)
+	if code, body := do(t, srv, http.MethodPost, "/accounts/codex-b/capture", map[string]any{"confirm": true, "source": "staging"}); code != http.StatusOK {
+		t.Fatalf("capture codex-b = %d: %v", code, body)
+	}
+
+	// Simulate Codex rotating refresh_token in-place for the same account_id.
+	writeCredentialFile(t, primaryAuth, acctARotated)
+	code, body, job := mustSwitch(t, srv, "codex-b", false)
+	if code != http.StatusAccepted || job["state"] != "succeeded" {
+		t.Fatalf("switch to codex-b after same-account rotation = %d body=%v job=%v", code, body, job)
+	}
+	files, _, err := srv.loadAccountSnapshot("codex", "codex-a")
+	if err != nil || string(files["auth.json"]) != acctARotated {
+		t.Fatalf("codex-a rotated refresh_token was not auto-written back: err=%v got=%q", err, string(files["auth.json"]))
+	}
+
+	// Different account_id in live HOME must still trigger ACCOUNT_DRIFT.
+	writeCredentialFile(t, primaryAuth, acctC)
+	code, body, _ = mustSwitch(t, srv, "codex-a", false)
+	if code != http.StatusConflict || body["code"] != "ACCOUNT_DRIFT" {
+		t.Fatalf("different codex account_id drift must be blocked, got %d: %v", code, body)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"linuxwebtool.local/agents-hub/internal/interop"
 	"linuxwebtool.local/agents-hub/internal/provider"
 	"linuxwebtool.local/agents-hub/internal/store"
 )
@@ -1026,6 +1027,7 @@ func (s *Server) ReconcileActiveAccountMirrors() {
 			modByPath := make(map[string]time.Time, len(group))
 			validByPath := make(map[string]bool, len(group))
 
+			snapIdentity := credentialEmailHash(agent, name, snapData)
 			for _, target := range group {
 				if err := checkAccountNoSymlink(target.Path); err != nil {
 					continue
@@ -1042,10 +1044,14 @@ func (s *Server) ReconcileActiveAccountMirrors() {
 				modByPath[target.Path] = info.ModTime()
 				validByPath[target.Path] = true
 				// Only promote a live copy to cross-home winner / snapshot when
-				// it is a full structured OAuth payload (e.g. rotated agy token
-				// or codex chatgpt tokens). Unstructured mirrors stay local when
-				// newer so a single test/local override never contaminates peers.
-				if isStructuredAccountFile(agent, name, existing) &&
+				// it is a full structured OAuth payload belonging to the SAME
+				// account identity. A stale resident process (e.g. Paseo agy acp
+				// or codex app-server) writing back a previous account's token
+				// must never overwrite the active account; instead it will be
+				// healed below with the active snapshot.
+				liveIdentity := credentialEmailHash(agent, name, existing)
+				sameIdentity := snapIdentity == "" || liveIdentity == "" || snapIdentity == liveIdentity
+				if sameIdentity && isStructuredAccountFile(agent, name, existing) &&
 					isBetterAccountCandidate(agent, name, existing, info.ModTime(), winnerData, winnerMod) {
 					winnerData = existing
 					winnerMod = info.ModTime()
@@ -1862,7 +1868,127 @@ func (s *Server) handleAccountCapture(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) checkAccountSwitchLocked(cfg store.Settings, state store.AccountsState, account store.Account, force bool) (map[string][]byte, []string, []accountTargetFile, error) {
+// autoWritebackActiveAccountLocked checks whether the currently active account
+// has fresher, same-identity OAuth credentials in any live HOME (for example
+// after CLI auto-refresh) and atomically writes them back to its snapshot
+// before switching away. If a live file belongs to a different email identity,
+// it is NOT written back so ACCOUNT_DRIFT protection remains intact.
+func (s *Server) autoWritebackActiveAccountLocked(state *store.AccountsState, agent, targetAccountID string) bool {
+	activeID := strings.TrimSpace(state.ActiveByAgent[agent])
+	if activeID == "" || activeID == targetAccountID {
+		return false
+	}
+	activeAcc, activeIdx, found := findAccount(*state, activeID)
+	if !found || !activeAcc.HasSnapshot {
+		return false
+	}
+	snapFiles, names, err := s.loadAccountSnapshot(agent, activeID)
+	if err != nil || len(names) == 0 {
+		return false
+	}
+	targets, err := s.accountTargetPaths(agent, names)
+	if err != nil || len(targets) == 0 {
+		return false
+	}
+	allowed := accountAllowedNames(agent)
+
+	var snapMtime time.Time
+	if manifestPath, err := joinAccountPath(s.accountSnapshotsRoot(), agent, activeID, accountSnapshotMetaFile); err == nil {
+		if info, statErr := os.Stat(manifestPath); statErr == nil {
+			snapMtime = info.ModTime()
+		}
+	}
+
+	byName := map[string][]accountTargetFile{}
+	for _, t := range targets {
+		byName[t.Name] = append(byName[t.Name], t)
+	}
+
+	updatedFiles := make(map[string][]byte, len(snapFiles))
+	for k, v := range snapFiles {
+		updatedFiles[k] = v
+	}
+	changed := false
+	for _, name := range names {
+		snapData := snapFiles[name]
+		if len(snapData) == 0 {
+			continue
+		}
+		snapEmail := credentialEmailHash(agent, name, snapData)
+		if snapEmail == "" {
+			// Without a verifiable email identity, never auto-writeback so
+			// external drift detection remains strict.
+			return false
+		}
+		bestData := snapData
+		bestMod := snapMtime
+		fromLive := false
+
+		for _, t := range byName[name] {
+			data, exists, rErr := readSourceCredential(t.Path, allowed)
+			if rErr != nil || !exists || len(data) == 0 {
+				continue
+			}
+			// Never overwrite an account's snapshot unless the live credential
+			// explicitly matches the same email identity.
+			liveEmail := credentialEmailHash(agent, name, data)
+			if liveEmail == "" || snapEmail != liveEmail {
+				return false
+			}
+			var mod time.Time
+			if fi, sErr := os.Lstat(t.Path); sErr == nil {
+				mod = fi.ModTime()
+			}
+			if isBetterAccountCandidate(agent, name, data, mod, bestData, bestMod) {
+				bestData = data
+				bestMod = mod
+				fromLive = true
+			}
+		}
+		if fromLive && sha256Hex(bestData) != sha256Hex(snapData) {
+			updatedFiles[name] = bestData
+			changed = true
+		}
+	}
+	if !changed {
+		return false
+	}
+	if err := s.writeAccountSnapshot(agent, activeID, "auto-writeback", updatedFiles); err != nil {
+		return false
+	}
+	updated := activeAcc
+	updated.SnapshotVersion++
+	updated.CapturedFrom = "auto-writeback"
+	updated.UpdatedAt = nowRFC3339()
+	if len(names) > 0 {
+		if h := credentialEmailHash(agent, names[0], updatedFiles[names[0]]); h != "" {
+			updated.EmailHash = h
+		}
+	}
+	// Update Applied fingerprints for any live path that already matches the
+	// refreshed snapshot or belongs to the same account, so switching away does
+	// not false-positive on ACCOUNT_DRIFT.
+	if updated.Applied == nil {
+		updated.Applied = map[string]string{}
+	}
+	for _, t := range targets {
+		if data, exists, rErr := readSourceCredential(t.Path, allowed); rErr == nil && exists {
+			liveEmail := credentialEmailHash(agent, t.Name, data)
+			snapEmail := credentialEmailHash(agent, t.Name, updatedFiles[t.Name])
+			if snapEmail == "" || liveEmail == "" || snapEmail == liveEmail {
+				updated.Applied[t.Path] = providerFingerprint(data)
+			}
+		}
+	}
+	state.Accounts[activeIdx] = updated
+	if err := s.store.SaveAccounts(*state); err != nil {
+		return false
+	}
+	s.audit("account-auto-writeback", activeID, "agent="+agent+" before-switch="+targetAccountID, true)
+	return true
+}
+
+func (s *Server) checkAccountSwitchLocked(cfg store.Settings, state *store.AccountsState, account store.Account, force bool) (map[string][]byte, []string, []accountTargetFile, error) {
 	if err := s.accountGuardsLocked(cfg, account.Agent); err != nil {
 		return nil, nil, nil, err
 	}
@@ -1883,8 +2009,11 @@ func (s *Server) checkAccountSwitchLocked(cfg store.Settings, state store.Accoun
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// Preserve any in-place refreshed OAuth token of the outgoing active account
+	// before checking drift or overwriting live files.
+	s.autoWritebackActiveAccountLocked(state, account.Agent, account.ID)
 	if !force {
-		drift, err := s.accountDriftPathsLocked(state, account.Agent)
+		drift, err := s.accountDriftPathsLocked(*state, account.Agent)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1931,7 +2060,7 @@ func (s *Server) handleAccountSwitch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "no account named "+id)
 		return
 	}
-	if _, _, _, err := s.checkAccountSwitchLocked(s.Settings(), state, account, req.Force); err != nil {
+	if _, _, _, err := s.checkAccountSwitchLocked(s.Settings(), &state, account, req.Force); err != nil {
 		s.providerMu.Unlock()
 		s.audit("account-switch", id, "agent="+account.Agent+" precheck failed", false)
 		writeAccountError(w, err)
@@ -1964,7 +2093,7 @@ func (s *Server) switchAccount(ctx context.Context, id string, force bool) (any,
 	if !found {
 		return nil, accountErr(http.StatusNotFound, "ACCOUNT_NOT_FOUND", "no account named "+id, nil)
 	}
-	files, _, targets, err := s.checkAccountSwitchLocked(cfg, state, account, force)
+	files, _, targets, err := s.checkAccountSwitchLocked(cfg, &state, account, force)
 	if err != nil {
 		s.audit("account-switch", id, "agent="+account.Agent+" failed", false)
 		return nil, err
@@ -2106,20 +2235,51 @@ func (s *Server) switchAccount(ctx context.Context, id string, force bool) (any,
 			mirrors = append(mirrors, target.Path)
 		}
 	}
+	recycled := s.recyclePaseoAgentBestEffort(account.Agent)
 	warnings := []string{"请新开终端或新会话使登录态生效"}
+	if recycled > 0 {
+		warnings = append(warnings, fmt.Sprintf("已自动回收 Paseo 中 %d 个旧常驻 %s 进程，新消息将立即使用新账号", recycled, account.Agent))
+	}
 	if s.accountMirrorHome() == "" {
 		warnings = append(warnings, "未发现 CloudCLI 镜像目录，仅更新终端配置")
 	}
 	s.invalidateProbeCache(account.Agent)
-	s.audit("account-switch", id, fmt.Sprintf("agent=%s targets=%d force=%t",
-		account.Agent, len(paths), force), true)
+	s.audit("account-switch", id, fmt.Sprintf("agent=%s targets=%d force=%t paseoRecycled=%d",
+		account.Agent, len(paths), force, recycled), true)
 	return map[string]any{
-		"agent":     account.Agent,
-		"accountId": id,
-		"paths":     paths,
-		"mirrors":   mirrors,
-		"warnings":  warnings,
+		"agent":         account.Agent,
+		"accountId":     id,
+		"paths":         paths,
+		"mirrors":       mirrors,
+		"paseoRecycled": recycled,
+		"warnings":      warnings,
 	}, nil
+}
+
+// recyclePaseoAgentBestEffort asks the Paseo plugin (via host transparent
+// plugin gateway) to gracefully terminate resident subprocesses for the
+// switched agent so they reload the new subscription credentials on next turn.
+func (s *Server) recyclePaseoAgentBestEffort(agent string) int {
+	client, err := interop.NewFromEnv()
+	if err != nil {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	resp, err := client.Invoke(ctx, "paseo", "/api/v1/recycle-agent", map[string]any{
+		"agent": agent,
+	})
+	if err != nil || resp.Output == "" {
+		return 0
+	}
+	var parsed struct {
+		OK    bool `json:"ok"`
+		Count int  `json:"count"`
+	}
+	if json.Unmarshal([]byte(resp.Output), &parsed) == nil && parsed.OK {
+		return parsed.Count
+	}
+	return 0
 }
 
 func (s *Server) handleAccountPreview(w http.ResponseWriter, r *http.Request) {

@@ -26,6 +26,7 @@ const (
 	accountExpiringSoonWin = 30 * time.Minute
 
 	accountStateValid        = "valid"
+	accountStateRefreshable  = "refreshable"
 	accountStateExpiringSoon = "expiring_soon"
 	accountStateExpired      = "expired"
 	accountStateRevoked      = "revoked"
@@ -278,6 +279,97 @@ func extractCredentialMeta(agent, name string, data []byte) (shape, expiresAt, l
 	return shape, expiresAt, lastRefresh, emailMasked
 }
 
+// credentialHasRefreshToken reports whether a credential payload carries a
+// non-empty refresh token capable of renewing an expired short-lived access
+// token on next use.
+func credentialHasRefreshToken(agent, name string, data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(data, &parsed); err != nil || parsed == nil {
+		return false
+	}
+	switch agent {
+	case provider.AgentAgy:
+		if tok, ok := parsed["token"].(map[string]any); ok {
+			if rt, _ := tok["refresh_token"].(string); strings.TrimSpace(rt) != "" {
+				return true
+			}
+		}
+		if rt, _ := parsed["refresh_token"].(string); strings.TrimSpace(rt) != "" {
+			return true
+		}
+	case provider.AgentClaude:
+		if oauth, ok := parsed["claudeAiOauth"].(map[string]any); ok {
+			if rt, _ := oauth["refreshToken"].(string); strings.TrimSpace(rt) != "" {
+				return true
+			}
+		}
+	case provider.AgentCodex:
+		if tokens, ok := parsed["tokens"].(map[string]any); ok {
+			if rt, _ := tokens["refresh_token"].(string); strings.TrimSpace(rt) != "" {
+				return true
+			}
+		}
+	case provider.AgentCmdc:
+		for _, key := range []string{"refreshToken", "refresh_token"} {
+			if rt, _ := parsed[key].(string); strings.TrimSpace(rt) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// credentialEmailHash returns a stable SHA-256 hash of the normalized account
+// identity embedded in a credential payload (email for agy/cmdc, or
+// account_id/login_owner_id for codex; empty if no verifiable identity is
+// present). It is used for same-account verification and duplicate-slot
+// detection without storing or returning plaintext emails or account IDs.
+func credentialEmailHash(agent, name string, data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(data, &parsed); err != nil || parsed == nil {
+		return ""
+	}
+	switch agent {
+	case provider.AgentAgy:
+		raw, _ := parsed["id_token_email"].(string)
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm == "" || !strings.Contains(norm, "@") {
+			return ""
+		}
+		return sha256Hex([]byte(norm))
+	case provider.AgentCodex:
+		if tokens, ok := parsed["tokens"].(map[string]any); ok {
+			if acctID, _ := tokens["account_id"].(string); strings.TrimSpace(acctID) != "" {
+				return sha256Hex([]byte("codex:account_id:" + strings.ToLower(strings.TrimSpace(acctID))))
+			}
+			if ownerID, _ := tokens["login_owner_id"].(string); strings.TrimSpace(ownerID) != "" {
+				return sha256Hex([]byte("codex:login_owner_id:" + strings.ToLower(strings.TrimSpace(ownerID))))
+			}
+		}
+		return ""
+	case provider.AgentCmdc:
+		raw, _ := parsed["email"].(string)
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm == "" || !strings.Contains(norm, "@") {
+			return ""
+		}
+		return sha256Hex([]byte(norm))
+	default:
+		raw, _ := parsed["email"].(string)
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm == "" || !strings.Contains(norm, "@") {
+			return ""
+		}
+		return sha256Hex([]byte(norm))
+	}
+}
+
 func deriveStaticStatus(agent, name string, data []byte, now time.Time) accountStatusInfo {
 	checkedAt := now.UTC().Format(time.RFC3339)
 	if len(data) == 0 {
@@ -310,17 +402,29 @@ func deriveStaticStatus(agent, name string, data []byte, now time.Time) accountS
 	}
 	// Structured OAuth token: check embedded access-token expiry. Note that a
 	// future expiry does NOT guarantee the refresh token isn't revoked; L2
-	// online probe checks that.
+	// online probe checks that. Conversely, an expired short-lived access token
+	// with a non-empty refresh token is refreshable on next use rather than
+	// permanently expired.
 	if expiresAt != "" {
 		if exp, err := time.Parse(time.RFC3339, expiresAt); err == nil {
+			hasRefresh := credentialHasRefreshToken(agent, name, data)
 			switch {
 			case now.After(exp):
+				if hasRefresh {
+					info.State = accountStateRefreshable
+					info.Reason = "短期 access token 已到期，包含有效 refresh token（切回使用或点击检测时将自动续期）"
+					return info
+				}
 				info.State = accountStateExpired
-				info.Reason = "本地 access token 已过有效期（可检测状态确认能否自动刷新）"
+				info.Reason = "本地 access token 已过有效期且缺少 refresh token，请重新登录"
 				return info
 			case exp.Sub(now) <= accountExpiringSoonWin:
 				info.State = accountStateExpiringSoon
-				info.Reason = "本地 access token 即将过期"
+				if hasRefresh {
+					info.Reason = "本地 access token 即将到期（包含 refresh token，使用时将自动续期）"
+				} else {
+					info.Reason = "本地 access token 即将过期"
+				}
 				return info
 			}
 		}
@@ -1131,5 +1235,163 @@ func (s *Server) handleAccountStagingStatus(w http.ResponseWriter, r *http.Reque
 		"updatedAt":       updatedAt,
 		"expectedFiles":   accountCredentialOrder(account.Agent),
 		"message":         message,
+	})
+}
+
+// handleAccountProbeSingle runs an on-demand L2 CLI status probe for a single
+// saved account (active or inactive). For inactive accounts, it materializes
+// the snapshot into a temporary isolated directory, runs the CLI status check,
+// and writes back any refreshed OAuth token to the snapshot before cleaning up.
+func (s *Server) handleAccountProbeSingle(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Force bool `json:"force"`
+	}
+	if r.Body != nil {
+		_ = decodeBody(r, &req)
+	}
+
+	s.providerMu.Lock()
+	cfg := s.Settings()
+	state, err := s.store.LoadAccounts()
+	s.providerMu.Unlock()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "ACCOUNTS_READ_FAILED", err.Error())
+		return
+	}
+	account, _, found := findAccount(state, id)
+	if !found {
+		writeErr(w, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "no account named "+id)
+		return
+	}
+	if !account.HasSnapshot {
+		writeErr(w, http.StatusConflict, "ACCOUNT_SNAPSHOT_MISSING", "this account has no saved credential snapshot")
+		return
+	}
+
+	isActive := state.ActiveByAgent[account.Agent] == account.ID
+	cacheKey := account.Agent + ":" + account.ID
+	if isActive {
+		cacheKey = account.Agent + ":active"
+	}
+	refreshed := false
+
+	info := s.runAccountProbeSingleFlight(r.Context(), cacheKey, req.Force, func(ctx context.Context) accountStatusInfo {
+		if isActive {
+			providerActive := providerActiveForAgent(cfg, account.Agent)
+			home := accountAgentHome()
+			if account.Agent == provider.AgentAgy {
+				whitelist := accountWhitelist(account.Agent)
+				allowed := accountAllowedNames(account.Agent)
+				for _, candidate := range s.accountCredentialHomes(account.Agent) {
+					if len(whitelist) > 0 {
+						p := filepath.Join(append([]string{candidate}, whitelist[0].TargetParts...)...)
+						if _, exists, rErr := readSourceCredential(p, allowed); rErr == nil && exists {
+							home = candidate
+							break
+						}
+					}
+				}
+			}
+			return s.probeLiveAgentHome(ctx, account.Agent, home, providerActive)
+		}
+
+		// Inactive account: probe in a temporary isolated directory.
+		files, names, loadErr := s.loadAccountSnapshot(account.Agent, account.ID)
+		if loadErr != nil || len(names) == 0 {
+			return accountStatusInfo{
+				State:     accountStateUnknown,
+				Source:    "static",
+				Reason:    "快照文件缺失或校验未通过",
+				CheckedAt: time.Now().UTC().Format(time.RFC3339),
+			}
+		}
+		tmpDir, tmpErr := os.MkdirTemp("", "lwt-acct-probe-*")
+		if tmpErr != nil {
+			return accountStatusInfo{
+				State:     accountStateUnknown,
+				Source:    "probe",
+				Reason:    "创建隔离探测目录失败",
+				CheckedAt: time.Now().UTC().Format(time.RFC3339),
+			}
+		}
+		defer os.RemoveAll(tmpDir)
+		_ = os.Chmod(tmpDir, 0o700)
+		if account.Agent == provider.AgentAgy {
+			_ = ensureAccountDir0700(filepath.Join(tmpDir, "xdg"))
+		}
+
+		whitelist := accountWhitelist(account.Agent)
+		allowed := accountAllowedNames(account.Agent)
+		origHashes := make(map[string]string, len(files))
+		origEmailHashes := make(map[string]string, len(files))
+		for _, wf := range whitelist {
+			data, ok := files[wf.Name]
+			if !ok {
+				continue
+			}
+			origHashes[wf.Name] = sha256Hex(data)
+			origEmailHashes[wf.Name] = credentialEmailHash(account.Agent, wf.Name, data)
+			dst := filepath.Join(append([]string{tmpDir}, wf.StagingParts...)...)
+			if err := writeAccountTargetAtomic(dst, data, allowed); err != nil {
+				return accountStatusInfo{
+					State:     accountStateUnknown,
+					Source:    "probe",
+					Reason:    "写入隔离探测凭据失败",
+					CheckedAt: time.Now().UTC().Format(time.RFC3339),
+				}
+			}
+		}
+
+		probeInfo := s.probeStagingDir(ctx, account.Agent, tmpDir)
+
+		// If the CLI refreshed the token in-place during status probe, write it
+		// back safely to the account snapshot so expiry stays fresh.
+		updatedFiles := make(map[string][]byte, len(files))
+		changed := false
+		for _, wf := range whitelist {
+			dst := filepath.Join(append([]string{tmpDir}, wf.StagingParts...)...)
+			newData, exists, readErr := readSourceCredential(dst, allowed)
+			if readErr != nil || !exists {
+				if oldData, ok := files[wf.Name]; ok {
+					updatedFiles[wf.Name] = oldData
+				}
+				continue
+			}
+			updatedFiles[wf.Name] = newData
+			if sha256Hex(newData) != origHashes[wf.Name] && isStructuredAccountFile(account.Agent, wf.Name, newData) {
+				oldEmail := origEmailHashes[wf.Name]
+				newEmail := credentialEmailHash(account.Agent, wf.Name, newData)
+				if oldEmail == "" || newEmail == "" || oldEmail == newEmail {
+					changed = true
+				}
+			}
+		}
+		if changed {
+			s.providerMu.Lock()
+			if curState, err := s.store.LoadAccounts(); err == nil {
+				if curAcc, idx, ok := findAccount(curState, account.ID); ok && curAcc.Agent == account.Agent {
+					if wErr := s.writeAccountSnapshot(account.Agent, account.ID, "probe-refresh", updatedFiles); wErr == nil {
+						curAcc.SnapshotVersion++
+						curAcc.UpdatedAt = nowRFC3339()
+						curState.Accounts[idx] = curAcc
+						if s.store.SaveAccounts(curState) == nil {
+							refreshed = true
+							s.audit("account-probe-refresh", account.ID, "agent="+account.Agent, true)
+						}
+					}
+				}
+			}
+			s.providerMu.Unlock()
+		}
+		return probeInfo
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"accountId": account.ID,
+		"agent":     account.Agent,
+		"status":    info,
+		"refreshed": refreshed,
 	})
 }

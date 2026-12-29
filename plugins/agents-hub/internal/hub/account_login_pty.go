@@ -297,6 +297,9 @@ func (s *Server) captureStagingInternal(accountID, agent string) (emailMasked st
 	}
 	updated.CapturedFrom = "staging"
 	updated.UpdatedAt = nowRFC3339()
+	if h := credentialEmailHash(agent, names[0], captured[names[0]]); h != "" {
+		updated.EmailHash = h
+	}
 	state.Accounts[idx] = updated
 	if saveErr := s.store.SaveAccounts(state); saveErr != nil {
 		return "", false, saveErr
