@@ -395,6 +395,28 @@ func BuildPayload(req ChatRequest, apiKey string) ([]byte, error) {
 	return body, err
 }
 
+type traceIDContextKey struct{}
+
+// WithTraceID attaches a trace identifier to ctx so outgoing provider requests
+// propagate X-LWT-Trace-Id to ai-gateway for end-to-end correlation.
+func WithTraceID(ctx context.Context, traceID string) context.Context {
+	if strings.TrimSpace(traceID) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, traceIDContextKey{}, strings.TrimSpace(traceID))
+}
+
+// TraceIDFromContext returns the trace ID attached by WithTraceID, if any.
+func TraceIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(traceIDContextKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 // Stream performs the request and incrementally parses SSE content/tool_call deltas.
 func (c *OpenAIClient) Stream(ctx context.Context, req ChatRequest, onDelta func(string)) (ChatResponse, error) {
 	return c.StreamEvents(ctx, req, StreamCallbacks{OnDelta: onDelta})
@@ -418,6 +440,9 @@ func (c *OpenAIClient) StreamEvents(ctx context.Context, req ChatRequest, cb Str
 		httpReq.Header.Set("Accept", "text/event-stream")
 		if c.apiKey != "" {
 			httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+		}
+		if traceID := TraceIDFromContext(ctx); traceID != "" {
+			httpReq.Header.Set("X-LWT-Trace-Id", traceID)
 		}
 		resp, err = c.client.Do(httpReq)
 		retryable := false

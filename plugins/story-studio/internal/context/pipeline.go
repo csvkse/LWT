@@ -151,14 +151,12 @@ func AssembleRoleplay(
 		recentBuf.WriteString(t.ActiveContent())
 		recentBuf.WriteByte('\n')
 	}
+	var triggeredLore []string
 	if world != nil {
 		loreBudget := budget / 5
 		matched := MatchLorebook(world.Lorebook, recentBuf.String(), loreBudget)
-		if len(matched) > 0 {
-			sys.WriteString("\n[触发的世界书设定 (Lorebook)]\n")
-			for _, e := range matched {
-				sys.WriteString(fmt.Sprintf("- %s: %s\n", e.Name, e.Content))
-			}
+		for _, e := range matched {
+			triggeredLore = append(triggeredLore, fmt.Sprintf("%s: %s", e.Name, e.Content))
 		}
 	}
 
@@ -202,13 +200,11 @@ func AssembleRoleplay(
 	sysMsg := llm.Message{Role: "system", Content: sys.String()}
 	used := EstimateTokens(sysMsg.Content)
 
-	// Only send turns after SummaryUptoTurn as raw history, capped to last 8 turns to prevent inertia.
+	// Keep all turns after SummaryUptoTurn as Append-Only history (no 8-turn head eviction)
+	// so LLM Prompt Prefix Cache remains valid until RollingSummary advances SummaryUptoTurn.
 	startTurn := sess.SummaryUptoTurn
 	if startTurn < 0 {
 		startTurn = 0
-	}
-	if len(turns)-startTurn > 8 {
-		startTurn = len(turns) - 8
 	}
 	if startTurn > len(turns) {
 		startTurn = len(turns)
@@ -262,9 +258,16 @@ func AssembleRoleplay(
 		anchor = "\n\n[篇幅锚点：请分 4~5 个自然段细致展开光影环境、外貌体态特写、内心戏与真实对话，篇幅严格不少于 750 字]"
 	}
 	if len(selected) > 0 && selected[len(selected)-1].Role == "user" {
-		selected[len(selected)-1].Content += anchor
+		selected[len(selected)-1].Content = AppendDynamicTail(selected[len(selected)-1].Content+anchor, DynamicTailPayload{
+			TriggeredLorebook: triggeredLore,
+		})
 	} else {
-		selected = append(selected, llm.Message{Role: "user", Content: "请顺着当前剧情继续演绎。" + anchor})
+		selected = append(selected, llm.Message{
+			Role: "user",
+			Content: AppendDynamicTail("请顺着当前剧情继续演绎。"+anchor, DynamicTailPayload{
+				TriggeredLorebook: triggeredLore,
+			}),
+		})
 	}
 
 	msgs := make([]llm.Message, 0, len(selected)+1)

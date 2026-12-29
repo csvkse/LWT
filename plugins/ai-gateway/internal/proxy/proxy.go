@@ -200,6 +200,17 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		protoName = protocol.ProtoAnthropic
 	}
 	ls := newLogState(protoName)
+	if tid := strings.TrimSpace(r.Header.Get("X-LWT-Trace-Id")); tid != "" {
+		if len(tid) > 96 {
+			tid = tid[:96]
+		}
+		ls.entry.TraceID = tid
+	} else if tp := strings.TrimSpace(r.Header.Get("traceparent")); tp != "" {
+		if len(tp) > 96 {
+			tp = tp[:96]
+		}
+		ls.entry.TraceID = tp
+	}
 	defer p.finishLog(ls)
 	w.Header().Set("X-Request-Id", ls.entry.RequestID)
 

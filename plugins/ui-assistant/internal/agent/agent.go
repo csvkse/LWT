@@ -29,7 +29,7 @@ import (
 const (
 	MaxToolResultBytes = 32 * 1024
 	MaxUserTextBytes   = 8000
-	MaxConcurrentTools = 2
+	MaxConcurrentTools = 4
 )
 
 // Error is a coded engine error.
@@ -204,6 +204,17 @@ type Engine struct {
 	handles               map[string]toolResultHandle
 	handleSeq             int64
 	handleBytes           int
+	traces                *TraceRingBuffer
+	spill                 *SpillStore
+	roCache               *ReadOnlyToolCache
+}
+
+// Traces returns recent turn trace snapshots (newest first).
+func (e *Engine) Traces() []TraceSnapshot {
+	if e.traces == nil {
+		return nil
+	}
+	return e.traces.List()
 }
 
 // NewEngine constructs an engine with safe defaults.
@@ -254,6 +265,9 @@ func NewEngine(opts Options) *Engine {
 		dynamic:               make(map[string][]policy.DynamicTool),
 		toolTimeoutConfigured: toolTimeoutConfigured,
 		handles:               make(map[string]toolResultHandle),
+		traces:                NewTraceRingBuffer(20),
+		spill:                 NewSpillStore(DefaultSpillCapacity, DefaultSpillThreshold, 5*time.Minute),
+		roCache:               NewReadOnlyToolCache(45 * time.Second),
 	}
 }
 
@@ -777,7 +791,7 @@ func (e *Engine) runTurn(sess *session.Session, clientID string, run *runState, 
 				sess.Broadcast("thinking_delta", map[string]any{"messageId": msgID, "delta": safe})
 			},
 		}
-		resp, err := streamProvider(reqCtx, prov, req, cb)
+		resp, err := streamProvider(provider.WithTraceID(reqCtx, sess.ID), prov, req, cb)
 		cancelReq()
 		addUsage(&turnUsage, resp.Usage)
 		if err != nil {
@@ -905,12 +919,13 @@ func (e *Engine) runTurn(sess *session.Session, clientID string, run *runState, 
 		run.mu.Unlock()
 		e.persistTranscriptMessage(sess, assistantToolMsg)
 
+		prefetched := e.prefetchReadOnlyLocalTools(ctx, cfg, resp.ToolCalls)
 		for _, call := range resp.ToolCalls {
 			if ctx.Err() != nil {
 				return
 			}
 			toolSteps++
-			fatal := e.processToolCall(sess, clientID, run, ctx, cfg, call, pageRoute, setPhase)
+			fatal := e.processToolCall(sess, clientID, run, ctx, cfg, call, pageRoute, setPhase, prefetched)
 			if fatal || ctx.Err() != nil {
 				return
 			}
@@ -948,7 +963,11 @@ func (e *Engine) buildRequest(cfg store.Config, sess *session.Session, run *runS
 	hist := e.snapshotHistory(run)
 	// Fold stale tool results (and degrade old images) on the outgoing copy only;
 	// stored history keeps the full results for rewind/fork/persistence.
-	hist, _ = compact.MicroCompact(hist, cfg.CompactKeepRecentTurns, compact.MicroFoldMinBytes)
+	// When DisableMicroCompact is enabled, preserve byte-identical append-only history
+	// for maximum upstream Prefix Cache hit rate (relying on Epoch compaction instead).
+	if !cfg.DisableMicroCompact {
+		hist, _ = compact.MicroCompact(hist, cfg.CompactKeepRecentTurns, compact.MicroFoldMinBytes)
+	}
 	system, rest := compact.ComposeSystem(e.baseSystem(cfg, sess), hist)
 	msgs := make([]provider.Message, 0, len(rest)+1)
 	msgs = append(msgs, provider.Message{Role: "system", Content: system})
@@ -1221,7 +1240,80 @@ func toolPreview(data json.RawMessage) string {
 	return policy.RedactString(preview)
 }
 
-func (e *Engine) processToolCall(sess *session.Session, clientID string, run *runState, ctx context.Context, cfg store.Config, call provider.ToolCall, pageRoute string, setPhase func(string)) (fatal bool) {
+type prefetchedLocalResult struct {
+	result   mcpclient.Result
+	err      error
+	timedOut bool
+}
+
+// prefetchReadOnlyLocalTools executes eligible R0 local MCP tool calls concurrently
+// (bounded by MaxConcurrentTools) while preserving deterministic commit order in the
+// caller loop so Prefix Cache and audit ordering remain byte-stable.
+func (e *Engine) prefetchReadOnlyLocalTools(ctx context.Context, cfg store.Config, calls []provider.ToolCall) map[string]prefetchedLocalResult {
+	if len(calls) < 2 || e.opts.LocalMCP == nil || cfg.IsToolGroupDisabled("mcp") {
+		return nil
+	}
+	type candidate struct {
+		callID   string
+		entry    localToolEntry
+		argsMap  map[string]any
+	}
+	var candidates []candidate
+	for _, call := range calls {
+		name := call.Function.Name
+		if !strings.HasPrefix(name, policy.DynamicMCPPrefix) {
+			continue
+		}
+		le, found := e.lookupLocalTool(name)
+		if !found || le.risk != policy.RiskR0 {
+			continue
+		}
+		rawArgs := strings.TrimSpace(call.Function.Arguments)
+		if rawArgs == "" {
+			rawArgs = "{}"
+		}
+		var argsMap map[string]any
+		if err := json.Unmarshal([]byte(rawArgs), &argsMap); err != nil {
+			continue
+		}
+		if argsMap == nil {
+			argsMap = map[string]any{}
+		}
+		candidates = append(candidates, candidate{callID: call.ID, entry: le, argsMap: argsMap})
+	}
+	if len(candidates) < 2 {
+		return nil
+	}
+	toolTimeout := e.toolTimeoutFor(cfg)
+	results := make(map[string]prefetchedLocalResult, len(candidates))
+	var mu sync.Mutex
+	sem := make(chan struct{}, MaxConcurrentTools)
+	var wg sync.WaitGroup
+	for _, cand := range candidates {
+		c := cand
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			callCtx, callCancel := context.WithTimeout(ctx, toolTimeout)
+			res, callErr := e.opts.LocalMCP.CallTool(callCtx, c.entry.tool.ServerID, c.entry.tool.ToolName, c.argsMap)
+			timedOut := errors.Is(callCtx.Err(), context.DeadlineExceeded)
+			callCancel()
+			mu.Lock()
+			results[c.callID] = prefetchedLocalResult{result: res, err: callErr, timedOut: timedOut}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
+func (e *Engine) processToolCall(sess *session.Session, clientID string, run *runState, ctx context.Context, cfg store.Config, call provider.ToolCall, pageRoute string, setPhase func(string), prefetched map[string]prefetchedLocalResult) (fatal bool) {
 	start := time.Now()
 	callID := call.ID
 	name := call.Function.Name
@@ -1255,6 +1347,63 @@ func (e *Engine) processToolCall(sess *session.Session, clientID string, run *ru
 		if transition {
 			_ = sess.Transition(session.StateError)
 		}
+	}
+
+	if name == ToolOutputReadName {
+		var reqArgs struct {
+			RefID  string `json:"refId"`
+			Offset int    `json:"offset"`
+			Limit  int    `json:"limit"`
+			Query  string `json:"query"`
+		}
+		_ = json.Unmarshal([]byte(rawArgs), &reqArgs)
+		out := ""
+		if e.spill != nil {
+			out = e.spill.Read(reqArgs.RefID, reqArgs.Offset, reqArgs.Limit, reqArgs.Query)
+		}
+		if (out == "" || strings.Contains(out, `"ref_expired"`)) && strings.HasPrefix(strings.TrimSpace(reqArgs.RefID), "res_") {
+			if rawFull, found := e.ToolResultByRef(strings.TrimSpace(reqArgs.RefID)); found {
+				text := string(rawFull)
+				off := reqArgs.Offset
+				if off < 0 {
+					off = 0
+				}
+				lim := reqArgs.Limit
+				if lim <= 0 {
+					lim = 1200
+				}
+				if lim > 3000 {
+					lim = 3000
+				}
+				if off > len(text) {
+					off = len(text)
+				}
+				end := off + lim
+				if end > len(text) {
+					end = len(text)
+				}
+				b, _ := json.Marshal(map[string]any{
+					"ok":            true,
+					"refId":         reqArgs.RefID,
+					"totalChars":    len(text),
+					"offset":        off,
+					"returnedChars": end - off,
+					"hasMore":       end < len(text),
+					"content":       text[off:end],
+				})
+				out = string(b)
+			}
+		}
+		if out == "" {
+			out = `{"ok":false,"code":"ref_expired","error":"spill store unavailable or ref expired"}`
+		}
+		dur := time.Since(start).Milliseconds()
+		e.appendToolMessage(sess, run, cfg, callID, out)
+		record(policy.RiskR0, reqArgs.RefID, true, dur, toolPreview(json.RawMessage(out)), "", "", false)
+		sess.Broadcast("tool_result", map[string]any{
+			"callId": callID, "ok": true, "durationMs": dur, "summary": "tool_output_read",
+		})
+		return false
 	}
 
 	var desc policy.ToolDescriptor
@@ -1452,10 +1601,20 @@ func (e *Engine) processToolCall(sess *session.Session, clientID string, run *ru
 	var res ToolResult
 	waitStatus := ""
 	if localEntry != nil {
-		callCtx, callCancel := context.WithTimeout(ctx, toolTimeout)
-		result, callErr := e.opts.LocalMCP.CallTool(callCtx, localEntry.tool.ServerID, localEntry.tool.ToolName, localArgs)
-		timedOut := errors.Is(callCtx.Err(), context.DeadlineExceeded)
-		callCancel()
+		var result mcpclient.Result
+		var callErr error
+		var timedOut bool
+		if pre, ok := prefetched[callID]; ok {
+			result, callErr, timedOut = pre.result, pre.err, pre.timedOut
+		} else {
+			callCtx, callCancel := context.WithTimeout(ctx, toolTimeout)
+			result, callErr = e.opts.LocalMCP.CallTool(callCtx, localEntry.tool.ServerID, localEntry.tool.ToolName, localArgs)
+			timedOut = errors.Is(callCtx.Err(), context.DeadlineExceeded)
+			callCancel()
+		}
+		if risk != policy.RiskR0 && e.roCache != nil {
+			e.roCache.InvalidateDomain(localEntry.tool.ServerID)
+		}
 		switch {
 		case callErr != nil:
 			switch {

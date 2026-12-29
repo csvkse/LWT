@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	storyctx "linuxwebtool.local/story-studio/internal/context"
 	"linuxwebtool.local/story-studio/internal/model"
 	"linuxwebtool.local/story-studio/internal/service"
 	"linuxwebtool.local/story-studio/internal/store"
@@ -55,6 +56,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/traces", s.handleGetTraces)
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	s.mux.HandleFunc("PUT /api/credential", s.handlePutCredential)
@@ -224,6 +226,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"ok":      true,
 		"service": "story-studio",
 		"time":    time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleGetTraces(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"traces": storyctx.DefaultStoryTraces.List(20),
 	})
 }
 

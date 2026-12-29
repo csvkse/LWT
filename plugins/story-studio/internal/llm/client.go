@@ -22,6 +22,23 @@ import (
 // LocalGatewayBaseURL is the default local ai-gateway endpoint.
 const LocalGatewayBaseURL = "http://127.0.0.1:18096/v1"
 
+type traceIDContextKey struct{}
+
+// WithTraceID attaches a correlation trace ID (e.g. session ID) propagated to ai-gateway via X-LWT-Trace-Id.
+func WithTraceID(ctx context.Context, traceID string) context.Context {
+	if strings.TrimSpace(traceID) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, traceIDContextKey{}, strings.TrimSpace(traceID))
+}
+
+func traceIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(traceIDContextKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 const (
 	localGatewayAddr = "127.0.0.1:18096"
 	maxErrorBytes    = 32 * 1024
@@ -321,6 +338,9 @@ func (c *Client) StreamChat(ctx context.Context, opts RequestOptions, onDelta fu
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	if tid := traceIDFromContext(ctx); tid != "" {
+		req.Header.Set("X-LWT-Trace-Id", tid)
+	}
 	if strings.TrimSpace(opts.APIKey) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(opts.APIKey))
 	}

@@ -97,6 +97,7 @@ type LogEntry struct {
 	// Optional request-level usage observability fields. They are omitted for
 	// old/error logs and for zero values so existing ring entries stay replayable.
 	ResponseID      string `json:"responseId,omitempty"`
+	TraceID         string `json:"traceId,omitempty"`
 	CacheRead       int    `json:"cacheRead,omitempty"`
 	CacheCreation   int    `json:"cacheCreation,omitempty"`
 	UsageSource     string `json:"usageSource,omitempty"`

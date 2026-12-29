@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	storyctx "linuxwebtool.local/story-studio/internal/context"
 	"linuxwebtool.local/story-studio/internal/llm"
 	"linuxwebtool.local/story-studio/internal/model"
 	"linuxwebtool.local/story-studio/internal/store"
@@ -181,19 +182,9 @@ func (s *Service) AssistantTurnStream(ctx context.Context, sess store.AssistantS
 		return sess, store.AssistantMessage{}, err
 	}
 
-	var hist strings.Builder
-	if sess.CompactSummary != "" {
-		fmt.Fprintf(&hist, "【早期对话摘要】\n%s\n\n", sess.CompactSummary)
-	}
+	// 彻底移除滑动窗口截断：在触发自动压缩（移动 CompactAnchor）前保持 100% Append-Only 多轮消息，
+	// 将动态工作区上下文放在最后一条 user 消息尾部，最大化命中 LLM Prompt Prefix Cache。
 	activeMsgs := activeMessagesAfterAnchor(sess)
-	maxHist := max(cfg.AgentKeepRecentTurns*2, 8)
-	start := 0
-	if len(activeMsgs) > maxHist {
-		start = len(activeMsgs) - maxHist
-	}
-	for _, m := range activeMsgs[start:] {
-		fmt.Fprintf(&hist, "%s: %s\n", m.Role, trimRunes(m.Content, 400))
-	}
 
 	system := `你是 AI 故事工坊的统一创作助手，同时掌握当前小说工作区、角色设定与世界观。
 严格返回 JSON 对象（不要在 JSON 外输出多余内容）：
@@ -231,7 +222,7 @@ func (s *Service) AssistantTurnStream(ctx context.Context, sess store.AssistantS
 	}
 	var attachedMetas []store.AssistantAttachment
 	for step := 0; step <= maxToolSteps; step++ {
-		prompt := fmt.Sprintf("上下文资料：\n%s\n近期对话：\n%s\n作者请求：%s", ctxText, hist.String(), userInput)
+		prompt := fmt.Sprintf("上下文资料：\n%s\n\n作者请求：%s", ctxText, userInput)
 		if toolTrace.Len() > 0 {
 			prompt += "\n\n已调用工具返回结果：\n" + toolTrace.String()
 		}
@@ -247,11 +238,15 @@ func (s *Service) AssistantTurnStream(ctx context.Context, sess store.AssistantS
 		if step == 0 {
 			attachedMetas = metas
 		}
-		msgs := []llm.Message{
-			{Role: "system", Content: system},
-			userLLM,
+		historyLLM := make([]llm.Message, 0, len(activeMsgs))
+		for _, m := range activeMsgs {
+			if strings.TrimSpace(m.Content) == "" {
+				continue
+			}
+			historyLLM = append(historyLLM, llm.Message{Role: m.Role, Content: m.Content})
 		}
-		raw, err := s.completeWithPreset(ctx, msgs, 3000, activePreset, deltaFn)
+		msgs := storyctx.BuildAppendOnlyMessages(system, sess.CompactSummary, historyLLM, userLLM)
+		raw, err := s.completeWithPreset(llm.WithTraceID(ctx, sess.ID), msgs, 3000, activePreset, deltaFn)
 		if err != nil {
 			return sess, store.AssistantMessage{}, err
 		}

@@ -7,9 +7,16 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	storyctx "linuxwebtool.local/story-studio/internal/context"
 	"linuxwebtool.local/story-studio/internal/store"
+)
+
+var (
+	defaultChapterSpill = storyctx.NewChapterSpillStore(5 * time.Minute)
+	defaultStoryROCache = storyctx.NewStoryReadOnlyCache(30 * time.Second)
 )
 
 // ToolSchema mirrors MCP Tool definition for seamless internal/external MCP interop.
@@ -180,6 +187,14 @@ func (w *StoreWorkspace) StyleMetrics(novelID, chapterRef string) (string, error
 // StoryToolProvider exposes standard MCP-compatible tools backed by WorkspaceBackend.
 type StoryToolProvider struct {
 	Backend WorkspaceBackend
+	Spill   *storyctx.ChapterSpillStore
+}
+
+func (p *StoryToolProvider) spillStore() *storyctx.ChapterSpillStore {
+	if p.Spill != nil {
+		return p.Spill
+	}
+	return defaultChapterSpill
 }
 
 func (p *StoryToolProvider) ListTools() []ToolSchema {
@@ -279,13 +294,77 @@ func (p *StoryToolProvider) CallTool(_ context.Context, name string, args map[st
 	novelID := strArg(args, "novel_id")
 	switch name {
 	case "workspace_manifest":
-		return p.Backend.Manifest(novelID)
+		start := time.Now()
+		cacheKey := "manifest:" + novelID
+		if cached, ok := defaultStoryROCache.Get(cacheKey); ok {
+			storyctx.DefaultStoryTraces.Add(storyctx.StoryTraceRecord{
+				Tool: name, NovelID: novelID, Cached: true, DurationMs: time.Since(start).Milliseconds(), Status: "ok",
+			})
+			return cached, nil
+		}
+		out, err := p.Backend.Manifest(novelID)
+		status := "ok"
+		if err != nil {
+			status = "error"
+		} else {
+			defaultStoryROCache.Set(cacheKey, out)
+		}
+		storyctx.DefaultStoryTraces.Add(storyctx.StoryTraceRecord{
+			Tool: name, NovelID: novelID, Cached: false, DurationMs: time.Since(start).Milliseconds(), Status: status,
+		})
+		return out, err
 	case "read_chapter":
-		return p.Backend.ReadChapter(novelID, strArg(args, "chapter"), intArg(args, "start_line"), intArg(args, "end_line"))
+		if refID := strArg(args, "ref_id"); refID != "" {
+			chunk, hasMore, ok := p.spillStore().ReadChunk(refID, intArg(args, "offset"), intArg(args, "limit"))
+			if !ok {
+				return "", fmt.Errorf("chapter spill ref '%s' not found or expired", refID)
+			}
+			if hasMore {
+				return chunk + fmt.Sprintf("\n[...仍有后续内容，可继续调用 read_chapter(ref_id=%q, offset=%d, limit=1200)]", refID, intArg(args, "offset")+len([]rune(chunk))), nil
+			}
+			return chunk, nil
+		}
+		startLine := intArg(args, "start_line")
+		endLine := intArg(args, "end_line")
+		chapterArg := strArg(args, "chapter")
+		text, err := p.Backend.ReadChapter(novelID, chapterArg, startLine, endLine)
+		if err != nil {
+			return "", err
+		}
+		if endLine == 0 && len(text) > storyctx.DefaultChapterSpillThreshold {
+			refID := fmt.Sprintf("ch_%s_%s", novelID, chapterArg)
+			p.spillStore().Put(refID, text)
+			runes := []rune(text)
+			previewLen := 2400
+			if previewLen > len(runes) {
+				previewLen = len(runes)
+			}
+			return string(runes[:previewLen]) + fmt.Sprintf("\n[正文较长共 %d 字，已内存暂存为 ref_id=%q；可调用 read_chapter(ref_id=%q, offset=%d, limit=1200) 分片继续读取]", len(runes), refID, refID, previewLen), nil
+		}
+		return text, nil
 	case "grep_novel":
 		return p.Backend.GrepNovel(novelID, strArg(args, "query"), intArg(args, "max_hits"))
 	case "style_metrics":
-		return p.Backend.StyleMetrics(novelID, strArg(args, "chapter"))
+		start := time.Now()
+		ch := strArg(args, "chapter")
+		cacheKey := "style:" + novelID + ":" + ch
+		if cached, ok := defaultStoryROCache.Get(cacheKey); ok {
+			storyctx.DefaultStoryTraces.Add(storyctx.StoryTraceRecord{
+				Tool: name, NovelID: novelID, Cached: true, DurationMs: time.Since(start).Milliseconds(), Status: "ok",
+			})
+			return cached, nil
+		}
+		out, err := p.Backend.StyleMetrics(novelID, ch)
+		status := "ok"
+		if err != nil {
+			status = "error"
+		} else {
+			defaultStoryROCache.Set(cacheKey, out)
+		}
+		storyctx.DefaultStoryTraces.Add(storyctx.StoryTraceRecord{
+			Tool: name, NovelID: novelID, Cached: false, DurationMs: time.Since(start).Milliseconds(), Status: status,
+		})
+		return out, err
 	default:
 		return "", fmt.Errorf("unknown tool: %s", name)
 	}

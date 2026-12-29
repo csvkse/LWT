@@ -62,6 +62,7 @@ type Config struct {
 	AutoCompactEnabled      bool        `json:"autoCompactEnabled"`
 	AutoCompactThresholdPct int         `json:"autoCompactThresholdPct"`
 	CompactKeepRecentTurns  int         `json:"compactKeepRecentTurns"`
+	DisableMicroCompact     bool        `json:"disableMicroCompact"`
 	CompactStrategy         string      `json:"compactStrategy"`
 	SessionIdleTTLMin       int         `json:"sessionIdleTtlMin"`
 	DefaultMode             policy.Mode `json:"defaultMode"`
@@ -99,6 +100,7 @@ type ConfigUpdate struct {
 	AutoCompactEnabled      *bool        `json:"autoCompactEnabled"`
 	AutoCompactThresholdPct *int         `json:"autoCompactThresholdPct"`
 	CompactKeepRecentTurns  *int         `json:"compactKeepRecentTurns"`
+	DisableMicroCompact     *bool        `json:"disableMicroCompact"`
 	CompactStrategy         *string      `json:"compactStrategy"`
 	SessionIdleTTLMin       *int         `json:"sessionIdleTtlMin"`
 	DefaultMode             *policy.Mode `json:"defaultMode"`
@@ -383,6 +385,9 @@ func (s *Store) Update(u ConfigUpdate) (ConfigView, error) {
 	}
 	if u.CompactKeepRecentTurns != nil {
 		next.CompactKeepRecentTurns = *u.CompactKeepRecentTurns
+	}
+	if u.DisableMicroCompact != nil {
+		next.DisableMicroCompact = *u.DisableMicroCompact
 	}
 	if u.CompactStrategy != nil {
 		next.CompactStrategy = strings.ToLower(strings.TrimSpace(*u.CompactStrategy))

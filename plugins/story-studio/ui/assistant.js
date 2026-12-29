@@ -284,6 +284,23 @@ export function mountAssistant({ root, state, el, refreshAll }) {
       onclick: () => runCompact(''),
     });
     compactBtn.disabled = busy;
+    const traceBtn = el('button', {
+      class: 'btn btn-sm',
+      text: '🔍 链路',
+      title: '查看最近工具调用耗时与只读缓存命中记录 (/api/traces)',
+      onclick: async () => {
+        try {
+          const data = await apiJSON('/traces');
+          const list = Array.isArray(data?.traces) ? data.traces : [];
+          const lines = list.length
+            ? list.slice(0, 12).map(t => `${t.createdAt || ''} | ${t.tool} | ${t.status} | ${t.durationMs}ms${t.cached ? ' [CACHE]' : ''}`)
+            : ['暂无工具链路记录'];
+          window.alert(`最近工具链路记录 (${list.length}):\n\n${lines.join('\n')}`);
+        } catch (err) {
+          window.alert(`获取链路记录失败: ${err?.message || err}`);
+        }
+      },
+    });
     const usageBar = el('div', { class: 'asst-usage-bar', title: usageTitle }, [
       el('span', { text: `上下文 ${fmtK(u.prompt_tokens)} / ${fmtK(u.context_window)} (${pct}%)` }),
       el('div', { class: 'asst-usage-track' }, [
@@ -291,6 +308,7 @@ export function mountAssistant({ root, state, el, refreshAll }) {
       ]),
       active.compact_summary ? el('span', { class: 'asst-hint', text: '已含摘要' }) : null,
       compactBtn,
+      traceBtn,
     ].filter(Boolean));
 
     // 2. Message Thread + Multi-Entity ChangeSet Cards
