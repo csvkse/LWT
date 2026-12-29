@@ -1,0 +1,127 @@
+{
+  "manifestVersion": 3,
+  "id": "service-manager",
+  "name": "全类型服务管理中心",
+  "category": "DevOps",
+  "version": "1.0.0",
+  "description": "统一跨主机、多协议服务与接口管理插件：支持 HTTP/HTTPS/TCP/Redis/数据库/Linux Systemd/Docker 策略探活，内置防抖状态机、依赖级联抑制与 high-risk:confirm 受控启停。",
+  "icon": "🧩",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "service-manager",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18133,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "service-manager-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "unbuffered",
+          "activityTimeoutSeconds": 1800
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "security": {
+    "allowedCallers": [
+      "mcp",
+      "ui-assistant",
+      "k8s-manager"
+    ],
+    "hostCapabilities": [
+      "remote-hosts:read",
+      "remote-hosts:exec",
+      "high-risk:confirm"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "全类型服务管理中心",
+    "icon": "🧩"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/service-manager/main.go",
+    "targetArtifact": "service-manager",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o service-manager ./cmd/service-manager",
+    "fallbackCommand": "go build -o service-manager ./cmd/service-manager",
+    "artifacts": [
+      "service-manager"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 180,
+    "cleanTargets": [
+      "service-manager"
+    ]
+  },
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  }
+}

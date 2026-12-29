@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>全类型服务管理中心 - LWT</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:20px; }
+    h1 { font-size:20px; margin:0 0 14px; }
+    .toolbar { display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
+    input, select, button { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:13px; }
+    button { cursor:pointer; }
+    button.primary { background:#2563eb; border-color:#2563eb; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:14px; }
+    .card { background:var(--card); border-radius:10px; padding:14px; border:1px solid var(--border); }
+    .badge { padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#334155; color:#cbd5e1; }
+    .Healthy { background:#14532d; color:#86efac; }
+    .Suspect, .Degraded { background:#78350f; color:#fde68a; }
+    .Unhealthy, .CircuitOpen { background:#7f1d1d; color:#fca5a5; }
+    .meta { color:var(--muted); font-size:12px; margin-top:6px; word-break:break-all; }
+    .actions { display:flex; gap:8px; margin-top:10px; }
+    .btn-del { background:#7f1d1d; border-color:#991b1b; color:#fecaca; font-size:12px; padding:4px 10px; }
+    #toast { position:fixed; bottom:20px; right:20px; background:#1e293b; border:1px solid var(--accent); color:var(--text); padding:10px 14px; border-radius:8px; font-size:13px; display:none; z-index:99; }
+  </style>
+</head>
+<body>
+  <h1>🧩 全类型服务管理中心</h1>
+  <div class="toolbar">
+    <input id="svcName" placeholder="服务名称" />
+    <select id="svcType">
+      <option value="http">HTTP</option><option value="https-tls">HTTPS TLS证书</option>
+      <option value="tcp">TCP</option><option value="dns">DNS</option>
+      <option value="postgres">PostgreSQL</option><option value="mysql">MySQL</option>
+      <option value="redis">Redis</option><option value="systemd">Linux Systemd</option>
+      <option value="docker">Docker 容器</option>
+    </select>
+    <input id="svcEp" placeholder="端点 (如 http://127.0.0.1:5272/health)" style="min-width:240px;" />
+    <button id="addBtn" class="primary">添加服务</button>
+    <button id="probeNowBtn">立即探活</button>
+  </div>
+  <div id="grid" class="grid">加载中...</div>
+  <div id="toast"></div>
+  <script type="module">
+    const hostId = new URLSearchParams(location.search).get('hostId') || '';
+    const grid = document.getElementById('grid');
+    const toastEl = document.getElementById('toast');
+    const toast = (msg) => { toastEl.textContent = msg; toastEl.style.display = 'block'; setTimeout(() => toastEl.style.display = 'none', 3000); };
+
+    window.delSvc = async (id) => {
+      await fetch(`api/services/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toast('已删除服务');
+      load();
+    };
+    function render(items) {
+      if (!items || !items.length) { grid.innerHTML = '<div class="card">暂无注册服务，请在上方添加</div>'; return; }
+      grid.innerHTML = items.map(s => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${s.name}</strong>
+            <span class="badge ${s.state || 'Initializing'}">${s.state || 'Initializing'}</span>
+          </div>
+          <div class="meta">类型: ${s.type} · 端点: ${s.endpoint}</div>
+          <div class="meta">延迟: ${s.latencyMs||0}ms · ${s.lastMessage || '等待首次探测'}</div>
+          <div class="actions">
+            <button class="btn-del" onclick="delSvc('${s.id}')">删除</button>
+          </div>
+        </div>
+      `).join('');
+    }
+    const load = () => fetch('api/services' + (hostId ? '?hostId=' + encodeURIComponent(hostId) : '')).then(r => r.json()).then(render).catch(() => {});
+    document.getElementById('addBtn').onclick = async () => {
+      const nameEl = document.getElementById('svcName');
+      const epEl = document.getElementById('svcEp');
+      const name = nameEl.value.trim(), endpoint = epEl.value.trim(), type = document.getElementById('svcType').value;
+      if (!name || !endpoint) { toast('请填写服务名称和端点'); return; }
+      await fetch('api/services', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: 'svc-' + Date.now(), name, type, endpoint, lwtRemoteHostId: hostId }) });
+      nameEl.value = ''; epEl.value = '';
+      toast('已添加服务，正在首次探活...');
+      load();
+    };
+    document.getElementById('probeNowBtn').onclick = async () => {
+      const d = await fetch('api/services/probe-now', { method: 'POST' }).then(r => r.json());
+      render(d);
+      toast('全量探活完成');
+    };
+    load();
+    const es = new EventSource('api/events/sse');
+    es.addEventListener('services', e => render(JSON.parse(e.data)));
+  </script>
+</body>
+</html>

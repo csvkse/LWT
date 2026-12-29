@@ -1,0 +1,127 @@
+{
+  "manifestVersion": 3,
+  "id": "server-probe",
+  "name": "服务器探针中心",
+  "category": "Monitoring",
+  "version": "1.0.0",
+  "description": "多平台服务器探针中心：原生识别并复用 LWT 远程主机，支持 Linux/Windows/macOS/FreeBSD 轻量 Push Agent 与无 Agent SSH 兜底双模采集，内置 N-of-M 防抖、迟滞阈值、熔断退避状态机与 notify-center 告警联动。",
+  "icon": "📡",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "server-probe",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18131,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "server-probe-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "unbuffered",
+          "activityTimeoutSeconds": 1800
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "security": {
+    "allowedCallers": [
+      "mcp",
+      "ui-assistant",
+      "service-manager",
+      "k8s-manager"
+    ],
+    "hostCapabilities": [
+      "remote-hosts:read",
+      "remote-hosts:exec"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "服务器探针中心",
+    "icon": "📡"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/server-probe/main.go",
+    "targetArtifact": "server-probe",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o server-probe ./cmd/server-probe",
+    "fallbackCommand": "go build -o server-probe ./cmd/server-probe",
+    "artifacts": [
+      "server-probe"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 180,
+    "cleanTargets": [
+      "server-probe"
+    ]
+  },
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  }
+}

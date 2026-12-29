@@ -58,7 +58,9 @@ public sealed record BrokerConfirmConsumeRequest(string ConfirmToken, string Act
 /// </summary>
 public static class PluginHostBrokerEndpoints
 {
+    private const string CapRemoteHostsRead = "remote-hosts:read";
     private const string CapRemoteHostsExec = "remote-hosts:exec";
+    private const string CapRemoteHostsTunnel = "remote-hosts:tunnel";
     private const string CapManagedNodesExec = "managed-nodes:exec";
     private const string CapHighRiskConfirm = "high-risk:confirm";
     private const long MaxExtractedBytes = 1L * 1024 * 1024 * 1024; // 1 GiB decompression-bomb guard
@@ -85,8 +87,8 @@ public static class PluginHostBrokerEndpoints
             IPluginManager pluginManager,
             RemoteHostStore store) =>
         {
-            if (await AuthorizeCapabilityAsync(ctx, pluginManager, CapRemoteHostsExec) is null)
-                return UnauthorizedError(CapRemoteHostsExec);
+            if (await AuthorizeAnyCapabilityAsync(ctx, pluginManager, CapRemoteHostsRead, CapRemoteHostsExec) is null)
+                return UnauthorizedError(CapRemoteHostsRead);
 
             var list = await store.GetAllAsync();
             var dtos = list.Select(h => new BrokerRemoteHostDto(
@@ -524,6 +526,9 @@ public static class PluginHostBrokerEndpoints
     };
 
     private static async Task<string?> AuthorizeCapabilityAsync(HttpContext ctx, IPluginManager pluginManager, string requiredCapability)
+        => await AuthorizeAnyCapabilityAsync(ctx, pluginManager, requiredCapability);
+
+    private static async Task<string?> AuthorizeAnyCapabilityAsync(HttpContext ctx, IPluginManager pluginManager, params string[] requiredCapabilities)
     {
         var presentedSecret = ctx.Request.Headers[PluginInteropAuth.InternalSecretHeaderName].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(presentedSecret))
@@ -533,7 +538,7 @@ public static class PluginHostBrokerEndpoints
             return null;
         var instance = await pluginManager.GetByIdAsync(resolved, ctx.RequestAborted);
         var caps = instance?.Manifest?.Security?.HostCapabilities;
-        if (caps is null || !caps.Any(c => string.Equals(c, requiredCapability, StringComparison.OrdinalIgnoreCase)))
+        if (caps is null || !requiredCapabilities.Any(req => caps.Any(c => string.Equals(c, req, StringComparison.OrdinalIgnoreCase))))
             return null;
         return resolved;
     }

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kubernetes 集群管理 - LWT</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:20px; }
+    h1 { font-size:20px; margin:0 0 14px; }
+    .toolbar { display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
+    select, button { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:13px; }
+    button { cursor:pointer; }
+    button.primary { background:#2563eb; border-color:#2563eb; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:14px; }
+    .card { background:var(--card); border-radius:10px; padding:14px; border:1px solid var(--border); }
+    .badge { padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#334155; color:#cbd5e1; }
+    .Healthy { background:#14532d; color:#86efac; }
+    .Unhealthy, .CircuitOpen { background:#7f1d1d; color:#fca5a5; }
+    .meta { color:var(--muted); font-size:12px; margin-top:6px; }
+    .actions { display:flex; gap:8px; margin-top:10px; }
+    .btn { background:#334155; color:var(--text); border:none; border-radius:6px; padding:4px 10px; font-size:12px; cursor:pointer; }
+    pre { background:#020617; padding:12px; border-radius:8px; overflow:auto; max-height:320px; font-size:12px; margin-top:16px; }
+    #toast { position:fixed; bottom:20px; right:20px; background:#1e293b; border:1px solid var(--accent); color:var(--text); padding:10px 14px; border-radius:8px; font-size:13px; display:none; z-index:99; }
+  </style>
+</head>
+<body>
+  <h1>☸️ Kubernetes 集群管理</h1>
+  <div class="toolbar">
+    <select id="hostSelect"><option value="">选择 LWT 远程主机自动发现...</option></select>
+    <button id="discoverBtn" class="primary">自动发现集群</button>
+    <button id="refreshBtn">刷新</button>
+  </div>
+  <div id="grid" class="grid">加载中...</div>
+  <pre id="resOut" style="display:none;"></pre>
+  <div id="toast"></div>
+  <script type="module">
+    const hostId = new URLSearchParams(location.search).get('hostId') || '';
+    const grid = document.getElementById('grid');
+    const resOut = document.getElementById('resOut');
+    const hostSelect = document.getElementById('hostSelect');
+    const toastEl = document.getElementById('toast');
+    const toast = (msg) => { toastEl.textContent = msg; toastEl.style.display = 'block'; setTimeout(() => toastEl.style.display = 'none', 3000); };
+
+    window.viewKind = async (id, kind) => {
+      resOut.style.display = 'block';
+      resOut.textContent = '加载中...';
+      const r = await fetch(`api/clusters/${encodeURIComponent(id)}/resources?kind=${kind}`);
+      resOut.textContent = await r.text();
+    };
+    function render(items) {
+      if (!items || !items.length) { grid.innerHTML = '<div class="card">暂无集群，请在上方选择 LWT 远程主机点击「自动发现集群」</div>'; return; }
+      grid.innerHTML = items.map(c => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${c.name}</strong>
+            <span class="badge ${c.state || 'Initializing'}">${c.state || 'Initializing'}</span>
+          </div>
+          <div class="meta">发行版: ${c.distribution} · 配置: ${c.kubeconfigPath}</div>
+          <div class="meta">${c.lastMessage || ''}</div>
+          <div class="actions">
+            <button class="btn" onclick="viewKind('${c.id}','nodes')">Nodes</button>
+            <button class="btn" onclick="viewKind('${c.id}','pods')">Pods</button>
+            <button class="btn" onclick="viewKind('${c.id}','deployments')">Deployments</button>
+          </div>
+        </div>
+      `).join('');
+    }
+    const load = () => fetch('api/clusters' + (hostId ? '?hostId=' + encodeURIComponent(hostId) : '')).then(r => r.json()).then(render).catch(() => {});
+    fetch('api/remote-hosts').then(r => r.json()).then(hosts => {
+      if (Array.isArray(hosts)) {
+        hosts.forEach(h => {
+          const opt = document.createElement('option');
+          opt.value = h.id; opt.textContent = `${h.name} (${h.host})`;
+          hostSelect.appendChild(opt);
+        });
+      }
+    }).catch(() => {});
+    document.getElementById('discoverBtn').onclick = async () => {
+      const id = hostSelect.value;
+      if (!id) { toast('请先选择一台 LWT 远程主机'); return; }
+      const name = hostSelect.options[hostSelect.selectedIndex].textContent;
+      const r = await fetch('api/discover', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ hostId: id, hostName: name }) });
+      toast(r.ok ? '集群发现成功！' : '未检测到集群: ' + await r.text());
+      load();
+    };
+    document.getElementById('refreshBtn').onclick = () => { load(); toast('已刷新集群列表'); };
+    load();
+    const es = new EventSource('api/events/sse');
+    es.addEventListener('clusters', e => render(JSON.parse(e.data)));
+  </script>
+</body>
+</html>

@@ -1,8 +1,8 @@
 # LinuxWebTool (LWT) 插件开发全景规范与工程指南 (Schema v3.1)
 
-> **版本**：v3.1.0 (工业级标准)  
-> **制定时间**：2026-11-08  
-> **适用对象**：LWT 插件微服务开发者、平台架构师、跨会话 AI Coding Agent  
+> **版本**：v3.1.0 (工业级标准)
+> **制定时间**：2026-11-08
+> **适用对象**：LWT 插件微服务开发者、平台架构师、跨会话 AI Coding Agent
 > **设计哲学**：轻量底座、正交工作负载隔离、纯原生技术栈（零构建包袱）、双轨无停机热更、通用透明互调、零泄漏防御。
 
 ---
@@ -30,6 +30,7 @@ graph TD
     A --> N["15. Orca 插件调研、制作、验收与排障全流程 (Orca Playbook)"]
     A --> O["16. 交互式学习与多后端语音插件工程经验书与门禁 (TTS & Learning)"]
     A --> P["17. AI 故事工坊跨模式联动、隔离架构与全流程真机验收经验书 (Story Studio)"]
+    A --> Q["18. 三大基础设施插件防抖、受控代理与真机验收经验书 (Infra Plugins)"]
 
     B -->|声明网络与UI| C
     B -->|声明路由与端口| D
@@ -66,6 +67,7 @@ graph TD
 | [**12. 多 Agent 模型端点配置**](./12-multi-agent-model-endpoint-configuration.md) | 一份端点 profile 渲染进 Claude Code / Codex / OpenCode 三种互不兼容格式；Claude 的三个必填点（剥离 `/v1`、`ANTHROPIC_MODEL`、`CLAUDE_CODE_CONTEXT_WINDOW`）、Codex 的文本级 TOML 合并、OpenCode 的 JSON 合并与注释容忍、预览脱敏与密钥分离。 | 接入第三方模型网关、切换 Provider、排查「配置正确但请求 404/被拒」 |
 | [**13. 桥接共享库 `lwt-plugin-runtime`**](./13-bridge-shared-runtime-library.md) | 把分册 11 的骨架收敛为一份共享库（`/opt/lwt/lib`）：配置与密钥、版本目录与受管 Node、异步作业与子进程、HTTP 骨架与鉴权、侧车进程监护、引导脚本。插件只写差异（默认值、装什么包、启动参数、上游语义）。含解析器、契约边界与迁移顺序。 | 编写第二个及以后的「装依赖再守护进程」插件、消除桥接代码重复、统一超时与进程树终止行为 |
 | [**14. 插件开发经验与平台能力缺口**](./14-plugin-development-lessons-and-platform-gaps.md) | 三个真实桥接插件（cloudcli / web-vscode / dsh）暴露的平台缺口清单与优先级：`customPort` 未实现、裸相对 `Location` 被删、`Fallback` 空引用、subpath 不感知 scope/aliases、热更新双份代码等；「补平台 vs 写插件」判定表；验收经验（静态检查不足以证明可用）。**核心原则：先判断平台是否缺能力，是则优先补平台并征得用户确认，而不是在插件里写桥接或补丁。** | 遇到「插件做不出来」时的第一判据、规划平台优化、复盘插件缺陷 |
+| [**18. 三大基础设施插件防抖、受控代理与真机验收经验书**](./18-infra-plugins-anti-jitter-and-remote-broker-experience-and-gates.md) | 状态机/适配器/策略三模式落位、本地设施复用评估、零 CGO 纯 Go 选型（gopsutil / client-go / 纯 Go sqlite）、四层防抖与 `lwtkit` 共享内核；`HotUpdatePlugin` 与 WebHost 热更分离、API 复核与 Playwright 验收范式；五大共性根因（热更分离、本机节点初始化盲区、首次探活与防抖协同、受控 Broker 最小权限零私钥、可视化入口与交互完整）与 `INFRA-GATE-01~05` 门禁。 | 开发探针/服务/集群类基础设施插件、接入 `PluginHostBroker`、治理抖动与告警风暴、跨主机热更验收 |
 | [**15. Orca 插件调研、制作、验收与排障实战全流程**](./15-orca-plugin-research-build-and-lessons.md) | `stablyai/orca` 源码与 Release 调研、容器直跑 vs 侧车 6 大痛点、`.deb` 提取 Web 客户端技巧、`#pairing=` 前置重写防 HTTPS 混合内容、`remote-browser` `SingletonLock` 双层自愈、`agy` MCP 与测试污染真实 OAuth 根治复盘、四层验收脚本与双节点 SHA256 对齐 SOP。 | 接入新一代无头 Web/Agent 运行时插件、排查 OAuth/MCP/CDP 故障、执行端到端真机验收 |
 
 ---

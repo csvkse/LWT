@@ -1,0 +1,126 @@
+{
+  "manifestVersion": 3,
+  "id": "k8s-manager",
+  "name": "Kubernetes 集群管理",
+  "category": "DevOps",
+  "version": "1.0.0",
+  "description": "面向多集群与 LWT 远程主机的 Kubernetes 管理插件：支持自动识别 LWT 远程主机上的 kubeconfig / k3s / microk8s，内置防抖状态机、本地缓存、工作负载视图及 high-risk:confirm 高危操作二次确认。",
+  "icon": "☸️",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "k8s-manager",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18130,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "k8s-manager-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "unbuffered",
+          "activityTimeoutSeconds": 1800
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "security": {
+    "allowedCallers": [
+      "mcp",
+      "ui-assistant"
+    ],
+    "hostCapabilities": [
+      "remote-hosts:read",
+      "remote-hosts:exec",
+      "high-risk:confirm"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Kubernetes 集群管理",
+    "icon": "☸️"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/k8s-manager/main.go",
+    "targetArtifact": "k8s-manager",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o k8s-manager ./cmd/k8s-manager",
+    "fallbackCommand": "go build -o k8s-manager ./cmd/k8s-manager",
+    "artifacts": [
+      "k8s-manager"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 180,
+    "cleanTargets": [
+      "k8s-manager"
+    ]
+  },
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  }
+}

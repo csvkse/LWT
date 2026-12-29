@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>服务器探针中心 - LWT</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:20px; }
+    .header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:16px; }
+    h1 { font-size:20px; margin:0; display:flex; align-items:center; gap:8px; }
+    .toolbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    input, button { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 12px; font-size:13px; }
+    button { cursor:pointer; }
+    button.primary { background:#2563eb; border-color:#2563eb; }
+    button:hover { opacity:.9; }
+    .stats { display:flex; gap:12px; margin-bottom:16px; flex-wrap:wrap; }
+    .stat { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px 14px; font-size:13px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:14px; }
+    .card { background:var(--card); border-radius:10px; padding:14px; border:1px solid var(--border); }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#334155; color:#cbd5e1; }
+    .Healthy { background:#14532d; color:#86efac; }
+    .Suspect, .Degraded { background:#78350f; color:#fde68a; }
+    .Unhealthy, .CircuitOpen { background:#7f1d1d; color:#fca5a5; }
+    .meta { color:var(--muted); font-size:12px; margin-top:6px; }
+    .bar-wrap { margin-top:8px; }
+    .bar-label { display:flex; justify-content:space-between; font-size:11px; color:var(--muted); }
+    .bar { height:6px; background:#0f172a; border-radius:4px; overflow:hidden; margin-top:3px; }
+    .bar > i { display:block; height:100%; background:var(--accent); transition:width .3s; }
+    .actions { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+    .btn { background:#334155; color:var(--text); border:none; border-radius:6px; padding:4px 10px; font-size:12px; cursor:pointer; text-decoration:none; }
+    #toast { position:fixed; bottom:20px; right:20px; background:#1e293b; border:1px solid var(--accent); color:var(--text); padding:10px 14px; border-radius:8px; font-size:13px; display:none; z-index:99; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>📡 服务器探针中心</h1>
+    <div class="toolbar">
+      <input id="search" placeholder="搜索主机名 / 平台..." />
+      <button id="refreshBtn">刷新</button>
+      <button id="copyAgentBtn" class="primary">复制 Agent 接入命令</button>
+    </div>
+  </div>
+  <div id="stats" class="stats"></div>
+  <div id="grid" class="grid">加载中...</div>
+  <div id="toast"></div>
+  <script type="module">
+    const grid = document.getElementById('grid');
+    const stats = document.getElementById('stats');
+    const search = document.getElementById('search');
+    const toastEl = document.getElementById('toast');
+    let allNodes = [];
+    const toast = (msg) => { toastEl.textContent = msg; toastEl.style.display = 'block'; setTimeout(() => toastEl.style.display = 'none', 3000); };
+
+    window.installAgent = async (id) => {
+      const r = await fetch(`api/nodes/${encodeURIComponent(id)}/install-agent`, { method: 'POST' });
+      toast(r.ok ? '已探测远端环境，准备下发 Agent' : '探测失败: ' + await r.text());
+    };
+
+    function render() {
+      const q = search.value.trim().toLowerCase();
+      const nodes = allNodes.filter(n => !q || (n.name||'').toLowerCase().includes(q) || (n.platform||'').toLowerCase().includes(q));
+      const healthy = allNodes.filter(n => n.state === 'Healthy').length;
+      stats.innerHTML = `<div class="stat">总节点: <strong>${allNodes.length}</strong></div><div class="stat">健康: <strong style="color:#86efac">${healthy}</strong></div><div class="stat">异常/告警: <strong style="color:#fca5a5">${allNodes.length - healthy}</strong></div>`;
+      if (!nodes.length) { grid.innerHTML = '<div class="card">暂无匹配节点</div>'; return; }
+      grid.innerHTML = nodes.map(n => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${n.name || n.hostId}</strong>
+            <span class="badge ${n.state || 'Initializing'}">${n.state || 'Initializing'}</span>
+          </div>
+          <div class="meta">${n.platform}/${n.arch} · 模式: ${n.mode} · Load1: ${(n.load1||0).toFixed(2)}</div>
+          <div class="bar-wrap">
+            <div class="bar-label"><span>内存</span><span>${(n.memPercent||0).toFixed(1)}%</span></div>
+            <div class="bar"><i style="width:${Math.min(100, n.memPercent||0)}%"></i></div>
+          </div>
+          <div class="actions">
+            ${n.lwtRemoteHostId ? `<button class="btn" onclick="installAgent('${n.hostId}')">一键探测 Agent</button>` : ''}
+            ${n.lwtRemoteHostId ? `<a class="btn" href="../service-manager/?hostId=${encodeURIComponent(n.lwtRemoteHostId)}">关联服务</a>` : ''}
+            ${n.lwtRemoteHostId ? `<a class="btn" href="../k8s-manager/?hostId=${encodeURIComponent(n.lwtRemoteHostId)}">关联 K8s</a>` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+    const load = () => fetch('api/nodes').then(r => r.json()).then(d => { allNodes = d || []; render(); }).catch(() => {});
+    search.oninput = render;
+    document.getElementById('refreshBtn').onclick = () => { load(); toast('已刷新节点状态'); };
+    document.getElementById('copyAgentBtn').onclick = () => {
+      const cmd = `./lwt-probe-agent --endpoint ${location.origin}${location.pathname}api/agent/ingest`;
+      navigator.clipboard?.writeText(cmd).catch(() => {});
+      toast('已复制接入命令: ' + cmd);
+    };
+    load();
+    const es = new EventSource('api/events/sse');
+    es.addEventListener('metrics', e => { allNodes = JSON.parse(e.data) || []; render(); });
+  </script>
+</body>
+</html>
