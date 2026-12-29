@@ -46,8 +46,12 @@ async function copyText(text, btn) {
   }
 }
 
+const API_BASE = /\/api\/Plugins\/[^/]+\/assets\//i.test(window.location.pathname)
+  ? '/plugins/system-cleaner/api/'
+  : './api/';
+
 async function api(path, opts = {}) {
-  const res = await fetch(`./api/${path}`, {
+  const res = await fetch(`${API_BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     ...opts,
   });
@@ -227,7 +231,7 @@ async function startAsyncScan() {
   try {
     const prog = await api('scans/start', { method: 'POST' });
     state.activeScanId = prog.scanId;
-    const es = new EventSource(`./api/scans/${encodeURIComponent(prog.scanId)}/events`);
+    const es = new EventSource(`${API_BASE}scans/${encodeURIComponent(prog.scanId)}/events`);
     state.sse = es;
 
     const handleProgress = (e) => {

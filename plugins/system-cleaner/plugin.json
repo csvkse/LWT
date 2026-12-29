@@ -71,7 +71,7 @@
     "maxCrashRetries": 3
   },
   "ui": {
-    "entry": "ui/index.html",
+    "entry": "web",
     "title": "系统清理与优化助手",
     "icon": "🧹"
   },

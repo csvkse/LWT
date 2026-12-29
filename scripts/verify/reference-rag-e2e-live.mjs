@@ -239,11 +239,19 @@ async function main() {
       return `status=${r.status}, hits=${hits.length}`;
     });
 
-    // E2E-10: 前端子菜单独立图标门禁校验
-    await runCase('E2E-10', 'S10 前端 29 项子菜单独立图标配置校验', async () => {
-      const ml = await fetch(`${rr}/app/layouts/MainLayout.js`, { headers: auth }).then(r => r.text());
-      assert(ml.includes('const itemIcons = {') && ml.includes('LibraryOutline') && ml.includes('PlayCircleOutline'), 'MainLayout.js 未包含独立子菜单图标映射');
-      return '29-item icon map active on live pfd70';
+    // E2E-10: 前端子菜单独立图标门禁校验（同时校验全部导入图标在 vendor/icons.js 中存在）
+    await runCase('E2E-10', 'S10 前端 29 项子菜单独立图标与导出完整性校验', async () => {
+      const [ml, iconsCode] = await Promise.all([
+        fetch(`${rr}/app/layouts/MainLayout.js`, { headers: auth }).then(r => r.text()),
+        fetch(`${rr}/vendor/icons.js`, { headers: auth }).then(r => r.text()),
+      ]);
+      assert(ml.includes('const itemIcons = {'), 'MainLayout.js 缺少 itemIcons 映射');
+      const m = ml.match(/import\s*\{([^}]+)\}\s*from\s*'@vicons\/ionicons5'/);
+      assert(Boolean(m), 'MainLayout.js 缺少 @vicons/ionicons5 导入');
+      const imported = m[1].split(',').map(s => s.trim()).filter(Boolean);
+      const missing = imported.filter(name => !iconsCode.includes(name));
+      assert(missing.length === 0, `MainLayout.js 导入了 vendor/icons.js 不存在的图标: ${missing.join(', ')}`);
+      return `${imported.length} imported icons verified against vendor/icons.js`;
     });
   } finally {
     for (const fn of cleanups.reverse()) {
