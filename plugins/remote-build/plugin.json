@@ -85,7 +85,7 @@
     "maxCrashRetries": 3
   },
   "ui": {
-    "entry": "ui/index.html",
+    "entry": "web",
     "title": "远程构建中心",
     "icon": "🏗️"
   },

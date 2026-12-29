@@ -253,6 +253,27 @@ async function main() {
       assert(missing.length === 0, `MainLayout.js 导入了 vendor/icons.js 不存在的图标: ${missing.join(', ')}`);
       return `${imported.length} imported icons verified against vendor/icons.js`;
     });
+
+    // E2E-11: 共性根因门禁 — 反代重负载超时与挂载前缀正则校验
+    await runCase('E2E-11', 'S11 门禁：反代重负载超时(300s)与挂载前缀正则防退化', async () => {
+      const bridgePath = path.join(REPO_ROOT, 'plugins/reference-rag/lib/bridge.js');
+      const bridgeCode = fs.readFileSync(bridgePath, 'utf8');
+      assert(bridgeCode.includes('300000'), 'bridge.js 缺少重负载 300000ms 超时配置');
+      assert(!/\/\^\\\/api\\\//.test(bridgeCode), 'bridge.js 重负载正则错误锚定了 ^/api/，会漏掉 /plugins/<id>/api/ 挂载前缀');
+      return 'bridge.js heavy-path timeout=300000ms & mount-prefix regex verified';
+    });
+
+    // E2E-12: 共性根因门禁 — 配置双轨不静默覆盖校验
+    await runCase('E2E-12', 'S12 门禁：Chat.ActiveBackend=OpenAiApi 不被默认 URN 静默覆盖', async () => {
+      const s = await fetch(`${rr}/api/settings`, { headers: auth }).then(r => r.json());
+      assert(s.Chat?.ActiveBackend === 'OpenAiApi', `保存前 ActiveBackend 异常: ${s.Chat?.ActiveBackend}`);
+      const saveRes = await fetch(`${rr}/api/settings`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify(s) });
+      assert(saveRes.ok, `重新保存 settings 失败: HTTP ${saveRes.status}`);
+      const sAfter = await fetch(`${rr}/api/settings`, { headers: auth }).then(r => r.json());
+      assert(sAfter.Chat?.ActiveBackend === 'OpenAiApi', `重保存后 ActiveBackend 被静默覆盖为 ${sAfter.Chat?.ActiveBackend}`);
+      assert(sAfter.Chat?.OpenAiApi?.ApiKeyConfigured === true, '重保存后 OpenAiApi 密钥丢失');
+      return 'idempotent settings save preserved OpenAiApi + ApiKeyConfigured=true';
+    });
   } finally {
     for (const fn of cleanups.reverse()) {
       await fn();

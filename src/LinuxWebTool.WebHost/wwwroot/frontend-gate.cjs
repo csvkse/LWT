@@ -1612,6 +1612,82 @@ if (fs.existsSync(pluginsRoot)) {
   }
 }
 
+// PLUGIN-WEBVIEW-RELATIVE-API-GATE：声明了根 "/" purpose="web" subpath_proxy/http_reverse_proxy 路由、
+// 且 UI 使用相对 API 路径（./api/ 或 api("api/..."）的插件，禁止将 ui.entry 设为静态文件路径（如 ui/index.html），
+// 否则 PluginUrlResolver 会加载 /api/Plugins/<id>/assets/index.html 导致全部相对 API 请求 HTTP 404。
+if (fs.existsSync(pluginsRoot)) {
+  for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('_')) continue;
+    const manifestFile = path.join(pluginsRoot, entry.name, 'plugin.json');
+    if (!fs.existsSync(manifestFile)) continue;
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { continue; }
+    const uiEntry = manifest.ui && (manifest.ui.entry || manifest.ui.entryFile);
+    if (!uiEntry || uiEntry === 'web') continue;
+    const routes = (manifest.ingress && manifest.ingress.enabled && Array.isArray(manifest.ingress.routes))
+      ? manifest.ingress.routes : [];
+    const hasWebRootProxy = routes.some((route) => {
+      const rp = route.match && route.match.path;
+      const mode = route.transport && typeof route.transport.mode === 'string' ? route.transport.mode.toLowerCase() : '';
+      const purpose = typeof route.purpose === 'string' ? route.purpose.toLowerCase() : '';
+      return (rp === '/' || rp === '') && (mode === 'subpath_proxy' || mode === 'http_reverse_proxy') && purpose === 'web';
+    });
+    if (!hasWebRootProxy) continue;
+    const uiDir = path.join(pluginsRoot, entry.name, 'ui');
+    if (!fs.existsSync(uiDir)) continue;
+    let relApiHit = null;
+    for (const f of fs.readdirSync(uiDir)) {
+      if (!/\.(js|mjs|html)$/i.test(f)) continue;
+      const txt = fs.readFileSync(path.join(uiDir, f), 'utf8');
+      const hasAssetsFallback = /\/api\/Plugins\/[^/]+\/assets\//i.test(txt);
+      if (!hasAssetsFallback && (/["'`]\.\/api\//.test(txt) || /\b(?:fetch|api)\(\s*["'`]api\//.test(txt))) {
+        relApiHit = f;
+        break;
+      }
+    }
+    if (relApiHit) {
+      add('PLUGIN-WEBVIEW-RELATIVE-API-GATE', manifestFile,
+        `ui.entry="${uiEntry}" 会经由静态资产路由加载，但 ui/${relApiHit} 使用了相对 API 路径且无 assets 路径兜底；请将 ui.entry 改为 "web" 以走 /plugins/${entry.name}/ 反代`);
+    }
+  }
+}
+
+// PLUGIN-CONTAINER-DEP-DOCKERFILE-GATE：非 demo 插件在 plugin.json 中声明的 scope="container" && required=true
+// 二进制依赖，必须在 Dockerfile.prodfordev 中存在对应安装或基础镜像提供声明，防止底座遗漏导致运行期 MissingDependency (state=8)。
+const prodfordevDockerfile = path.resolve(__dirname, '../../../../Dockerfile.prodfordev');
+if (fs.existsSync(pluginsRoot) && fs.existsSync(prodfordevDockerfile)) {
+  const dfContent = fs.readFileSync(prodfordevDockerfile, 'utf8');
+  const DEP_DOCKERFILE_PATTERNS = {
+    bash: /\bbash\b/,
+    node: /\bnode\b|NODE_VERSION/,
+    caddy: /\bcaddy\b/,
+    python3: /\bpython3\b/,
+    docker: /\bdocker(?:\.io|-cli|-\$\{DOCKER_CLI_VERSION\})/,
+    ss: /\biproute2\b/,
+    who: /FROM\s+mcr\.microsoft\.com\/dotnet\/aspnet/i, // Ubuntu coreutils 内置
+  };
+  for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('_') || entry.name.startsWith('demo-')) continue;
+    const manifestFile = path.join(pluginsRoot, entry.name, 'plugin.json');
+    if (!fs.existsSync(manifestFile)) continue;
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { continue; }
+    const deps = Array.isArray(manifest.dependencies) ? manifest.dependencies : [];
+    for (const dep of deps) {
+      if (!dep || !dep.required) continue;
+      const scope = String(dep.scope || 'container').toLowerCase();
+      if (scope !== 'container') continue;
+      const cmd = String((dep.probe && dep.probe.command) || dep.id || '').trim();
+      if (!cmd) continue;
+      const pat = DEP_DOCKERFILE_PATTERNS[cmd] || new RegExp(`\\b${cmd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+      if (!pat.test(dfContent)) {
+        add('PLUGIN-CONTAINER-DEP-DOCKERFILE-GATE', manifestFile,
+          `声明了容器必需二进制依赖 "${cmd}"，但 Dockerfile.prodfordev 未检测到对应安装声明，易导致容器内 state=8 (MissingDependency)`);
+      }
+    }
+  }
+}
+
 // FE-MOBILE-TOOLBAR-COLLAPSE：移动端顶部工具操作栏不得多层堆叠，
 // 必须提供单行折叠/收起入口（含 aria-expanded / aria-controls），极简单行页精准豁免。
 const MOBILE_TOOLBAR_EXEMPT = {
