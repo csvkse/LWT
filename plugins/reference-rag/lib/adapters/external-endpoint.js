@@ -5,26 +5,7 @@
  * instance (e.g., Windows DesktopHost with HTTP enabled or LAN GPU server).
  */
 
-const http = require('node:http');
-const https = require('node:https');
-
-function probeUrl(urlStr, timeoutMs = 3000) {
-  return new Promise((resolve) => {
-    let parsed;
-    try {
-      parsed = new URL(urlStr);
-    } catch (err) {
-      return resolve({ ok: false, error: err.message });
-    }
-    const client = parsed.protocol === 'https:' ? https : http;
-    const req = client.get(parsed, { timeout: timeoutMs }, (res) => {
-      res.resume();
-      resolve({ ok: res.statusCode >= 200 && res.statusCode < 400, statusCode: res.statusCode });
-    });
-    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'timeout' }); });
-    req.on('error', (err) => resolve({ ok: false, error: err.message }));
-  });
-}
+const { probeUrl } = require('./readiness');
 
 class ExternalEndpointAdapter {
   constructor() {

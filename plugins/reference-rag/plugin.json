@@ -27,7 +27,7 @@
     "controlPlane": {
       "enabled": true,
       "prefix": "/_control",
-      "stripControlPrefix": true,
+      "stripControlPrefix": false,
       "auth": "platform_session"
     },
     "routes": [

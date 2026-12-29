@@ -1,5 +1,7 @@
 'use strict';
 
+const { probeUrl } = require('./readiness');
+
 /**
  * DockerSidecarAdapter: optional high-tier adapter managing official
  * ghcr.io/csvkse/referencerag:{latest|cuda|rocm|intel} container via Docker CLI.
@@ -70,7 +72,8 @@ class DockerSidecarAdapter {
 
   async healthCheck() {
     const res = await runDocker(['inspect', '-f', '{{.State.Running}}', CONTAINER_NAME], 3000);
-    return { ok: res.ok && res.stdout === 'true', error: res.ok ? '' : res.error };
+    if (!res.ok || res.stdout !== 'true') return { ok: false, error: res.error || 'Sidecar stopped' };
+    return probeUrl(this.getEndpoint() + '/api/system/health');
   }
 
   getEndpoint() {

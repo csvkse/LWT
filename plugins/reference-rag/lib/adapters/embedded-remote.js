@@ -8,21 +8,10 @@
  */
 
 const fs = require('node:fs');
-const http = require('node:http');
+const { probeUrl } = require('./readiness');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-
-function httpProbe(url, timeoutMs = 2500) {
-  return new Promise((resolve) => {
-    const req = http.get(url, { timeout: timeoutMs }, (res) => {
-      res.resume();
-      resolve({ ok: res.statusCode >= 200 && res.statusCode < 400, statusCode: res.statusCode });
-    });
-    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'timeout' }); });
-    req.on('error', (err) => resolve({ ok: false, error: err.message }));
-  });
-}
 
 class EmbeddedRemoteProcessAdapter {
   constructor(options = {}) {
@@ -66,6 +55,7 @@ class EmbeddedRemoteProcessAdapter {
       ASPNETCORE_URLS: `http://127.0.0.1:${this.webPort}`,
       REFERENCERAG_PROFILE: 'remote',
       REFERENCERAG_CONTENT_ROOT: path.join(this.volumeDir, 'data'),
+      RR_WORKFLOW_DIRECTORY: path.join(this.volumeDir, 'data', 'data', 'system', 'workflow-center'),
       // Memory & GC isolation to protect LWT host container
       DOTNET_GCHeapHardLimit: `0x${heapBytes.toString(16)}`,
       DOTNET_GCServer: '0',
@@ -128,9 +118,9 @@ class EmbeddedRemoteProcessAdapter {
 
   async healthCheck() {
     if (!this.child || this.child.killed) {
-      return { ok: false, error: 'embedded process not running' };
+      return { ok: false, fatal: true, error: 'embedded process not running' };
     }
-    return httpProbe(`http://127.0.0.1:${this.webPort}/api/system/health`);
+    return probeUrl(`http://127.0.0.1:${this.webPort}/api/system/health`);
   }
 
   getEndpoint() {

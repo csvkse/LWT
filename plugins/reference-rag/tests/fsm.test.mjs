@@ -57,3 +57,12 @@ test('Circuit breaker & jittered backoff during COOLING_DOWN', () => {
   assert.equal(fsm.shouldTripCircuitBreaker(), true);
   assert.equal(fsm.computeNextBackoffMs(), 2000);
 });
+
+test('recovered HTTP probe restores the running instance without restarting it', () => {
+  const fsm = new LifecycleFsm({ initialState: STATES.HEALTHY });
+  for (let i = 0; i < 3; i++) fsm.recordLivenessResult(false, 'busy');
+  assert.equal(fsm.state, STATES.RECOVERING);
+  assert.equal(fsm.dispatch('READY_PROBE_OK').to, STATES.HEALTHY);
+  assert.equal(fsm.consecutiveLivenessFailures, 0);
+  assert.equal(fsm.lastError, '');
+});

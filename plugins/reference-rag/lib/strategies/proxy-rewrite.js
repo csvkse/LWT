@@ -40,6 +40,8 @@ function proxyHttpRequest(req, res, targetBaseUrl, authStrategy, secrets, option
   const client = targetUrl.protocol === 'https:' ? https : http;
   const headers = authStrategy.applyUpstreamHeaders(req.headers, secrets);
   headers.host = targetUrl.host;
+  // HTML must remain editable for the mount base, including nested deep links.
+  if (headers.accept?.includes('text/html')) headers['accept-encoding'] = 'identity';
   headers['x-forwarded-prefix'] = baseHref.replace(/\/+$/, '');
 
   const upstreamReq = client.request({
@@ -62,6 +64,9 @@ function proxyHttpRequest(req, res, targetBaseUrl, authStrategy, secrets, option
       upstreamRes.on('data', (c) => chunks.push(c));
       upstreamRes.on('end', () => {
         const rewritten = injectBaseHref(Buffer.concat(chunks).toString('utf8'), baseHref);
+        // The buffered representation is no longer chunked and has a different validator.
+        delete outHeaders['transfer-encoding'];
+        delete outHeaders.etag;
         outHeaders['content-length'] = Buffer.byteLength(rewritten, 'utf8');
         res.writeHead(upstreamRes.statusCode || 200, outHeaders);
         res.end(rewritten);

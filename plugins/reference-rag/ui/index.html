@@ -140,23 +140,28 @@
   </div>
 
   <script>
-    const apiBase = './';
+    const mount = location.pathname.match(/^\/plugins\/[^/]+/);
+    const apiBase = mount ? mount[0] + '/_control/' : '/_control/';
+    let revision = 0;
     async function api(path, opts) {
       const res = await fetch(apiBase + path, opts);
       return res.json();
     }
     async function refresh() {
+      const version = ++revision;
       const [st, cfg, lg] = await Promise.all([
         api('status'),
         api('config/get'),
         api('logs')
       ]);
+      if (version !== revision) return;
       const badge = document.getElementById('fsmBadge');
       const state = st.fsm ? st.fsm.state : 'UNKNOWN';
       badge.textContent = state;
       badge.className = 'badge ' + state;
       document.getElementById('statusMeta').textContent =
         `模式: ${st.mode || '-'} | 上游: ${st.endpoint || '未连接'} | 连续探活失败: ${st.fsm?.consecutiveLivenessFailures ?? 0}/${st.fsm?.failureThreshold ?? 3}`;
+      if (st.fsm?.lastError) document.getElementById('statusMeta').textContent += ' · ' + st.fsm.lastError;
       if (cfg.config) {
         document.getElementById('mode').value = cfg.config.mode;
         document.getElementById('externalUrl').value = cfg.config.externalUrl || '';
@@ -167,9 +172,25 @@
       document.getElementById('logBox').textContent = (lg.logs || []).join('\n') || '(暂无日志)';
     }
     document.getElementById('btnRefresh').onclick = refresh;
-    document.getElementById('btnStart').onclick = async () => { await api('start', { method: 'POST' }); refresh(); };
-    document.getElementById('btnStop').onclick = async () => { await api('stop', { method: 'POST' }); refresh(); };
-    document.getElementById('btnRestart').onclick = async () => { await api('restart', { method: 'POST' }); refresh(); };
+    const actions = ['Start', 'Stop', 'Restart'];
+    for (const name of actions) {
+      document.getElementById('btn' + name).onclick = async () => {
+        const buttons = actions.map(item => document.getElementById('btn' + item));
+        buttons.forEach(button => { button.disabled = true; });
+        const badge = document.getElementById('fsmBadge');
+        badge.textContent = name === 'Stop' ? '正在停止' : '正在等待业务服务就绪';
+        try {
+          const result = await api(name.toLowerCase(), { method: 'POST' });
+          await refresh();
+          if (!result.ok) document.getElementById('saveMsg').textContent = result.error;
+          else if (name !== 'Stop') location.assign((mount?.[0] || '') + '/');
+        } catch (error) {
+          badge.textContent = '状态未知，请刷新核对';
+        } finally {
+          buttons.forEach(button => { button.disabled = false; });
+        }
+      };
+    }
     document.getElementById('btnSave').onclick = async () => {
       const payload = {
         config: {

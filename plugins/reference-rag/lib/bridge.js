@@ -44,55 +44,103 @@ function ensureAdapter(config) {
   return activeAdapter;
 }
 
-async function startRuntime() {
+let starting = null;
+let stopping = null;
+let generation = 0;
+
+function startRuntime() {
+  if (stopping) return Promise.resolve({ ok: false, error: 'RR 正在停止', fsm: fsm.snapshot() });
+  if (starting) return starting;
+  if ([STATES.HEALTHY, STATES.DEGRADED].includes(fsm.state)) {
+    return Promise.resolve({ ok: true, endpoint: activeAdapter.getEndpoint(), fsm: fsm.snapshot() });
+  }
+  if (!fsm.canTransition('START_REQUESTED') && !fsm.canTransition('MANUAL_RETRY')) {
+    return Promise.resolve({ ok: false, error: '请先停止当前实例', fsm: fsm.snapshot() });
+  }
+  starting = startGeneration(++generation).finally(() => { starting = null; });
+  return starting;
+}
+
+async function startGeneration(id) {
   const { config, secrets } = getConfigAndSecrets();
   const adapter = ensureAdapter(config);
-
-  if (fsm.canTransition('START_REQUESTED')) {
-    fsm.dispatch('START_REQUESTED');
-  } else if (fsm.canTransition('MANUAL_RETRY')) {
-    fsm.dispatch('MANUAL_RETRY');
-  }
-
-  const probed = await adapter.probe(config);
-  if (!probed.ok) {
-    fsm.dispatch('PROBE_FATAL', { error: probed.error });
-    return { ok: false, error: probed.error, fsm: fsm.snapshot() };
-  }
-
-  fsm.dispatch('BINARY_READY');
+  const cancelled = () => ({ ok: false, error: '启动已取消', fsm: fsm.snapshot() });
+  fsm.dispatch(fsm.canTransition('START_REQUESTED') ? 'START_REQUESTED' : 'MANUAL_RETRY');
   try {
+    const probed = await adapter.probe(config);
+    if (id !== generation) return cancelled();
+    if (!probed.ok) throw new Error(probed.error);
+    fsm.dispatch('BINARY_READY');
     const started = await adapter.start(config, secrets);
-    fsm.dispatch('READY_PROBE_OK');
-    return { ok: true, ...started, fsm: fsm.snapshot() };
+    const deadline = Date.now() + config.startupGraceMs;
+    while (id === generation) {
+      const health = await adapter.healthCheck(config);
+      if (id !== generation) return cancelled();
+      if (health.ok) {
+        fsm.dispatch('READY_PROBE_OK');
+        return { ok: true, ...started, fsm: fsm.snapshot() };
+      }
+      if (health.fatal) throw new Error(health.error);
+      if (Date.now() >= deadline) {
+        fsm.dispatch('GRACE_TIMEOUT', { error: health.error || 'RR 启动超时' });
+        if (fsm.shouldTripCircuitBreaker()) fsm.dispatch('MAX_CIRCUIT_TRIPS');
+        return { ok: false, error: fsm.lastError, fsm: fsm.snapshot() };
+      }
+      await new Promise(resolve => setTimeout(resolve, 350));
+    }
+    return cancelled();
   } catch (err) {
-    fsm.dispatch('EARLY_CRASH', { error: err.message });
+    if (id !== generation) return cancelled();
+    fsm.dispatch(fsm.state === STATES.PROBING ? 'PROBE_FATAL' : 'EARLY_CRASH', { error: err.message });
+    if (fsm.shouldTripCircuitBreaker() && fsm.canTransition('MAX_CIRCUIT_TRIPS')) {
+      fsm.dispatch('MAX_CIRCUIT_TRIPS', { error: err.message });
+    }
     return { ok: false, error: err.message, fsm: fsm.snapshot() };
   }
 }
 
-async function stopRuntime() {
-  if (fsm.canTransition('STOP_REQUESTED')) {
-    fsm.dispatch('STOP_REQUESTED');
-  }
-  if (activeAdapter) {
-    await activeAdapter.stop();
-  }
-  if (fsm.canTransition('PROCESS_EXITED')) {
-    fsm.dispatch('PROCESS_EXITED');
-  }
-  return { ok: true, fsm: fsm.snapshot() };
+function stopRuntime() {
+  if (stopping) return stopping;
+  generation++;
+  if (fsm.canTransition('STOP_REQUESTED')) fsm.dispatch('STOP_REQUESTED');
+  // An outstanding adapter.start may still create its child. Join it before stop.
+  stopping = Promise.resolve(starting).then(async () => {
+    if (activeAdapter) await activeAdapter.stop();
+    if (fsm.canTransition('PROCESS_EXITED')) fsm.dispatch('PROCESS_EXITED');
+    return { ok: true, fsm: fsm.snapshot() };
+  }).finally(() => { stopping = null; });
+  return stopping;
 }
 
 function startHealthMonitor() {
   if (healthTimer) return;
-  healthTimer = setInterval(async () => {
-    if (fsm.state !== STATES.HEALTHY && fsm.state !== STATES.DEGRADED) return;
-    if (!activeAdapter) return;
-    const { config } = getConfigAndSecrets();
-    const res = await activeAdapter.healthCheck(config);
-    fsm.recordLivenessResult(res.ok, res.error || '');
-  }, 10000);
+  let recoveryFailures = 0;
+  async function check() {
+    const id = generation;
+    try {
+      if (![STATES.HEALTHY, STATES.DEGRADED, STATES.RECOVERING].includes(fsm.state) || !activeAdapter) return;
+      const { config } = getConfigAndSecrets();
+      const res = await activeAdapter.healthCheck(config);
+      if (id !== generation) return;
+      // Retry only the readiness check. Indexing pressure must never trigger a restart.
+      if (fsm.state === STATES.RECOVERING) {
+        if (res.ok) fsm.dispatch('READY_PROBE_OK');
+        else recoveryFailures++;
+      } else {
+        recoveryFailures = 0;
+        fsm.recordLivenessResult(res.ok, res.error || '');
+      }
+    } catch (err) {
+      if (id === generation) fsm.recordLivenessResult(false, err.message);
+    } finally {
+      const delay = fsm.state === STATES.RECOVERING
+        ? Math.min(60000, 10000 * 2 ** Math.min(3, recoveryFailures)) + fsm.computeNextBackoffMs()
+        : 10000;
+      healthTimer = setTimeout(check, delay);
+      healthTimer.unref();
+    }
+  }
+  healthTimer = setTimeout(check, 10000);
   healthTimer.unref();
 }
 
@@ -140,6 +188,7 @@ async function handleRequest(req, res) {
       service: 'reference-rag',
       version: '1.0.0',
       state: fsm.state,
+      ready: [STATES.HEALTHY, STATES.DEGRADED].includes(fsm.state),
       uptimeSeconds: Math.round(process.uptime())
     });
   }
@@ -169,7 +218,14 @@ async function handleRequest(req, res) {
   if (method === 'POST' && (pathname === '/config/set' || pathname === '/_control/config/set')) {
     try {
       const body = await readJsonBody(req);
-      const nextConfig = configStore.saveConfig(body.config || body, VOLUME_DIR);
+      const patch = body.config || body;
+      const current = configStore.loadConfig(VOLUME_DIR);
+      const changesTarget = ['mode', 'externalUrl', 'embeddedBinaryPath', 'dockerImageTag']
+        .some(key => key in patch && patch[key] !== current[key]);
+      if (changesTarget && (starting || stopping || ![STATES.STOPPED, STATES.UNCONFIGURED].includes(fsm.state))) {
+        return serverLib.json(res, 409, { ok: false, error: '切换运行目标前请先停止当前 RR 实例' });
+      }
+      const nextConfig = configStore.saveConfig(patch, VOLUME_DIR);
       const nextSecrets = body.secrets ? configStore.saveSecrets(body.secrets, VOLUME_DIR) : configStore.loadSecrets(VOLUME_DIR);
       return serverLib.json(res, 200, {
         ok: true,
@@ -205,7 +261,7 @@ async function handleRequest(req, res) {
     });
   }
 
-  if (method === 'GET' && (pathname === '/logs' || pathname === '/_control/logs')) {
+  if (method === 'GET' && pathname === '/_control/logs') {
     const logs = activeAdapter ? await Promise.resolve(activeAdapter.getLogs(80)) : [];
     return serverLib.json(res, 200, { ok: true, logs });
   }
@@ -235,7 +291,8 @@ async function handleRequest(req, res) {
     };
     const authStrategy = createAuthStrategy(config.authStrategy);
     req.url = routeMap[pathname] + (urlObj.search || '');
-    return proxyHttpRequest(req, res, upstream, authStrategy, secrets, { timeoutMs: 25000 });
+    const isHeavyPath = /\/api\/(bookshelves\/[^/]+\/books|knowledge-bases\/[^/]+\/(documents|index|bm25|graph)|bm25|graph|chat|workflows|index)/i.test(req.url || '');
+    return proxyHttpRequest(req, res, upstream, authStrategy, secrets, { timeoutMs: isHeavyPath ? 300000 : 60000 });
   }
 
   if (method === 'GET' && (pathname === '/_control' || pathname === '/_control/' || pathname === '/ui' || pathname === '/ui/')) {
