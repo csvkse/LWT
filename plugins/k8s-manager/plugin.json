@@ -83,7 +83,7 @@
     "maxCrashRetries": 3
   },
   "ui": {
-    "entry": "ui/index.html",
+    "entry": "web",
     "title": "Kubernetes 集群管理",
     "icon": "☸️"
   },

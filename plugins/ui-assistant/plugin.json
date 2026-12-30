@@ -71,7 +71,7 @@
     "maxCrashRetries": 3
   },
   "ui": {
-    "entry": "ui/index.html",
+    "entry": "web",
     "title": "通用AI助手",
     "icon": "🤖"
   },

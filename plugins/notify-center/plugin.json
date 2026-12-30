@@ -100,7 +100,7 @@
     "maxCrashRetries": 3
   },
   "ui": {
-    "entry": "ui/index.html",
+    "entry": "web",
     "title": "通知中心",
     "icon": "📣"
   },

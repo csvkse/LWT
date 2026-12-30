@@ -1367,7 +1367,12 @@ function verifyInfraPluginsAntiJitterAndBrokerGates() {
   for (const id of infraIds) {
     const goSrc = readRel(`plugins/${id}/cmd/${id}/main.go`);
     const manifest = JSON.parse(readRel(`plugins/${id}/plugin.json`));
-    const uiHtml = readRel(`plugins/${id}/ui/index.html`);
+    let uiHtml = readRel(`plugins/${id}/ui/index.html`);
+    // Split UIs keep CSS/JS in sibling files; concatenate them so layout/toast/blocking-dialog checks cover the real UI.
+    for (const extra of ['styles.css', 'app.js']) {
+      const extraPath = path.join(ROOT, `plugins/${id}/ui/${extra}`);
+      if (fs.existsSync(extraPath)) uiHtml += '\n' + fs.readFileSync(extraPath, 'utf8');
+    }
     const healthBlock = (goSrc.match(/HandleFunc\("\/health"[\s\S]{0,400}?\n\t\}\)/) || [''])[0];
     const healthNonBlocking = healthBlock.length > 0
       && /json\.NewEncoder\(w\)/.test(healthBlock)

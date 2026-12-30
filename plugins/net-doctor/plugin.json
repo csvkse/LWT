@@ -107,7 +107,7 @@
     }
   ],
   "ui": {
-    "entry": "ui/index.html",
+    "entry": "web",
     "title": "网络诊断与劫持检测",
     "icon": "🩺"
   },

@@ -80,7 +80,7 @@
     "maxCrashRetries": 3
   },
   "ui": {
-    "entry": "ui/index.html",
+    "entry": "web",
     "title": "容器 SSH 管理",
     "icon": "🔑"
   },

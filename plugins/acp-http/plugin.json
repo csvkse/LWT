@@ -107,7 +107,7 @@
     "maxCrashRetries": 3
   },
   "ui": {
-    "entry": "ui/index.html",
+    "entry": "web",
     "title": "ACP-HTTP 控制台",
     "icon": "🔌"
   },

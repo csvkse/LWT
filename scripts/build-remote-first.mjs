@@ -418,6 +418,56 @@ async function waitForRemoteBuildHealth(baseUrl, headers, { requestTimeoutMs = 5
   return { ok: false, status: lastStatus };
 }
 
+export function isContainerSshRefusedError(errorText) {
+  const text = String(errorText || '').toLowerCase();
+  if (!text) return false;
+  return text.includes('connection refused') || text.includes(':2222');
+}
+
+async function tryStartContainerSshPlugin(baseUrl, headers, node, options = {}, timeoutMs = 8000) {
+  const directRes = await fetch(`${baseUrl}/api/Plugins/container-ssh/Start`, {
+    method: 'POST',
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (directRes.ok) return { ok: true, via: 'api_key' };
+
+  if (directRes.status === 401 || directRes.status === 403) {
+    const plan = resolveAutoStartRuntime({
+      node,
+      autoStart: true,
+      env: options.env || process.env,
+      repoRoot: REPO_ROOT,
+    });
+    if (!plan.allowed) {
+      return { ok: false, reason: `HTTP ${directRes.status} 且管理员回退不可用: ${plan.reason}` };
+    }
+    const adminEnv = parseEnvFile(fs.readFileSync(plan.adminEnvAbs, 'utf8'));
+    const username = String(adminEnv.WEB_ADMIN_USER || 'admin').trim() || 'admin';
+    const password = String(adminEnv.WEB_ADMIN_PASSWORD || '').trim();
+    const loginRes = await fetch(`${baseUrl}/api/Auth/Login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!loginRes.ok) return { ok: false, reason: `管理员登录失败: HTTP ${loginRes.status}` };
+    const loginJson = await loginRes.json().catch(() => ({}));
+    const token = loginJson.token || loginJson.accessToken || '';
+    if (!token) return { ok: false, reason: '管理员登录未返回 token' };
+    const retryRes = await fetch(`${baseUrl}/api/Plugins/container-ssh/Start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (retryRes.ok) return { ok: true, via: 'admin' };
+    return { ok: false, reason: `管理员启动 container-ssh 失败: HTTP ${retryRes.status}` };
+  }
+
+  const text = await directRes.text().catch(() => '');
+  return { ok: false, reason: `启动 container-ssh 失败: HTTP ${directRes.status}${text ? ` ${text.slice(0, 120)}` : ''}` };
+}
+
 async function probeNode(node, timeoutMs = 8000, requiredTags = [], options = {}) {
   const envAbs = path.resolve(REPO_ROOT, node.agentEnvFile || '');
   if (!node.agentEnvFile || !fs.existsSync(envAbs)) {
@@ -470,13 +520,32 @@ async function probeNode(node, timeoutMs = 8000, requiredTags = [], options = {}
     }
     let probeJson = null;
     if (node.hostId) {
-      const pRes = await fetch(`${baseUrl}/plugins/remote-build/api/hosts/${encodeURIComponent(node.hostId)}/probe`, {
-        method: 'POST',
-        headers,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!pRes.ok) return { node, ok: false, reason: `主机 '${node.hostId}' 探测返回 HTTP ${pRes.status}` };
-      probeJson = await pRes.json();
+      const doProbe = async () => {
+        const res = await fetch(`${baseUrl}/plugins/remote-build/api/hosts/${encodeURIComponent(node.hostId)}/probe`, {
+          method: 'POST',
+          headers,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!res.ok) return { ok: false, status: res.status, json: null };
+        return { ok: true, status: res.status, json: await res.json() };
+      };
+      let probed = await doProbe();
+      if (!probed.ok) return { node, ok: false, reason: `主机 '${node.hostId}' 探测返回 HTTP ${probed.status}` };
+      probeJson = probed.json;
+      if (probeJson.reachable !== true && isContainerSshRefusedError(probeJson.error)) {
+        const canAutoStartSsh = !options.checkOnly || isAutoStartEnabled({ autoStartFlag: Boolean(options.autoStart), env: options.env || process.env });
+        if (canAutoStartSsh) {
+          const started = await tryStartContainerSshPlugin(baseUrl, headers, node, options, timeoutMs);
+          if (started.ok) {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            probed = await doProbe();
+            if (probed.ok && probed.json && probed.json.reachable === true) {
+              probeJson = probed.json;
+              console.log(`[RemoteFirst] ${node.id}: 检测到 SSH 端口未就绪，已自动启动 container-ssh 插件并恢复连通 (${started.via})`);
+            }
+          }
+        }
+      }
       if (probeJson.reachable !== true) {
         return { node, ok: false, reason: `主机 '${node.hostId}' 不可达: ${probeJson.error || 'unknown'}` };
       }
@@ -631,7 +700,7 @@ async function main() {
   const probeStartMs = Date.now();
   const probeResults = [];
   for (const node of candidates) {
-    const res = await probeNode(node, 8000, requiredTags, { autoStart: opts.autoStart });
+    const res = await probeNode(node, 8000, requiredTags, { autoStart: opts.autoStart, checkOnly: opts.checkOnly });
     probeResults.push(res);
     const meta = res.probe ? ` [${res.probe.os}/${res.probe.osId || '?'} ${res.probe.arch} ${res.probe.libc || '?'}]` : '';
     console.log(`[RemoteFirst] 探测 ${node.id} (priority=${node.priority}): ${res.ok ? `OK${meta}` : `UNAVAILABLE (${res.reason})`}`);
