@@ -9,6 +9,9 @@
   "profile": "Resident",
   "runtime": "native",
   "entrypoint": "local-tts",
+  "environment": {
+    "PATH": "/app/data/plugins_data/volumes/local-tts/state/piper-1.9.3:/usr/local/bin:/usr/bin:/bin"
+  },
   "source": "package",
   "target": "container",
   "arguments": [
