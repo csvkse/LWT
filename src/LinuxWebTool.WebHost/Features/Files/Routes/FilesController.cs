@@ -778,6 +778,39 @@ public class FilesController(FileSystemAdapterFactory adapterFactory, FileFavori
         return await FilePreviewExtraService.GetEpubAssetAsync(normalized, entry, HttpContext);
     }
 
+    /// <summary>读取 CHM 元数据与目录树。</summary>
+    [HttpGet("ChmMeta")]
+    public async Task<IResult> ChmMeta([FromQuery] string path, [FromQuery] string target = "container")
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        var chm = HttpContext.RequestServices.GetRequiredService<LinuxWebTool.WebHost.Features.Files.Services.Chm.ChmPreviewService>();
+        return await chm.GetMetaAsync(normalized, HttpContext.RequestAborted);
+    }
+
+    /// <summary>读取 CHM 指定主题正文（已净化脚本与危险协议，并重写内部资源与链接）。</summary>
+    [HttpGet("ChmTopic")]
+    public async Task<IResult> ChmTopic([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] string? topic = null)
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        var chm = HttpContext.RequestServices.GetRequiredService<LinuxWebTool.WebHost.Features.Files.Services.Chm.ChmPreviewService>();
+        return await chm.GetTopicAsync(normalized, topic, HttpContext.RequestAborted);
+    }
+
+    /// <summary>读取 CHM 内部静态资源（图片 / 样式）。</summary>
+    [HttpGet("ChmAsset")]
+    public async Task<IResult> ChmAsset([FromQuery] string path, [FromQuery] string target = "container", [FromQuery] string entry = "")
+    {
+        var (normalized, failure, _) = await PrepareContainerFileAsync(path, target);
+        if (failure is not null) return failure;
+
+        var chm = HttpContext.RequestServices.GetRequiredService<LinuxWebTool.WebHost.Features.Files.Services.Chm.ChmPreviewService>();
+        return await chm.GetAssetAsync(normalized, entry, HttpContext, HttpContext.RequestAborted);
+    }
+
     /// <summary>列出 ZIP / TAR / TAR.GZ 压缩包内的条目清单。</summary>
     [HttpGet("Archive")]
     public async Task<IResult> Archive([FromQuery] string path, [FromQuery] string target = "container")

@@ -17,7 +17,7 @@ function isTypingTarget(el) {
   const tag = String(el.tagName || '').toLowerCase();
   return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable === true;
 }
-const needsTextContent = (targetMode) => !['media', 'epub', 'archive', 'docx', 'excel', 'pptx'].includes(targetMode);
+const needsTextContent = (targetMode) => !['media', 'epub', 'chm', 'archive', 'docx', 'excel', 'pptx'].includes(targetMode);
 export default defineComponent({
   name: 'FilePreviewModal',
   components: { AppIcon, CodeEditor, ExtraFormatPreview, MarkdownPreviewPane, MediaPreviewPane, PreviewFileNav, PreviewInfoDrawer, PreviewStatus, PreviewToolbar, TextPreviewPane },
@@ -71,8 +71,8 @@ export default defineComponent({
     const codeReadOnly = computed(() => props.isReadOnly || truncated.value || binary.value || saving.value);
     const canSave = computed(() => effectiveMode.value === 'code' && !binary.value && pc.canSave.value);
     const showSave = computed(() => effectiveMode.value === 'code' && !binary.value);
-    const isExtraMode = computed(() => ['epub', 'archive', 'csv', 'html', 'docx', 'excel', 'pptx'].includes(effectiveMode.value));
-    const showBinaryBar = computed(() => binary.value && !['text', 'media', 'epub', 'archive', 'docx', 'excel', 'pptx'].includes(effectiveMode.value));
+    const isExtraMode = computed(() => ['epub', 'chm', 'archive', 'csv', 'html', 'docx', 'excel', 'pptx'].includes(effectiveMode.value));
+    const showBinaryBar = computed(() => binary.value && !['text', 'media', 'epub', 'chm', 'archive', 'docx', 'excel', 'pptx'].includes(effectiveMode.value));
     const textPaneMode = computed(() => {
       if (effectiveMode.value === 'text') return 'text';
       if (effectiveMode.value === 'hex' || binary.value) return 'hex';
@@ -246,7 +246,7 @@ export default defineComponent({
               <div class="flex items-center gap-1.5 min-w-0">
                 <h3 id="preview-title" class="font-display font-medium text-sm md:text-base text-fg-primary truncate" :title="fileName || '文件预览'">{{ fileName || '文件预览' }}</h3>
                 <span v-if="isReadOnly" class="hidden sm:inline-flex badge shrink-0 border-line-subtle bg-surface-2 text-fg-muted">只读</span>
-                <span v-if="truncated && !['media', 'epub', 'archive', 'docx', 'excel', 'pptx'].includes(effectiveMode)" class="badge shrink-0 border-danger/40 text-danger">已截断</span>
+                <span v-if="truncated && !['media', 'epub', 'chm', 'archive', 'docx', 'excel', 'pptx'].includes(effectiveMode)" class="badge shrink-0 border-danger/40 text-danger">已截断</span>
               </div>
               <div class="hidden sm:flex items-center gap-1.5 text-xs text-fg-muted mt-0.5 min-w-0">
                 <span class="truncate min-w-0" :title="filePath">{{ filePath }}</span>
@@ -259,7 +259,7 @@ export default defineComponent({
               <template #overflow="{ close }">
                 <div class="px-2 py-1.5 border-b border-line-subtle"><select v-model="mode" @change="onModeChange(); close()" class="input hit-target w-full" aria-label="打开方式">
                   <option value="auto">自动 ({{ autoModeLabel }})</option><option v-if="hasMode('media')" value="media">媒体预览</option><option v-if="hasMode('code')" value="code">代码编辑器</option><option v-if="hasMode('text')" value="text">纯文本</option><option v-if="hasMode('reader')" value="reader">阅读模式</option>
-                  <option v-if="hasMode('markdown')" value="markdown">Markdown</option><option v-if="hasMode('json')" value="json">JSON</option><option v-if="hasMode('csv')" value="csv">表格预览</option><option v-if="hasMode('html')" value="html">网页预览</option><option v-if="hasMode('docx')" value="docx">Word 文档</option><option v-if="hasMode('excel')" value="excel">Excel 表格</option><option v-if="hasMode('pptx')" value="pptx">PPT 演示</option><option v-if="hasMode('epub')" value="epub">EPUB 阅读</option><option v-if="hasMode('archive')" value="archive">压缩包清单</option><option v-if="hasMode('hex')" value="hex">十六进制</option>
+                  <option v-if="hasMode('markdown')" value="markdown">Markdown</option><option v-if="hasMode('json')" value="json">JSON</option><option v-if="hasMode('csv')" value="csv">表格预览</option><option v-if="hasMode('html')" value="html">网页预览</option><option v-if="hasMode('docx')" value="docx">Word 文档</option><option v-if="hasMode('excel')" value="excel">Excel 表格</option><option v-if="hasMode('pptx')" value="pptx">PPT 演示</option><option v-if="hasMode('epub')" value="epub">EPUB 阅读</option><option v-if="hasMode('chm')" value="chm">CHM 文档</option><option v-if="hasMode('archive')" value="archive">压缩包清单</option><option v-if="hasMode('hex')" value="hex">十六进制</option>
                 </select></div>
                 <button v-if="effectiveMode === 'code'" type="button" class="preview-overflow-item hit-target" role="menuitem" data-testid="preview-word-wrap-overflow" :aria-pressed="codeWordWrap ? 'true' : 'false'" @click="toggleCodeWordWrap(); close()"><span>自动换行：{{ codeWordWrap ? '开' : '关' }}</span><AppIcon name="listOrdered" :size="14" /></button>
                 <button type="button" class="preview-overflow-item hit-target" role="menuitem" data-testid="preview-info-overflow" @click="openInfoDrawer(); close()"><span>文件信息</span><AppIcon name="info" :size="14" /></button>
@@ -274,7 +274,7 @@ export default defineComponent({
             <select v-model="mode" @change="onModeChange()" class="input hit-target preview-select" aria-label="打开方式">
               <option value="auto">自动 ({{ autoModeLabel }})</option>
               <option v-if="hasMode('media')" value="media">媒体预览</option><option v-if="hasMode('code')" value="code">代码编辑器</option><option v-if="hasMode('text')" value="text">纯文本</option><option v-if="hasMode('reader')" value="reader">阅读模式</option>
-              <option v-if="hasMode('markdown')" value="markdown">Markdown</option><option v-if="hasMode('json')" value="json">JSON</option><option v-if="hasMode('csv')" value="csv">表格预览</option><option v-if="hasMode('html')" value="html">网页预览</option><option v-if="hasMode('docx')" value="docx">Word 文档</option><option v-if="hasMode('excel')" value="excel">Excel 表格</option><option v-if="hasMode('pptx')" value="pptx">PPT 演示</option><option v-if="hasMode('epub')" value="epub">EPUB 阅读</option>
+              <option v-if="hasMode('markdown')" value="markdown">Markdown</option><option v-if="hasMode('json')" value="json">JSON</option><option v-if="hasMode('csv')" value="csv">表格预览</option><option v-if="hasMode('html')" value="html">网页预览</option><option v-if="hasMode('docx')" value="docx">Word 文档</option><option v-if="hasMode('excel')" value="excel">Excel 表格</option><option v-if="hasMode('pptx')" value="pptx">PPT 演示</option><option v-if="hasMode('epub')" value="epub">EPUB 阅读</option><option v-if="hasMode('chm')" value="chm">CHM 文档</option>
               <option v-if="hasMode('archive')" value="archive">压缩包清单</option><option v-if="hasMode('hex')" value="hex">十六进制</option>
             </select>
             <button v-if="effectiveMode === 'code'" type="button" class="btn btn-xs hit-target lwt-pv-ghost-btn shrink-0" data-testid="preview-word-wrap-toggle" :aria-pressed="codeWordWrap ? 'true' : 'false'" @click="toggleCodeWordWrap()"><span>自动换行：{{ codeWordWrap ? '开' : '关' }}</span></button>

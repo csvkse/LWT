@@ -9,6 +9,7 @@ const MEDIA_PATTERNS = [
 
 const EXTRA_PATTERNS = [
   ['epub', /\.epub$/],
+  ['chm', /\.chm$/],
   ['archive', /\.(zip|tar|tgz|tar\.gz)$/],
   ['csv', /\.(csv|tsv)$/],
   ['html', /\.(html|htm)$/],
@@ -32,6 +33,7 @@ export const PREVIEW_MODE_LABELS = {
   excel: 'Excel 表格',
   pptx: 'PPT 演示',
   epub: 'EPUB 阅读',
+  chm: 'CHM 文档',
   archive: '压缩包清单',
   media: '媒体预览',
   hex: '十六进制',
@@ -117,6 +119,7 @@ function modeLabelFromMode(mode, mediaKind = '') {
   }
   return {
     epub: 'EPUB',
+    chm: 'CHM',
     archive: '压缩包',
     csv: '表格',
     html: 'HTML',
@@ -161,6 +164,7 @@ export function availableModesFor(input, options = {}) {
   if (extra === 'excel') return ['auto', 'excel'];
   if (extra === 'pptx') return ['auto', 'pptx'];
   if (extra === 'epub') return ['auto', 'epub'];
+  if (extra === 'chm') return ['auto', 'chm'];
   if (extra === 'archive') return ['auto', 'archive'];
   if (extra === 'csv') return ['auto', 'csv', 'text', 'code'];
   if (info.binary) return ['auto', 'hex', 'text'];

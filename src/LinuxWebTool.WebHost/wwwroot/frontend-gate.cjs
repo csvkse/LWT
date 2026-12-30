@@ -1583,8 +1583,10 @@ if (fs.existsSync(lxcUiDir)) {
 
 // PLUGIN-INGRESS-PURPOSE-GATE：同时声明静态 ui.entry（非 "web"）与根 "/" HTTP 反代路由的插件清单，
 // 必须显式声明该路由的 purpose("web" | "api")，禁止隐式歧义路由导致「访问微服务」按钮死链。
-const pluginsRoot = path.resolve(__dirname, '../../../../plugins');
-if (fs.existsSync(pluginsRoot)) {
+const pluginsRoot = path.resolve(__dirname, '../../../plugins');
+if (!fs.existsSync(pluginsRoot)) {
+  errors.push(`PLUGIN-GATE-CONFIG: pluginsRoot 不存在 (${pluginsRoot})`);
+} else {
   for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const manifestFile = path.join(pluginsRoot, entry.name, 'plugin.json');
@@ -1654,7 +1656,7 @@ if (fs.existsSync(pluginsRoot)) {
 
 // PLUGIN-CONTAINER-DEP-DOCKERFILE-GATE：非 demo 插件在 plugin.json 中声明的 scope="container" && required=true
 // 二进制依赖，必须在 Dockerfile.prodfordev 中存在对应安装或基础镜像提供声明，防止底座遗漏导致运行期 MissingDependency (state=8)。
-const prodfordevDockerfile = path.resolve(__dirname, '../../../../Dockerfile.prodfordev');
+const prodfordevDockerfile = path.resolve(__dirname, '../../../Dockerfile.prodfordev');
 if (fs.existsSync(pluginsRoot) && fs.existsSync(prodfordevDockerfile)) {
   const dfContent = fs.readFileSync(prodfordevDockerfile, 'utf8');
   const DEP_DOCKERFILE_PATTERNS = {

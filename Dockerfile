@@ -42,7 +42,7 @@ ENV TZ=Asia/Shanghai \
 RUN set -e; \
     for i in 1 2 3 4 5; do \
       apk update && apk add --no-cache bash procps usbutils pciutils kmod util-linux-misc cifs-utils rclone fuse3 nethogs findutils openssh-client git \
-        ffmpeg libva libva-utils tzdata icu-libs && break || { \
+        ffmpeg libva libva-utils tzdata icu-libs chmlib && break || { \
           echo "apk add base dependencies failed, retrying ($i/5)..."; \
           sleep 3; \
       }; \

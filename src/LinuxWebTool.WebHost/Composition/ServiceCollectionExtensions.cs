@@ -159,6 +159,11 @@ public static class ServiceCollectionExtensions
         builder.Services.AddSingleton(transcodeOptions);
         builder.Services.AddSingleton<FfmpegLocator>();
         builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Services.VideoHlsStreamService>();
+        builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Services.Chm.IChmEngineAdapter, LinuxWebTool.WebHost.Features.Files.Services.Chm.LibChmNativeAdapter>();
+        builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Services.Chm.IChmEncodingStrategy, LinuxWebTool.WebHost.Features.Files.Services.Chm.ChmEncodingStrategy>();
+        builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Services.Chm.IChmTocParser, LinuxWebTool.WebHost.Features.Files.Services.Chm.ChmHhcParser>();
+        builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Services.Chm.IChmHtmlSanitizer, LinuxWebTool.WebHost.Features.Files.Services.Chm.ChmHtmlSanitizer>();
+        builder.Services.AddSingleton<LinuxWebTool.WebHost.Features.Files.Services.Chm.ChmPreviewService>();
         builder.Services.AddSingleton<LinuxWebTool.Infrastructure.Features.Transcode.Adapters.IRemoteTranscodeSourceProvider>(
             sp => sp.GetRequiredService<LinuxWebTool.WebHost.Features.Files.Services.VideoHlsStreamService>());
         builder.Services.AddSingleton<TranscodeQueueService>(); // WatchFolderService 依赖具体类型，须注册（同时作为 HostedService 启动）

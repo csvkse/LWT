@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <RootNamespace>LinuxWebTool.WebHost</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>

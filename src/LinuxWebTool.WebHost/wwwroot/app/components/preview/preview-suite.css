@@ -671,3 +671,43 @@ html:-webkit-full-screen {
     transition-duration: 0.01ms;
   }
 }
+
+/* CHM 正文语义化排版恢复（防 reset 归零段落间距、防定宽表格撑破移动端版心） */
+.lwt-chm-prose h1,
+.lwt-chm-prose h2,
+.lwt-chm-prose h3,
+.lwt-chm-prose h4 {
+  margin-top: 1.15em;
+  margin-bottom: 0.5em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.lwt-chm-prose p,
+.lwt-chm-prose blockquote,
+.lwt-chm-prose ul,
+.lwt-chm-prose ol,
+.lwt-chm-prose pre {
+  margin-top: 0.6em;
+  margin-bottom: 0.6em;
+}
+.lwt-chm-prose ul,
+.lwt-chm-prose ol {
+  padding-left: 1.5em;
+}
+.lwt-chm-prose table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+}
+.lwt-chm-prose pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 0.65em 0.85em;
+  border-radius: 6px;
+}
+.lwt-chm-prose a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

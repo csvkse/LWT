@@ -127,7 +127,7 @@ export const API = {
     archive: '/Files/Archive', archiveEntry: '/Files/ArchiveEntry',
     copy: '/Files/Copy', move: '/Files/Move', link: '/Files/Link', extract: '/Files/Extract', compress: '/Files/Compress',
     properties: '/Files/Properties', calcSize: '/Files/Properties/CalcSize', checksum: '/Files/Properties/Checksum', permissions: '/Files/Properties/Permissions',
-    epubMeta: '/Files/EpubMeta', epubChapter: '/Files/EpubChapter', epubAsset: '/Files/EpubAsset',
+    epubMeta: '/Files/EpubMeta', epubChapter: '/Files/EpubChapter', epubAsset: '/Files/EpubAsset', chmMeta: '/Files/ChmMeta', chmTopic: '/Files/ChmTopic', chmAsset: '/Files/ChmAsset',
     mkdir: '/Files/Mkdir',
     rename: '/Files/Rename',
     remove: () => '/Files',
