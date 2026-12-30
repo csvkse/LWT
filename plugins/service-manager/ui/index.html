@@ -1,93 +1,291 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>全类型服务管理中心 - LWT</title>
-  <style>
-    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:20px; }
-    h1 { font-size:20px; margin:0 0 14px; }
-    .toolbar { display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
-    input, select, button { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:13px; }
-    button { cursor:pointer; }
-    button.primary { background:#2563eb; border-color:#2563eb; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:14px; }
-    .card { background:var(--card); border-radius:10px; padding:14px; border:1px solid var(--border); }
-    .badge { padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#334155; color:#cbd5e1; }
-    .Healthy { background:#14532d; color:#86efac; }
-    .Suspect, .Degraded { background:#78350f; color:#fde68a; }
-    .Unhealthy, .CircuitOpen { background:#7f1d1d; color:#fca5a5; }
-    .meta { color:var(--muted); font-size:12px; margin-top:6px; word-break:break-all; }
-    .actions { display:flex; gap:8px; margin-top:10px; }
-    .btn-del { background:#7f1d1d; border-color:#991b1b; color:#fecaca; font-size:12px; padding:4px 10px; }
-    #toast { position:fixed; bottom:20px; right:20px; background:#1e293b; border:1px solid var(--accent); color:var(--text); padding:10px 14px; border-radius:8px; font-size:13px; display:none; z-index:99; }
-  </style>
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <h1>🧩 全类型服务管理中心</h1>
-  <div class="toolbar">
-    <input id="svcName" placeholder="服务名称" />
-    <select id="svcType">
-      <option value="http">HTTP</option><option value="https-tls">HTTPS TLS证书</option>
-      <option value="tcp">TCP</option><option value="dns">DNS</option>
-      <option value="postgres">PostgreSQL</option><option value="mysql">MySQL</option>
-      <option value="redis">Redis</option><option value="systemd">Linux Systemd</option>
-      <option value="docker">Docker 容器</option>
-    </select>
-    <input id="svcEp" placeholder="端点 (如 http://127.0.0.1:5272/health)" style="min-width:240px;" />
-    <button id="addBtn" class="primary">添加服务</button>
-    <button id="probeNowBtn">立即探活</button>
-  </div>
-  <div id="grid" class="grid">加载中...</div>
-  <div id="toast"></div>
-  <script type="module">
-    const hostId = new URLSearchParams(location.search).get('hostId') || '';
-    const grid = document.getElementById('grid');
-    const toastEl = document.getElementById('toast');
-    const toast = (msg) => { toastEl.textContent = msg; toastEl.style.display = 'block'; setTimeout(() => toastEl.style.display = 'none', 3000); };
+  <div class="app-shell">
+    <header class="topbar" id="topbar">
+      <div class="topbar-brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="7" rx="2" />
+            <rect x="2" y="14" width="20" height="7" rx="2" />
+            <line x1="6" y1="6.5" x2="6.01" y2="6.5" />
+            <line x1="6" y1="17.5" x2="6.01" y2="17.5" />
+          </svg>
+        </span>
+        <h1 class="topbar-title">全类型服务管理中心</h1>
+        <span id="hostScopeBadge" class="scope-badge" hidden></span>
+        <span id="sseBadge" class="sse-badge sse-connecting" role="status" aria-live="polite">
+          <span class="sse-dot" aria-hidden="true"></span>
+          <span id="sseBadgeText">连接中…</span>
+        </span>
+      </div>
+      <div class="topbar-actions">
+        <button id="probeNowBtn" type="button" class="btn btn-ghost" aria-label="立即全量探活">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+          </svg>
+          <span id="probeNowBtnText">立即探活</span>
+        </button>
+        <button id="openAddDialogBtn" type="button" class="btn btn-primary">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14" />
+            <path d="M5 12h14" />
+          </svg>
+          <span>添加服务</span>
+        </button>
+      </div>
+    </header>
 
-    window.delSvc = async (id) => {
-      await fetch(`api/services/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      toast('已删除服务');
-      load();
-    };
-    function render(items) {
-      if (!items || !items.length) { grid.innerHTML = '<div class="card">暂无注册服务，请在上方添加</div>'; return; }
-      grid.innerHTML = items.map(s => `
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>${s.name}</strong>
-            <span class="badge ${s.state || 'Initializing'}">${s.state || 'Initializing'}</span>
+    <main id="appMain" class="app-main" data-mode="list">
+      <section id="listView" class="list-view" aria-label="纳管服务列表">
+        <div id="errorBanner" class="error-banner" role="alert" hidden>
+          <span id="errorBannerText" class="error-banner-text"></span>
+          <button id="retryBtn" type="button" class="btn btn-ghost">重试</button>
+        </div>
+
+        <div id="kpiGrid" class="kpi-grid" role="group" aria-label="服务状态概览">
+          <button type="button" class="kpi-card is-active" data-filter="all" aria-pressed="true">
+            <span class="kpi-label">全部服务</span>
+            <strong id="kpiAll" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-ok" data-filter="healthy" aria-pressed="false">
+            <span class="kpi-label"><span class="status-dot dot-ok" aria-hidden="true"></span>健康</span>
+            <strong id="kpiHealthy" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-warn" data-filter="warn" aria-pressed="false">
+            <span class="kpi-label"><span class="status-dot dot-warn" aria-hidden="true"></span>预警/降级</span>
+            <strong id="kpiWarn" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-danger" data-filter="danger" aria-pressed="false">
+            <span class="kpi-label"><span class="status-dot dot-danger" aria-hidden="true"></span>异常/熔断</span>
+            <strong id="kpiDanger" class="kpi-value">0</strong>
+          </button>
+        </div>
+
+        <div class="filter-toolbar">
+          <div class="search-field">
+            <label for="searchInput" class="sr-only">搜索服务名称、类型、端点或主机</label>
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input id="searchInput" class="search-input" type="search" placeholder="搜索名称 / 端点 / 协议 / 状态..." autocomplete="off" />
+            <button id="clearSearchBtn" type="button" class="icon-btn clear-search-btn" aria-label="清空搜索" hidden>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
           </div>
-          <div class="meta">类型: ${s.type} · 端点: ${s.endpoint}</div>
-          <div class="meta">延迟: ${s.latencyMs||0}ms · ${s.lastMessage || '等待首次探测'}</div>
-          <div class="actions">
-            <button class="btn-del" onclick="delSvc('${s.id}')">删除</button>
+
+          <div class="filter-controls">
+            <label for="typeFilter" class="sr-only">按协议类型筛选</label>
+            <select id="typeFilter" class="control-select" aria-label="按协议类型筛选">
+              <option value="all">全部协议</option>
+              <option value="http">HTTP</option>
+              <option value="https-tls">HTTPS TLS</option>
+              <option value="tcp">TCP</option>
+              <option value="dns">DNS</option>
+              <option value="postgres">PostgreSQL</option>
+              <option value="mysql">MySQL</option>
+              <option value="redis">Redis</option>
+              <option value="systemd">Linux Systemd</option>
+              <option value="docker">Docker 容器</option>
+            </select>
+
+            <label for="sortSelect" class="sr-only">服务排序方式</label>
+            <select id="sortSelect" class="control-select" aria-label="服务排序方式">
+              <option value="status">异常优先</option>
+              <option value="latency">延迟降序</option>
+              <option value="name">名称升序</option>
+              <option value="type">协议分组</option>
+            </select>
+
+            <button id="embeddedAddBtn" type="button" class="btn btn-primary embedded-only-btn" aria-label="添加服务">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 5v14" />
+                <path d="M5 12h14" />
+              </svg>
+              <span>添加</span>
+            </button>
+
+            <button id="embeddedMoreBtn" type="button" class="btn btn-ghost embedded-more-btn" aria-label="更多操作">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="1" />
+                <circle cx="19" cy="12" r="1" />
+                <circle cx="5" cy="12" r="1" />
+              </svg>
+            </button>
           </div>
         </div>
-      `).join('');
-    }
-    const load = () => fetch('api/services' + (hostId ? '?hostId=' + encodeURIComponent(hostId) : '')).then(r => r.json()).then(render).catch(() => {});
-    document.getElementById('addBtn').onclick = async () => {
-      const nameEl = document.getElementById('svcName');
-      const epEl = document.getElementById('svcEp');
-      const name = nameEl.value.trim(), endpoint = epEl.value.trim(), type = document.getElementById('svcType').value;
-      if (!name || !endpoint) { toast('请填写服务名称和端点'); return; }
-      await fetch('api/services', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: 'svc-' + Date.now(), name, type, endpoint, lwtRemoteHostId: hostId }) });
-      nameEl.value = ''; epEl.value = '';
-      toast('已添加服务，正在首次探活...');
-      load();
-    };
-    document.getElementById('probeNowBtn').onclick = async () => {
-      const d = await fetch('api/services/probe-now', { method: 'POST' }).then(r => r.json());
-      render(d);
-      toast('全量探活完成');
-    };
-    load();
-    const es = new EventSource('api/events/sse');
-    es.addEventListener('services', e => render(JSON.parse(e.data)));
-  </script>
+
+        <div class="services-scroll-container" id="servicesScrollContainer">
+          <div id="serviceGrid" class="service-grid" aria-live="polite">
+            <div class="state-card">正在加载服务列表…</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="detailView" class="detail-view" aria-label="服务详情与日志" hidden>
+        <div class="detail-header">
+          <button id="detailBackBtn" type="button" class="btn btn-ghost detail-back-btn" aria-label="返回服务列表">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            <span>返回</span>
+          </button>
+          <h2 id="detailTitle" class="detail-title">服务详情</h2>
+          <button id="detailProbeBtn" type="button" class="btn btn-ghost" aria-label="立即探测服务">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+              <path d="M16 16h5v5" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="detail-body">
+          <div class="detail-summary-card">
+            <div class="detail-summary-top">
+              <span id="detailStateBadge" class="badge"></span>
+              <span id="detailLatencyText" class="detail-latency"></span>
+            </div>
+            <div id="detailMetaLine" class="service-meta"></div>
+            <div id="detailEndpointLine" class="service-endpoint"></div>
+            <div id="detailMessageAlert" class="service-alert" hidden></div>
+          </div>
+
+          <div class="detail-section">
+            <h3 class="section-subtitle">生命周期与运维操作</h3>
+            <div id="detailActions" class="detail-actions"></div>
+            <p id="detailLifecycleHint" class="detail-hint" hidden></p>
+          </div>
+
+          <div class="detail-section">
+            <div class="section-header-row">
+              <h3 class="section-subtitle">探测与操作日志</h3>
+              <button id="clearLogBtn" type="button" class="btn btn-ghost btn-sm">清空日志</button>
+            </div>
+            <div id="detailLogList" class="log-list" aria-live="polite">
+              <div class="log-empty">暂无探测或操作日志。</div>
+            </div>
+          </div>
+
+          <details id="detailDiagDetails" class="diag-details">
+            <summary class="diag-summary">原始配置与状态 JSON</summary>
+            <pre id="detailRawJson" class="diag-pre"></pre>
+          </details>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="addServiceDialog" class="app-dialog" aria-labelledby="addServiceDialogTitle">
+    <form id="addServiceForm" method="dialog" novalidate>
+      <div class="dialog-header">
+        <h2 id="addServiceDialogTitle" class="dialog-title">添加纳管服务</h2>
+        <button id="closeAddDialogBtn" type="button" class="icon-btn" aria-label="关闭弹窗">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <div class="form-row">
+          <label for="svcNameInput" class="form-label">服务名称</label>
+          <input id="svcNameInput" class="form-input" type="text" placeholder="如：核心 API 网关" autocomplete="off" required />
+        </div>
+        <div class="form-row">
+          <label for="svcTypeSelect" class="form-label">协议 / 运行时类型</label>
+          <select id="svcTypeSelect" class="control-select">
+            <option value="http">HTTP</option>
+            <option value="https-tls">HTTPS TLS 证书</option>
+            <option value="tcp">TCP</option>
+            <option value="dns">DNS</option>
+            <option value="postgres">PostgreSQL</option>
+            <option value="mysql">MySQL</option>
+            <option value="redis">Redis</option>
+            <option value="systemd">Linux Systemd</option>
+            <option value="docker">Docker 容器</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="svcEndpointInput" class="form-label">目标端点 / 单元名 / 容器名</label>
+          <input id="svcEndpointInput" class="form-input" type="text" placeholder="如：http://127.0.0.1:5272/health" autocomplete="off" required />
+        </div>
+        <div class="form-row">
+          <label for="svcRemoteHostInput" class="form-label">关联远端主机 ID（Systemd / Docker 必填，可选）</label>
+          <input id="svcRemoteHostInput" class="form-input" type="text" placeholder="留空表示本机直连探活" autocomplete="off" />
+        </div>
+        <div class="form-row">
+          <label for="svcDependsOnSelect" class="form-label">上游依赖服务（用于级联告警抑制，可选）</label>
+          <select id="svcDependsOnSelect" class="control-select">
+            <option value="">无上游依赖</option>
+          </select>
+        </div>
+        <div id="addFormError" class="form-error" role="alert" hidden></div>
+      </div>
+      <div class="dialog-footer">
+        <button id="cancelAddDialogBtn" type="button" class="btn btn-ghost">取消</button>
+        <button id="submitAddServiceBtn" type="submit" class="btn btn-primary">确认添加</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirmDialog" class="app-dialog" aria-labelledby="confirmDialogTitle">
+    <div class="dialog-header">
+      <h2 id="confirmDialogTitle" class="dialog-title">确认操作</h2>
+      <button id="closeConfirmDialogBtn" type="button" class="icon-btn" aria-label="关闭确认弹窗">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="dialog-body">
+      <p id="confirmDialogDesc" class="dialog-desc"></p>
+      <div id="confirmTokenRow" class="form-row" hidden>
+        <label for="confirmTokenInput" class="form-label">高危确认令牌（Confirm Token）</label>
+        <input id="confirmTokenInput" class="form-input" type="text" placeholder="自动填充或手动输入确认令牌" autocomplete="off" />
+      </div>
+      <div id="confirmDialogError" class="form-error" role="alert" hidden></div>
+    </div>
+    <div class="dialog-footer">
+      <button id="cancelConfirmDialogBtn" type="button" class="btn btn-ghost">取消</button>
+      <button id="executeConfirmBtn" type="button" class="btn btn-danger">确认执行</button>
+    </div>
+  </dialog>
+
+  <dialog id="moreDialog" class="app-dialog app-dialog--sheet" aria-labelledby="moreDialogTitle">
+    <div class="dialog-header">
+      <h2 id="moreDialogTitle" class="dialog-title">更多操作</h2>
+      <button id="closeMoreDialogBtn" type="button" class="icon-btn" aria-label="关闭菜单">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="dialog-body sheet-actions">
+      <div class="sheet-status-row">
+        <span class="sheet-status-label">实时通道状态</span>
+        <span id="sheetSseText" class="sheet-status-value">连接中…</span>
+      </div>
+      <button id="sheetProbeNowBtn" type="button" class="btn btn-ghost sheet-action-btn">立即全量探活</button>
+      <button id="sheetAddServiceBtn" type="button" class="btn btn-primary sheet-action-btn">添加纳管服务</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+
+  <script type="module" src="app.js"></script>
 </body>
 </html>

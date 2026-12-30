@@ -1,99 +1,241 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>服务器探针中心 - LWT</title>
-  <style>
-    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:20px; }
-    .header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:16px; }
-    h1 { font-size:20px; margin:0; display:flex; align-items:center; gap:8px; }
-    .toolbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-    input, button { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 12px; font-size:13px; }
-    button { cursor:pointer; }
-    button.primary { background:#2563eb; border-color:#2563eb; }
-    button:hover { opacity:.9; }
-    .stats { display:flex; gap:12px; margin-bottom:16px; flex-wrap:wrap; }
-    .stat { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px 14px; font-size:13px; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:14px; }
-    .card { background:var(--card); border-radius:10px; padding:14px; border:1px solid var(--border); }
-    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#334155; color:#cbd5e1; }
-    .Healthy { background:#14532d; color:#86efac; }
-    .Suspect, .Degraded { background:#78350f; color:#fde68a; }
-    .Unhealthy, .CircuitOpen { background:#7f1d1d; color:#fca5a5; }
-    .meta { color:var(--muted); font-size:12px; margin-top:6px; }
-    .bar-wrap { margin-top:8px; }
-    .bar-label { display:flex; justify-content:space-between; font-size:11px; color:var(--muted); }
-    .bar { height:6px; background:#0f172a; border-radius:4px; overflow:hidden; margin-top:3px; }
-    .bar > i { display:block; height:100%; background:var(--accent); transition:width .3s; }
-    .actions { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
-    .btn { background:#334155; color:var(--text); border:none; border-radius:6px; padding:4px 10px; font-size:12px; cursor:pointer; text-decoration:none; }
-    #toast { position:fixed; bottom:20px; right:20px; background:#1e293b; border:1px solid var(--accent); color:var(--text); padding:10px 14px; border-radius:8px; font-size:13px; display:none; z-index:99; }
-  </style>
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="header">
-    <h1>📡 服务器探针中心</h1>
-    <div class="toolbar">
-      <input id="search" placeholder="搜索主机名 / 平台..." />
-      <button id="refreshBtn">刷新</button>
-      <button id="copyAgentBtn" class="primary">复制 Agent 接入命令</button>
-    </div>
-  </div>
-  <div id="stats" class="stats"></div>
-  <div id="grid" class="grid">加载中...</div>
-  <div id="toast"></div>
-  <script type="module">
-    const grid = document.getElementById('grid');
-    const stats = document.getElementById('stats');
-    const search = document.getElementById('search');
-    const toastEl = document.getElementById('toast');
-    let allNodes = [];
-    const toast = (msg) => { toastEl.textContent = msg; toastEl.style.display = 'block'; setTimeout(() => toastEl.style.display = 'none', 3000); };
+  <div class="app-shell">
+    <header class="topbar" id="topbar">
+      <div class="topbar-brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
+            <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
+            <circle cx="12" cy="12" r="2" />
+            <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
+            <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+          </svg>
+        </span>
+        <h1 class="topbar-title">服务器探针中心</h1>
+        <span id="sseBadge" class="sse-badge sse-connecting" role="status" aria-live="polite">
+          <span class="sse-dot" aria-hidden="true"></span>
+          <span id="sseBadgeText">连接中…</span>
+        </span>
+      </div>
+      <div class="topbar-actions">
+        <button id="refreshBtn" type="button" class="btn btn-ghost" aria-label="刷新节点状态">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+            <path d="M16 16h5v5" />
+          </svg>
+          <span>刷新</span>
+        </button>
+        <button id="openAgentWizardBtn" type="button" class="btn btn-primary">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14" />
+            <path d="M5 12h14" />
+          </svg>
+          <span>接入 Agent</span>
+        </button>
+      </div>
+    </header>
 
-    window.installAgent = async (id) => {
-      const r = await fetch(`api/nodes/${encodeURIComponent(id)}/install-agent`, { method: 'POST' });
-      toast(r.ok ? '已探测远端环境，准备下发 Agent' : '探测失败: ' + await r.text());
-    };
+    <main id="appMain" class="app-main" data-mode="list">
+      <section id="listView" class="list-view" aria-label="探针节点列表">
+        <div id="errorBanner" class="error-banner" role="alert" hidden>
+          <span id="errorBannerText" class="error-banner-text"></span>
+          <button id="retryBtn" type="button" class="btn btn-ghost">重试</button>
+        </div>
 
-    function render() {
-      const q = search.value.trim().toLowerCase();
-      const nodes = allNodes.filter(n => !q || (n.name||'').toLowerCase().includes(q) || (n.platform||'').toLowerCase().includes(q));
-      const healthy = allNodes.filter(n => n.state === 'Healthy').length;
-      stats.innerHTML = `<div class="stat">总节点: <strong>${allNodes.length}</strong></div><div class="stat">健康: <strong style="color:#86efac">${healthy}</strong></div><div class="stat">异常/告警: <strong style="color:#fca5a5">${allNodes.length - healthy}</strong></div>`;
-      if (!nodes.length) { grid.innerHTML = '<div class="card">暂无匹配节点</div>'; return; }
-      grid.innerHTML = nodes.map(n => `
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>${n.name || n.hostId}</strong>
-            <span class="badge ${n.state || 'Initializing'}">${n.state || 'Initializing'}</span>
+        <div id="kpiGrid" class="kpi-grid" role="group" aria-label="节点状态概览">
+          <button type="button" class="kpi-card is-active" data-filter="all" aria-pressed="true">
+            <span class="kpi-label">全部节点</span>
+            <strong id="kpiAll" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-ok" data-filter="healthy" aria-pressed="false">
+            <span class="kpi-label"><span class="status-dot dot-ok" aria-hidden="true"></span>健康</span>
+            <strong id="kpiHealthy" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-warn" data-filter="warn" aria-pressed="false">
+            <span class="kpi-label"><span class="status-dot dot-warn" aria-hidden="true"></span>预警/降级</span>
+            <strong id="kpiWarn" class="kpi-value">0</strong>
+          </button>
+          <button type="button" class="kpi-card kpi-danger" data-filter="danger" aria-pressed="false">
+            <span class="kpi-label"><span class="status-dot dot-danger" aria-hidden="true"></span>异常/熔断</span>
+            <strong id="kpiDanger" class="kpi-value">0</strong>
+          </button>
+        </div>
+
+        <div class="filter-toolbar">
+          <div class="search-field">
+            <label for="searchInput" class="sr-only">搜索主机名、平台或模式</label>
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input id="searchInput" class="search-input" type="search" placeholder="搜索主机名 / 平台 / 模式..." autocomplete="off" />
+            <button id="clearSearchBtn" type="button" class="icon-btn clear-search-btn" aria-label="清空搜索" hidden>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
           </div>
-          <div class="meta">${n.platform}/${n.arch} · 模式: ${n.mode} · Load1: ${(n.load1||0).toFixed(2)}</div>
-          <div class="bar-wrap">
-            <div class="bar-label"><span>内存</span><span>${(n.memPercent||0).toFixed(1)}%</span></div>
-            <div class="bar"><i style="width:${Math.min(100, n.memPercent||0)}%"></i></div>
-          </div>
-          <div class="actions">
-            ${n.lwtRemoteHostId ? `<button class="btn" onclick="installAgent('${n.hostId}')">一键探测 Agent</button>` : ''}
-            ${n.lwtRemoteHostId ? `<a class="btn" href="../service-manager/?hostId=${encodeURIComponent(n.lwtRemoteHostId)}">关联服务</a>` : ''}
-            ${n.lwtRemoteHostId ? `<a class="btn" href="../k8s-manager/?hostId=${encodeURIComponent(n.lwtRemoteHostId)}">关联 K8s</a>` : ''}
+
+          <div class="filter-controls">
+            <label for="modeFilter" class="sr-only">按采集模式筛选</label>
+            <select id="modeFilter" class="control-select" aria-label="按采集模式筛选">
+              <option value="all">全部模式</option>
+              <option value="local">本机 (local)</option>
+              <option value="push-agent">Push Agent</option>
+              <option value="agentless-ssh">SSH 兜底</option>
+            </select>
+
+            <label for="sortSelect" class="sr-only">节点排序方式</label>
+            <select id="sortSelect" class="control-select" aria-label="节点排序方式">
+              <option value="status">异常优先</option>
+              <option value="load">Load1 降序</option>
+              <option value="mem">内存降序</option>
+              <option value="disk">磁盘降序</option>
+              <option value="name">名称升序</option>
+            </select>
+
+            <button id="embeddedMoreBtn" type="button" class="btn btn-ghost embedded-more-btn" aria-label="更多操作">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="1" />
+                <circle cx="19" cy="12" r="1" />
+                <circle cx="5" cy="12" r="1" />
+              </svg>
+            </button>
           </div>
         </div>
-      `).join('');
-    }
-    const load = () => fetch('api/nodes').then(r => r.json()).then(d => { allNodes = d || []; render(); }).catch(() => {});
-    search.oninput = render;
-    document.getElementById('refreshBtn').onclick = () => { load(); toast('已刷新节点状态'); };
-    document.getElementById('copyAgentBtn').onclick = () => {
-      const cmd = `./lwt-probe-agent --endpoint ${location.origin}${location.pathname}api/agent/ingest`;
-      navigator.clipboard?.writeText(cmd).catch(() => {});
-      toast('已复制接入命令: ' + cmd);
-    };
-    load();
-    const es = new EventSource('api/events/sse');
-    es.addEventListener('metrics', e => { allNodes = JSON.parse(e.data) || []; render(); });
-  </script>
+
+        <div class="nodes-scroll-container" id="nodesScrollContainer">
+          <div id="nodeGrid" class="node-grid" aria-live="polite">
+            <div class="state-card">正在加载探针节点…</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="detailView" class="detail-view" aria-label="节点详情" hidden>
+        <div class="detail-header">
+          <button id="detailBackBtn" type="button" class="btn btn-ghost detail-back-btn" aria-label="返回节点列表">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            <span>返回</span>
+          </button>
+          <h2 id="detailTitle" class="detail-title">节点详情</h2>
+          <button id="detailRefreshHistoryBtn" type="button" class="btn btn-ghost" aria-label="刷新历史曲线">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+              <path d="M16 16h5v5" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="detail-body">
+          <div class="detail-summary-card">
+            <div class="detail-summary-top">
+              <span id="detailStateBadge" class="badge"></span>
+              <span id="detailUpdatedText" class="detail-updated"></span>
+            </div>
+            <div id="detailMetaLine" class="node-meta"></div>
+            <div id="detailMessageAlert" class="node-alert" hidden></div>
+            <div id="detailBars" class="detail-bars"></div>
+          </div>
+
+          <div class="history-panel">
+            <div class="history-header">
+              <h3 class="section-subtitle">历史趋势（最近 120 点）</h3>
+              <div class="history-legend" aria-hidden="true">
+                <span class="legend-item"><i class="legend-swatch swatch-load"></i>Load1</span>
+                <span class="legend-item"><i class="legend-swatch swatch-mem"></i>内存%</span>
+                <span class="legend-item"><i class="legend-swatch swatch-disk"></i>磁盘%</span>
+              </div>
+            </div>
+            <div id="historyChartWrap" class="history-chart-wrap">
+              <div class="history-empty">加载历史数据中…</div>
+            </div>
+          </div>
+
+          <div id="detailActions" class="detail-actions"></div>
+
+          <div id="detailProbeBox" class="probe-result-box" hidden>
+            <div class="probe-result-title">远端环境探测结果</div>
+            <pre id="detailProbeOutput" class="diag-pre"></pre>
+          </div>
+
+          <details id="detailDiagDetails" class="diag-details">
+            <summary class="diag-summary">原始诊断 JSON</summary>
+            <pre id="detailRawJson" class="diag-pre"></pre>
+          </details>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="agentDialog" class="app-dialog" aria-labelledby="agentDialogTitle">
+    <div class="dialog-header">
+      <h2 id="agentDialogTitle" class="dialog-title">接入 Push Agent</h2>
+      <button id="closeAgentDialogBtn" type="button" class="icon-btn" aria-label="关闭弹窗">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="dialog-body">
+      <p class="dialog-desc">在目标服务器运行轻量级 <code>lwt-probe-agent</code>，即可将 CPU、内存、磁盘与负载指标实时推送至本探针中心。</p>
+      <div class="form-row">
+        <label for="agentIdInput" class="form-label">节点标识（可选 <code>--id</code>）</label>
+        <input id="agentIdInput" class="form-input" type="text" placeholder="留空则默认使用主机名，如 prod-web-01" autocomplete="off" />
+      </div>
+      <div class="form-row">
+        <label for="agentIntervalInput" class="form-label">上报间隔（可选 <code>--interval</code>）</label>
+        <input id="agentIntervalInput" class="form-input" type="text" value="15s" placeholder="如 10s / 15s / 30s" autocomplete="off" />
+      </div>
+      <div class="form-row">
+        <span class="form-label">生成命令</span>
+        <pre class="cmd-preview"><code id="agentCommandPreview"></code></pre>
+      </div>
+      <div id="copyStatusHint" class="copy-hint" role="status" aria-live="polite"></div>
+    </div>
+    <div class="dialog-footer">
+      <button id="cancelAgentDialogBtn" type="button" class="btn btn-ghost">关闭</button>
+      <button id="copyAgentCmdBtn" type="button" class="btn btn-primary">复制命令</button>
+    </div>
+  </dialog>
+
+  <dialog id="moreDialog" class="app-dialog app-dialog--sheet" aria-labelledby="moreDialogTitle">
+    <div class="dialog-header">
+      <h2 id="moreDialogTitle" class="dialog-title">更多操作</h2>
+      <button id="closeMoreDialogBtn" type="button" class="icon-btn" aria-label="关闭菜单">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="dialog-body sheet-actions">
+      <div class="sheet-status-row">
+        <span class="sheet-status-label">实时通道状态</span>
+        <span id="sheetSseText" class="sheet-status-value">连接中…</span>
+      </div>
+      <button id="sheetRefreshBtn" type="button" class="btn btn-ghost sheet-action-btn">立即刷新节点状态</button>
+      <button id="sheetAgentWizardBtn" type="button" class="btn btn-primary sheet-action-btn">接入 Push Agent</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+
+  <script type="module" src="app.js"></script>
 </body>
 </html>

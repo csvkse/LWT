@@ -84,7 +84,7 @@
     "maxCrashRetries": 3
   },
   "ui": {
-    "entry": "ui/index.html",
+    "entry": "web",
     "title": "全类型服务管理中心",
     "icon": "🧩"
   },
