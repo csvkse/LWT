@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "gutendex",
+  "name": "Project Gutenberg",
+  "description": "通过 Gutenberg CSV 公开目录检索 Project Gutenberg 公版电子书，优先选择 UTF-8 TXT。",
+  "adapter": "rest-json",
+  "enabled": true,
+  "builtin": true,
+  "resourceTypes": ["ebook", "ancient-book"],
+  "capabilities": ["search", "preview", "jump", "download", "convert"],
+  "rightsStatus": "public-domain",
+  "license": "Project Gutenberg Public Domain",
+  "limits": {
+    "timeoutSec": 55,
+    "rps": 1,
+    "cacheTtlSec": 900,
+    "maxResponseBytes": 83886080,
+    "maxFileBytes": 104857600
+  },
+  "allowedHosts": ["gutendex.com", "www.gutenberg.org", "gutenberg.org"],
+  "baseUrl": "https://www.gutenberg.org",
+  "path": "/cache/epub/feeds/pg_catalog.csv",
+  "query": {
+    "search": "{{keyword}}",
+    "page": "{{page}}"
+  },
+  "itemsPath": "$.results[*]",
+  "mapping": {
+    "externalId": "$.id",
+    "title": "$.title",
+    "author": "$.authors[0].name",
+    "language": "$.languages[0]",
+    "formats": "$.formats"
+  },
+  "options": {
+    "catalog": "pg-csv",
+    "detailUrlTemplate": "https://www.gutenberg.org/ebooks/{{externalId}}"
+  }
+}

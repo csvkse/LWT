@@ -1,0 +1,24 @@
+{
+  "sha": "tree-sha-v1-huangdi",
+  "truncated": false,
+  "tree": [
+    {
+      "path": "子藏/医家/黄帝内经素问.txt",
+      "type": "blob",
+      "sha": "blob-sha-suwen",
+      "size": 192
+    },
+    {
+      "path": "子藏/医家/黄帝内经灵枢.txt",
+      "type": "blob",
+      "sha": "blob-sha-lingshu",
+      "size": 128
+    },
+    {
+      "path": "史藏/正史/史记.txt",
+      "type": "blob",
+      "sha": "blob-sha-shiji",
+      "size": 256
+    }
+  ]
+}

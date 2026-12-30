@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "chinese-poetry",
+  "name": "中华诗词数据集 (Chinese Poetry)",
+  "description": "解析公开中华诗词 JSON 数据集（标题、作者、段落），严格保留诗句换行。",
+  "adapter": "json-dataset",
+  "enabled": true,
+  "builtin": true,
+  "resourceTypes": ["poetry"],
+  "capabilities": ["search", "preview", "jump", "download", "convert"],
+  "rightsStatus": "public-domain",
+  "license": "Public Domain / MIT Dataset",
+  "limits": {
+    "timeoutSec": 12,
+    "rps": 1,
+    "cacheTtlSec": 900,
+    "maxResponseBytes": 20971520,
+    "maxFileBytes": 20971520
+  },
+  "allowedHosts": ["api.github.com", "raw.githubusercontent.com", "github.com"],
+  "headers": {"Accept": "application/vnd.github.raw+json"},
+  "baseUrl": "https://api.github.com",
+  "path": "/repos/chinese-poetry/chinese-poetry/contents/全唐诗/poet.tang.0.json",
+  "options": {
+    "datasetVersion": "tang-sample-v1",
+    "detailBaseUrl": "https://github.com/chinese-poetry/chinese-poetry"
+  }
+}

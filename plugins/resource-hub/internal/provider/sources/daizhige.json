@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "daizhige",
+  "name": "殆知阁古籍库",
+  "description": "通过 Git 目录树增量索引公开古籍文本，正文按需拉取，默认优先 TXT。",
+  "adapter": "git-tree",
+  "enabled": true,
+  "builtin": true,
+  "resourceTypes": ["ancient-book"],
+  "capabilities": ["search", "preview", "jump", "download", "convert"],
+  "rightsStatus": "public-domain",
+  "license": "Public Domain / Open Ancient Texts",
+  "limits": {
+    "timeoutSec": 12,
+    "rps": 1,
+    "cacheTtlSec": 900,
+    "maxResponseBytes": 15728640,
+    "maxFileBytes": 52428800
+  },
+  "allowedHosts": ["api.github.com", "raw.githubusercontent.com", "github.com"],
+  "headers": {"Accept": "application/vnd.github.raw+json"},
+  "baseUrl": "https://api.github.com",
+  "path": "/repos/garychowcmu/daizhigev20/git/trees/master",
+  "query": {
+    "recursive": "1"
+  },
+  "options": {
+    "owner": "garychowcmu",
+    "repo": "daizhigev20",
+    "branch": "master",
+    "rawBaseUrl": "https://api.github.com/repos/garychowcmu/daizhigev20/contents",
+    "detailBaseUrl": "https://github.com/garychowcmu/daizhigev20/blob/master",
+    "extensions": ".txt"
+  }
+}

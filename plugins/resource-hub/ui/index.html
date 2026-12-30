@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LWT 资源中心</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="rh-shell">
+    <header class="rh-header">
+      <div class="rh-brand">
+        <span class="rh-logo" aria-hidden="true">📚</span>
+        <div>
+          <h1>LWT 资源中心</h1>
+          <p class="rh-subtitle">公开与已授权古籍、电子书、诗词及本地库统一检索与下载</p>
+        </div>
+      </div>
+      <nav class="rh-tabs" role="tablist" aria-label="功能分区">
+        <button class="rh-tab active" data-tab="search" role="tab" aria-selected="true">搜索</button>
+        <button class="rh-tab" data-tab="downloads" role="tab">下载队列 <span id="badge-downloads" class="rh-badge">0</span></button>
+        <button class="rh-tab" data-tab="library" role="tab">本地库 <span id="badge-files" class="rh-badge">0</span></button>
+        <button class="rh-tab" data-tab="favorites" role="tab">收藏与历史</button>
+        <button class="rh-tab" data-tab="providers" role="tab">来源管理</button>
+        <button class="rh-tab" data-tab="settings" role="tab">设置</button>
+      </nav>
+    </header>
+
+    <div id="banner-session" class="rh-banner rh-banner-danger hidden" role="alert">
+      会话已失效，请返回 LWT 宿主页面重新登录后刷新本页。
+    </div>
+    <div id="banner-toast" class="rh-banner hidden" role="status"></div>
+
+    <main class="rh-main">
+      <!-- Search Tab -->
+      <section id="tab-search" class="rh-panel">
+        <form id="search-form" class="rh-search-bar">
+          <select id="filter-type" aria-label="资源类型">
+            <option value="">全部类型</option>
+          </select>
+          <input id="search-keyword" type="search" placeholder="输入书名、作者或诗句，如：黄帝内经、李白、Pride" autocomplete="off">
+          <select id="filter-format" aria-label="格式筛选">
+            <option value="">全部格式</option>
+            <option value="txt">优先 TXT</option>
+            <option value="epub">EPUB</option>
+            <option value="pdf">PDF</option>
+            <option value="html">HTML</option>
+          </select>
+          <select id="filter-lang" aria-label="语言筛选">
+            <option value="">全部语言</option>
+            <option value="zh">中文 (zh)</option>
+            <option value="en">英文 (en)</option>
+          </select>
+          <button id="btn-search" type="submit" class="rh-btn rh-btn-primary">搜索</button>
+          <button id="btn-cancel-search" type="button" class="rh-btn hidden">取消</button>
+        </form>
+
+        <div id="source-filter-bar" class="rh-chip-row" aria-label="来源筛选与实时状态"></div>
+
+        <div class="rh-toolbar">
+          <label class="rh-checkbox"><input id="chk-select-all" type="checkbox"> 全选当前结果</label>
+          <span id="selection-count" class="rh-muted">已选 0 项</span>
+          <select id="search-script-convert" aria-label="导出简繁转换">
+            <option value="">导出不转换简繁</option>
+            <option value="s2t">导出转繁体 (s2t)</option>
+            <option value="t2s">导出转简体 (t2s)</option>
+          </select>
+          <button id="btn-batch-download" type="button" class="rh-btn rh-btn-primary" disabled>批量入队下载（优先 UTF-8 TXT）</button>
+        </div>
+
+        <div class="rh-results-wrap">
+          <table class="rh-table desktop-only" aria-label="搜索结果表格">
+            <thead>
+              <tr>
+                <th style="width:36px"></th>
+                <th>标题 / 版本</th>
+                <th>作者</th>
+                <th>来源与许可</th>
+                <th>格式</th>
+                <th style="width:220px">操作</th>
+              </tr>
+            </thead>
+            <tbody id="search-table-body"></tbody>
+          </table>
+          <div id="search-cards" class="rh-card-list mobile-only"></div>
+        </div>
+      </section>
+
+      <!-- Downloads Tab -->
+      <section id="tab-downloads" class="rh-panel hidden">
+        <div class="rh-toolbar">
+          <h2>后台下载队列</h2>
+          <button id="btn-refresh-downloads" type="button" class="rh-btn">刷新队列</button>
+        </div>
+        <div id="downloads-list" class="rh-scroll-list"></div>
+      </section>
+
+      <!-- Local Library Tab -->
+      <section id="tab-library" class="rh-panel hidden">
+        <div class="rh-toolbar">
+          <h2>本地已登记文件库</h2>
+          <form id="library-search-form" class="rh-inline-form">
+            <input id="library-search-input" type="search" placeholder="全文检索本地 TXT...">
+            <button type="submit" class="rh-btn">全文搜索</button>
+          </form>
+          <button id="btn-merge-files" type="button" class="rh-btn rh-btn-primary" disabled>合并所选 TXT</button>
+          <button id="btn-export-rag" type="button" class="rh-btn">安全导出 RAG JSONL</button>
+          <button id="btn-export-tts" type="button" class="rh-btn">安全导出 TTS 分段</button>
+          <button id="btn-refresh-files" type="button" class="rh-btn">刷新</button>
+        </div>
+        <div id="library-hits" class="rh-subpanel hidden"></div>
+        <div id="files-list" class="rh-scroll-list"></div>
+      </section>
+
+      <!-- Favorites & History Tab -->
+      <section id="tab-favorites" class="rh-panel hidden">
+        <div class="rh-grid-2">
+          <div>
+            <div class="rh-toolbar"><h3>我的收藏</h3></div>
+            <div id="favorites-list" class="rh-scroll-list"></div>
+          </div>
+          <div>
+            <div class="rh-toolbar">
+              <h3>搜索历史</h3>
+              <button id="btn-clear-history" type="button" class="rh-btn">清空历史</button>
+            </div>
+            <div id="history-list" class="rh-scroll-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Providers Tab -->
+      <section id="tab-providers" class="rh-panel hidden">
+        <div class="rh-toolbar">
+          <h2>来源管理与配置导入导出</h2>
+          <button id="btn-export-providers" type="button" class="rh-btn">导出配置（脱敏）</button>
+        </div>
+        <div id="providers-list" class="rh-scroll-list"></div>
+        <div class="rh-subpanel">
+          <h3>导入 / 更新声明式 JSON 来源</h3>
+          <textarea id="provider-import-json" rows="7" placeholder='{"schemaVersion":1,"id":"my-source","name":"自定义来源","adapter":"rest-json","enabled":true,"resourceTypes":["ebook"],"capabilities":["search","download"],"allowedHosts":["example.com"],"baseUrl":"https://example.com","path":"/api/books"}'></textarea>
+          <div class="rh-toolbar">
+            <label class="rh-checkbox"><input id="chk-import-overwrite" type="checkbox"> 允许覆盖同名自定义来源</label>
+            <label class="rh-checkbox"><input id="chk-import-test" type="checkbox" checked> 导入前连通性测试</label>
+            <button id="btn-import-provider" type="button" class="rh-btn rh-btn-primary">校验并导入</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings Tab -->
+      <section id="tab-settings" class="rh-panel hidden">
+        <h2>下载、远程导出与可选联动设置</h2>
+        <form id="settings-form" class="rh-form-grid">
+          <label>默认优先格式
+            <select id="set-prefer-format">
+              <option value="txt">TXT</option>
+              <option value="epub">EPUB</option>
+            </select>
+          </label>
+          <label>默认简繁转换
+            <select id="set-script-convert">
+              <option value="">不转换</option>
+              <option value="s2t">简体转繁体 (s2t)</option>
+              <option value="t2s">繁体转简体 (t2s)</option>
+            </select>
+          </label>
+          <label class="rh-checkbox"><input id="set-export-utf8" type="checkbox"> 自动导出 UTF-8 纯文本（与原文分开保存）</label>
+          <label class="rh-checkbox"><input id="set-keep-original" type="checkbox"> 保留原始文件</label>
+          <label>全局最大并发 (1-8)
+            <input id="set-max-global" type="number" min="1" max="8" value="4">
+          </label>
+          <label>单站最大并发 (1-4)
+            <input id="set-max-host" type="number" min="1" max="4" value="2">
+          </label>
+
+          <hr>
+          <h3>P2 远程导出（WebDAV / S3，默认禁用，凭据仅填环境变量名）</h3>
+          <label class="rh-checkbox"><input id="set-remote-enabled" type="checkbox"> 启用远程导出（默认关闭，仅允许 HTTPS 与显式 allowedHosts）</label>
+          <label>WebDAV Endpoint (HTTPS)
+            <input id="set-webdav-endpoint" type="url" placeholder="https://dav.example.com/remote.php/dav/files/user">
+          </label>
+          <label>WebDAV AllowedHosts（逗号分隔）
+            <input id="set-webdav-hosts" type="text" placeholder="dav.example.com">
+          </label>
+          <label>WebDAV 凭据环境变量名（用户 / 密码）
+            <div class="rh-inline-form">
+              <input id="set-webdav-user-ref" type="text" placeholder="WEBDAV_USER">
+              <input id="set-webdav-pass-ref" type="text" placeholder="WEBDAV_PASS">
+            </div>
+          </label>
+
+          <hr>
+          <h3>P2 可选 aria2 JSON-RPC（默认禁用，不自动安装外部服务）</h3>
+          <label class="rh-checkbox"><input id="set-aria2-enabled" type="checkbox"> 启用外部 aria2 RPC</label>
+          <label>aria2 RPC Endpoint
+            <input id="set-aria2-endpoint" type="url" placeholder="http://127.0.0.1:6800/jsonrpc">
+          </label>
+          <label class="rh-checkbox"><input id="set-aria2-loopback" type="checkbox"> 允许本机回环 aria2 (127.0.0.1)</label>
+          <label>aria2 密钥环境变量名
+            <input id="set-aria2-secret-ref" type="text" placeholder="ARIA2_RPC_SECRET">
+          </label>
+          <div>
+            <button id="btn-test-aria2" type="button" class="rh-btn">测试 aria2 连通性</button>
+          </div>
+
+          <hr>
+          <h3>P3 可选联动（未授权外部写入永久关闭）</h3>
+          <label class="rh-checkbox"><input id="set-mcp-enabled" type="checkbox"> 启用 MCP 标准只读工具接口（/api/v1/integrations/mcp，默认关闭）</label>
+          <label class="rh-checkbox"><input id="set-safe-export-enabled" type="checkbox"> 启用本地安全导出包（RAG JSONL / TTS 分段 / 目录清单）</label>
+          <div id="integrations-capabilities" class="rh-subpanel"></div>
+
+          <button id="btn-save-settings" type="submit" class="rh-btn rh-btn-primary">保存设置</button>
+        </form>
+      </section>
+    </main>
+
+    <!-- Preview Modal -->
+    <div id="preview-modal" class="rh-modal hidden" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+      <div class="rh-modal-card">
+        <div class="rh-modal-header">
+          <div>
+            <h3 id="preview-title">资源预览</h3>
+            <p id="preview-meta" class="rh-muted"></p>
+          </div>
+          <button id="btn-close-preview" type="button" class="rh-btn">关闭</button>
+        </div>
+        <div id="preview-warning" class="rh-banner rh-banner-warn hidden"></div>
+        <pre id="preview-text" class="rh-preview-body"></pre>
+        <div class="rh-modal-footer">
+          <a id="preview-source-link" class="rh-btn hidden" target="_blank" rel="noopener noreferrer">查看原始出处</a>
+          <button id="btn-preview-download" type="button" class="rh-btn rh-btn-primary">加入下载队列</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

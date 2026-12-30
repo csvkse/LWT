@@ -1,0 +1,162 @@
+{
+  "manifestVersion": 3,
+  "id": "resource-hub",
+  "name": "资源中心",
+  "category": "Productivity",
+  "version": "0.2.2",
+  "description": "LWT 资源搜索与下载中心：聚合古籍、电子书、诗词与授权本地目录等多来源检索、预览、断点续传下载、纯 Go 编码/简繁/EPUB/PDF 文本提取、SQLite 持久化、可选远程导出与只读 MCP 接口。",
+  "icon": "📚",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "resource-hub",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18128,
+    "portEnv": "PORT",
+    "portConflictPolicy": "avoid",
+    "authMode": "inherit",
+    "supportHttp": true
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "resource-hub-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "default"
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "storage": {
+    "enableKv": false
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "web",
+    "title": "资源中心",
+    "icon": "📚"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/resource-hub/main.go",
+    "targetArtifact": "resource-hub",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "command": "CGO_ENABLED=0 go build -ldflags \"-s -w\" -o resource-hub ./cmd/resource-hub",
+    "fallbackCommand": "go build -o resource-hub ./cmd/resource-hub",
+    "artifacts": [
+      "resource-hub"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go",
+      "ui/**/*"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "resource-hub"
+    ]
+  },
+  "customActions": [
+    {
+      "action": "health",
+      "label": "来源与存储健康自检",
+      "icon": "🩺"
+    }
+  ],
+  "probes": {
+    "liveness": {
+      "type": "http",
+      "path": "/health",
+      "intervalSec": 30
+    }
+  },
+  "permissions": [
+    "network:listen",
+    "network:egress",
+    "filesystem:read",
+    "filesystem:write"
+  ],
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "resource-hub-api": {
+        "description": "资源中心：多来源检索、预览、断点续传下载、UTF-8 导出、本地库与来源配置管理",
+        "operations": [
+          "health",
+          "types",
+          "providers",
+          "search",
+          "resources",
+          "downloads",
+          "files",
+          "favorites",
+          "history",
+          "settings"
+        ]
+      }
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "500m",
+      "memory": "256Mi",
+      "pids": 32
+    },
+    "requests": {
+      "cpu": "25m",
+      "memory": "24Mi"
+    }
+  }
+}

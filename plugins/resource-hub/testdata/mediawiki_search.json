@@ -1,0 +1,11 @@
+{
+  "query": {
+    "search": [
+      {
+        "pageid": 1001,
+        "title": "黄帝内经",
+        "snippet": "<span class=\"searchmatch\">黄帝内经</span>是中国传统医学四大经典著作之一。"
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Open OPDS Catalog</title>
+  <entry>
+    <id>urn:opds:book:001</id>
+    <title>孙子兵法</title>
+    <author><name>孙武</name></author>
+    <summary>兵学经典</summary>
+    <link rel="alternate" type="text/html" href="/detail/sunzi"/>
+    <link rel="http://opds-spec.org/acquisition" type="text/plain; charset=utf-8" href="/download/sunzi.txt"/>
+  </entry>
+</feed>

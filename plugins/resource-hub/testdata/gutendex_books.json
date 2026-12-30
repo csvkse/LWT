@@ -1,0 +1,27 @@
+{
+  "count": 2,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 1342,
+      "title": "Pride and Prejudice",
+      "authors": [{"name": "Austen, Jane"}],
+      "languages": ["en"],
+      "formats": {
+        "text/html": "BASE_URL/files/1342.html",
+        "text/plain; charset=utf-8": "BASE_URL/files/1342-0.txt",
+        "application/epub+zip": "BASE_URL/files/1342.epub"
+      }
+    },
+    {
+      "id": 23839,
+      "title": "黄帝内经 (Gutenberg Edition)",
+      "authors": [{"name": "Anonymous"}],
+      "languages": ["zh"],
+      "formats": {
+        "text/plain; charset=utf-8": "BASE_URL/files/23839-0.txt"
+      }
+    }
+  ]
+}
