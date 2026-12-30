@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "adapters": {
+    "sample-catalog": {
+      "executable": "/app/data/plugins/resource-hub/adapters/bin/sample-oop-adapter",
+      "args": [],
+      "timeoutSec": 10,
+      "maxOutputBytes": 1048576,
+      "allowedHosts": ["example.com"]
+    }
+  }
+}

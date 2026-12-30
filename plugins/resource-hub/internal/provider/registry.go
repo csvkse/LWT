@@ -88,6 +88,7 @@ func NewRegistry(store *storage.Store, rc RuntimeContext) *Registry {
 	r.RegisterAdapter("html-css", NewHTMLCSSProvider)
 	r.RegisterAdapter("mediawiki", NewMediaWikiProvider)
 	r.RegisterAdapter("opds", NewOPDSProvider)
+	r.RegisterAdapter("out-of-process", NewOutOfProcessProvider)
 	return r
 }
 

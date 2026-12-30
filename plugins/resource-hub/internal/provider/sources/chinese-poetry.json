@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "chinese-poetry",
   "name": "中华诗词数据集 (Chinese Poetry)",
-  "description": "解析公开中华诗词 JSON 数据集（标题、作者、段落），严格保留诗句换行。",
+  "description": "解析公开中华诗词 JSON 数据集（默认首片即搜，可按需启用完整唐宋分片自动发现与 SQLite 增量全量索引），严格保留诗句换行。",
   "adapter": "json-dataset",
   "enabled": true,
   "builtin": true,
@@ -11,7 +11,7 @@
   "rightsStatus": "public-domain",
   "license": "Public Domain / MIT Dataset",
   "limits": {
-    "timeoutSec": 12,
+    "timeoutSec": 15,
     "rps": 1,
     "cacheTtlSec": 900,
     "maxResponseBytes": 20971520,
@@ -22,7 +22,13 @@
   "baseUrl": "https://api.github.com",
   "path": "/repos/chinese-poetry/chinese-poetry/contents/全唐诗/poet.tang.0.json",
   "options": {
-    "datasetVersion": "tang-sample-v1",
-    "detailBaseUrl": "https://github.com/chinese-poetry/chinese-poetry"
+    "datasetVersion": "tang-song-v3",
+    "detailBaseUrl": "https://github.com/chinese-poetry/chinese-poetry",
+    "fullIndexSupported": "true",
+    "discoveryTreePath": "/repos/chinese-poetry/chinese-poetry/git/trees/master",
+    "discoveryDirs": "全唐诗,宋词",
+    "shardPattern": "^(全唐诗/poet\\.(tang|song)\\.\\d+\\.json|宋词/ci\\.song\\.\\d+\\.json)$",
+    "rawBaseUrl": "https://raw.githubusercontent.com/chinese-poetry/chinese-poetry/master",
+    "shardDelayMs": "900"
   }
 }

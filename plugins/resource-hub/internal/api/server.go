@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -105,7 +106,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         "ok",
 		"service":        "resource-hub",
-		"version":        "0.2.2",
+		"version":        "0.3.2",
 		"storageBackend": s.store.StorageBackend(),
 		"schemaVersion":  s.store.SchemaVersion(),
 		"providers":      len(s.registry.ListInfo()),
@@ -230,6 +231,77 @@ func (s *Server) handleProviderItem(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = s.store.SaveSyncMeta(res)
 			writeJSON(w, http.StatusOK, res)
+			return
+		case "index-status":
+			if r.Method != http.MethodGet {
+				writeMethodNotAllowed(w)
+				return
+			}
+			prov, ok := s.registry.Get(id)
+			if !ok {
+				writeError(w, domain.ErrNotFound("SOURCE_NOT_FOUND", "来源不存在"))
+				return
+			}
+			ctrl, ok := prov.(provider.FullIndexController)
+			if !ok {
+				writeJSON(w, http.StatusOK, domain.FullIndexStatus{
+					ProviderID: id,
+					Supported:  false,
+					State:      "idle",
+				})
+				return
+			}
+			writeJSON(w, http.StatusOK, ctrl.FullIndexStatus())
+			return
+		case "full-index":
+			if r.Method != http.MethodPost {
+				writeMethodNotAllowed(w)
+				return
+			}
+			prov, ok := s.registry.Get(id)
+			if !ok {
+				writeError(w, domain.ErrNotFound("SOURCE_NOT_FOUND", "来源不存在"))
+				return
+			}
+			ctrl, ok := prov.(provider.FullIndexController)
+			if !ok {
+				writeError(w, domain.ErrBadRequest("FULL_INDEX_UNSUPPORTED", "该来源不支持全量分片索引"))
+				return
+			}
+			var req struct {
+				Action string `json:"action"` // start, pause, enable, disable
+			}
+			if err := decodeStrictJSON(r.Body, &req); err != nil {
+				writeError(w, err)
+				return
+			}
+			switch strings.ToLower(strings.TrimSpace(req.Action)) {
+			case "", "start":
+				st, err := ctrl.StartFullIndex()
+				if err != nil {
+					writeError(w, err)
+					return
+				}
+				writeJSON(w, http.StatusAccepted, st)
+			case "pause":
+				writeJSON(w, http.StatusOK, ctrl.PauseFullIndex())
+			case "enable":
+				st, err := ctrl.SetFullIndexEnabled(true)
+				if err != nil {
+					writeError(w, err)
+					return
+				}
+				writeJSON(w, http.StatusOK, st)
+			case "disable":
+				st, err := ctrl.SetFullIndexEnabled(false)
+				if err != nil {
+					writeError(w, err)
+					return
+				}
+				writeJSON(w, http.StatusOK, st)
+			default:
+				writeError(w, domain.ErrBadRequest("INVALID_ACTION", "不支持的全量索引操作（支持: start, pause, enable, disable）"))
+			}
 			return
 		}
 	}
@@ -616,6 +688,75 @@ func (s *Server) handleFileItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, f)
 		return
 	}
+	if parts[1] == "location" {
+		absPath, err := security.SafeJoin(s.store.Layout().Root, filepath.FromSlash(f.RelativePath))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if _, err := os.Stat(absPath); err != nil {
+			writeError(w, domain.ErrNotFound("FILE_MISSING_ON_DISK", "磁盘上的成品文件不存在"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"fileId":        f.ID,
+			"filename":      f.Filename,
+			"relativePath":  f.RelativePath,
+			"directoryPath": filepath.ToSlash(filepath.Dir(absPath)),
+			"filePath":      filepath.ToSlash(absPath),
+			"target":        "container",
+		})
+		return
+	}
+	if parts[1] == "excerpt" {
+		absPath, err := security.SafeJoin(s.store.Layout().Root, filepath.FromSlash(f.RelativePath))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		info, err := os.Stat(absPath)
+		if err != nil {
+			writeError(w, domain.ErrNotFound("FILE_MISSING_ON_DISK", "磁盘上的成品文件不存在"))
+			return
+		}
+		if info.Size() > 20*1024*1024 {
+			writeError(w, domain.ErrBadRequest("FILE_TOO_LARGE", "文本文件过大，无法提取朗读片段"))
+			return
+		}
+		raw, err := os.ReadFile(absPath)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		dec := processor.DecodeToUTF8(r.Context(), raw, f.Encoding)
+		if dec.NeedsConfirm || strings.TrimSpace(dec.Text) == "" {
+			writeError(w, domain.ErrBadRequest("NO_TEXT_CONTENT", "该文件不含可直接朗读的纯文本内容"))
+			return
+		}
+		maxChars := 800
+		if q := strings.TrimSpace(r.URL.Query().Get("maxChars")); q != "" {
+			if n, err := strconv.Atoi(q); err == nil && n >= 50 && n <= 1200 {
+				maxChars = n
+			}
+		}
+		runes := []rune(strings.TrimSpace(dec.Text))
+		totalChars := len(runes)
+		truncated := false
+		if len(runes) > maxChars {
+			runes = runes[:maxChars]
+			truncated = true
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"fileId":     f.ID,
+			"title":      f.Title,
+			"filename":   f.Filename,
+			"encoding":   dec.DetectedEncoding,
+			"text":       string(runes),
+			"truncated":  truncated,
+			"totalChars": totalChars,
+		})
+		return
+	}
 	if parts[1] != "content" {
 		writeError(w, domain.ErrNotFound("ROUTE_NOT_FOUND", "未知文件子路径"))
 		return
@@ -772,7 +913,7 @@ func (s *Server) handleIntegrationsCapabilities(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"capabilities": integrations.ListCapabilities(s.store.GetSettings()),
+		"capabilities": integrations.ListCapabilities(s.store.GetSettings(), s.store.Layout().Adapters),
 	})
 }
 

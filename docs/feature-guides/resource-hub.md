@@ -1,7 +1,7 @@
 # LWT 资源中心（resource-hub）使用指南
 
 > **运行环境 / 入口**：LWT 插件页进入「资源中心」（`subpath_proxy` 托管路由，宿主分配本地回环端口 `127.0.0.1:{port}`，默认推荐端口 `18128`）
-> **v0.2.2** 已在 pfd71 热更新。登录 LWT 后进入 [资源中心](/plugins/resource-hub/)，在搜索结果中选择预览或下载，再到本地库保存 TXT。
+> **v0.3.2** 已在 pfd71 热更新并验证。登录 LWT 后进入 [资源中心](/plugins/resource-hub/)，在搜索结果中选择预览、朗读或下载，再到本地库保存 TXT 或经同源宿主会话联动其他插件。
 
 统一聚合公开或已授权的古籍、电子书、诗词及本地授权目录，提供多来源异步检索、限长纯文本预览、后台断点续传下载、纯 Go 编码/简繁/EPUB/PDF 文本层提取、SQLite 持久化与本地成品库管理。
 
@@ -13,7 +13,7 @@
 - **SQLite 持久化与旧数据无损迁移**：采用纯 Go 静态驱动 `modernc.org/sqlite`（`CGO_ENABLED=0`、WAL 模式、版本化 SQL 迁移），数据库保存于 `stateDir/db/resource-hub.db`。升级时若检测到旧版 `db/state.json`，会在单事务内无损导入全部设置、任务、文件、收藏、历史与同步元数据，并将原文件保留为 `state.json.migrated.bak`。
 - **多来源聚合检索与故障隔离（P0 + 公网适配加固）**：
   - Git 目录树（殆知阁 `daizhige`）：支持按树 SHA 增量更新；当上游 `recursive=1` 返回 `truncated=true` 时自动降级为有界子树分段遍历（默认上限 64 子树 / 深度 4），避免大仓库静默丢书目。
-  - JSON 数据集（中华诗词 `chinese-poetry`）：支持单路径与多分片（`options.paths`，上限 16 分片），兼容真实上游 `title`/`rhythmic`（宋词）、`paragraphs`/`content`（诗经）、`chapter`/`section` 字段，严格保留诗句换行与中文路径编码。 内置配置默认仅载入全唐诗 poet.tang.0.json 分片。
+  - JSON 数据集（中华诗词 `chinese-poetry`）：基于 SQLite 独立索引库（`stateDir/indexes/chinese-poetry.poetry.db`，WAL + 8 MiB 页缓存上限），默认首次搜索仅载入首片 `全唐诗/poet.tang.0.json`；支持在「来源管理」显式启用**完整唐宋分片自动发现**（Git Tree + 目录回退，覆盖全唐诗/全宋诗/全宋词）、按频率限制逐片增量索引、遇 `429`/暂停保留已完成分片并增量恢复，以及实时进度查看。
   - Project Gutenberg 沿用来源 ID `gutendex`，通过官方 CSV 书目搜索作者和标题，按需提供 TXT。书目缓存 24 小时，首次检索需下载目录，每次最多展示 50 条。通用 REST JSON 适配器仍可独立配置。
   - 授权本地目录（`local-library`）及免编译扩展协议（P1：`html-css`、`mediawiki`、`opds`）。
 - **版本预览、后台续传与纯 Go 中文文本处理（P0 + P1 + P2）**：
@@ -21,13 +21,18 @@
   - 编码检测与转码基于纯 Go `golang.org/x/text`（UTF-8/UTF-16 BOM、GB18030/GBK、Big5），不依赖外部 `iconv` 命令；遇到非法字节拒绝静默丢字并标记需确认。
   - 支持基于 `ETag`/`Last-Modified`、`206 Partial Content`、`Content-Range` 的断点续传、幂等入队、非法状态 `409`、删任务保留成品及重启恢复保暂停。
   - 支持纯 Go OpenCC 简繁转换（`s2t`/`t2s`/`s2tw`/`tw2s`/`s2hk`/`hk2s`）、EPUB/XML/PDF 文本层提取（含 50 MiB 输入与 20 MiB 文本上限及扫描件 `PDF_NO_TEXT_LAYER` 提示）、本地 TXT 章节合并与全文检索。
-- **可选远程导出与外部引擎（P2，默认全部关闭）**：
-  - **WebDAV / S3 远程导出**：默认禁用（未启用返回 `403`）；启用后强制 HTTPS、显式 `allowedHosts` 与公网 IP 绑定，凭据仅支持环境变量引用（`usernameRef`/`passwordRef`/`accessKeyRef`/`secretKeyRef`），不存储明文密钥。
-  - **可选 aria2 JSON-RPC 2.0**：默认禁用且不自动安装外部进程；支持 `aria2.getVersion` 连通性测试与服务端校验后的 HTTP 计划委派，访问本机回环需显式勾选 `allowLoopback`。
-- **P3 可选联动（无宿主契约时不伪造，未授权外部写入永久关闭）**：
+- **可选远程导出与外部引擎（P2，默认全部关闭，已完成隔离服务闭环验证）**：
+  - **WebDAV / S3 远程导出**：默认禁用（未启用返回 `403`）；启用后强制 HTTPS、显式 `allowedHosts` 与公网 IP 绑定，凭据仅支持环境变量引用（`usernameRef`/`passwordRef`/`accessKeyRef`/`secretKeyRef`），不存储明文密钥；设置页与本地库均提供 WebDAV 与 S3 完整配置及一键推送。
+  - **可选 aria2 JSON-RPC 2.0**：默认禁用且不自动安装外部进程；支持 `aria2.getVersion` 连通性测试，启用后下载引擎将服务端校验后的 HTTP 计划委派至 `aria2.addUri` 并轮询 `aria2.tellStatus`（取消/暂停调用 `aria2.forceRemove`），完成后统一经过 SHA-256 校验、原子发布与 UTF-8 导出。
+- **P3 真实契约联动与安全进程外适配器（用户显式操作、默认不外发）**：
+  - **四插件同源宿主会话联动**：
+    - **ReferenceRAG 直接导入**：本地库点击「导入 ReferenceRAG」，经同源 `/plugins/reference-rag/health` 与 `/api/knowledge-bases` 选择启用的普通知识库，确认后以 JSON 字段 Title、Content、SourceKey 将 UTF-8 正文提交至 `/api/knowledge-bases/{kbId}/documents`（同时保留本地 JSONL 分块导出）。
+    - **local-tts 在线朗读**：本地库（经 `/api/v1/files/{id}/excerpt` 提取受限片段）与预览弹窗点击「朗读 (TTS)」，调用 `/plugins/local-tts/api/voices` 与 `POST /api/synthesize` 并内嵌 `<audio>` 播放 `/plugins/local-tts/api/audio/{audioId}`。
+    - **disk-explorer 浏览定位**：本地库点击「磁盘定位」，经 `/api/v1/files/{id}/location` 获取容器内目录，调用 `POST /plugins/disk-explorer/api/scans` 并打开 `/plugins/disk-explorer/?path=...&target=container&auto=1`。
+    - **notify-center 显式通知**：默认绝不自动外发；仅在用户显式点击文件或任务的「发送通知」时调用 `POST /plugins/notify-center/api/v1/notify` 并反馈投递结果或 `401`/`503` 错误。
+  - **安全进程外资源适配器（`out-of-process`）**：仅支持本地管理员在 `stateDir/adapters/allowlist.json` 预配置固定绝对路径可执行文件；网页端仅可引用 `options.adapterId`，严禁指定命令/参数/任意路径；无 Shell 直接执行，强制限时（≤30s）、限输出（≤4 MiB），且 `Resolve` 严禁返回 `local-file` 并对 `http` 计划强制复核网络下载策略。源码样例见 `plugins/resource-hub/examples/sample-oop-adapter/`。
   - **标准 MCP 只读工具接口**（`POST /api/v1/integrations/mcp`，默认关闭）：提供 `initialize`、`tools/list`、`tools/call`（仅限只读 `resource_search`、`resource_preview`、`library_list`、`library_search`），拒绝任何未授权写入工具。
-  - **本地安全结构化导出**（`POST /api/v1/integrations/export`）：输出 ReferenceRAG 分块 JSONL（`rag-jsonl`）、TTS 朗读分段（`tts-segments`）与相对路径目录清单（`catalog-manifest`），仅写入 `stateDir/exports/`。
-  - `GET /api/v1/integrations/capabilities` 如实声明本地能力与宿主契约缺失项（宿主通知、宿主机磁盘写入、进程外适配器均保持关闭）。
+  - `GET /api/v1/integrations/capabilities` 如实声明全部联动入口与本地管理员白名单适配器 ID（不暴露宿主机文件路径）。
 
 ### 2. 怎么使用（4 步上手）
 1. **打开入口**：登录 LWT 管理台，进入「插件中心」启动并打开「资源中心」（仅限 LWT 管理员会话访问）。
@@ -42,15 +47,14 @@
 - 单实例共享库复用宿主会话。匿名访问返回 401。上线前应核实目标用户组的可见性，避免在共享库保存敏感文档。
 - **网络与路径防护**：出站请求默认仅允许 HTTPS（443）与显式 `allowedHosts`，拨号时解析并绑定公网 IP，每跳重定向复核，拒绝回环/私网/链路本地/云元数据地址；客户端不可提交任意下载 URL；本地读写严格拦截路径穿越与符号链接逃逸。
 - **停用与回退方式**：停用 `resource-hub` 仅停止进程，**不会删除 `stateDir` 下的 SQLite 数据库、备份 `state.json.migrated.bak`、原始下载与导出成品**；如需回退，恢复上一版本二进制即可（若回退至 `v0.1.0` JSON 存储，可从 `db/state.json.migrated.bak` 恢复旧快照）。
-- **已验证项（离线样本与自动化测试）**：
-  - `CGO_ENABLED=0 go test -v ./...`：SQLite 持久化与旧 `state.json` 无损迁移、Git 目录树 `truncated=true` 子树补全、中华诗词多分片与 `rhythmic`/`content` 字段解析、纯 Go GB18030/GBK/Big5 与 16 KiB 截断中文 UTF-8 预览、OpenCC 简繁转换、PDF 文本层提取与空文本层拦截、WebDAV/S3 默认禁用与开启后签名上传、aria2 默认禁用与 JSON-RPC 检测、MCP 只读工具与写操作拒绝、RAG/TTS/清单安全导出，以及全部 P0/P1 安全与续传回归。
-  - `node --test ui/ui.test.mjs`：过期搜索结果不覆盖新结果、桌面/移动共享勾选与格式选择、批量入队跳过 `unknown` 权限条目、子路径相对 API 路径与 `401` 会话失效提示。
-- **pfd71 验收记录（2026-12-30）**
-  - 通过宿主反代查询殆知阁“黄帝内经”、中华诗词“春”、Gutenberg “Pride”，三个来源均返回结果和文本预览。
-  - Chromium 使用宿主会话在 1366 和 375 像素宽度下验证搜索、预览及设置页。下载《重广补注黄帝内经素问》UTF-8 文件共 336610 字节，SHA-256 与库记录一致，插件重启后原件及导出件可读。
-  - WebDAV、S3、aria2 未连接真实账号。ReferenceRAG、TTS 及清单仅提供本地导出，MCP 仅支持只读操作。尚未实现直接写入知识库、宿主磁盘浏览联动、语音任务、通知推送及进程外扩展。
+- **已验证项（离线样本、隔离测试服务与自动化行为测试）**：
+  - `CGO_ENABLED=0 go test -v ./...`：SQLite 持久化与旧 `state.json` 无损迁移、Git 目录树 `truncated=true` 子树补全、中华诗词默认首片搜索与唐宋全量分片自动发现/429 限流暂停/增量恢复、安全进程外适配器白名单/禁网页命令/限时/限输出/禁 `local-file`/域名拦截及样例单测、隔离 WebDAV/S3/aria2 全链路下载发布闭环、文件定位 `/location` 与朗读片段 `/excerpt`、OpenCC/PDF/EPUB/MCP 只读与 P0/P1 安全回归。
+  - `node --test ui/ui.test.mjs`：过期搜索结果不覆盖新结果、桌面/移动共享状态、批量入队跳过 `unknown`、子路径相对 API 与 `401` 提示，以及 ReferenceRAG、local-tts、disk-explorer、notify-center 四插件同源契约调用与 `503`/`401` 错误反馈。
+## pfd71 验收记录（2026-12-31）
 
----
-
-## 一句话总结
-**资源中心 (`resource-hub` v0.2.2)** 以纯 Go 静态二进制（SQLite + 原生中文编码/简繁/PDF 文本层处理）与原生 ESM 界面在严格 SSRF 与只读默认边界内完成多来源检索、断点续传与安全导出。
+- 资源中心 v0.3.2 和 local-tts v0.1.0 均经宿主会话访问。语音插件的裸端口直连健康检查要求鉴权，未认证返回 401。通过 LWT 登录后检查 `/plugins/local-tts/health`。
+- 中华诗词已完成 335/335 个分片，共 332905 条。重启后复查数量一致。查询李白、蘇軾及明月幾時有均返回结果，关键词匹配标题、作者和正文。
+- 如单片连接不稳定，可将官方仓库 master 的 ZIP 存为 `stateDir/indexes/chinese-poetry.zip`。索引器从 GitHub 获取清单，逐片核对 Git blob ID，匹配后直接读取，缺失或版本不符时按来源配置下载。归档无需展开。首次发现及后续更新清单需要联网。
+- 朗读使用插件私有目录下的 Piper 1.9.3、中文超文音色 `zh_CN-chaowen-medium` 和 g2pW。运行时位于 local-tts 的 `stateDir/piper-1.9.3`，音色与 MODEL_CARD 位于 `stateDir/models`。迁移节点需同时迁移这两个目录并确认插件专属 PATH、Linux x86_64 和 Python 3.12 环境。在线与自动降级开关均关闭。浏览器实测朗读短句，音频 HTTP 206，约 2.98 秒。
+- Chromium 验证 1366 与 375 像素窗口。磁盘定位返回 202 并打开目录。ReferenceRAG 健康与知识库目录为真实请求，读取 3 个知识库。文档提交和通知发送在浏览器拦截验证，未在目标库写入文档或给收件人发送消息。
+- WebDAV、S3、aria2 使用隔离测试服务验证，未配置真实外部账号。进程外适配器示例见 [示例说明](../../plugins/resource-hub/examples/sample-oop-adapter/README.md)。仅登记管理员审核过的程序，命令白名单无法隔离程序自身的系统权限。

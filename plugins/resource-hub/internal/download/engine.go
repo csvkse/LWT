@@ -443,6 +443,23 @@ func (e *Engine) executeTask(ctx context.Context, task *domain.DownloadTask) {
 		}
 		actualSize = n
 	case "http":
+		if settings.Aria2.Enabled {
+			var dlErr error
+			actualSize, dlErr = e.downloadViaAria2(ctx, task, settings.Aria2, plan, partPath)
+			if dlErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				ae := domain.AsAppError(dlErr)
+				e.failTask(task, ae.Code, ae.Message, ae.Retryable)
+				return
+			}
+			// Refresh task version after progress updates inside downloadViaAria2.
+			if refreshed, ok := e.store.GetTask(task.ID); ok {
+				task = refreshed
+			}
+			break
+		}
 		var dlErr error
 		for attempt := 0; attempt <= 3; attempt++ {
 			var retryAfter time.Duration
@@ -856,4 +873,93 @@ func newTaskID(prefix string) string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return prefix + "-" + hex.EncodeToString(b[:])
+}
+
+func (e *Engine) downloadViaAria2(ctx context.Context, task *domain.DownloadTask, cfg domain.Aria2Settings, plan domain.DownloadPlan, partPath string) (int64, error) {
+	// Strictly validate the server-generated HTTP plan before delegating to aria2.
+	policy := security.NetworkPolicy{
+		AllowedHosts:          plan.AllowedHosts,
+		AllowHTTPForTest:      e.rc.AllowHTTPForTest,
+		AllowPrivateIPForTest: e.rc.AllowPrivateIPForTest,
+	}
+	if _, err := security.ValidateURL(plan.URL, policy); err != nil {
+		return 0, err
+	}
+
+	client := Aria2Client{
+		AllowHTTPForTest:      e.rc.AllowHTTPForTest,
+		AllowPrivateIPForTest: e.rc.AllowPrivateIPForTest,
+	}
+	gid, err := client.AddURI(ctx, cfg, plan, filepath.Dir(partPath), filepath.Base(partPath))
+	if err != nil {
+		return 0, err
+	}
+
+	pollInterval := 500 * time.Millisecond
+	if e.rc.AllowHTTPForTest {
+		pollInterval = 25 * time.Millisecond
+	}
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	curVer := task.Version
+	var lastBytes int64 = -1
+
+	for {
+		st, err := client.TellStatus(ctx, cfg, gid)
+		if err != nil {
+			if ctx.Err() != nil {
+				rmCtx, rmCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = client.ForceRemove(rmCtx, cfg, gid)
+				rmCancel()
+				return 0, ctx.Err()
+			}
+			return 0, err
+		}
+
+		if st.CompletedLength != lastBytes {
+			lastBytes = st.CompletedLength
+			if updated, uerr := e.store.UpdateTaskVersioned(task.ID, curVer, func(t *domain.DownloadTask) error {
+				t.BytesDownloaded = st.CompletedLength
+				if st.TotalLength > 0 {
+					t.TotalBytes = st.TotalLength
+				}
+				return nil
+			}); uerr == nil && updated != nil {
+				curVer = updated.Version
+			}
+		}
+
+		switch strings.ToLower(st.Status) {
+		case "complete":
+			info, statErr := os.Stat(partPath)
+			if statErr != nil {
+				return 0, domain.ErrUpstream("ARIA2_OUTPUT_MISSING", "aria2 报告完成但未在暂存目录找到下载文件", true, statErr)
+			}
+			maxBytes := plan.MaxBytes
+			if maxBytes <= 0 {
+				maxBytes = 100 * 1024 * 1024
+			}
+			if info.Size() > maxBytes {
+				_ = os.Remove(partPath)
+				return 0, domain.ErrBadRequest("FILE_TOO_LARGE", "aria2 下载文件超出大小限制")
+			}
+			return info.Size(), nil
+		case "error", "removed":
+			msg := st.ErrorMessage
+			if msg == "" {
+				msg = fmt.Sprintf("aria2 任务异常结束 (status=%s, code=%s)", st.Status, st.ErrorCode)
+			}
+			return 0, domain.ErrUpstream("ARIA2_DOWNLOAD_FAILED", msg, true, nil)
+		}
+
+		select {
+		case <-ctx.Done():
+			rmCtx, rmCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = client.ForceRemove(rmCtx, cfg, gid)
+			rmCancel()
+			return 0, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

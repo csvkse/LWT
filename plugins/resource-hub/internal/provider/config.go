@@ -19,13 +19,31 @@ var (
 )
 
 var allowedAdapters = map[string]bool{
-	"git-tree":     true,
-	"rest-json":    true,
-	"json-dataset": true,
-	"local-dir":    true,
-	"html-css":     true,
-	"mediawiki":    true,
-	"opds":         true,
+	"git-tree":       true,
+	"rest-json":      true,
+	"json-dataset":   true,
+	"local-dir":      true,
+	"html-css":       true,
+	"mediawiki":      true,
+	"opds":           true,
+	"out-of-process": true,
+}
+
+var forbiddenOutOfProcessOptions = map[string]bool{
+	"command":    true,
+	"cmd":        true,
+	"executable": true,
+	"exec":       true,
+	"binary":     true,
+	"bin":        true,
+	"path":       true,
+	"args":       true,
+	"argv":       true,
+	"script":     true,
+	"shell":      true,
+	"env":        true,
+	"workdir":    true,
+	"cwd":        true,
 }
 
 var allowedTemplateVars = map[string]bool{
@@ -83,7 +101,23 @@ func ValidateSourceConfig(cfg domain.SourceConfig, allowHTTPForTest bool) error 
 	}
 
 	// Validate network targets for non-local adapters.
-	if cfg.Adapter != "local-dir" {
+	if cfg.Adapter == "out-of-process" {
+		adapterID := strings.TrimSpace(cfg.Options["adapterId"])
+		if !validSourceIDRe.MatchString(adapterID) {
+			return domain.ErrBadRequest("INVALID_ADAPTER_ID",
+				"进程外适配器必须指定合法的 options.adapterId（仅允许引用本地管理员预配置白名单项）")
+		}
+		for k := range cfg.Options {
+			if forbiddenOutOfProcessOptions[strings.ToLower(strings.TrimSpace(k))] {
+				return domain.ErrBadRequest("OUT_OF_PROCESS_COMMAND_FORBIDDEN",
+					fmt.Sprintf("禁止通过网页配置指定进程外适配器命令或路径字段 %q", k))
+			}
+		}
+		if strings.TrimSpace(cfg.BaseURL) != "" || strings.TrimSpace(cfg.Path) != "" {
+			return domain.ErrBadRequest("OUT_OF_PROCESS_COMMAND_FORBIDDEN",
+				"进程外适配器不允许通过 baseUrl 或 path 指定外部路径")
+		}
+	} else if cfg.Adapter != "local-dir" {
 		if strings.TrimSpace(cfg.BaseURL) == "" {
 			return domain.ErrBadRequest("MISSING_BASE_URL", "网络来源必须配置 baseUrl")
 		}

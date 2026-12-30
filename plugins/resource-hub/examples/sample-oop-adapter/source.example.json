@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "sample-oop-source",
+  "name": "进程外适配器样例源",
+  "adapter": "out-of-process",
+  "enabled": true,
+  "resourceTypes": ["document"],
+  "capabilities": ["search", "preview", "download"],
+  "rightsStatus": "public-domain",
+  "license": "CC0-1.0",
+  "allowedHosts": ["example.com"],
+  "options": {
+    "adapterId": "sample-catalog"
+  }
+}

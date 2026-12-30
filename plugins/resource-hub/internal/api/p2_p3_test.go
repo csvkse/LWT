@@ -46,7 +46,7 @@ func TestP2AndP3_OpenCC_WebDAV_S3_Aria2_MCP_AndSafeExports(t *testing.T) {
 	apiTS := httptest.NewServer(srv.Handler())
 	defer apiTS.Close()
 
-	// 1. Verify /health reports sqlite backend and version 0.2.2.
+	// 1. Verify /health reports sqlite backend and version 0.3.2.
 	resp, err := http.Get(apiTS.URL + "/health")
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +54,7 @@ func TestP2AndP3_OpenCC_WebDAV_S3_Aria2_MCP_AndSafeExports(t *testing.T) {
 	var health map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	_ = resp.Body.Close()
-	if health["storageBackend"] != "sqlite" || health["version"] != "0.2.2" {
+	if health["storageBackend"] != "sqlite" || health["version"] != "0.3.2" {
 		t.Fatalf("unexpected health payload: %+v", health)
 	}
 

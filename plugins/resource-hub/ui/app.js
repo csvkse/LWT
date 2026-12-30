@@ -1,5 +1,13 @@
 import { apiRequest, fileDownloadUrl } from './api.js';
 import {
+  importFileToReferenceRAG,
+  listLocalTTSVoices,
+  locateInDiskExplorer,
+  probeReferenceRAG,
+  sendNotifyCenterMessage,
+  synthesizeLocalTTS,
+} from './integrations.js';
+import {
   applySearchSnapshot,
   beginSearchRequest,
   collectBatchDownloadItems,
@@ -14,7 +22,9 @@ import {
 const state = createHubState();
 let searchPollTimer = null;
 let downloadPollTimer = null;
+let fullIndexPollTimer = null;
 let previewTarget = null;
+let ragTargetFile = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -86,6 +96,22 @@ async function init() {
   $('btn-preview-download').addEventListener('click', () => {
     if (previewTarget) enqueueSingle(previewTarget);
   });
+  $('btn-preview-tts').addEventListener('click', () => {
+    const txt = $('preview-text').textContent || '';
+    const title = $('preview-title').textContent || '资源预览';
+    openTTSModal({ title, text: txt.slice(0, 800) });
+  });
+  $('btn-close-rag').addEventListener('click', () => $('rag-modal').classList.add('hidden'));
+  $('btn-rag-refresh').addEventListener('click', () => {
+    if (ragTargetFile) refreshReferenceRAGTargets();
+  });
+  $('btn-rag-confirm').addEventListener('click', confirmReferenceRAGImport);
+  $('btn-close-tts').addEventListener('click', () => {
+    const audio = $('tts-audio-player');
+    if (audio) audio.pause();
+    $('tts-modal').classList.add('hidden');
+  });
+  $('btn-tts-synth').addEventListener('click', runLocalTTSSynthesis);
 
   await Promise.all([loadTypes(), loadProviders(), loadDownloads(), loadFiles()]);
   downloadPollTimer = setInterval(() => {
@@ -560,6 +586,18 @@ function renderDownloads() {
       }
     };
     actions.appendChild(del);
+    const btnNotifyTask = document.createElement('button');
+    btnNotifyTask.type = 'button';
+    btnNotifyTask.className = 'rh-btn';
+    btnNotifyTask.textContent = '发送通知';
+    btnNotifyTask.onclick = () => sendExplicitNotification({
+      title: `资源中心任务：${t.title}`,
+      body: `状态: ${t.state} · 来源: ${t.sourceId} · 进度: ${t.bytesDownloaded}/${t.totalBytes || '?'} B${t.errorMessage ? ' · 错误: ' + t.errorMessage : ''}`,
+      severity: t.state === 'Failed' ? 'warn' : 'info',
+      dedupeKey: `rh-task-${t.id}-${t.version}`,
+      metadata: { taskId: t.id, state: t.state, sourceId: t.sourceId },
+    });
+    actions.appendChild(btnNotifyTask);
     card.appendChild(actions);
     list.appendChild(card);
   }
@@ -651,10 +689,60 @@ function renderFiles() {
         const res = await req(`files/${encodeURIComponent(f.id)}/remote-export`, { method: 'POST', body: { target: 'webdav' } });
         showToast(`已推送至 WebDAV: ${res.remotePath}`);
       } catch (err) {
-        showToast(`远程推送失败: ${err.message}`, true);
+        showToast(`WebDAV 推送失败: ${err.message}`, true);
       }
     };
     actions.appendChild(btnDav);
+
+    const btnS3 = document.createElement('button');
+    btnS3.type = 'button';
+    btnS3.className = 'rh-btn';
+    btnS3.textContent = '推送 S3';
+    btnS3.onclick = async () => {
+      try {
+        const res = await req(`files/${encodeURIComponent(f.id)}/remote-export`, { method: 'POST', body: { target: 's3' } });
+        showToast(`已推送至 S3: ${res.remotePath}`);
+      } catch (err) {
+        showToast(`S3 推送失败: ${err.message}`, true);
+      }
+    };
+    actions.appendChild(btnS3);
+
+    const btnRag = document.createElement('button');
+    btnRag.type = 'button';
+    btnRag.className = 'rh-btn';
+    btnRag.textContent = '导入 ReferenceRAG';
+    btnRag.onclick = () => openReferenceRAGModal(f);
+    actions.appendChild(btnRag);
+
+    if ((f.mime || '').startsWith('text/') || (f.filename || '').endsWith('.txt')) {
+      const btnTTS = document.createElement('button');
+      btnTTS.type = 'button';
+      btnTTS.className = 'rh-btn';
+      btnTTS.textContent = '朗读 (TTS)';
+      btnTTS.onclick = () => openTTSModalForFile(f);
+      actions.appendChild(btnTTS);
+    }
+
+    const btnDisk = document.createElement('button');
+    btnDisk.type = 'button';
+    btnDisk.className = 'rh-btn';
+    btnDisk.textContent = '磁盘定位';
+    btnDisk.onclick = () => locateFileInDiskExplorer(f);
+    actions.appendChild(btnDisk);
+
+    const btnNotify = document.createElement('button');
+    btnNotify.type = 'button';
+    btnNotify.className = 'rh-btn';
+    btnNotify.textContent = '发送通知';
+    btnNotify.onclick = () => sendExplicitNotification({
+      title: `资源中心文件：${f.title || f.filename}`,
+      body: `文件: ${f.filename} (${f.kind}) · 大小: ${f.size} B · SHA256: ${(f.sha256 || '').slice(0, 16)}`,
+      severity: 'info',
+      dedupeKey: `rh-file-${f.id}-${Date.now()}`,
+      metadata: { fileId: f.id, filename: f.filename, kind: f.kind },
+    });
+    actions.appendChild(btnNotify);
 
     card.append(head, meta, actions);
     list.appendChild(card);
@@ -814,11 +902,45 @@ function renderProvidersList() {
         try {
           const res = await req(`providers/${encodeURIComponent(p.id)}/sync`, { method: 'POST' });
           showToast(`${p.name}: ${res.description}`);
+          loadProviders();
         } catch (err) {
           showToast(err.message, true);
         }
       };
       actions.appendChild(btnSync);
+    }
+
+    if (p.fullIndex && p.fullIndex.supported) {
+      const fi = p.fullIndex;
+      const fiBox = document.createElement('div');
+      fiBox.className = 'rh-muted';
+      const shardText = fi.discoveredShards > 0
+        ? `${fi.completedShards}/${fi.discoveredShards} 分片（已索引 ${fi.totalItems} 首）`
+        : `当前默认首片模式（已索引 ${fi.totalItems} 首）`;
+      fiBox.textContent = `唐宋全量分片索引: [${fi.state}] · ${shardText}${fi.currentShard ? ' · 当前: ' + fi.currentShard : ''}${fi.lastError ? ' · ' + fi.lastError : ''}`;
+      card.appendChild(fiBox);
+
+      const running = fi.state === 'discovering' || fi.state === 'indexing';
+      const btnFull = document.createElement('button');
+      btnFull.className = running ? 'rh-btn' : 'rh-btn rh-btn-primary';
+      btnFull.textContent = running
+        ? '暂停全量索引'
+        : (fi.completedShards > 0 && fi.completedShards < fi.discoveredShards ? '继续全量索引' : '启用并开始唐宋全量索引');
+      btnFull.onclick = async () => {
+        try {
+          const action = running ? 'pause' : 'start';
+          await req(`providers/${encodeURIComponent(p.id)}/full-index`, {
+            method: 'POST',
+            body: { action },
+          });
+          showToast(running ? `${p.name} 全量索引已暂停` : `${p.name} 已启动唐宋分片自动发现与增量索引`);
+          await loadProviders();
+          if (!running) ensureFullIndexPolling();
+        } catch (err) {
+          showToast(`全量索引操作失败: ${err.message}`, true);
+        }
+      };
+      actions.appendChild(btnFull);
     }
 
     const btnToggle = document.createElement('button');
@@ -921,11 +1043,21 @@ async function loadSettings() {
 
     const re = s.remoteExport || {};
     const wd = re.webdav || {};
+    const s3 = re.s3 || {};
     $('set-remote-enabled').checked = Boolean(re.enabled);
     $('set-webdav-endpoint').value = wd.endpoint || '';
+    $('set-webdav-basepath').value = wd.basePath || '';
     $('set-webdav-hosts').value = (wd.allowedHosts || []).join(',');
     $('set-webdav-user-ref').value = wd.usernameRef || '';
     $('set-webdav-pass-ref').value = wd.passwordRef || '';
+    $('set-s3-endpoint').value = s3.endpoint || '';
+    $('set-s3-region').value = s3.region || '';
+    $('set-s3-bucket').value = s3.bucket || '';
+    $('set-s3-prefix').value = s3.prefix || '';
+    $('set-s3-hosts').value = (s3.allowedHosts || []).join(',');
+    $('set-s3-access-ref').value = s3.accessKeyRef || '';
+    $('set-s3-secret-ref').value = s3.secretKeyRef || '';
+    $('set-s3-path-style').checked = s3.pathStyle !== false;
 
     const a2 = s.aria2 || {};
     $('set-aria2-enabled').checked = Boolean(a2.enabled);
@@ -953,6 +1085,7 @@ async function loadSettings() {
 async function saveSettings(e) {
   e.preventDefault();
   const hosts = $('set-webdav-hosts').value.split(',').map((x) => x.trim()).filter(Boolean);
+  const s3Hosts = $('set-s3-hosts').value.split(',').map((x) => x.trim()).filter(Boolean);
   const payload = {
     ...(state.settings || {}),
     preferFormat: $('set-prefer-format').value,
@@ -967,9 +1100,21 @@ async function saveSettings(e) {
       webdav: {
         ...((state.settings && state.settings.remoteExport && state.settings.remoteExport.webdav) || {}),
         endpoint: $('set-webdav-endpoint').value.trim(),
+        basePath: $('set-webdav-basepath').value.trim(),
         allowedHosts: hosts,
         usernameRef: $('set-webdav-user-ref').value.trim(),
         passwordRef: $('set-webdav-pass-ref').value.trim(),
+      },
+      s3: {
+        ...((state.settings && state.settings.remoteExport && state.settings.remoteExport.s3) || {}),
+        endpoint: $('set-s3-endpoint').value.trim(),
+        region: $('set-s3-region').value.trim(),
+        bucket: $('set-s3-bucket').value.trim(),
+        prefix: $('set-s3-prefix').value.trim(),
+        allowedHosts: s3Hosts,
+        accessKeyRef: $('set-s3-access-ref').value.trim(),
+        secretKeyRef: $('set-s3-secret-ref').value.trim(),
+        pathStyle: $('set-s3-path-style').checked,
       },
     },
     aria2: {
@@ -1001,6 +1146,172 @@ async function testAria2() {
     showToast(`aria2 连通正常，版本: ${res.version}`);
   } catch (err) {
     showToast(`aria2 检测失败: ${err.message}`, true);
+  }
+}
+
+function ensureFullIndexPolling() {
+  if (fullIndexPollTimer) return;
+  fullIndexPollTimer = setInterval(async () => {
+    const active = state.providers.some((p) => p.fullIndex && ['discovering', 'indexing'].includes(p.fullIndex.state));
+    if (!active) {
+      clearInterval(fullIndexPollTimer);
+      fullIndexPollTimer = null;
+      return;
+    }
+    await loadProviders();
+  }, 2000);
+}
+
+function setModalStatus(elId, msg, isError = false) {
+  const el = $(elId);
+  if (!el) return;
+  if (!msg) {
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = msg;
+  el.classList.remove('hidden', 'rh-banner-danger');
+  if (isError) el.classList.add('rh-banner-danger');
+}
+
+async function openReferenceRAGModal(file) {
+  ragTargetFile = file;
+  $('rag-modal-meta').textContent = `待导入文件: ${file.filename} (${file.size} B)`;
+  $('rag-kb-select').innerHTML = '';
+  $('btn-rag-confirm').disabled = true;
+  setModalStatus('rag-modal-status', '正在探测 ReferenceRAG 并加载知识库列表…');
+  $('rag-modal').classList.remove('hidden');
+  await refreshReferenceRAGTargets();
+}
+
+async function refreshReferenceRAGTargets() {
+  const sel = $('rag-kb-select');
+  sel.innerHTML = '';
+  $('btn-rag-confirm').disabled = true;
+  setModalStatus('rag-modal-status', '正在探测 ReferenceRAG…');
+  try {
+    const { knowledgeBases } = await probeReferenceRAG();
+    if (knowledgeBases.length === 0) {
+      setModalStatus('rag-modal-status', 'ReferenceRAG 已就绪，但尚未创建任何知识库，请先在 ReferenceRAG 中新建知识库。', true);
+      return;
+    }
+    for (const kb of knowledgeBases) {
+      const opt = document.createElement('option');
+      opt.value = kb.id;
+      opt.textContent = `${kb.name} (${kb.id})`;
+      sel.appendChild(opt);
+    }
+    $('btn-rag-confirm').disabled = false;
+    setModalStatus('rag-modal-status', `已连接 ReferenceRAG，共发现 ${knowledgeBases.length} 个知识库。`);
+  } catch (err) {
+    setModalStatus('rag-modal-status', err.message, true);
+  }
+}
+
+async function confirmReferenceRAGImport() {
+  if (!ragTargetFile) return;
+  const kbId = $('rag-kb-select').value;
+  if (!kbId) return;
+  const btn = $('btn-rag-confirm');
+  btn.disabled = true;
+  setModalStatus('rag-modal-status', '正在经同源宿主会话上传至 ReferenceRAG…');
+  try {
+    await importFileToReferenceRAG({
+      fileId: ragTargetFile.id,
+      filename: ragTargetFile.filename,
+      kbId,
+    });
+    setModalStatus('rag-modal-status', `已成功导入 ${ragTargetFile.filename} 至知识库 ${kbId}`);
+    showToast(`已直接导入 ReferenceRAG：${ragTargetFile.filename}`);
+  } catch (err) {
+    setModalStatus('rag-modal-status', err.message, true);
+    showToast(`ReferenceRAG 导入失败: ${err.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function openTTSModalForFile(file) {
+  try {
+    const data = await req(`files/${encodeURIComponent(file.id)}/excerpt?maxChars=800`);
+    openTTSModal({
+      title: file.title || file.filename,
+      text: data.text || '',
+      truncated: data.truncated,
+      totalChars: data.totalChars,
+    });
+  } catch (err) {
+    showToast(`提取朗读文本失败: ${err.message}`, true);
+  }
+}
+
+async function openTTSModal({ title, text, truncated = false, totalChars = 0 }) {
+  $('tts-modal-meta').textContent = `${title}${truncated ? `（已截取前 ${text.length} / ${totalChars} 字）` : ''}`;
+  $('tts-text-input').value = text || '';
+  const audio = $('tts-audio-player');
+  audio.pause();
+  audio.src = '';
+  audio.classList.add('hidden');
+  setModalStatus('tts-modal-status', '正在加载 local-tts 可用音色…');
+  $('tts-modal').classList.remove('hidden');
+
+  const sel = $('tts-voice-select');
+  sel.innerHTML = '<option value="">默认音色</option>';
+  try {
+    const data = await listLocalTTSVoices();
+    for (const v of data.voices || []) {
+      const opt = document.createElement('option');
+      opt.value = v.id;
+      opt.textContent = `${v.label || v.id}${v.lang ? ' (' + v.lang + ')' : ''}`;
+      if (v.id === data.defaultVoice) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    setModalStatus('tts-modal-status', `local-tts 就绪（当前引擎: ${data.activeBackend || 'local'}），点击“开始合成朗读”生成语音。`);
+  } catch (err) {
+    setModalStatus('tts-modal-status', err.message, true);
+  }
+}
+
+async function runLocalTTSSynthesis() {
+  const text = $('tts-text-input').value.trim();
+  const voice = $('tts-voice-select').value;
+  const speed = Number($('tts-speed-input').value) || 1.0;
+  const btn = $('btn-tts-synth');
+  btn.disabled = true;
+  setModalStatus('tts-modal-status', '正在调用 local-tts 合成语音…');
+  try {
+    const meta = await synthesizeLocalTTS({ text, voice, speed });
+    const audio = $('tts-audio-player');
+    audio.src = meta.audioUrl;
+    audio.classList.remove('hidden');
+    audio.play().catch(() => {});
+    setModalStatus('tts-modal-status', `合成完成（引擎: ${meta.backend || 'local'} · 时长: ${meta.durationMs || 0} ms）`);
+  } catch (err) {
+    setModalStatus('tts-modal-status', err.message, true);
+    showToast(`local-tts 朗读失败: ${err.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function locateFileInDiskExplorer(file) {
+  try {
+    const res = await locateInDiskExplorer({ fileId: file.id });
+    showToast(`已在 disk-explorer 定位目录 ${res.location.directoryPath}（任务 ${res.scan?.data?.taskId || 'ok'}）`);
+    if (typeof window !== 'undefined' && res.browseUrl) {
+      window.open(res.browseUrl, '_blank', 'noopener,noreferrer');
+    }
+  } catch (err) {
+    showToast(`disk-explorer 定位提示: ${err.message}`, true);
+  }
+}
+
+async function sendExplicitNotification(opts) {
+  try {
+    const res = await sendNotifyCenterMessage(opts);
+    showToast(`已发送通知至 notify-center（ID: ${res.notificationId || 'ok'} · 投递队列: ${res.queuedDeliveries ?? 0}）`);
+  } catch (err) {
+    showToast(`发送通知失败: ${err.message}`, true);
   }
 }
 

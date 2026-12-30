@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,6 +81,54 @@ func (c Aria2Client) AddURI(ctx context.Context, cfg domain.Aria2Settings, plan 
 		return "", domain.ErrUpstream("ARIA2_DECODE_FAILED", "解析 aria2 GID 失败", false, err)
 	}
 	return gid, nil
+}
+
+// Aria2TaskStatus is the normalized status returned by aria2.tellStatus.
+type Aria2TaskStatus struct {
+	GID             string `json:"gid"`
+	Status          string `json:"status"`
+	TotalLength     int64  `json:"totalLength"`
+	CompletedLength int64  `json:"completedLength"`
+	ErrorCode       string `json:"errorCode"`
+	ErrorMessage    string `json:"errorMessage"`
+}
+
+// TellStatus queries download progress/state for a delegated aria2 GID.
+func (c Aria2Client) TellStatus(ctx context.Context, cfg domain.Aria2Settings, gid string) (Aria2TaskStatus, error) {
+	raw, err := c.call(ctx, cfg, "aria2.tellStatus", []any{
+		gid,
+		[]string{"gid", "status", "totalLength", "completedLength", "errorCode", "errorMessage"},
+	})
+	if err != nil {
+		return Aria2TaskStatus{}, err
+	}
+	var wire struct {
+		GID             string `json:"gid"`
+		Status          string `json:"status"`
+		TotalLength     string `json:"totalLength"`
+		CompletedLength string `json:"completedLength"`
+		ErrorCode       string `json:"errorCode"`
+		ErrorMessage    string `json:"errorMessage"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return Aria2TaskStatus{}, domain.ErrUpstream("ARIA2_DECODE_FAILED", "解析 aria2 状态响应失败", false, err)
+	}
+	tot, _ := strconv.ParseInt(wire.TotalLength, 10, 64)
+	comp, _ := strconv.ParseInt(wire.CompletedLength, 10, 64)
+	return Aria2TaskStatus{
+		GID:             wire.GID,
+		Status:          wire.Status,
+		TotalLength:     tot,
+		CompletedLength: comp,
+		ErrorCode:       wire.ErrorCode,
+		ErrorMessage:    security.RedactText(wire.ErrorMessage),
+	}, nil
+}
+
+// ForceRemove terminates a delegated aria2 download when cancelled or paused.
+func (c Aria2Client) ForceRemove(ctx context.Context, cfg domain.Aria2Settings, gid string) error {
+	_, err := c.call(ctx, cfg, "aria2.forceRemove", []any{gid})
+	return err
 }
 
 func (c Aria2Client) call(ctx context.Context, cfg domain.Aria2Settings, method string, params []any) (json.RawMessage, error) {

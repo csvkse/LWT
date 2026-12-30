@@ -24,6 +24,7 @@ type Layout struct {
 	Downloads string
 	Exports   string
 	Cache     string
+	Adapters  string
 }
 
 // EnsureLayout creates all required subdirectories inside stateDir.
@@ -41,8 +42,9 @@ func EnsureLayout(stateDir string) (Layout, error) {
 		Downloads: filepath.Join(absRoot, "downloads"),
 		Exports:   filepath.Join(absRoot, "exports"),
 		Cache:     filepath.Join(absRoot, "cache"),
+		Adapters:  filepath.Join(absRoot, "adapters"),
 	}
-	for _, dir := range []string{l.Root, l.DBDir, l.Sources, l.Indexes, l.Partial, l.Downloads, l.Exports, l.Cache} {
+	for _, dir := range []string{l.Root, l.DBDir, l.Sources, l.Indexes, l.Partial, l.Downloads, l.Exports, l.Cache, l.Adapters} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return Layout{}, fmt.Errorf("create state dir %s: %w", dir, err)
 		}

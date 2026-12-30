@@ -141,8 +141,24 @@ type ProviderInfo struct {
 	License       string         `json:"license,omitempty"`
 	Limits        ProviderLimits `json:"limits"`
 	AllowedHosts  []string       `json:"allowedHosts,omitempty"`
-	LastSyncAt    *time.Time     `json:"lastSyncAt,omitempty"`
-	LastHealth    *HealthStatus  `json:"lastHealth,omitempty"`
+	LastSyncAt    *time.Time       `json:"lastSyncAt,omitempty"`
+	LastHealth    *HealthStatus    `json:"lastHealth,omitempty"`
+	FullIndex     *FullIndexStatus `json:"fullIndex,omitempty"`
+}
+
+// FullIndexStatus reports incremental multi-shard indexing progress (e.g. full Tang/Song poetry).
+type FullIndexStatus struct {
+	ProviderID       string     `json:"providerId"`
+	Supported        bool       `json:"supported"`
+	Enabled          bool       `json:"enabled"`
+	State            string     `json:"state"` // idle, discovering, indexing, paused, completed, error
+	DiscoveredShards int        `json:"discoveredShards"`
+	CompletedShards  int        `json:"completedShards"`
+	FailedShards     int        `json:"failedShards"`
+	TotalItems       int        `json:"totalItems"`
+	CurrentShard     string     `json:"currentShard,omitempty"`
+	LastError        string     `json:"lastError,omitempty"`
+	UpdatedAt        *time.Time `json:"updatedAt,omitempty"`
 }
 
 // HealthStatus reports provider availability.

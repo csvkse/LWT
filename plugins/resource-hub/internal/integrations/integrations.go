@@ -14,71 +14,86 @@ import (
 
 	"linuxwebtool.local/resource-hub/internal/domain"
 	"linuxwebtool.local/resource-hub/internal/processor"
+	"linuxwebtool.local/resource-hub/internal/provider"
 	"linuxwebtool.local/resource-hub/internal/search"
 	"linuxwebtool.local/resource-hub/internal/security"
 	"linuxwebtool.local/resource-hub/internal/storage"
 )
 
-// CapabilityEntry honestly describes local vs host-dependent P3 integration readiness.
+// CapabilityEntry honestly describes local vs same-origin sibling-plugin P3 integration readiness.
 type CapabilityEntry struct {
-	ID                    string `json:"id"`
-	Name                  string `json:"name"`
-	Enabled               bool   `json:"enabled"`
-	HostContractAvailable bool   `json:"hostContractAvailable"`
-	Mode                  string `json:"mode"` // "standard-interface", "safe-export-only", "host-contract-required"
-	Description           string `json:"description"`
+	ID                    string   `json:"id"`
+	Name                  string   `json:"name"`
+	Enabled               bool     `json:"enabled"`
+	HostContractAvailable bool     `json:"hostContractAvailable"`
+	Mode                  string   `json:"mode"` // "standard-interface", "same-origin-host-session", "local-admin-allowlist"
+	Endpoint              string   `json:"endpoint,omitempty"`
+	AllowedAdapters       []string `json:"allowedAdapters,omitempty"`
+	Description           string   `json:"description"`
 }
 
-// ListCapabilities returns honest P3 integration status without fabricating unavailable host contracts.
-func ListCapabilities(settings domain.AppSettings) []CapabilityEntry {
+// ListCapabilities returns honest v0.3 integration status based on real sibling plugin contracts
+// and local-admin-preconfigured out-of-process adapters.
+func ListCapabilities(settings domain.AppSettings, adaptersDir string) []CapabilityEntry {
+	oopIDs := provider.ListAllowedOutOfProcessAdapters(adaptersDir)
+	oopDesc := "默认关闭；仅本地管理员在 stateDir/adapters/allowlist.json 预配置固定可执行文件后生效，禁止网页指定命令或任意路径。"
+	if len(oopIDs) > 0 {
+		oopDesc = fmt.Sprintf("已由本地管理员预配置 %d 个白名单进程外适配器（%s），限时限输出并强制执行网络下载策略。", len(oopIDs), strings.Join(oopIDs, ", "))
+	}
 	return []CapabilityEntry{
 		{
 			ID:                    "mcp-tools",
 			Name:                  "MCP 标准工具接口（只读 JSON-RPC 2.0）",
 			Enabled:               settings.Integrations.MCPEnabled,
-			HostContractAvailable: false,
+			HostContractAvailable: true,
 			Mode:                  "standard-interface",
+			Endpoint:              "api/v1/integrations/mcp",
 			Description:           "提供标准 MCP JSON-RPC 2.0 只读工具（resource_search、resource_preview、library_list、library_search），默认关闭且禁止未授权写入。",
 		},
 		{
-			ID:                    "reference-rag-export",
-			Name:                  "ReferenceRAG 安全导出（JSONL 分块）",
-			Enabled:               settings.Integrations.SafeExportEnabled,
-			HostContractAvailable: false,
-			Mode:                  "safe-export-only",
-			Description:           "当前无宿主 ReferenceRAG 写入契约；提供含出处/许可/SHA-256 的标准化 JSONL 分块导出至 stateDir/exports，不执行未授权外部写入。",
+			ID:                    "reference-rag",
+			Name:                  "ReferenceRAG 直接导入 + JSONL 安全导出",
+			Enabled:               true,
+			HostContractAvailable: true,
+			Mode:                  "same-origin-host-session",
+			Endpoint:              "/plugins/reference-rag/api/knowledge-bases/{kbId}/documents",
+			Description:           "用户显式选择知识库后经同源宿主会话直接导入文档至 ReferenceRAG，同时保留本地 JSONL 分块安全导出；默认不自动外发。",
 		},
 		{
-			ID:                    "tts-segments-export",
-			Name:                  "TTS 朗读分段导出（JSON）",
-			Enabled:               settings.Integrations.SafeExportEnabled,
-			HostContractAvailable: false,
-			Mode:                  "safe-export-only",
-			Description:           "当前无宿主 TTS 引擎契约；将本地已登记文本按句段安全切分为 JSON 供外部 TTS 消费。",
+			ID:                    "local-tts",
+			Name:                  "local-tts 在线朗读 + 文本分段导出",
+			Enabled:               true,
+			HostContractAvailable: true,
+			Mode:                  "same-origin-host-session",
+			Endpoint:              "/plugins/local-tts/api/synthesize",
+			Description:           "用户显式点击朗读后经同源宿主会话调用 local-tts 合成并播放音频，同时保留本地 TTS 分段 JSON 导出。",
 		},
 		{
-			ID:                    "catalog-manifest-export",
-			Name:                  "本地库元数据清单导出（相对路径）",
-			Enabled:               settings.Integrations.SafeExportEnabled,
-			HostContractAvailable: false,
-			Mode:                  "safe-export-only",
-			Description:           "当前无宿主磁盘浏览写入契约；导出仅含相对路径与校验摘要的安全清单，不暴露宿主机绝对路径。",
+			ID:                    "disk-explorer",
+			Name:                  "disk-explorer 磁盘浏览定位 + 目录清单导出",
+			Enabled:               true,
+			HostContractAvailable: true,
+			Mode:                  "same-origin-host-session",
+			Endpoint:              "/plugins/disk-explorer/?path={dir}&target=container&auto=1",
+			Description:           "用户显式点击定位后经同源宿主会话调用 disk-explorer 扫描并打开已登记文件所在目录，同时保留相对路径清单导出。",
 		},
 		{
-			ID:                    "host-notifications",
-			Name:                  "宿主通知推送",
-			Enabled:               false,
-			HostContractAvailable: false,
-			Mode:                  "host-contract-required",
-			Description:           "未检测到宿主通知接口契约，保持关闭且不伪造推送。",
+			ID:                    "notify-center",
+			Name:                  "notify-center 显式通知推送",
+			Enabled:               true,
+			HostContractAvailable: true,
+			Mode:                  "same-origin-host-session",
+			Endpoint:              "/plugins/notify-center/api/v1/notify",
+			Description:           "默认不自动外发任何通知；仅在用户显式点击发送通知时经同源宿主会话投递至 notify-center 并反馈结果。",
 		},
 		{
 			ID:                    "out-of-process-adapter",
-			Name:                  "进程外适配器",
-			Enabled:               false,
-			HostContractAvailable: false,
-			Mode:                  "host-contract-required",
-			Description:           "默认关闭，禁止执行未授权外部脚本或进程。",
+			Name:                  "安全进程外资源适配器（本地管理员白名单）",
+			Enabled:               len(oopIDs) > 0,
+			HostContractAvailable: len(oopIDs) > 0,
+			Mode:                  "local-admin-allowlist",
+			AllowedAdapters:       oopIDs,
+			Description:           oopDesc,
 		},
 	}
 }
@@ -396,7 +411,7 @@ func HandleMCP(ctx context.Context, settings domain.AppSettings, store *storage.
 			Result: map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "lwt-resource-hub", "version": "0.2.0"},
+				"serverInfo":      map[string]any{"name": "lwt-resource-hub", "version": "0.3.2"},
 			},
 		}, nil
 

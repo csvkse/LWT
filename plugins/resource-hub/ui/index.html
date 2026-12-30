@@ -179,6 +179,9 @@
           <label>WebDAV Endpoint (HTTPS)
             <input id="set-webdav-endpoint" type="url" placeholder="https://dav.example.com/remote.php/dav/files/user">
           </label>
+          <label>WebDAV BasePath（可选子目录）
+            <input id="set-webdav-basepath" type="text" placeholder="resource-hub">
+          </label>
           <label>WebDAV AllowedHosts（逗号分隔）
             <input id="set-webdav-hosts" type="text" placeholder="dav.example.com">
           </label>
@@ -188,6 +191,26 @@
               <input id="set-webdav-pass-ref" type="text" placeholder="WEBDAV_PASS">
             </div>
           </label>
+          <label>S3 Endpoint (HTTPS)
+            <input id="set-s3-endpoint" type="url" placeholder="https://s3.example.com">
+          </label>
+          <label>S3 Region / Bucket / Prefix
+            <div class="rh-inline-form">
+              <input id="set-s3-region" type="text" placeholder="us-east-1">
+              <input id="set-s3-bucket" type="text" placeholder="my-books">
+              <input id="set-s3-prefix" type="text" placeholder="resource-hub">
+            </div>
+          </label>
+          <label>S3 AllowedHosts（逗号分隔）
+            <input id="set-s3-hosts" type="text" placeholder="s3.example.com">
+          </label>
+          <label>S3 凭据环境变量名（AccessKey / SecretKey）
+            <div class="rh-inline-form">
+              <input id="set-s3-access-ref" type="text" placeholder="S3_ACCESS_KEY">
+              <input id="set-s3-secret-ref" type="text" placeholder="S3_SECRET_KEY">
+            </div>
+          </label>
+          <label class="rh-checkbox"><input id="set-s3-path-style" type="checkbox" checked> S3 使用 Path-Style 寻址</label>
 
           <hr>
           <h3>P2 可选 aria2 JSON-RPC（默认禁用，不自动安装外部服务）</h3>
@@ -228,7 +251,58 @@
         <pre id="preview-text" class="rh-preview-body"></pre>
         <div class="rh-modal-footer">
           <a id="preview-source-link" class="rh-btn hidden" target="_blank" rel="noopener noreferrer">查看原始出处</a>
+          <button id="btn-preview-tts" type="button" class="rh-btn">朗读预览 (TTS)</button>
           <button id="btn-preview-download" type="button" class="rh-btn rh-btn-primary">加入下载队列</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ReferenceRAG Direct Import Modal -->
+    <div id="rag-modal" class="rh-modal hidden" role="dialog" aria-modal="true" aria-labelledby="rag-modal-title">
+      <div class="rh-modal-card">
+        <div class="rh-modal-header">
+          <div>
+            <h3 id="rag-modal-title">导入至 ReferenceRAG 知识库</h3>
+            <p id="rag-modal-meta" class="rh-muted"></p>
+          </div>
+          <button id="btn-close-rag" type="button" class="rh-btn">关闭</button>
+        </div>
+        <div id="rag-modal-status" class="rh-banner hidden"></div>
+        <label>目标知识库（经同源宿主会话读取）
+          <select id="rag-kb-select"></select>
+        </label>
+        <div class="rh-modal-footer">
+          <button id="btn-rag-refresh" type="button" class="rh-btn">重新探测</button>
+          <button id="btn-rag-confirm" type="button" class="rh-btn rh-btn-primary" disabled>确认导入</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- local-tts Read-Aloud Modal -->
+    <div id="tts-modal" class="rh-modal hidden" role="dialog" aria-modal="true" aria-labelledby="tts-modal-title">
+      <div class="rh-modal-card">
+        <div class="rh-modal-header">
+          <div>
+            <h3 id="tts-modal-title">local-tts 语音朗读</h3>
+            <p id="tts-modal-meta" class="rh-muted"></p>
+          </div>
+          <button id="btn-close-tts" type="button" class="rh-btn">关闭</button>
+        </div>
+        <div id="tts-modal-status" class="rh-banner hidden"></div>
+        <div class="rh-inline-form">
+          <label>音色
+            <select id="tts-voice-select"><option value="">默认音色</option></select>
+          </label>
+          <label>语速
+            <input id="tts-speed-input" type="number" min="0.5" max="2.0" step="0.1" value="1.0">
+          </label>
+        </div>
+        <label>朗读片段（最多 1000 字）
+          <textarea id="tts-text-input" rows="6"></textarea>
+        </label>
+        <audio id="tts-audio-player" controls class="hidden" style="width:100%;margin-top:8px;"></audio>
+        <div class="rh-modal-footer">
+          <button id="btn-tts-synth" type="button" class="rh-btn rh-btn-primary">开始合成朗读</button>
         </div>
       </div>
     </div>
