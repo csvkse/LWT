@@ -113,7 +113,9 @@ test('ORCA-02: web proxy serves relative web-index.html, injects iOS shim, and g
   }
 
   assert.equal(await reqUpgrade({}), 401);
-  assert.equal(await reqUpgrade({ Cookie: 'mock=ok', Origin: 'http://evil.example' }), 101);
+  assert.equal(await reqUpgrade({ Cookie: 'mock=ok', Origin: 'http://evil.example' }), 403);
+  assert.equal(await reqUpgrade({ Cookie: 'mock=ok', Origin: 'null' }), 403);
+  assert.equal(await reqUpgrade({ Cookie: 'mock=ok', Origin: base }), 101);
   assert.equal(upgrades.length, 1);
   assert.equal(upgrades[0].url, '/?token=1');
   assert.equal(upgrades[0].origin, `http://127.0.0.1:${upstream.address().port}`);
@@ -404,4 +406,59 @@ test('ORCA-11: orca.js guards against drifted orphan daemons, sets IS_SANDBOX=1,
   assert.ok(orcaSrc.includes("if (!env.IS_SANDBOX) env.IS_SANDBOX = '1';"), 'orca.js must default IS_SANDBOX=1 like Paseo');
   assert.ok(orcaSrc.includes("path.join(runtime.orcaDataDir(), 'codex-runtime-home', 'home')"), 'orca.js must align codex-runtime-home links');
   assert.ok(orcaSrc.includes('await this.reapDriftedOrcaDaemon(env)'), 'orca.js must reap drifted daemons before starting orcad');
+});
+
+test('ORCA-12: mobile resources, preference scope and live opt-out', async t => {
+  const { createWebProxy, MOUNT } = require(path.join(PLUGIN_DIR, 'lib/web-proxy.js'));
+  let mode = 'on', seen, replay;
+  const upstream = http.createServer((req, res) => {
+    seen = req.url;
+    res.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': 'other=1' });
+    res.end(replay || '<html class="web-shell"><head><script type="module"></script></head><body id="root"></body></html>');
+  });
+  const proxy = createWebProxy({ getPort: () => upstream.address().port, getMobileStyle: () => mode });
+  const server = http.createServer(proxy.handle);
+  for (const s of [upstream, server]) {
+    s.listen(0, '127.0.0.1');
+    await once(s, 'listening');
+    t.after(() => s.close());
+  }
+  const get = (suffix, opts) => fetch('http://127.0.0.1:' + server.address().port + '/web/' + suffix, opts);
+  const page = 'web-index.html';
+  const html = await (await get(page)).text();
+  assert.equal(html.split('lwt-orca-mobile').length, 2);
+  assert.match(html, /media="\(max-width: 767px\)"/);
+  replay = html;
+  assert.equal(await (await get(page)).text(), html);
+  replay = undefined;
+  assert.match(html, /__lwt_shim.js.*<script defer .*__lwt_mobile.js.*type="module"/);
+  for (const ext of ['css', 'js']) {
+    const url = html.match(new RegExp('__lwt_mobile[.]' + ext + '[?]v=[a-f0-9]{8}'))[0];
+    const asset = await get(url);
+    assert.match(asset.headers.get('cache-control'), /private.*immutable/);
+    assert.ok(asset.headers.get('content-type').includes(ext === 'css' ? 'text/css' : 'javascript'));
+    const body = await asset.text();
+    if (ext === 'js') new vm.Script(body);
+    const head = await get(url, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '');
+    assert.equal((await get(url + '0')).status, 400);
+  }
+  const disabled = await get(page + '?lwt_mobile=0&tab=x%20y');
+  assert.equal(seen, '/web-index.html?tab=x%20y');
+  assert.ok(disabled.headers.get('set-cookie').includes('lwt_orca_mobile=0; Path=' + MOUNT));
+  assert.ok(disabled.headers.get('set-cookie').includes('other=1'));
+  const cookie = 'lwt_orca_mobile=0';
+  for (const response of [disabled, await get(page, { headers: { cookie } }),
+    await get(page, { headers: { 'X-LWT-Orca-Mobile': '0' } })]) {
+    const text = await response.text();
+    assert.match(text, /__lwt_shim/);
+    assert.doesNotMatch(text, /__lwt_mobile/);
+  }
+  const restored = await get(page + '?lwt_mobile=1', { headers: { cookie } });
+  assert.match(restored.headers.get('set-cookie'), /Max-Age=0/);
+  assert.match(await restored.text(), /__lwt_mobile/);
+  mode = 'off';
+  assert.doesNotMatch(await (await get(page + '?lwt_mobile=1')).text(), /__lwt_mobile/);
+  assert.equal((await get('__lwt_mobile.js')).status, 404);
 });

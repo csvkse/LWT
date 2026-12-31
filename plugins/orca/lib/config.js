@@ -43,6 +43,7 @@ const DEFAULT_CONFIG = {
   allowPublic: false,
   refusePublic: true,
   enableWebClient: true,
+  mobileWorkbenchStyle: 'on',
   grantDesktopControl: false,
   autoStartOrca: true,
   workspacesRoot: defaultWorkspacesRoot(),
@@ -78,6 +79,7 @@ function sanitizeConfig(merged) {
   next.refusePublic = next.allowPublic ? false : Boolean(next.refusePublic);
   next.includeWebClient = next.includeWebClient !== false;
   next.enableWebClient = next.enableWebClient !== false;
+  next.mobileWorkbenchStyle = next.mobileWorkbenchStyle === 'off' ? 'off' : 'on';
   next.grantDesktopControl = Boolean(next.grantDesktopControl);
   next.autoStartOrca = next.autoStartOrca !== false;
 

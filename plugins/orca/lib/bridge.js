@@ -40,6 +40,7 @@ const authorized = serverLib.createAuthorizer({
 });
 
 const webProxy = createWebProxy({
+  getMobileStyle: () => configStore.loadConfig().mobileWorkbenchStyle,
   getPort: () => (supervisor.state === 'running' ? supervisor.port : 0),
   authorized,
   getPairingUrl: () => (

@@ -115,7 +115,7 @@ plugins/orca/
 
 ---
 
-## 3. 踩坑复盘与根治方案（8 个真实案例）
+## 3. 踩坑复盘与根治方案（16 个真实案例）
 
 | # | 现象 / 坑点 | 根因 | 根治方案 |
 | :--- | :--- | :--- | :--- |
@@ -130,6 +130,11 @@ plugins/orca/
 | 9 | **Bot 关联项目弹窗恒显示「此主机上没有项目」**（DB/CLI 里项目确实存在） | ① 上游 Orca v1.4.315 Web 客户端缺 `window.api.projects`；② 递归 Fallback Proxy 对未知属性返回 truthy 对象并静默返回 `[]`，阻断 `projects_api_unavailable` 回退；③ `pairedWeb` 下 `hostId` 分裂（Bot 侧 `'local'` vs 项目侧 `'runtime:<envId>'`） | `__lwt_shim.js` 拦截 `window.api` 注入同源 `projects` shim（`=== true` 严格布尔守卫 + `!('projects' in target)` 上游退让），`ORCA-05b` 双样本回归；长期向上游反馈 `projects` API 切片与 `hostId` 统一 |
 | 10 | 隔离 `HOME` 下「新建 Git 项目」`git commit --allow-empty` 失败 | `<volume>/home/.gitconfig` 不存在，缺 `user.name`/`user.email` | `orca.js` `buildEnv()` 自动复制操作员 `.gitconfig` 或写入默认身份（见 §2.3） |
 | 11 | 热更后容器内行为未变 | `scripts/hot-update-plugin.mjs` 对纯 Node 插件只同步清单与入口，**未同步 `lib/`**，导致 `/app/data/plugins/<id>/lib/` 与 `/app/plugins/<id>/lib/` 版本漂移 | 热更后对两处运行目录做 `sha256sum` 逐文件对齐校验，并按 §5 覆盖同步后重启插件 |
+| 12 | **热更脚本报「探活成功」但线上行为没变**（PFD71 实战） | 探活用了清单默认端口 `18105`，而该端口已被另一插件（`ao-vis`）占用，脚本把**别人的 HTTP 200** 当成自己的健康响应 | `remoteProbePort()` 只接受平台 `instance.allocatedPort`（本次为 `18008`，非法端口直接抛错，禁止回退清单端口）；探活前还要看 `processId` 已切换且 `state === 2`，并对工作台 HTML/代理脚本做就绪内容校验（见 §7.1） |
+| 13 | 平台拒绝启动/重启已归档插件（PFD71 `orca`） | 插件处于归档（archived）态时平台不允许 Start，REST 直接 4xx | 先 `GET /api/Plugins/Preferences` 判定 `isArchived` → 取消归档 → Start/Restart → **按原值回填原自启动设置**；热更脚本只做预检失败即停，不在未授权时替用户改偏好（洞见见 §7.1） |
+| 14 | 第三方 Web 工作台在 390px 屏底部溢出、主区仅剩 169px | 上游 `.app-layout` 固定 `100dvh`（移动端浏览器 UI 遮挡导致溢出）；右侧栏 `[data-right-sidebar-open]` 固定 `220px` 挤压主区 | 左右侧栏改为**独立双抽屉**（`position: fixed` + `max-width: 86vw` + `visibility` 切换），高度统一由 `--lwt-vvh`/`--mw-height`（扣 `env(safe-area-inset-*)`）驱动 |
+| 15 | 移动端叠成三层顶栏、工具栏样式反复失效 | LWT 宿主壳本身有顶栏，上游 `.titlebar` 又一层，自插 48px 顶栏第三层；且改写上游 `.titlebar` 的 padding 会被 Tailwind 工具类或 React 重渲染覆盖 | 收敛为**零侵入原页面 + 0px 额外行高**：删除自插 48px 行高，改为贴边「34x14 折叠把手（`sessionStorage` 记忆）+ 44x44 隐形热区 + 30x30 悬浮图标框」，详见 §7.2 设计红线 |
+| 16 | 跨源页面可建立 WebSocket 会话（安全缺口） | `handleUpgrade` 只校验会话 Cookie，未校验 `Origin` | 显式 Origin 同源校验：跨源/`Origin: null` → `403`，未登录仍 `401`，同源才 `101` 且上游只收到 1 次 upgrade（`ORCA-02` 固化） |
 
 > **补充技巧**：`orca-ide` 子命令均为**单数形式**（如 `agent list`、`account list`、`terminal list`、`bot list`、`repo add --path <dir>`、`repo hide --repo <id>`），复数会提示建议。`plugin list` 在无头 `orcad` 上返回 `Plugin service is not available on this runtime` 属预期边界；`degradations` 中的 `browser_unavailable` 可在需要时通过 `extraEnv.ORCA_BROWSER_EXECUTABLE` 指向 Chromium 启用。
 
@@ -212,14 +217,54 @@ test "$BEFORE" = "$AFTER" && echo "PROVEN_ZERO_LIVE_MUTATION=OK"
 | **ORCA-GATE-02** | 对第三方 Fallback Proxy 做防重入/幂等标记时，**禁止 truthy 判断**（Proxy 对未知属性恒返回 truthy） | 源码含 `api.__lwtProjectsPatched === true`，且不含 `api.__lwtProjectsPatched)` 这类 truthy 守卫 | 不限制 `prop === '__lwtProjectsPatched'` 这类字符串比较（get 钩子返回 `true`） |
 | **ORCA-GATE-03** | shim 必须在上游修复后自动退让，避免永久接管与升级冲突 | 源码含 `!('projects' in target)`（`in` 探测原生实现） | 用取值 truthy 判断（`target.projects`）会因 Fallback Proxy 恒真而永不退让，属典型退化 |
 | **ORCA-GATE-04** | 隔离 `HOME` 的插件必须自带 Git 身份兜底，否则依赖 `git commit` 的上游功能静默失败 | `plugins/orca/lib/orca.js` 含 `path.join(home, '.gitconfig')`、`fs.copyFileSync(sourceGitConfig, targetGitConfig)` 与默认 `user.name` 写入 | 只判 `existsSync` 不写默认身份、或写入失败抛错阻塞启动均不合格 |
-| **ORCA-GATE-05** | 经验沉淀与索引同步：排障结论必须落册并被指南 README 登记 | 本册含 `ORCA-GATE-01` 映射表，`docs/plugin-development-guide/README.md` 登记 `15-orca-plugin-research-build-and-lessons.md` | 仅写 RCA 不更新经验书/索引会导致下一会话重复踩坑 |
+| **ORCA-GATE-05** | 经验沉淀与索引同步：排障结论必须落册并被指南 README 登记 | 本册含 `ORCA-GATE-01`/`ORCA-GATE-07` 映射表，`docs/plugin-development-guide/README.md` 登记 `15-orca-plugin-research-build-and-lessons.md` | 仅写 RCA 不更新经验书/索引会导致下一会话重复踩坑 |
+| **ORCA-GATE-06** | 移动适配仅由代理注入，保留配对与 WS 垫片，不改上游包 | ORCA-12 检查资源版本、缓存和开关。触控窄屏需同时识别 `[data-app-left-column]` 与 `[data-app-page-column]` | `web-index.html?lwt_mobile=0` 停用 30 天，`?lwt_mobile=1` 恢复。全局 `mobileWorkbenchStyle=off` 优先 |
+| **ORCA-GATE-07** | **探活端口必须来自平台实际分配**：进程与端口都不属于自己时，「HTTP 200」是伪阳性 | `scripts/hot-update-plugin.mjs` 的 `remoteProbePort()` 只接受 `instance.allocatedPort`（非 1..65535 整数即抛错），探活前校验 `processId` 切换 + `state === 2`，探活路径取 `manifest.probes.liveness.path` | 任何形式回退清单默认端口（`18105`）都会在端口被其他插件占用的宿主上误判成功；本地 `--local` 模式同样禁止用默认端口代替 `allocatedPort` |
+| **ORCA-GATE-08** | **归档态不可 Start**：热更必须在任何写入/上传前用偏好接口预检 | 源码含 `GET /api/Plugins/Preferences` 的 `isArchived` 预检并在命中时抛错中止（先于文件上传） | 擅自替用户「取消归档 + 关自启动」属越权副作用；正确动作是失败提示 + 人工取消归档 + 保留原自启动设置 |
+| **ORCA-GATE-09** | **上游工作台移动适配零侵入**：不改上游 DOM/内联样式，只叠加独立 overlay 层，高度由单一 CSS 变量驱动 | `plugins/orca/lib/mobile-workbench.css` 含 `#lwt-mw-collapse`（`position: fixed`、`34px/14px`）与 `--mw-height: calc(var(--lwt-vvh`；`mobile-workbench.js` 含 `lwt-mw-collapse` + `lwt_mw_collapsed` 记忆 + `aria-expanded`；`orca-mobile-browser.test.mjs` 断言零额外行高 | 在上游壳内再插固定高度顶栏、或改写上游 `.titlebar` padding 会被 Tailwind/React 重渲染覆盖，属典型误改 |
+| **ORCA-GATE-10** | **跨源 WebSocket 必须显式 403**，未登录仍 401 | `ORCA-02` 断言跨源/`Origin: null` → `403`、无凭据 → `401`、同源 → `101` 且上游 upgrade 计数为 1 | 仅凭 Cookie 放行会让任意来源页面接管本机 `orcad` RPC；`Origin` 缺失按跨源处理 |
 
 ### 6.1 验证命令与退出码
 
 ```bash
-node --test tests/frontend/orca-plugin-contract.test.mjs   # 期望 exit 0（含 ORCA-05b 双样本）
+node --test tests/frontend/orca-plugin-contract.test.mjs   # 期望 exit 0（含 ORCA-05b 双样本、ORCA-12 移动资源、ORCA-02 跨源 403）
+node --test tests/frontend/orca-mobile-browser.test.mjs    # 无 ORCA_TEST_CDP 时静态门禁照跑，仅浏览器用例 skip
+ORCA_TEST_CDP=<cdp-endpoint> ORCA_TEST_CSS=<上游页面样式> \
+  node --test tests/frontend/orca-mobile-browser.test.mjs  # 实机 390x844 抽屉/折叠/终端键/旋转回归
 node scripts/verify-ui-and-agent-contracts.mjs             # 期望 exit 0，输出 [10] Orca 无头服务端插件契约 全 ok
 ```
 
 - 失败判据：任一 `check()` 返回 false 即以 exit 1 打印 `FAIL <label> — <reason>`；门禁失败信息中已直接给出修复方向（守卫写法、退让写法、缺失文件路径）。
 - 未覆盖边界（待实施）：`pairedWeb` 下 `hostId` 分裂属上游逻辑，插件层未做 hostId 归一化；本轮仅以 shim 让 `orcad` 原生 `hostId: 'local'` 直通，上游统一后需重跑本门禁与实机 CDP 验收。
+- 未覆盖边界（待实施）：`ORCA-GATE-07` 的「工作台 HTML/代理脚本就绪」目前只在脚本内做内容校验，缺少离线单测夹具（需要 mock `docker exec` 输出）；`ORCA-GATE-09` 的手势/热区尺寸由被测 CSS 常量断言，未在多种 DPR/字号下做像素级核对。
+
+---
+
+## 7. PFD71 实战：热更新探活、归档启动与移动端零侵入适配 SOP
+
+> 对应案例 §3 第 12–16 条与门禁 `ORCA-GATE-07` ~ `ORCA-GATE-10`。适用于**任何被平台托管、端口由平台动态分配、上游页面不可改**的第三方 Web 工作台插件。
+
+### 7.1 热更新三重探活 SOP（禁止以默认端口为准）
+
+1. **先取平台真值**：`GET /api/Plugins` 读取本插件 `instance.allocatedPort`（PFD71 实测为 `18008`，清单 `network.port` 是 `18105`）与 `processId`/`state`。端口非 1..65535 直接抛错中止，**不许回退清单默认端口**。
+2. **PID 切换才算重启成功**：`processId` 变化且 `state === 2`（Running）才继续；仅 `/Restart` 返回 2xx 不算证据。
+3. **内容就绪而非状态码即成功**：探活需命中工作台 HTML（含注入代理脚本标记，如 `__lwt_shim.js` / `__lwt_mobile.js`）而非裸 `/health` 200 —— 端口被 `ao-vis` 等邻居插件占用时，`/health` 或首页都可能返回别人的 200。
+4. **归档先解档、原样回填偏好**：命中 `isArchived` 时先取消归档 → `Start` → 按**原值**回填 `autostart`；热更脚本本身只预检并失败退出，偏好改动由操作者显式执行。
+5. **判据反例（误报信号）**：脚本打印「健康探活 ok」但聊天气泡/移动样式无变化、容器内 `ss -tlnp` 显示该端口属于别的 PID、`sha256sum` 两侧不一致 —— 三者任一命中即判定探活伪阳性，回退到 §7.1 第 1 步重新取证。
+
+### 7.2 零侵入移动端适配设计红线
+
+| 红线 | 正确做法 | 反例（本次已踩） |
+| :--- | :--- | :--- |
+| 不改上游样式属性 | 所有覆盖写在插件自有 CSS，选择器落在上游稳定 `data-*` 钩子（`[data-app-left-column]` / `[data-app-page-column]` / `[data-right-sidebar-open]`） | 改 `.titlebar { padding: ... }` 会被 Tailwind 工具类或 React 重渲染覆盖 |
+| 不新增行高 | 工具条与把手全部 `position: fixed` overlay，页面高度只由 `--lwt-vvh`/`--mw-height`（扣 `env(safe-area-inset-*)`）决定，**额外行高 0px** | 在 LWT 宿主壳内再插 48px 顶栏 → 三层顶栏浪费垂直空间 |
+| 侧栏抽屉化 | 左右独立抽屉（可各自开合、互斥关闭）+ 遮罩 + `Escape` + 边缘滑动（距边 ≤24px，位移阈值 `max(50, 2*dy)`），窄屏 `max-width: 86vw` | 侧栏固定 `220px` → 390px 屏主区只剩 169px；`.app-layout` 固定 `100dvh` → 底部溢出 |
+| 把手最小可用 | 顶部居中贴边折叠把手：**34x14 可见体 + `::before` 扩到隐形热区**，`sessionStorage`（`lwt_mw_collapsed`）记忆，`aria-expanded`/`aria-label` 同步，抽屉打开时隐藏；工具图标统一 `18x18` 等线宽 SVG，落 `30x30` 视觉框，`::before` 补足 **44x44** 触控热区 | 图标各自不同 `stroke-width`/尺寸、热区靠布局撑开、折叠态未持久化导致刷新后反复展开 |
+| 键盘只服务终端 | 快捷键仅在焦点位于 `.xterm textarea.xterm-helper-textarea` 时显示与派发（`keydown`+`keyup` 成对），并 `pointerdown` 阻止抢焦点 | 把 Ctrl/Tab 派发给聊天输入框会毁掉编辑体验 |
+| 降级而非破页 | 结构不满足（缺列/互相嵌套）加 `lwt-mw-degraded` 并卸载注入；窄屏 matchMedia 变化、上游节点被替换时重建 | 直接对缺失节点加样式导致 JS 报错白屏 |
+
+### 7.3 复现与验收
+
+- 静态门禁（无浏览器依赖）：`node --test tests/frontend/orca-mobile-browser.test.mjs`，断言折叠把手几何常量、`--lwt-vvh` 满高、`sessionStorage` 记忆与 `aria-expanded`、图标等线宽。
+- 实机门禁：设置 `ORCA_TEST_CDP` + `ORCA_TEST_CSS`（上游真实页面样式），在 390x844 触控视口断言主区宽度 = 390、`.app-layout` 高度 = 视口高度、折叠把手 `top === 0` 且展开/收起可切换、`bar` 在折叠态 `pointer-events: none`、终端快捷键派发 `Escape`、旋转到 844x390 自动卸载。
+- 失败判据：任一断言失败即 exit 1；若上游重构了 `data-*` 钩子，先更新 `ORCA-GATE-09` 映射与本表，再改实现（**禁止**为通过测试在测试里放宽几何断言）。

@@ -22,6 +22,15 @@ const http = require('node:http');
 const net = require('node:net');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const mobileAssets = new Map(['css', 'js'].map(ext => {
+  const body = fs.readFileSync(path.join(__dirname, 'mobile-workbench.' + ext));
+  const version = crypto.createHash('sha256').update(body).digest('hex').slice(0, 8);
+  const type = ext === 'css' ? 'text/css' : 'application/javascript';
+  return ['/__lwt_mobile.' + ext, { body, version, type }];
+}));
 
 const WEB_PREFIX = '/web';
 const MOUNT = `${(process.env.LWT_INGRESS_PREFIX || '/plugins/orca').replace(/\/+$/, '')}${WEB_PREFIX}`;
@@ -180,7 +189,7 @@ function isWebPath(rawUrl) {
 }
 
 function stripWebPrefix(rawUrl) {
-  const [pathname, query] = String(rawUrl || '/').split('?');
+  const [pathname, query] = String(rawUrl || '/').split(/\?(.*)/s);
   let rest = pathname === WEB_PREFIX ? '/' : pathname.slice(WEB_PREFIX.length);
   if (!rest.startsWith('/')) rest = `/${rest}`;
   return query ? `${rest}?${query}` : rest;
@@ -230,16 +239,26 @@ function decodeBody(buf, encoding) {
   return buf;
 }
 
-function injectShimIntoHtml(html) {
-  const tag = `<script src="${MOUNT}/__lwt_shim.js"></script>`;
+function injectShimIntoHtml(html, mobile) {
+  let tag = `<script src="${MOUNT}/__lwt_shim.js"></script>`;
   if (html.includes(`${MOUNT}/__lwt_shim.js`)) return html;
+  if (mobile) {
+    const url = ext => {
+      const name = '/__lwt_mobile.' + ext;
+      return MOUNT + name + '?v=' + mobileAssets.get(name).version;
+    };
+    tag += `<script defer src="${url('js')}"></script>`;
+    const link = `<link id="lwt-orca-mobile" rel="stylesheet" href="${url('css')}" media="(max-width: 767px)">`;
+    if (/<\/head>/i.test(html)) html = html.replace(/<\/head>/i, () => link + '</head>');
+    else tag += link;
+  }
   if (/<head[^>]*>/i.test(html)) {
     return html.replace(/<head[^>]*>/i, (m) => `${m}${tag}`);
   }
   return `${tag}${html}`;
 }
 
-function createWebProxy({ getPort, authorized, getPairingUrl }) {
+function createWebProxy({ getPort, authorized, getPairingUrl, getMobileStyle = () => 'on' }) {
   function writeUnavailable(res, message) {
     const body = JSON.stringify({ ok: false, error: message });
     res.writeHead(502, {
@@ -256,8 +275,20 @@ function createWebProxy({ getPort, authorized, getPairingUrl }) {
       return writeUnavailable(res, 'Orca server is not running. Start it from the Orca console.');
     }
 
-    const upstreamPath = stripWebPrefix(req.url);
-    const [pathname, query] = upstreamPath.split('?');
+    let upstreamPath = stripWebPrefix(req.url);
+    const [pathname, query = ''] = upstreamPath.split(/\?(.*)/s);
+    const asset = mobileAssets.get(pathname);
+    if (asset) {
+      const v = new URLSearchParams(query).get('v');
+      if (getMobileStyle() === 'off') return res.writeHead(404, { 'Cache-Control': 'no-store' }).end();
+      if (v !== null && v !== asset.version) return res.writeHead(400, { 'Cache-Control': 'no-store' }).end();
+      res.writeHead(200, {
+        'Content-Type': asset.type + '; charset=utf-8',
+        'Content-Length': asset.body.length,
+        'Cache-Control': v ? 'private, max-age=86400, immutable' : 'no-store'
+      });
+      return res.end(req.method === 'HEAD' ? undefined : asset.body);
+    }
 
     if (pathname === '/__lwt_shim.js') {
       const body = Buffer.from(buildShimScript(port), 'utf8');
@@ -280,6 +311,15 @@ function createWebProxy({ getPort, authorized, getPairingUrl }) {
     }
 
     const stripEncoding = isHtmlCandidatePath(upstreamPath);
+    let preference;
+    if (stripEncoding && req.method === 'GET') {
+      const rest = query.split('&').filter(part => {
+        if (!/^lwt_mobile=[01]$/.test(part)) return true;
+        preference = part.endsWith('1');
+        return false;
+      }).join('&');
+      upstreamPath = pathname + (rest ? '?' + rest : '');
+    }
     const upstreamReq = http.request({
       host: '127.0.0.1',
       port,
@@ -311,7 +351,13 @@ function createWebProxy({ getPort, authorized, getPairingUrl }) {
       upstreamRes.on('data', (c) => chunks.push(c));
       upstreamRes.on('end', () => {
         const decoded = decodeBody(Buffer.concat(chunks), upstreamRes.headers['content-encoding']);
-        const patched = Buffer.from(injectShimIntoHtml(decoded.toString('utf8')), 'utf8');
+        const enabled = getMobileStyle() !== 'off' && req.headers['x-lwt-orca-mobile'] !== '0'
+          && (preference ?? !/(?:^|;\s*)lwt_orca_mobile=0(?:;|$)/.test(req.headers.cookie || ''));
+        const patched = Buffer.from(injectShimIntoHtml(decoded.toString('utf8'), enabled), 'utf8');
+        if (preference !== undefined) {
+          const cookie = `lwt_orca_mobile=${preference ? '' : '0'}; Path=${MOUNT}; Max-Age=${preference ? 0 : 2592000}; SameSite=Lax; HttpOnly`;
+          upstreamRes.headers['set-cookie'] = [...(upstreamRes.headers['set-cookie'] || []), cookie];
+        }
         res.writeHead(upstreamRes.statusCode || 200, copyResponseHeaders(upstreamRes.headers, {
           'Content-Length': patched.length,
           'Cache-Control': 'no-store'
@@ -329,6 +375,12 @@ function createWebProxy({ getPort, authorized, getPairingUrl }) {
   function handleUpgrade(req, socket, head) {
     if (typeof authorized === 'function' && !authorized(req)) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nUnauthorized');
+      return;
+    }
+    // Validate the browser authority before rewriting it for the loopback daemon.
+    const { origin, host } = req.headers;
+    if (origin !== undefined && origin !== 'http://' + host && origin !== 'https://' + host) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }
     const port = getPort();

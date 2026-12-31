@@ -43,7 +43,8 @@
         "target": {
           "type": "allocatedPort",
           "destination": "127.0.0.1:{port}",
-          "stripPrefix": true
+          "stripPrefix": true,
+          "upstreamHost": "preserve"
         },
         "security": {
           "auth": "platform_session"
@@ -201,6 +202,7 @@
       "allowPublic": { "type": "boolean", "title": "允许公网来源直连", "default": false, "x-restart-required": true },
       "refusePublic": { "type": "boolean", "title": "强制拒绝公网来源", "default": true, "x-restart-required": true },
       "enableWebClient": { "type": "boolean", "title": "启用同源 Web 工作台", "default": true, "x-restart-required": true },
+      "mobileWorkbenchStyle": { "type": "string", "title": "手机工作台适配", "enum": ["on", "off"], "default": "on" },
       "grantDesktopControl": { "type": "boolean", "title": "允许配对端桌面控制", "default": false, "x-restart-required": true },
       "autoStartOrca": { "type": "boolean", "title": "随桥接自动启动 Orca", "default": true }
     }
