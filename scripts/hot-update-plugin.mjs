@@ -74,6 +74,15 @@ export function stripTerminalNoise(text) {
     .replace(/\r/g, '');
 }
 
+export function remoteProbePort(instance, configuredPort) {
+  if (!configuredPort) return null;
+  const port = instance.allocatedPort;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('平台未分配有效端口，不能用清单默认端口替代实际监听端口');
+  }
+  return port;
+}
+
 async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
   const envRel = opts.envFile || resolveTargetEnvFile(opts.target);
   if (!envRel) throw new Error('远端模式必须指定 --target pfd70|pfd71|dev|prod 或 --env <path>');
@@ -116,7 +125,13 @@ async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
   if (!token) throw new Error('预检登录未返回 token');
 
   const pluginDir = `/app/data/plugins/${opts.plugin}`;
-  const pidFile = `${pluginDir}/.runtime/process.pid`;
+  const readInstance = async () => {
+    const res = await fetch(`${baseUrl}/api/Plugins`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error(`读取插件状态失败: HTTP ${res.status}`);
+    const instance = (await res.json()).find(item => item.id === opts.plugin);
+    if (!instance) throw new Error(`平台未注册插件 ${opts.plugin}`);
+    return instance;
+  };
   const port = String(env.DEPLOY_PORT || '22');
   const dest = `${env.DEPLOY_USER || 'root'}@${env.DEPLOY_HOST}`;
 
@@ -132,12 +147,12 @@ async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
       return stripTerminalNoise(r.stdout || '');
     };
 
-    const readRemotePid = () => {
-      const out = sshRun(`docker exec ${containerName} sh -c 'head -n 1 ${pidFile} 2>/dev/null || true'`);
-      const m = out.match(/(\d+)/);
-      return m ? m[1] : '';
-    };
-    const prevPid = readRemotePid();
+    const prefs = await fetch(`${baseUrl}/api/Plugins/Preferences`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!prefs.ok) throw new Error(`插件归档预检失败: HTTP ${prefs.status}`);
+    if ((await prefs.json()).pluginPrefs?.some(p => p.pluginId === opts.plugin && p.isArchived)) {
+      throw new Error(`插件 ${opts.plugin} 已归档，未上传文件`);
+    }
+    const prevPid = (await readInstance()).processId;
     console.log(`==> 远端热更新 ${containerName}:${pluginDir} (oldPid=${prevPid || '未运行'})`);
 
     if (hasBin) {
@@ -194,18 +209,20 @@ async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
     });
     const rstText = await rstRes.text();
     if (!rstRes.ok) throw new Error(`${action} 失败: HTTP ${rstRes.status} ${rstText}`);
-    console.log(`    API ${action} HTTP ${rstRes.status}: ${rstText}`);
+    console.log(`    API ${action} HTTP ${rstRes.status}`);
 
-    let switchedPid = '';
+    let switchedPid = '', instance;
     for (let i = 0; i < 20; i++) {
       await sleep(500);
-      const cur = readRemotePid();
-      if (cur && cur !== prevPid) {
+      instance = await readInstance();
+      const cur = instance.processId;
+      if (cur && cur !== prevPid && instance.state === 2) {
         switchedPid = cur;
         break;
       }
     }
 
+    if (!switchedPid) throw new Error('未检测到新插件进程进入运行状态');
     let actualHash = '';
     if (hasBin) {
       const rawHash = sshRun(`docker exec ${containerName} sha256sum ${pluginDir}/${opts.plugin} 2>/dev/null || true`);
@@ -216,9 +233,10 @@ async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
     }
 
     let healthCode = '';
-    const probePort = manifest?.network?.port;
+    const probePort = remoteProbePort(instance, manifest?.network?.port);
     const probePath = manifest?.probes?.liveness?.path || '/health';
     if (probePort) {
+      console.log(`    实际探活端口: ${probePort}`);
       const rawHealth = sshRun(`docker exec ${containerName} curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${Number(probePort)}${probePath} 2>/dev/null || true`);
       healthCode = (rawHealth.trim().match(/(\d{3})\s*$/) || [''])[1] || '';
     }
@@ -228,9 +246,30 @@ async function runRemoteHotUpdate(opts, srcDir, binPath, hasBin, manifest) {
 
   console.log(`    PID (${endpoint}): ${oldPid || 'none'} -> ${newPid || '未检测到切换'}`);
   if (remoteHash) console.log(`    SHA256 校验通过: ${remoteHash}`);
+  if (manifest?.network?.port && !probeStatus) throw new Error('远端未返回探活状态码');
   if (probeStatus) {
     console.log(`    容器内健康探活 -> HTTP ${probeStatus}`);
     if (probeStatus !== '200') throw new Error(`远端插件健康探活失败: HTTP ${probeStatus}`);
+  }
+  // The bridge can be healthy while orcad is still starting.
+  if (opts.plugin === 'orca') {
+    const headers = { Authorization: `Bearer ${token}` };
+    const status = await fetch(`${baseUrl}/plugins/orca/_control/status`, { headers });
+    if (!status.ok) throw new Error(`Orca 状态读取失败: HTTP ${status.status}`);
+    const { config, runtime } = await status.json();
+    if (config.autoStartOrca && config.enableWebClient && runtime.hasWebClient) {
+      const deadline = Date.now() + 75000;
+      while (true) {
+        const web = await fetch(`${baseUrl}/plugins/orca/web/web-index.html`, {
+          headers, redirect: 'manual', signal: AbortSignal.timeout(5000)
+        });
+        if (web.ok && (await web.text()).includes('/__lwt_shim.js')) break;
+        if (!web.bodyUsed) await web.body?.cancel();
+        if (Date.now() >= deadline) throw new Error('Orca 工作台未在 75 秒内就绪');
+        await sleep(1500);
+      }
+      console.log('    Orca 工作台 HTML 与代理脚本已就绪');
+    }
   }
   console.log(`✅ 远端插件热更新完成 (${containerName}, plugin=${opts.plugin}, 零容器停机)`);
 }

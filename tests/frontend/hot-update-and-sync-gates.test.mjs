@@ -16,7 +16,7 @@ import {
   verifyActivatedSlot,
   withSshKey,
 } from '../../scripts/hot-update-bundle.mjs';
-import { stripTerminalNoise } from '../../scripts/hot-update-plugin.mjs';
+import { stripTerminalNoise, remoteProbePort } from '../../scripts/hot-update-plugin.mjs';
 import { compareHashMaps } from '../../scripts/check-wwwroot-sync.mjs';
 
 const SYNC_SCRIPT = new URL('../../scripts/check-wwwroot-sync.mjs', import.meta.url).pathname;
@@ -230,4 +230,10 @@ test('ACC-NO-HARDCODED-TARGET: acceptance-cases.json（含 base64 解码脚本�
     }
   }
   assert.deepEqual(violations, [], `验收用例存在硬编码目标:\n${violations.join('\n')}`);
+});
+
+test('HOTPLUGIN: only probe the allocated listener after a port conflict', () => {
+  assert.equal(remoteProbePort({ allocatedPort: 18107, port: 18105 }, 18105), 18107);
+  assert.throws(() => remoteProbePort({ allocatedPort: null, port: 18105 }, 18105));
+  assert.equal(remoteProbePort({}, undefined), null);
 });
