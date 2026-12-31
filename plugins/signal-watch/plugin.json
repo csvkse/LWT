@@ -1,0 +1,215 @@
+{
+  "manifestVersion": 3,
+  "id": "signal-watch",
+  "name": "风向哨兵",
+  "category": "Monitoring",
+  "version": "0.1.0",
+  "description": "多源信息获取、按分类日期本地文本归档、三级增量去重与防偏差风向舆论监听微服务（原生支持平台动态 MCP）",
+  "icon": "🧭",
+  "profile": "Resident",
+  "runtime": "native",
+  "entrypoint": "signal-watch",
+  "source": "package",
+  "target": "container",
+  "arguments": [
+    "serve",
+    "--listen",
+    "127.0.0.1:{port}",
+    "--state-dir",
+    "{stateDir}"
+  ],
+  "network": {
+    "mode": "port",
+    "port": 18134,
+    "portEnv": "PORT",
+    "portConflictPolicy": "strict",
+    "authMode": "inherit"
+  },
+  "ingress": {
+    "enabled": true,
+    "scope": "standard",
+    "routes": [
+      {
+        "name": "signal-watch-console",
+        "purpose": "web",
+        "match": {
+          "path": "/",
+          "pathType": "Prefix",
+          "aliases": [],
+          "headers": {}
+        },
+        "target": {
+          "type": "allocatedPort",
+          "destination": "127.0.0.1:{port}",
+          "stripPrefix": true
+        },
+        "security": {
+          "auth": "platform_session"
+        },
+        "transport": {
+          "mode": "subpath_proxy",
+          "bufferPolicy": "unbuffered",
+          "activityTimeoutSeconds": 1800
+        },
+        "rewrite": {
+          "cookiePath": true,
+          "location": true
+        },
+        "fallback": {
+          "onUnauthorized": "reject_json",
+          "onFailure": "status_code_502"
+        }
+      }
+    ]
+  },
+  "security": {
+    "allowedCallers": [
+      "mcp",
+      "mcp-bridge",
+      "ui-assistant",
+      "agents-hub",
+      "obsidian-vault",
+      "reference-rag"
+    ]
+  },
+  "supervision": {
+    "autoRestart": true,
+    "autoStart": false,
+    "flappingThresholdSec": 20,
+    "maxCrashRetries": 3
+  },
+  "ui": {
+    "entry": "web",
+    "title": "风向哨兵",
+    "icon": "🧭"
+  },
+  "archetype": {
+    "profile": "Resident",
+    "lifecycle": "SourceCompiled",
+    "protocol": "Http",
+    "language": "go"
+  },
+  "layout": {
+    "sourceEntry": "cmd/signal-watch/main.go",
+    "targetArtifact": "signal-watch",
+    "storageDir": "storage",
+    "runtimeDir": "run"
+  },
+  "build": {
+    "toolchain": "go",
+    "targetOs": "linux",
+    "command": "CGO_ENABLED=0 go build -trimpath -ldflags \"-s -w\" -o signal-watch ./cmd/signal-watch",
+    "fallbackCommand": "go build -o signal-watch ./cmd/signal-watch",
+    "artifacts": [
+      "signal-watch"
+    ],
+    "watch": [
+      "cmd/**/*.go",
+      "internal/**/*.go",
+      "ui/**/*"
+    ],
+    "autoCompileOnSave": true,
+    "timeoutSeconds": 120,
+    "cleanTargets": [
+      "signal-watch"
+    ]
+  },
+  "interface": {
+    "protocol": "Http",
+    "endpoint": "http://127.0.0.1:{port}",
+    "healthEndpoint": "/health",
+    "services": {
+      "signal-watch-api": {
+        "description": "多源信息归档检索、采集触发与风向趋势分析服务",
+        "operations": [
+          "listSources",
+          "triggerFetch",
+          "searchItems",
+          "getDailyDigest",
+          "getTrends"
+        ]
+      }
+    },
+    "mcp": {
+      "enabled": true,
+      "endpoint": "/mcp",
+      "transport": "streamable_http",
+      "toolPrefix": "signal_",
+      "tools": [
+        {
+          "name": "signal_list_sources",
+          "description": "列出已配置信源、健康状态与采集覆盖率",
+          "riskLevel": "Read"
+        },
+        {
+          "name": "signal_search_items",
+          "description": "按分类、日期范围、关键词与去重簇检索归档信息",
+          "riskLevel": "Read"
+        },
+        {
+          "name": "signal_get_item_detail",
+          "description": "读取单条信息元数据、外置正文与相似簇成员",
+          "riskLevel": "Read"
+        },
+        {
+          "name": "signal_get_daily_digest",
+          "description": "读取指定分类与日期的本地 Markdown 归档摘要",
+          "riskLevel": "Read"
+        },
+        {
+          "name": "signal_get_trends",
+          "description": "查询主题风向指标（有效声量、Z-score、共振度、收缩情绪与置信度）",
+          "riskLevel": "Read"
+        },
+        {
+          "name": "signal_trigger_fetch",
+          "description": "异步触发指定或全部信源采集，立即返回 runId（不阻塞）",
+          "riskLevel": "Execute"
+        },
+        {
+          "name": "signal_get_run_status",
+          "description": "查询异步采集或索引重建任务进度与统计",
+          "riskLevel": "Read"
+        },
+        {
+          "name": "signal_upsert_source",
+          "description": "新增或更新信源及适配器配置（自动执行 SSRF 与 Schema 校验）",
+          "riskLevel": "Execute"
+        },
+        {
+          "name": "signal_manage_topic",
+          "description": "创建或更新风向追踪主题与告警阈值",
+          "riskLevel": "Execute"
+        },
+        {
+          "name": "signal_delete_source",
+          "description": "停用或删除指定信源（保留历史本地归档文本）",
+          "riskLevel": "Dangerous"
+        }
+      ]
+    }
+  },
+  "probes": {
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
+  },
+  "resources": {
+    "limits": {
+      "cpu": "1000m",
+      "memory": "256Mi",
+      "pids": 64
+    },
+    "requests": {
+      "cpu": "50m",
+      "memory": "32Mi"
+    }
+  }
+}

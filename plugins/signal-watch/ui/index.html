@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>风向哨兵 · Signal Watch</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-icon" aria-hidden="true">🧭</span>
+        <div>
+          <h1 class="brand-title">风向哨兵</h1>
+          <p class="brand-sub">多源信息归档 · 三级去重 · 防偏差舆论风向</p>
+        </div>
+      </div>
+      <nav class="nav-tabs" role="tablist" aria-label="主视图切换">
+        <button class="tab-btn active" data-view="trends" role="tab" aria-selected="true">风向总览</button>
+        <button class="tab-btn" data-view="sources" role="tab" aria-selected="false">信源与适配器</button>
+        <button class="tab-btn" data-view="archives" role="tab" aria-selected="false">归档浏览器</button>
+        <button class="tab-btn" data-view="topics" role="tab" aria-selected="false">话题与通知审计</button>
+      </nav>
+      <div class="topbar-actions">
+        <button id="btn-trigger-all" class="btn btn-primary">立即采集</button>
+        <button id="btn-reindex" class="btn btn-secondary">重建索引</button>
+      </div>
+    </header>
+
+    <div id="coverage-banner" class="banner banner-warn hidden" role="status"></div>
+    <div id="recovery-banner" class="banner banner-info hidden" role="status"></div>
+
+    <section class="stats-strip" id="stats-strip">
+      <div class="stat-card"><span class="stat-label">归档条目</span><strong id="stat-items">0</strong></div>
+      <div class="stat-card"><span class="stat-label">独立事件簇</span><strong id="stat-clusters">0</strong></div>
+      <div class="stat-card"><span class="stat-label">去重压缩比</span><strong id="stat-dedup">0%</strong></div>
+      <div class="stat-card"><span class="stat-label">信源覆盖率</span><strong id="stat-coverage">100%</strong></div>
+      <div class="stat-card"><span class="stat-label">归档存储</span><strong id="stat-disk">0 B</strong></div>
+    </section>
+
+    <main class="main-content">
+      <!-- View 1: 风向总览 -->
+      <section id="view-trends" class="view-panel">
+        <div class="panel-header">
+          <h2>主题风向突增榜</h2>
+          <div class="controls-row">
+            <select id="trend-window" class="input-ctrl" aria-label="时间窗口">
+              <option value="24h">最近 24 小时</option>
+              <option value="7d">最近 7 天</option>
+              <option value="14d">最近 14 天</option>
+            </select>
+            <input id="trend-category" class="input-ctrl" placeholder="按分类筛选（可选）" />
+            <button id="btn-refresh-trends" class="btn btn-secondary">刷新</button>
+          </div>
+        </div>
+        <div id="trends-grid" class="card-grid"></div>
+      </section>
+
+      <!-- View 2: 信源与适配器管理 -->
+      <section id="view-sources" class="view-panel hidden">
+        <div class="panel-header">
+          <h2>信源与适配器配置</h2>
+          <div class="controls-row">
+            <button id="btn-toggle-source-form" class="btn btn-primary">+ 新增信源</button>
+            <button id="btn-refresh-sources" class="btn btn-secondary">刷新状态</button>
+          </div>
+        </div>
+
+        <form id="source-form" class="form-panel hidden">
+          <div class="form-grid">
+            <label>信源 ID <input name="id" class="input-ctrl" required placeholder="src-anthropic-news" /></label>
+            <label>名称 <input name="name" class="input-ctrl" required placeholder="Anthropic News" /></label>
+            <label>分类 <input name="category" class="input-ctrl" required placeholder="ai_models" /></label>
+            <label>信源族 <input name="sourceFamily" class="input-ctrl" required placeholder="vendor_anthropic" /></label>
+            <label>适配器类型
+              <select name="adapterType" class="input-ctrl">
+                <option value="web_rss">web_rss</option>
+                <option value="web_html">web_html</option>
+                <option value="http_api">http_api</option>
+                <option value="paper_arxiv">paper_arxiv</option>
+                <option value="external_http">external_http</option>
+                <option value="external_exec">external_exec</option>
+              </select>
+            </label>
+            <label>正文模式
+              <select name="contentMode" class="input-ctrl">
+                <option value="metadata_only">metadata_only</option>
+                <option value="full_text">full_text</option>
+                <option value="rendered_full_text">rendered_full_text</option>
+              </select>
+            </label>
+            <label>代理模式
+              <select name="proxyMode" class="input-ctrl">
+                <option value="direct">direct</option>
+                <option value="socks5_plugin">socks5_plugin</option>
+              </select>
+            </label>
+            <label>调度周期 <input name="schedule" class="input-ctrl" value="*/30 * * * *" /></label>
+          </div>
+          <label class="full-width">适配器配置 JSON
+            <textarea name="configJson" class="input-ctrl code-area" rows="4">{"feedUrl":"https://openai.com/news/rss.xml","maxItemsPerRun":50}</textarea>
+          </label>
+          <div class="controls-row">
+            <label class="inline-check"><input type="checkbox" name="enabled" checked /> 启用采集</label>
+            <button type="submit" class="btn btn-primary">保存信源</button>
+            <button type="button" id="btn-cancel-source" class="btn btn-secondary">取消</button>
+          </div>
+        </form>
+
+        <div id="sources-grid" class="card-grid"></div>
+        <div id="test-preview-box" class="preview-panel hidden">
+          <div class="panel-header">
+            <h3>试抓预览（仅前 5 条，不落盘）</h3>
+            <button id="btn-close-preview" class="btn btn-secondary">关闭</button>
+          </div>
+          <div id="test-preview-list" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- View 3: 分类日期归档浏览器 -->
+      <section id="view-archives" class="view-panel hidden">
+        <div class="panel-header">
+          <h2>分类日期归档与全文检索</h2>
+          <div class="controls-row">
+            <input id="search-q" class="input-ctrl" placeholder="全文检索关键词..." />
+            <input id="search-cat" class="input-ctrl" placeholder="分类（可选）" />
+            <select id="search-dedup" class="input-ctrl" aria-label="去重视图">
+              <option value="cluster">按簇折叠（默认）</option>
+              <option value="raw">展开全部原始条目</option>
+            </select>
+            <button id="btn-search-items" class="btn btn-primary">检索</button>
+          </div>
+        </div>
+        <div class="archive-layout">
+          <aside class="archive-sidebar">
+            <h3>归档目录树</h3>
+            <div id="archive-tree" class="tree-list"></div>
+          </aside>
+          <div class="archive-main">
+            <div id="digest-box" class="preview-panel hidden">
+              <div class="panel-header">
+                <h3 id="digest-title">每日摘要</h3>
+                <button id="btn-close-digest" class="btn btn-secondary">关闭</button>
+              </div>
+              <pre id="digest-body" class="md-pre"></pre>
+            </div>
+            <div id="items-list" class="list-stack"></div>
+            <div id="item-detail-box" class="preview-panel hidden">
+              <div class="panel-header">
+                <h3 id="detail-title">信息详情</h3>
+                <button id="btn-close-detail" class="btn btn-secondary">关闭</button>
+              </div>
+              <div id="detail-meta" class="muted"></div>
+              <pre id="detail-body" class="md-pre"></pre>
+              <div id="detail-cluster" class="list-stack"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 4: 话题策略与通知审计 -->
+      <section id="view-topics" class="view-panel hidden">
+        <div class="panel-header">
+          <h2>风向追踪话题策略</h2>
+          <button id="btn-toggle-topic-form" class="btn btn-primary">+ 新增话题</button>
+        </div>
+
+        <form id="topic-form" class="form-panel hidden">
+          <div class="form-grid">
+            <label>话题 ID <input name="id" class="input-ctrl" required placeholder="mcp-runtime" /></label>
+            <label>名称 <input name="name" class="input-ctrl" required placeholder="MCP Runtime" /></label>
+            <label>关键词（逗号分隔）<input name="keywords" class="input-ctrl" required placeholder="mcp,agent,runtime" /></label>
+            <label>分类（逗号分隔，可选）<input name="categories" class="input-ctrl" placeholder="ai_models,papers_ai" /></label>
+            <label>订阅信源族（逗号分隔）<input name="sourceFamilies" class="input-ctrl" placeholder="academic_arxiv,community_hn,github,tech_media" /></label>
+            <label>突增高阈值 HighMark <input name="highMark" type="number" step="0.1" class="input-ctrl" value="3.0" /></label>
+            <label>回落低阈值 LowMark <input name="lowMark" type="number" step="0.1" class="input-ctrl" value="2.2" /></label>
+            <label>冷却小时数 <input name="alertCooldownHr" type="number" class="input-ctrl" value="6" /></label>
+          </div>
+          <div class="controls-row">
+            <label class="inline-check"><input type="checkbox" name="enabled" checked /> 启用监测</label>
+            <button type="submit" class="btn btn-primary">保存话题</button>
+            <button type="button" id="btn-cancel-topic" class="btn btn-secondary">取消</button>
+          </div>
+        </form>
+
+        <div id="topics-grid" class="card-grid"></div>
+
+        <div class="audit-split">
+          <div class="audit-col">
+            <h3>异步任务与运行状态</h3>
+            <div id="runs-list" class="list-stack"></div>
+          </div>
+          <div class="audit-col">
+            <h3>通知审计历史</h3>
+            <div id="alerts-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
