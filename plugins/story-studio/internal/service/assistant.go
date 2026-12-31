@@ -181,6 +181,26 @@ func (s *Service) AssistantTurnStream(ctx context.Context, sess store.AssistantS
 	if err != nil {
 		return sess, store.AssistantMessage{}, err
 	}
+	if atQueries := ParseAtKBRefs(userInput); len(atQueries) > 0 && s.RAG != nil && s.RAG.Configured() {
+		var bindings []model.RAGBinding
+		for _, kbID := range ref.KnowledgeBaseIDs {
+			bindings = append(bindings, model.RAGBinding{KBID: kbID, Role: "lore"})
+		}
+		if len(bindings) == 0 {
+			if sources, serr := s.RAGSources(ctx); serr == nil {
+				for _, src := range sources {
+					bindings = append(bindings, model.RAGBinding{KBID: src.ID, KBName: src.Name, Role: "lore"})
+				}
+			}
+		}
+		if len(bindings) > 0 {
+			mems, meta := s.RetrieveMemories(ctx, bindings, strings.Join(atQueries, " "), nil, nil, 1600, 4*time.Second)
+			emitRAGMeta(ctx, meta)
+			if len(mems) > 0 {
+				ctxText = strings.TrimSpace(ctxText) + "\n\n【@kb 知识库显式引用】\n" + strings.Join(mems, "\n")
+			}
+		}
+	}
 
 	// 彻底移除滑动窗口截断：在触发自动压缩（移动 CompactAnchor）前保持 100% Append-Only 多轮消息，
 	// 将动态工作区上下文放在最后一条 user 消息尾部，最大化命中 LLM Prompt Prefix Cache。
@@ -188,8 +208,8 @@ func (s *Service) AssistantTurnStream(ctx context.Context, sess store.AssistantS
 
 	system := `你是 AI 故事工坊的统一创作助手，同时掌握当前小说工作区、角色设定与世界观。
 严格返回 JSON 对象（不要在 JSON 外输出多余内容）：
-1. 如需读取某章正文原文、全文检索或统计节奏（避免凭残缺摘要猜测），请先调用只读工具：
-{"tool_call":{"name":"read_chapter|grep_novel|style_metrics","args":{"chapter":"1","start_line":1,"end_line":80,"query":"关键词"}}}
+1. 如需读取某章正文原文、全文检索、统计节奏或检索外部 ReferenceRAG 知识库（避免凭残缺摘要猜测），请先调用只读工具：
+{"tool_call":{"name":"read_chapter|grep_novel|style_metrics|rag_search","args":{"chapter":"1","start_line":1,"end_line":80,"query":"关键词"}}}
 2. 信息足够时直接给出最终回复（纯问答时 edits 为 []）：
 {"answer":"给作者的清晰回复","edits":[{"target_kind":"novel_project|novel_chapter|character_card|world_bible","target_id":"实体ID","field":"字段名","old_text":"可选：局部精准替换的原片段","value":"修改后的内容或替换片段"}]}
 规则：

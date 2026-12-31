@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	storyctx "linuxwebtool.local/story-studio/internal/context"
+	"linuxwebtool.local/story-studio/internal/rag"
 	"linuxwebtool.local/story-studio/internal/store"
 )
 
@@ -188,6 +189,7 @@ func (w *StoreWorkspace) StyleMetrics(novelID, chapterRef string) (string, error
 type StoryToolProvider struct {
 	Backend WorkspaceBackend
 	Spill   *storyctx.ChapterSpillStore
+	RAG     *rag.Client
 }
 
 func (p *StoryToolProvider) spillStore() *storyctx.ChapterSpillStore {
@@ -250,6 +252,20 @@ func (p *StoryToolProvider) ListTools() []ToolSchema {
 				"required": []string{"novel_id", "chapter"},
 			},
 		},
+		{
+			Name:        "rag_search",
+			Description: "跨插件语义检索 ReferenceRAG 知识库（考据资料、Obsidian 笔记、文风范本或历史章节记忆）",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query":  map[string]any{"type": "string", "description": "检索关键词或语义描述"},
+					"kb_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：限定知识库 ID 列表"},
+					"top_k":  map[string]any{"type": "integer", "description": "返回条数上限（默认 4，最大 8）"},
+				},
+				"required": []string{"query"},
+			},
+		},
 	}
 }
 
@@ -284,7 +300,7 @@ func intArg(args map[string]any, key string) int {
 	}
 }
 
-func (p *StoryToolProvider) CallTool(_ context.Context, name string, args map[string]any) (string, error) {
+func (p *StoryToolProvider) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
 	// PolicyGuard: reject path traversal in any argument
 	for _, v := range args {
 		if s, ok := v.(string); ok && strings.Contains(s, "..") {
@@ -365,6 +381,60 @@ func (p *StoryToolProvider) CallTool(_ context.Context, name string, args map[st
 			Tool: name, NovelID: novelID, Cached: false, DurationMs: time.Since(start).Milliseconds(), Status: status,
 		})
 		return out, err
+	case "rag_search":
+		start := time.Now()
+		if p.RAG == nil || !p.RAG.Configured() {
+			return "ReferenceRAG 知识库未配置或不可用，已自动跳过外部检索。", nil
+		}
+		q := strings.TrimSpace(strArg(args, "query"))
+		if q == "" {
+			return "", errors.New("query is required")
+		}
+		topK := intArg(args, "top_k")
+		if topK <= 0 {
+			topK = 4
+		}
+		if topK > 8 {
+			topK = 8
+		}
+		var kbIDs []string
+		if rawList, ok := args["kb_ids"].([]any); ok {
+			for _, it := range rawList {
+				if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
+					kbIDs = append(kbIDs, strings.TrimSpace(s))
+				}
+			}
+		}
+		resp := p.RAG.Search(ctx, rag.SearchRequest{
+			Query:         q,
+			KBIDs:         kbIDs,
+			TopK:          topK,
+			Mode:          "hybrid",
+			MaxChunkChars: 450,
+		}, 6*time.Second)
+		status := "ok"
+		if !resp.OK {
+			status = "skipped:" + resp.Skipped
+		}
+		storyctx.DefaultStoryTraces.Add(storyctx.StoryTraceRecord{
+			Tool: name, NovelID: novelID, Cached: false, DurationMs: time.Since(start).Milliseconds(), Status: status,
+		})
+		if !resp.OK {
+			return fmt.Sprintf("ReferenceRAG 检索已跳过（%s），请仅基于当前作品上下文作答。", resp.Skipped), nil
+		}
+		if len(resp.Hits) == 0 {
+			return "未在知识库中检索到与该问题直接相关的片段。", nil
+		}
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "共检索到 %d 条相关资料（引擎：%s）：\n", len(resp.Hits), resp.Engine)
+		for i, h := range resp.Hits {
+			fmt.Fprintf(&sb, "%d. 《%s》", i+1, h.Title)
+			if h.Section != "" {
+				fmt.Fprintf(&sb, " [%s]", h.Section)
+			}
+			fmt.Fprintf(&sb, "（相关度 %.2f）：%s\n", h.Score, strings.TrimSpace(h.Content))
+		}
+		return sb.String(), nil
 	default:
 		return "", fmt.Errorf("unknown tool: %s", name)
 	}
@@ -372,5 +442,5 @@ func (p *StoryToolProvider) CallTool(_ context.Context, name string, args map[st
 
 // StoryTools returns the default MCP-compatible ToolProvider for this Service.
 func (s *Service) StoryTools() *StoryToolProvider {
-	return &StoryToolProvider{Backend: &StoreWorkspace{Store: s.Store}}
+	return &StoryToolProvider{Backend: &StoreWorkspace{Store: s.Store}, RAG: s.RAG}
 }

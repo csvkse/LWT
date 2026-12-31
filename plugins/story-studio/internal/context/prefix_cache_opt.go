@@ -39,6 +39,7 @@ type StaticPrefixPayload struct {
 
 type DynamicTailPayload struct {
 	TriggeredLorebook []string
+	RetrievedMemories []string
 	DirectorNote      string
 	CompactedRecap    string
 }
@@ -73,6 +74,17 @@ func AppendDynamicTail(userPrompt string, tail DynamicTailPayload) string {
 			blocks = append(blocks, "[本轮触发世界书]\n"+strings.Join(lore, "\n"))
 		}
 	}
+	if len(tail.RetrievedMemories) > 0 {
+		var mems []string
+		for _, item := range tail.RetrievedMemories {
+			if s := strings.TrimSpace(item); s != "" {
+				mems = append(mems, "- "+s)
+			}
+		}
+		if len(mems) > 0 {
+			blocks = append(blocks, "[相关记忆与参考资料]\n"+strings.Join(mems, "\n"))
+		}
+	}
 	if s := strings.TrimSpace(tail.DirectorNote); s != "" {
 		blocks = append(blocks, "[导演注释]\n"+s)
 	}
@@ -80,6 +92,25 @@ func AppendDynamicTail(userPrompt string, tail DynamicTailPayload) string {
 		return userPrompt
 	}
 	return strings.TrimSpace(userPrompt) + "\n\n---\n" + strings.Join(blocks, "\n\n")
+}
+
+// InjectRAGMemoriesIntoMessages appends retrieved RAG memories to the tail of the latest user
+// message without mutating system prompt or earlier history turns (preserving Prefix Cache).
+func InjectRAGMemoriesIntoMessages(msgs []llm.Message, memories []string) []llm.Message {
+	if len(msgs) == 0 || len(memories) == 0 {
+		return msgs
+	}
+	out := make([]llm.Message, len(msgs))
+	copy(out, msgs)
+	for i := len(out) - 1; i >= 0; i-- {
+		if out[i].Role == "user" {
+			out[i].Content = AppendDynamicTail(out[i].Content, DynamicTailPayload{
+				RetrievedMemories: memories,
+			})
+			return out
+		}
+	}
+	return out
 }
 
 // ContextBudgetSnapshot tracks token utilization and triggers 75% Epoch compaction.

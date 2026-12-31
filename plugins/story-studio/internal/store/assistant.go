@@ -39,6 +39,7 @@ type AssistantUsageBreakdown struct {
 	Novel       int `json:"novel"`
 	History     int `json:"history"`
 	Attachments int `json:"attachments"`
+	RAG         int `json:"rag,omitempty"`
 }
 
 // AssistantUsage tracks current context window utilization for a session.
@@ -63,12 +64,13 @@ type AssistantMessage struct {
 
 // AssistantContextRef tracks pinned context chips for an assistant session.
 type AssistantContextRef struct {
-	NovelID      string   `json:"novel_id,omitempty"`
-	ChapterID    string   `json:"chapter_id,omitempty"`
-	CharacterIDs []string `json:"character_ids,omitempty"`
-	WorldIDs     []string `json:"world_ids,omitempty"`
-	RPSessionIDs []string `json:"rp_session_ids,omitempty"`
-	PresetID     string   `json:"preset_id,omitempty"`
+	NovelID          string   `json:"novel_id,omitempty"`
+	ChapterID        string   `json:"chapter_id,omitempty"`
+	CharacterIDs     []string `json:"character_ids,omitempty"`
+	WorldIDs         []string `json:"world_ids,omitempty"`
+	RPSessionIDs     []string `json:"rp_session_ids,omitempty"`
+	KnowledgeBaseIDs []string `json:"knowledge_base_ids,omitempty"`
+	PresetID         string   `json:"preset_id,omitempty"`
 }
 
 // AssistantSession persists a multi-turn unified AI assistant conversation.

@@ -47,7 +47,13 @@ func (s *Server) previewNovel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 	}
 	id := r.PathValue("id")
-	proposal, err := s.svc.Preview(r.Context(), id, req)
+	reqCtx := r.Context()
+	if stream != nil {
+		reqCtx = service.WithRAGMetaCallback(reqCtx, func(meta service.RAGMeta) {
+			_ = writeSSE(w, stream, "rag_meta", meta)
+		})
+	}
+	proposal, err := s.svc.Preview(reqCtx, id, req)
 	if err != nil {
 		fail(err)
 		return
@@ -158,4 +164,13 @@ func (s *Server) libraryUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, u)
+}
+
+func (s *Server) readChapter(w http.ResponseWriter, r *http.Request) {
+	ch, err := s.svc.Store.GetChapter(r.PathValue("id"), r.PathValue("chId"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, ch)
 }

@@ -38,14 +38,14 @@ type CastEntryReport struct {
 
 // NovelCastReport aggregates cast & world health for GET /api/novels/{id}/cast.
 type NovelCastReport struct {
-	NovelID         string            `json:"novel_id"`
-	Revision        int64             `json:"revision"`
-	LegacyPending   bool              `json:"legacy_pending,omitempty"`
-	Characters      []CastEntryReport `json:"characters"`
-	World           *CastEntryReport  `json:"world,omitempty"`
-	MissingCount    int               `json:"missing_count"`
-	ConflictCount   int               `json:"conflict_count"`
-	OutdatedCount   int               `json:"outdated_count"`
+	NovelID       string            `json:"novel_id"`
+	Revision      int64             `json:"revision"`
+	LegacyPending bool              `json:"legacy_pending,omitempty"`
+	Characters    []CastEntryReport `json:"characters"`
+	World         *CastEntryReport  `json:"world,omitempty"`
+	MissingCount  int               `json:"missing_count"`
+	ConflictCount int               `json:"conflict_count"`
+	OutdatedCount int               `json:"outdated_count"`
 }
 
 // RPCastReport aggregates cast, world & source-novel timeline health for GET /api/rp/sessions/{id}/cast.
@@ -346,7 +346,7 @@ func (s *Store) GetRPCastReport(sessionID string) (RPCastReport, error) {
 
 	// Timeline reorder check if derived from a novel chapter (ISO-04)
 	if sess.SourceNovelID != "" && sess.SourceChapterID != "" {
-		chPath := filepath.Join(s.dir, "novels", sess.SourceNovelID, "chapters", sess.SourceChapterID+".json")
+		chPath := filepath.Join(chapterDir(s.bookDir(sess.SourceNovelID)), sess.SourceChapterID+".json")
 		var ch model.NovelChapter
 		if err := readJSON(chPath, &ch); err != nil {
 			report.NeedsReview = true

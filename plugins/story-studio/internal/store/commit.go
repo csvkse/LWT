@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"linuxwebtool.local/story-studio/internal/model"
@@ -15,9 +16,10 @@ var ErrConflict = errors.New("作品已变化，请复制未保存内容并重�
 
 // Change holds only the previous values of affected chapters.
 type Change struct {
-	Project  model.NovelProject   `json:"project"`
-	Chapters []model.NovelChapter `json:"chapters"`
-	Added    []string             `json:"added"`
+	AddedDocs []string             `json:"added_docs,omitempty"`
+	Project   model.NovelProject   `json:"project"`
+	Chapters  []model.NovelChapter `json:"chapters"`
+	Added     []string             `json:"added"`
 }
 
 func (s *Store) bookDir(id string) string { return filepath.Join(s.dir, "novels", id) }
@@ -70,11 +72,24 @@ func (s *Store) recoverBook(id string) error {
 			paths = paths[1:]
 		}
 	} else if p.Revision == before.Project.Revision {
+		for _, key := range before.AddedDocs {
+			if !strings.HasPrefix(key, "cast/") || !strings.HasSuffix(key, ".md") || validateID(strings.TrimSuffix(strings.TrimPrefix(key, "cast/"), ".md")) != nil {
+				return ErrInvalidID
+			}
+			for _, shared := range []bool{false, true} {
+				if err = removeFile(documentPath(dir, key, shared)); err != nil {
+					return err
+				}
+			}
+		}
+		if err = writeProject(dir, &before.Project); err != nil {
+			return err
+		}
 		for _, ch := range before.Chapters {
 			if validateID(ch.ID) != nil || ch.ProjectID != id {
 				return ErrInvalidID
 			}
-			if err = writeJSON(filepath.Join(dir, "chapters", ch.ID+".json"), ch, 0600); err != nil {
+			if err = writeChapter(dir, &ch); err != nil {
 				return err
 			}
 		}
@@ -82,11 +97,11 @@ func (s *Store) recoverBook(id string) error {
 			if validateID(key) != nil {
 				return ErrInvalidID
 			}
-			if err = removeFile(filepath.Join(dir, "chapters", key+".json")); err != nil {
+			if err = removeChapter(dir, key); err != nil {
 				return err
 			}
 		}
-		if err = syncDir(filepath.Join(dir, "chapters")); err != nil {
+		if err = syncDir(chapterDir(dir)); err != nil {
 			return err
 		}
 		if err = removeFile(pending); err != nil {
@@ -113,12 +128,12 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 		return p, nil, err
 	}
 	dir := s.bookDir(p.ID)
-	path := filepath.Join(dir, "project.json")
+
 	var old Change
-	if err := readJSON(path, &old.Project); err != nil {
+	if err := readProject(dir, &old.Project); err != nil {
 		return p, nil, err
 	}
-	if old.Project.Revision != p.Revision {
+	if old.Project.DocumentsHash != p.DocumentsHash || old.Project.Revision != p.Revision {
 		return p, nil, ErrConflict
 	}
 	if refs == nil && !sameCast(old.Project, p) {
@@ -132,7 +147,31 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 			return p, nil, err
 		}
 	}
-	current, err := s.listChaptersLocked(p.ID)
+	// Ordinary draft saves cannot change numbering. Read only the affected
+	// sidecar, retaining full validation for insertions, deletions and reorders.
+	var current []model.NovelChapter
+	local := len(changes) == 0 && len(remove) == 0
+	if len(changes) == 1 && len(remove) == 0 && changes[0].ID != "" {
+		id := changes[0].ID
+		if validateID(id) != nil {
+			return p, nil, ErrInvalidID
+		}
+		var ch model.NovelChapter
+		if err := readJSON(filepath.Join(chapterDir(dir), id+".json"), &ch); err != nil {
+			return p, nil, err
+		}
+		if ch.ID != id || ch.ProjectID != p.ID {
+			return p, nil, ErrInvalidID
+		}
+		if ch.ChapterNo == changes[0].ChapterNo {
+			local = true
+			current = []model.NovelChapter{ch}
+		}
+	}
+	var err error
+	if !local {
+		current, err = s.listChaptersLocked(p.ID, false)
+	}
 	if err != nil {
 		return p, nil, err
 	}
@@ -159,6 +198,15 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 			if !ok || prev.Revision != ch.Revision || seen[ch.ID] {
 				return p, nil, ErrConflict
 			}
+			if err := loadBody(dir, &prev); err != nil {
+				return p, nil, err
+			}
+			if ch.BodyHash != prev.BodyHash {
+				return p, nil, ErrConflict
+			}
+			if prev.ContentMD != ch.ContentMD && prev.Summary == ch.Summary {
+				ch.SummaryStale = true
+			}
 			ch.CreatedAt = prev.CreatedAt
 			old.Chapters = append(old.Chapters, prev)
 		}
@@ -174,6 +222,9 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 		prev, ok := byID[id]
 		if !ok || seen[id] {
 			return p, nil, ErrConflict
+		}
+		if err := loadBody(dir, &prev); err != nil {
+			return p, nil, err
 		}
 		old.Chapters = append(old.Chapters, prev)
 		delete(byID, id)
@@ -191,9 +242,46 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 		numbers[ch.ChapterNo]++
 	}
 	p.ChapterCount = len(byID)
-	chDir := filepath.Join(dir, "chapters")
-	if err = os.MkdirAll(chDir, 0700); err != nil {
+	if local {
+		p.ChapterCount = old.Project.ChapterCount
+	}
+	chDir := chapterDir(dir)
+	if err = prepareBook(dir); err != nil {
 		return p, nil, err
+	}
+	for _, ch := range changes {
+		if strings.ContainsAny(ch.Title, "\r\n") {
+			return p, nil, ErrInvalidID
+		}
+	}
+	for _, prev := range old.Chapters {
+		if _, e := os.Lstat(chapterFile(dir, prev.ID, !prev.InMemory)); !errors.Is(e, os.ErrNotExist) {
+			return p, nil, ErrConflict
+		}
+	}
+	priorDocs, err := projectFiles(&old.Project)
+	if err != nil {
+		return p, nil, err
+	}
+	docs, err := projectFiles(&p)
+	if err != nil {
+		return p, nil, err
+	}
+	for key := range p.MemoryDocuments {
+		if docs[key] == nil {
+			delete(p.MemoryDocuments, key)
+		}
+	}
+	for key := range docs {
+		if priorDocs[key] == nil {
+			old.AddedDocs = append(old.AddedDocs, key)
+			if _, e := os.Lstat(documentPath(dir, key, false)); !errors.Is(e, os.ErrNotExist) {
+				return p, nil, ErrConflict
+			}
+		}
+		if _, e := os.Lstat(documentPath(dir, key, !old.Project.MemoryDocuments[key])); !errors.Is(e, os.ErrNotExist) {
+			return p, nil, ErrConflict
+		}
 	}
 	if err = writeJSON(filepath.Join(dir, "pending.json"), old, 0600); err != nil {
 		return p, nil, err
@@ -202,20 +290,31 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 		if err := syncDir(dir); err != nil {
 			return err
 		}
-		for _, ch := range changes {
-			if err := writeJSON(filepath.Join(chDir, ch.ID+".json"), ch, 0600); err != nil {
+		for i := range changes {
+			if err := writeChapter(dir, &changes[i]); err != nil {
 				return err
 			}
 		}
 		for _, id := range remove {
-			if err := os.Remove(filepath.Join(chDir, id+".json")); err != nil {
+			if err := removeChapter(dir, id); err != nil {
 				return err
 			}
 		}
 		if err := syncDir(chDir); err != nil {
 			return err
 		}
-		if err := writeJSON(path, p, 0600); err != nil {
+		for key := range priorDocs {
+			if docs[key] == nil {
+				path := documentPath(dir, key, old.Project.MemoryDocuments[key])
+				if err := removeFile(path); err != nil {
+					return err
+				}
+				if err := syncDir(filepath.Dir(path)); err != nil {
+					return err
+				}
+			}
+		}
+		if err := writeProject(dir, &p); err != nil {
 			return err
 		}
 		return syncDir(dir)
@@ -255,6 +354,7 @@ func (s *Store) RestorePlan(d model.NovelDetail, target int64) (Change, error) {
 			original[ch.ID] = ch
 		}
 	}
+	p.DocumentsHash = d.Project.DocumentsHash
 	p.Revision = d.Project.Revision
 	result := Change{Project: p}
 	for _, ch := range d.Chapters {
@@ -262,6 +362,7 @@ func (s *Store) RestorePlan(d model.NovelDetail, target int64) (Change, error) {
 			continue
 		}
 		if prev, ok := original[ch.ID]; ok {
+			prev.BodyHash = ch.BodyHash
 			prev.Revision = ch.Revision
 			result.Chapters = append(result.Chapters, prev)
 			delete(original, ch.ID)

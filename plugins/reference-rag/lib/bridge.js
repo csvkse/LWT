@@ -266,6 +266,183 @@ async function handleRequest(req, res) {
     return serverLib.json(res, 200, { ok: true, logs });
   }
 
+async function upstreamJsonRequest(upstreamBase, method, reqPath, authStrategy, secrets, bodyObj, timeoutMs = 15000) {
+  const target = new URL(reqPath, upstreamBase);
+  const headers = {};
+  if (authStrategy && typeof authStrategy.applyHeaders === 'function') {
+    authStrategy.applyHeaders(headers, secrets || {});
+  } else if (secrets && secrets.upstreamApiKey) {
+    headers['x-api-key'] = secrets.upstreamApiKey;
+  }
+  const payload = bodyObj != null ? JSON.stringify(bodyObj) : null;
+  if (payload != null) {
+    headers['content-type'] = 'application/json';
+    headers['content-length'] = String(Buffer.byteLength(payload));
+  }
+  return new Promise((resolve, reject) => {
+    const client = target.protocol === 'https:' ? require('https') : http;
+    const req = client.request(target, { method, headers, timeout: timeoutMs }, (res) => {
+      const chunks = [];
+      let total = 0;
+      res.on('data', (chunk) => {
+        total += chunk.length;
+        if (total <= 512 * 1024) chunks.push(chunk);
+      });
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let parsed = null;
+        try {
+          parsed = raw ? JSON.parse(raw) : null;
+        } catch {
+          parsed = null;
+        }
+        resolve({ status: res.statusCode || 0, data: parsed, raw });
+      });
+    });
+    req.on('timeout', () => {
+      req.destroy(new Error('upstream timeout'));
+    });
+    req.on('error', reject);
+    if (payload != null) req.write(payload);
+    req.end();
+  });
+}
+
+function normalizeRagHit(rawHit, maxChunkChars) {
+  const ref = rawHit && typeof rawHit.citationRef === 'object' && rawHit.citationRef ? rawHit.citationRef : {};
+  const id = String(rawHit.id || rawHit.Id || ref.chunkId || ref.documentId || '');
+  const kbId = String(rawHit.kbId || rawHit.knowledgeBaseId || rawHit.KnowledgeBaseId || ref.knowledgeBaseId || '');
+  const kbName = String(rawHit.kbName || rawHit.knowledgeBaseName || rawHit.KnowledgeBaseName || '');
+  const title = String(rawHit.title || rawHit.Title || rawHit.documentTitle || rawHit.DocumentTitle || rawHit.sourceKey || '');
+  const sourceKey = String(rawHit.sourceKey || rawHit.SourceKey || ref.sourceKey || rawHit.filePath || rawHit.FilePath || title);
+  const section = String(rawHit.section || rawHit.Section || (rawHit.startLine ? `L${rawHit.startLine}-${rawHit.endLine || rawHit.startLine}` : ''));
+  let content = String(rawHit.content || rawHit.Content || rawHit.excerpt || rawHit.Excerpt || rawHit.snippet || rawHit.Snippet || '').trim();
+  const limit = Number.isFinite(maxChunkChars) && maxChunkChars > 0 ? Math.min(maxChunkChars, 2000) : 600;
+  if (content.length > limit) {
+    content = content.slice(0, limit) + '…';
+  }
+  const scoreNum = Number(rawHit.score ?? rawHit.Score ?? rawHit.relevanceScore ?? rawHit.RelevanceScore ?? 0);
+  return {
+    id,
+    kbId,
+    kbName,
+    title,
+    sourceKey,
+    section,
+    content,
+    score: Number.isFinite(scoreNum) ? scoreNum : 0
+  };
+}
+
+async function handleRagSources(req, res, upstream, authStrategy, secrets) {
+  try {
+    const resp = await upstreamJsonRequest(upstream, 'GET', '/api/knowledge-bases', authStrategy, secrets, null, 10000);
+    if (resp.status >= 200 && resp.status < 300 && Array.isArray(resp.data)) {
+      const sources = resp.data
+        .filter((kb) => kb && kb.Enabled !== false && kb.enabled !== false)
+        .map((kb) => ({
+          id: String(kb.Id || kb.id || ''),
+          name: String(kb.Name || kb.name || ''),
+          description: String(kb.Description || kb.description || ''),
+          type: (kb.IsBookshelf || kb.isBookshelf) ? 'bookshelf' : 'knowledge_base',
+          isBookshelf: Boolean(kb.IsBookshelf || kb.isBookshelf),
+          mode: String(kb.Mode || kb.mode || 'Hybrid'),
+          enabled: kb.Enabled !== false && kb.enabled !== false
+        }))
+        .filter((s) => s.id);
+      return serverLib.json(res, 200, { ok: true, sources });
+    }
+    return serverLib.json(res, resp.status || 502, {
+      ok: false,
+      error: `upstream /api/knowledge-bases returned ${resp.status}`
+    });
+  } catch (err) {
+    return serverLib.json(res, 502, { ok: false, error: err.message });
+  }
+}
+
+async function handleRagSearch(req, res, upstream, authStrategy, secrets, config) {
+  const startedAt = Date.now();
+  let body = {};
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    return serverLib.json(res, 400, { ok: false, error: `invalid json body: ${err.message}` });
+  }
+  const query = String(body.query || '').trim();
+  if (!query) {
+    return serverLib.json(res, 400, { ok: false, error: 'query is required' });
+  }
+  const topK = Math.max(1, Math.min(20, Number(body.topK) || 5));
+  const mode = String(body.mode || 'hybrid');
+  const scoreThreshold = Number.isFinite(Number(body.scoreThreshold)) ? Number(body.scoreThreshold) : 0;
+  const maxChunkChars = Number.isFinite(Number(body.maxChunkChars)) ? Number(body.maxChunkChars) : 600;
+  const kbIds = Array.isArray(body.kbIds) ? body.kbIds.map(String).filter(Boolean) : [];
+  const excludeSet = new Set(Array.isArray(body.excludeSourceKeys) ? body.excludeSourceKeys.map(String).filter(Boolean) : []);
+
+  let engine = mode;
+  let degraded = fsm.state === STATES.DEGRADED;
+  let rawHits = null;
+
+  if (!degraded) {
+    try {
+      const searchPayload = {
+        query,
+        mode,
+        topK,
+        allowDegrade: true
+      };
+      if (kbIds.length > 0) searchPayload.knowledgeBaseIds = kbIds;
+      const resp = await upstreamJsonRequest(upstream, 'POST', '/api/knowledge-base-search', authStrategy, secrets, searchPayload, 15000);
+      if (resp.status >= 200 && resp.status < 300 && resp.data && Array.isArray(resp.data.hits)) {
+        rawHits = resp.data.hits;
+        if (resp.data.completeness && resp.data.completeness !== 'complete' && resp.data.completeness !== 'full') {
+          degraded = false;
+        }
+      }
+    } catch {
+      rawHits = null;
+    }
+  }
+
+  // Fallback to BM25Index search when degraded or primary search failed
+  if (rawHits === null && !kbIds.length && (config.enableBm25Fallback !== false)) {
+    try {
+      const qs = new URLSearchParams({ query, topK: String(topK) });
+      const bm25Resp = await upstreamJsonRequest(upstream, 'GET', `/api/BM25Index/search?${qs.toString()}`, authStrategy, secrets, null, 10000);
+      if (bm25Resp.status >= 200 && bm25Resp.status < 300 && bm25Resp.data) {
+        const list = Array.isArray(bm25Resp.data.Results) ? bm25Resp.data.Results
+          : (Array.isArray(bm25Resp.data.results) ? bm25Resp.data.results : []);
+        rawHits = list;
+        engine = 'bm25';
+        degraded = true;
+      }
+    } catch (err) {
+      return serverLib.json(res, 502, { ok: false, error: `search failed: ${err.message}` });
+    }
+  }
+
+  if (rawHits === null) {
+    return serverLib.json(res, 502, { ok: false, error: 'upstream search unavailable' });
+  }
+
+  const hits = rawHits
+    .map((h) => normalizeRagHit(h, maxChunkChars))
+    .filter((h) => !kbIds.length || kbIds.includes(h.kbId))
+    .filter((h) => h.content || h.title)
+    .filter((h) => !excludeSet.has(h.sourceKey))
+    .filter((h) => (scoreThreshold > 0 && h.score > 0 ? h.score >= scoreThreshold : true))
+    .slice(0, topK);
+
+  return serverLib.json(res, 200, {
+    ok: true,
+    engine,
+    degraded,
+    tookMs: Date.now() - startedAt,
+    hits
+  });
+}
+
   // Cross-plugin /api/Plugins/Invoke operations: rag/search, rag/chat, rag/sources
   if (
     (method === 'POST' && (pathname === '/rag/search' || pathname === '/_control/rag/search'))
@@ -281,18 +458,15 @@ async function handleRequest(req, res) {
         error: 'ReferenceRAG 运行时未就绪，无法执行检索/对话互调'
       });
     }
-    const routeMap = {
-      '/rag/search': '/api/search',
-      '/_control/rag/search': '/api/search',
-      '/rag/chat': '/api/ai/query',
-      '/_control/rag/chat': '/api/ai/query',
-      '/rag/sources': '/api/sources',
-      '/_control/rag/sources': '/api/sources'
-    };
     const authStrategy = createAuthStrategy(config.authStrategy);
-    req.url = routeMap[pathname] + (urlObj.search || '');
-    const isHeavyPath = /\/api\/(bookshelves\/[^/]+\/books|knowledge-bases\/[^/]+\/(documents|index|bm25|graph)|bm25|graph|chat|workflows|index)/i.test(req.url || '');
-    return proxyHttpRequest(req, res, upstream, authStrategy, secrets, { timeoutMs: isHeavyPath ? 300000 : 60000 });
+    if (method === 'GET' && (pathname === '/rag/sources' || pathname === '/_control/rag/sources')) {
+      return handleRagSources(req, res, upstream, authStrategy, secrets);
+    }
+    if (method === 'POST' && (pathname === '/rag/search' || pathname === '/_control/rag/search')) {
+      return handleRagSearch(req, res, upstream, authStrategy, secrets, config);
+    }
+    req.url = '/api/ai/query' + (urlObj.search || '');
+    return proxyHttpRequest(req, res, upstream, authStrategy, secrets, { timeoutMs: 60000 });
   }
 
   if (method === 'GET' && (pathname === '/_control' || pathname === '/_control/' || pathname === '/ui' || pathname === '/ui/')) {

@@ -572,10 +572,10 @@ func (s *Store) GetNovel(id string) (model.NovelDetail, error) {
 		return model.NovelDetail{}, err
 	}
 	var p model.NovelProject
-	if err := readJSON(filepath.Join(s.dir, "novels", id, "project.json"), &p); err != nil {
+	if err := readProject(s.bookDir(id), &p); err != nil {
 		return model.NovelDetail{}, err
 	}
-	chapters, err := s.listChaptersLocked(id)
+	chapters, err := s.listChaptersLocked(id, true)
 	if err != nil {
 		return model.NovelDetail{}, err
 	}
@@ -583,8 +583,8 @@ func (s *Store) GetNovel(id string) (model.NovelDetail, error) {
 	return model.NovelDetail{Project: p, Chapters: chapters}, nil
 }
 
-func (s *Store) listChaptersLocked(projectID string) ([]model.NovelChapter, error) {
-	chDir := filepath.Join(s.dir, "novels", projectID, "chapters")
+func (s *Store) listChaptersLocked(projectID string, bodies bool) ([]model.NovelChapter, error) {
+	chDir := chapterDir(s.bookDir(projectID))
 	entries, err := os.ReadDir(chDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -603,6 +603,11 @@ func (s *Store) listChaptersLocked(projectID string) ([]model.NovelChapter, erro
 		}
 		if validateID(ch.ID) != nil || ch.ID+".json" != e.Name() || ch.ProjectID != projectID {
 			return nil, ErrInvalidID
+		}
+		if bodies {
+			if err := loadBody(s.bookDir(projectID), &ch); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, ch)
 	}
@@ -625,6 +630,7 @@ func (s *Store) SaveNovel(p model.NovelProject) (model.NovelProject, error) {
 	p.CreatedAt = time.Now().UTC()
 	p.UpdatedAt = p.CreatedAt
 	p.ChapterCount = 0
+	p.MemoryDocuments = nil
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(p.Cast) > 0 || p.FixedWorld != nil {
@@ -633,7 +639,11 @@ func (s *Store) SaveNovel(p model.NovelProject) (model.NovelProject, error) {
 	if _, _, _, err := s.resolveLocked(p.WorldID, p.CharacterIDs); err != nil {
 		return p, err
 	}
-	return p, writeJSON(filepath.Join(s.dir, "novels", p.ID, "project.json"), p, 0600)
+	if err := prepareBook(s.bookDir(p.ID)); err != nil {
+		return p, err
+	}
+	err := writeProject(s.bookDir(p.ID), &p)
+	return p, err
 }
 
 func (s *Store) DeleteNovel(id string) error {
@@ -650,11 +660,11 @@ func (s *Store) DeleteNovel(id string) error {
 }
 
 func (s *Store) SaveChapter(ch model.NovelChapter) (model.NovelChapter, error) {
-	d, err := s.GetNovel(ch.ProjectID)
+	p, err := s.currentProject(ch.ProjectID)
 	if err != nil {
 		return ch, err
 	}
-	_, saved, err := s.Commit(d.Project, []model.NovelChapter{ch}, nil)
+	_, saved, err := s.Commit(p, []model.NovelChapter{ch}, nil)
 	if err != nil {
 		return ch, err
 	}
@@ -673,11 +683,15 @@ func (s *Store) GetChapter(projectID, chID string) (model.NovelChapter, error) {
 	if err := s.recoverBook(projectID); err != nil {
 		return model.NovelChapter{}, err
 	}
-	var ch model.NovelChapter
-	if err := readJSON(filepath.Join(s.dir, "novels", projectID, "chapters", chID+".json"), &ch); err != nil {
+	if err := checkBook(s.bookDir(projectID)); err != nil {
 		return model.NovelChapter{}, err
 	}
-	return ch, nil
+	var ch model.NovelChapter
+	if err := readJSON(filepath.Join(chapterDir(s.bookDir(projectID)), chID+".json"), &ch); err != nil {
+		return model.NovelChapter{}, err
+	}
+	err := loadBody(s.bookDir(projectID), &ch)
+	return ch, err
 }
 
 func (s *Store) DeleteChapter(projectID, chID string) error {
@@ -687,10 +701,10 @@ func (s *Store) DeleteChapter(projectID, chID string) error {
 	if err := validateID(chID); err != nil {
 		return err
 	}
-	d, err := s.GetNovel(projectID)
+	p, err := s.currentProject(projectID)
 	if err != nil {
 		return err
 	}
-	_, _, err = s.Commit(d.Project, nil, []string{chID})
+	_, _, err = s.Commit(p, nil, []string{chID})
 	return err
 }

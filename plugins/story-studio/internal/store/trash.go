@@ -23,15 +23,15 @@ type TrashItem struct {
 
 // UserPreset represents a user-managed prompt/parameter preset.
 type UserPreset struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Mode        string    `json:"mode,omitempty"` // "rp" | "novel" | "general"
-	Description string    `json:"description,omitempty"`
-	SystemPrompt string   `json:"system_prompt,omitempty"`
-	Temperature float64   `json:"temperature,omitempty"`
-	TopP        float64   `json:"top_p,omitempty"`
-	Builtin     bool      `json:"builtin,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at,omitempty"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Mode         string    `json:"mode,omitempty"` // "rp" | "novel" | "general"
+	Description  string    `json:"description,omitempty"`
+	SystemPrompt string    `json:"system_prompt,omitempty"`
+	Temperature  float64   `json:"temperature,omitempty"`
+	TopP         float64   `json:"top_p,omitempty"`
+	Builtin      bool      `json:"builtin,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at,omitempty"`
 }
 
 func (s *Store) TrashNovel(id string) (TrashItem, error) {
@@ -207,9 +207,12 @@ func (s *Store) CloneNovel(id string) (model.NovelDetail, error) {
 	p.CreatedAt = now
 	p.UpdatedAt = now
 	p.ImportedKeys = nil
+	p.RAGBindings = nil
+	p.MemoryDocuments = nil
 
 	var chs []model.NovelChapter
 	for _, ch := range src.Chapters {
+		ch.InMemory = false
 		ch.ID = NewID("ch")
 		ch.ProjectID = p.ID
 		ch.Revision = 1
@@ -221,11 +224,11 @@ func (s *Store) CloneNovel(id string) (model.NovelDetail, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := writeJSON(filepath.Join(s.dir, "novels", p.ID, "project.json"), p, 0o600); err != nil {
+	if err := writeProject(s.bookDir(p.ID), &p); err != nil {
 		return model.NovelDetail{}, err
 	}
-	for _, ch := range chs {
-		if err := writeJSON(filepath.Join(s.dir, "novels", p.ID, "chapters", ch.ID+".json"), ch, 0o600); err != nil {
+	for i := range chs {
+		if err := writeChapter(s.bookDir(p.ID), &chs[i]); err != nil {
 			return model.NovelDetail{}, err
 		}
 	}

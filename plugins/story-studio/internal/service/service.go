@@ -12,6 +12,7 @@ import (
 	"linuxwebtool.local/story-studio/internal/engine"
 	"linuxwebtool.local/story-studio/internal/llm"
 	"linuxwebtool.local/story-studio/internal/model"
+	"linuxwebtool.local/story-studio/internal/rag"
 	"linuxwebtool.local/story-studio/internal/store"
 	"linuxwebtool.local/story-studio/internal/tts"
 )
@@ -26,6 +27,7 @@ type Service struct {
 	Store *store.Store
 	LLM   LLMStreamer
 	TTS   *tts.Client
+	RAG   *rag.Client
 }
 
 // New constructs a Service with the given store and LLM client.
@@ -33,7 +35,7 @@ func New(st *store.Store, client LLMStreamer) *Service {
 	if client == nil {
 		client = llm.NewClient()
 	}
-	return &Service{Store: st, LLM: client, TTS: tts.NewClient("")}
+	return &Service{Store: st, LLM: client, TTS: tts.NewClient(""), RAG: rag.NewClientFromEnv()}
 }
 
 func (s *Service) ListModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
@@ -510,6 +512,18 @@ func (s *Service) generateRPTurn(ctx context.Context, detail model.RPSessionDeta
 		modelOverride = detail.Session.RPModel
 	}
 	msgs := storyctx.AssembleRoleplay(detail.Session, world, chars, targetChar, historyTurns, cfg.ContextWindow, cfg.MaxOutputTokens, lengthPreset, stylePreset, cfg.CustomSystemPrompt, cfg.PostHistoryInstruction)
+	if !detail.Session.RAGDisabled && len(detail.Session.RAGBindings) > 0 && (cfg.RAG == nil || cfg.RAG.AutoRecallRP) {
+		speakerName := ""
+		if targetChar != nil {
+			speakerName = targetChar.Name
+		}
+		q := BuildRPQuery(historyTurns, speakerName)
+		mems, meta := s.RetrieveMemories(ctx, detail.Session.RAGBindings, q, nil, nil, 1800, 0)
+		emitRAGMeta(ctx, meta)
+		if len(mems) > 0 {
+			msgs = storyctx.InjectRAGMemoriesIntoMessages(msgs, mems)
+		}
+	}
 	opts, _, err := s.llmOpts(msgs)
 	if err != nil {
 		return model.RPTurn{}, err

@@ -1,7 +1,8 @@
-import { workbench } from './workbench.js?v=20261228d';
+import { workbench } from './workbench.js?v=20270101';
 import { mountAssistant } from './assistant.js?v=20261228d';
 import { renderBibleView } from './bible.js?v=20261228d';
 import { createPresetsPanel } from './presets-panel.js?v=20261228d';
+import { mountRagSettingsCard, renderRagCiteBadge } from './rag-panel.js?v=20270101';
 import { apiJSON, apiStreamSSE, apiUrl } from './api.js';
 
 const state = {
@@ -813,6 +814,14 @@ async function sendRP(sessionId, content, speakerId = '', isContinue = false) {
       model: state.rpModel || '',
     }, {
       signal: state.abortCtrl.signal,
+      onRagMeta: (meta) => {
+        const html = renderRagCiteBadge(meta);
+        if (html && streamNode.parentElement) {
+          const holder = document.createElement('div');
+          holder.innerHTML = html;
+          streamNode.parentElement.appendChild(holder);
+        }
+      },
       onDelta: (t) => { streamNode.textContent += t; scroller.follow(); },
       onError: (e) => {
         hadErr = true;
@@ -855,6 +864,14 @@ async function triggerTwist(sessionId) {
       model: state.rpModel || '',
     }, {
       signal: state.abortCtrl.signal,
+      onRagMeta: (meta) => {
+        const html = renderRagCiteBadge(meta);
+        if (html && streamNode.parentElement) {
+          const holder = document.createElement('div');
+          holder.innerHTML = html;
+          streamNode.parentElement.appendChild(holder);
+        }
+      },
       onDelta: (t) => { streamNode.textContent += t; scroller.follow(); },
       onError: (e) => { hadErr = true; state.lastError = friendlyError(e.message || '突发事件生成失败'); setStatus('生成失败'); },
     });
@@ -1535,6 +1552,9 @@ function renderSettings() {
     URL.revokeObjectURL(a.href);
   };
 
+  const ragHost = el('div', { style: 'margin:10px 0;' });
+  const readRagForm = mountRagSettingsCard(ragHost, cfg.rag || {});
+
   const packBox = el('div', { class: 'card-box' }, [
     el('strong', { text: `📦 提示词组合包（支持多选叠加 · 已选 ${state.selectedPackKeys.size} 个）` }),
     el('div', { class: 'btn-group', style: 'margin-top:10px;' }, allPacks.map((item) => {
@@ -1618,6 +1638,7 @@ function renderSettings() {
           el('div', { class: 'field', style: 'margin-top:10px;' }, [el('label', { text: '自定义全局创作指令 (Custom System Prompt)' }), customSys]),
           el('div', { class: 'field', style: 'margin-bottom:4px;' }, [el('label', { text: '尾部强化指令 (Post-History Instruction / PHI)' }), phiIn]),
         ]),
+        ragHost,
         el('div', { class: 'btn-group' }, [
           el('button', {
             class: 'btn btn-primary', text: '💾 保存设置',
@@ -1647,6 +1668,7 @@ function renderSettings() {
                     agent_queue_pause_on_changeset: pauseOnChangeset.checked,
                     custom_system_prompt: customSys.value,
                     post_history_instruction: phiIn.value,
+                    rag: readRagForm(),
                   }),
                 });
                 const credPayload = {};

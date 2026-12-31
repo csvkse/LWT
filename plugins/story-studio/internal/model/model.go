@@ -4,37 +4,67 @@ import "time"
 
 // Settings stores non-secret runtime configuration.
 type Settings struct {
-	BaseURL                string    `json:"base_url"`
-	Model                  string    `json:"model"`
-	FallbackBaseURL        string    `json:"fallback_base_url,omitempty"`
-	FallbackModel          string    `json:"fallback_model,omitempty"`
-	DetectSoftRefusal      bool      `json:"detect_soft_refusal"`
-	Temperature            float64   `json:"temperature"`
-	TopP                   float64   `json:"top_p"`
-	MinP                   float64   `json:"min_p,omitempty"`
-	RepetitionPenalty      float64   `json:"repetition_penalty,omitempty"`
-	MaxOutputTokens            int       `json:"max_output_tokens"`
-	ContextWindow              int       `json:"context_window"`
-	SummaryTrigger             int       `json:"summary_trigger_turns"`
-	AgentCompactThreshold      float64   `json:"agent_compact_threshold,omitempty"`
-	AgentCompactTargetRatio    float64   `json:"agent_compact_target_ratio,omitempty"`
-	AgentKeepRecentTurns       int       `json:"agent_keep_recent_turns,omitempty"`
-	AgentMaxToolSteps          int       `json:"agent_max_tool_steps,omitempty"`
-	AgentToolBudgetChars       int       `json:"agent_tool_budget_chars,omitempty"`
-	AgentMaxUploadMB           int       `json:"agent_max_upload_mb,omitempty"`
-	AgentAutoCompact           *bool     `json:"agent_auto_compact,omitempty"`
-	AgentQueuePauseOnChangeSet *bool     `json:"agent_queue_pause_on_changeset,omitempty"`
-	DefaultPersona             string    `json:"default_persona"`
-	DefaultRPLength        string    `json:"default_rp_length,omitempty"`
-	DefaultNovelWords      int       `json:"default_novel_words,omitempty"`
-	CustomSystemPrompt     string    `json:"custom_system_prompt,omitempty"`
-	PostHistoryInstruction string    `json:"post_history_instruction,omitempty"`
-	TTSEnabled             bool      `json:"tts_enabled"`
-	TTSVoice               string    `json:"tts_voice"`
-	TTSSpeed               float64   `json:"tts_speed"`
-	HasAPIKey              bool      `json:"has_api_key,omitempty"`
-	HasFallbackAPIKey      bool      `json:"has_fallback_api_key,omitempty"`
-	UpdatedAt              time.Time `json:"updated_at"`
+	BaseURL                    string     `json:"base_url"`
+	Model                      string     `json:"model"`
+	FallbackBaseURL            string     `json:"fallback_base_url,omitempty"`
+	FallbackModel              string     `json:"fallback_model,omitempty"`
+	DetectSoftRefusal          bool       `json:"detect_soft_refusal"`
+	Temperature                float64    `json:"temperature"`
+	TopP                       float64    `json:"top_p"`
+	MinP                       float64    `json:"min_p,omitempty"`
+	RepetitionPenalty          float64    `json:"repetition_penalty,omitempty"`
+	MaxOutputTokens            int        `json:"max_output_tokens"`
+	ContextWindow              int        `json:"context_window"`
+	SummaryTrigger             int        `json:"summary_trigger_turns"`
+	AgentCompactThreshold      float64    `json:"agent_compact_threshold,omitempty"`
+	AgentCompactTargetRatio    float64    `json:"agent_compact_target_ratio,omitempty"`
+	AgentKeepRecentTurns       int        `json:"agent_keep_recent_turns,omitempty"`
+	AgentMaxToolSteps          int        `json:"agent_max_tool_steps,omitempty"`
+	AgentToolBudgetChars       int        `json:"agent_tool_budget_chars,omitempty"`
+	AgentMaxUploadMB           int        `json:"agent_max_upload_mb,omitempty"`
+	AgentAutoCompact           *bool      `json:"agent_auto_compact,omitempty"`
+	AgentQueuePauseOnChangeSet *bool      `json:"agent_queue_pause_on_changeset,omitempty"`
+	DefaultPersona             string     `json:"default_persona"`
+	DefaultRPLength            string     `json:"default_rp_length,omitempty"`
+	DefaultNovelWords          int        `json:"default_novel_words,omitempty"`
+	CustomSystemPrompt         string     `json:"custom_system_prompt,omitempty"`
+	PostHistoryInstruction     string     `json:"post_history_instruction,omitempty"`
+	TTSEnabled                 bool       `json:"tts_enabled"`
+	TTSVoice                   string     `json:"tts_voice"`
+	TTSSpeed                   float64    `json:"tts_speed"`
+	RAG                        *RAGConfig `json:"rag,omitempty"`
+	HasAPIKey                  bool       `json:"has_api_key,omitempty"`
+	HasFallbackAPIKey          bool       `json:"has_fallback_api_key,omitempty"`
+	UpdatedAt                  time.Time  `json:"updated_at"`
+}
+
+// RAGConfig stores ReferenceRAG cross-plugin integration settings.
+type RAGConfig struct {
+	Enabled         bool    `json:"enabled"`
+	AutoRecallRP    bool    `json:"auto_recall_rp"`
+	AutoRecallNovel bool    `json:"auto_recall_novel"`
+	TopK            int     `json:"top_k"`
+	ScoreThreshold  float64 `json:"score_threshold"`
+	TimeoutMs       int     `json:"timeout_ms"`
+}
+
+// DefaultRAGConfig returns safe default settings for ReferenceRAG integration.
+func DefaultRAGConfig() *RAGConfig {
+	return &RAGConfig{
+		Enabled:         false,
+		AutoRecallRP:    true,
+		AutoRecallNovel: true,
+		TopK:            4,
+		ScoreThreshold:  0.50,
+		TimeoutMs:       2500,
+	}
+}
+
+// RAGBinding associates a ReferenceRAG knowledge base with a novel or RP session.
+type RAGBinding struct {
+	KBID   string `json:"kb_id"`
+	KBName string `json:"kb_name,omitempty"`
+	Role   string `json:"role,omitempty"` // "lore" | "style" | "story_memory"
 }
 
 // DefaultSettings returns safe defaults pointing to local ai-gateway.
@@ -56,14 +86,15 @@ func DefaultSettings() Settings {
 		AgentMaxUploadMB:           10,
 		AgentAutoCompact:           &t,
 		AgentQueuePauseOnChangeSet: &t,
-		SummaryTrigger:    12,
-		DefaultPersona:    "旅行者",
-		DefaultRPLength:   "long",
-		DefaultNovelWords: 2000,
-		TTSEnabled:        false,
-		TTSVoice:          "",
-		TTSSpeed:          1.0,
-		UpdatedAt:         time.Now().UTC(),
+		SummaryTrigger:             12,
+		DefaultPersona:             "旅行者",
+		DefaultRPLength:            "long",
+		DefaultNovelWords:          2000,
+		TTSEnabled:                 false,
+		TTSVoice:                   "",
+		TTSSpeed:                   1.0,
+		RAG:                        DefaultRAGConfig(),
+		UpdatedAt:                  time.Now().UTC(),
 	}
 }
 
@@ -228,6 +259,8 @@ type RPSession struct {
 	NarrativeState     string          `json:"narrative_state,omitempty"`
 	StateTurns         int             `json:"state_turns,omitempty"`
 	ActiveStrategies   []string        `json:"active_strategies,omitempty"`
+	RAGBindings        []RAGBinding    `json:"rag_bindings,omitempty"`
+	RAGDisabled        bool            `json:"rag_disabled,omitempty"`
 	CreatedAt          time.Time       `json:"created_at"`
 	UpdatedAt          time.Time       `json:"updated_at"`
 }
@@ -308,29 +341,35 @@ func (p NovelPerson) EffectiveMode() string {
 
 // NovelProject represents a structured novel workspace.
 type NovelProject struct {
-	Cast            []NovelPerson `json:"cast,omitempty"`
-	FixedWorld      *WorldBible   `json:"fixed_world,omitempty"`
-	Revision        int64         `json:"revision"`
-	Bible           string        `json:"bible,omitempty"`
-	ImportedKeys    []string      `json:"imported_keys,omitempty"`
-	LegacyConfirmed bool          `json:"legacy_confirmed,omitempty"`
+	MemoryDocuments map[string]bool `json:"memory_documents,omitempty"`
+	DocumentsHash   string          `json:"documents_hash"`
+	Cast            []NovelPerson   `json:"cast,omitempty"`
+	FixedWorld      *WorldBible     `json:"fixed_world,omitempty"`
+	Revision        int64           `json:"revision"`
+	Bible           string          `json:"bible,omitempty"`
+	ImportedKeys    []string        `json:"imported_keys,omitempty"`
+	LegacyConfirmed bool            `json:"legacy_confirmed,omitempty"`
 
-	ID           string    `json:"id"`
-	WorldID      string    `json:"world_id,omitempty"`
-	CharacterIDs []string  `json:"character_ids,omitempty"`
-	Title        string    `json:"title"`
-	Premise      string    `json:"premise"`
-	StyleGuide   string    `json:"style_guide"`
-	OutlineMD    string    `json:"outline_md"`
-	ChapterCount int       `json:"chapter_count"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           string       `json:"id"`
+	WorldID      string       `json:"world_id,omitempty"`
+	CharacterIDs []string     `json:"character_ids,omitempty"`
+	Title        string       `json:"title"`
+	Premise      string       `json:"premise"`
+	StyleGuide   string       `json:"style_guide"`
+	OutlineMD    string       `json:"outline_md"`
+	ChapterCount int          `json:"chapter_count"`
+	RAGBindings  []RAGBinding `json:"rag_bindings,omitempty"`
+	RAGDisabled  bool         `json:"rag_disabled,omitempty"`
+	CreatedAt    time.Time    `json:"created_at"`
+	UpdatedAt    time.Time    `json:"updated_at"`
 }
 
 // NovelChapter represents one chapter within a NovelProject.
 type NovelChapter struct {
-	SummaryStale bool  `json:"summary_stale,omitempty"`
-	Revision     int64 `json:"revision"`
+	InMemory     bool   `json:"in_memory"`
+	BodyHash     string `json:"body_hash"`
+	SummaryStale bool   `json:"summary_stale,omitempty"`
+	Revision     int64  `json:"revision"`
 
 	ID        string    `json:"id"`
 	ProjectID string    `json:"project_id"`

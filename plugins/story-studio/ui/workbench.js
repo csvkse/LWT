@@ -1,6 +1,8 @@
+import { memoryQueue } from './memory.js';
 import { castPanel } from './cast.js';
 import { apiJSON, apiUrl, apiStreamSSE } from './api.js';
 import { rangeFor, drafts, comparison } from './novel.js';
+import { mountRagBindingPanel } from './rag-panel.js?v=20270101';
 
 const names = {
   title: '标题', premise: '简介', style_guide: '文风', outline_md: '总纲', bible: '人物、世界观和伏笔',
@@ -24,6 +26,9 @@ export function workbench({ state, el, render, setStatus, countWords, speakText,
   });
   const group = (...items) => el('div', { class: 'btn-group' }, items);
   const field = (label, control) => el('label', { class: 'book-field' }, [label, control]);
+  const memory = memoryQueue(apiJSON, (id, message) => {
+    if (state.activeNovel?.project.id === id) setStatus(message);
+  });
   const queue = drafts(async () => {
     const { project } = state.activeNovel;
     const chapter = changedChapter, serial = queue.serial;
@@ -31,10 +36,18 @@ export function workbench({ state, el, render, setStatus, countWords, speakText,
       method: 'PUT', body: JSON.stringify({ project, chapters: chapter ? [chapter] : [] }),
     });
     project.revision = data.project.revision;
+    project.documents_hash = data.project.documents_hash;
     if (chapter) {
-      chapter.revision = data.chapters[0].revision;
+      const saved = data.chapters[0];
+      chapter.revision = saved.revision;
+      chapter.body_hash = saved.body_hash;
+      if (queue.serial === serial) {
+        chapter.in_memory = saved.in_memory;
+        chapter.summary_stale = saved.summary_stale;
+      }
       if (queue.serial === serial) changedChapter = null;
     }
+    if (project.rag_bindings?.some(b => b.role === 'story_memory')) memory.schedule(project.id);
     Object.assign(state.novels.find(n => n.id === project.id) || {}, data.project);
   }, status);
   window.addEventListener('beforeunload', e => {
@@ -65,9 +78,37 @@ export function workbench({ state, el, render, setStatus, countWords, speakText,
     if (ticket !== navigation || serial !== queue.serial) return;
     if (discard) { queue.discard(); changedChapter = null; }
     state.activeNovel = detail;
+    if (detail.project.rag_bindings?.some(b => b.role === 'story_memory')) memory.schedule(id);
     Object.assign(state.novels.find(n => n.id === id) || {}, detail.project);
     select(chapterId || recent.get(id));
   }
+  // Re-read only the open chapter. A dirty editor always wins over a refresh.
+  let checking = false;
+  async function refreshExternal() {
+    const book = state.activeNovel;
+    if (checking || !book || document.hidden || !badge?.isConnected || compose) return;
+    const ch = active();
+    if (!ch || queue.dirty) return;
+    const serial = queue.serial;
+    checking = true;
+    try {
+      const next = await apiJSON(path() + '/chapters/' + encodeURIComponent(ch.id), { cache: 'no-store' });
+      if (book !== state.activeNovel || active() !== ch || compose || queue.dirty || queue.serial !== serial) return;
+      if (next.revision !== ch.revision) {
+        setStatus('另一窗口已更新章节，请重新载入作品');
+      } else if (next.body_hash !== ch.body_hash) {
+        Object.assign(ch, next);
+        if (ch.in_memory) memory.schedule(book.project.id);
+        render();
+        setStatus('已载入外部编辑的章节');
+      }
+    } catch (error) {
+      if (book === state.activeNovel) setStatus('无法核对原稿：' + error.message);
+    } finally { checking = false; }
+  }
+  window.addEventListener('focus', refreshExternal);
+  window.setInterval(refreshExternal, 15000);
+
   async function jump(id) {
     const ticket = ++navigation;
     await flush();
@@ -547,6 +588,66 @@ export function workbench({ state, el, render, setStatus, countWords, speakText,
           body.scrollTop = pos[3];
         });
       }
+    }
+    if (viewMode !== 'plan' || !ch) {
+      const ragWrap = el('div', { style: 'margin-top:8px;' });
+      mountRagBindingPanel(ragWrap, {
+        bindings: project.rag_bindings || [],
+        disabled: Boolean(project.rag_disabled),
+        novelId: project.id,
+        onSave: async (patch) => {
+          if (patch.rag_bindings.filter(b => b.role === 'story_memory').length > 1) throw Error('只能选择一个作品记忆库');
+          Object.assign(project, patch);
+          queue.edit();
+          await flush();
+          status('知识库绑定已保存');
+        },
+      });
+      const scope = el('details', { class: 'rag-advanced' });
+      const info = el('div', { class: 'muted', style: 'overflow-wrap:anywhere' });
+      scope.append(el('summary', { text: !ch ? '作品记忆目录' : ch.in_memory ? '本章已纳入作品记忆' : '本章为私有原稿' }), info);
+      scope.ontoggle = safe(async () => {
+        if (!scope.open) return;
+        const m = await apiJSON(path() + '/memory');
+        info.textContent = 'RR Folder 仅绑定此目录（*.md）：' + m.path +
+          ' · ' + (m.indexed ? '已对账' : '待对账') + ' · ' + (Object.keys(m.files).join('、') || '暂无共享章节');
+      });
+      const controls = group();
+      if (ch) controls.append(button(ch.in_memory ? '撤回本章' : '纳入作品记忆', async () => {
+        await flush();
+        if (!ch.in_memory && !ch.content_md.trim()) throw Error('请先填写正文');
+        if (!confirm(ch.in_memory ? '撤回后需在更新索引时确认清理 RR 旧内容。' : '纳入后 RR 可读取本章及今后的每次保存，是否继续？')) return;
+        ch.in_memory = !ch.in_memory;
+        changedChapter = ch;
+        queue.edit();
+        await flush();
+        render();
+      }));
+      controls.append(button('立即更新索引', async () => {
+        await flush();
+        await memory.update(project.id, true);
+      }));
+      scope.append(controls);
+      const assets = [['outline.md', '总纲'], ['world.md', '世界观和伏笔'],
+        ...(project.cast || []).map(person => ['cast/' + person.id + '.md', person.name + '的角色描述'])];
+      for (const [key, label] of assets) {
+        const cb = el('input', { type: 'checkbox' });
+        cb.checked = Boolean(project.memory_documents?.[key]);
+        cb.onchange = safe(async () => {
+          const enabled = cb.checked;
+          if (!confirm(enabled ? '允许 RR 读取' + label + '及后续修改？' : '撤回' + label + '并在下次对账时清理索引？')) {
+            cb.checked = !enabled;
+            return;
+          }
+          project.memory_documents = { ...project.memory_documents, [key]: enabled };
+          queue.edit();
+          await flush();
+          render();
+        });
+        scope.append(el('label', { class: 'check-item' }, [cb, label]));
+      }
+      ragWrap.append(scope);
+      body.append(ragWrap);
     }
     main.append(header, body);
   }

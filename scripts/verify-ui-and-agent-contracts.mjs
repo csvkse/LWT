@@ -1458,6 +1458,78 @@ function verifyInfraPluginsAntiJitterAndBrokerGates() {
   );
 }
 
+function verifyStoryStudioMarkdownWorkspaceAndRagBrokerGates() {
+  console.log('[16] 故事工坊 Markdown 工作区与 ReferenceRAG 跨插件契约共性门禁');
+  const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  let ragClient = '';
+  let ragService = '';
+  let rrBridge = '';
+  let rrManifest = '';
+  try {
+    ragClient = readRel('plugins/story-studio/internal/rag/client.go');
+    ragService = readRel('plugins/story-studio/internal/service/rag.go');
+    rrBridge = readRel('plugins/reference-rag/lib/bridge.js');
+    rrManifest = readRel('plugins/reference-rag/plugin.json');
+  } catch (err) {
+    fail('STORY-RAG-GATE', `目标文件缺失: ${err.message}`);
+    return;
+  }
+
+  // STORY-RAG-GATE-01: PluginBroker 跨插件调用契约必须与宿主
+  // PluginUniversalMatrixModels.cs 对齐（pluginId / actionOrPath / string payload），
+  // 必须解包 PluginInvokeResponse{success,statusCode,output,error}，且 Health() 不得把
+  // 4xx 静默降级成 STOPPED；超时预算必须按冷查询 P95 分级（12s / 5s）。
+  check(
+    'STORY-RAG-GATE-01: story-studio → reference-rag 的 PluginBroker 请求/响应契约与超时预算对齐',
+    !/targetPluginId/.test(ragClient)
+      && !/json:\s*"operation[,"]/.test(ragClient)
+      && /json:"pluginId"/.test(ragClient)
+      && /json:"actionOrPath"/.test(ragClient)
+      && /Payload\s+string\s+`json:"payload,omitempty"`/.test(ragClient)
+      && /json:"contentType,omitempty"/.test(ragClient)
+      && /wrapped\.Success != nil/.test(ragClient)
+      && /json:"statusCode"/.test(ragClient)
+      && /json:"output"/.test(ragClient)
+      && /code >= 400 \|\| code == 0/.test(ragClient)
+      && /12\s*\*\s*time\.Second/.test(ragService)
+      && /5\s*\*\s*time\.Second/.test(ragClient),
+    '调用方仍使用 targetPluginId/operation 旧字段、payload 不是 string、未解包 PluginInvokeResponse 信封，或 Health() 未拦截 4xx（会把 HTTP 400 静默误判为 STOPPED），或超时预算未按 P95 分级（12s 检索 / 5s sources）',
+  );
+
+  // STORY-RAG-GATE-02: 受限检索（带 kbIds）严禁回退到无范围约束的 BM25，
+  // 且结果层必须二次按 kbIds 过滤；reference-rag 调用方必须收敛到 story-studio。
+  check(
+    'STORY-RAG-GATE-02: reference-rag 受限 kbIds 检索禁止无范围 BM25 越界回退',
+    /if \(rawHits === null && !kbIds\.length && \(config\.enableBm25Fallback !== false\)\)/.test(rrBridge)
+      && /searchPayload\.knowledgeBaseIds = kbIds/.test(rrBridge)
+      && /\.filter\(\(h\) => !kbIds\.length \|\| kbIds\.includes\(h\.kbId\)\)/.test(rrBridge)
+      && /"allowedCallers"\s*:\s*\[\s*"story-studio"\s*\]/.test(rrManifest),
+    'BM25 回退条件缺少 !kbIds.length 守卫（降级路径丢失作用域约束会跨作品越界召回），或未透传 knowledgeBaseIds / 未二次过滤 kbId，或 security.allowedCallers 未收敛到 story-studio',
+  );
+
+  // STORY-RAG-GATE-03: 第 21 册经验书存在、四段式齐全、含门禁映射且已在指南 README 登记。
+  let book = '';
+  let guideReadme = '';
+  try {
+    book = readRel('docs/plugin-development-guide/21-story-studio-markdown-workspace-and-rr-broker-experience-and-gates.md');
+    guideReadme = readRel('docs/plugin-development-guide/README.md');
+  } catch (err) {
+    fail('STORY-RAG-GATE-03', `经验书或指南 README 缺失: ${err.message}`);
+    return;
+  }
+  check(
+    'STORY-RAG-GATE-03: 第 21 册经验书存在、四段式完整并已在指南 README 登记',
+    /## 一、分析与处理流程/.test(book)
+      && /## 二、经验技巧/.test(book)
+      && /## 三、通用脚本与命令范式/.test(book)
+      && /## 四、典型问题与共性根因解法/.test(book)
+      && /STORY-RAG-GATE-01/.test(book)
+      && /STORY-RAG-GATE-02/.test(book)
+      && /21-story-studio-markdown-workspace-and-rr-broker-experience-and-gates\.md/.test(guideReadme),
+    '经验书缺四大章节 / 未含 STORY-RAG-GATE-01~02 门禁映射 / 指南 README 未登记本册链接',
+  );
+}
+
 function verifyUiAssistantAndPluginReliabilityGates() {
   console.log('[14] 通用AI助手投递/预算/快照Iframe/移动端与系统清理安全审计共性门禁');
   const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -1537,6 +1609,7 @@ verifyRemoteHostErrorAndDiagnosticsSemantics();
 verifyStoryStudioLinkageAndIsolationGates();
 verifyUiAssistantAndPluginReliabilityGates();
 verifyInfraPluginsAntiJitterAndBrokerGates();
+verifyStoryStudioMarkdownWorkspaceAndRagBrokerGates();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

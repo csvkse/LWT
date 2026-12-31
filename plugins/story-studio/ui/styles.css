@@ -407,3 +407,22 @@ label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px
   text-align: left;
 }
 .asst-msg-body .md-table th { background: rgba(255, 255, 255, 0.05); }
+
+/* --- ReferenceRAG cross-plugin integration --- */
+.rag-card { padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel, rgba(255,255,255,0.03)); }
+.rag-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.rag-card-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.rag-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.rag-btn-group { display: inline-flex; gap: 8px; }
+.rag-status-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }
+.rag-status-pill.ok { color: var(--success, #4ade80); border-color: var(--success, #4ade80); }
+.rag-status-pill.warn { color: var(--warning, #fbbf24); border-color: var(--warning, #fbbf24); }
+.rag-status-pill.err { color: var(--danger, #f87171); border-color: var(--danger, #f87171); }
+.rag-advanced { margin-top: 10px; font-size: 12px; }
+.rag-advanced summary { cursor: pointer; color: var(--muted); user-select: none; }
+.rag-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+.rag-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.rag-cite-badge { margin-top: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; background: var(--panel, rgba(255,255,255,0.03)); }
+.rag-cite-badge summary { cursor: pointer; color: var(--muted); user-select: none; }
+.rag-cite-list { margin: 6px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 6px; }
+.rag-cite-snippet { color: var(--muted); font-size: 11px; margin-top: 2px; line-height: 1.45; }

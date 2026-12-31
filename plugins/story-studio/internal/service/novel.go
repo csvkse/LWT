@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	storyctx "linuxwebtool.local/story-studio/internal/context"
@@ -27,21 +28,21 @@ type Request struct {
 	CharacterMap   map[string]string  `json:"character_map,omitempty"`
 	IdempotencyKey string             `json:"idempotency_key,omitempty"`
 	ChapterFilter  string             `json:"chapter_filter"`
-	Target        int64              `json:"target"`
-	OnDelta       func(string) error `json:"-"`
-	Revision      int64              `json:"revision"`
-	Kind          string             `json:"kind"`
+	Target         int64              `json:"target"`
+	OnDelta        func(string) error `json:"-"`
+	Revision       int64              `json:"revision"`
+	Kind           string             `json:"kind"`
 	Chapter        string             `json:"chapter"`
 	ChapterIDs     []string           `json:"chapter_ids,omitempty"`
 	Renumber       bool               `json:"renumber,omitempty"`
-	Instruction   string             `json:"instruction"`
-	History       string             `json:"history"`
-	Words         int                `json:"words"`
-	Start         int                `json:"start"`
-	End           int                `json:"end"`
-	Original      string             `json:"original"`
-	Scope         string             `json:"scope"`
-	AutoSummary   bool               `json:"auto_summary"`
+	Instruction    string             `json:"instruction"`
+	History        string             `json:"history"`
+	Words          int                `json:"words"`
+	Start          int                `json:"start"`
+	End            int                `json:"end"`
+	Original       string             `json:"original"`
+	Scope          string             `json:"scope"`
+	AutoSummary    bool               `json:"auto_summary"`
 }
 type Proposal struct {
 	Sources  store.Sources        `json:"-"`
@@ -356,7 +357,14 @@ func (s *Service) Preview(ctx context.Context, id string, r Request) (Proposal, 
 	inst := "本书人物、世界观与伏笔（优先于共享资料）：" + p.Bible + "\n作者要求：" + r.Instruction
 	switch r.Kind {
 	case "outline":
-		out, err := s.complete(ctx, storyctx.AssembleNovelOutline(p, world, chars, inst+"\n已有总纲："+p.OutlineMD), 3000, r.OnDelta)
+		msgs := storyctx.AssembleNovelOutline(p, world, chars, inst+"\n已有总纲："+p.OutlineMD)
+		if !p.RAGDisabled && len(p.RAGBindings) > 0 {
+			q := BuildNovelQuery(model.NovelChapter{Title: p.Title}, r.Instruction, p.Premise)
+			mems, meta := s.retrieveNovel(ctx, p, q, nil, nil, 2400, 4*time.Second)
+			emitRAGMeta(ctx, meta)
+			msgs = storyctx.InjectRAGMemoriesIntoMessages(msgs, mems)
+		}
+		out, err := s.complete(ctx, msgs, 3000, r.OnDelta)
 		result.Project.OutlineMD = out
 		return result, err
 	case "split":
@@ -392,7 +400,15 @@ func (s *Service) Preview(ctx context.Context, id string, r Request) (Proposal, 
 		switch r.Kind {
 		case "generate", "continue":
 			words := min(max(r.Words, 500), 4000)
-			out, err := s.complete(ctx, storyctx.AssembleNovelChapter(p, world, chars, prev, ch, r.Kind, words, inst), words, r.OnDelta)
+			msgs := storyctx.AssembleNovelChapter(p, world, chars, prev, ch, r.Kind, words, inst)
+			if !p.RAGDisabled && len(p.RAGBindings) > 0 {
+				q := BuildNovelQuery(ch, r.Instruction, "")
+				exclude := []string{"chapters/" + ch.ID + ".md"}
+				mems, meta := s.retrieveNovel(ctx, p, q, nil, exclude, 2000, 4*time.Second)
+				emitRAGMeta(ctx, meta)
+				msgs = storyctx.InjectRAGMemoriesIntoMessages(msgs, mems)
+			}
+			out, err := s.complete(ctx, msgs, words, r.OnDelta)
 			if err != nil {
 				return result, err
 			}
@@ -410,7 +426,15 @@ func (s *Service) Preview(ctx context.Context, id string, r Request) (Proposal, 
 			}
 			left, right := []rune(ch.ContentMD[:a]), []rune(ch.ContentMD[b:])
 			inst += "\n章纲：" + ch.BeatSheet + "\n上文：" + string(left[max(0, len(left)-500):]) + "\n下文：" + string(right[:min(500, len(right))])
-			out, err := s.complete(ctx, storyctx.AssembleNovelRewrite(p, ch, r.Original, "改写", sourceNotes(world, chars)+inst), 2000, r.OnDelta)
+			msgs := storyctx.AssembleNovelRewrite(p, ch, r.Original, "改写", sourceNotes(world, chars)+inst)
+			if !p.RAGDisabled && len(p.RAGBindings) > 0 {
+				q := BuildNovelQuery(ch, r.Instruction, r.Original)
+				exclude := []string{"chapters/" + ch.ID + ".md"}
+				mems, meta := s.retrieveNovel(ctx, p, q, nil, exclude, 800, 4*time.Second)
+				emitRAGMeta(ctx, meta)
+				msgs = storyctx.InjectRAGMemoriesIntoMessages(msgs, mems)
+			}
+			out, err := s.complete(ctx, msgs, 2000, r.OnDelta)
 			if err != nil {
 				return result, err
 			}

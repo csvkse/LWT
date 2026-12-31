@@ -31,10 +31,10 @@ type Server struct {
 	reviews   reviews
 	rpReviews rpReviews
 	svc       *service.Service
-	ui      fs.FS
-	presets fs.FS
-	logger  *log.Logger
-	mux     *http.ServeMux
+	ui        fs.FS
+	presets   fs.FS
+	logger    *log.Logger
+	mux       *http.ServeMux
 }
 
 // New constructs a Server.
@@ -61,6 +61,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	s.mux.HandleFunc("PUT /api/credential", s.handlePutCredential)
 	s.mux.HandleFunc("GET /api/models", s.handleListModels)
+	s.mux.HandleFunc("GET /api/rag/status", s.handleRAGStatus)
+	s.mux.HandleFunc("GET /api/rag/sources", s.handleRAGSources)
+	s.mux.HandleFunc("POST /api/rag/search", s.handleRAGSearch)
+	s.mux.HandleFunc("GET /api/novels/{id}/memory", s.novelMemory)
+	s.mux.HandleFunc("POST /api/novels/{id}/memory", s.novelMemory)
 	s.mux.HandleFunc("GET /api/presets", s.handleListPresets)
 	s.mux.HandleFunc("GET /api/presets/custom", s.handleListUserPresets)
 	s.mux.HandleFunc("POST /api/presets", s.handleSaveUserPreset)
@@ -130,6 +135,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/novels/{id}/clone", s.handleCloneNovel)
 	s.mux.HandleFunc("GET /api/novels/{id}/export", s.handleExportNovel)
 	s.mux.HandleFunc("POST /api/novels/{id}/chapters", s.handleSaveChapter)
+	s.mux.HandleFunc("GET /api/novels/{id}/chapters/{chId}", s.readChapter)
 	s.mux.HandleFunc("PUT /api/novels/{id}/chapters/{chId}", s.handleUpdateChapter)
 	s.mux.HandleFunc("DELETE /api/novels/{id}/chapters/{chId}", s.handleDeleteChapter)
 
@@ -570,7 +576,10 @@ func (s *Server) handleSendRPMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("streaming unsupported"))
 		return
 	}
-	turn, err := s.svc.SendRPMessage(r.Context(), r.PathValue("id"), in.Content, in.SpeakerID, in.LengthPreset, in.StylePreset, in.MsgType, in.Model, func(chunk string) error {
+	rpCtx := service.WithRAGMetaCallback(r.Context(), func(meta service.RAGMeta) {
+		_ = writeSSE(w, flusher, "rag_meta", meta)
+	})
+	turn, err := s.svc.SendRPMessage(rpCtx, r.PathValue("id"), in.Content, in.SpeakerID, in.LengthPreset, in.StylePreset, in.MsgType, in.Model, func(chunk string) error {
 		return writeSSE(w, flusher, "delta", map[string]string{"text": chunk})
 	})
 	if err != nil {

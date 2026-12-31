@@ -34,8 +34,12 @@ func TestNovelCrashRecovery(t *testing.T) {
 		put("pending.json", Change{Project: p, Chapters: chs, Added: []string{"new"}})
 		ch := chs[0]
 		ch.ContentMD = "候选"
-		put("chapters/"+ch.ID+".json", ch)
-		put("chapters/new.json", model.NovelChapter{ID: "new", ProjectID: p.ID, ChapterNo: 2})
+		if err := writeChapter(dir, &ch); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeChapter(dir, &model.NovelChapter{ID: "new", ProjectID: p.ID, ChapterNo: 2}); err != nil {
+			t.Fatal(err)
+		}
 		if committed {
 			p.Revision++
 			put("project.json", p)

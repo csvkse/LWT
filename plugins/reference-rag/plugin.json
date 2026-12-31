@@ -171,5 +171,8 @@
     "liveness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 },
     "readiness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 }
   },
+  "security": {
+    "allowedCallers": ["story-studio"]
+  },
   "permissions": ["network:listen", "process:spawn"]
 }
