@@ -267,11 +267,11 @@ export default defineComponent({
           </div>
         </div>
         <div v-if="showAddNode" class="grid gap-2 sm:grid-cols-2 border-t border-line-subtle pt-2">
-          <input class="input text-xs" v-model="newNode.name" placeholder="节点名称（如：S8 MobileTool GPU）" />
-          <input class="input text-xs font-mono" v-model="newNode.workerUrl" placeholder="Worker URL（如：http://192.0.2.22:18121）" />
-          <input class="input text-xs font-mono" type="password" v-model="newNode.token" placeholder="内部密钥（X-LWT-Internal-Secret）" />
+          <input class="input" v-model="newNode.name" placeholder="节点名称（如：S8 MobileTool GPU）" />
+          <input class="input font-mono" v-model="newNode.workerUrl" placeholder="Worker URL（如：http://192.0.2.22:18121）" />
+          <input class="input font-mono" type="password" v-model="newNode.token" placeholder="内部密钥（X-LWT-Internal-Secret）" />
           <div class="flex gap-2">
-            <input class="input text-xs font-mono flex-1" v-model="newNode.publicBaseUrl" placeholder="客户端直连地址（可选）" />
+            <input class="input font-mono flex-1" v-model="newNode.publicBaseUrl" placeholder="客户端直连地址（可选）" />
             <button type="button" class="btn btn-primary btn-xs shrink-0" :disabled="remoteSaving" @click="addRemoteNode()">添加</button>
           </div>
         </div>
