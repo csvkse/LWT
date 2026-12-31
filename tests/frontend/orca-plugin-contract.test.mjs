@@ -233,6 +233,73 @@ test('ORCA-05: __lwt_shim.js rewrites pairing hash endpoint to wss/ws same-origi
   }
 });
 
+test('ORCA-05b: __lwt_shim.js polyfills missing window.api.projects via runtimeEnvironments.call', async () => {
+  const wpPath = path.join(PLUGIN_DIR, 'lib', 'web-proxy.js');
+  delete require.cache[wpPath];
+  const { buildShimScript } = require(wpPath);
+  const code = buildShimScript(18106);
+  const ctx = {
+    URL,
+    URLSearchParams,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    document: {
+      title: 'Orca Web',
+      head: { appendChild() {} },
+      getElementById: () => null,
+      createElement: () => ({ id: '', textContent: '' })
+    },
+    window: {},
+    history: { replaceState() {} },
+    location: {
+      protocol: 'http:',
+      host: '127.0.0.1:5272',
+      pathname: '/plugins/orca/web/web-index.html',
+      search: '',
+      hash: ''
+    }
+  };
+  vm.runInNewContext(code, ctx);
+
+  // Simulate Orca web client assigning window.api wrapped in a fallback Proxy without 'projects'.
+  const rpcCalls = [];
+  const rawTarget = {
+    runtimeEnvironments: {
+      list: async () => [{ id: 'env-1' }],
+      call: async (req) => {
+        rpcCalls.push(req);
+        if (req.method === 'project.list') {
+          return { ok: true, result: { projects: [{ id: 'repo:1', displayName: 'test1' }] } };
+        }
+        if (req.method === 'projectHostSetup.list') {
+          return { ok: true, result: { setups: [{ id: '1', projectId: 'repo:1', hostId: 'local' }] } };
+        }
+        return { ok: true, result: { updated: true } };
+      }
+    }
+  };
+  const fallbackProxy = new Proxy(rawTarget, {
+    get(target, prop, receiver) {
+      if (prop in target) return Reflect.get(target, prop, receiver);
+      return { list: async () => [], listHostSetups: async () => [] };
+    }
+  });
+  ctx.window.api = fallbackProxy;
+
+  const projects = await ctx.window.api.projects.list();
+  const setups = await ctx.window.api.projects.listHostSetups();
+  assert.equal(projects.length, 1);
+  assert.equal(projects[0].displayName, 'test1');
+  assert.equal(setups.length, 1);
+  assert.equal(setups[0].hostId, 'local');
+  assert.deepEqual(rpcCalls.map((c) => c.method), ['project.list', 'projectHostSetup.list']);
+
+  // If upstream natively provides 'projects', shim yields to native implementation.
+  const nativeProjects = { list: async () => [{ id: 'native' }] };
+  ctx.window.api = { projects: nativeProjects, runtimeEnvironments: rawTarget.runtimeEnvironments };
+  assert.deepEqual(await ctx.window.api.projects.list(), [{ id: 'native' }]);
+});
+
 test('ORCA-06: installer uses jobs.run with valid options, version check, and staged verification', () => {
   const installerPath = path.join(PLUGIN_DIR, 'lib', 'installer.js');
   const src = fs.readFileSync(installerPath, 'utf8');

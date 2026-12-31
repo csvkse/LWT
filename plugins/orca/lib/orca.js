@@ -305,6 +305,17 @@ class OrcaSupervisor {
 
     const cloudcliVolume = detectCloudcliVolume();
     const operatorHome = process.env.HOME || '/root';
+    try {
+      const targetGitConfig = path.join(home, '.gitconfig');
+      if (!fs.existsSync(targetGitConfig)) {
+        const sourceGitConfig = path.join(operatorHome, '.gitconfig');
+        if (operatorHome !== home && fs.existsSync(sourceGitConfig)) {
+          fs.copyFileSync(sourceGitConfig, targetGitConfig);
+        } else {
+          fs.writeFileSync(targetGitConfig, '[user]\n\tname = Orca User\n\temail = orca@localhost\n', 'utf8');
+        }
+      }
+    } catch { /* ignore */ }
     let sharedEnv = env;
     if (typeof attachSharedAgentEnv === 'function') {
       sharedEnv = attachSharedAgentEnv(env, {

@@ -47,6 +47,9 @@ flowchart LR
 5. **精简 ESM Vendor 导出一致性核对**：
    - 无打包工具（Vanilla ESM + `importmap`）项目常将第三方图标库裁剪为局部 `vendor/icons.js`；修改前端布局新增图标时，`node --check` 只能查语法，无法发现“运行时 ESM 导出缺失”。
    - **技巧**：把“解析前端 `import { ... }` 与 `vendor/icons.js` 实际导出清单交叉比对”直接写入自动化门禁。
+6. **完整命令隔离验证与只读取证**：
+   - 远端构建/切换不能只看聚合输出的“成功”字样；必须整段独立执行，逐步核对退出码与产物摘要（`sha256sum -c`）。
+   - 书架/重建验收优先用只读 SQL 核对 `text_blob` 压缩块、`chunk_vectors` 总数与去重数，再结合原始正文比对解释重复（前导空白等）；限流（429 TPM）按批次单独重试，不与其他失败混为一谈。
 
 ---
 
@@ -87,6 +90,15 @@ mv -Tf /app/data/plugins_data/volumes/reference-rag/versions/current.tmp \
        /app/data/plugins_data/volumes/reference-rag/versions/current
 ```
 
+### 3.4 只读离线 SQL 与构建产物校验（不依赖外部服务/密钥）
+```bash
+# 对知识库 SQLite 做只读核对（避免任何写操作）
+sqlite3 -readonly "$KB_DB_PATH" "SELECT COUNT(*) FROM chunks WHERE text_blob IS NOT NULL AND LENGTH(text_blob) > 0;"
+sqlite3 -readonly "$KB_DB_PATH" "SELECT COUNT(*), COUNT(DISTINCT vector_blob) FROM chunk_vectors;"
+# 预设 publish 产物必须在 staging 中校验后再原子切换，禁止 cp 覆盖 current
+(cd "$STAGE_DIR" && sha256sum -c publish.sha256)
+```
+
 ---
 
 ## 四、典型问题与解法（按共性根因合并 + 架构对比）
@@ -120,3 +132,34 @@ mv -Tf /app/data/plugins_data/volumes/reference-rag/versions/current.tmp \
 ### 根因 5：非交互 SSH 终端控制序列污染二进制流
 - **表现**：`ssh ... tar -czf - | tar -xzf -` 与 `scp` 因远端输出 `\x1b]133;C\x07` 失败。
 - **现有基础设施复用评估**：复用 [`scripts/hot-update-bundle.mjs`](file:///data/lwt/works/csharp/web/WebToolForLinux/scripts/hot-update-bundle.mjs) 的 `withSshAuth`，流式拉包统一按 gzip 魔数同步剥离前缀，无需引入额外第三方传输库。
+
+### 根因 6：远端构建预设直接覆盖运行目录
+
+- 派发前逐行核对完整命令，包括 publish 后续操作。发现写入运行目录时停止构建，改用隔离目录。构建成功、部署完成和业务恢复分别验收。
+- 本次预设执行 cp 时遇到 Text file busy，随后书架返回 503。经授权，核对修复版与运行目录，备份程序和数据并逐文件比对，仅重启 RR。确认 HEALTHY 后继续读书架、查原文。备份来自故障后，不能当作升级前版本。
+- 待接入 RR-BUILD-ISOLATION-01：隔离输出允许通过，直接或经变量写入 current 的预设应阻断。另行授权发布时先校验产物，保留上一版可回退。current 为真实目录时不可直接套用符号链接切换。
+
+### 根因 7：重建遗漏压缩正文，向量换代未同步书籍状态
+
+- 旧快照 6,849 个切片中有 6,366 个按旧读取路径会产生空输入。优先使用有效 embedding_text，否则通过 ChunkTextCodec.Decode 解码 text 和 text_blob。空输入须阻止切换。既有错误向量需另行重建，先核实费用授权。
+- 影子表切换和回滚均须在同一事务中按启用切片与有效向量重算书籍状态，保留解析诊断。单书向量化与 Token 统计须遍历所有页，每页上限 200。图谱读取没有该分页缺陷。
+- 已有 BookshelfModeTests 覆盖压缩正文、自定义输入、换代回滚及第 201 个切片。此前隔离验证通过后端 50 项、前端 2 项。待接入 RR-TEXTBLOB-REBUILD-02：重建路径变更时运行这些测试，缺失末页、输入失真或回滚状态不符均失败。
+
+### 根因 8：只核对向量条数会漏掉重复输入
+
+在每个书架的一致性副本上以只读模式执行。缺失向量或无可用正文须排查。重复组需按切片 ID 回查解压正文、前导空白和自定义输入，不能仅按去重率判失败。
+
+```sql
+SELECT COUNT(*) AS enabled_chunks, COUNT(v.chunk_id) AS covered,
+       COUNT(DISTINCT v.vector_blob) AS distinct_vectors,
+       COUNT(CASE WHEN COALESCE(c.embedding_text,'')='' AND COALESCE(c.text,'')=''
+                  AND COALESCE(length(c.text_blob),0)=0 THEN 1 END) AS empty_inputs
+FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id=c.id WHERE c.enabled=1;
+
+SELECT COUNT(*) AS duplicate_groups, COALESCE(SUM(n*(n-1)/2),0) AS duplicate_pairs
+FROM (SELECT COUNT(*) AS n FROM chunk_vectors v JOIN chunks c ON c.id=v.chunk_id
+      WHERE c.enabled=1 GROUP BY v.dimension,v.vector_blob HAVING COUNT(*)>1);
+```
+
+- 本次易经、道家、中医书架各 13、15、5 本，BGE-M3 1024 维向量各 2556、3655、799 条，去重后各 2495、3655、799 条。61 对重复中 60 对正文相同，余下 1 对观察到前导空白差异。数字仅作本次基线。
+- 429 TPM 限流后核对任务终态和当前代次，仅对失败书架单独重试。最终 33 本 Ready。检索时检查 outcome、noMatchReason 和正文。跨库「阴阳之道」命中，「火箭发动机故障排查」拒绝。中文标点匹配已修，白话「疾病尚未发生时怎样预防」仍为 no_match，保留为待改进样本。不得把候选条目当作有效命中。

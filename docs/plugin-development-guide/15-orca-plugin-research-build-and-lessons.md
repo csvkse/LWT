@@ -1,8 +1,8 @@
 # 15. Orca 插件调研、制作、验收与排障实战全流程
 
-> **定位**：沉淀 `plugins/orca`（自托管 `stablyai/orca` 无头服务端插件）从技术调研、架构选型、插件实现、双端验收，到关联问题（`remote-browser` 锁死、`agy` MCP 缺失、测试污染真实凭据、冷缓存竞态）的完整工程经验、脚本技巧与防回归门禁。  
-> **适用对象**：新增第三方 Web/Agent 运行时插件的开发者、平台维护者、跨会话 AI Coding Agent。  
-> **安全约定**：本文所有地址、密码与令牌均为符合 [AGENTS.md](../../AGENTS.md) 第 7 节规范的占位符（如 `192.0.2.1`、`lwt.example.com`、`<ADMIN_PASSWORD>`）。  
+> **定位**：沉淀 `plugins/orca`（自托管 `stablyai/orca` 无头服务端插件）从技术调研、架构选型、插件实现、双端验收，到关联问题（`remote-browser` 锁死、`agy` MCP 缺失、测试污染真实凭据、冷缓存竞态）的完整工程经验、脚本技巧与防回归门禁。
+> **适用对象**：新增第三方 Web/Agent 运行时插件的开发者、平台维护者、跨会话 AI Coding Agent。
+> **安全约定**：本文所有地址、密码与令牌均为符合 [AGENTS.md](../../AGENTS.md) 第 7 节规范的占位符（如 `192.0.2.1`、`lwt.example.com`、`<ADMIN_PASSWORD>`）。
 > **相关分册**：[05. 极速研发与在线热更新](./05-fast-development-and-hotupdate.md) · [11. 运行时自准备与外部服务集成](./11-runtime-provisioning-and-external-service-integration.md) · [13. 桥接共享库 `lwt-plugin-runtime`](./13-bridge-shared-runtime-library.md) · [14. 插件开发经验与平台能力缺口](./14-plugin-development-lessons-and-platform-gaps.md) · [多 Agent 浏览器与 MCP 验收手册](../testing/multi-agent-browser-mcp-verification-playbook.md)
 
 ---
@@ -90,6 +90,12 @@ plugins/orca/
    - 将上游 `Host` / `Origin` 规整为 `http://127.0.0.1:<servePort>`，避免回环 `orcad` 拒绝跨源升级。
 4. **移动端防放大注入**：
    - 注入 `<style id="lwt-orca-ios-fix">`，对 `max-width: 767px` 下的 `input/textarea/select/[contenteditable="true"]` 统一强制 `font-size: 16px !important`（含 `typeof document === 'undefined'` 无 DOM 守卫）。
+5. **上游 Web 客户端缺失 API 的零侵入同源 shim 止血模式（`window.api.projects`）**：
+   - **触发条件**：上游 Web 构建产物缺失某 IPC 命名空间（Orca v1.4.315 `web-DKg2UHqW.js` 的 `Yu()` 实现了 `repos`/`worktrees`/`runtimeEnvironments`，却**完全没有 `projects`**），且外层递归 Fallback Proxy `ns(Yu(), [])` 对**任意未知属性**返回 truthy 对象、`os()` 对 `list*`/`detect*` 前缀静默返回 `[]` —— 于是调用方 `if (!t?.list || !t.listHostSetups) throw Error('projects_api_unavailable')` 的回退分支**永不触发**，`s ?? DE(c)` 恒得到 `{ projects: [], setups: [] }`，前端稳定渲染「此主机上没有项目」（叠加 `pairedWeb` 下 `hostId` 在 `'local'` 与 `'runtime:<envId>'` 之间分裂，见 [RCA 报告](../2026-12-31-orca-plugin-bot-project-association-rca.md)）。
+   - **统一修复点**：在 `__lwt_shim.js` 用 `Object.defineProperty(window, 'api', { get, set })` 拦截赋值，`new Proxy(api, { get })` 在 `prop === 'projects'` 时返回同源 `projectsShim`，内部经 `api.runtimeEnvironments.list()[0].id` + `runtimeEnvironments.call({ selector, method, params })` 复用既有 RPC 通道（`project.list` / `projectHostSetup.list` / `project.update`）。**不修改上游 bundle、不重写 E2EE-v2 JSON-RPC 帧、不碰反代与鉴权**，热更即生效。
+   - **严格布尔守卫（防重入）**：`if (!api || typeof api !== 'object' || api.__lwtProjectsPatched === true) return api;` 必须写 `=== true`。因为上游 Fallback Proxy 对**任何**未知属性都返回 truthy 对象，未打补丁时 `api.__lwtProjectsPatched` 同样 truthy；若写 truthy 判断就会「误判已打补丁」直接跳过包装，症状与未修复完全一致（且极难察觉，属于典型的 `Proxy` 语义陷阱）。
+   - **上游自愈退让**：`if (prop === 'projects' && !('projects' in target)) return projectsShim;` —— 必须用 `in` 探测而非取值 truthy 判断（理由同上：Fallback Proxy 下取值永远 truthy），上游修复后 shim 自动让位，无需随版本下线。
+   - **验收证据**：`tests/frontend/orca-plugin-contract.test.mjs` 的 `ORCA-05b` 用 `node:vm` 执行生成的 shim，同时构造「无 `projects` 的 Fallback Proxy」与「原生提供 `projects`」两类样本，断言 RPC 方法序列为 `['project.list','projectHostSetup.list']` 且原生实现不被覆盖。
 
 ### 2.3 `orca.js` 守护与配对最佳实践
 - **串行操作锁 `_withLock()`**：防止控制台连续点击 Start/Stop/Restart 产生并发竞态和重复进程。
@@ -99,6 +105,7 @@ plugins/orca/
   - `runtime` 配对在 `listenHost === '127.0.0.1'` 且未填 `pairingAddress` 时默认补 `--address 127.0.0.1`（供浏览器同源反代）；
   - `mobile` 配对在同样条件下直接返回 `400` 清晰中文指引，避免吐出晦涩的底层 JSON 错误；
   - 解析 `orca-ide pair --json` 返回的 `{ ok, result }` 信封并检查 `result.available === false`。
+- **隔离 `HOME` 的 `.gitconfig` 兜底**：`buildEnv()` 在创建 `home/data/config/cache` 目录后检查 `path.join(home, '.gitconfig')`，缺失时优先从操作员 `HOME`（`process.env.HOME || '/root'`）复制，否则写入默认 `[user] name = Orca User / email = orca@localhost`（整段 `try/catch` 静默失败不阻塞启动）。缺失该文件会让 Orca Web UI「新建 Git 项目」在 `git init` 成功后卡在 `git commit --allow-empty`（trace 中表现为 `cause: "Git command failed"`），用户只能改用 `kind: "folder"` 绕过 —— 凡隔离 `HOME` 的插件都应自带这类身份兜底。
 - **`agents-hub` 协同对账**：启动前 `waitForAgentsHub()`（最长 5s，不阻塞启动），并调用 `syncSharedAgentState(..., { preferNewer: true })`；进入 `running` 后按 `8s / 30s / 5m` 周期对账并全部 `.unref()`，`stop()` 时调用 `clearReconcileTimers()`。
 
 ### 2.4 安装与磁盘控制技巧
@@ -120,6 +127,9 @@ plugins/orca/
 | 6 | 本机 `remote-browser` CDP `18093` 报 `ECONNREFUSED 18095` | 持久化卷 `/data/agent-profile` 残留旧容器 `SingletonLock`，Chromium 卡在 `xmessage` 弹窗 | 双层自愈：`docker/entrypoint.sh` 启动/退出安全清理（校 hostname/PID）+ `--password-store=basic`；`lib/docker.js` 在 `restart()` 前通过 `docker exec` 清理，兼容未重建的旧镜像 |
 | 7 | **高危**：Paseo 中 `agy` 订阅反复失去权限 | ① `agents-hub` `server_test.go` 未隔离 `LWT_VOLUMES_ROOT`/`LWT_VOLUME_*`，`resolveCloudcliVolume()` 无条件回退真实路径，在容器内跑 `go test` 会写入 `52B/76B` 合成测试哨兵；② `preferNewer` 只验 JSON 对象不验嵌套 `token` 结构，反过来死保新 `mtime` 的假令牌 | ① `newTestServer()` 全量隔离 5 个环境变量 + `resolveCloudcliVolume()` 补 `!explicitRoot` 守卫；② `cmdc-auth.js` 与 `accounts.go` 新增 `isStructuredAgyCredential`（`token` 须为非空对象）强制自愈假/退化占位文件；③ 顺带补齐 `agy` 官方 MCP 目标 `~/.gemini/config/mcp_config.json` 与 `agentsRefreshDone` 冷缓存等待 |
 | 8 | 误以为 `ps` 中出现重复 `agents-hub` 孤儿进程 | 特权容器共享 PID 视图，看到的是宿主机另一套容器的进程 | 用 `readlink /proc/<pid>/ns/net` 与 `ss -tlnp` 对比网络命名空间，严禁盲目 `kill` |
+| 9 | **Bot 关联项目弹窗恒显示「此主机上没有项目」**（DB/CLI 里项目确实存在） | ① 上游 Orca v1.4.315 Web 客户端缺 `window.api.projects`；② 递归 Fallback Proxy 对未知属性返回 truthy 对象并静默返回 `[]`，阻断 `projects_api_unavailable` 回退；③ `pairedWeb` 下 `hostId` 分裂（Bot 侧 `'local'` vs 项目侧 `'runtime:<envId>'`） | `__lwt_shim.js` 拦截 `window.api` 注入同源 `projects` shim（`=== true` 严格布尔守卫 + `!('projects' in target)` 上游退让），`ORCA-05b` 双样本回归；长期向上游反馈 `projects` API 切片与 `hostId` 统一 |
+| 10 | 隔离 `HOME` 下「新建 Git 项目」`git commit --allow-empty` 失败 | `<volume>/home/.gitconfig` 不存在，缺 `user.name`/`user.email` | `orca.js` `buildEnv()` 自动复制操作员 `.gitconfig` 或写入默认身份（见 §2.3） |
+| 11 | 热更后容器内行为未变 | `scripts/hot-update-plugin.mjs` 对纯 Node 插件只同步清单与入口，**未同步 `lib/`**，导致 `/app/data/plugins/<id>/lib/` 与 `/app/plugins/<id>/lib/` 版本漂移 | 热更后对两处运行目录做 `sha256sum` 逐文件对齐校验，并按 §5 覆盖同步后重启插件 |
 
 > **补充技巧**：`orca-ide` 子命令均为**单数形式**（如 `agent list`、`account list`、`terminal list`、`bot list`、`repo add --path <dir>`、`repo hide --repo <id>`），复数会提示建议。`plugin list` 在无头 `orcad` 上返回 `Plugin service is not available on this runtime` 属预期边界；`degradations` 中的 `browser_unavailable` 可在需要时通过 `extraEnv.ORCA_BROWSER_EXECUTABLE` 指向 Chromium 启用。
 
@@ -188,3 +198,28 @@ test "$BEFORE" = "$AFTER" && echo "PROVEN_ZERO_LIVE_MUTATION=OK"
 2. **重启生效**：通过 `POST /api/Plugins/<id>/Restart` 重拉（若当前会话正运行在 `paseo` 进程内，修改 `paseo.js`/`web-proxy.js` 时先确认是否允许短暂断连）。
 3. **字节级对齐校验**：在两个节点执行 `sha256sum` 核对关键文件（`agents-hub`、`remote-browser/lib/docker.js`、`orca/lib/web-proxy.js`、`cmdc-auth.js`）哈希一致，并统一核查 `/health` 与各插件 `/health`。
 4. **运行时按需安装**：如某节点暂不需要运行 Orca，只需同步 `plugins/orca/` 插件代码（保持未安装态零报错），避免静默拉取 ~291 MB 运行时包。
+5. **纯 Node 插件热更必须核对 `lib/`**：`scripts/hot-update-plugin.mjs` 目前不会同步 `lib/` 目录，热更后若行为未变，先比对 `/app/data/plugins/orca/lib/` 与 `/app/plugins/orca/lib/` 的 `sha256sum`，再决定是否手工覆盖并 `POST /api/Plugins/orca/Restart`。
+
+---
+
+## 6. 共性根因与机检门禁映射（ORCA-GATE）
+
+> 由 `scripts/verify-ui-and-agent-contracts.mjs` 的 `verifyOrcaPluginContract()`（第 `[10]` 节）机检，与 `tests/frontend/orca-plugin-contract.test.mjs` 的 `ORCA-05b` 形成「静态守卫 + 行为回归」双保险。
+
+| 门禁 | 共性根因（可复用于任何第三方 Web 客户端插件） | 机检判据 | 反例 / 误报边界 |
+| :--- | :--- | :--- | :--- |
+| **ORCA-GATE-01** | 上游 Web 客户端缺失 IPC 命名空间时，插件层必须提供同源 shim 止血，且 shim 走既有 RPC 通道而非改 bundle | `plugins/orca/lib/web-proxy.js` 保留 `prop === 'projects'` 注入、`projectsShim` 的 `project.list` / `projectHostSetup.list` / `project.update` 三个方法，以及 `Object.defineProperty(window, 'api'` 拦截 | 若上游已原生实现并删除 shim，门禁会失败 —— 属**预期提醒**，需同步更新本表与 RCA 后再放行 |
+| **ORCA-GATE-02** | 对第三方 Fallback Proxy 做防重入/幂等标记时，**禁止 truthy 判断**（Proxy 对未知属性恒返回 truthy） | 源码含 `api.__lwtProjectsPatched === true`，且不含 `api.__lwtProjectsPatched)` 这类 truthy 守卫 | 不限制 `prop === '__lwtProjectsPatched'` 这类字符串比较（get 钩子返回 `true`） |
+| **ORCA-GATE-03** | shim 必须在上游修复后自动退让，避免永久接管与升级冲突 | 源码含 `!('projects' in target)`（`in` 探测原生实现） | 用取值 truthy 判断（`target.projects`）会因 Fallback Proxy 恒真而永不退让，属典型退化 |
+| **ORCA-GATE-04** | 隔离 `HOME` 的插件必须自带 Git 身份兜底，否则依赖 `git commit` 的上游功能静默失败 | `plugins/orca/lib/orca.js` 含 `path.join(home, '.gitconfig')`、`fs.copyFileSync(sourceGitConfig, targetGitConfig)` 与默认 `user.name` 写入 | 只判 `existsSync` 不写默认身份、或写入失败抛错阻塞启动均不合格 |
+| **ORCA-GATE-05** | 经验沉淀与索引同步：排障结论必须落册并被指南 README 登记 | 本册含 `ORCA-GATE-01` 映射表，`docs/plugin-development-guide/README.md` 登记 `15-orca-plugin-research-build-and-lessons.md` | 仅写 RCA 不更新经验书/索引会导致下一会话重复踩坑 |
+
+### 6.1 验证命令与退出码
+
+```bash
+node --test tests/frontend/orca-plugin-contract.test.mjs   # 期望 exit 0（含 ORCA-05b 双样本）
+node scripts/verify-ui-and-agent-contracts.mjs             # 期望 exit 0，输出 [10] Orca 无头服务端插件契约 全 ok
+```
+
+- 失败判据：任一 `check()` 返回 false 即以 exit 1 打印 `FAIL <label> — <reason>`；门禁失败信息中已直接给出修复方向（守卫写法、退让写法、缺失文件路径）。
+- 未覆盖边界（待实施）：`pairedWeb` 下 `hostId` 分裂属上游逻辑，插件层未做 hostId 归一化；本轮仅以 shim 让 `orcad` 原生 `hostId: 'local'` 直通，上游统一后需重跑本门禁与实机 CDP 验收。

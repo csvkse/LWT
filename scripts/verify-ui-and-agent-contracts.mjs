@@ -683,6 +683,52 @@ function verifyOrcaPluginContract() {
     'plugins/orca/hooks/status.sh 缺少默认端口回退或 orcad 健康检查',
   );
 
+  // ---- ORCA-GATE-01..05: 上游 Web 客户端缺失 API 的同源 shim / 隔离 HOME 兜底 / 经验书索引 ----
+  check(
+    'ORCA-GATE-01: web-proxy.js 保留 window.api.projects 同源 shim（拦截赋值 + 走既有 RPC 通道）',
+    /prop === 'projects'/.test(webProxyJs)
+      && /var projectsShim = \{/.test(webProxyJs)
+      && webProxyJs.includes("callActive('project.list'")
+      && webProxyJs.includes("callActive('projectHostSetup.list'")
+      && webProxyJs.includes("callActive('project.update'")
+      && /Object\.defineProperty\(window, 'api', \{/.test(webProxyJs)
+      && /set: function \(val\) \{ _rawApi = wrapOrcaApi\(val\); \}/.test(webProxyJs),
+    '上游 Orca Web 客户端未实现 window.api.projects 时，Bot 关联项目会恒显示“此主机上没有项目”；plugins/orca/lib/web-proxy.js 必须保留 __lwt_shim.js 中的同源 projects shim（经 runtimeEnvironments.call 转发 project.list/projectHostSetup.list/project.update 并拦截 window.api 赋值）',
+  );
+  check(
+    'ORCA-GATE-02: shim 防重入标记使用严格布尔比较（Fallback Proxy 下任何未知属性都 truthy）',
+    webProxyJs.includes('api.__lwtProjectsPatched === true')
+      && !/api\.__lwtProjectsPatched\s*\)/.test(webProxyJs)
+      && !/api\.__lwtProjectsPatched\s*&&/.test(webProxyJs),
+    '上游递归 Fallback Proxy 对未知属性返回 truthy 对象，若用 truthy 判断 __lwtProjectsPatched 会误判“已打补丁”而跳过包装（症状与未修复一致）；必须写成 api.__lwtProjectsPatched === true',
+  );
+  check(
+    'ORCA-GATE-03: shim 用 in 探测上游原生 projects 并在其存在时自动退让',
+    /prop === 'projects' && !\('projects' in target\)/.test(webProxyJs),
+    'shim 必须用 !(\'projects\' in target) 判断原生实现（取值 truthy 判断在 Fallback Proxy 下永为真，上游修复后也不会退让）；否则升级 Orca 后仍会永久接管 window.api.projects',
+  );
+  check(
+    'ORCA-GATE-04: orca.js 为隔离 HOME 自动兜底 .gitconfig（复制操作员配置或写入默认身份）',
+    /path\.join\(home, '\.gitconfig'\)/.test(orcaJs)
+      && /fs\.copyFileSync\(sourceGitConfig, targetGitConfig\)/.test(orcaJs)
+      && /name = Orca User/.test(orcaJs)
+      && /email = orca@localhost/.test(orcaJs),
+    '隔离 HOME 下缺 .gitconfig 会让 git commit --allow-empty 因缺 user.name/user.email 失败（Orca Web UI “新建 Git 项目”卡住）；plugins/orca/lib/orca.js buildEnv() 必须保留 .gitconfig 兜底',
+  );
+  const orcaGuide = fs.readFileSync(
+    path.join(ROOT, 'docs', 'plugin-development-guide', '15-orca-plugin-research-build-and-lessons.md'),
+    'utf8',
+  );
+  const guideIndex = fs.readFileSync(path.join(ROOT, 'docs', 'plugin-development-guide', 'README.md'), 'utf8');
+  check(
+    'ORCA-GATE-05: 第 15 册经验书登记 ORCA-GATE 映射且指南 README 索引同步',
+    /ORCA-GATE-01/.test(orcaGuide)
+      && /ORCA-GATE-04/.test(orcaGuide)
+      && /__lwtProjectsPatched === true/.test(orcaGuide)
+      && /15-orca-plugin-research-build-and-lessons\.md/.test(guideIndex),
+    'docs/plugin-development-guide/15-orca-plugin-research-build-and-lessons.md 缺少 ORCA-GATE 共性根因映射，或指南 README 未登记该分册链接',
+  );
+
   const { spawnSync } = require('node:child_process');
   const orcaTest = spawnSync(process.execPath, ['--test', path.join(ROOT, 'tests', 'frontend', 'orca-plugin-contract.test.mjs')], {
     encoding: 'utf8', timeout: 20000,

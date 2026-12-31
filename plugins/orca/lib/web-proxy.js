@@ -115,6 +115,61 @@ function buildShimScript(servePort) {
     PatchedWS.CLOSED = NativeWS.CLOSED;
     window.WebSocket = PatchedWS;
   }
+  try {
+    var _rawApi;
+    function wrapOrcaApi(api) {
+      if (!api || typeof api !== 'object' || api.__lwtProjectsPatched === true) return api;
+      var callActive = function (method, params) {
+        if (!api.runtimeEnvironments || typeof api.runtimeEnvironments.list !== 'function' || typeof api.runtimeEnvironments.call !== 'function') {
+          return Promise.resolve(null);
+        }
+        return api.runtimeEnvironments.list().then(function (envs) {
+          var env = Array.isArray(envs) && envs[0];
+          if (!env || !env.id) return null;
+          return api.runtimeEnvironments.call({
+            selector: env.id,
+            method: method,
+            params: params
+          });
+        });
+      };
+      var projectsShim = {
+        list: function (params) {
+          return callActive('project.list', params).then(function (res) {
+            return (res && res.ok && res.result && Array.isArray(res.result.projects))
+              ? res.result.projects : [];
+          }).catch(function () { return []; });
+        },
+        listHostSetups: function () {
+          return callActive('projectHostSetup.list').then(function (res) {
+            return (res && res.ok && res.result && Array.isArray(res.result.setups))
+              ? res.result.setups : [];
+          }).catch(function () { return []; });
+        },
+        update: function (params) {
+          return callActive('project.update', params).then(function (res) {
+            return res && res.ok ? res.result : null;
+          });
+        }
+      };
+      return new Proxy(api, {
+        get: function (target, prop, receiver) {
+          if (prop === '__lwtProjectsPatched') return true;
+          if (prop === 'projects' && !('projects' in target)) return projectsShim;
+          return Reflect.get(target, prop, receiver);
+        }
+      });
+    }
+    if (window.api) {
+      _rawApi = wrapOrcaApi(window.api);
+    }
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      enumerable: true,
+      get: function () { return _rawApi; },
+      set: function (val) { _rawApi = wrapOrcaApi(val); }
+    });
+  } catch (err) { /* ignore */ }
 })();
 `;
 }
