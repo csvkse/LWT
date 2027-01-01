@@ -555,6 +555,7 @@ func (s *SignalService) fetchSingleSource(ctx context.Context, src model.SourceC
 
 	fetched = len(res.Items)
 	var toPersist []*model.SignalItem
+	changed := make(map[string]*model.SignalItem)
 	for _, it := range res.Items {
 		if len(toPersist) >= MaxItemsPerRun {
 			break
@@ -573,6 +574,9 @@ func (s *SignalService) fetchSingleSource(ctx context.Context, src model.SourceC
 			l2++
 		case "L2_revision":
 			l2++
+			if src.NotifyRevisions && !it.ContentDegraded && !it.BodyTruncated {
+				changed[it.ItemID] = it
+			}
 		case "L3_near":
 			l3++
 		}
@@ -592,6 +596,11 @@ func (s *SignalService) fetchSingleSource(ctx context.Context, src model.SourceC
 	}
 	if err := s.store.UpsertItemsAndCheckpoint(ctx, toPersist, res.NextCheckpoint); err != nil {
 		return fetched, len(toPersist), l1, l2, l3, err
+	}
+	// Only notify after the checkpoint and the revised item are durable.
+	for _, it := range changed {
+		key := fmt.Sprintf("signal-watch:revision:%s:%s:%d", src.ID, it.ItemID, it.Dedup.Revision)
+		s.notifier.SendAlert(ctx, key, "info", "风向监控 · 条目内容变化", src.Name+" · "+it.Title+"（请核对官方原文）")
 	}
 	return fetched, len(toPersist), l1, l2, l3, nil
 }

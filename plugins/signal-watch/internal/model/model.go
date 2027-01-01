@@ -116,6 +116,7 @@ type NetworkConfig struct {
 }
 
 type SourceConfig struct {
+	NotifyRevisions bool `json:"notifyRevisions,omitempty"`
 	ID           string           `json:"id"`
 	Name         string           `json:"name"`
 	Enabled      bool             `json:"enabled"`

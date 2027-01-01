@@ -438,6 +438,28 @@ document.getElementById('trend-window').addEventListener('change', loadTrends);
 document.getElementById('btn-refresh-sources').addEventListener('click', loadSources);
 document.getElementById('btn-search-items').addEventListener('click', searchItems);
 
+const officialTemplates = {
+  cn: ['government_cn', 'http_api', { url: 'https://www.gov.cn/zhengce/zuixin/ZUIXINZHENGCE.json', method: 'GET', itemsPath: '$', maxItemsPerRun: 50,
+    mapping: { external_uid: '$.URL', canonical_url: '$.URL', title: '$.TITLE', published_at: '$.DOCRELPUBTIME' } }],
+  us: ['government_us', 'http_api', { url: 'https://www.federalregister.gov/api/v1/documents.json', method: 'GET',
+    query: { order: 'newest', per_page: '50' }, itemsPath: '$.results',
+    mapping: { external_uid: '$.document_number', title: '$.title', canonical_url: '$.html_url', published_at: '$.publication_date', summary: '$.abstract' } }],
+  uk: ['government_uk', 'web_rss', { feedUrl: 'https://www.gov.uk/search/policy-papers-and-consultations.atom' }],
+  arxiv: ['academic_arxiv', 'paper_arxiv', { categories: ['cs.SE'], maxResults: 30, trackRevisions: true }],
+};
+
+document.getElementById('official-template').addEventListener('change', (event) => {
+  const select = event.target;
+  if (!select.value) return;
+  const [family, adapter, config] = officialTemplates[select.value];
+  const fields = select.form.elements;
+  const values = { id: 'official-' + select.value, name: select.selectedOptions[0].textContent,
+    category: select.value === 'arxiv' ? 'paper' : 'policy', sourceFamily: family,
+    adapterType: adapter, contentMode: 'metadata_only', schedule: '6h', configJson: JSON.stringify(config, null, 2) };
+  for (const [key, value] of Object.entries(values)) fields.namedItem(key).value = value;
+  fields.namedItem('enabled').checked = false;
+});
+
 document.getElementById('btn-toggle-source-form').addEventListener('click', () => {
   document.getElementById('source-form').classList.toggle('hidden');
 });
@@ -472,6 +494,7 @@ document.getElementById('source-form').addEventListener('submit', async (ev) => 
     adapterType: String(fd.get('adapterType')),
     contentMode: String(fd.get('contentMode')),
     schedule: String(fd.get('schedule')).trim(),
+    notifyRevisions: fd.get('notifyRevisions') === 'on',
     enabled: fd.get('enabled') === 'on',
     network: { proxyMode: String(fd.get('proxyMode')) },
     config: cfgObj,
@@ -479,7 +502,7 @@ document.getElementById('source-form').addEventListener('submit', async (ev) => 
   try {
     await apiWrite('sources', 'POST', payload);
     showToast(`信源 ${payload.name} 已保存`, 'ok');
-    ev.currentTarget.classList.add('hidden');
+    document.getElementById('source-form').classList.add('hidden');
     await loadSources();
     await loadStats();
   } catch (err) {
@@ -599,6 +622,12 @@ document.addEventListener('click', async (ev) => {
       const it = res.item || {};
       document.getElementById('detail-title').textContent = it.title || id;
       document.getElementById('detail-meta').textContent = `${it.source_id || ''} · ${it.domain || ''} · ${it.published_at || ''} · ${it.canonical_url || ''}`;
+      const lookup = document.createElement('a');
+      lookup.textContent = '在资源中心查找原文';
+      lookup.href = '/plugins/resource-hub/?signalItemId=' + encodeURIComponent(id);
+      lookup.target = '_blank';
+      lookup.rel = 'noopener noreferrer';
+      document.getElementById('detail-meta').append(' · ', lookup);
       document.getElementById('detail-body').textContent = res.body || it.summary || '(无外置正文)';
       const members = res.clusterMembers || [];
       document.getElementById('detail-cluster').innerHTML = members.length > 1

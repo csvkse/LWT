@@ -68,6 +68,15 @@
         </div>
 
         <form id="source-form" class="form-panel hidden">
+          <label>官方来源模板（选取后填入草稿，默认关闭，请实测后启用）
+            <select id="official-template" class="input-ctrl">
+              <option value="">手动配置</option>
+              <option value="cn">中国政府网 · 最新政策</option>
+              <option value="us">美国联邦公报</option>
+              <option value="uk">英国政府 · 最新发布</option>
+              <option value="arxiv">arXiv · 软件工程</option>
+            </select>
+          </label>
           <div class="form-grid">
             <label>信源 ID <input name="id" class="input-ctrl" required placeholder="src-anthropic-news" /></label>
             <label>名称 <input name="name" class="input-ctrl" required placeholder="Anthropic News" /></label>
@@ -103,6 +112,7 @@
           </label>
           <div class="controls-row">
             <label class="inline-check"><input type="checkbox" name="enabled" checked /> 启用采集</label>
+            <label class="inline-check"><input type="checkbox" name="notifyRevisions" /> 条目内容变化时提醒</label>
             <button type="submit" class="btn btn-primary">保存信源</button>
             <button type="button" id="btn-cancel-source" class="btn btn-secondary">取消</button>
           </div>
