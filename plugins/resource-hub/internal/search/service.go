@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +34,8 @@ type sessionRuntime struct {
 }
 
 type Service struct {
+	global   chan struct{}
+	hosts    map[string]chan struct{}
 	registry *provider.Registry
 	store    *storage.Store
 	rc       provider.RuntimeContext
@@ -42,7 +47,7 @@ type Service struct {
 }
 
 func NewService(registry *provider.Registry, store *storage.Store, rc provider.RuntimeContext) *Service {
-	return &Service{
+	return &Service{global: make(chan struct{}, 8), hosts: map[string]chan struct{}{},
 		registry: registry,
 		store:    store,
 		rc:       rc,
@@ -59,7 +64,8 @@ func newID(prefix string) string {
 }
 
 // StartSearch launches an async federated search across selected enabled providers.
-func (s *Service) StartSearch(parentCtx context.Context, q domain.SearchQuery) (domain.SearchSession, error) {
+func (s *Service) StartSearch(_ context.Context, q domain.SearchQuery) (domain.SearchSession, error) {
+	generation := s.registry.Generation()
 	targets := s.selectProviders(q)
 	if len(targets) == 0 {
 		return domain.SearchSession{}, domain.ErrBadRequest("NO_MATCHING_PROVIDERS", "没有匹配当前筛选条件的已启用来源")
@@ -76,12 +82,6 @@ func (s *Service) StartSearch(parentCtx context.Context, q domain.SearchQuery) (
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	if parentCtx != nil {
-		go func() {
-			<-parentCtx.Done()
-			// Parent HTTP request finishing does not cancel the async search session.
-		}()
-	}
 
 	sid := newID("srch")
 	sess := domain.SearchSession{
@@ -106,6 +106,14 @@ func (s *Service) StartSearch(parentCtx context.Context, q domain.SearchQuery) (
 		cancel:  cancel,
 	}
 	s.mu.Lock()
+	for id, old := range s.sessions {
+		old.mu.RLock()
+		expired := old.session.CompletedAt != nil && time.Since(*old.session.CompletedAt) > 30*time.Minute
+		old.mu.RUnlock()
+		if expired {
+			delete(s.sessions, id)
+		}
+	}
 	s.sessions[sid] = rt
 	s.mu.Unlock()
 
@@ -114,12 +122,13 @@ func (s *Service) StartSearch(parentCtx context.Context, q domain.SearchQuery) (
 		wg.Add(1)
 		go func(prov provider.Provider) {
 			defer wg.Done()
-			s.runSingleProvider(ctx, rt, prov, q)
+			s.runSingleProvider(ctx, rt, prov, q, generation)
 		}(p)
 	}
 
 	go func() {
 		wg.Wait()
+		defer cancel()
 		now := time.Now().UTC()
 		rt.mu.Lock()
 		if rt.session.Status == "running" {
@@ -132,12 +141,15 @@ func (s *Service) StartSearch(parentCtx context.Context, q domain.SearchQuery) (
 	return s.snapshot(rt), nil
 }
 
-func (s *Service) runSingleProvider(ctx context.Context, rt *sessionRuntime, prov provider.Provider, q domain.SearchQuery) {
+func (s *Service) runSingleProvider(ctx context.Context, rt *sessionRuntime, prov provider.Provider, q domain.SearchQuery, generation uint64) {
 	info := prov.Info()
 	limits := info.Limits.WithDefaults()
 	start := time.Now()
 
-	cacheKey := info.ID + "|" + q.Keyword + "|" + q.Type + "|" + q.Format + "|" + q.Language + "|" + q.Cursor
+	cacheQuery := q
+	cacheQuery.SourceIDs = nil
+	queryJSON, _ := json.Marshal(cacheQuery)
+	cacheKey := fmt.Sprintf("%d:%s:%s", generation, info.ID, queryJSON)
 	if cached, ok := s.getCache(cacheKey); ok {
 		s.updateSourceStatus(rt, info.ID, func(st *domain.SourceSearchStatus) {
 			st.Items = cached.Items
@@ -164,10 +176,19 @@ func (s *Service) runSingleProvider(ctx context.Context, rt *sessionRuntime, pro
 		return
 	}
 
+	release, err := s.acquire(ctx, info.ID)
+	if err != nil {
+		s.updateSourceStatus(rt, info.ID, func(st *domain.SourceSearchStatus) { st.Status = "cancelled" })
+		return
+	}
+	defer release()
 	pCtx, cancel := context.WithTimeout(ctx, time.Duration(limits.TimeoutSec)*time.Second)
 	defer cancel()
 
 	page, err := prov.Search(pCtx, q, q.Cursor)
+	if err == nil && s.store != nil && info.Builtin && (info.ID == "gov-cn" || info.ID == "federal-register" || info.ID == "govuk") {
+		err = s.store.RecordCatalog(page.Items)
+	}
 	elapsed := time.Since(start).Milliseconds()
 
 	if err != nil {
@@ -195,6 +216,16 @@ func (s *Service) runSingleProvider(ctx context.Context, rt *sessionRuntime, pro
 		return
 	}
 
+	if len(q.Filters) > 0 {
+		filtered := make([]domain.Resource, 0, len(page.Items))
+		for _, item := range page.Items {
+			if matches(item, q) {
+				filtered = append(filtered, item)
+			}
+		}
+		page.Items = filtered
+		page.Total = len(filtered)
+	}
 	if page.Items == nil {
 		page.Items = []domain.Resource{}
 	}
@@ -300,6 +331,19 @@ func (s *Service) setCache(key string, page domain.SearchPage, ttl time.Duration
 		return
 	}
 	s.mu.Lock()
+	if len(s.cache) >= 512 {
+		for k, v := range s.cache {
+			if time.Now().After(v.expiresAt) {
+				delete(s.cache, k)
+			}
+		}
+		if len(s.cache) >= 512 {
+			for k := range s.cache {
+				delete(s.cache, k)
+				break
+			}
+		}
+	}
 	s.cache[key] = cacheEntry{
 		page:      page,
 		expiresAt: time.Now().Add(ttl),
@@ -347,6 +391,9 @@ func (s *Service) Detail(ctx context.Context, resourceID string) (domain.Resourc
 	if !ok {
 		return domain.Resource{}, domain.ErrNotFound("SOURCE_NOT_FOUND", "所属来源不存在")
 	}
+	if !prov.Info().Enabled {
+		return domain.Resource{}, domain.ErrForbidden("DISABLED", "来源已禁用")
+	}
 	return prov.Detail(ctx, externalID)
 }
 
@@ -359,6 +406,9 @@ func (s *Service) Preview(ctx context.Context, resourceID, formatID string) (dom
 	prov, ok := s.registry.Get(sourceID)
 	if !ok {
 		return domain.PreviewResult{}, domain.ErrNotFound("SOURCE_NOT_FOUND", "所属来源不存在")
+	}
+	if !prov.Info().Enabled || !slices.Contains(prov.Info().Capabilities, domain.CapPreview) {
+		return domain.PreviewResult{}, domain.ErrForbidden("PREVIEW_FORBIDDEN", "来源未启用或不支持预览")
 	}
 	res, err := prov.Detail(ctx, externalID)
 	if err != nil {

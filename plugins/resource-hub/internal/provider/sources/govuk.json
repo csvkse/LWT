@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "govuk",
+  "name": "GOV.UK · 英国政府公开目录",
+  "adapter": "rest-json",
+  "enabled": false,
+  "builtin": true,
+  "resourceTypes": [
+    "policy"
+  ],
+  "allowedHosts": [
+    "www.gov.uk"
+  ],
+  "baseUrl": "https://www.gov.uk",
+  "path": "/api/search.json",
+  "rightsStatus": "unknown",
+  "capabilities": [
+    "search",
+    "jump"
+  ],
+  "query": {
+    "q": "{{keyword}}",
+    "count": "20",
+    "fields": "title,link,public_timestamp,format"
+  },
+  "mapping": {
+    "externalId": "$.link",
+    "title": "$.title",
+    "metadata.published": "$.public_timestamp",
+    "metadata.kind": "$.format"
+  },
+  "options": {
+    "detailUrlTemplate": "https://www.gov.uk{{externalId}}"
+  }
+}

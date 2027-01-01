@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "arxiv",
+  "name": "arXiv · 论文关键词或版本号",
+  "adapter": "arxiv",
+  "enabled": false,
+  "builtin": true,
+  "resourceTypes": [
+    "paper"
+  ],
+  "allowedHosts": [
+    "export.arxiv.org",
+    "arxiv.org"
+  ],
+  "baseUrl": "https://export.arxiv.org",
+  "path": "",
+  "rightsStatus": "open-access",
+  "capabilities": [
+    "search",
+    "jump",
+    "download"
+  ],
+  "license": "请查阅原文授权条款",
+  "limits": {
+    "timeoutSec": 20,
+    "rps": 1,
+    "maxResponseBytes": 8388608
+  }
+}

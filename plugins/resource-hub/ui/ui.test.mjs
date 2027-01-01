@@ -276,3 +276,37 @@ test('same-origin disk-explorer locate & notify-center explicit send', async () 
     /宿主会话已失效 \(401\)/,
   );
 });
+
+import { signalQuery, formatMetadata } from './catalog.js';
+
+test('wind signals preserve version and never forward an arbitrary URL', () => {
+  assert.deepEqual(signalQuery({ canonical_url: 'http://arxiv.org/abs/1706.03762v1' }),
+    { source: 'arxiv', type: 'paper', keyword: '1706.03762v1' });
+  assert.deepEqual(signalQuery({ canonical_url: 'https://arxiv.org.example.org/abs/1706.03762v1', title: 'T' }), { keyword: 'T' });
+  assert.equal(signalQuery({ canonical_url: 'https://www.rfc-editor.org/rfc/rfc9110.txt' }).keyword, 'RFC 9110');
+  assert.equal(formatMetadata({ type: 'chip', metadata: { model: 'X' } },
+    [{ id: 'chip', fields: [{ key: 'model', label: '型号' }] }]), '型号：X');
+});
+
+import { buildCatalogDraft } from './catalog.js';
+
+test('catalog builder requires mapped fields and creates disabled metadata-only sources', () => {
+  const type = { id: 'chip', fields: [{ key: 'model', required: true }] };
+  const values = { id: 'catalog', name: 'test', endpoint: 'https://example.org/items',
+    itemsPath: '$', externalId: '$.id', title: '$.name', parameter: 'q' };
+  assert.throws(() => buildCatalogDraft(values, type));
+  values['metadata.model'] = '$.partNumber';
+  const draft = buildCatalogDraft(values, type);
+  assert.equal(draft.enabled, false);
+  assert.deepEqual(draft.capabilities, ['search', 'jump']);
+  assert.equal(draft.mapping['metadata.model'], '$.partNumber');
+  assert.equal(draft.query.q, '{{keyword}}');
+  assert.throws(() => buildCatalogDraft({ ...values, endpoint: 'https://user:pass@example.org' }, type));
+});
+
+test('policy handoff accepts official document identifiers only', () => {
+  const canonical_url = 'https://www.gov.cn/zhengce/content/202612/content_7090197.htm';
+  assert.equal(signalQuery({ canonical_url }).source, 'gov-cn');
+  assert.equal(signalQuery({ canonical_url: canonical_url + '?x=private', title: '备用标题' }).keyword, '备用标题');
+  assert.equal(signalQuery({ canonical_url: 'https://www.federalregister.gov/documents/2026/12/31/2026-26659/notice' }).keyword, '2026-26659');
+});

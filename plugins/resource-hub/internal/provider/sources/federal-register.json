@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "federal-register",
+  "name": "美国联邦公报",
+  "adapter": "rest-json",
+  "enabled": false,
+  "builtin": true,
+  "resourceTypes": [
+    "policy"
+  ],
+  "allowedHosts": [
+    "www.federalregister.gov",
+    "www.govinfo.gov"
+  ],
+  "baseUrl": "https://www.federalregister.gov",
+  "path": "/api/v1/documents.json",
+  "rightsStatus": "open-access",
+  "capabilities": [
+    "search",
+    "jump",
+    "download"
+  ],
+  "query": {
+    "conditions[term]": "{{keyword}}",
+    "page": "{{page}}"
+  },
+  "mapping": {
+    "externalId": "$.document_number",
+    "title": "$.title",
+    "detailUrl": "$.html_url",
+    "metadata.published": "$.publication_date",
+    "metadata.kind": "$.type",
+    "pdfUrl": "$.pdf_url"
+  },
+  "license": "GovInfo 公开公报，使用时核对原文声明"
+}

@@ -11,7 +11,7 @@ import (
 	"linuxwebtool.local/resource-hub/internal/domain"
 )
 
-const LatestSchemaVersion = 3
+const LatestSchemaVersion = 5
 
 // MigrationRecord records an applied schema migration.
 type MigrationRecord struct {
@@ -142,6 +142,17 @@ var sqlMigrations = []sqlMigration{
 			return err
 		},
 	},
+	{version: 4, name: "resource_type_definitions", up: func(tx *sql.Tx) error {
+		_, err := tx.Exec("CREATE TABLE IF NOT EXISTS resource_types (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+		return err
+	}},
+	{version: 5, name: "catalog_revisions", up: func(tx *sql.Tx) error {
+		if _, err := tx.Exec("CREATE TABLE catalog_revisions (resource_id TEXT NOT NULL,digest TEXT NOT NULL, observed_at TEXT NOT NULL,payload TEXT NOT NULL)"); err != nil {
+			return err
+		}
+		_, err := tx.Exec("CREATE INDEX catalog_revisions_resource ON catalog_revisions(resource_id)")
+		return err
+	}},
 }
 
 func normalizeSettings(cfg *domain.AppSettings) {

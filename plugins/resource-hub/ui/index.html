@@ -7,13 +7,19 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
+  <dialog id="revision-dialog">
+    <h3>最近 20 次目录变更</h3>
+    <p>时间为本机观测时间。法律效力及正文修订请核对官方原文。</p>
+    <div id="revision-list"></div>
+    <form method="dialog"><button class="rh-btn">关闭</button></form>
+  </dialog>
   <div id="app" class="rh-shell">
     <header class="rh-header">
       <div class="rh-brand">
         <span class="rh-logo" aria-hidden="true">📚</span>
         <div>
           <h1>LWT 资源中心</h1>
-          <p class="rh-subtitle">公开与已授权古籍、电子书、诗词及本地库统一检索与下载</p>
+          <p class="rh-subtitle">书籍、标准、论文、政策公告与授权资料</p>
         </div>
       </div>
       <nav class="rh-tabs" role="tablist" aria-label="功能分区">
@@ -38,7 +44,7 @@
           <select id="filter-type" aria-label="资源类型">
             <option value="">全部类型</option>
           </select>
-          <input id="search-keyword" type="search" placeholder="输入书名、作者或诗句，如：黄帝内经、李白、Pride" autocomplete="off">
+          <input id="search-keyword" type="search" placeholder="书名、关键词、RFC 9110 或 arXiv 版本号" autocomplete="off">
           <select id="filter-format" aria-label="格式筛选">
             <option value="">全部格式</option>
             <option value="txt">优先 TXT</option>
@@ -55,6 +61,22 @@
           <button id="btn-cancel-search" type="button" class="rh-btn hidden">取消</button>
         </form>
 
+        <div id="type-filters" class="rh-toolbar"></div>
+        <details class="rh-directory">
+          <summary>官方目录（外部检索，按官网授权获取）</summary>
+          <div class="rh-chip-row">
+            <a href="https://std.samr.gov.cn/" target="_blank" rel="noopener noreferrer">国家、行业及地方标准</a>
+            <a href="https://openstd.samr.gov.cn/" target="_blank" rel="noopener noreferrer">国家标准全文</a>
+            <a href="https://flk.npc.gov.cn/" target="_blank" rel="noopener noreferrer">国家法律法规数据库</a>
+            <a href="https://www.gov.cn/zhengce/zhengcewenjianku/" target="_blank" rel="noopener noreferrer">国务院政策文件库</a>
+            <a href="https://eur-lex.europa.eu/" target="_blank" rel="noopener noreferrer">欧盟法律</a>
+            <a href="https://www.legislation.gov.uk/" target="_blank" rel="noopener noreferrer">英国法律</a>
+            <a href="https://laws.e-gov.go.jp/" target="_blank" rel="noopener noreferrer">日本法令</a>
+            <a href="https://www.w3.org/TR/" target="_blank" rel="noopener noreferrer">W3C 前端标准</a>
+            <a href="https://google.aip.dev/" target="_blank" rel="noopener noreferrer">API 设计指南</a>
+            <a href="https://learn.microsoft.com/azure/architecture/" target="_blank" rel="noopener noreferrer">软件架构中心</a>
+          </div>
+        </details>
         <div id="source-filter-bar" class="rh-chip-row" aria-label="来源筛选与实时状态"></div>
 
         <div class="rh-toolbar">
@@ -137,6 +159,30 @@
         </div>
         <div id="providers-list" class="rh-scroll-list"></div>
         <div class="rh-subpanel">
+          <details>
+            <summary>注册自定义资源类型</summary>
+            <p class="rh-muted">类型发布后不可覆盖。来源 resourceTypes 使用此 ID，字段映射示例为 "metadata.model": "$.partNumber"。</p>
+            <textarea id="type-definition" aria-label="类型定义 JSON" rows="5">{"id":"electronics.datasheet","name":"芯片手册","extends":"document","fields":[{"key":"model","label":"型号","type":"string","required":true,"filter":true}]}</textarea>
+            <button type="button" id="register-type" class="rh-btn">校验并注册</button>
+          </details>
+          <details>
+            <summary>创建 REST 目录模板</summary>
+            <form id="catalog-builder">
+              <div class="rh-form-grid">
+                <label>来源 ID<input name="id" required pattern="[a-z0-9][a-z0-9_\-]{1,47}" placeholder="chip-catalog"></label>
+                <label>名称<input name="name" required></label>
+                <label>资源类型<select id="catalog-type" required></select></label>
+                <label>接口地址<input type="url" name="endpoint" required placeholder="https://catalog.example.org/documents"></label>
+                <label>关键词参数（留空时本地筛选标题）<input name="parameter" placeholder="q"></label>
+                <label>结果数组<input name="itemsPath" required value="$.results"></label>
+                <label>编号<input name="externalId" required value="$.id"></label>
+                <label>标题<input name="title" required value="$.title"></label>
+                <label>同站详情地址<input name="detailUrl" placeholder="$.url"></label>
+              </div>
+              <div id="catalog-fields" class="rh-form-grid"></div>
+              <button type="submit" class="rh-btn">生成仅检索草稿</button>
+            </form>
+          </details>
           <h3>导入 / 更新声明式 JSON 来源</h3>
           <textarea id="provider-import-json" rows="7" placeholder='{"schemaVersion":1,"id":"my-source","name":"自定义来源","adapter":"rest-json","enabled":true,"resourceTypes":["ebook"],"capabilities":["search","download"],"allowedHosts":["example.com"],"baseUrl":"https://example.com","path":"/api/books"}'></textarea>
           <div class="rh-toolbar">

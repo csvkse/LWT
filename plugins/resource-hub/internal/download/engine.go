@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,6 +146,9 @@ func (e *Engine) signal() {
 	}
 }
 
+func downloadAllowed(info domain.ProviderInfo) bool {
+	return info.Enabled && slices.Contains(info.Capabilities, domain.CapDownload) && slices.Contains([]domain.RightsStatus{domain.RightsLicensed, domain.RightsOpenAccess, domain.RightsPublicDomain}, info.RightsStatus)
+}
 func (e *Engine) Enqueue(ctx context.Context, req EnqueueRequest) (*domain.DownloadTask, bool, error) {
 	sourceID, externalID, ok := provider.ParseResourceID(req.ResourceID)
 	if !ok {
@@ -153,6 +157,9 @@ func (e *Engine) Enqueue(ctx context.Context, req EnqueueRequest) (*domain.Downl
 	prov, ok := e.registry.Get(sourceID)
 	if !ok {
 		return nil, false, domain.ErrNotFound("SOURCE_NOT_FOUND", "所属来源不存在")
+	}
+	if !downloadAllowed(prov.Info()) {
+		return nil, false, domain.ErrForbidden("DOWNLOAD_FORBIDDEN", "来源未启用或无下载授权")
 	}
 	res, err := prov.Detail(ctx, externalID)
 	if err != nil {
@@ -171,6 +178,13 @@ func (e *Engine) Enqueue(ctx context.Context, req EnqueueRequest) (*domain.Downl
 		fmtID = res.Formats[0].FormatID
 	}
 
+	if res.RightsStatus == domain.RightsUnknown || !slices.ContainsFunc(res.Formats, func(f domain.Format) bool { return f.FormatID == fmtID && f.Downloadable }) {
+		return nil, false, domain.ErrForbidden("FORMAT_FORBIDDEN", "所选格式不可下载")
+	}
+	if fmtID == "pdf" {
+		opts.KeepOriginal = true
+		opts.ExportUTF8 = false
+	}
 	task := &domain.DownloadTask{
 		ID:             newTaskID("dl"),
 		IdempotencyKey: strings.TrimSpace(req.IdempotencyKey),
@@ -376,6 +390,10 @@ func (e *Engine) executeTask(ctx context.Context, task *domain.DownloadTask) {
 		return
 	}
 
+	if !downloadAllowed(prov.Info()) {
+		e.failTask(task, "DOWNLOAD_FORBIDDEN", "来源已停用或下载授权已撤销", false)
+		return
+	}
 	// Step 1: Server-side Resolve -> DownloadPlan.
 	plan, err := prov.Resolve(ctx, task.ExternalID, task.FormatID)
 	if err != nil {
@@ -529,6 +547,20 @@ func (e *Engine) executeTask(ctx context.Context, task *domain.DownloadTask) {
 		return
 	}
 
+	if plan.MIME == "application/pdf" {
+		f, openErr := os.Open(partPath)
+		if openErr != nil {
+			e.failTask(task, "PDF_READ_FAILED", "无法读取 PDF", true)
+			return
+		}
+		var sig [5]byte
+		_, readErr := io.ReadFull(f, sig[:])
+		f.Close()
+		if readErr != nil || string(sig[:]) != "%PDF-" {
+			e.failTask(task, "INVALID_PDF", "文件头不符合 PDF 格式", false)
+			return
+		}
+	}
 	shaHex, verifiedSize, err := hashFile(partPath)
 	if err != nil {
 		e.failTask(task, "VERIFY_FAILED", err.Error(), false)

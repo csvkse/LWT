@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,19 +42,22 @@ func NewRestJSONProvider(cfg domain.SourceConfig, rc RuntimeContext) (Provider, 
 }
 
 func (p *RestJSONProvider) Info() domain.ProviderInfo {
+	return sourceInfo(p.cfg)
+}
+func sourceInfo(cfg domain.SourceConfig) domain.ProviderInfo {
 	return domain.ProviderInfo{
-		ID:            p.cfg.ID,
-		Name:          p.cfg.Name,
-		Description:   p.cfg.Description,
-		Adapter:       p.cfg.Adapter,
-		Enabled:       p.cfg.Enabled,
-		Builtin:       p.cfg.Builtin,
-		ResourceTypes: p.cfg.ResourceTypes,
-		Capabilities:  p.cfg.Capabilities,
-		RightsStatus:  p.cfg.RightsStatus,
-		License:       p.cfg.License,
-		Limits:        p.cfg.Limits.WithDefaults(),
-		AllowedHosts:  p.cfg.AllowedHosts,
+		ID:            cfg.ID,
+		Name:          cfg.Name,
+		Description:   cfg.Description,
+		Adapter:       cfg.Adapter,
+		Enabled:       cfg.Enabled,
+		Builtin:       cfg.Builtin,
+		ResourceTypes: cfg.ResourceTypes,
+		Capabilities:  cfg.Capabilities,
+		RightsStatus:  cfg.RightsStatus,
+		License:       cfg.License,
+		Limits:        cfg.Limits.WithDefaults(),
+		AllowedHosts:  cfg.AllowedHosts,
 	}
 }
 
@@ -93,9 +97,12 @@ func (p *RestJSONProvider) Search(ctx context.Context, query domain.SearchQuery,
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == 429 {
+		return domain.SearchPage{}, domain.NewError("REST_RATE_LIMIT", 429, true, "目录请求限流，请稍后重试", nil)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return domain.SearchPage{}, domain.ErrUpstream("REST_HTTP_ERROR",
-			fmt.Sprintf("远端接口返回 HTTP %d", resp.StatusCode), resp.StatusCode >= 500 || resp.StatusCode == 429, nil)
+			fmt.Sprintf("远端接口返回 HTTP %d", resp.StatusCode), resp.StatusCode >= 500, nil)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limits.MaxResponseBytes+1))
@@ -116,12 +123,9 @@ func (p *RestJSONProvider) Search(ctx context.Context, query domain.SearchQuery,
 		itemsPath = "$.results[*]"
 	}
 	rawItems, ok := EvalJSONPath(doc, itemsPath)
-	if !ok {
-		return domain.SearchPage{Items: []domain.Resource{}}, nil
-	}
-	arr, ok := rawItems.([]any)
-	if !ok {
-		return domain.SearchPage{Items: []domain.Resource{}}, nil
+	arr, isList := rawItems.([]any)
+	if !ok || !isList {
+		return domain.SearchPage{}, domain.ErrUpstream("INVALID_RESULTS_PATH", "未识别结果数组，请检查 itemsPath 和上游结构", false, nil)
 	}
 
 	resType := "ebook"
@@ -130,10 +134,19 @@ func (p *RestJSONProvider) Search(ctx context.Context, query domain.SearchQuery,
 	}
 
 	results := make([]domain.Resource, 0, len(arr))
-	p.mu.Lock()
-	for _, entry := range arr {
+	pending := make(map[string]restCachedItem)
+	for i, entry := range arr {
 		item, urls, valid := p.mapItem(entry, resType)
 		if !valid {
+			continue
+		}
+		if err := validateFields(p.rc.fields, item, i+1); err != nil {
+			return domain.SearchPage{}, err
+		}
+		if p.cfg.Options["localFilter"] == "title" && query.Keyword != "" && !strings.Contains(strings.ToLower(item.Title+" "+item.ExternalID), strings.ToLower(query.Keyword)) {
+			continue
+		}
+		if p.cfg.Options["article"] == "gov-cn" && query.Type == "law" && !legalTitle.MatchString(item.Title) {
 			continue
 		}
 		if query.Language != "" && item.Language != "" && !strings.EqualFold(item.Language, query.Language) {
@@ -142,14 +155,22 @@ func (p *RestJSONProvider) Search(ctx context.Context, query domain.SearchQuery,
 		if query.Format != "" && !resourceHasFormat(item, query.Format) {
 			continue
 		}
-		p.cache[item.ExternalID] = restCachedItem{Resource: item, FormatURLs: urls}
+		pending[item.ExternalID] = restCachedItem{Resource: item, FormatURLs: urls}
 		results = append(results, item)
+	}
+	p.mu.Lock()
+	for id, v := range pending {
+		p.cache[id] = v
 	}
 	p.mu.Unlock()
 
 	nextCursor := ""
 	if m, ok := doc.(map[string]any); ok {
-		if nxt, exists := m["next"]; exists && nxt != nil && jsonString(nxt) != "" {
+		nxt := m["next"]
+		if nxt == nil {
+			nxt = m["next_page_url"]
+		}
+		if nxt != nil && jsonString(nxt) != "" {
 			if pNum, err := strconv.Atoi(page); err == nil {
 				nextCursor = strconv.Itoa(pNum + 1)
 			}
@@ -212,16 +233,50 @@ func (p *RestJSONProvider) mapItem(entry any, defaultType string) (domain.Resour
 	}
 
 	formats, urls := p.extractFormats(entry, formatsPath)
+	if path := p.cfg.Mapping["pdfUrl"]; path != "" {
+		if v, ok := EvalJSONPath(entry, path); ok {
+			if _, err := security.ValidateURL(jsonString(v), security.NetworkPolicy{AllowedHosts: p.cfg.AllowedHosts}); err == nil {
+				formats = []domain.Format{{FormatID: "pdf", MIME: "application/pdf", Label: "PDF", Downloadable: true}}
+				urls = map[string]string{"pdf": jsonString(v)}
+			}
+		}
+	}
+	if len(p.cfg.Capabilities) > 0 && !slices.Contains(p.cfg.Capabilities, domain.CapDownload) || p.cfg.RightsStatus == domain.RightsUnknown {
+		formats = nil
+		urls = nil
+	}
 	detailURL := ""
+	if path := p.cfg.Mapping["detailUrl"]; path != "" {
+		if v, ok := EvalJSONPath(entry, path); ok {
+			if _, err := security.ValidateURL(jsonString(v), security.NetworkPolicy{AllowedHosts: p.cfg.AllowedHosts}); err == nil {
+				detailURL = jsonString(v)
+			}
+		}
+	}
+	metadata := map[string]string{}
+	for k, path := range p.cfg.Mapping {
+		if field, ok := strings.CutPrefix(k, "metadata."); ok && field != "" {
+			if v, ok := EvalJSONPath(entry, path); ok {
+				metadata[field] = jsonString(v)
+			}
+		}
+	}
 	if tmpl := p.cfg.Options["detailUrlTemplate"]; tmpl != "" {
-		detailURL = strings.ReplaceAll(tmpl, "{{externalId}}", extID)
+		candidate := strings.ReplaceAll(tmpl, "{{externalId}}", extID)
+		if _, err := security.ValidateURL(candidate, security.NetworkPolicy{AllowedHosts: p.cfg.AllowedHosts}); err == nil {
+			detailURL = candidate
+		}
 	}
 
+	if p.cfg.Options["article"] == "gov-cn" && strings.HasPrefix(detailURL, "https://www.gov.cn/zhengce/") && p.cfg.RightsStatus == domain.RightsOpenAccess && slices.Contains(p.cfg.Capabilities, domain.CapDownload) {
+		formats = []domain.Format{{FormatID: "txt", MIME: "text/plain", Label: "正文 TXT", Downloadable: true, Previewable: true}}
+	}
 	res := domain.Resource{
 		ID:           MakeResourceID(p.cfg.ID, extID),
 		SourceID:     p.cfg.ID,
 		ExternalID:   extID,
 		Type:         defaultType,
+		Metadata:     metadata,
 		Title:        title,
 		Authors:      authors,
 		Language:     lang,
@@ -326,8 +381,29 @@ func (p *RestJSONProvider) Detail(ctx context.Context, externalID string) (domai
 		}
 		return domain.Resource{}, domain.ErrNotFound("RESOURCE_NOT_FOUND", "未找到书目")
 	}
+	if p.cfg.Options["localFilter"] == "title" {
+		page, err := p.Search(ctx, domain.SearchQuery{Keyword: externalID}, "")
+		if err != nil {
+			return domain.Resource{}, err
+		}
+		for _, r := range page.Items {
+			if r.ExternalID == externalID {
+				return r, nil
+			}
+		}
+		return domain.Resource{}, domain.ErrNotFound("NOT_IN_CATALOG", "当前目录未找到该条目")
+	}
+	if p.cfg.ID == "federal-register" {
+		if !federalID.MatchString(externalID) {
+			return domain.Resource{}, domain.ErrBadRequest("INVALID_DOCUMENT_NUMBER", "无效公报编号")
+		}
+	}
 	// Fallback: fetch single item from baseUrl + path + externalID.
-	reqURL, err := BuildEncodedQueryURL(p.cfg.BaseURL, strings.TrimRight(p.cfg.Path, "/")+"/"+externalID, nil, nil)
+	detailPath := strings.TrimRight(p.cfg.Path, "/") + "/" + externalID
+	if p.cfg.ID == "federal-register" {
+		detailPath = "/api/v1/documents/" + externalID + ".json"
+	}
+	reqURL, err := BuildEncodedQueryURL(p.cfg.BaseURL, detailPath, nil, nil)
 	if err != nil {
 		return domain.Resource{}, err
 	}
@@ -356,7 +432,10 @@ func (p *RestJSONProvider) Detail(ctx context.Context, externalID string) (domai
 		resType = p.cfg.ResourceTypes[0]
 	}
 	item, urls, valid := p.mapItem(entry, resType)
-	if !valid {
+	if err := validateFields(p.rc.fields, item, 1); err != nil {
+		return domain.Resource{}, err
+	}
+	if !valid || item.ExternalID != externalID {
 		return domain.Resource{}, domain.ErrNotFound("RESOURCE_NOT_FOUND", "无法解析资源详情")
 	}
 	p.mu.Lock()
@@ -373,6 +452,9 @@ func (p *RestJSONProvider) Resolve(ctx context.Context, externalID string, forma
 	cached := p.cache[externalID]
 	p.mu.RUnlock()
 
+	if p.cfg.Options["article"] == "gov-cn" && (formatID == "" || formatID == "txt") && len(cached.Resource.Formats) > 0 {
+		return p.policyText(ctx, cached.Resource)
+	}
 	var chosenFmt domain.Format
 	var targetURL string
 	if formatID != "" {
@@ -386,7 +468,7 @@ func (p *RestJSONProvider) Resolve(ctx context.Context, externalID string, forma
 			}
 		}
 	}
-	if targetURL == "" && len(cached.Resource.Formats) > 0 {
+	if formatID == "" && len(cached.Resource.Formats) > 0 {
 		chosenFmt = cached.Resource.Formats[0]
 		targetURL = cached.FormatURLs[chosenFmt.FormatID]
 	}
@@ -425,7 +507,7 @@ func (p *RestJSONProvider) Resolve(ctx context.Context, externalID string, forma
 
 func (p *RestJSONProvider) HealthCheck(ctx context.Context) domain.HealthStatus {
 	start := time.Now()
-	_, err := p.Search(ctx, domain.SearchQuery{Keyword: "", Limit: 1}, "1")
+	_, err := p.Search(ctx, domain.SearchQuery{Keyword: "software", Limit: 1}, "1")
 	if err != nil {
 		return domain.HealthStatus{
 			Healthy:   false,

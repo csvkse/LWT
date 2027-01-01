@@ -287,3 +287,8 @@ textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monosp
   .desktop-only { display: none; }
   .mobile-only { display: flex; }
 }
+
+#type-filters:empty { display: none; }
+.rh-directory { overflow: auto; max-height: 20vh; flex-shrink: 0; }
+.rh-directory summary { cursor: pointer; }
+.rh-directory a { color: inherit; text-decoration: underline; }

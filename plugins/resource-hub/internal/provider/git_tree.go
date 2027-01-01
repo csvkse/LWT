@@ -115,8 +115,20 @@ func (p *GitTreeProvider) fetchTree(ctx context.Context, reqURL string) (gitTree
 	if err != nil {
 		return gitTreePayload{}, err
 	}
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "LWT-ResourceHub/0.2")
+	for k, v := range p.cfg.Headers {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	if req.Header.Get("Authorization") == "" && req.URL != nil && strings.EqualFold(req.URL.Hostname(), "api.github.com") {
+		if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		} else if tok := strings.TrimSpace(os.Getenv("GH_TOKEN")); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
 
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -124,6 +136,10 @@ func (p *GitTreeProvider) fetchTree(ctx context.Context, reqURL string) (gitTree
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusForbidden && (resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "") {
+			return gitTreePayload{}, domain.ErrUpstream("GIT_TREE_RATE_LIMITED",
+				"GitHub API 匿名配额已耗尽（HTTP 403），请稍后重试或配置 GITHUB_TOKEN", true, nil)
+		}
 		return gitTreePayload{}, domain.ErrUpstream("GIT_TREE_HTTP_ERROR",
 			fmt.Sprintf("Git 目录树接口返回 HTTP %d", resp.StatusCode), resp.StatusCode >= 500 || resp.StatusCode == 429, nil)
 	}
@@ -579,6 +595,10 @@ func (p *GitTreeProvider) toResource(e gitTreeIndexItem) domain.Resource {
 	if detailBase != "" {
 		detailURL = detailBase + "/" + encodeURLPathSegments(e.Path)
 	}
+	lang := p.cfg.Options["language"]
+	if lang == "" {
+		lang = "zh"
+	}
 	return domain.Resource{
 		ID:         MakeResourceID(p.cfg.ID, e.Path),
 		SourceID:   p.cfg.ID,
@@ -586,7 +606,7 @@ func (p *GitTreeProvider) toResource(e gitTreeIndexItem) domain.Resource {
 		Type:       resType,
 		Title:      e.Title,
 		Authors:    []string{},
-		Language:   "zh",
+		Language:   lang,
 		Edition:    e.Category,
 		GroupKey:   MakeGroupKey(e.Title, nil, e.Category),
 		DetailURL:  detailURL,

@@ -35,6 +35,7 @@ type Syncer interface {
 
 // RuntimeContext supplies shared directories and HTTP client construction to adapters.
 type RuntimeContext struct {
+	fields                []domain.TypeField
 	Layout                storage.Layout
 	AllowHTTPForTest      bool
 	AllowPrivateIPForTest bool
@@ -61,12 +62,13 @@ type AdapterFactory func(cfg domain.SourceConfig, rc RuntimeContext) (Provider, 
 // Registry manages adapter factories, built-in and custom source configs,
 // and live Provider instances with atomic config updates.
 type Registry struct {
-	mu        sync.RWMutex
-	store     *storage.Store
-	rc        RuntimeContext
-	factories map[string]AdapterFactory
-	configs   map[string]domain.SourceConfig
-	providers map[string]Provider
+	generation uint64
+	mu         sync.RWMutex
+	store      *storage.Store
+	rc         RuntimeContext
+	factories  map[string]AdapterFactory
+	configs    map[string]domain.SourceConfig
+	providers  map[string]Provider
 }
 
 // NewRegistry creates a Registry with all built-in Go adapters registered.
@@ -81,6 +83,8 @@ func NewRegistry(store *storage.Store, rc RuntimeContext) *Registry {
 		configs:   make(map[string]domain.SourceConfig),
 		providers: make(map[string]Provider),
 	}
+	r.RegisterAdapter("arxiv", newReference)
+	r.RegisterAdapter("rfc-editor", newReference)
 	r.RegisterAdapter("git-tree", NewGitTreeProvider)
 	r.RegisterAdapter("rest-json", NewRestJSONProvider)
 	r.RegisterAdapter("json-dataset", NewJSONDatasetProvider)
@@ -157,7 +161,11 @@ func (r *Registry) mountConfig(cfg domain.SourceConfig, persist bool) error {
 	if !ok {
 		return domain.ErrBadRequest("UNSUPPORTED_ADAPTER", fmt.Sprintf("未注册适配器 %q", cfg.Adapter))
 	}
-	p, err := factory(cfg, r.rc)
+	rc, err := r.configuredContext(cfg)
+	if err != nil {
+		return err
+	}
+	p, err := factory(cfg, rc)
 	if err != nil {
 		return err
 	}
@@ -172,7 +180,32 @@ func (r *Registry) mountConfig(cfg domain.SourceConfig, persist bool) error {
 }
 
 func (r *Registry) persistConfigLocked(cfg domain.SourceConfig) error {
-	target, err := security.SafeJoin(r.rc.Layout.Sources, cfg.ID+".json")
+	if old, exists := r.configs[cfg.ID]; exists {
+		if err := r.writeConfig(old, ".previous"); err != nil {
+			return err
+		}
+	}
+	return r.writeConfig(cfg, ".json")
+}
+func (r *Registry) Rollback(ctx context.Context, id string) (domain.ProviderInfo, error) {
+	if !validSourceIDRe.MatchString(id) || r.rc.Layout.Sources == "" {
+		return domain.ProviderInfo{}, domain.ErrBadRequest("INVALID_SOURCE_ID", "无效来源")
+	}
+	if _, ok := r.GetConfig(id); !ok {
+		return domain.ProviderInfo{}, domain.ErrNotFound("SOURCE_NOT_FOUND", "来源不存在")
+	}
+	data, err := os.ReadFile(filepath.Join(r.rc.Layout.Sources, id+".previous"))
+	if err != nil {
+		return domain.ProviderInfo{}, domain.ErrNotFound("NO_PREVIOUS_CONFIG", "没有可回滚的配置")
+	}
+	var cfg domain.SourceConfig
+	if json.Unmarshal(data, &cfg) != nil || cfg.ID != id {
+		return domain.ProviderInfo{}, domain.ErrBadRequest("INVALID_SNAPSHOT", "配置快照无效")
+	}
+	return r.UpsertConfig(ctx, cfg, true, false)
+}
+func (r *Registry) writeConfig(cfg domain.SourceConfig, suffix string) error {
+	target, err := security.SafeJoin(r.rc.Layout.Sources, cfg.ID+suffix)
 	if err != nil {
 		return err
 	}
@@ -208,7 +241,11 @@ func (r *Registry) UpsertConfig(ctx context.Context, cfg domain.SourceConfig, al
 		cfg.Builtin = true
 	}
 
-	candidate, err := factory(cfg, r.rc)
+	rc, err := r.configuredContext(cfg)
+	if err != nil {
+		return domain.ProviderInfo{}, err
+	}
+	candidate, err := factory(cfg, rc)
 	if err != nil {
 		return domain.ProviderInfo{}, err
 	}
@@ -223,6 +260,9 @@ func (r *Registry) UpsertConfig(ctx context.Context, cfg domain.SourceConfig, al
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, ok := r.configs[cfg.ID]; ok && !allowOverwrite {
+		return domain.ProviderInfo{}, domain.ErrConflict("SOURCE_ALREADY_EXISTS", "该来源已存在")
+	}
 	if r.rc.Layout.Sources != "" {
 		if err := r.persistConfigLocked(cfg); err != nil {
 			return domain.ProviderInfo{}, err
@@ -230,6 +270,7 @@ func (r *Registry) UpsertConfig(ctx context.Context, cfg domain.SourceConfig, al
 	}
 	r.configs[cfg.ID] = cfg
 	r.providers[cfg.ID] = candidate
+	r.generation++
 	return r.enrichInfoLocked(candidate.Info()), nil
 }
 
@@ -248,12 +289,16 @@ func (r *Registry) DeleteConfig(id string) error {
 	if r.rc.Layout.Sources != "" {
 		if target, err := security.SafeJoin(r.rc.Layout.Sources, id+".json"); err == nil {
 			_ = os.Remove(target)
+			_ = os.Remove(filepath.Join(r.rc.Layout.Sources, id+".previous"))
 		}
 	}
 	delete(r.configs, id)
 	delete(r.providers, id)
+	r.generation++
 	return nil
 }
+
+func (r *Registry) Generation() uint64 { r.mu.RLock(); defer r.mu.RUnlock(); return r.generation }
 
 func (r *Registry) Get(id string) (Provider, bool) {
 	r.mu.RLock()

@@ -71,10 +71,30 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/health", s.handleHealth)
 	s.mux.HandleFunc("/api/v1/types", s.handleTypes)
+	s.mux.HandleFunc("/api/v1/revisions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w)
+			return
+		}
+		id := r.URL.Query().Get("id")
+		source, _, ok := provider.ParseResourceID(id)
+		cfg, exists := s.registry.GetConfig(source)
+		if !ok || !exists || !cfg.Enabled || !cfg.Builtin || (source != "gov-cn" && source != "federal-register" && source != "govuk") {
+			writeError(w, domain.ErrForbidden("NOT_PUBLIC_CATALOG", "该来源未启用公开目录记录"))
+			return
+		}
+		rows, err := s.store.Revisions(id)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"revisions": rows})
+	})
 	s.mux.HandleFunc("/api/v1/providers", s.handleProvidersRoot)
 	s.mux.HandleFunc("/api/v1/providers/import", s.handleProvidersImport)
 	s.mux.HandleFunc("/api/v1/providers/export", s.handleProvidersExport)
 	s.mux.HandleFunc("/api/v1/providers/", s.handleProviderItem)
+	s.mux.HandleFunc("/api/v1/references/resolve", s.handleReference)
 	s.mux.HandleFunc("/api/v1/search", s.handleSearchCreate)
 	s.mux.HandleFunc("/api/v1/search/", s.handleSearchItem)
 	s.mux.HandleFunc("/api/v1/resources/", s.handleResourceItem)
@@ -117,13 +137,26 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTypes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	if r.Method == http.MethodPost {
+		var def domain.ResourceType
+		if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, 65536), &def); err != nil {
+			writeError(w, err)
+			return
+		}
+		if err := s.store.RegisterType(def); err != nil {
+			writeError(w, err)
+			return
+		}
+	} else if r.Method != http.MethodGet {
 		writeMethodNotAllowed(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"types": domain.DefaultResourceTypes(),
-	})
+	types, err := s.store.ResourceTypes()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"types": types})
 }
 
 func (s *Server) handleProvidersRoot(w http.ResponseWriter, r *http.Request) {
@@ -195,6 +228,18 @@ func (s *Server) handleProviderItem(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 2 {
 		switch parts[1] {
+		case "rollback":
+			if r.Method != http.MethodPost {
+				writeMethodNotAllowed(w)
+				return
+			}
+			info, err := s.registry.Rollback(r.Context(), id)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, info)
+			return
 		case "test":
 			if r.Method != http.MethodPost {
 				writeMethodNotAllowed(w)

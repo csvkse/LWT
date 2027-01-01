@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "rfc-editor",
+  "name": "RFC Editor · 输入 RFC 编号",
+  "adapter": "rfc-editor",
+  "enabled": false,
+  "builtin": true,
+  "resourceTypes": [
+    "standard"
+  ],
+  "allowedHosts": [
+    "www.rfc-editor.org",
+    "rfc-editor.org"
+  ],
+  "baseUrl": "https://www.rfc-editor.org",
+  "path": "",
+  "rightsStatus": "open-access",
+  "capabilities": [
+    "search",
+    "jump",
+    "download",
+    "preview"
+  ],
+  "license": "请查阅原文授权条款",
+  "limits": {
+    "timeoutSec": 20,
+    "rps": 1,
+    "maxResponseBytes": 8388608
+  }
+}

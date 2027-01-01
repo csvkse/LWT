@@ -158,6 +158,7 @@ func BuildSafeExport(ctx context.Context, store *storage.Store, req ExportReques
 				}
 				rec := map[string]any{
 					"fileId":     f.ID,
+					"resourceId": f.ResourceID,
 					"sourceId":   f.SourceID,
 					"title":      f.Title,
 					"authors":    f.Authors,
@@ -301,7 +302,7 @@ func BuildSafeExport(ctx context.Context, store *storage.Store, req ExportReques
 }
 
 func readRegisteredText(ctx context.Context, stateRoot string, f domain.StoredFile) (string, bool) {
-	if !strings.HasPrefix(strings.ToLower(f.MIME), "text/") && !strings.HasSuffix(strings.ToLower(f.Filename), ".txt") {
+	if f.MIME != "application/pdf" && !strings.HasPrefix(strings.ToLower(f.MIME), "text/") && !strings.HasSuffix(strings.ToLower(f.Filename), ".txt") {
 		return "", false
 	}
 	absPath, err := security.SafeJoin(stateRoot, filepath.FromSlash(f.RelativePath))
@@ -311,6 +312,10 @@ func readRegisteredText(ctx context.Context, stateRoot string, f domain.StoredFi
 	info, err := os.Stat(absPath)
 	if err != nil || info.Size() > 20*1024*1024 {
 		return "", false
+	}
+	if f.MIME == "application/pdf" {
+		text, err := processor.ExtractPDFText(absPath)
+		return text, err == nil && strings.TrimSpace(text) != ""
 	}
 	raw, err := os.ReadFile(absPath)
 	if err != nil {

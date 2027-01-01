@@ -23,16 +23,34 @@ const (
 	RightsUnknown      RightsStatus = "unknown"
 )
 
+// TypeField describes one metadata property of a resource type.
+type TypeField struct {
+	Key      string   `json:"key"`
+	Label    string   `json:"label"`
+	Type     string   `json:"type"`
+	Values   []string `json:"values,omitempty"`
+	Required bool     `json:"required,omitempty"`
+	Filter   bool     `json:"filter,omitempty"`
+}
+
 // ResourceType describes a registered resource category.
 type ResourceType struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Extends     string      `json:"extends,omitempty"`
+	Fields      []TypeField `json:"fields,omitempty"`
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
 }
 
 // DefaultResourceTypes returns the built-in resource type registry.
 func DefaultResourceTypes() []ResourceType {
 	return []ResourceType{
+		{ID: "standard", Name: "标准规范"},
+		{ID: "paper", Name: "学术论文"},
+		{ID: "policy", Name: "政策公告"},
+		{ID: "law", Name: "法规相关（标题初筛）"},
+		{ID: "software", Name: "软件设计"},
+
 		{ID: "ancient-book", Name: "古籍", Description: "公开古籍、经史子集与校注本"},
 		{ID: "ebook", Name: "电子书", Description: "公版与开放授权电子书（TXT/EPUB 等）"},
 		{ID: "poetry", Name: "诗词", Description: "古典诗词与结构化诗集数据集"},
@@ -184,13 +202,14 @@ type SyncResult struct {
 
 // SearchQuery carries user filter criteria.
 type SearchQuery struct {
-	Keyword   string   `json:"keyword"`
-	Type      string   `json:"type,omitempty"`
-	SourceIDs []string `json:"sourceIds,omitempty"`
-	Format    string   `json:"format,omitempty"`
-	Language  string   `json:"language,omitempty"`
-	Cursor    string   `json:"cursor,omitempty"`
-	Limit     int      `json:"limit,omitempty"`
+	Filters   map[string]string `json:"filters,omitempty"`
+	Keyword   string            `json:"keyword"`
+	Type      string            `json:"type,omitempty"`
+	SourceIDs []string          `json:"sourceIds,omitempty"`
+	Format    string            `json:"format,omitempty"`
+	Language  string            `json:"language,omitempty"`
+	Cursor    string            `json:"cursor,omitempty"`
+	Limit     int               `json:"limit,omitempty"`
 }
 
 // SearchPage is a single provider's search response page.

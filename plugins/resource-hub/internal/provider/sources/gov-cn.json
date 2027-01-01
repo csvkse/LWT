@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "gov-cn",
+  "name": "中国政府网 · 最新政策（标题）",
+  "adapter": "rest-json",
+  "enabled": false,
+  "builtin": true,
+  "resourceTypes": [
+    "policy",
+    "law"
+  ],
+  "allowedHosts": [
+    "www.gov.cn"
+  ],
+  "baseUrl": "https://www.gov.cn",
+  "path": "/zhengce/zuixin/ZUIXINZHENGCE.json",
+  "itemsPath": "$",
+  "mapping": {
+    "externalId": "$.URL",
+    "detailUrl": "$.URL",
+    "title": "$.TITLE",
+    "metadata.published": "$.DOCRELPUBTIME"
+  },
+  "options": {
+    "localFilter": "title",
+    "article": "gov-cn"
+  },
+  "capabilities": [
+    "search",
+    "jump",
+    "preview",
+    "download"
+  ],
+  "rightsStatus": "open-access",
+  "license": "中国政府网公开政策正文，附件及法律效力以原文为准"
+}

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "crossref",
+  "name": "Crossref · DOI 题录",
+  "adapter": "rest-json",
+  "enabled": false,
+  "builtin": true,
+  "resourceTypes": [
+    "paper"
+  ],
+  "allowedHosts": [
+    "api.crossref.org",
+    "doi.org"
+  ],
+  "baseUrl": "https://api.crossref.org",
+  "path": "/works",
+  "rightsStatus": "unknown",
+  "capabilities": [
+    "search",
+    "jump"
+  ],
+  "query": {
+    "query": "{{keyword}}",
+    "rows": "20"
+  },
+  "itemsPath": "$.message.items[*]",
+  "mapping": {
+    "externalId": "$.DOI",
+    "title": "$.title[0]",
+    "detailUrl": "$.URL",
+    "metadata.publisher": "$.publisher"
+  }
+}

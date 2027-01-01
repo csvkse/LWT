@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "openapi-spec",
+  "name": "OpenAPI 规范 · Markdown",
+  "description": "通过 Git 目录树索引 OpenAPI 官方规范 Markdown 文档，正文按需拉取。",
+  "adapter": "git-tree",
+  "enabled": false,
+  "builtin": true,
+  "resourceTypes": [
+    "software"
+  ],
+  "capabilities": [
+    "search",
+    "preview",
+    "jump",
+    "download",
+    "convert"
+  ],
+  "rightsStatus": "open-access",
+  "license": "Apache-2.0",
+  "limits": {
+    "timeoutSec": 12,
+    "rps": 1,
+    "cacheTtlSec": 900,
+    "maxResponseBytes": 15728640,
+    "maxFileBytes": 52428800
+  },
+  "allowedHosts": [
+    "api.github.com",
+    "raw.githubusercontent.com",
+    "github.com"
+  ],
+  "baseUrl": "https://api.github.com",
+  "path": "/repos/OAI/OpenAPI-Specification/git/trees/main",
+  "query": {
+    "recursive": "1"
+  },
+  "options": {
+    "owner": "OAI",
+    "repo": "OpenAPI-Specification",
+    "branch": "main",
+    "rawBaseUrl": "https://raw.githubusercontent.com/OAI/OpenAPI-Specification/main",
+    "detailBaseUrl": "https://github.com/OAI/OpenAPI-Specification/blob/main",
+    "extensions": ".md",
+    "language": "en"
+  }
+}

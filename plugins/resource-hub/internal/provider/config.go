@@ -19,6 +19,8 @@ var (
 )
 
 var allowedAdapters = map[string]bool{
+	"arxiv":          true,
+	"rfc-editor":     true,
 	"git-tree":       true,
 	"rest-json":      true,
 	"json-dataset":   true,
@@ -147,7 +149,7 @@ func ValidateSourceConfig(cfg domain.SourceConfig, allowHTTPForTest bool) error 
 
 	// Validate mapping syntax for rest-json.
 	if cfg.Adapter == "rest-json" {
-		if cfg.ItemsPath != "" && !strings.HasPrefix(cfg.ItemsPath, "$.") {
+		if cfg.ItemsPath != "" && cfg.ItemsPath != "$" && !strings.HasPrefix(cfg.ItemsPath, "$.") {
 			return domain.ErrBadRequest("INVALID_ITEMS_PATH", "itemsPath 必须以 $. 开头")
 		}
 		for field, expr := range cfg.Mapping {

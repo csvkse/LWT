@@ -1,3 +1,4 @@
+import { buildCatalogDraft, signalQuery, formatMetadata, renderFilters } from './catalog.js';
 import { apiRequest, fileDownloadUrl } from './api.js';
 import {
   importFileToReferenceRAG,
@@ -63,7 +64,80 @@ function switchTab(tab) {
   if (tab === 'settings') loadSettings();
 }
 
+function refreshFilters() {
+  renderFilters($('type-filters'), state.types.find(t => t.id === $('filter-type').value));
+}
+
+async function receiveSignal() {
+  const id = new URLSearchParams(location.search).get('signalItemId');
+  if (!id || !/^[a-zA-Z0-9_-]{1,160}$/.test(id)) return;
+  try {
+    const response = await fetch('/plugins/signal-watch/api/items/' + encodeURIComponent(id), { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('读取风向条目失败，请检查插件和权限');
+    const query = signalQuery((await response.json()).item || {});
+    $('search-keyword').value = query.keyword;
+    if (!query.source) return showToast('已填入风向标题，请选择来源后搜索');
+    $('filter-type').value = query.type;
+    if (!state.providers.some(p => p.id === query.source && p.enabled)) {
+      return showToast('请先在来源管理启用 ' + query.source + '，再搜索指定编号');
+    }
+    state.selectedSourceIds = new Set([query.source]);
+    renderSourceChips();
+    const token = beginSearchRequest(state);
+    const value = query.keyword.replace(/^RFC /, '');
+    const data = await req('references/resolve', { method: 'POST', body: {
+      schemaVersion: 1, signalItemId: id, sourceKey: query.source,
+      identifier: { scheme: query.source, value },
+    } });
+    const items = data.candidates.map(c => c.resource);
+    if (applySearchSnapshot(state, token, { id: '', status: 'completed',
+      sources: { [query.source]: { items, status: items.length ? 'ok' : 'empty' } } })) {
+      renderSourceChips();
+      renderSearchResults();
+      if (!items.length) showToast('未找到指定版本，请核对原始出处');
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function updateCatalogFields() {
+  const type = state.types.find(t => t.id === $('catalog-type').value);
+  $('catalog-fields').replaceChildren(...(type?.fields || []).map(field => {
+    const label = document.createElement('label');
+    label.textContent = field.label;
+    const input = document.createElement('input');
+    input.name = 'metadata.' + field.key;
+    input.placeholder = '$.' + field.key;
+    input.required = field.required === true;
+    label.append(input);
+    return label;
+  }));
+}
+
 async function init() {
+  $('catalog-type').addEventListener('change', updateCatalogFields);
+  $('catalog-builder').addEventListener('submit', event => {
+    event.preventDefault();
+    try {
+      const type = state.types.find(t => t.id === $('catalog-type').value);
+      const draft = buildCatalogDraft(Object.fromEntries(new FormData(event.currentTarget)), type);
+      $('provider-import-json').value = JSON.stringify(draft, null, 2);
+      $('chk-import-overwrite').checked = false;
+      $('provider-import-json').focus();
+      showToast('已生成草稿，请核对后导入。新目录默认禁用');
+    } catch (err) { showToast(err.message, true); }
+  });
+  $('filter-type').addEventListener('change', refreshFilters);
+  $('register-type').onclick = async () => {
+    try {
+      const body = JSON.parse($('type-definition').value);
+      await req('types', { method: 'POST', body });
+      await loadTypes();
+      refreshFilters();
+      showToast('资源类型已注册');
+    } catch (err) { showToast(err.message, true); }
+  };
   document.querySelectorAll('.rh-tab').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
@@ -114,6 +188,7 @@ async function init() {
   $('btn-tts-synth').addEventListener('click', runLocalTTSSynthesis);
 
   await Promise.all([loadTypes(), loadProviders(), loadDownloads(), loadFiles()]);
+  await receiveSignal();
   downloadPollTimer = setInterval(() => {
     if (state.downloads.some((t) => !['Completed', 'Failed', 'Cancelled', 'Paused'].includes(t.state))) {
       loadDownloads();
@@ -126,6 +201,8 @@ async function loadTypes() {
   try {
     const data = await req('types');
     state.types = data.types || [];
+    $('catalog-type').replaceChildren(...state.types.map(t => new Option(t.name, t.id)));
+    updateCatalogFields();
     const sel = $('filter-type');
     sel.innerHTML = '';
     const allOpt = document.createElement('option');
@@ -211,6 +288,7 @@ async function startSearch() {
   $('btn-cancel-search').classList.remove('hidden');
 
   const body = {
+    filters: Object.fromEntries([...$('type-filters').children].filter(el => el.value.trim()).map(el => [el.dataset.field, el.value.trim()])),
     keyword: $('search-keyword').value.trim(),
     type: $('filter-type').value,
     format: $('filter-format').value,
@@ -319,7 +397,7 @@ function renderSearchResults() {
     titleEl.textContent = r.title;
     const edEl = document.createElement('div');
     edEl.className = 'rh-muted';
-    edEl.textContent = [r.edition, r.language].filter(Boolean).join(' · ');
+    edEl.textContent = [r.edition, r.language, formatMetadata(r, state.types)].filter(Boolean).join(' · ');
     tdTitle.append(titleEl, edEl);
 
     const tdAuthor = document.createElement('td');
@@ -359,7 +437,7 @@ function renderSearchResults() {
     head.append(mcb, mTitle);
     const meta = document.createElement('div');
     meta.className = 'rh-muted';
-    meta.textContent = `${authors} · ${r.sourceId}`;
+    meta.textContent = [authors, r.sourceId, formatMetadata(r, state.types)].filter(Boolean).join(' · ');
     card.append(head, meta, buildFormatControl(r, formatsText), buildItemActions(r, isBusy, errText));
     cards.appendChild(card);
   }
@@ -397,9 +475,9 @@ function buildItemActions(r, isBusy, errText) {
   btnPrev.className = 'rh-btn';
   btnPrev.textContent = '预览';
   btnPrev.addEventListener('click', () => openPreview(r));
-  wrap.appendChild(btnPrev);
+  if (r.formats?.some(f => f.previewable)) wrap.appendChild(btnPrev);
 
-  if (r.formats && r.formats.length > 0 && r.rightsStatus !== 'unknown') {
+  if (r.formats?.some(f => f.downloadable) && r.rightsStatus !== 'unknown') {
     const btnDl = document.createElement('button');
     btnDl.type = 'button';
     btnDl.className = 'rh-btn rh-btn-primary';
@@ -407,7 +485,8 @@ function buildItemActions(r, isBusy, errText) {
     btnDl.textContent = isBusy ? '入队中…' : '下载';
     btnDl.addEventListener('click', () => enqueueSingle(r));
     wrap.appendChild(btnDl);
-  } else if (r.detailUrl) {
+  }
+  if (/^https?:\/\//i.test(r.detailUrl)) {
     const link = document.createElement('a');
     link.className = 'rh-btn';
     link.href = r.detailUrl;
@@ -415,6 +494,25 @@ function buildItemActions(r, isBusy, errText) {
     link.rel = 'noopener noreferrer';
     link.textContent = '查看出处';
     wrap.appendChild(link);
+  }
+
+  if (['gov-cn', 'govuk', 'federal-register'].includes(r.sourceId)) {
+    const history = document.createElement('button');
+    history.className = 'rh-btn';
+    history.textContent = '目录历史';
+    history.onclick = async () => {
+      try {
+        const { revisions } = await req('revisions?id=' + encodeURIComponent(r.id));
+        const dlg = $('revision-dialog');
+        $('revision-list').replaceChildren(...revisions.map(({ observedAt, resource }) => {
+          const row = document.createElement('p');
+          row.textContent = [new Date(observedAt).toLocaleString(), resource.title, formatMetadata(resource, state.types)].join(' · ');
+          return row;
+        }));
+        dlg.showModal();
+      } catch (err) { showToast(err.message, true); }
+    };
+    wrap.appendChild(history);
   }
 
   const btnFav = document.createElement('button');
@@ -973,6 +1071,25 @@ function renderProvidersList() {
       }
     };
     actions.appendChild(btnEdit);
+    const rollback = document.createElement('button');
+    rollback.className = 'rh-btn';
+    rollback.textContent = '回滚配置';
+    rollback.onclick = async () => {
+      if (rollback.dataset.armed !== 'yes') {
+        rollback.dataset.armed = 'yes';
+        rollback.textContent = '确认恢复上一版（含启停状态）';
+        setTimeout(() => { rollback.dataset.armed = ''; rollback.textContent = '回滚配置'; }, 6000);
+        return;
+      }
+      rollback.disabled = true;
+      try {
+        await req('providers/' + encodeURIComponent(p.id) + '/rollback', { method: 'POST' });
+        await loadProviders();
+        showToast('已恢复上一版来源配置');
+      } catch (err) { showToast(err.message, true); }
+      finally { rollback.disabled = false; }
+    };
+    actions.appendChild(rollback);
 
     if (!p.builtin) {
       const btnDel = document.createElement('button');
