@@ -1,0 +1,1 @@
+用 ${language} 生成 Markdown 摘要，最多 ${maxPoints} 条要点。明确材料覆盖的范围和不足。

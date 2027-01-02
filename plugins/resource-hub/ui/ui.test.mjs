@@ -310,3 +310,112 @@ test('policy handoff accepts official document identifiers only', () => {
   assert.equal(signalQuery({ canonical_url: canonical_url + '?x=private', title: '备用标题' }).keyword, '备用标题');
   assert.equal(signalQuery({ canonical_url: 'https://www.federalregister.gov/documents/2026/12/31/2026-26659/notice' }).keyword, '2026-26659');
 });
+
+test('agent preview requires confirmation and uses the same snapshot for submission', async () => {
+  const { submitArchive } = await import('./agent.js');
+  const calls = [];
+  const request = async (url, options) => {
+    calls.push([url, options]);
+    return { skills: ['notes@1'], profile: 'agent', promptTemplate: 'study@2', bytes: 50, snapshot: 'v1' };
+  };
+  const body = { sourceId: 'demo', sourceRevision: 1, input: { fileId: 'f' }, idempotencyKey: 'test' };
+  await submitArchive(request, body, () => false);
+  assert.equal(calls.length, 1);
+  await submitArchive(request, body, text => text.includes('study@2') && text.includes('50'));
+  assert.deepEqual(calls.map(c => c[0]), ['agent-sources/demo/preview','agent-sources/demo/preview','agent-jobs']);
+  assert.deepEqual(calls[2][1].body, { ...body, snapshot: 'v1' });
+});
+
+test('batch previews all files before one confirmation and submits snapshots sequentially', async () => {
+  const { submitArchive } = await import('./agent.js');
+  const events = [];
+  const request = async (path, { body }) => {
+    events.push(body.snapshot || body.input.fileId);
+    return { skills: ['notes'], snapshot: 'send-' + body.input.fileId };
+  };
+  const bodies = ['a','b'].map(fileId => ({ sourceId: 'demo', input: {fileId} }));
+  await submitArchive(request, bodies, () => { events.push('confirm'); return true; });
+  assert.deepEqual(events, ['a','b','confirm','send-a','send-b']);
+});
+
+test('disabled agent does not request protected endpoints', async () => {
+  const { loadAgentData } = await import('./agent.js');
+  const paths = [];
+  await loadAgentData(async path => { paths.push(path); return { available: false }; });
+  assert.deepEqual(paths, ['agent-capabilities']);
+});
+
+test('video collection leaves transcription opt-in and never submits model jobs', async () => {
+  const { collectVideo } = await import('./agent.js');
+  const calls = [];
+  const url = 'https://youtu.be/example';
+  await collectVideo(async (...args) => calls.push(args), url);
+  assert.deepEqual(calls, [['agent-collect', {method:'POST', body:{url, allowTranscription:false, allowVisual:false}}]]);
+});
+
+test('missing snapshot on a later item blocks the entire batch', async () => {
+  const { submitArchive } = await import('./agent.js');
+  const bodies = ['a','b'].map(fileId => ({ sourceId: 'demo', input: { fileId } }));
+  const request = async (path, { body }) => {
+    assert.match(path, /preview$/);
+    return { skills: [], snapshot: body.input.fileId === 'a' ? 'ok' : '' };
+  };
+  await assert.rejects(submitArchive(request, bodies, () => assert.fail()), /快照/);
+});
+
+test('topic and recurring requests bind the input list, start and approved RAG target', async () => {
+  const { archiveRequests } = await import('./agent.js');
+  const fields = { sourceId:'a', sourceRevision:1, runAt:'2030-02-01T00:00:00Z', repeatCount:3, repeatHours:48, ragKbId:'kb' };
+  const pending = new Map();
+  const files = ['a','b'];
+  const [topic] = archiveRequests(fields, files, '  对照分析 ', pending);
+  assert.deepEqual(topic.input, {kind:'topic', title:'对照分析', fileIds:files});
+  assert.equal(topic.ragKbId, 'kb');
+  assert.equal(topic.repeatHours, 48);
+  assert.equal(topic.idempotencyKey, archiveRequests(fields, files, '对照分析', pending)[0].idempotencyKey);
+  assert.notEqual(topic.idempotencyKey, archiveRequests({...fields,ragKbId:'kb2'}, files, '对照分析', pending)[0].idempotencyKey);
+  assert.equal(archiveRequests(fields, files, null, pending).length, 2);
+  assert.throws(() => archiveRequests({...fields,runAt:''}, files, null, pending));
+  assert.throws(() => archiveRequests(fields, ['a'], '专题', pending));
+});
+
+test('external skill approval requires exact staged digest and positive review', async () => {
+  const { reviewSkill } = await import('./agent-skills.js');
+  const calls = [];
+  const request = async (url, {body}) => {
+    calls.push([url, body]);
+    return { digest:'immutable', text:'plain instructions' };
+  };
+  await reviewSkill(request, 'external', () => false);
+  assert.equal(calls.length, 1);
+  await reviewSkill(request, 'external', staged => staged.text === 'plain instructions');
+  assert.deepEqual(calls[2], ['agent-skills/approve', {id:'external',digest:'immutable'}]);
+});
+
+test('automatic RAG imports only requested successful summaries once, including after uncertain outcomes', async () => {
+  const { importJobSummary } = await import('./agent-rag.js');
+  const records = new Map();
+  const remember = async (key, replace) => {
+    const value = replace(records.get(key));
+    if (value) records.set(key, value);
+    return value;
+  };
+  const published = [];
+  const upload = async item => {
+    published.push(item);
+    if (item.kbId === 'broken') throw new Error('unknown');
+    return {result:{Id:'doc'}};
+  };
+  const job = {state:'succeeded', id:'job-1', ragKbId:'kb-1', fileIds:['job-1-summary.md','job-1-manifest.json']};
+  await importJobSummary({...job,state:'failed'}, remember, upload);
+  await importJobSummary({...job,ragKbId:''}, remember, upload);
+  assert.equal(published.length,0);
+  await Promise.all([importJobSummary(job,remember,upload), importJobSummary(job,remember,upload)]);
+  assert.match(await importJobSummary(job,remember,upload), /doc/);
+  assert.equal(published.length,1);
+  assert.equal(published[0].fileId,'job-1-summary.md');
+  const unknown = {...job, ragKbId:'broken'};
+  await importJobSummary(unknown,remember,upload);
+  assert.match(await importJobSummary(unknown,remember,upload), /核对/);
+  assert.equal(published.length,2);
+});

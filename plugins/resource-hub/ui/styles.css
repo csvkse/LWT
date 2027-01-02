@@ -292,3 +292,20 @@ textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monosp
 .rh-directory { overflow: auto; max-height: 20vh; flex-shrink: 0; }
 .rh-directory summary { cursor: pointer; }
 .rh-directory a { color: inherit; text-decoration: underline; }
+
+#tab-agent .rh-form-grid { width: 100%; margin: 12px 0; }
+#tab-agent :is(fieldset, select, input) { min-width: 0; max-width: 100%; }
+#tab-agent :is(.rh-card, label, .rh-btn) { overflow-wrap: anywhere; white-space: normal; }
+#ag-settings summary { cursor: pointer; }
+#ag-review-dialog {
+  color: var(--rh-text);
+  background: var(--rh-surface);
+  border: 1px solid var(--rh-border);
+  border-radius: var(--rh-radius);
+  width: min(90vw, 46rem);
+  max-height: 85dvh;
+  overflow-wrap: anywhere;
+}
+#ag-review-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+#ag-review-text { white-space: pre-wrap; max-height: 45dvh; overflow: auto; }
+#tab-agent :is(p, small) { overflow-wrap: anywhere; }

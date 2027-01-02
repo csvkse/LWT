@@ -26,6 +26,7 @@
         <button class="rh-tab active" data-tab="search" role="tab" aria-selected="true">搜索</button>
         <button class="rh-tab" data-tab="downloads" role="tab">下载队列 <span id="badge-downloads" class="rh-badge">0</span></button>
         <button class="rh-tab" data-tab="library" role="tab">本地库 <span id="badge-files" class="rh-badge">0</span></button>
+        <button class="rh-tab" data-tab="agent" role="tab">智能归档</button>
         <button class="rh-tab" data-tab="favorites" role="tab">收藏与历史</button>
         <button class="rh-tab" data-tab="providers" role="tab">来源管理</button>
         <button class="rh-tab" data-tab="settings" role="tab">设置</button>
@@ -118,6 +119,72 @@
       </section>
 
       <!-- Local Library Tab -->
+      <section id="tab-agent" class="rh-panel hidden">
+        <div class="rh-toolbar"><h2>智能归档</h2><button class="rh-btn" id="ag-refresh">刷新</button></div>
+        <p id="ag-status" role="status" class="rh-muted"></p>
+        <form id="ag-video" class="rh-form-grid hidden">
+          <label>视频链接<input type="url" id="ag-url" placeholder="B 站、抖音或 YouTube 的 HTTPS 链接" required></label>
+          <label class="rh-checkbox"><input type="checkbox" id="ag-transcribe">无字幕时允许转写授权视频（可能产生费用）</label>
+          <label class="rh-checkbox"><input type="checkbox" id="ag-visual">允许分析授权视频画面（可能产生费用）</label>
+          <button id="ag-collect" class="rh-btn">获取字幕并登记原稿</button>
+          <span role="status" id="ag-video-status" class="rh-muted"></span>
+        </form>
+        <form id="ag-run" class="rh-form-grid">
+          <label>智能来源<select required id="ag-source"></select></label>
+          <label>本地库文本（可多选）<select multiple size="5" required id="ag-file"></select></label>
+          <label class="rh-checkbox"><input type="checkbox" disabled id="ag-topic">将多份原稿合并为一个专题</label>
+          <label>专题标题<input id="ag-title" disabled required maxlength="120"></label>
+          <label>预约执行（本地时间，留空立即执行）<input id="ag-due" type="datetime-local"></label>
+          <label class="rh-checkbox"><input type="checkbox" id="ag-repeat">按计划检查同一文件 ID 的新内容</label>
+          <fieldset class="hidden" id="ag-schedule" disabled>
+            <legend>增量归档</legend>
+            <p>首次执行后，仅当原稿内容变化时再次归档。后续将自动发送该文件 ID 对应的新内容，可能产生费用。取消当前排队任务会停止后续检查。</p>
+            <label>间隔（小时）<input required type="number" id="ag-hours" min="24" max="720" value="24"></label>
+            <label>总次数<input required type="number" id="ag-count" min="2" max="30" value="2"></label>
+          </fieldset>
+          <label class="rh-checkbox"><input type="checkbox" id="ag-rag">归档后自动将摘要导入 ReferenceRAG</label>
+          <select id="ag-kb" disabled aria-label="目标知识库"><option value="">请选择目标知识库</option></select>
+          <small>在智能归档页打开时通过当前会话导入。浏览器本地记录结果，切换设备或清空站点数据后可能重复导入。</small>
+          <button id="ag-preview" class="rh-btn rh-btn-primary" disabled>预览并确认归档</button>
+        </form>
+        <details class="rh-subpanel" id="ag-settings">
+          <summary>管理 Agent 智能源</summary>
+          <form class="rh-form-grid" id="ag-form">
+            <label>编辑来源<select id="ag-edit"></select></label>
+            <label>来源 ID<input id="ag-id" required maxlength="64" pattern="[a-zA-Z0-9_\-]+" placeholder="video-notes"></label>
+            <label>名称<input id="ag-name" required></label>
+            <label>执行配置<select id="ag-profile" required></select></label>
+            <label>复核执行配置（可选）<select id="ag-review"></select></label>
+            <label>专家组（可多选）<select multiple size="4" id="ag-specialists"></select></label>
+            <fieldset><legend>批准的 Skill（可多选）</legend><div id="ag-skills"></div></fieldset>
+            <label>提示词模板<select id="ag-template" required></select></label>
+            <label>语言<input id="ag-language" value="zh-CN" required></label>
+            <label>要点数<input id="ag-max" type="number" min="1" max="20" value="5" required></label>
+            <label class="rh-checkbox"><input type="checkbox" id="ag-enabled" checked>启用来源</label>
+            <button class="rh-btn" id="ag-save" disabled>保存来源</button>
+          </form>
+        </details>
+        <details class="rh-subpanel hidden" id="ag-market">
+          <summary>发现与审核外部 Skill</summary>
+          <p>只加载经审核的纯指令。搜索关键词可能发送给外部来源，请勿输入敏感信息。</p>
+          <form id="ag-discover" class="rh-search-bar">
+            <input type="search" id="ag-query" aria-label="技能关键词" placeholder="视频、笔记…" maxlength="96">
+            <button id="ag-find" class="rh-btn">搜索技能</button>
+          </form>
+          <div id="ag-results" class="rh-scroll-list"></div>
+          <dialog id="ag-review-dialog" aria-labelledby="ag-review-name">
+            <h3 id="ag-review-name"></h3><p id="ag-review-digest"></p>
+            <p>以下是第三方纯指令，可能影响模型行为。请审阅全文，确认无外发、越权或命令执行要求后再批准。</p>
+            <pre id="ag-review-text"></pre>
+            <form method="dialog" class="rh-actions">
+              <button value="cancel" class="rh-btn" autofocus>取消</button>
+              <button value="approve" class="rh-btn rh-btn-primary">我已审阅并批准此版本</button>
+            </form>
+          </dialog>
+        </details>
+        <h3>归档记录</h3>
+        <div id="ag-jobs" class="rh-scroll-list"></div>
+      </section>
       <section id="tab-library" class="rh-panel hidden">
         <div class="rh-toolbar">
           <h2>本地已登记文件库</h2>
@@ -155,6 +222,7 @@
       <section id="tab-providers" class="rh-panel hidden">
         <div class="rh-toolbar">
           <h2>来源管理与配置导入导出</h2>
+          <button id="ag-manage" class="rh-btn">管理 Agent 智能源</button>
           <button id="btn-export-providers" type="button" class="rh-btn">导出配置（脱敏）</button>
         </div>
         <div id="providers-list" class="rh-scroll-list"></div>

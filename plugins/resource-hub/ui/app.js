@@ -1,3 +1,4 @@
+import { createAgentPanel } from './agent.js';
 import { buildCatalogDraft, signalQuery, formatMetadata, renderFilters } from './catalog.js';
 import { apiRequest, fileDownloadUrl } from './api.js';
 import {
@@ -47,7 +48,14 @@ async function req(path, opts) {
   return apiRequest(path, opts, onSessionExpired);
 }
 
-function switchTab(tab) {
+const agent = createAgentPanel(req, showToast);
+$('ag-manage').onclick = () => {
+  switchTab('agent');
+  $('ag-settings').open = true;
+};
+
+function switchTab(tab, fileId) {
+  agent.activate(tab === 'agent', fileId);
   state.activeTab = tab;
   document.querySelectorAll('.rh-tab').forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -761,6 +769,11 @@ function renderFiles() {
     const actions = document.createElement('div');
     actions.className = 'rh-actions';
     if ((f.mime || '').startsWith('text/') || (f.filename || '').endsWith('.txt')) {
+      const archive = document.createElement('button');
+      archive.className = 'rh-btn';
+      archive.textContent = '智能归档';
+      archive.onclick = () => switchTab('agent', f.id);
+      actions.appendChild(archive);
       for (const [mode, label] of [['s2t', '转繁体导出'], ['t2s', '转简体导出']]) {
         const b = document.createElement('button');
         b.type = 'button';

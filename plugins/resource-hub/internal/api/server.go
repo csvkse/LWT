@@ -53,6 +53,7 @@ func NewServer(store *storage.Store, registry *provider.Registry, searchSvc *sea
 		mux:      http.NewServeMux(),
 	}
 	s.registerRoutes()
+	s.registerAgents()
 	return s
 }
 

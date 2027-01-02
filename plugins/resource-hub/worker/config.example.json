@@ -1,0 +1,18 @@
+{
+  "agentctl": "/opt/agent-orchestration/scripts/agentctl.py",
+  "profiles": [
+    "approved-text-agent"
+  ],
+  "skills": {
+    "transcript-notes@1.0.0": {
+      "file": "SKILL.md",
+      "sha256": "c5bbbdee0c01a4224e4e212e5c0a61d83988b415fae0f100fe7c42110ed39521"
+    }
+  },
+  "templates": {
+    "archive/video-study@1.0.0": {
+      "file": "video.txt",
+      "sha256": "894b09b7643f2b5cef54a55b5b230f478bdfdb776994756f080907702e979030"
+    }
+  }
+}
