@@ -1,9 +1,12 @@
 package server
 
 import (
+	"errors"
+	"io"
 	"net/http"
 
 	"linuxwebtool.local/story-studio/internal/rag"
+	"linuxwebtool.local/story-studio/internal/service"
 )
 
 func (s *Server) handleRAGStatus(w http.ResponseWriter, r *http.Request) {
@@ -54,4 +57,32 @@ func (s *Server) novelMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, m)
+}
+
+func (s *Server) handleNovelMemoryQuickSetup(w http.ResponseWriter, r *http.Request) {
+	var req service.QuickSetupMemoryRequest
+	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, err)
+		return
+	}
+	res, err := s.svc.QuickSetupMemory(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleNovelMemorySettings(w http.ResponseWriter, r *http.Request) {
+	var req service.MemorySettingsRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	res, err := s.svc.UpdateMemorySettings(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

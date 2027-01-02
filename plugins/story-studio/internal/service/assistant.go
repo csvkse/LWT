@@ -54,19 +54,38 @@ func (s *Service) BuildAssistantContext(ref store.AssistantContextRef) (string, 
 		}
 
 		focusNo := 0
+		focusIdx := -1
 		if ref.ChapterID != "" {
-			for _, ch := range d.Chapters {
+			for i, ch := range d.Chapters {
 				if ch.ID == ref.ChapterID {
 					focusNo = ch.ChapterNo
+					focusIdx = i
 					break
 				}
 			}
 		}
 
-		// Automatic prior-chapter recap (eliminates blind-spot on empty new chapters)
+		// Automatic prior-chapter recap (eliminates blind-spot on empty new chapters).
+		// For long novels (>60 chapters), apply focal-window truncation (first 10 +
+		// current +/- 15 + last 10) to avoid overflowing the assistant context window.
 		if len(d.Chapters) > 0 {
-			b.WriteString("【章节目录与前情提要】\n")
-			for _, ch := range d.Chapters {
+			mask, truncated := focalChapterMask(len(d.Chapters), focusIdx)
+			if truncated {
+				fmt.Fprintf(&b, "【章节目录与前情提要】（全书共%d章，已启用焦点窗口截断：展示前10章 + 当前章前后各15章 + 末10章；省略章节请使用 grep_novel / read_chapter 按需读取）\n", len(d.Chapters))
+			} else {
+				b.WriteString("【章节目录与前情提要】\n")
+			}
+			for i := 0; i < len(d.Chapters); i++ {
+				if truncated && !mask[i] {
+					j := i
+					for j+1 < len(d.Chapters) && !mask[j+1] {
+						j++
+					}
+					b.WriteString(formatFocalOmissionNote(d.Chapters, i, j))
+					i = j
+					continue
+				}
+				ch := d.Chapters[i]
 				if ref.ChapterID != "" && ch.ID == ref.ChapterID {
 					fmt.Fprintf(&b, ">>> [当前聚焦章节] ID=%s 第%d章《%s》\n细纲：%s\n摘要：%s\n正文：%s\n",
 						ch.ID, ch.ChapterNo, ch.Title, ch.BeatSheet, ch.Summary, trimRunes(ch.ContentMD, 3000))

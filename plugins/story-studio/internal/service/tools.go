@@ -48,10 +48,28 @@ type StoreWorkspace struct {
 }
 
 func (w *StoreWorkspace) Manifest(novelID string) (string, error) {
+	return w.ManifestWithFocus(novelID, "")
+}
+
+// ManifestWithFocus builds the lightweight novel index, applying focal-window
+// truncation (first 10 + current +/- 15 + last 10) when len(chapters) > 60.
+func (w *StoreWorkspace) ManifestWithFocus(novelID, focusRef string) (string, error) {
 	d, err := w.Store.GetNovel(novelID)
 	if err != nil {
 		return "", err
 	}
+	focusIdx := -1
+	focusRef = strings.TrimSpace(focusRef)
+	if focusRef != "" {
+		for i, ch := range d.Chapters {
+			if ch.ID == focusRef || fmt.Sprintf("%d", ch.ChapterNo) == focusRef || fmt.Sprintf("第%d章", ch.ChapterNo) == focusRef || ch.Title == focusRef {
+				focusIdx = i
+				break
+			}
+		}
+	}
+	mask, truncated := focalChapterMask(len(d.Chapters), focusIdx)
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "【工作区索引】小说《%s》(ID=%s, 共%d章)\n", d.Project.Title, d.Project.ID, len(d.Chapters))
 	if strings.TrimSpace(d.Project.Premise) != "" {
@@ -60,14 +78,32 @@ func (w *StoreWorkspace) Manifest(novelID string) (string, error) {
 	if strings.TrimSpace(d.Project.OutlineMD) != "" {
 		fmt.Fprintf(&b, "总纲：%s\n", trimRunes(d.Project.OutlineMD, 400))
 	}
-	b.WriteString("章节目录（正文可通过 read_chapter/grep_novel 按需读取）：\n")
-	for _, ch := range d.Chapters {
+	if truncated {
+		fmt.Fprintf(&b, "章节目录（全书共%d章，已启用焦点窗口截断：展示前10章 + 当前章前后各15章 + 末10章；其余章节请使用 grep_novel / read_chapter 按需读取）：\n", len(d.Chapters))
+	} else {
+		b.WriteString("章节目录（正文可通过 read_chapter/grep_novel 按需读取）：\n")
+	}
+	for i := 0; i < len(d.Chapters); i++ {
+		if truncated && !mask[i] {
+			j := i
+			for j+1 < len(d.Chapters) && !mask[j+1] {
+				j++
+			}
+			b.WriteString(formatFocalOmissionNote(d.Chapters, i, j))
+			i = j
+			continue
+		}
+		ch := d.Chapters[i]
 		words := utf8.RuneCountInString(strings.TrimSpace(ch.ContentMD))
 		summary := strings.TrimSpace(ch.Summary)
 		if summary == "" {
 			summary = strings.TrimSpace(ch.BeatSheet)
 		}
-		fmt.Fprintf(&b, "- 第%d章《%s》[ID=%s, 正文%d字] 摘要：%s\n", ch.ChapterNo, ch.Title, ch.ID, words, trimRunes(summary, 120))
+		marker := "-"
+		if i == focusIdx {
+			marker = ">>> [当前聚焦]"
+		}
+		fmt.Fprintf(&b, "%s 第%d章《%s》[ID=%s, 正文%d字] 摘要：%s\n", marker, ch.ChapterNo, ch.Title, ch.ID, words, trimRunes(summary, 120))
 	}
 	return b.String(), nil
 }
@@ -203,12 +239,15 @@ func (p *StoryToolProvider) ListTools() []ToolSchema {
 	return []ToolSchema{
 		{
 			Name:        "workspace_manifest",
-			Description: "获取当前小说的轻量目录索引（总纲、各章字数与摘要，低 Token 消耗）",
+			Description: "获取当前小说的轻量目录索引（总纲、各章字数与摘要，低 Token 消耗；超长小说自动启用焦点窗口截断）",
 			ReadOnly:    true,
 			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"novel_id": map[string]any{"type": "string"}},
-				"required":   []string{"novel_id"},
+				"type": "object",
+				"properties": map[string]any{
+					"novel_id":      map[string]any{"type": "string"},
+					"focus_chapter": map[string]any{"type": "string", "description": "可选：当前聚焦章号或章节ID，用于长篇目录焦点窗口定位"},
+				},
+				"required": []string{"novel_id"},
 			},
 		},
 		{
@@ -311,14 +350,35 @@ func (p *StoryToolProvider) CallTool(ctx context.Context, name string, args map[
 	switch name {
 	case "workspace_manifest":
 		start := time.Now()
+		focusChapter := strArg(args, "focus_chapter")
+		if focusChapter == "" {
+			focusChapter = strArg(args, "chapter")
+		}
 		cacheKey := "manifest:" + novelID
+		if focusChapter != "" {
+			cacheKey += ":" + focusChapter
+		}
 		if cached, ok := defaultStoryROCache.Get(cacheKey); ok {
 			storyctx.DefaultStoryTraces.Add(storyctx.StoryTraceRecord{
 				Tool: name, NovelID: novelID, Cached: true, DurationMs: time.Since(start).Milliseconds(), Status: "ok",
 			})
 			return cached, nil
 		}
-		out, err := p.Backend.Manifest(novelID)
+		var (
+			out string
+			err error
+		)
+		if focusChapter != "" {
+			if fb, ok := p.Backend.(interface {
+				ManifestWithFocus(novelID, focusRef string) (string, error)
+			}); ok {
+				out, err = fb.ManifestWithFocus(novelID, focusChapter)
+			} else {
+				out, err = p.Backend.Manifest(novelID)
+			}
+		} else {
+			out, err = p.Backend.Manifest(novelID)
+		}
 		status := "ok"
 		if err != nil {
 			status = "error"

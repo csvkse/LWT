@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	storyctx "linuxwebtool.local/story-studio/internal/context"
+	"linuxwebtool.local/story-studio/internal/importer"
 	"linuxwebtool.local/story-studio/internal/model"
 	"linuxwebtool.local/story-studio/internal/service"
 	"linuxwebtool.local/story-studio/internal/store"
@@ -21,9 +23,10 @@ const maxBodyBytes = 2 * 1024 * 1024
 
 // Options configures the HTTP server.
 type Options struct {
-	UI      fs.FS
-	Presets fs.FS
-	Logger  *log.Logger
+	UI       fs.FS
+	Presets  fs.FS
+	Logger   *log.Logger
+	Importer *importer.Service
 }
 
 // Server exposes REST + SSE endpoints and embedded UI assets.
@@ -31,27 +34,50 @@ type Server struct {
 	reviews   reviews
 	rpReviews rpReviews
 	svc       *service.Service
+	importer  *importer.Service
 	ui        fs.FS
 	presets   fs.FS
 	logger    *log.Logger
 	mux       *http.ServeMux
+	importMux *http.ServeMux
 }
 
 // New constructs a Server.
 func New(svc *service.Service, opts Options) *Server {
+	imp := opts.Importer
+	if imp == nil && svc != nil && svc.Store != nil {
+		imp = importer.NewService(svc.Store.Dir())
+	}
 	s := &Server{
-		svc:     svc,
-		ui:      opts.UI,
-		presets: opts.Presets,
-		logger:  opts.Logger,
-		mux:     http.NewServeMux(),
+		svc:       svc,
+		importer:  imp,
+		ui:        opts.UI,
+		presets:   opts.Presets,
+		logger:    opts.Logger,
+		mux:       http.NewServeMux(),
+		importMux: http.NewServeMux(),
 	}
 	s.routes()
+	s.rewriteJobRoutes()
+	s.importRoutes()
 	return s
 }
 
+// StartImportCleanup launches background expiration cleanup for staged import jobs.
+func (s *Server) StartImportCleanup(ctx context.Context) {
+	if s.importer != nil {
+		s.importer.StartCleanupLoop(ctx, 15*time.Minute)
+	}
+}
+
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/novels/import/") {
+			s.importMux.ServeHTTP(w, r)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) routes() {
@@ -66,6 +92,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/rag/search", s.handleRAGSearch)
 	s.mux.HandleFunc("GET /api/novels/{id}/memory", s.novelMemory)
 	s.mux.HandleFunc("POST /api/novels/{id}/memory", s.novelMemory)
+	s.mux.HandleFunc("POST /api/novels/{id}/memory/quick-setup", s.handleNovelMemoryQuickSetup)
+	s.mux.HandleFunc("PATCH /api/novels/{id}/memory/settings", s.handleNovelMemorySettings)
 	s.mux.HandleFunc("GET /api/presets", s.handleListPresets)
 	s.mux.HandleFunc("GET /api/presets/custom", s.handleListUserPresets)
 	s.mux.HandleFunc("POST /api/presets", s.handleSaveUserPreset)
@@ -731,7 +759,16 @@ func (s *Server) handleSaveNovel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetNovel(w http.ResponseWriter, r *http.Request) {
-	detail, err := s.svc.Store.GetNovel(r.PathValue("id"))
+	id := r.PathValue("id")
+	var (
+		detail model.NovelDetail
+		err    error
+	)
+	if r.URL.Query().Get("bodies") == "none" {
+		detail, err = s.svc.Store.GetNovelMeta(id)
+	} else {
+		detail, err = s.svc.Store.GetNovel(id)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	storyctx "linuxwebtool.local/story-studio/internal/context"
@@ -28,6 +29,12 @@ type Service struct {
 	LLM   LLMStreamer
 	TTS   *tts.Client
 	RAG   *rag.Client
+
+	rewriteMu  sync.Mutex
+	rewriteMgr *rewriteJobManager
+	enrichMu   sync.Mutex
+	enrichMgr  *importEnrichManager
+	memorySync *memoryReconciler
 }
 
 // New constructs a Service with the given store and LLM client.
@@ -35,7 +42,19 @@ func New(st *store.Store, client LLMStreamer) *Service {
 	if client == nil {
 		client = llm.NewClient()
 	}
-	return &Service{Store: st, LLM: client, TTS: tts.NewClient(""), RAG: rag.NewClientFromEnv()}
+	svc := &Service{
+		Store:      st,
+		LLM:        client,
+		TTS:        tts.NewClient(""),
+		RAG:        rag.NewClientFromEnv(),
+		rewriteMgr: newRewriteJobManager(),
+		enrichMgr:  newImportEnrichManager(),
+		memorySync: newMemoryReconciler(DefaultMemoryReconcileDebounce),
+	}
+	if st != nil {
+		st.SetOnMemoryChange(svc.ScheduleMemoryReconcile)
+	}
+	return svc
 }
 
 func (s *Service) ListModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {

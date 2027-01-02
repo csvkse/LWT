@@ -51,7 +51,29 @@ check('SS-GATE-02', '双入口 API 路由解析（防插件中心 404）', () =>
 });
 
 // SS-GATE-03: No window.prompt() & XSS-safe innerHTML (G-06)
-check('SS-GATE-03', '禁用原生 prompt() 与 XSS 安全门禁', () => {
+await check('SS-GATE-03', '禁用原生 prompt() 与 XSS 安全门禁', async () => {
+  const { renderRagCiteBadge } = await import(pathToFileURL(`${root}/ui/rag-panel.js`).href);
+  // Only allow text and element writes in the citation renderer.
+  const doc = {
+    createElement(tag) {
+      return Object.seal({
+        tag, className: '', textContent: '', children: [],
+        append(...nodes) { this.children.push(...nodes); },
+      });
+    },
+  };
+  const payload = '<img src=x onerror=alert(1)>';
+  const badge = renderRagCiteBadge({
+    status: 'hit', engine: 'bm25', took_ms: payload,
+    hits: [{ sourceKey: payload, kbName: payload, content: payload, score: 0.876 }],
+  }, doc);
+  assert(badge?.tag === 'details', 'rag_meta must produce a DOM badge');
+  const [summary, list] = badge.children;
+  assert(summary.textContent.includes('0ms · BM25'), 'invalid timing must fall back to zero');
+  const [title, kb, score, snippet] = list.children[0].children;
+  assert(title.textContent === payload && kb.textContent === ' [' + payload + ']' &&
+    score.textContent === ' (0.88)' && snippet.textContent === payload, 'citation text mismatch');
+  assert(!renderRagCiteBadge({ status: 'hit', hits: [] }, doc), 'empty hits must omit badge');
   for (const file of ['app.js', 'api.js']) {
     const src = fs.readFileSync(`${root}/ui/${file}`, 'utf8');
     assert(!/\bprompt\s*\(/.test(src), `${file} contains forbidden prompt() call`);

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -49,6 +50,70 @@ type Source struct {
 	IsBookshelf bool   `json:"isBookshelf,omitempty"`
 	Mode        string `json:"mode,omitempty"`
 	Enabled     bool   `json:"enabled"`
+}
+
+// KnowledgeBase represents a ReferenceRAG physical knowledge base definition.
+type KnowledgeBase struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	IsBookshelf bool   `json:"isBookshelf,omitempty"`
+	Enabled     bool   `json:"enabled"`
+}
+
+// Connector represents a ReferenceRAG knowledge base connector (e.g. Folder).
+type Connector struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	TargetPath  string `json:"targetPath"`
+	FilePattern string `json:"filePattern,omitempty"`
+	Enabled     bool   `json:"enabled"`
+}
+
+// ReconciliationPreview represents the preview response for a Folder connector.
+type ReconciliationPreview struct {
+	IsComplete           bool     `json:"isComplete"`
+	DiskCount            int      `json:"diskCount"`
+	DiskOnly             []string `json:"diskOnly"`
+	Modified             []string `json:"modified"`
+	ParseFailures        []string `json:"parseFailures"`
+	IndexOnly            []string `json:"indexOnly"`
+	Errors               []string `json:"errors"`
+	Ambiguous            []string `json:"ambiguous"`
+	ExcludedByRule       []string `json:"excludedByRule"`
+	RetainedIndexPaths   []string `json:"retainedIndexPaths"`
+	DeferredPaths        []string `json:"deferredPaths"`
+	RequiresConfirmation bool     `json:"requiresConfirmation"`
+	PlanToken            string   `json:"planToken"`
+}
+
+// HasPending reports whether there are pending disk/index differences to reconcile.
+func (p ReconciliationPreview) HasPending() bool {
+	return len(p.DiskOnly)+len(p.Modified)+len(p.ParseFailures)+len(p.IndexOnly) > 0
+}
+
+// SyncJob represents a ReferenceRAG indexing or reconciliation job.
+type SyncJob struct {
+	ID         string          `json:"id"`
+	Status     json.RawMessage `json:"status,omitempty"`
+	FinishedAt string          `json:"finishedAt,omitempty"`
+	Error      string          `json:"error,omitempty"`
+}
+
+// IsSucceeded reports whether the ReferenceRAG job reached the Succeeded terminal state (status == 4 or "succeeded").
+func (j SyncJob) IsSucceeded() bool {
+	raw := strings.TrimSpace(string(j.Status))
+	if raw == "" {
+		return false
+	}
+	if raw == "4" {
+		return true
+	}
+	var s string
+	if json.Unmarshal(j.Status, &s) == nil {
+		return strings.EqualFold(strings.TrimSpace(s), "succeeded")
+	}
+	return false
 }
 
 // SearchRequest is the request payload sent to reference-rag /rag/search.
@@ -377,6 +442,140 @@ func (c *Client) Sources(ctx context.Context) ([]Source, error) {
 	}
 	c.recordSuccess()
 	return parsed.Sources, nil
+}
+
+// InvalidateCache clears all cached search responses (e.g. after memory reconciliation).
+func (c *Client) InvalidateCache() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cache = make(map[string]cacheEntry)
+	c.cacheOrder = nil
+}
+
+func (c *Client) invokeAPI(ctx context.Context, method, path string, payload interface{}, timeout time.Duration, out interface{}) error {
+	if !c.Configured() {
+		return errors.New("unconfigured")
+	}
+	if blocked, state, msg := c.checkGuard(); blocked {
+		return fmt.Errorf("%s: %s", state, msg)
+	}
+	code, data, err := c.invoke(ctx, method, path, payload, timeout)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			c.recordFailure(code, err.Error())
+		}
+		return err
+	}
+	if code < 200 || code >= 300 {
+		if code == http.StatusForbidden || code >= 500 || code == 0 {
+			c.recordFailure(code, string(data))
+		}
+		msg := strings.TrimSpace(string(data))
+		if len(msg) > 240 {
+			msg = msg[:240]
+		}
+		if msg != "" {
+			return fmt.Errorf("reference-rag %s %s HTTP %d: %s", method, path, code, msg)
+		}
+		return fmt.Errorf("reference-rag %s %s HTTP %d", method, path, code)
+	}
+	c.recordSuccess()
+	if out != nil && len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, out); err != nil {
+			return fmt.Errorf("decode %s %s: %w", method, path, err)
+		}
+	}
+	return nil
+}
+
+// ListKnowledgeBases lists all knowledge bases from ReferenceRAG (/api/knowledge-bases).
+func (c *Client) ListKnowledgeBases(ctx context.Context) ([]KnowledgeBase, error) {
+	var list []KnowledgeBase
+	if err := c.invokeAPI(ctx, http.MethodGet, "api/knowledge-bases", nil, 10*time.Second, &list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+// CreateKnowledgeBase creates a new physical knowledge base in ReferenceRAG (POST /api/knowledge-bases).
+func (c *Client) CreateKnowledgeBase(ctx context.Context, name, description string) (KnowledgeBase, error) {
+	var kb KnowledgeBase
+	payload := map[string]string{
+		"name":        strings.TrimSpace(name),
+		"description": strings.TrimSpace(description),
+	}
+	if err := c.invokeAPI(ctx, http.MethodPost, "api/knowledge-bases", payload, 10*time.Second, &kb); err != nil {
+		return KnowledgeBase{}, err
+	}
+	return kb, nil
+}
+
+// ListConnectors lists connectors bound to a knowledge base (GET /api/knowledge-bases/{kbId}/connectors).
+func (c *Client) ListConnectors(ctx context.Context, kbID string) ([]Connector, error) {
+	var list []Connector
+	path := "api/knowledge-bases/" + url.PathEscape(kbID) + "/connectors"
+	if err := c.invokeAPI(ctx, http.MethodGet, path, nil, 10*time.Second, &list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+// CreateFolderConnector binds a Folder connector to a knowledge base (POST /api/knowledge-bases/{kbId}/connectors).
+func (c *Client) CreateFolderConnector(ctx context.Context, kbID, targetPath, filePattern string) (Connector, error) {
+	if strings.TrimSpace(filePattern) == "" {
+		filePattern = "*.md"
+	}
+	var conn Connector
+	path := "api/knowledge-bases/" + url.PathEscape(kbID) + "/connectors"
+	payload := map[string]string{
+		"kind":        "Folder",
+		"targetPath":  targetPath,
+		"filePattern": filePattern,
+	}
+	if err := c.invokeAPI(ctx, http.MethodPost, path, payload, 10*time.Second, &conn); err != nil {
+		return Connector{}, err
+	}
+	return conn, nil
+}
+
+// PreviewReconciliation previews disk vs index differences for a Folder connector.
+func (c *Client) PreviewReconciliation(ctx context.Context, kbID, connectorID string) (ReconciliationPreview, error) {
+	var preview ReconciliationPreview
+	path := "api/knowledge-bases/" + url.PathEscape(kbID) + "/connectors/" + url.PathEscape(connectorID) + "/reconciliation"
+	if err := c.invokeAPI(ctx, http.MethodGet, path, nil, 15*time.Second, &preview); err != nil {
+		return ReconciliationPreview{}, err
+	}
+	return preview, nil
+}
+
+// TriggerSyncJob triggers a ReferenceRAG sync or incremental folder reconciliation job (POST /api/knowledge-bases/{kbId}/jobs).
+func (c *Client) TriggerSyncJob(ctx context.Context, kbID, connectorID, reconciliationToken string, confirmReconciliation bool) (SyncJob, error) {
+	var job SyncJob
+	path := "api/knowledge-bases/" + url.PathEscape(kbID) + "/jobs"
+	payload := map[string]any{
+		"connectorId": connectorID,
+	}
+	if strings.TrimSpace(reconciliationToken) != "" {
+		payload["reconciliationToken"] = reconciliationToken
+		payload["confirmReconciliation"] = confirmReconciliation
+	}
+	if err := c.invokeAPI(ctx, http.MethodPost, path, payload, 15*time.Second, &job); err != nil {
+		return SyncJob{}, err
+	}
+	return job, nil
+}
+
+// GetJob fetches the current status of a ReferenceRAG sync job (GET /api/jobs/{jobId}).
+func (c *Client) GetJob(ctx context.Context, jobID string) (SyncJob, error) {
+	var job SyncJob
+	path := "api/jobs/" + url.PathEscape(jobID)
+	if err := c.invokeAPI(ctx, http.MethodGet, path, nil, 10*time.Second, &job); err != nil {
+		return SyncJob{}, err
+	}
+	return job, nil
 }
 
 func cacheKey(req SearchRequest) string {

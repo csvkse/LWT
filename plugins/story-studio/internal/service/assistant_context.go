@@ -8,8 +8,59 @@ import (
 	"unicode/utf8"
 
 	"linuxwebtool.local/story-studio/internal/llm"
+	"linuxwebtool.local/story-studio/internal/model"
 	"linuxwebtool.local/story-studio/internal/store"
 )
+
+const (
+	// LongNovelChapterThreshold is the chapter count above which focal-window
+	// truncation is automatically enabled for workspace_manifest and BuildAssistantContext.
+	LongNovelChapterThreshold = 60
+	focalWindowHeadCount      = 10
+	focalWindowTailCount      = 10
+	focalWindowAroundRadius   = 15
+)
+
+// focalChapterMask determines which chapter indices (0-based) are visible when
+// len(chapters) > LongNovelChapterThreshold:
+// first 10 chapters + [focusIdx-15, focusIdx+15] + last 10 chapters.
+// When len(chapters) <= LongNovelChapterThreshold, truncated is false and mask is nil.
+func focalChapterMask(total, focusIdx int) (mask []bool, truncated bool) {
+	if total <= LongNovelChapterThreshold {
+		return nil, false
+	}
+	mask = make([]bool, total)
+	headEnd := min(focalWindowHeadCount, total)
+	for i := 0; i < headEnd; i++ {
+		mask[i] = true
+	}
+	if focusIdx >= 0 && focusIdx < total {
+		lo := max(0, focusIdx-focalWindowAroundRadius)
+		hi := min(total-1, focusIdx+focalWindowAroundRadius)
+		for i := lo; i <= hi; i++ {
+			mask[i] = true
+		}
+	}
+	tailStart := max(0, total-focalWindowTailCount)
+	for i := tailStart; i < total; i++ {
+		mask[i] = true
+	}
+	// Check whether any chapter was actually omitted.
+	for _, keep := range mask {
+		if !keep {
+			return mask, true
+		}
+	}
+	return nil, false
+}
+
+// formatFocalOmissionNote returns a concise notice for an omitted contiguous slice of chapters.
+func formatFocalOmissionNote(chapters []model.NovelChapter, startIdx, endIdx int) string {
+	count := endIdx - startIdx + 1
+	fromNo := chapters[startIdx].ChapterNo
+	toNo := chapters[endIdx].ChapterNo
+	return fmt.Sprintf("...（已省略第%d-%d章，共%d章；如需检索或查看请使用 grep_novel / read_chapter 按需读取）\n", fromNo, toNo, count)
+}
 
 // EstimateTokens estimates token count for mixed CJK/ASCII text without external dependencies.
 // CJK runes average ~0.7 tokens/char; ASCII averages ~0.25 tokens/char.

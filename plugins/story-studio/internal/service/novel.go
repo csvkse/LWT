@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	storyctx "linuxwebtool.local/story-studio/internal/context"
 	"linuxwebtool.local/story-studio/internal/llm"
@@ -41,8 +42,66 @@ type Request struct {
 	Start          int                `json:"start"`
 	End            int                `json:"end"`
 	Original       string             `json:"original"`
-	Scope          string             `json:"scope"`
-	AutoSummary    bool               `json:"auto_summary"`
+	Scope               string             `json:"scope"`
+	AutoSummary         bool               `json:"auto_summary"`
+	Presets             []string           `json:"presets,omitempty"`
+	Preset              string             `json:"preset,omitempty"`
+	RewriteMode         string             `json:"rewrite_mode,omitempty"`
+	PreserveConstraints string             `json:"preserve_constraints,omitempty"`
+	UseNextAnchor       bool               `json:"use_next_anchor,omitempty"`
+	TargetWords         int                `json:"target_words,omitempty"`
+	ContextWindowChars  int                `json:"context_window_chars,omitempty"`
+}
+
+func (r Request) effectivePresets() []string {
+	var raw []string
+	raw = append(raw, r.Presets...)
+	if s := strings.TrimSpace(r.Preset); s != "" {
+		raw = append(raw, s)
+	}
+	if m := strings.TrimSpace(r.RewriteMode); m != "" {
+		switch strings.ToLower(m) {
+		case "chapter", "selection", "batch":
+			// Granularity indicator, not a rewrite style preset.
+		default:
+			raw = append(raw, m)
+		}
+	}
+	return storyctx.NormalizeRewritePresets(raw)
+}
+
+func (r Request) effectiveTargetWords() int {
+	if r.TargetWords > 0 {
+		return r.TargetWords
+	}
+	if r.Words > 0 {
+		return r.Words
+	}
+	return 0
+}
+
+func tailRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[len(r)-maxRunes:])
+}
+
+func headRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
 }
 type Proposal struct {
 	Sources  store.Sources        `json:"-"`
@@ -390,7 +449,7 @@ func (s *Service) Preview(ctx context.Context, id string, r Request) (Proposal, 
 		return plan, err
 	}
 	var prev []string
-	for _, ch := range d.Chapters {
+	for idx, ch := range d.Chapters {
 		if ch.ID != r.Chapter {
 			if !ch.SummaryStale && ch.Summary != "" {
 				prev = append(prev, fmt.Sprintf("第%d章 %s", ch.ChapterNo, ch.Summary))
@@ -425,8 +484,29 @@ func (s *Service) Preview(ctx context.Context, id string, r Request) (Proposal, 
 				return result, err
 			}
 			left, right := []rune(ch.ContentMD[:a]), []rune(ch.ContentMD[b:])
-			inst += "\n章纲：" + ch.BeatSheet + "\n上文：" + string(left[max(0, len(left)-500):]) + "\n下文：" + string(right[:min(500, len(right))])
-			msgs := storyctx.AssembleNovelRewrite(p, ch, r.Original, "改写", sourceNotes(world, chars)+inst)
+			leftWin, rightWin := 800, 600
+			if r.ContextWindowChars > 0 {
+				leftWin = min(max(r.ContextWindowChars, 200), 2000)
+				rightWin = min(max(r.ContextWindowChars*3/4, 200), 1500)
+			}
+			var rewriteInst strings.Builder
+			rewriteInst.WriteString(sourceNotes(world, chars))
+			rewriteInst.WriteString(inst)
+			if presets := r.effectivePresets(); len(presets) > 0 {
+				rewriteInst.WriteString("\n\n[重写维度预设]\n")
+				rewriteInst.WriteString(storyctx.FormatRewritePresets(presets))
+			}
+			if constraints := strings.TrimSpace(r.PreserveConstraints); constraints != "" {
+				rewriteInst.WriteString("\n\n[保留约束（必须严格遵守）]\n")
+				rewriteInst.WriteString(constraints)
+			}
+			if targetWords := r.effectiveTargetWords(); targetWords > 0 {
+				fmt.Fprintf(&rewriteInst, "\n\n[目标篇幅] 约 %d 字", targetWords)
+			}
+			rewriteInst.WriteString("\n章纲：" + ch.BeatSheet)
+			rewriteInst.WriteString("\n上文：" + string(left[max(0, len(left)-leftWin):]))
+			rewriteInst.WriteString("\n下文：" + string(right[:min(rightWin, len(right))]))
+			msgs := storyctx.AssembleNovelRewrite(p, ch, r.Original, "改写", rewriteInst.String())
 			if !p.RAGDisabled && len(p.RAGBindings) > 0 {
 				q := BuildNovelQuery(ch, r.Instruction, r.Original)
 				exclude := []string{"chapters/" + ch.ID + ".md"}
@@ -441,6 +521,74 @@ func (s *Service) Preview(ctx context.Context, id string, r Request) (Proposal, 
 			ch.ContentMD = ch.ContentMD[:a] + out + ch.ContentMD[b:]
 			ch.SummaryStale = false
 			ch.Summary = ""
+			ch.Status = "revised"
+		case "chapter_rewrite":
+			if strings.TrimSpace(ch.ContentMD) == "" {
+				return result, errors.New("invalid: 当前章节正文为空，无法整章重写")
+			}
+			prevSummaries := prev
+			if len(prevSummaries) > 12 {
+				prevSummaries = prevSummaries[len(prevSummaries)-12:]
+			}
+			prevTailChars, nextHeadChars := 600, 400
+			if r.ContextWindowChars > 0 {
+				prevTailChars = min(max(r.ContextWindowChars, 200), 2000)
+				nextHeadChars = min(max(r.ContextWindowChars*2/3, 200), 1500)
+			}
+			var prevTail, nextHead string
+			if idx > 0 {
+				prevTail = tailRunes(d.Chapters[idx-1].ContentMD, prevTailChars)
+			}
+			if r.UseNextAnchor && idx+1 < len(d.Chapters) {
+				nextHead = headRunes(d.Chapters[idx+1].ContentMD, nextHeadChars)
+			}
+			targetWords := r.effectiveTargetWords()
+			if targetWords > 0 {
+				targetWords = min(max(targetWords, 500), 8000)
+			}
+			opts := storyctx.ChapterRewriteOptions{
+				PrevSummaries:       prevSummaries,
+				PrevTail:            prevTail,
+				NextHead:            nextHead,
+				UseNextAnchor:       r.UseNextAnchor,
+				Presets:             r.effectivePresets(),
+				PreserveConstraints: r.PreserveConstraints,
+				Instruction:         r.Instruction,
+				TargetWords:         targetWords,
+			}
+			msgs := storyctx.AssembleNovelChapterRewrite(p, world, chars, ch, opts)
+			if !p.RAGDisabled && len(p.RAGBindings) > 0 {
+				qInst := strings.TrimSpace(r.Instruction)
+				if qInst == "" {
+					qInst = strings.TrimSpace(r.PreserveConstraints)
+				}
+				qExcerpt := ""
+				if strings.TrimSpace(ch.BeatSheet) == "" {
+					qExcerpt = headRunes(ch.ContentMD, 160)
+				}
+				q := BuildNovelQuery(ch, qInst, qExcerpt)
+				exclude := []string{"chapters/" + ch.ID + ".md"}
+				var loreTexts []string
+				if world != nil {
+					scanText := ch.Title + "\n" + ch.BeatSheet + "\n" + ch.ContentMD + "\n" + r.Instruction + "\n" + r.PreserveConstraints
+					for _, e := range storyctx.MatchLorebook(world.Lorebook, scanText, 2048) {
+						loreTexts = append(loreTexts, e.Name+" "+e.Content)
+					}
+				}
+				mems, meta := s.retrieveNovel(ctx, p, q, loreTexts, exclude, 1800, 4*time.Second)
+				emitRAGMeta(ctx, meta)
+				msgs = storyctx.InjectRAGMemoriesIntoMessages(msgs, mems)
+			}
+			budgetWords := targetWords
+			if budgetWords <= 0 {
+				budgetWords = min(max(utf8.RuneCountInString(ch.ContentMD), 2000), 6000)
+			}
+			out, err := s.complete(ctx, msgs, budgetWords, r.OnDelta)
+			if err != nil {
+				return result, err
+			}
+			ch.ContentMD = out
+			ch.SummaryStale = true
 			ch.Status = "revised"
 		case "summary":
 		default:

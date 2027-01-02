@@ -119,32 +119,40 @@ func (s *Store) Commit(p model.NovelProject, changes []model.NovelChapter, remov
 
 // A non-nil read set is only supplied by server-generated proposals.
 func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapter, remove []string, refs Sources) (model.NovelProject, []model.NovelChapter, error) {
+	savedProj, savedChanges, memoryTouched, err := s.commitReviewedLocked(p, changes, remove, refs)
+	if err == nil && memoryTouched {
+		s.notifyMemoryChange(savedProj.ID)
+	}
+	return savedProj, savedChanges, err
+}
+
+func (s *Store) commitReviewedLocked(p model.NovelProject, changes []model.NovelChapter, remove []string, refs Sources) (model.NovelProject, []model.NovelChapter, bool, error) {
 	if validateID(p.ID) != nil {
-		return p, nil, ErrInvalidID
+		return p, nil, false, ErrInvalidID
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.recoverBook(p.ID); err != nil {
-		return p, nil, err
+		return p, nil, false, err
 	}
 	dir := s.bookDir(p.ID)
 
 	var old Change
 	if err := readProject(dir, &old.Project); err != nil {
-		return p, nil, err
+		return p, nil, false, err
 	}
 	if old.Project.DocumentsHash != p.DocumentsHash || old.Project.Revision != p.Revision {
-		return p, nil, ErrConflict
+		return p, nil, false, ErrConflict
 	}
 	if refs == nil && !sameCast(old.Project, p) {
-		return p, nil, ErrConflict
+		return p, nil, false, ErrConflict
 	}
 	if refs != nil {
 		if err := s.checkSourcesLocked(refs); err != nil {
-			return p, nil, err
+			return p, nil, false, err
 		}
 		if _, _, _, err := s.resolveLocked(p.WorldID, p.CharacterIDs); err != nil {
-			return p, nil, err
+			return p, nil, false, err
 		}
 	}
 	// Ordinary draft saves cannot change numbering. Read only the affected
@@ -154,14 +162,14 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 	if len(changes) == 1 && len(remove) == 0 && changes[0].ID != "" {
 		id := changes[0].ID
 		if validateID(id) != nil {
-			return p, nil, ErrInvalidID
+			return p, nil, false, ErrInvalidID
 		}
 		var ch model.NovelChapter
 		if err := readJSON(filepath.Join(chapterDir(dir), id+".json"), &ch); err != nil {
-			return p, nil, err
+			return p, nil, false, err
 		}
 		if ch.ID != id || ch.ProjectID != p.ID {
-			return p, nil, ErrInvalidID
+			return p, nil, false, ErrInvalidID
 		}
 		if ch.ChapterNo == changes[0].ChapterNo {
 			local = true
@@ -173,7 +181,7 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 		current, err = s.listChaptersLocked(p.ID, false)
 	}
 	if err != nil {
-		return p, nil, err
+		return p, nil, false, err
 	}
 	byID := map[string]model.NovelChapter{}
 	for _, ch := range current {
@@ -184,31 +192,45 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 	p.CreatedAt = old.Project.CreatedAt
 	p.UpdatedAt = now
 	seen := map[string]bool{}
+	prevByID := map[string]model.NovelChapter{}
+	addedSet := map[string]bool{}
+	memoryTouched := false
 	for i := range changes {
 		ch := &changes[i]
 		if ch.ProjectID != p.ID || ch.ChapterNo < 1 {
-			return p, nil, ErrInvalidID
+			return p, nil, false, ErrInvalidID
 		}
 		if ch.ID == "" {
 			ch.ID = NewID("ch")
 			ch.CreatedAt = now
+			if p.AutoSyncMemory && strings.TrimSpace(ch.ContentMD) != "" {
+				ch.InMemory = true
+			}
 			old.Added = append(old.Added, ch.ID)
+			addedSet[ch.ID] = true
 		} else {
 			prev, ok := byID[ch.ID]
 			if !ok || prev.Revision != ch.Revision || seen[ch.ID] {
-				return p, nil, ErrConflict
+				return p, nil, false, ErrConflict
 			}
 			if err := loadBody(dir, &prev); err != nil {
-				return p, nil, err
+				return p, nil, false, err
 			}
 			if ch.BodyHash != prev.BodyHash {
-				return p, nil, ErrConflict
+				return p, nil, false, ErrConflict
 			}
 			if prev.ContentMD != ch.ContentMD && prev.Summary == ch.Summary {
 				ch.SummaryStale = true
 			}
+			// When AutoSyncMemory is enabled, automatically include chapters that
+			// weren't previously in memory once they have non-empty content.
+			// Preserve explicit withdrawal when prev.InMemory == true && !ch.InMemory.
+			if p.AutoSyncMemory && !prev.InMemory && !ch.InMemory && strings.TrimSpace(ch.ContentMD) != "" {
+				ch.InMemory = true
+			}
 			ch.CreatedAt = prev.CreatedAt
 			old.Chapters = append(old.Chapters, prev)
+			prevByID[ch.ID] = prev
 		}
 		if ch.Status == "" {
 			ch.Status = "draft"
@@ -221,10 +243,13 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 	for _, id := range remove {
 		prev, ok := byID[id]
 		if !ok || seen[id] {
-			return p, nil, ErrConflict
+			return p, nil, false, ErrConflict
 		}
 		if err := loadBody(dir, &prev); err != nil {
-			return p, nil, err
+			return p, nil, false, err
+		}
+		if prev.InMemory {
+			memoryTouched = true
 		}
 		old.Chapters = append(old.Chapters, prev)
 		delete(byID, id)
@@ -237,7 +262,7 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 	numbers := map[int]int{}
 	for _, ch := range byID {
 		if numbers[ch.ChapterNo] >= max(1, priorCounts[ch.ChapterNo]) {
-			return p, nil, errors.New("invalid: 章号重复")
+			return p, nil, false, errors.New("invalid: 章号重复")
 		}
 		numbers[ch.ChapterNo]++
 	}
@@ -247,25 +272,25 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 	}
 	chDir := chapterDir(dir)
 	if err = prepareBook(dir); err != nil {
-		return p, nil, err
+		return p, nil, false, err
 	}
 	for _, ch := range changes {
 		if strings.ContainsAny(ch.Title, "\r\n") {
-			return p, nil, ErrInvalidID
+			return p, nil, false, ErrInvalidID
 		}
 	}
 	for _, prev := range old.Chapters {
 		if _, e := os.Lstat(chapterFile(dir, prev.ID, !prev.InMemory)); !errors.Is(e, os.ErrNotExist) {
-			return p, nil, ErrConflict
+			return p, nil, false, ErrConflict
 		}
 	}
 	priorDocs, err := projectFiles(&old.Project)
 	if err != nil {
-		return p, nil, err
+		return p, nil, false, err
 	}
 	docs, err := projectFiles(&p)
 	if err != nil {
-		return p, nil, err
+		return p, nil, false, err
 	}
 	for key := range p.MemoryDocuments {
 		if docs[key] == nil {
@@ -276,15 +301,29 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 		if priorDocs[key] == nil {
 			old.AddedDocs = append(old.AddedDocs, key)
 			if _, e := os.Lstat(documentPath(dir, key, false)); !errors.Is(e, os.ErrNotExist) {
-				return p, nil, ErrConflict
+				return p, nil, false, ErrConflict
+			}
+			if p.MemoryDocuments[key] {
+				memoryTouched = true
+			}
+		} else {
+			oldMem := old.Project.MemoryDocuments[key]
+			newMem := p.MemoryDocuments[key]
+			if oldMem != newMem || (newMem && *priorDocs[key] != *docs[key]) {
+				memoryTouched = true
 			}
 		}
 		if _, e := os.Lstat(documentPath(dir, key, !old.Project.MemoryDocuments[key])); !errors.Is(e, os.ErrNotExist) {
-			return p, nil, ErrConflict
+			return p, nil, false, ErrConflict
+		}
+	}
+	for key := range priorDocs {
+		if docs[key] == nil && old.Project.MemoryDocuments[key] {
+			memoryTouched = true
 		}
 	}
 	if err = writeJSON(filepath.Join(dir, "pending.json"), old, 0600); err != nil {
-		return p, nil, err
+		return p, nil, false, err
 	}
 	err = func() error {
 		if err := syncDir(dir); err != nil {
@@ -293,6 +332,15 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 		for i := range changes {
 			if err := writeChapter(dir, &changes[i]); err != nil {
 				return err
+			}
+			if addedSet[changes[i].ID] {
+				if changes[i].InMemory {
+					memoryTouched = true
+				}
+			} else if prev, ok := prevByID[changes[i].ID]; ok {
+				if prev.InMemory != changes[i].InMemory || (changes[i].InMemory && prev.BodyHash != changes[i].BodyHash) {
+					memoryTouched = true
+				}
 			}
 		}
 		for _, id := range remove {
@@ -319,7 +367,7 @@ func (s *Store) CommitReviewed(p model.NovelProject, changes []model.NovelChapte
 		}
 		return syncDir(dir)
 	}()
-	return p, changes, errors.Join(err, s.recoverBook(p.ID))
+	return p, changes, memoryTouched, errors.Join(err, s.recoverBook(p.ID))
 }
 
 // RestorePlan walks the contiguous undo log backwards without writing anything.

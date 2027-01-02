@@ -377,3 +377,191 @@ func AssembleNovelRewrite(proj model.NovelProject, ch model.NovelChapter, select
 		{Role: "user", Content: user},
 	}
 }
+
+// ChapterRewriteOptions configures Prefix-Cache-friendly full-chapter rewrite prompt assembly.
+type ChapterRewriteOptions struct {
+	PrevSummaries       []string
+	PrevTail            string
+	NextHead            string
+	UseNextAnchor       bool
+	Presets             []string
+	PreserveConstraints string
+	Instruction         string
+	TargetWords         int
+}
+
+var rewritePresetGuides = map[string]string{
+	model.RewritePresetPolishProse:   "文笔润色 / 去 AI 味：保留全部情节与对白骨架，消除模板腔与说教感，增强五感描写与具象动作。",
+	model.RewritePresetPacingTighten: "紧凑节奏 / 精简注水：压缩重复内心独白与无效过场，拉高冲突密度与叙事推进效率。",
+	model.RewritePresetExpandScene:   "细节扩写 / 电影感展开：放慢关键节拍，充实环境光影、肢体动作、心理暗流与微表情。",
+	model.RewritePresetShiftPOV:      "视角转换：按要求切换叙事视角（如第一人称与第三人称有限视角互转），严格维护信息差与称谓一致。",
+	model.RewritePresetDialogueVivid: "对白重塑：结合人物性格强化口癖、潜台词与性格反差，用对话推动冲突。",
+	model.RewritePresetPlotRevision:  "剧情重构：严格按照本章细纲与修改指令重构剧情走向，同时自然对齐前后文衔接锚点。",
+}
+
+// NormalizeRewritePresets trims, deduplicates, and canonicalizes rewrite preset identifiers.
+func NormalizeRewritePresets(presets []string) []string {
+	if len(presets) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(presets))
+	out := make([]string, 0, len(presets))
+	for _, raw := range presets {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		key := strings.ToLower(s)
+		if _, ok := rewritePresetGuides[key]; ok {
+			s = key
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// FormatRewritePresets renders rewrite dimension presets into structured prompt guidance.
+func FormatRewritePresets(presets []string) string {
+	norm := NormalizeRewritePresets(presets)
+	if len(norm) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(norm))
+	for _, p := range norm {
+		if guide, ok := rewritePresetGuides[strings.ToLower(p)]; ok {
+			lines = append(lines, fmt.Sprintf("- %s：%s", p, guide))
+		} else {
+			lines = append(lines, "- "+p)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// AssembleNovelChapterRewrite builds Prefix-Cache-friendly prompt messages for
+// full-chapter rewriting. Fixed book-wide settings stay byte-stable in the
+// system prefix, while original chapter text, preserve constraints, rewrite
+// presets, previous/next chapter anchors, and matched Lorebook entries are
+// placed in the dynamic user message.
+func AssembleNovelChapterRewrite(
+	proj model.NovelProject,
+	world *model.WorldBible,
+	chars []model.CharacterCard,
+	ch model.NovelChapter,
+	opts ChapterRewriteOptions,
+) []llm.Message {
+	var sys strings.Builder
+	sys.WriteString("你是一位资深小说作家与精修编辑。请根据全书固定设定、本章细纲、重写维度、保留约束与前后章衔接锚点，对指定章节进行整章重写。\n")
+	sys.WriteString("[重写铁律]\n")
+	sys.WriteString("1. 直接输出重写后的完整章节正文，严禁输出任何解释、说明、寒暄或修改清单。\n")
+	sys.WriteString("2. 严格遵守【保留约束】，不得删除、弱化或篡改任何要求保留的关键剧情、道具、线索、对白或伏笔。\n")
+	sys.WriteString("3. 严格保持世界观、人物性格、称谓与文风一致；如提供前后章衔接锚点，必须使本章首尾自然承接。\n")
+	sys.WriteString("4. 通过具体场景、感官细节、动作神态与人物对白充分展开正文，严禁大纲式概括或草草收尾。\n")
+
+	if s := strings.TrimSpace(proj.StyleGuide); s != "" {
+		sys.WriteString("\n[作品文风指南]\n" + s + "\n")
+	}
+	if world != nil {
+		if g := strings.TrimSpace(world.Genre); g != "" {
+			sys.WriteString(fmt.Sprintf("\n[世界观设定：%s (%s)]\n%s\n", world.Name, g, world.GlobalRules))
+		} else {
+			sys.WriteString(fmt.Sprintf("\n[世界观设定：%s]\n%s\n", world.Name, world.GlobalRules))
+		}
+	}
+	if len(chars) > 0 {
+		sys.WriteString("\n[核心人物表]\n")
+		for _, c := range chars {
+			sys.WriteString(fmt.Sprintf("- %s：%s（性格：%s）\n", c.Name, c.Description, c.Personality))
+		}
+	}
+	if s := strings.TrimSpace(proj.Bible); s != "" {
+		sys.WriteString("\n[本书设定与伏笔]\n" + s + "\n")
+	}
+	if s := strings.TrimSpace(proj.OutlineMD); s != "" {
+		sys.WriteString("\n[作品总纲]\n" + s + "\n")
+	}
+
+	var user strings.Builder
+	if len(opts.PrevSummaries) > 0 {
+		summaries := make([]string, 0, len(opts.PrevSummaries))
+		for _, s := range opts.PrevSummaries {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				summaries = append(summaries, trimmed)
+			}
+		}
+		if len(summaries) > 12 {
+			summaries = summaries[len(summaries)-12:]
+		}
+		if len(summaries) > 0 {
+			user.WriteString("[前文剧情摘要窗口]\n")
+			user.WriteString(strings.Join(summaries, "\n"))
+			user.WriteString("\n\n")
+		}
+	}
+
+	if prevTail := strings.TrimSpace(opts.PrevTail); prevTail != "" {
+		user.WriteString("[上一章末尾衔接段]\n")
+		user.WriteString("请确保重写后的本章开头在时间、地点、动作与情绪上自然承接以下上章结尾：\n")
+		user.WriteString(prevTail)
+		user.WriteString("\n\n")
+	}
+
+	if opts.UseNextAnchor {
+		if nextHead := strings.TrimSpace(opts.NextHead); nextHead != "" {
+			user.WriteString("[下一章开头衔接锚点]\n")
+			user.WriteString("请确保重写后的本章结尾自然过渡至以下下章开头场景，避免情节或时空断层：\n")
+			user.WriteString(nextHead)
+			user.WriteString("\n\n")
+		}
+	}
+
+	user.WriteString("[本章信息]\n")
+	if vol := strings.TrimSpace(ch.Volume); vol != "" {
+		user.WriteString(fmt.Sprintf("当前章节：第 %d 章 %s（卷：%s）\n", ch.ChapterNo, ch.Title, vol))
+	} else {
+		user.WriteString(fmt.Sprintf("当前章节：第 %d 章 %s\n", ch.ChapterNo, ch.Title))
+	}
+	if beat := strings.TrimSpace(ch.BeatSheet); beat != "" {
+		user.WriteString("本章细纲/节拍：\n" + beat + "\n")
+	}
+	if opts.TargetWords > 0 {
+		user.WriteString(fmt.Sprintf("目标篇幅：约 %d 字\n", opts.TargetWords))
+	}
+
+	if formatted := FormatRewritePresets(opts.Presets); formatted != "" {
+		user.WriteString("\n[重写维度预设]\n" + formatted + "\n")
+	}
+	if constraints := strings.TrimSpace(opts.PreserveConstraints); constraints != "" {
+		user.WriteString("\n[保留约束（必须严格遵守，不得遗漏或篡改）]\n" + constraints + "\n")
+	}
+	if inst := strings.TrimSpace(opts.Instruction); inst != "" {
+		user.WriteString("\n[单章重写指令]\n" + inst + "\n")
+	}
+
+	user.WriteString("\n[待重写原章正文]\n")
+	user.WriteString(ch.ContentMD)
+	user.WriteString("\n\n请严格遵循上述设定、重写维度、保留约束与前后衔接要求，直接输出重写后的完整本章正文。")
+
+	userPrompt := user.String()
+	if world != nil && len(world.Lorebook) > 0 {
+		scanText := ch.Title + "\n" + ch.BeatSheet + "\n" + ch.ContentMD + "\n" + opts.Instruction + "\n" + opts.PreserveConstraints
+		matched := MatchLorebook(world.Lorebook, scanText, 2048)
+		if len(matched) > 0 {
+			loreItems := make([]string, 0, len(matched))
+			for _, e := range matched {
+				loreItems = append(loreItems, fmt.Sprintf("[世界书:%s] %s", e.Name, e.Content))
+			}
+			userPrompt = AppendDynamicTail(userPrompt, DynamicTailPayload{
+				TriggeredLorebook: loreItems,
+			})
+		}
+	}
+
+	return []llm.Message{
+		{Role: "system", Content: sys.String()},
+		{Role: "user", Content: userPrompt},
+	}
+}

@@ -1,8 +1,9 @@
 import { workbench } from './workbench.js?v=20270101';
+import { openImportWizard } from './import-wizard.js?v=20270101';
 import { mountAssistant } from './assistant.js?v=20261228d';
 import { renderBibleView } from './bible.js?v=20261228d';
 import { createPresetsPanel } from './presets-panel.js?v=20261228d';
-import { mountRagSettingsCard, renderRagCiteBadge } from './rag-panel.js?v=20270101';
+import { mountRagSettingsCard, renderRagCiteBadge } from './rag-panel.js?v=20270102';
 import { apiJSON, apiStreamSSE, apiUrl } from './api.js';
 
 const state = {
@@ -815,12 +816,8 @@ async function sendRP(sessionId, content, speakerId = '', isContinue = false) {
     }, {
       signal: state.abortCtrl.signal,
       onRagMeta: (meta) => {
-        const html = renderRagCiteBadge(meta);
-        if (html && streamNode.parentElement) {
-          const holder = document.createElement('div');
-          holder.innerHTML = html;
-          streamNode.parentElement.appendChild(holder);
-        }
+        const badge = renderRagCiteBadge(meta);
+        if (badge) streamNode.parentElement?.appendChild(badge);
       },
       onDelta: (t) => { streamNode.textContent += t; scroller.follow(); },
       onError: (e) => {
@@ -865,12 +862,8 @@ async function triggerTwist(sessionId) {
     }, {
       signal: state.abortCtrl.signal,
       onRagMeta: (meta) => {
-        const html = renderRagCiteBadge(meta);
-        if (html && streamNode.parentElement) {
-          const holder = document.createElement('div');
-          holder.innerHTML = html;
-          streamNode.parentElement.appendChild(holder);
-        }
+        const badge = renderRagCiteBadge(meta);
+        if (badge) streamNode.parentElement?.appendChild(badge);
       },
       onDelta: (t) => { streamNode.textContent += t; scroller.follow(); },
       onError: (e) => { hadErr = true; state.lastError = friendlyError(e.message || '突发事件生成失败'); setStatus('生成失败'); },
@@ -913,7 +906,28 @@ async function regenerateTurn(sessionId, turnId) {
 }
 
 // --- Novel Studio View ---
-const studio = workbench({ state, el, render, setStatus, countWords, speakText, addChapter: openAddChapterModal });
+function openNovelImportWizard(opts = {}) {
+  openImportWizard({
+    el,
+    novels: state.novels,
+    setStatus,
+    ...opts,
+    onCommitted: async (res) => {
+      await refreshAll();
+      if (res?.novel?.id) {
+        await studio.load(res.novel.id, undefined, true);
+      } else {
+        render();
+      }
+    },
+  });
+}
+
+const studio = workbench({
+  state, el, render, setStatus, countWords, speakText,
+  addChapter: openAddChapterModal,
+  openImport: openNovelImportWizard,
+});
 function renderNovel() {
   const showSidebar = state.sidebarOpen || !state.activeNovel;
   const sidebarBackdrop = el('div', {
@@ -923,7 +937,24 @@ function renderNovel() {
   const sidebar = el('aside', { class: `sidebar ${showSidebar ? '' : 'collapsed'}` }, [
     el('div', { class: 'sidebar-header' }, [
       el('strong', { text: '小说作品' }),
-      el('button', { class: 'btn btn-primary btn-sm', text: '+ 新建', onclick: studio.safe(async () => { await studio.flush(); openCreateNovelModal(); }) }),
+      el('div', { class: 'btn-group' }, [
+        el('button', {
+          class: 'btn btn-sm',
+          text: '📥 导入小说',
+          onclick: studio.safe(async () => {
+            if (state.activeNovel) await studio.flush();
+            openNovelImportWizard({ defaultTargetMode: 'create_new' });
+          }),
+        }),
+        el('button', {
+          class: 'btn btn-primary btn-sm',
+          text: '+ 新建',
+          onclick: studio.safe(async () => {
+            if (state.activeNovel) await studio.flush();
+            openCreateNovelModal();
+          }),
+        }),
+      ]),
     ]),
     el('div', { class: 'sidebar-list' }, state.novels.map((n) =>
       el('div', {

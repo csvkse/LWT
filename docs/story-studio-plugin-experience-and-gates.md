@@ -3,7 +3,7 @@
 > - **模板版本**：`engineering/experience-and-gates@20261223-002`
 > - **适用范围**：`plugins/story-studio`（Go Resident 插件 + 嵌入原生 ESM 前端）在 `pfd70`（`linuxwebtool-prodfordev`）上的 LLM 拒绝治理、上下文归档、剧情分支、移动端 iframe 交互与配置架构优化
 > - **证据来源**：当前会话实测日志、Go 单元测试（9/9）、`pfd70` 真机热更与临时分支对照验收（凭据全脱敏，临时数据均已清理）
-> - **检索与合并结论**：已检索 `docs/`（仅有两篇前期架构规划，无经验书）及两级 `books` 经验库（`count=0`），本次新建项目复盘文档，未自动入库 `books`。
+> - 本次合并依据为 pfd71 既有浏览器回执和插件源码。AO books 搜索 story-studio 无匹配，沿用本篇。SS-GATE-03 曾检出两处引用 HTML 赋值。对话与突发事件现统一挂载 DOM 节点，引用字段使用 textContent，耗时校验为非负有限数。新增引用渲染行为检查后复跑 10/10，通过浏览器独立组件验证。
 
 ---
 
@@ -29,7 +29,23 @@
 | AI 助手回复中 `>` 引用块、列表、代码块未解析 | 浏览器未加载样式 | `assistant.js` 内联 `renderSafeMarkdown` 仅 5 行正则，不支持块级语法与流式半闭合语法 | **证实**：抽离 `MarkdownRendererContext` + `BuiltinStreamingMarkdownStrategy` 块级状态机渲染器 |
 | AI 助手缺少提示词管理与加载入口 | 后端未实现预设接口 | 后端已有 `/api/presets/custom` 与 `presets-panel.js`，但 `AssistantContextRef` 无 `preset_id` 且助手未接入 | **证实为能力孤岛**：扩展 `PresetID` 持久化 + 后端安全注入 + 助手顶栏选择器与管理弹窗 |
 
-### 3. 流式与交互问题端到端排查链路（通用 SOP）
+### 3. 导入与知识库自动同步链路核对（`实测 / 推断 / 待实施`）
+
+前次真机验收仅在「阅读链路 + 章节落盘」层面成立，未闭环到索引与召回，按来源逐条标注：
+
+| 环节 | 现象与证据 | 结论定性 | 缺口 / 最小验证 |
+| :--- | :--- | :--- | :--- |
+| 导入 714 章 | 前次验收导入 714 章成功，章节数与批次提交一致 | **实测** | 仅证明落盘与计数，未验证单章正文解析完整度（抽样比对原文） |
+| 导入弹窗 | ui/import-wizard.js 的 replaceChildren 将空节点转成 nullnull，过滤后消失 | 已复验 | 同时检查可选控件正常显示 |
+| 无逆向解析任务 | internal/server/import.go 将任务缺失映射为 200 idle，exists=false | 已复验 | 另测真实请求错误 |
+| 快速绑定 | internal/service/rag.go 返回 reconcile_status=queued | 已入队 | 按任务 ID 跟踪对账 |
+| 新建 2 章 memory 文件存在 | 新建两章后 memory 文件在磁盘存在 | **实测** | **仅文件存在 ≠ 索引与召回可用** |
+| 知识库索引 / 改·删召回 | 未执行索引写入量与向量/全文检索命中验证，未做「新增→改写→删除」后召回变化对照 | **未验证**（不得声称「知识库自动同步已生效」） | **待实施**：按 `新增必召回 → 改写后旧文不再召回 → 删除后不召回` 三步举证，并记录 `reconcile_status` |
+
+- 先查目标库和连接器，再查对账结果，最后独立查询章节特征词。
+- **无损取证**：验证改删召回必须在临时小说/临时会话上做，`finally` 清理；禁止对用户既有 714 章数据执行删除召回实验。
+
+### 4. 流式与交互问题端到端排查链路（通用 SOP）
 遇到“流式无效 / 卡顿 / 格式异常”时，按 **传输层 → 协议层 → 状态机层 → 渲染层** 顺序 4 步定位，避免盲改：
 1. **传输层**：核对 `plugin.json` 是否 `bufferPolicy: "unbuffered"`、服务端是否 `text/event-stream` + `X-Accel-Buffering: no` + 每次写入 `Flush()`。
 2. **协议层**：核对 SSE `event:`/`data:` 格式与前端 `apiStreamSSE` 解包后的回调参数类型（`string` vs `object`）；检查后端是否把结构化 JSON / `tool_call` 裸传给前端。
@@ -51,7 +67,13 @@
    - **误导信号**：在全局 `⚙️ 模型设置` 中放置提示词组合包，极易让用户把多套互斥文风写入全局 `PHI` 从而反杀单个会话的文风选择；会话模型下拉框必须提供 `跟随全局默认` 并标识代码模型（`code`/`coder`）。
 5. **LWT 插件 `iframe` 移动端布局铁律**
    - `iframe` 内根容器严格使用 `html, body, .app-shell { height: 100%; overflow: hidden; }`，禁止使用 `100vh`/`100dvh` 或 JS 覆写根高度；底部栏必须声明 `flex-shrink: 0`；静态资源引用带 `?v=` 版本号以穿透移动端 WebView 强缓存。
-6. **流式渲染架构：状态机 + 策略模式 + 适配器模式选型**
+6. **「文件已存在」不是知识库同步的证据**
+   - **判断方法**：磁盘产物（memory md / 章节文件）只能证明**写入**；检索可用性必须由「写入索引条数 + 一次命中查询 + 改删后负向查询」三者共同举证，缺一即记为未验证。
+   - **误导信号**：接口 `HTTP 200` + 文件存在 + 返回 `queued`，极易被叙述成「自动同步成功」；`queued` 只代表入队。
+7. 可选 DOM 节点在传入 replaceChildren 前过滤空值，保留合法文本。
+8. 仅将约定的任务缺失视为空态，保留真实路由错误。
+9. 分别记录逆向解析状态和作品记忆对账状态。
+10. **流式渲染架构：状态机 + 策略模式 + 适配器模式选型**
    - **基础设施与第三方库复用评估**：主系统 `wwwroot/app/vendor/` 无 `marked`/`DOMPurify`，且 `story-studio` 通过 `embed.go` 独立内嵌 `ui/`；同时插件内已有 `attachSmartScroll` 与 `/api/presets/custom`。优先复用本地基础设施升级为标准模式，不引入重型构建链。
    - **与业界主流方案对比**：
 
@@ -76,6 +98,10 @@
 | `node scripts/accept-story-studio-chat.mjs --target pfd70` | 真机 3 轮流式对话 + 持久化全流程验收 | Node.js、`env/.env.prodfordev.70` | 逐轮耗时/字数 + `ALL PASS`，退出码 `0` | 自动创建并 `DELETE` 临时角色与会话 |
 | `node scripts/check-story-studio-gates.mjs` | 全量静态 + 行为 + Go 单测回归门禁（`SS-GATE-01` ~ `SS-GATE-10`） | Node.js、Go | `10/10 PASS`，退出码 `0` / `1` | 只读无副作用 |
 | `cd plugins/story-studio && go test ./internal/service/... ./internal/server/... -run "TestAnswerStreamFilter\|TestUnifiedAssistant" -v` | AI 助手流式 JSON 提取与多实体变更单测 | Go 工具链 | 逐项 `PASS`，退出码 `0` | 使用 `t.TempDir()`，无残留 |
+| `cd plugins/story-studio && go test ./internal/server -run "TestImport|TestMemoryQuickSetup" -count=1 -v` | 导入、逆向解析、快速关联与设置 | Go | 本次 5 项通过，退出码 0 | 临时测试数据，不覆盖浏览器或真实索引 |
+| `node scripts/check-story-studio-gates.mjs` 扩展至 `SS-GATE-11`~`13` | 导入空态/受理态、可选值拼接、知识库同步举证门禁 | Node.js（复用现有门禁脚本，不新建工程） | 门禁名 + `PASS/FAIL`，退出码 `0` / `1` | 只读无副作用；**尚未接入，标记待实施** |
+
+- **复用先于新建**：上表「待实施」的门禁一律以**扩展** `scripts/check-story-studio-gates.mjs` 与既有 `import_test.go` / `memory_sync_test.go` 的方式落地，不新起脚本或构建链；未实跑的命令在本文中标注「未运行」，不作为验收证据。
 
 ---
 
@@ -93,6 +119,9 @@
 | **RC-6 流式高频写入抢占用户滚动** | 回复期间桌面/移动端无法上滑、强行弹回底部 | 抽离 [`ui/smart-scroll.js`](file:///data/lwt/works/csharp/web/WebToolForLinux/plugins/story-studio/ui/smart-scroll.js) 4 态 `SmartScrollFSM`，以 `rAF` 防重入锁替代无条件 `scrollTop = scrollHeight`，配合 `overscroll-behavior: contain` 与回底浮标 | 回退 `ui/smart-scroll.js` / `ui/assistant.js` + `--build` 热更 |
 | **RC-7 残缺正则渲染导致语法缺失与 XSS 隐患** | `>` 引用块、代码块、列表、表格裸露原始符号，流式未闭合破坏 DOM | 新增 [`ui/markdown-renderer.js`](file:///data/lwt/works/csharp/web/WebToolForLinux/plugins/story-studio/ui/markdown-renderer.js)（`MarkdownRendererContext` + `BuiltinStreamingMarkdownStrategy` + `ExternalMarkedAdapter` 预留） | 切换策略或回退 `ui/markdown-renderer.js` |
 | **RC-8 预设/提示词能力孤岛未接入执行链** | 已有预设 CRUD 但 AI 助手无法加载/管理提示词 | 扩展 `AssistantContextRef.PresetID`，后端安全追加 `SystemPrompt`（保护核心 JSON 协议段）并注入 `Temperature`/`TopP`；前端 [`ui/prompt-picker.js`](file:///data/lwt/works/csharp/web/WebToolForLinux/plugins/story-studio/ui/prompt-picker.js) 复用 `presets-panel.js` | 置空会话 `preset_id` 即回退默认助手提示词 |
+| RC-9 弹窗多余文本 | 见第一节导入弹窗 | 在 DOM 边界过滤空节点 | SS-GATE-12 |
+| RC-10 空态误报 | 未启动时轮询报错 | 仅处理任务缺失 | SS-GATE-11 |
+| RC-11 同步误判 | 文件存在或任务入队 | 单独验证召回 | SS-GATE-13 |
 
 ### 2. 门禁状态与规划（已接入 `scripts/check-story-studio-gates.mjs`）
 
@@ -103,3 +132,16 @@
   - `SS-GATE-09`（对应 **RC-7**）：安全 Markdown 策略渲染行为门禁（直接执行 `defaultMarkdownRenderer` 断言 `>` 引用块、流式未闭合代码块及 XSS 拦截）。
   - `SS-GATE-10`（对应 **RC-8**）：提示词预设前后端闭环与核心协议保护门禁（校验 `PresetID` 持久化、后端协议保护声明及前端管理器挂载）。
   - 真机在线验收：`scripts/accept-story-studio-chat.mjs --target pfd70`（`ALL PASS`）。
+
+- **待实施（本轮新增，均未接入 / 未实跑，禁止计为已验收）**：
+- SS-GATE-11 对比未启动、已启动与错误路由，检查状态码及响应体。
+  - SS-GATE-12 浏览器切换可选控件，断言无 nullnull 且控件可操作。
+  - SS-GATE-13 在临时作品新增唯一词 A，改为 B，再删除。每步等待对账完成并限定目标库查询，依次要求命中 A、仅命中 B、两者均无。超时或查询失败不能算作零命中，跳过记为未验证。
+
+### 3. AO 串行「后端 → 前端」交接优化（仅流程建议，未做 A/B，不声称收益）
+
+- **原则**：导入/同步类改动天然跨后端与前端，**串行交接而非并行双写**，避免契约漂移；不新增专家、不改 DAG 拓扑，只在任务单层面约束顺序与产物。
+- 后端分别交付解析与对账响应样例，前端验证展示，再用可清理的临时作品验证增改删并回填结果。
+- **交接物（最小集）**：状态枚举与状态码表、空态/受理态样例 JSON（脱敏）、三种故障样本（`404` 空态、`null/null` 拼接、`queued` 即终态）、以及**未验证项清单**（当前为「索引写入 / 改写召回 / 删除召回」）。
+- **禁止事项**：未拿到后端已冻结契约不得并行改前端；未做 A/B 对照不得在验收结论中写「性能提升 / Token 下降 / 同步更快」；不得为过门禁而弱化断言或加临时垫片。
+- **与前次经验的关系**：本节只补充「串行交接 + 证据分级」约束，Prompt 模板仍为 `engineering/experience-and-gates@20261223-002`，未引入新模板。

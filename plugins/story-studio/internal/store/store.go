@@ -35,8 +35,26 @@ type secretFile struct {
 
 // Store manages all persisted data for story-studio.
 type Store struct {
-	dir string
-	mu  sync.RWMutex
+	dir            string
+	mu             sync.RWMutex
+	onMemoryChange func(novelID string)
+}
+
+// SetOnMemoryChange registers a callback invoked (outside the store lock) whenever
+// a novel's memory/ directory has files added, modified, or removed.
+func (s *Store) SetOnMemoryChange(fn func(novelID string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onMemoryChange = fn
+}
+
+func (s *Store) notifyMemoryChange(novelID string) {
+	s.mu.RLock()
+	fn := s.onMemoryChange
+	s.mu.RUnlock()
+	if fn != nil && novelID != "" {
+		fn(novelID)
+	}
 }
 
 // New initializes the directory layout under dir.
@@ -63,9 +81,17 @@ func New(dir string) (*Store, error) {
 			if err := st.recoverBook(e.Name()); err != nil {
 				return nil, err
 			}
+			if err := st.recoverRewriteJobs(e.Name()); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return st, nil
+}
+
+// Dir returns the root state directory of the store.
+func (s *Store) Dir() string {
+	return s.dir
 }
 
 // NewID generates a URL-safe random identifier with prefix.
@@ -550,7 +576,7 @@ func (s *Store) ListNovels() ([]model.NovelProject, error) {
 	}
 	out := make([]model.NovelProject, 0, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		var p model.NovelProject
@@ -563,6 +589,15 @@ func (s *Store) ListNovels() ([]model.NovelProject, error) {
 }
 
 func (s *Store) GetNovel(id string) (model.NovelDetail, error) {
+	return s.getNovel(id, true)
+}
+
+// GetNovelMeta loads project documents and ordered chapter metadata without reading chapter bodies.
+func (s *Store) GetNovelMeta(id string) (model.NovelDetail, error) {
+	return s.getNovel(id, false)
+}
+
+func (s *Store) getNovel(id string, bodies bool) (model.NovelDetail, error) {
 	if err := validateID(id); err != nil {
 		return model.NovelDetail{}, err
 	}
@@ -575,7 +610,7 @@ func (s *Store) GetNovel(id string) (model.NovelDetail, error) {
 	if err := readProject(s.bookDir(id), &p); err != nil {
 		return model.NovelDetail{}, err
 	}
-	chapters, err := s.listChaptersLocked(id, true)
+	chapters, err := s.listChaptersLocked(id, bodies)
 	if err != nil {
 		return model.NovelDetail{}, err
 	}

@@ -1,5 +1,5 @@
 // ReferenceRAG cross-plugin integration UI helpers (settings card, cite badge, and folder indexing)
-import { apiJSON } from './api.js';
+import { apiJSON, apiQuickSetupMemoryKB } from './api.js';
 
 const STATE_LABELS = {
   HEALTHY: { text: '已就绪 (HEALTHY)', cls: 'ok' },
@@ -131,35 +131,97 @@ export function mountRagSettingsCard(container, currentRag = {}) {
 /**
  * Renders a compact collapsible citation badge for SSE rag_meta events.
  */
-export function renderRagCiteBadge(meta) {
-  if (!meta || meta.status !== 'hit' || !Array.isArray(meta.hits) || meta.hits.length === 0) return '';
-  const engineLabel = meta.engine === 'bm25' ? 'BM25 关键词检索' : '混合语义检索';
-  const items = meta.hits.map((h) => `
-    <li class="rag-cite-item">
-      <strong>${esc(h.title || h.sourceKey)}</strong>
-      ${h.kbName ? `<span class="muted">[${esc(h.kbName)}]</span>` : ''}
-      ${h.score ? `<span class="muted">(${Number(h.score).toFixed(2)})</span>` : ''}
-      <div class="rag-cite-snippet">${esc((h.content || '').slice(0, 160))}</div>
-    </li>
-  `).join('');
-  return `
-    <details class="rag-cite-badge">
-      <summary>📚 参考了 ${meta.hits.length} 条知识库片段（${meta.took_ms || 0}ms · ${engineLabel}）</summary>
-      <ul class="rag-cite-list">${items}</ul>
-    </details>
-  `;
+export function renderRagCiteBadge(meta, doc = document) {
+  if (meta?.status !== 'hit' || !Array.isArray(meta.hits)) return null;
+  const hits = meta.hits.filter(hit => hit && typeof hit === 'object');
+  if (!hits.length) return null;
+
+  function node(tag, className, text) {
+    const element = doc.createElement(tag);
+    if (className) element.className = className;
+    if (text != null) element.textContent = String(text);
+    return element;
+  }
+
+  const engine = meta.engine === 'bm25' ? 'BM25 关键词检索' : '混合语义检索';
+  const ms = Number.isFinite(meta.took_ms) && meta.took_ms >= 0 ? meta.took_ms : 0;
+  const badge = node('details', 'rag-cite-badge');
+  const list = node('ul', 'rag-cite-list');
+  badge.append(node('summary', '', `📚 参考了 ${hits.length} 条知识库片段（${ms}ms · ${engine}）`), list);
+  for (const hit of hits) {
+    const item = node('li', 'rag-cite-item');
+    item.append(node('strong', '', hit.title || hit.sourceKey));
+    if (hit.kbName) item.append(node('span', 'muted', ` [${hit.kbName}]`));
+    if (Number.isFinite(hit.score)) item.append(node('span', 'muted', ` (${hit.score.toFixed(2)})`));
+    item.append(node('div', 'rag-cite-snippet', String(hit.content ?? '').slice(0, 160)));
+    list.append(item);
+  }
+  return badge;
 }
 
-export function mountRagBindingPanel(container, { bindings = [], disabled = false, novelId = '', onSave } = {}) {
+export function showRagToast(message, tone = 'ok', durationMs = 3600) {
+  if (typeof document === 'undefined' || !message) return;
+  let stack = document.querySelector('.rag-toast-stack');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.className = 'rag-toast-stack';
+    stack.setAttribute('aria-live', 'polite');
+    document.body.appendChild(stack);
+  }
+  const item = document.createElement('div');
+  item.className = `rag-toast ${tone}`;
+  item.setAttribute('role', tone === 'err' ? 'alert' : 'status');
+  item.textContent = String(message);
+  stack.appendChild(item);
+  const remove = () => {
+    item.classList.add('is-leaving');
+    setTimeout(() => {
+      item.remove();
+      if (stack && !stack.childElementCount) stack.remove();
+    }, 220);
+  };
+  const timer = setTimeout(remove, Math.max(1500, durationMs));
+  item.addEventListener('click', () => {
+    clearTimeout(timer);
+    remove();
+  });
+}
+
+export function formatQuickSetupSummary(res) {
+  if (!res) return '⚡ 已完成作品记忆知识库关联';
+  const kbAction = res.kb_created ? '已创建并关联' : '已复用并关联';
+  const kbLabel = res.kb_name || res.kb_id || '作品记忆';
+  const connNote = res.connector_created ? '，已挂载 Folder' : '';
+  let recNote = '';
+  if (res.reconcile_status === 'synced') recNote = '，已完成对账';
+  else if (res.reconcile_status === 'queued') recNote = '，已入队对账';
+  else if (res.reconcile_status === 'error') recNote = `（对账提示：${res.reconcile_error || '稍后重试'}）`;
+  return `⚡ ${kbAction}作品记忆知识库「${kbLabel}」${connNote}${recNote}`;
+}
+
+export function mountRagBindingPanel(container, {
+  bindings = [],
+  disabled = false,
+  novelId = '',
+  onSave,
+  onQuickSetup,
+  onNotify,
+} = {}) {
   let currentBindings = Array.isArray(bindings) ? bindings.map((b) => ({ ...b })) : [];
   let currentDisabled = Boolean(disabled);
-
+  let quickSetupBusy = false;
 
   const box = document.createElement('details');
   box.className = 'rag-advanced';
   box.innerHTML = `
     <summary>📚 关联知识库（${currentBindings.length} 个${currentDisabled ? ' · 已暂停' : ''}）</summary>
-    <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
+    <div class="rag-bind-body">
+      ${novelId ? `
+        <div class="rag-quick-setup-row">
+          <button type="button" class="btn btn-sm btn-primary" data-quick-setup-memory-kb>⚡ 一键创建并关联作品记忆知识库</button>
+          <span class="rag-quick-setup-hint muted" data-quick-setup-hint></span>
+        </div>
+      ` : ''}
       <label class="rag-toggle">
         <input type="checkbox" data-bind-disabled ${currentDisabled ? 'checked' : ''} />
         <span>当前${novelId ? '作品' : '会话'}临时关闭自动召回</span>
@@ -172,9 +234,17 @@ export function mountRagBindingPanel(container, { bindings = [], disabled = fals
   const listEl = box.querySelector('[data-bind-list]');
   const disabledCb = box.querySelector('[data-bind-disabled]');
   const summaryEl = box.querySelector('summary');
+  const quickSetupBtn = box.querySelector('[data-quick-setup-memory-kb]');
+  const quickSetupHint = box.querySelector('[data-quick-setup-hint]');
 
   function updateSummary() {
     summaryEl.textContent = `📚 关联知识库（${currentBindings.length} 个${currentDisabled ? ' · 已暂停' : ''}）`;
+    if (quickSetupHint) {
+      const mem = currentBindings.find((b) => b.role === 'story_memory');
+      quickSetupHint.textContent = mem
+        ? `当前记忆库：${mem.kb_name || mem.kb_id}`
+        : '自动建库 + 挂载 memory/ Folder + 绑定作品记忆';
+    }
   }
 
   async function persist() {
@@ -185,14 +255,10 @@ export function mountRagBindingPanel(container, { bindings = [], disabled = fals
     }
   }
 
-  disabledCb.addEventListener('change', () => {
-    currentDisabled = disabledCb.checked;
-    persist();
-  });
-
-  fetchRagSources().then((sources) => {
+  async function loadAndRenderSources() {
+    const sources = await fetchRagSources();
     if (!sources.length) {
-      listEl.textContent = '暂无可用知识库（请先在设置页检测 ReferenceRAG 连通性）。';
+      listEl.textContent = '暂无可用知识库（请先在设置页检测 ReferenceRAG 连通性，或点击上方一键创建）。';
       return;
     }
     listEl.innerHTML = '';
@@ -200,7 +266,7 @@ export function mountRagBindingPanel(container, { bindings = [], disabled = fals
     sources.forEach((src) => {
       const existing = byId.get(src.id);
       const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;gap:8px;margin:4px 0;flex-wrap:wrap;';
+      row.className = 'rag-bind-row';
       row.innerHTML = `
         <label class="rag-toggle" style="flex:1;min-width:140px;">
           <input type="checkbox" ${existing ? 'checked' : ''} data-kb-id="${esc(src.id)}" />
@@ -225,6 +291,46 @@ export function mountRagBindingPanel(container, { bindings = [], disabled = fals
       sel.addEventListener('change', () => { if (cb.checked) syncRow(); });
       listEl.appendChild(row);
     });
+  }
 
+  disabledCb.addEventListener('change', () => {
+    currentDisabled = disabledCb.checked;
+    persist();
   });
+
+  if (quickSetupBtn) {
+    quickSetupBtn.addEventListener('click', async () => {
+      if (quickSetupBusy) return;
+      quickSetupBusy = true;
+      quickSetupBtn.disabled = true;
+      quickSetupBtn.textContent = '⚡ 正在创建并关联…';
+      try {
+        const res = typeof onQuickSetup === 'function'
+          ? await onQuickSetup()
+          : await apiQuickSetupMemoryKB(novelId, { auto_sync_memory: true });
+        if (Array.isArray(res?.project?.rag_bindings)) {
+          currentBindings = res.project.rag_bindings.map((b) => ({ ...b }));
+        } else if (res?.kb_id) {
+          currentBindings = currentBindings.filter((b) => b.role !== 'story_memory' && b.kb_id !== res.kb_id);
+          currentBindings.push({ kb_id: res.kb_id, kb_name: res.kb_name || res.kb_id, role: 'story_memory' });
+        }
+        updateSummary();
+        await loadAndRenderSources();
+        const msg = formatQuickSetupSummary(res);
+        showRagToast(msg, res?.reconcile_status === 'error' ? 'warn' : 'ok');
+        if (typeof onNotify === 'function') onNotify(msg);
+      } catch (err) {
+        const msg = err?.message || '一键创建作品记忆知识库失败';
+        showRagToast(msg, 'err');
+        if (typeof onNotify === 'function') onNotify(msg);
+      } finally {
+        quickSetupBusy = false;
+        quickSetupBtn.disabled = false;
+        quickSetupBtn.textContent = '⚡ 一键创建并关联作品记忆知识库';
+      }
+    });
+  }
+
+  updateSummary();
+  loadAndRenderSources();
 }
