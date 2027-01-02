@@ -35,14 +35,21 @@ func (s *VaultService) indexCachePath(vaultID string) string {
 }
 
 func (s *VaultService) saveIndexCache(idx *vaultIndex) {
+	idx.cacheMu.Lock()
+	defer idx.cacheMu.Unlock()
+
 	idx.mu.RLock()
+	assetCopy := make(map[string][]string, len(idx.assetByName))
+	for k, v := range idx.assetByName {
+		assetCopy[k] = append([]string(nil), v...)
+	}
 	snap := cachedIndexSnapshot{
 		Version:     indexCacheVersion,
 		VaultID:     idx.vault.ID,
 		SavedAt:     idx.lastIndexed,
 		ObsCfg:      idx.vault.ObsidianConfig,
 		Folders:     append([]string{}, idx.folders...),
-		AssetByName: idx.assetByName,
+		AssetByName: assetCopy,
 		Summaries:   make([]cachedNoteEntry, 0, len(idx.notes)),
 	}
 	for rel, rec := range idx.notes {
@@ -50,18 +57,18 @@ func (s *VaultService) saveIndexCache(idx *vaultIndex) {
 			Rel:       rel,
 			Summary:   rec.summary,
 			Raw:       rec.raw,
-			Outlinks:  idx.outlinks[rel],
-			Backlinks: idx.backlinks[rel],
+			Outlinks:  append([]model.LinkItem(nil), idx.outlinks[rel]...),
+			Backlinks: append([]model.LinkItem(nil), idx.backlinks[rel]...),
 		})
 	}
 	idx.mu.RUnlock()
 
 	dst := s.indexCachePath(snap.VaultID)
-	tmp := dst + ".tmp"
-	f, err := os.Create(tmp)
+	f, err := os.CreateTemp(filepath.Dir(dst), ".index-cache-*.tmp")
 	if err != nil {
 		return
 	}
+	tmp := f.Name()
 	gz := gzip.NewWriter(f)
 	if err := gob.NewEncoder(gz).Encode(&snap); err != nil {
 		_ = gz.Close()

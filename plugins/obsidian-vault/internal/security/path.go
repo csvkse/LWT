@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,10 +13,12 @@ import (
 )
 
 var (
-	ErrInvalidPath     = errors.New("invalid relative path")
-	ErrPathEscape      = errors.New("path escapes vault root")
+	ErrInvalidPath       = errors.New("invalid relative path")
+	ErrPathEscape        = errors.New("path escapes vault root")
+	ErrSymlinkTarget     = errors.New("refusing to write through symlink")
 	ErrObsidianProtected = errors.New(".obsidian configuration directory is read-only")
-	ErrRestrictedRoot  = errors.New("system directory is restricted from mounting as a vault")
+	ErrSystemProtected   = errors.New("protected system path is read-only")
+	ErrRestrictedRoot    = errors.New("system directory is restricted from mounting as a vault")
 )
 
 var restrictedExactRoots = map[string]bool{
@@ -74,10 +77,44 @@ func IsVirtualPseudoFS(absPath string) bool {
 		cleaned == "/dev" || strings.HasPrefix(cleaned, "/dev/")
 }
 
-// NormalizeRelPath 清洗 Vault 内部相对路径，统一使用 POSIX '/' 分隔符，拒绝 '..' 与绝对路径。
-func NormalizeRelPath(raw string) (string, error) {
+// CheckEncodedTraversal 拦截二次/单次 URL 编码路径穿越字符（%2e%2e / %2f / %5c / %00 / \x00）。
+func CheckEncodedTraversal(raw string) error {
 	if strings.ContainsRune(raw, '\x00') {
-		return "", ErrInvalidPath
+		return ErrInvalidPath
+	}
+	cur := raw
+	for round := 0; round < 3; round++ {
+		lower := strings.ToLower(cur)
+		if strings.Contains(lower, "%2e%2e") ||
+			strings.Contains(lower, "%2f") ||
+			strings.Contains(lower, "%5c") ||
+			strings.Contains(lower, "%00") {
+			return ErrPathEscape
+		}
+		unescaped, err := url.PathUnescape(cur)
+		if err != nil {
+			return ErrInvalidPath
+		}
+		if unescaped == cur {
+			break
+		}
+		cur = unescaped
+		if strings.ContainsRune(cur, '\x00') {
+			return ErrInvalidPath
+		}
+		for _, seg := range strings.Split(strings.ReplaceAll(cur, "\\", "/"), "/") {
+			if seg == ".." {
+				return ErrPathEscape
+			}
+		}
+	}
+	return nil
+}
+
+// NormalizeRelPath 清洗 Vault 内部相对路径，统一使用 POSIX '/' 分隔符，拒绝 '..'、绝对路径与编码穿越。
+func NormalizeRelPath(raw string) (string, error) {
+	if err := CheckEncodedTraversal(raw); err != nil {
+		return "", err
 	}
 	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
 	if s == "" || s == "." || s == "/" {
@@ -99,6 +136,24 @@ func NormalizeRelPath(raw string) (string, error) {
 		return "", ErrPathEscape
 	}
 	return cleaned, nil
+}
+
+// IsProtectedSystemPath 判断相对路径是否命中系统强制受保护路径（.obsidian/、.git/、.lwt-binding.json）。
+func IsProtectedSystemPath(rel string) bool {
+	norm := strings.ToLower(strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "/"))
+	if norm == "" {
+		return false
+	}
+	if norm == ".obsidian" || strings.HasPrefix(norm, ".obsidian/") {
+		return true
+	}
+	if norm == ".git" || strings.HasPrefix(norm, ".git/") {
+		return true
+	}
+	if norm == ".lwt-binding.json" || strings.HasSuffix(norm, "/.lwt-binding.json") {
+		return true
+	}
+	return false
 }
 
 // IsObsidianConfigPath 判断相对路径是否位于 .obsidian 配置目录内。
@@ -182,17 +237,29 @@ func ComputeETag(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// WriteFileAtomic 通过同目录临时文件 + fsync + os.Rename 实现原子写盘。
+// WriteFileAtomic 通过写前 Lstat 软链拦截 + 同目录临时文件 + fsync + os.Rename 实现安全原子写盘。
 func WriteFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(targetPath)
+	cleanTarget := filepath.Clean(targetPath)
+	dir := filepath.Dir(cleanTarget)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// 写前使用 Lstat 检查目标自身是否为符号链接，防止 TOCTOU 软链覆盖逃逸
+	if fi, err := os.Lstat(cleanTarget); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return ErrSymlinkTarget
+		}
+		if fi.IsDir() {
+			return ErrInvalidPath
+		}
+		if perm == 0 {
+			perm = fi.Mode().Perm()
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if perm == 0 {
 		perm = 0o644
-	}
-	if fi, err := os.Stat(targetPath); err == nil {
-		perm = fi.Mode().Perm()
 	}
 	tmp, err := os.CreateTemp(dir, ".lwt-tmp-*")
 	if err != nil {
@@ -216,12 +283,84 @@ func WriteFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	_ = os.Chmod(tmpName, perm)
-	if err := os.Rename(tmpName, targetPath); err != nil {
+	if err := os.Chmod(tmpName, perm); err != nil {
+		return err
+	}
+	// Rename 前再次 Lstat 确认目标未被并发替换为符号链接
+	if fi, err := os.Lstat(cleanTarget); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return ErrSymlinkTarget
+	}
+	if err := os.Rename(tmpName, cleanTarget); err != nil {
 		return err
 	}
 	cleanup = false
 	return nil
+}
+
+// WriteFileAtomicInVault 在 Vault 边界内执行安全原子写：
+// 1. 校验编码穿越与相对路径；
+// 2. EvalSymlinks 锚定 Vault 真实根目录，逐级 Lstat 拦截中间目录与目标文件的符号链接逃逸；
+// 3. 确保父目录真实路径仍位于 Vault 内；
+// 4. 通过 WriteFileAtomic 写临时文件 + fsync + rename 原子替换。
+func WriteFileAtomicInVault(vaultRoot, relPath string, data []byte, perm os.FileMode) (string, string, error) {
+	abs, norm, err := ResolveInsideVault(vaultRoot, relPath)
+	if err != nil {
+		return "", "", err
+	}
+	if norm == "" {
+		return "", "", ErrInvalidPath
+	}
+	realRoot, err := filepath.EvalSymlinks(filepath.Clean(vaultRoot))
+	if err != nil {
+		return "", "", fmt.Errorf("vault root unavailable: %w", err)
+	}
+
+	// 逐级检查从 realRoot 到目标文件的每一段路径，拒绝指向外部或最终目标为软链
+	parts := strings.Split(norm, "/")
+	cur := realRoot
+	for i, seg := range parts {
+		cur = filepath.Join(cur, seg)
+		fi, lErr := os.Lstat(cur)
+		if lErr != nil {
+			if os.IsNotExist(lErr) {
+				break
+			}
+			return "", "", lErr
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if i == len(parts)-1 {
+				return "", "", ErrPathEscape
+			}
+			resolved, rErr := filepath.EvalSymlinks(cur)
+			if rErr != nil || !hasPathPrefix(resolved, realRoot) {
+				return "", "", ErrPathEscape
+			}
+		}
+	}
+
+	parentDir := filepath.Dir(abs)
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		return "", "", err
+	}
+	realParent, err := filepath.EvalSymlinks(parentDir)
+	if err != nil {
+		return "", "", err
+	}
+	if !hasPathPrefix(realParent, realRoot) {
+		return "", "", ErrPathEscape
+	}
+
+	safeTarget := filepath.Join(realParent, filepath.Base(abs))
+	if !hasPathPrefix(safeTarget, realRoot) {
+		return "", "", ErrPathEscape
+	}
+	if err := WriteFileAtomic(safeTarget, data, perm); err != nil {
+		if errors.Is(err, ErrSymlinkTarget) {
+			return "", "", ErrPathEscape
+		}
+		return "", "", err
+	}
+	return safeTarget, norm, nil
 }
 
 // IsMarkdownFile 判断文件名是否为 Markdown 笔记。

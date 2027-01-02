@@ -109,10 +109,12 @@ type vaultIndex struct {
 	lastIndexed  time.Time
 	indexing     bool
 	indexPhase   string
-	indexScanned atomic.Int64
-	indexTotal   atomic.Int64
-	indexMu      sync.Mutex
-	watcherMu    sync.Mutex
+	indexScanned     atomic.Int64
+	indexTotal       atomic.Int64
+	fullRebuildCount atomic.Int64
+	indexMu          sync.Mutex
+	cacheMu          sync.Mutex
+	watcherMu        sync.Mutex
 	watcher      *fsnotify.Watcher
 	stopWatch    chan struct{}
 	watchStopped bool
@@ -128,9 +130,13 @@ type VaultEvent struct {
 
 // VaultService 统一领域服务（REST API 与 MCP 共用）。
 type VaultService struct {
-	store   *store.Store
-	mu      sync.RWMutex
-	indexes map[string]*vaultIndex
+	store     *store.Store
+	mu        sync.RWMutex
+	indexes   map[string]*vaultIndex
+	noteLocks *KeyedMutex
+	// cacheWG tracks async index-cache writes so Close can wait before callers
+	// remove their state directories.
+	cacheWG sync.WaitGroup
 
 	subMu       sync.RWMutex
 	subscribers map[chan VaultEvent]string // ch -> vaultId ("" for all)
@@ -140,6 +146,7 @@ func NewVaultService(st *store.Store) *VaultService {
 	svc := &VaultService{
 		store:       st,
 		indexes:     make(map[string]*vaultIndex),
+		noteLocks:   NewKeyedMutex(),
 		subscribers: make(map[chan VaultEvent]string),
 	}
 	for _, v := range st.ListVaults() {
@@ -148,12 +155,35 @@ func NewVaultService(st *store.Store) *VaultService {
 	return svc
 }
 
+func noteLockKey(vaultID, normPath string) string {
+	return vaultID + "\x00" + normPath
+}
+
+// LockNote 获取单篇笔记的 Per-Note 互斥锁，供上层组合读改写事务使用。
+func (s *VaultService) LockNote(vaultID, relPath string) func() {
+	norm, err := security.NormalizeRelPath(relPath)
+	if err != nil {
+		norm = strings.TrimSpace(relPath)
+	}
+	return s.noteLocks.Lock(noteLockKey(vaultID, norm))
+}
+
 func (s *VaultService) Close() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, idx := range s.indexes {
 		idx.stopWatcher()
 	}
+	s.mu.Unlock()
+	s.cacheWG.Wait()
+}
+
+// saveIndexCacheAsync persists the index cache without blocking the caller.
+func (s *VaultService) saveIndexCacheAsync(idx *vaultIndex) {
+	s.cacheWG.Add(1)
+	go func() {
+		defer s.cacheWG.Done()
+		s.saveIndexCache(idx)
+	}()
 }
 
 func (s *VaultService) Subscribe(vaultID string) (chan VaultEvent, func()) {
@@ -468,6 +498,7 @@ func (s *VaultService) buildIndex(idx *vaultIndex) error {
 		return nil
 	}
 	defer idx.indexMu.Unlock()
+	idx.fullRebuildCount.Add(1)
 
 	idx.mu.Lock()
 	idx.indexing = true
@@ -813,7 +844,7 @@ func (s *VaultService) buildIndex(idx *vaultIndex) error {
 	idx.assetByName = assetByName
 	idx.lastIndexed = time.Now().UTC()
 	idx.mu.Unlock()
-	go s.saveIndexCache(idx)
+	s.saveIndexCacheAsync(idx)
 	return nil
 }
 
@@ -1231,17 +1262,21 @@ func (s *VaultService) CreateNote(vaultID, relPath, content string) (model.NoteD
 	if !security.IsMarkdownFile(norm) {
 		norm += ".md"
 	}
+
+	unlock := s.noteLocks.Lock(noteLockKey(vaultID, norm))
+	defer unlock()
+
 	abs, norm, err := security.ResolveInsideVault(idx.vault.RootPath, norm)
 	if err != nil {
 		return model.NoteDetail{}, err
 	}
-	if _, err := os.Stat(abs); err == nil {
+	if _, err := os.Lstat(abs); err == nil {
 		return model.NoteDetail{}, ErrAlreadyExists
 	}
-	if err := security.WriteFileAtomic(abs, []byte(content), 0o644); err != nil {
+	if _, norm, err = security.WriteFileAtomicInVault(idx.vault.RootPath, norm, []byte(content), 0o644); err != nil {
 		return model.NoteDetail{}, err
 	}
-	_ = s.buildIndex(idx)
+	_ = s.upsertSingleNoteIndex(idx, norm)
 	s.broadcast(VaultEvent{VaultID: vaultID, Type: "changed", Path: norm})
 	return s.GetNote(vaultID, norm)
 }
@@ -1290,7 +1325,7 @@ func (s *VaultService) CreateFolder(vaultID, folderRel string, withFolderNote bo
 	return norm, nil
 }
 
-// SaveNote 原子保存笔记并执行 ETag 乐观锁冲突检测。
+// SaveNote 原子保存笔记并执行 ETag 乐观锁冲突检测（在 Per-Note Keyed Mutex 内原子执行）。
 func (s *VaultService) SaveNote(vaultID, relPath, content, expectedETag string) (model.NoteDetail, error) {
 	idx, err := s.getIndex(vaultID)
 	if err != nil {
@@ -1309,6 +1344,10 @@ func (s *VaultService) SaveNote(vaultID, relPath, content, expectedETag string) 
 	if !security.IsMarkdownFile(norm) {
 		return model.NoteDetail{}, ErrNotMarkdown
 	}
+
+	unlock := s.noteLocks.Lock(noteLockKey(vaultID, norm))
+	defer unlock()
+
 	curBytes, err := os.ReadFile(abs)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1325,10 +1364,54 @@ func (s *VaultService) SaveNote(vaultID, relPath, content, expectedETag string) 
 			Message:     "文件已被外部修改，请对比差异后再决定覆盖或另存",
 		}
 	}
-	if err := security.WriteFileAtomic(abs, []byte(content), 0o644); err != nil {
+	if _, _, err := security.WriteFileAtomicInVault(idx.vault.RootPath, norm, []byte(content), 0o644); err != nil {
 		return model.NoteDetail{}, err
 	}
-	_ = s.buildIndex(idx)
+	_ = s.upsertSingleNoteIndex(idx, norm)
+	s.broadcast(VaultEvent{VaultID: vaultID, Type: "changed", Path: norm})
+	return s.GetNote(vaultID, norm)
+}
+
+// MutateNote 在 Per-Note Keyed Mutex 保护下执行原子「读盘 -> 变换 -> 原子写盘 -> 增量索引」，
+// 彻底防止并发修改同一篇笔记时的 Lost Update。
+func (s *VaultService) MutateNote(vaultID, relPath string, mutate func(current, currentETag string) (string, error)) (model.NoteDetail, error) {
+	idx, err := s.getIndex(vaultID)
+	if err != nil {
+		return model.NoteDetail{}, err
+	}
+	if idx.vault.ReadOnly {
+		return model.NoteDetail{}, ErrReadOnlyVault
+	}
+	abs, norm, err := security.ResolveInsideVault(idx.vault.RootPath, relPath)
+	if err != nil {
+		return model.NoteDetail{}, err
+	}
+	if security.IsObsidianConfigPath(norm) {
+		return model.NoteDetail{}, security.ErrObsidianProtected
+	}
+	if !security.IsMarkdownFile(norm) {
+		return model.NoteDetail{}, ErrNotMarkdown
+	}
+
+	unlock := s.noteLocks.Lock(noteLockKey(vaultID, norm))
+	defer unlock()
+
+	curBytes, err := os.ReadFile(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return model.NoteDetail{}, ErrNoteNotFound
+		}
+		return model.NoteDetail{}, err
+	}
+	curETag := security.ComputeETag(curBytes)
+	next, err := mutate(string(curBytes), curETag)
+	if err != nil {
+		return model.NoteDetail{}, err
+	}
+	if _, _, err := security.WriteFileAtomicInVault(idx.vault.RootPath, norm, []byte(next), 0o644); err != nil {
+		return model.NoteDetail{}, err
+	}
+	_ = s.upsertSingleNoteIndex(idx, norm)
 	s.broadcast(VaultEvent{VaultID: vaultID, Type: "changed", Path: norm})
 	return s.GetNote(vaultID, norm)
 }
@@ -1353,7 +1436,18 @@ func (s *VaultService) MoveEntry(vaultID, srcRel, dstRel string) (string, error)
 	if security.IsObsidianConfigPath(srcNorm) || security.IsObsidianConfigPath(dstNorm) {
 		return "", security.ErrObsidianProtected
 	}
-	if _, err := os.Stat(dstAbs); err == nil {
+
+	unlock := s.noteLocks.LockPair(noteLockKey(vaultID, srcNorm), noteLockKey(vaultID, dstNorm))
+	defer unlock()
+
+	srcInfo, err := os.Lstat(srcAbs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", ErrNoteNotFound
+		}
+		return "", err
+	}
+	if _, err := os.Lstat(dstAbs); err == nil {
 		return "", ErrAlreadyExists
 	}
 	if err := os.MkdirAll(filepath.Dir(dstAbs), 0o755); err != nil {
@@ -1362,7 +1456,12 @@ func (s *VaultService) MoveEntry(vaultID, srcRel, dstRel string) (string, error)
 	if err := os.Rename(srcAbs, dstAbs); err != nil {
 		return "", err
 	}
-	_ = s.buildIndex(idx)
+	if !srcInfo.IsDir() && security.IsMarkdownFile(srcNorm) && security.IsMarkdownFile(dstNorm) {
+		s.removeSingleNoteIndex(idx, srcNorm)
+		_ = s.upsertSingleNoteIndex(idx, dstNorm)
+	} else {
+		_ = s.buildIndex(idx)
+	}
 	s.broadcast(VaultEvent{VaultID: vaultID, Type: "changed", Path: dstNorm})
 	return dstNorm, nil
 }
@@ -1383,14 +1482,28 @@ func (s *VaultService) DeleteNote(vaultID, relPath string, permanent bool) (stri
 	if security.IsObsidianConfigPath(norm) {
 		return "", security.ErrObsidianProtected
 	}
-	if _, err := os.Stat(abs); os.IsNotExist(err) {
-		return "", ErrNoteNotFound
+
+	unlock := s.noteLocks.Lock(noteLockKey(vaultID, norm))
+	defer unlock()
+
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", ErrNoteNotFound
+		}
+		return "", err
 	}
+	isSingleMD := !fi.IsDir() && security.IsMarkdownFile(norm)
+
 	if permanent {
 		if err := os.RemoveAll(abs); err != nil {
 			return "", err
 		}
-		_ = s.buildIndex(idx)
+		if isSingleMD {
+			s.removeSingleNoteIndex(idx, norm)
+		} else {
+			_ = s.buildIndex(idx)
+		}
 		s.broadcast(VaultEvent{VaultID: vaultID, Type: "removed", Path: norm})
 		return "", nil
 	}
@@ -1410,7 +1523,11 @@ func (s *VaultService) DeleteNote(vaultID, relPath string, permanent bool) (stri
 		return "", err
 	}
 	trashRel := ".trash/" + filepath.Base(dst)
-	_ = s.buildIndex(idx)
+	if isSingleMD {
+		s.removeSingleNoteIndex(idx, norm)
+	} else {
+		_ = s.buildIndex(idx)
+	}
 	s.broadcast(VaultEvent{VaultID: vaultID, Type: "removed", Path: norm})
 	return trashRel, nil
 }

@@ -186,8 +186,21 @@ func TestMcpEndpoint(t *testing.T) {
 
 	list := call(`{"jsonrpc":"2.0","id":"1","method":"tools/list","params":{}}`)
 	tools := list["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 8 {
-		t.Fatalf("expected 8 MCP tools, got %d", len(tools))
+	if len(tools) != 14 {
+		t.Fatalf("expected 14 MCP tools, got %d", len(tools))
+	}
+	names := map[string]bool{}
+	for _, item := range tools {
+		if m, ok := item.(map[string]any); ok {
+			if name, _ := m["name"].(string); name != "" {
+				names[name] = true
+			}
+		}
+	}
+	for _, want := range []string{"obsidian_patch_note", "obsidian_move_note", "obsidian_list_tree", "obsidian_list_tags", "obsidian_query_graph", "obsidian_batch_notes"} {
+		if !names[want] {
+			t.Fatalf("missing expected MCP tool %q in %v", want, names)
+		}
 	}
 
 	// dryRun 不落盘

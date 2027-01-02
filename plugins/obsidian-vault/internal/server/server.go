@@ -14,6 +14,7 @@ import (
 	"time"
 
 	obsidianvault "lwt/obsidian-vault"
+	"lwt/obsidian-vault/internal/auth"
 	"lwt/obsidian-vault/internal/mcp"
 	"lwt/obsidian-vault/internal/model"
 	"lwt/obsidian-vault/internal/security"
@@ -21,16 +22,41 @@ import (
 )
 
 type Server struct {
-	svc *service.VaultService
-	mcp *mcp.Handler
-	mux *http.ServeMux
+	svc         *service.VaultService
+	tokens      *auth.TokenStore
+	authorizer  *auth.Authorizer
+	rateLimiter *auth.RateLimiter
+	audit       *auth.AuditLogger
+	mcp         *mcp.Handler
+	mux         *http.ServeMux
 }
 
 func New(svc *service.VaultService) *Server {
+	return NewWithAuth(svc, nil, auth.NewAuthorizer(), auth.NewRateLimiter(), nil)
+}
+
+// NewWithAuth 创建接入外部 API Key 认证、RBAC 授权、限流与审计能力的完整 HTTP 服务器。
+func NewWithAuth(
+	svc *service.VaultService,
+	tokens *auth.TokenStore,
+	authorizer *auth.Authorizer,
+	rateLimiter *auth.RateLimiter,
+	audit *auth.AuditLogger,
+) *Server {
+	if authorizer == nil {
+		authorizer = auth.NewAuthorizer()
+	}
+	if rateLimiter == nil {
+		rateLimiter = auth.NewRateLimiter()
+	}
 	s := &Server{
-		svc: svc,
-		mcp: mcp.NewHandler(svc),
-		mux: http.NewServeMux(),
+		svc:         svc,
+		tokens:      tokens,
+		authorizer:  authorizer,
+		rateLimiter: rateLimiter,
+		audit:       audit,
+		mcp:         mcp.NewHandlerWithAuth(svc, tokens, authorizer, rateLimiter, audit),
+		mux:         http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -62,6 +88,16 @@ func (g *gzipResponseWriter) Write(p []byte) (int, error) { return g.gz.Write(p)
 func (s *Server) routes() {
 	s.mux.HandleFunc("/health", s.handleHealth)
 	s.mux.Handle("/mcp", s.mcp)
+
+	// 管理员密钥与审计接口（仅允许管理员控制台会话访问，显式拒绝外部 Bearer Token）
+	s.mux.HandleFunc("/api/v1/api-keys/presets", s.handleAdminApiKeyPresets)
+	s.mux.HandleFunc("/api/v1/api-keys", s.handleAdminApiKeys)
+	s.mux.HandleFunc("/api/v1/api-keys/", s.handleAdminApiKeyItem)
+	s.mux.HandleFunc("/api/v1/audit", s.handleAdminAudit)
+
+	// 外部知识库 CRUD REST API（Bearer lwt_obs_* 认证 + 细粒度 RBAC + 限流 + 审计）
+	s.mux.HandleFunc("/api/ext/v1/", s.handleExtV1)
+	s.mux.HandleFunc("/api/ext/v1", s.handleExtV1)
 
 	s.mux.HandleFunc("/api/v1/fs/browse", s.handleBrowse)
 	s.mux.HandleFunc("/api/v1/settings", s.handleSettings)

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"lwt/obsidian-vault/internal/auth"
 	"lwt/obsidian-vault/internal/server"
 	"lwt/obsidian-vault/internal/service"
 	"lwt/obsidian-vault/internal/store"
@@ -59,12 +60,20 @@ func runServe(args []string) {
 	if err != nil {
 		log.Fatalf("[obsidian-vault] init store failed: %v", err)
 	}
+	tokenStore, err := auth.NewTokenStore(dir)
+	if err != nil {
+		log.Fatalf("[obsidian-vault] init token store failed: %v", err)
+	}
+	auditLogger, err := auth.NewAuditLogger(dir)
+	if err != nil {
+		log.Fatalf("[obsidian-vault] init audit logger failed: %v", err)
+	}
 	svc := service.NewVaultService(st)
 	defer svc.Close()
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           server.New(svc),
+		Handler:           server.NewWithAuth(svc, tokenStore, auth.NewAuthorizer(), auth.NewRateLimiter(), auditLogger),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
