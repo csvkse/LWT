@@ -33,6 +33,7 @@ type Server struct {
 	engine                *download.Engine
 	uiFS                  fs.FS
 	mux                   *http.ServeMux
+	obsidianBinding       *ObsidianBindingHandler
 	allowHTTPForTest      bool
 	allowPrivateIPForTest bool
 }
@@ -54,6 +55,7 @@ func NewServer(store *storage.Store, registry *provider.Registry, searchSvc *sea
 	}
 	s.registerRoutes()
 	s.registerAgents()
+	s.registerObsidianBindingRoutes()
 	return s
 }
 

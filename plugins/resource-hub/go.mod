@@ -8,6 +8,7 @@ require (
 	github.com/dslipak/pdf v0.0.2
 	github.com/longbridgeapp/opencc v0.3.13
 	golang.org/x/text v0.24.0
+	lwt/shared/lwtkit v0.0.0
 	modernc.org/sqlite v1.46.1
 )
 
@@ -25,3 +26,5 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
+
+replace lwt/shared/lwtkit => ../_shared/lwtkit

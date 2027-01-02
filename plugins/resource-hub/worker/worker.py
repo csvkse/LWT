@@ -304,8 +304,12 @@ class Worker:
             lines = text.split("\n")
             for chapter in draft["chapters"]:
                 pos = chapter["paragraph"] - 1
-                if pos >= len(mapping) or chapter["evidence"] not in lines[pos]:
-                    raise Failure(502, "INVALID_EVIDENCE")
+                evidence = chapter["evidence"]
+                if not (0 <= pos < len(mapping) and evidence in lines[pos]):
+                    matches = [i for i, line in enumerate(lines) if evidence in line]
+                    if not matches:
+                        raise Failure(502, "INVALID_EVIDENCE")
+                    pos = min(matches, key=lambda i: abs(i - pos))
                 chapter["paragraph"] = mapping[pos]
             total += len(encode(draft))
             if total > OUTPUT_LIMIT:
@@ -328,7 +332,12 @@ def parse_result(raw):
         receipt = json.loads(raw)
         if receipt["ok"] is not True or not isinstance(receipt["runId"], str) or not receipt["runId"]:
             raise ValueError
-        result = json.loads(receipt["text"])
+        text = receipt["text"].strip()
+        if text.startswith("```"):
+            lines = text.splitlines()
+            if len(lines) >= 2 and lines[-1].strip() == "```":
+                text = "\n".join(lines[1:-1]).strip()
+        result = json.loads(text)
         if not isinstance(result["summary"], str) or not result["summary"].strip():
             raise ValueError
         chapters = result["chapters"]
@@ -342,9 +351,13 @@ def parse_result(raw):
             if type(item["paragraph"]) is not int or item["paragraph"] < 1:
                 raise ValueError
             if "startMs" in item or "endMs" in item:
-                start, end = item["startMs"], item["endMs"]
-                if type(start) is not int or type(end) is not int or not 0 <= start < end:
+                start = item.get("startMs")
+                if type(start) is not int or start < 0:
                     raise ValueError
+                if "endMs" in item:
+                    end = item["endMs"]
+                    if type(end) is not int or not start < end:
+                        raise ValueError
         result = dict(summary=result["summary"], chapters=chapters, runId=receipt["runId"],
                       usage=usage(receipt), model=receipt.get("observedModel") or "unknown")
         if not isinstance(result["model"], str) or len(encode(result)) > OUTPUT_LIMIT:

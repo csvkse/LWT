@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lwt/shared/lwtkit"
 )
 
 type AlertRecord struct {
@@ -28,9 +30,10 @@ type AlertRecord struct {
 // POST ${LWT_HOST_INTERNAL_URL}/api/Plugins/Invoke -> notify-center /api/v1/notify
 // with X-LWT-Internal-Secret and dedupeKey (R1).
 type Client struct {
-	hostURL string
-	secret  string
-	httpCli *http.Client
+	hostURL   string
+	secret    string
+	httpCli   *http.Client
+	invokeCli *lwtkit.PluginInvokeClient
 
 	mu      sync.RWMutex
 	history []AlertRecord
@@ -41,10 +44,18 @@ func NewClient() *Client {
 	if hostURL == "" {
 		hostURL = "http://127.0.0.1:5270"
 	}
+	secret := os.Getenv("LWT_INTERNAL_SECRET")
+	httpCli := &http.Client{Timeout: 8 * time.Second}
 	return &Client{
 		hostURL: hostURL,
-		secret:  os.Getenv("LWT_INTERNAL_SECRET"),
-		httpCli: &http.Client{Timeout: 8 * time.Second},
+		secret:  secret,
+		httpCli: httpCli,
+		invokeCli: &lwtkit.PluginInvokeClient{
+			HostURL:        hostURL,
+			InternalSecret: secret,
+			CallerPlugin:   "signal-watch",
+			HTTPClient:     httpCli,
+		},
 	}
 }
 
@@ -64,43 +75,35 @@ func (c *Client) SendAlert(ctx context.Context, dedupeKey, severity, title, mess
 		return rec
 	}
 
-	invokeBody := map[string]any{
-		"pluginId":     "notify-center",
-		"actionOrPath": "/api/v1/notify",
-		"method":       "POST",
-		"body": map[string]any{
-			"source":    "signal-watch",
-			"severity":  severity,
-			"title":     title,
-			"message":   message,
-			"dedupeKey": dedupeKey,
-		},
+	invoker := c.invokeCli
+	if invoker == nil {
+		invoker = &lwtkit.PluginInvokeClient{
+			HostURL:        c.hostURL,
+			InternalSecret: c.secret,
+			CallerPlugin:   "signal-watch",
+			HTTPClient:     c.httpCli,
+		}
 	}
-	data, _ := json.Marshal(invokeBody)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.hostURL+"/api/Plugins/Invoke", bytes.NewReader(data))
+	notifyPayload := map[string]any{
+		"source":    "signal-watch",
+		"severity":  severity,
+		"title":     title,
+		"message":   message,
+		"dedupeKey": dedupeKey,
+	}
+
+	_, err := invoker.Invoke(ctx, "notify-center", "/api/v1/notify", notifyPayload, &lwtkit.InvokeOptions{
+		Method:         http.MethodPost,
+		ContentType:    "application/json",
+		IdempotencyKey: dedupeKey,
+	})
 	if err != nil {
 		rec.Error = err.Error()
 		c.appendHistory(rec)
 		return rec
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-LWT-Internal-Secret", c.secret)
-	req.Header.Set("X-LWT-Caller-Plugin", "signal-watch")
-
-	resp, err := c.httpCli.Do(req)
-	if err != nil {
-		rec.Error = err.Error()
-		c.appendHistory(rec)
-		return rec
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		rec.Delivered = true
-	} else {
-		rec.Error = fmt.Sprintf("host invoke status %d", resp.StatusCode)
-	}
+	rec.Delivered = true
 	c.appendHistory(rec)
 	return rec
 }

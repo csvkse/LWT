@@ -172,12 +172,29 @@ func (a *agentHub) run(j *agentJob) {
 		return
 	}
 	chapters, _ := json.MarshalIndent(result.Chapters, "", "  ")
-	var videoURL string
+	var videoURL, videoTitle, videoMeta string
 	if input, ok := a.db.GetFile(j.Input.FileID); ok && input.SourceID == "video" {
 		videoURL = input.DetailURL
+		videoTitle = input.Title
+		videoMeta = input.Edition
 	}
-	manifest, _ := json.MarshalIndent(map[string]any{"usage": j.Usage, "reviewRunId": j.ReviewRunID, "videoURL": videoURL, "jobId": j.ID, "input": j.Input, "inputSHA256": digest, "source": j.Snapshot, "assets": j.Assets, "runId": result.RunID, "model": result.Model, "createdAt": j.Created, "summarySHA256": fmt.Sprintf("%x", sha256.Sum256([]byte(result.Summary))), "chaptersSHA256": fmt.Sprintf("%x", sha256.Sum256(chapters))}, "", "  ")
-	j.Pending = map[string][]byte{"summary.md": []byte(result.Summary), "chapters.json": chapters, "manifest.json": manifest}
+	summaryText := result.Summary
+	if videoURL != "" {
+		var hdr strings.Builder
+		if videoTitle != "" && videoTitle != videoURL {
+			hdr.WriteString("# " + videoTitle + "\n\n")
+		}
+		hdr.WriteString("- **视频地址**：" + videoURL + "\n")
+		if videoMeta != "" {
+			hdr.WriteString("- **视频信息**：" + videoMeta + "\n")
+		}
+		hdr.WriteString("- **生成模型**：" + result.Model + "\n")
+		hdr.WriteString("- **归档时间**：" + j.Created.Format(time.RFC3339) + "\n\n---\n\n")
+		summaryText = hdr.String() + summaryText
+	}
+	summaryBytes := []byte(summaryText)
+	manifest, _ := json.MarshalIndent(map[string]any{"usage": j.Usage, "reviewRunId": j.ReviewRunID, "videoURL": videoURL, "videoTitle": videoTitle, "videoMeta": videoMeta, "jobId": j.ID, "input": j.Input, "inputSHA256": digest, "source": j.Snapshot, "assets": j.Assets, "runId": result.RunID, "model": result.Model, "createdAt": j.Created, "summarySHA256": fmt.Sprintf("%x", sha256.Sum256(summaryBytes)), "chaptersSHA256": fmt.Sprintf("%x", sha256.Sum256(chapters))}, "", "  ")
+	j.Pending = map[string][]byte{"summary.md": summaryBytes, "chapters.json": chapters, "manifest.json": manifest}
 	if a.transition(j, "committing", "") {
 		a.commit(j)
 	}

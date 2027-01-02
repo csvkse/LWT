@@ -21,7 +21,7 @@ VIDEO = re.compile(
     r"|bilibili\.com/video/BV[a-zA-Z0-9]{10}(?:\?p=[1-9][0-9]{0,3})?"
     r"|douyin\.com/video/[0-9]{1,24})"
 )
-LANGUAGES = ("zh-Hans", "zh-CN", "zh", "zh-Hant", "en", "en-US")
+LANGUAGES = ("ai-zh", "zh-Hans", "zh-CN", "zh", "zh-Hant", "en", "en-US")
 MAX_SECONDS = 900
 MAX_FILE = 32 << 20
 
@@ -31,7 +31,7 @@ class Error(Exception):
         self.status, self.code = status, code
 
 
-def result(lines, language, method):
+def result(lines, language, method, meta=None):
     text = "\n".join(lines).strip()
     if not text:
         raise Error(422, "NO_TRANSCRIPT")
@@ -39,7 +39,10 @@ def result(lines, language, method):
         raise Error(422, "TEXT_TOO_LARGE")
     if not isinstance(language, str) or not re.fullmatch("[a-zA-Z-]{1,32}", language):
         raise Error(503, "INVALID_LANGUAGE")
-    return dict(text=text, language=language, method=method)
+    out = dict(text=text, language=language, method=method)
+    if meta:
+        out.update(meta)
+    return out
 
 
 def checked(path, limit=MAX_FILE):
@@ -87,6 +90,8 @@ class Collector:
         return str(path)
 
     def proxy(self):
+        if self.config.get("egress") == "direct":
+            return ""
         value = self.config.get("proxy", "")
         try:
             proxy = urlsplit(value)
@@ -97,12 +102,24 @@ class Collector:
             pass
         raise Error(503, "EGRESS_NOT_CONFIGURED")
 
+    def cookies(self):
+        raw = self.config.get("cookiesFile", "")
+        if not raw:
+            return ""
+        path = Path(raw)
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise Error(503, "MISSING_DEPENDENCY")
+        return str(path)
+
     def invoke(self, args, root, deadline):
         left = deadline - time.monotonic()
         if left <= 0:
             raise Error(503, "TIMEOUT")
-        env = {"HOME":str(root), "TMPDIR":str(root), "PATH":"/usr/bin:/bin",
-               "LANG":"C.UTF-8", "HTTPS_PROXY":self.proxy(), "HTTP_PROXY":self.proxy()}
+        env = {"HOME":str(root), "TMPDIR":str(root), "PATH":"/usr/bin:/bin", "LANG":"C.UTF-8"}
+        proxy = self.proxy()
+        if proxy:
+            env["HTTPS_PROXY"] = proxy
+            env["HTTP_PROXY"] = proxy
         with tempfile.TemporaryFile(dir=root) as log:
             proc = subprocess.Popen(args, cwd=root, env=env, start_new_session=True,
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.DEVNULL)
@@ -118,7 +135,7 @@ class Collector:
             if proc.returncode:
                 raise Error(503, "TOOL_FAILED")
             log.seek(0)
-            return log.read(128).decode("utf-8", "replace").strip()
+            return log.read(2048).decode("utf-8", "replace").strip()
 
     def collect(self, req):
         if (not isinstance(req, dict) or not {"url", "allowTranscription"} <= req.keys() <= {"url", "allowTranscription", "allowVisual"}
@@ -135,17 +152,29 @@ class Collector:
 
     def process(self, root, req, deadline):
         proxy = self.proxy()
-        base = [self.tool("ytDlp"), "--ignore-config", "--no-plugin-dirs", "--no-cache-dir",
-                "--proxy", proxy, "--socket-timeout", "10", "--retries", "1", "--no-playlist",
+        cookies = self.cookies()
+        base = [self.tool("ytDlp"), "--ignore-config", "--no-plugin-dirs", "--no-cache-dir"]
+        if proxy:
+            base.extend(["--proxy", proxy])
+        if cookies:
+            base.extend(["--cookies", cookies])
+        base.extend(["--socket-timeout", "10", "--retries", "1", "--no-playlist",
                 "--max-filesize", str(MAX_FILE), "--no-progress",
-                "--no-js-runtimes", "--downloader", "native", "--fixup", "never"]
+                "--no-js-runtimes", "--downloader", "native", "--fixup", "never"])
 
         def fetch(*options):
             return self.invoke([*base, *options, "--", req["url"]], root, deadline)
 
-        duration = fetch("--simulate", "--print", "duration")
+        probe = fetch("--simulate", "--print", "%(duration)s\n%(title)s\n%(uploader)s")
+        probe_lines = probe.splitlines()
+        duration = probe_lines[0].strip() if probe_lines else ""
         if not re.fullmatch(r"\d{1,6}(?:\.\d+)?", duration) or not 0 < float(duration) <= self.duration_limit:
             raise Error(422, "DURATION_UNSUPPORTED")
+        meta = {"durationSeconds": int(float(duration) + 0.5)}
+        if len(probe_lines) > 1 and probe_lines[1].strip() and probe_lines[1].strip() != "NA":
+            meta["title"] = probe_lines[1].strip()[:200]
+        if len(probe_lines) > 2 and probe_lines[2].strip() and probe_lines[2].strip() != "NA":
+            meta["uploader"] = probe_lines[2].strip()[:120]
         fetch("--skip-download", "--write-subs", "--write-auto-subs", "--sub-format", "vtt/srt",
               "--sub-langs", ",".join(LANGUAGES), "-o", "media.%(ext)s")
         lines, language, methods = [], "und", []
@@ -204,7 +233,7 @@ class Collector:
                 lines.sort(key=lambda line: line[1:line.index("]")].rjust(12, "0"))
         if not lines:
             raise Error(422, "NO_SUBTITLES")
-        return result(lines, language, "+".join(methods))
+        return result(lines, language, "+".join(methods), meta)
 
 
 class Handler(BaseHTTPRequestHandler):

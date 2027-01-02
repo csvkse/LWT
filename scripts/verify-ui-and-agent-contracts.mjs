@@ -1594,6 +1594,66 @@ function verifyUiAssistantAndPluginReliabilityGates() {
   );
 }
 
+function verifyResourceHubAgentAndVideoGates() {
+  console.log('[17] 资源 Hub Agent 智能源、视频采集与元信息归档契约门禁');
+  const load = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const collectorPy = load('plugins/resource-hub/worker/collector.py');
+  const workerPy = load('plugins/resource-hub/worker/worker.py');
+  const collectGo = load('plugins/resource-hub/internal/api/agent_collect.go');
+  const queueGo = load('plugins/resource-hub/internal/api/agent_queue.go');
+  const agentGo = load('plugins/resource-hub/internal/api/agent.go');
+
+  check(
+    'RHUB-AGENT-GATE-01: collector.py 支持 ai-zh 字幕、cookiesFile 路径守卫、默认 fail-closed 出口与视频元信息采集',
+    /"ai-zh"/.test(collectorPy)
+      && /cookiesFile/.test(collectorPy)
+      && /is_absolute\(\) or path\.is_symlink\(\)/.test(collectorPy)
+      && /EGRESS_NOT_CONFIGURED/.test(collectorPy)
+      && /%\(duration\)s\\n%\(title\)s\\n%\(uploader\)s/.test(collectorPy)
+      && /durationSeconds/.test(collectorPy),
+    'collector.py 缺少 ai-zh、cookiesFile 路径守卫、默认 EGRESS_NOT_CONFIGURED 或视频元信息采集',
+  );
+  check(
+    'RHUB-AGENT-GATE-02: worker.py 支持代码块剥离、可选 endMs、原稿逐字引文行号对齐与零幻觉拦截',
+    /text\.startswith\("```"\)/.test(workerPy)
+      && /if "endMs" in item:/.test(workerPy)
+      && /matches = \[i for i, line in enumerate\(lines\) if evidence in line\]/.test(workerPy)
+      && /raise Failure\(502, "INVALID_EVIDENCE"\)/.test(workerPy),
+    'worker.py 缺少 JSON 代码块剥离、可选 endMs、引文行号对齐或 INVALID_EVIDENCE 拦截',
+  );
+  check(
+    'RHUB-AGENT-GATE-03: agent_collect.go 与 agent_queue.go 透传视频元信息至 StoredFile、manifest.json 与 summary.md 头',
+    /DurationSeconds/.test(collectGo)
+      && /Title:\s*title,\s*Edition:\s*edition/.test(collectGo)
+      && /"videoTitle":\s*videoTitle/.test(queueGo)
+      && /"videoMeta":\s*videoMeta/.test(queueGo)
+      && /视频地址/.test(queueGo)
+      && /summaryBytes := \[\]byte\(summaryText\)/.test(queueGo),
+    'agent_collect.go 或 agent_queue.go 缺少视频元信息透传或 summary.md 元信息头归档契约',
+  );
+  check(
+    'RHUB-AGENT-GATE-04: agent.go 强制宿主管理员会话与常量时间内部密钥校验且默认关闭',
+    /X-LWT-Auth-User/.test(agentGo)
+      && /X-LWT-Internal-Secret/.test(agentGo)
+      && /subtle\.ConstantTimeCompare/.test(agentGo)
+      && /agent\.json/.test(agentGo),
+    'agent.go 缺少宿主管理员会话或内部密钥常量时间校验',
+  );
+  const guide22Path = path.join(ROOT, 'docs', 'plugin-development-guide', '22-resource-hub-agent-video-summary-experience-and-gates.md');
+  const guideReadme = load('docs/plugin-development-guide/README.md');
+  const guide22 = fs.existsSync(guide22Path) ? fs.readFileSync(guide22Path, 'utf8') : '';
+  check(
+    'RHUB-AGENT-GATE-05: 第 22 册经验书存在、四段式完整并已在指南 README 登记',
+    guide22.length > 0
+      && /## 一、分析与处理流程/.test(guide22)
+      && /## 二、核心架构与契约设计/.test(guide22)
+      && /## 三、本次真实踩坑与根治解法/.test(guide22)
+      && /## 四、自动化门禁与验收清单/.test(guide22)
+      && /22-resource-hub-agent-video-summary-experience-and-gates\.md/.test(guideReadme),
+    '第 22 册经验书缺失、四段式不完整或未在 docs/plugin-development-guide/README.md 登记',
+  );
+}
+
 verifyPopoverPersistence();
 verifyEnhancerAtoms();
 verifyAgentShims();
@@ -1610,6 +1670,7 @@ verifyStoryStudioLinkageAndIsolationGates();
 verifyUiAssistantAndPluginReliabilityGates();
 verifyInfraPluginsAntiJitterAndBrokerGates();
 verifyStoryStudioMarkdownWorkspaceAndRagBrokerGates();
+verifyResourceHubAgentAndVideoGates();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

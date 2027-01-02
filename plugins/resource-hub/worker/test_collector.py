@@ -41,7 +41,7 @@ class CollectorTest(unittest.TestCase):
         for url in (self.req["url"], "https://www.bilibili.com/video/BV1234567890?p=1",
                     "https://www.douyin.com/video/12345678"):
             result = self.c.collect(self.req | {"url":url})
-            self.assertEqual(result, {"method":"subtitle","language":"zh-Hans","text":"[00:00:01.100] 你好"})
+            self.assertEqual(result, {"method":"subtitle","language":"zh-Hans","text":"[00:00:01.100] 你好","durationSeconds":10})
             self.assertTrue(all("--proxy" in cmd and cmd[-1] == url for cmd in self.c.calls[-2:]))
 
     def test_closed(self):
@@ -60,7 +60,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(err.exception.status, 422)
         self.assertEqual(len(self.c.calls), 2)
         result = self.c.collect(self.req | {"allowTranscription":True})
-        self.assertEqual(result, {"method":"whisper","language":"en","text":"[00:00:01.000] hello"})
+        self.assertEqual(result, {"method":"whisper","language":"en","text":"[00:00:01.000] hello","durationSeconds":10})
         self.assertIn("-protocol_whitelist", self.c.calls[-2])
 
     def test_limits(self):

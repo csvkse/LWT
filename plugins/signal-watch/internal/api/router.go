@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"lwt/shared/lwtkit"
+
 	"lwt/plugins/signal-watch/internal/archive"
 	"lwt/plugins/signal-watch/internal/mcp"
 	"lwt/plugins/signal-watch/internal/model"
@@ -17,8 +19,14 @@ import (
 
 // NewRouter mounts all Section 5.2 REST APIs, /mcp, and embedded UI assets.
 func NewRouter(svc *service.SignalService, uiFS fs.FS) http.Handler {
+	return NewRouterWithInvokeClient(svc, uiFS, nil)
+}
+
+// NewRouterWithInvokeClient mounts all REST APIs with an optional custom PluginInvokeClient.
+func NewRouterWithInvokeClient(svc *service.SignalService, uiFS fs.FS, invokeClient *lwtkit.PluginInvokeClient) http.Handler {
 	mux := http.NewServeMux()
 	mcpHandler := mcp.NewHandler(svc, "")
+	NewObsidianBindingHandler(svc, invokeClient).Register(mux)
 
 	// Health probe (<50ms pure memory)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {

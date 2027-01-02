@@ -110,7 +110,14 @@ func (a *agentHub) collect(w http.ResponseWriter, r *http.Request) {
 		agentErr(w, 400, "请使用三站的单条视频 HTTPS 地址，短链失败时请复制展开后的链接")
 		return
 	}
-	var result struct{ Text, Language, Method string }
+	var result struct {
+		Text            string `json:"text"`
+		Language        string `json:"language"`
+		Method          string `json:"method"`
+		Title           string `json:"title"`
+		Uploader        string `json:"uploader"`
+		DurationSeconds int    `json:"durationSeconds"`
+	}
 	code, err := a.rpc("collect", req, &result, 3620*time.Second)
 	if code == 422 {
 		agentErr(w, 422, "无可用字幕、时长未知或超限，请提供授权转写稿")
@@ -143,11 +150,34 @@ func (a *agentHub) collect(w http.ResponseWriter, r *http.Request) {
 			agentErr(w, 500, "无法保存字幕")
 			return
 		}
-		_, e = a.db.SaveFile(domain.StoredFile{ID: id, Title: req.URL, DetailURL: req.URL, SourceID: "video", Kind: "original", Filename: name, RelativePath: "exports/" + name, MIME: "text/plain", Encoding: "utf-8", Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))})
+		title := strings.TrimSpace(result.Title)
+		if title == "" {
+			title = req.URL
+		}
+		edition := strings.TrimSpace(result.Uploader)
+		if result.DurationSeconds > 0 {
+			dur := fmt.Sprintf("%ds", result.DurationSeconds)
+			if edition != "" {
+				edition += " · " + dur
+			} else {
+				edition = dur
+			}
+		}
+		_, e = a.db.SaveFile(domain.StoredFile{ID: id, Title: title, Edition: edition, DetailURL: req.URL, SourceID: "video", Kind: "original", Filename: name, RelativePath: "exports/" + name, MIME: "text/plain", Encoding: "utf-8", Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))})
 		if e != nil {
 			agentErr(w, 500, "字幕登记失败")
 			return
 		}
 	}
-	writeJSON(w, 200, map[string]string{"fileId": id, "language": result.Language, "method": result.Method})
+	resp := map[string]any{"fileId": id, "language": result.Language, "method": result.Method}
+	if strings.TrimSpace(result.Title) != "" {
+		resp["title"] = strings.TrimSpace(result.Title)
+	}
+	if strings.TrimSpace(result.Uploader) != "" {
+		resp["uploader"] = strings.TrimSpace(result.Uploader)
+	}
+	if result.DurationSeconds > 0 {
+		resp["durationSeconds"] = result.DurationSeconds
+	}
+	writeJSON(w, 200, resp)
 }
