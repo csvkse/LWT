@@ -19,6 +19,8 @@
         <button id="btn-reindex" class="icon-btn desktop-only" title="重新扫描索引" aria-label="重新扫描索引"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>
       </div>
       <div class="topbar-right">
+        <button id="btn-api-keys" class="btn btn-sm tablet-up" title="API &amp; MCP 密钥管理与审计日志">🔑 API &amp; MCP 密钥</button>
+        <button id="btn-bindings" class="btn btn-sm tablet-up" title="跨插件 Obsidian 绑定总览与冲突裁决">🔗 插件绑定</button>
         <button id="btn-quick-switch" class="btn btn-sm tablet-up" title="快速切换 (Ctrl+O / Ctrl+P)">快跳</button>
         <button id="btn-graph" class="btn btn-sm tablet-up" title="关系图谱">图谱</button>
         <button id="btn-tasks" class="btn btn-sm tablet-up" title="全局任务">任务</button>
@@ -284,6 +286,8 @@
         <button id="m-btn-tasks" class="btn">全局任务</button>
         <button id="m-btn-trash" class="btn">回收站</button>
         <button id="m-btn-settings" class="btn">设置与 MCP</button>
+        <button id="m-btn-api-keys" class="btn">🔑 API &amp; MCP 密钥</button>
+        <button id="m-btn-bindings" class="btn">🔗 插件绑定</button>
       </div>
     </div>
   </div>
@@ -502,6 +506,16 @@
       <div id="canvas-stage" class="jc-stage"></div>
     </div>
   </div>
+
+  <!-- API & MCP 密钥管理与审计日志弹窗 -->
+  <div id="modal-api-keys" class="modal hidden" role="dialog" aria-modal="true" aria-label="API 与 MCP 密钥管理"></div>
+  <!-- 一次性明文密钥与接入配置弹窗 -->
+  <div id="modal-api-key-secret" class="modal ak-modal-top hidden" role="dialog" aria-modal="true" aria-label="一次性密钥展示"></div>
+
+  <!-- 插件绑定总览弹窗 -->
+  <div id="modal-bindings" class="modal hidden" role="dialog" aria-modal="true" aria-label="插件绑定总览"></div>
+  <!-- 绑定冲突裁决子弹窗 -->
+  <div id="modal-binding-resolve" class="modal ak-modal-top hidden" role="dialog" aria-modal="true" aria-label="绑定冲突裁决"></div>
 
   <div id="toast" class="toast hidden"></div>
   <script type="module" src="./app.js"></script>

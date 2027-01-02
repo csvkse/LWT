@@ -15,6 +15,7 @@ import (
 
 	obsidianvault "lwt/obsidian-vault"
 	"lwt/obsidian-vault/internal/auth"
+	"lwt/obsidian-vault/internal/binding"
 	"lwt/obsidian-vault/internal/mcp"
 	"lwt/obsidian-vault/internal/model"
 	"lwt/obsidian-vault/internal/security"
@@ -23,6 +24,7 @@ import (
 
 type Server struct {
 	svc         *service.VaultService
+	bindings    *binding.Registry
 	tokens      *auth.TokenStore
 	authorizer  *auth.Authorizer
 	rateLimiter *auth.RateLimiter
@@ -49,8 +51,13 @@ func NewWithAuth(
 	if rateLimiter == nil {
 		rateLimiter = auth.NewRateLimiter()
 	}
+	var bindReg *binding.Registry
+	if svc != nil && svc.StateDir() != "" {
+		bindReg, _ = binding.NewRegistry(svc.StateDir(), svc)
+	}
 	s := &Server{
 		svc:         svc,
+		bindings:    bindReg,
 		tokens:      tokens,
 		authorizer:  authorizer,
 		rateLimiter: rateLimiter,
@@ -105,6 +112,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/preferences/reset", s.handlePreferencesReset)
 	s.mux.HandleFunc("/api/v1/vaults", s.handleVaults)
 	s.mux.HandleFunc("/api/v1/vaults/", s.handleVaultItem)
+	s.mux.HandleFunc("/api/v1/bindings", s.handleBindings)
+	s.mux.HandleFunc("/api/v1/bindings/", s.handleBindingItem)
 	s.mux.HandleFunc("/api/v1/tree", s.handleTree)
 	s.mux.HandleFunc("/api/v1/folder-overview", s.handleFolderOverview)
 	s.mux.HandleFunc("/api/v1/folder", s.handleCreateFolder)

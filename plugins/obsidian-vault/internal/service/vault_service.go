@@ -336,6 +336,13 @@ func (s *VaultService) BrowseDirectories(rawPath string) (model.BrowseResponse, 
 	}, nil
 }
 
+func (s *VaultService) StateDir() string {
+	if s == nil || s.store == nil {
+		return ""
+	}
+	return s.store.Dir()
+}
+
 func (s *VaultService) ListVaults() []model.Vault {
 	stored := s.store.ListVaults()
 	out := make([]model.Vault, 0, len(stored))

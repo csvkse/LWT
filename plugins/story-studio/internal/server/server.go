@@ -37,9 +37,10 @@ type Server struct {
 	importer  *importer.Service
 	ui        fs.FS
 	presets   fs.FS
-	logger    *log.Logger
-	mux       *http.ServeMux
-	importMux *http.ServeMux
+	logger          *log.Logger
+	mux             *http.ServeMux
+	importMux       *http.ServeMux
+	obsidianBinding *ObsidianBindingHandler
 }
 
 // New constructs a Server.
@@ -60,6 +61,7 @@ func New(svc *service.Service, opts Options) *Server {
 	s.routes()
 	s.rewriteJobRoutes()
 	s.importRoutes()
+	s.registerObsidianBindingRoutes()
 	return s
 }
 

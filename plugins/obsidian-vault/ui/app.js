@@ -11,8 +11,10 @@ import { createFindbarController } from './findbar.js';
 import { showContextMenu } from './contextMenu.js';
 import { createViewportController } from './viewport.js';
 import { createDrawerController } from './drawer.js';
-import { AUTH_TOKEN, apiUrl, mcpUrl, rewriteAssetUrl, withAuthQuery } from './runtime.js';
+import { AUTH_TOKEN, PLUGIN_BASE, apiUrl, mcpUrl, rewriteAssetUrl, withAuthQuery } from './runtime.js';
 import { parseValidDate } from './timeFormat.js';
+import { createApiKeysPanel } from './api_keys_panel.js';
+import { createBindingsPanel } from './bindings_panel.js';
 
 const ICO = {
   folder: '<svg class="tree-ico folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
@@ -92,6 +94,8 @@ let refreshAfterIndexInFlight = false;
 let outlineCtrl = null;
 let tabsCtrl = null;
 let findbar = null;
+let apiKeysPanel = null;
+let bindingsPanel = null;
 let toastTimer = null;
 
 function toast(msg, isError = false) {
@@ -451,6 +455,29 @@ async function init() {
     onChange: (st) => {
       if (st === 'tabs') renderTabsSheet();
     },
+  });
+
+  apiKeysPanel = createApiKeysPanel({
+    modalEl: $('modal-api-keys'),
+    secretModalEl: $('modal-api-key-secret'),
+    api,
+    pluginBase: PLUGIN_BASE,
+    mcpUrl,
+    getVaults: () => state.vaults,
+    toast,
+    copyText,
+    formatTime,
+  });
+
+  bindingsPanel = createBindingsPanel({
+    modalEl: $('modal-bindings'),
+    resolveModalEl: $('modal-binding-resolve'),
+    api,
+    getVaults: () => state.vaults,
+    getActiveVaultId: () => state.activeVaultId,
+    onJumpToFolder: (dir) => openFolder(dir, false),
+    toast,
+    formatTime,
   });
 
   applySidebars();
@@ -1538,6 +1565,10 @@ function bindEvents() {
   $('m-btn-tasks')?.addEventListener('click', () => { drawerCtrl?.close(); openTasksModal(); });
   $('m-btn-trash')?.addEventListener('click', () => { drawerCtrl?.close(); openTrashModal(); });
   $('m-btn-settings')?.addEventListener('click', () => { drawerCtrl?.close(); $('btn-settings').click(); });
+  $('btn-api-keys')?.addEventListener('click', () => apiKeysPanel?.open('keys'));
+  $('m-btn-api-keys')?.addEventListener('click', () => { drawerCtrl?.close(); apiKeysPanel?.open('keys'); });
+  $('btn-bindings')?.addEventListener('click', () => bindingsPanel?.open());
+  $('m-btn-bindings')?.addEventListener('click', () => { drawerCtrl?.close(); bindingsPanel?.open(); });
   $('rib-files').addEventListener('click', () => setLeftTab('files', true));
   $('rib-search').addEventListener('click', () => setLeftTab('search', false));
   $('rib-qs').addEventListener('click', openQuickSwitcher);
@@ -1850,7 +1881,11 @@ function bindEvents() {
     else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); $('btn-nav-back').click(); }
     else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); $('btn-nav-forward').click(); }
     else if (e.key === 'Escape') {
-      if (!$('modal-lightbox').classList.contains('hidden')) state.lightbox?.close();
+      if (apiKeysPanel?.isSecretOpen()) apiKeysPanel.closeSecretModal();
+      else if (bindingsPanel?.isResolveOpen()) bindingsPanel.closeResolveModal();
+      else if (apiKeysPanel?.isOpen()) apiKeysPanel.close();
+      else if (bindingsPanel?.isOpen()) bindingsPanel.close();
+      else if (!$('modal-lightbox').classList.contains('hidden')) state.lightbox?.close();
       else if (!$('modal-quick-switch').classList.contains('hidden')) closeModal('modal-quick-switch');
       else if (!$('modal-graph').classList.contains('hidden')) closeModal('modal-graph');
       else if (!$('modal-tasks').classList.contains('hidden')) closeModal('modal-tasks');

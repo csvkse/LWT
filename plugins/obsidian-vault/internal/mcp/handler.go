@@ -1,12 +1,15 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +64,25 @@ type toolContent struct {
 type toolCallResult struct {
 	Content []toolContent `json:"content"`
 	IsError bool          `json:"isError"`
+}
+
+// TokenContext 保存通过外部 Bearer Token 认证后注入请求上下文的调用方凭据上下文。
+type TokenContext struct {
+	Record   *auth.ApiKeyRecord
+	ClientIP string
+}
+
+type tokenContextKey struct{}
+
+// WithTokenContext 将 TokenContext 注入标准 context.Context。
+func WithTokenContext(ctx context.Context, tc TokenContext) context.Context {
+	return context.WithValue(ctx, tokenContextKey{}, tc)
+}
+
+// TokenContextFromContext 从 context.Context 中提取 TokenContext。
+func TokenContextFromContext(ctx context.Context) (TokenContext, bool) {
+	tc, ok := ctx.Value(tokenContextKey{}).(TokenContext)
+	return tc, ok
 }
 
 type mcpCaller struct {
@@ -119,6 +141,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, authStatus, rpcResponse{JSONRPC: "2.0", Error: authErr})
 		return
 	}
+	if caller.rec != nil {
+		r = r.WithContext(WithTokenContext(r.Context(), TokenContext{
+			Record:   caller.rec,
+			ClientIP: caller.clientIP,
+		}))
+	}
 
 	maxPayload := int64(4 * 1024 * 1024)
 	if caller.rec != nil && caller.rec.RateLimit.MaxPayloadBytes > 0 {
@@ -144,15 +172,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		isWrite := false
 		if req.Method == "tools/call" {
 			var p struct {
-				Name string `json:"name"`
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
 			}
 			if _ = json.Unmarshal(req.Params, &p); p.Name != "" {
 				if meta, ok := toolMetaByName(p.Name); ok {
 					isWrite = meta.IsWrite
 				}
+				if p.Name == "obsidian_batch_notes" {
+					isWrite = batchHasWriteOp(p.Arguments)
+				}
 			}
 		}
-		if allowed, _ := h.rateLimiter.Allow(caller.rec.ID, caller.rec.RateLimit, isWrite); !allowed {
+		if allowed, retryAfter := h.rateLimiter.Allow(caller.rec.ID, caller.rec.RateLimit, isWrite); !allowed {
+			secs := int(retryAfter.Seconds())
+			if secs < 1 {
+				secs = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
 			h.logAudit(caller, "mcp."+req.Method, "", "", "deny", "rate_limited", http.StatusTooManyRequests, start)
 			writeJSON(w, http.StatusTooManyRequests, rpcResponse{
 				JSONRPC: "2.0",
@@ -515,7 +552,7 @@ func allToolMetas() []toolMeta {
 		},
 		{
 			Capability: auth.CapBatchExec,
-			IsWrite:    true,
+			IsWrite:    false,
 			Def: toolDef{
 				Name:        "obsidian_batch_notes",
 				Description: "单次批量执行最多 20 条 read/create/patch 操作（逐条校验子权限与路径边界）",
@@ -549,7 +586,46 @@ func (h *Handler) authorizeTool(caller mcpCaller, toolName, capability, vaultID,
 	if !dec.Allowed {
 		return &rpcError{Code: rpcCodeForbidden, Message: "Forbidden (" + dec.Code + "): " + dec.Reason}
 	}
+	// 第五步补充：Realpath 软链逃逸防线校验
+	if vaultID != "" && dec.NormalizedPath != "" && h.svc != nil {
+		if v, err := h.svc.GetVault(vaultID); err == nil {
+			if _, _, err := security.ResolveInsideVault(v.RootPath, dec.NormalizedPath); err != nil {
+				if isForbiddenPathErr(err) {
+					return &rpcError{Code: rpcCodeForbidden, Message: "Forbidden (realpath_denied): " + err.Error()}
+				}
+			}
+		}
+	}
 	return nil
+}
+
+func isForbiddenPathErr(err error) bool {
+	return errors.Is(err, security.ErrPathEscape) ||
+		errors.Is(err, security.ErrSymlinkTarget) ||
+		errors.Is(err, security.ErrObsidianProtected) ||
+		errors.Is(err, security.ErrSystemProtected)
+}
+
+func batchHasWriteOp(args map[string]any) bool {
+	if args == nil {
+		return false
+	}
+	rawOps, ok := args["operations"].([]any)
+	if !ok {
+		return false
+	}
+	for _, rawItem := range rawOps {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		opKind, _ := item["op"].(string)
+		opKind = strings.ToLower(strings.TrimSpace(opKind))
+		if opKind == "create" || opKind == "patch" {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) allowPathFunc(caller mcpCaller, vaultID string) func(string) bool {
@@ -875,6 +951,7 @@ func (h *Handler) dispatchWithAuth(caller mcpCaller, name string, args map[strin
 					continue
 				}
 				if subErr := h.authorizeTool(caller, name, subCap, vaultID, itemPath, isW); subErr != nil {
+					h.logAudit(caller, "mcp."+name+"."+opKind, vaultID, itemPath, "deny", subErr.Message, http.StatusForbidden, start)
 					out = append(out, map[string]any{"index": i, "ok": false, "path": itemPath, "error": subErr.Message})
 					continue
 				}
@@ -1145,6 +1222,11 @@ func (h *Handler) handleResourcesRead(w http.ResponseWriter, req rpcRequest, cal
 
 	note, err := h.svc.GetNote(vaultID, notePath)
 	if err != nil {
+		if isForbiddenPathErr(err) {
+			h.logAudit(caller, "mcp.resources/read", vaultID, notePath, "deny", err.Error(), http.StatusForbidden, start)
+			writeJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: rpcCodeForbidden, Message: "Forbidden: " + err.Error()}})
+			return
+		}
 		writeJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32002, Message: err.Error()}})
 		return
 	}
