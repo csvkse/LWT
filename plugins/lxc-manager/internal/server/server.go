@@ -9,14 +9,19 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"regexp"
 	"strings"
 
+	"lwt/lxc-manager/internal/docker"
 	"lwt/lxc-manager/internal/driver"
+	"lwt/lxc-manager/internal/engine"
 	"lwt/lxc-manager/internal/evidence"
 	"lwt/lxc-manager/internal/incus"
 	"lwt/lxc-manager/internal/jobs"
 	"lwt/lxc-manager/internal/network"
+	"lwt/lxc-manager/internal/sandbox"
 	"lwt/lxc-manager/internal/templates"
 	"lwt/lxc-manager/internal/terminal"
 	"lwt/lxc-manager/internal/workflow"
@@ -50,6 +55,7 @@ type ServerOptions struct {
 	Control    func(context.Context, string, string) (string, error)
 	Flows      []CreateFlow
 	Driver     driver.ILxcEngineDriver
+	Router     *driver.BackendRouter
 }
 
 var keyPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -100,6 +106,172 @@ func NewServer(opts ServerOptions) http.Handler {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+
+		// 0.0 Multi-Backend Discovery & Selection
+		if r.URL.Path == "/api/backends" && r.Method == http.MethodGet {
+			if opts.Router == nil {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(engine.BackendsResponse{
+					ActiveBackend: engine.BackendIncus,
+					Locked:        false,
+					Backends:      []engine.BackendSummary{},
+				})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(opts.Router.ListBackends())
+			return
+		}
+		if r.URL.Path == "/api/backends/select" && r.Method == http.MethodPost {
+			if opts.Router == nil {
+				http.Error(w, "backend router unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			var req struct {
+				Backend engine.BackendID `json:"backend"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.Backend == "" {
+				http.Error(w, "invalid backend selection", http.StatusBadRequest)
+				return
+			}
+			if err := opts.Router.SelectBackend(req.Backend); err != nil {
+				if errors.Is(err, driver.ErrBackendLocked) {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(opts.Router.ListBackends())
+			return
+		}
+
+		// 0.0.1 noVNC Reverse Proxy for Docker-VM instances (/vnc/{name}/*)
+		if strings.HasPrefix(r.URL.Path, "/vnc/") {
+			if opts.Router == nil {
+				http.Error(w, "vnc proxy unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			rest := strings.TrimPrefix(r.URL.Path, "/vnc/")
+			slashIdx := strings.IndexByte(rest, '/')
+			instName := rest
+			subPath := "/"
+			if slashIdx >= 0 {
+				instName = rest[:slashIdx]
+				subPath = rest[slashIdx:]
+			}
+			if err := engine.ValidateName(instName); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			targetRaw, err := opts.Router.VNCTarget(r.Context(), instName)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			targetURL, err := url.Parse(targetRaw)
+			if err != nil {
+				http.Error(w, "invalid vnc target", http.StatusBadGateway)
+				return
+			}
+			proxy := httputil.NewSingleHostReverseProxy(targetURL)
+			origDirector := proxy.Director
+			proxy.Director = func(req *http.Request) {
+				origDirector(req)
+				req.URL.Path = subPath
+				req.URL.RawPath = ""
+				req.Host = targetURL.Host
+			}
+			proxy.ServeHTTP(w, r)
+			return
+		}
+
+		// 0.0.1b Unified Console WebSocket Handshake/Status (/ws/console?instance=<name>)
+		if r.URL.Path == "/ws/console" && r.Method == http.MethodGet {
+			instName := r.URL.Query().Get("instance")
+			if err := engine.ValidateName(instName); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if opts.Router == nil {
+				http.Error(w, "console router unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			state, err := opts.Router.InstanceState(r.Context(), instName)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUpgradeRequired)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"instance": instName,
+					"state":    state,
+					"backend":  opts.Router.ActiveBackend(),
+					"message":  "websocket upgrade required",
+				})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"instance": instName,
+				"state":    state,
+				"backend":  opts.Router.ActiveBackend(),
+				"ready":    state == "Running",
+			})
+			return
+		}
+
+		// 0.0.2 Docker-VM Orphan Container Inspection & Cleanup
+		if r.URL.Path == "/api/docker/orphans" && r.Method == http.MethodGet {
+			if opts.Router == nil {
+				http.Error(w, "router unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			drv, ok := opts.Router.DriverFor(engine.BackendDockerVM)
+			dvm, isDvm := drv.(*docker.DockerVMDriver)
+			if !ok || !isDvm {
+				http.Error(w, "docker-vm driver unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			orphans, err := dvm.ListOrphans(r.Context(), nil)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"orphans": orphans})
+			return
+		}
+		if r.URL.Path == "/api/docker/orphans/cleanup" && r.Method == http.MethodPost {
+			if opts.Router == nil {
+				http.Error(w, "router unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			drv, ok := opts.Router.DriverFor(engine.BackendDockerVM)
+			dvm, isDvm := drv.(*docker.DockerVMDriver)
+			if !ok || !isDvm {
+				http.Error(w, "docker-vm driver unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			var req struct {
+				Name  string `json:"name"`
+				Force bool   `json:"force"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.Name == "" {
+				http.Error(w, "invalid cleanup request", http.StatusBadRequest)
+				return
+			}
+			if err := dvm.CleanupOrphan(r.Context(), req.Name, req.Force); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "cleaned", "name": req.Name})
+			return
+		}
 
 		// 0. Direct state control (fast path)
 		if r.URL.Path == "/api/instances/control" && r.Method == http.MethodPost && opts.Control != nil {
@@ -390,6 +562,22 @@ func NewServer(opts ServerOptions) http.Handler {
 			}
 
 			w.Header().Set("Content-Type", "application/json")
+			if opts.Router != nil && opts.Router.ActiveBackend() == engine.BackendDockerSbx {
+				if drv, ok := opts.Router.DriverFor(engine.BackendDockerSbx); ok {
+					if sbxDrv, ok := drv.(*sandbox.DockerSbxDriver); ok {
+						_ = json.NewEncoder(w).Encode(sbxDrv.Preflight(r.Context(), spec, resources))
+						return
+					}
+				}
+			}
+			if opts.Router != nil && opts.Router.ActiveBackend() == engine.BackendDockerVM {
+				if drv, ok := opts.Router.DriverFor(engine.BackendDockerVM); ok {
+					if dvm, ok := drv.(*docker.DockerVMDriver); ok {
+						_ = json.NewEncoder(w).Encode(dvm.Preflight(r.Context(), spec, resources))
+						return
+					}
+				}
+			}
 			_ = json.NewEncoder(w).Encode(incus.Preflight(spec, resources, ev))
 			return
 		}
@@ -463,8 +651,9 @@ func NewServer(opts ServerOptions) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/templates":
+			backendFilter := r.URL.Query().Get("backend")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"templates": templates.BuiltinTemplates(),
+				"templates": templates.TemplatesByBackend(backendFilter),
 				"mirrors":   templates.BuiltinMirrors(),
 			})
 		case "/api/tasks":

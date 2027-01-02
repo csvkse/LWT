@@ -20,6 +20,7 @@ const (
 type Capability struct {
 	Status     Status          `json:"status"`
 	Version    string          `json:"version,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
 	Extensions map[string]bool `json:"extensions,omitempty"`
 }
 

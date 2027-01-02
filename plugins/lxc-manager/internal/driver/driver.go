@@ -8,10 +8,15 @@ import (
 )
 
 type EngineCapabilities struct {
-	SupportsHotSnapshot        bool `json:"supportsHotSnapshot"`
-	SupportsWebSocketTerminal  bool `json:"supportsWebSocketTerminal"`
+	SupportsVM                  bool `json:"supportsVm"`
+	SupportsVNC                 bool `json:"supportsVnc"`
+	SupportsWebSocketTerminal   bool `json:"supportsWebSocketTerminal"`
+	SupportsExec                bool `json:"supportsExec"`
+	SupportsHotSnapshot         bool `json:"supportsHotSnapshot"`
+	SupportsHardwareHotTune     bool `json:"supportsHardwareHotTune"`
 	SupportsStorageProjectQuota bool `json:"supportsStorageProjectQuota"`
-	SupportsNativePortForward  bool `json:"supportsNativePortForward"`
+	SupportsNativePortForward   bool `json:"supportsNativePortForward"`
+	SupportsExportImport        bool `json:"supportsExportImport"`
 }
 
 type ILxcEngineDriver interface {

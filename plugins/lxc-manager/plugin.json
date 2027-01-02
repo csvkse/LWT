@@ -1,10 +1,10 @@
 {
   "manifestVersion": 3,
   "id": "lxc-manager",
-  "name": "LXC 容器管理",
+  "name": "虚拟机与系统容器管理",
   "category": "System",
-  "version": "0.1.0",
-  "description": "Incus 系统容器管理插件（支持物理宿主与沙箱双模自适应驱动、配额准入预检与 Web PTY 终端）",
+  "version": "0.2.0",
+  "description": "多后端虚拟机与系统容器管理插件（支持 Incus 系统容器、Docker KVM/QEMU 虚拟机与沙箱自适应路由、配额准入预检与控制台）",
   "icon": "📦",
   "profile": "Resident",
   "runtime": "native",
@@ -30,6 +30,40 @@
         "debian": "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends -t bookworm-backports incus-base incus-client dnsmasq-base && systemctl enable --now incus.socket incus.service && incus admin init --minimal && iptables -I FORWARD 1 -i incusbr0 -j ACCEPT && iptables -I FORWARD 1 -o incusbr0 -j ACCEPT",
         "alpine": "apk add incus incus-client && rc-update add incusd default && rc-service incusd start && incus admin init --minimal",
         "arch": "pacman -Sy --noconfirm incus && systemctl enable --now incus.socket && incus admin init --minimal"
+      }
+    },
+    {
+      "id": "docker-engine",
+      "name": "Docker Engine 与 KVM 硬件虚拟化",
+      "scope": "host",
+      "kind": "service",
+      "required": false,
+      "recommended": true,
+      "description": "支持通过宿主机 Docker Engine (/var/run/docker.sock) 与 /dev/kvm 运行完整 Linux/Windows QEMU/KVM 虚拟机容器。",
+      "probe": {
+        "command": "docker",
+        "args": [
+          "version"
+        ]
+      }
+    },
+    {
+      "id": "docker-sbx",
+      "name": "Docker Sandboxes (官方 microVM)",
+      "scope": "host",
+      "kind": "service",
+      "required": false,
+      "recommended": true,
+      "description": "Docker 官方基于 KVM 的独立内核微虚拟机运行时（sbx CLI），零第三方镜像依赖，内置私有 Docker Engine。",
+      "installDocumentationUrl": "https://docs.docker.com/ai/sandboxes/",
+      "probe": {
+        "command": "sbx",
+        "args": [
+          "version"
+        ]
+      },
+      "installGuide": {
+        "debian": "curl -fsSL https://get.docker.com | sudo SBX=1 sh && sbx login && sbx policy init balanced"
       }
     }
   ],
@@ -126,6 +160,7 @@
   "permissions": [
     "network:listen",
     "storage:readwrite",
-    "socket:incus"
+    "socket:incus",
+    "socket:docker"
   ]
 }

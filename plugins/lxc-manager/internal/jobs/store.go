@@ -18,7 +18,7 @@ var ErrConflict = errors.New("idempotency key reused with different payload")
 var ErrAdmissionBusy = errors.New("another creation requires completion or reconciliation")
 var keyPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 var hashPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var opPattern = regexp.MustCompile(`^/1\.0/operations/[a-zA-Z0-9-]+$`)
+var opPattern = regexp.MustCompile(`^(/1\.0/operations/|docker-op-|sbx-op-)[a-zA-Z0-9-]+$`)
 
 type Store struct{ dir string }
 type reservation struct {

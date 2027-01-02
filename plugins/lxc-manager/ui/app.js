@@ -6,6 +6,7 @@ const refresh = document.getElementById('refresh');
 const status = document.getElementById('status');
 const error = document.getElementById('error');
 const engineBadge = document.getElementById('engine-badge');
+const backendSwitcher = document.getElementById('backend-switcher');
 const form = document.getElementById('preflight');
 const check = document.getElementById('check');
 const create = document.getElementById('create');
@@ -55,6 +56,78 @@ let builtinTemplates = [];
 let activeTerminalContainer = null;
 let activePortmapContainer = null;
 let currentHostInterfaces = [];
+let currentBackendsState = { activeBackend: 'incus', locked: false, backends: [] };
+
+async function loadBackends() {
+  if (!backendSwitcher) return;
+  try {
+    const res = await fetch('./api/backends', { headers });
+    if (!res.ok) return;
+    const data = await res.json();
+    currentBackendsState = data || currentBackendsState;
+    renderBackendSwitcher();
+  } catch (_) {}
+}
+
+async function selectBackend(backendId) {
+  try {
+    const res = await fetch('./api/backends/select', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backend: backendId }),
+    });
+    if (!res.ok) {
+      const msg = await res.text();
+      if (error) {
+        error.textContent = `切换后端失败: ${msg}`;
+        error.style.display = 'block';
+      }
+      return;
+    }
+    currentBackendsState = await res.json();
+    renderBackendSwitcher();
+    if (refresh) refresh.click();
+  } catch (e) {
+    if (error) {
+      error.textContent = `切换后端异常: ${e.message}`;
+      error.style.display = 'block';
+    }
+  }
+}
+
+function renderBackendSwitcher() {
+  if (!backendSwitcher) return;
+  backendSwitcher.innerHTML = '';
+  const list = currentBackendsState.backends || [];
+  for (const b of list) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn ' + (b.active ? 'btn-primary' : 'btn-secondary');
+    btn.style.cssText = 'padding:2px 8px;font-size:12px;border-radius:999px;';
+    const statusLabel = b.status === 'Ready' ? '就绪' : (b.status === 'RequiresSetup' ? '待配置' : '离线');
+    btn.textContent = `${b.name || b.id} [${statusLabel}]`;
+    btn.title = b.reason || `${b.id} (${b.version || 'n/a'})`;
+    btn.disabled = Boolean(currentBackendsState.locked && !b.active);
+    btn.addEventListener('click', () => {
+      if (!b.active) selectBackend(b.id);
+    });
+    backendSwitcher.appendChild(btn);
+  }
+}
+
+function getActiveBackendFeatures() {
+  const list = currentBackendsState.backends || [];
+  const active = list.find((b) => b.active);
+  return (active && active.features) || {
+    supportsVnc: false,
+    supportsHardwareHotTune: true,
+    supportsExportImport: true,
+  };
+}
+
+if (backendSwitcher) {
+  loadBackends();
+}
 
 const sample = document.getElementById('sample');
 const sampleResult = document.getElementById('sample-result');
@@ -384,13 +457,14 @@ function renderContainerCards(disc) {
         ${isRunning ? `
           <button type="button" class="btn btn-secondary btn-sm btn-stop">停止</button>
           <button type="button" class="btn btn-secondary btn-sm btn-restart">重启</button>
+          ${getActiveBackendFeatures().supportsVnc ? `<button type="button" class="btn btn-primary btn-sm btn-vnc">🖥️ 打开桌面 (noVNC)</button>` : ''}
           <button type="button" class="btn btn-primary btn-sm btn-terminal">终端控制台</button>
         ` : `
           <button type="button" class="btn btn-primary btn-sm btn-start">启动</button>
         `}
-        <button type="button" class="btn btn-outline btn-sm btn-edit-spec">规格调优</button>
+        ${getActiveBackendFeatures().supportsHardwareHotTune !== false ? `<button type="button" class="btn btn-outline btn-sm btn-edit-spec">规格调优</button>` : ''}
         <button type="button" class="btn btn-outline btn-sm btn-portmap">端口映射</button>
-        <button type="button" class="btn btn-outline btn-sm btn-export">导出</button>
+        ${getActiveBackendFeatures().supportsExportImport !== false ? `<button type="button" class="btn btn-outline btn-sm btn-export">导出</button>` : ''}
         <button type="button" class="btn btn-danger btn-sm btn-delete">删除</button>
       </div>
     `;
@@ -399,6 +473,7 @@ function renderContainerCards(disc) {
     const btnStart = card.querySelector('.btn-start');
     const btnStop = card.querySelector('.btn-stop');
     const btnRestart = card.querySelector('.btn-restart');
+    const btnVnc = card.querySelector('.btn-vnc');
     const btnTerm = card.querySelector('.btn-terminal');
     const btnPm = card.querySelector('.btn-portmap');
     const btnEdit = card.querySelector('.btn-edit-spec');
@@ -408,6 +483,7 @@ function renderContainerCards(disc) {
     if (btnStart) btnStart.addEventListener('click', () => submitLifecycleAction(ct.name, 'start'));
     if (btnStop) btnStop.addEventListener('click', () => submitLifecycleAction(ct.name, 'stop'));
     if (btnRestart) btnRestart.addEventListener('click', () => submitLifecycleAction(ct.name, 'restart'));
+    if (btnVnc) btnVnc.addEventListener('click', () => window.open(`./vnc/${encodeURIComponent(ct.name)}/`, '_blank', 'noopener'));
     if (btnTerm) btnTerm.addEventListener('click', () => openTerminal(ct.name));
     if (btnPm) btnPm.addEventListener('click', () => openPortmap(ct.name));
     if (btnEdit) btnEdit.addEventListener('click', () => openEditDrawer(ct));
