@@ -1613,6 +1613,28 @@
         }
       ],
       "cleanup": []
+    },
+    {
+      "id": "PLG-VER-01",
+      "category": "plugins",
+      "title": "内置运行时插件版本发现接口（dsh /_control/versions）",
+      "mode": "auto",
+      "steps": [
+        {
+          "name": "拉取 dsh 版本列表与 distTags",
+          "method": "GET",
+          "path": "/plugins/dsh/_control/versions",
+          "auth": true,
+          "expectStatus": 200,
+          "expectContainsAll": [
+            "\"ok\":true",
+            "\"latest\"",
+            "\"versions\"",
+            "\"installed\""
+          ]
+        }
+      ],
+      "cleanup": []
     }
   ]
 }

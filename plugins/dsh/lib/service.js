@@ -60,6 +60,14 @@ function buildEnv(config, secrets) {
     NODE_ENV: 'production'
   };
 
+  const toolsBin = path.join(runtime.RUNTIME_DIR, 'tools', 'node_modules', '.bin');
+  if (fs.existsSync(toolsBin)) {
+    const curPath = env.PATH || '';
+    if (!curPath.split(path.delimiter).includes(toolsBin)) {
+      env.PATH = curPath ? `${toolsBin}${path.delimiter}${curPath}` : toolsBin;
+    }
+  }
+
   const agentsRoot = (process.env.LWT_AGENTS_ROOT || '').trim() || '/data/lwt/.agents';
   if (!env.DSH_AGENTS_HOME && fs.existsSync(path.join(agentsRoot, 'skills'))) {
     env.DSH_AGENTS_HOME = agentsRoot;

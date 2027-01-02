@@ -72,6 +72,13 @@ function createSupervisor(opts) {
   let stopping = false;
   let port = typeof opts.port === 'function' ? opts.port() : (opts.port || 0);
   const logs = [];
+  let lifecycleChain = Promise.resolve();
+
+  function enqueueLifecycle(fn) {
+    const run = lifecycleChain.then(fn, fn);
+    lifecycleChain = run.catch(() => {});
+    return run;
+  }
 
   function log(text) {
     const lines = String(text).split(/\r?\n/).filter((line) => line.length > 0);
@@ -126,7 +133,7 @@ function createSupervisor(opts) {
     timer.unref?.();
   }
 
-  async function start() {
+  async function startInternal() {
     if (child && !isSettled(child)) {
       return { ok: true, alreadyRunning: true };
     }
@@ -187,7 +194,7 @@ function createSupervisor(opts) {
     return { ok: true, pid: pid() };
   }
 
-  async function stop() {
+  async function stopInternal() {
     const target = child;
     if (!target || isSettled(target)) {
       state = 'stopped';
@@ -214,10 +221,20 @@ function createSupervisor(opts) {
     return { ok: true };
   }
 
-  async function restart() {
-    await stop();
-    autoRestarts = 0;
-    return start();
+  function start() {
+    return enqueueLifecycle(startInternal);
+  }
+
+  function stop() {
+    return enqueueLifecycle(stopInternal);
+  }
+
+  function restart() {
+    return enqueueLifecycle(async () => {
+      await stopInternal();
+      autoRestarts = 0;
+      return startInternal();
+    });
   }
 
   function pid() {

@@ -48,6 +48,9 @@ async function loadClient(fetchImpl, notices = []) {
       normalizeTerminalTarget: (target) => String(target || 'container').trim() || 'container',
       sanitizeRestoredTerminalDirectory: (p) => String(p || ''),
     }, context);
+    if (specifier.endsWith('uploadTransport.js')) return syntheticModule('uploadTransport', {
+      xhrUploadWithProgress: async () => ({ ok: true, status: 200, data: null }),
+    }, context);
     if (specifier.endsWith('auth.js')) return syntheticModule('auth', { auth: { token: '' } }, context);
     return syntheticModule('toast', { toast: { error: (message) => notices.push(message) } }, context);
   });
@@ -78,6 +81,41 @@ test('NODES-PATH-01: 远程节点路径重写、Local-Only 白名单与防二次
       '/api/Nodes/n%201/proxy/api/Files',
       '已代理路径不得二次重写',
     );
+  } finally {
+    config.setActiveNodeRoute(null);
+  }
+});
+
+test('NODES-PATH-02: /Plugins 控制面 REST API 与小写 /plugins/ 反代前缀大小写严格隔离', () => {
+  try {
+    config.setActiveNodeRoute(null);
+    // 本机模式：所有 /Plugins/* 控制面 API 必须返回 null（交由 buildUrl 拼接 API_BASE=/api），
+    // 绝不可被 /plugins/ 规则大小写不敏感地吞掉。
+    for (const [key, val] of Object.entries(config.API.plugins)) {
+      const sample = typeof val === 'function' ? val('paseo', 'index.html') : val;
+      if (key === 'gatewayUrl') {
+        assert.equal(config.resolveRequestPath(sample, null), '/plugins/paseo/', 'gatewayUrl 本机模式保持小写 /plugins/ 根路径');
+      } else if (key === 'asset') {
+        assert.equal(config.resolveRequestPath(sample, null), '/api/Plugins/paseo/Assets/index.html', 'asset 本机模式保持 /api/Plugins/... 路径');
+      } else {
+        assert.equal(
+          config.resolveRequestPath(sample, null),
+          null,
+          `API.plugins.${key} (${sample}) 在本机模式必须返回 null 以拼接 /api 前缀，否则会 404 或误入插件反代`,
+        );
+      }
+    }
+    // 本机模式：小写 /plugins/<id>/...（如 PluginVersionPanel 控制面）保持原样直通
+    assert.equal(config.resolveRequestPath('/plugins/dsh/_control/versions?refresh=1', null), '/plugins/dsh/_control/versions?refresh=1');
+    assert.equal(config.resolveRequestPath('/plugins', null), null, '无斜杠的 /plugins 不是合法反代前缀');
+
+    // 远程节点模式：大小写语义与本机保持一致
+    config.setActiveNodeRoute({ id: 'n1', name: 'Edge', endpoint: 'http://edge:5271', mode: 'agent' });
+    const node = config.getActiveNodeRoute();
+    assert.equal(config.resolveRequestPath('/Plugins', node), '/api/Nodes/n1/proxy/api/Plugins');
+    assert.equal(config.resolveRequestPath('/Plugins/Preferences', node), '/api/Nodes/n1/proxy/api/Plugins/Preferences');
+    assert.equal(config.resolveRequestPath('/Plugins/paseo', node), '/api/Nodes/n1/proxy/api/Plugins/paseo');
+    assert.equal(config.resolveRequestPath('/plugins/dsh/_control/versions', node), '/api/Nodes/n1/proxy/plugins/dsh/_control/versions');
   } finally {
     config.setActiveNodeRoute(null);
   }

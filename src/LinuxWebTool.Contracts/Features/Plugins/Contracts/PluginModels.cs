@@ -137,6 +137,16 @@ public sealed record PluginConfigField
 // 依赖相关契约（PluginDependencyProbeConfig / PluginDependencyConfig /
 // PluginDependencyScopeRules / PluginDependencies）已按领域拆分至 PluginDependencyModels.cs。
 
+public sealed record PluginVersioningSpec
+{
+    public bool Enabled { get; init; } = true;
+    public string Source { get; init; } = "npm";
+    public string? Package { get; init; }
+    public string? Repo { get; init; }
+    public string DefaultSpec { get; init; } = "latest";
+    public int MaxKeptVersions { get; init; } = 3;
+}
+
 public sealed record PluginManifest
 {
     public int ManifestVersion { get; init; } = 1;
@@ -187,6 +197,7 @@ public sealed record PluginManifest
     public IReadOnlyList<string> Permissions { get; init; } = [];
     public System.Text.Json.JsonElement? ConfigSchema { get; init; }
     public PluginEventsSpec? Events { get; init; }
+    public PluginVersioningSpec? Versioning { get; init; }
 
     public PluginLifecycle GetEffectiveLifecycle() =>
         Archetype?.Lifecycle ?? (Profile == PluginProfile.Wasm ? PluginLifecycle.SourceCompiled : (Runtime == PluginRuntime.Go ? PluginLifecycle.SourceCompiled : PluginLifecycle.Interpreted));

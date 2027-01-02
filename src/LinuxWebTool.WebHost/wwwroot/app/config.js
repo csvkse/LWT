@@ -15,17 +15,17 @@ export const setActiveNodeRoute = (node) => {
 };
 export const getActiveNodeRoute = () => activeNodeRoute;
 export const isLocalOnlyApiPath = (originalPath) => /^\/api\/(?:Auth|Nodes)(?:\/|$)/i.test(String(originalPath || ''));
-// 业务路径解析：本机模式返回 null 保留 API_BASE 拼接；远程模式将业务 /api/... 与 /plugins/...
-// 重写为 /api/Nodes/{id}/proxy{originalPath}；Local-Only 白名单（含代理路径本身）永不再改写。
+// 业务路径解析：本机模式返回 null 保留 API_BASE 拼接；远程模式重写 /api/... 与小写 /plugins/... 反代前缀；/Plugins 控制面须拼 /api。
 export const resolveRequestPath = (url, node) => {
   const raw = String(url || '');
+  const rootScoped = (p) => /^\/api(?:\/|$)/i.test(p) || /^\/plugins\//.test(p);
   if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(raw)) return raw;
   const qi = raw.indexOf('?');
   const pathname = qi >= 0 ? raw.slice(0, qi) : raw;
   const query = qi >= 0 ? raw.slice(qi) : '';
-  if (!node || !node.id) return /^\/api(?:\/|$)/i.test(pathname) ? pathname + query : null;
+  if (!node || !node.id) return rootScoped(pathname) ? pathname + query : null;
   let original = pathname;
-  if (!/^\/(?:api|plugins)(?:\/|$)/.test(original)) original = '/api' + (original.startsWith('/') ? original : '/' + original);
+  if (!rootScoped(original)) original = '/api' + (original.startsWith('/') ? original : '/' + original);
   if (isLocalOnlyApiPath(original)) return original + query;
   return `/api/Nodes/${encodeURIComponent(node.id)}/proxy${original}${query}`;
 };

@@ -596,6 +596,7 @@ namespace LinuxWebTool.WebHost.Composition;
 [JsonSerializable(typeof(SystemdUnitFileResponse))]
 [JsonSerializable(typeof(DockerContainerLogsResponse))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginManifest))]
+[JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginVersioningSpec))]
 [JsonSerializable(typeof(List<LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginManifest>))]
 [JsonSerializable(typeof(LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginInstanceDto))]
 [JsonSerializable(typeof(List<LinuxWebTool.Contracts.Features.Plugins.Contracts.PluginInstanceDto>))]

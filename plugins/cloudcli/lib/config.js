@@ -45,7 +45,7 @@ function platformWebPort() {
 }
 
 const DEFAULT_CONFIG = {
-  cloudcliVersion: '1.37.13',
+  cloudcliVersion: 'latest',
   nodeVersion: process.env.CLOUDCLI_NODE_VERSION || '22.24.0',
   npmRegistry: 'https://registry.npmmirror.com',
   binaryMirrors: {

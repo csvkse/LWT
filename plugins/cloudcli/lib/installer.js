@@ -192,10 +192,21 @@ async function verifyInstall(registry, jobId, versionRoot) {
   if (result.code !== 0) throw new Error('native module verification failed');
 }
 
-async function installCloudcli(registry, jobId) {
+async function installCloudcli(registry, jobId, options = {}) {
   const { loadConfig } = require('./config');
+  const versionsLib = resolveLib('versions');
   const config = loadConfig();
-  const version = config.cloudcliVersion;
+  const requested = String((options && options.version) || config.cloudcliVersion || 'latest').trim() || 'latest';
+  const versionSource = versionsLib.createNpmVersionSource({
+    packageName: '@cloudcli-ai/cloudcli',
+    getRegistry: () => config.npmRegistry || 'https://registry.npmmirror.com'
+  });
+  registry.update(jobId, { state: 'running', step: 'resolve', percent: 3 });
+  const resolved = await versionsLib.resolveRequestedVersion(requested, versionSource);
+  const version = resolved.version;
+  if (resolved.resolvedFromTag) {
+    registry.log(jobId, `resolved ${resolved.resolvedFromTag} -> ${version}`);
+  }
   const versionRoot = runtime.versionsRoot(version);
 
   registry.update(jobId, { state: 'running', step: 'prepare', percent: 5 });
@@ -236,7 +247,7 @@ async function installCloudcli(registry, jobId) {
 
   registry.update(jobId, { step: 'activate', percent: 95 });
   runtime.activateVersion(version);
-  const pruned = runtime.pruneVersions(version);
+  const pruned = runtime.pruneVersions(version, 3);
 
   // Publish on PATH only after activation: the symlink target must resolve.
   let pathPublish = { shimDir: null, linked: [], skipped: [] };

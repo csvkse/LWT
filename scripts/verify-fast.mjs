@@ -109,6 +109,7 @@ if (!goOnly) {
   }
 
   runStep('[6/7] UI & Agent Contract Gate', process.execPath, [path.join(REPO_ROOT, 'scripts', 'verify-ui-and-agent-contracts.mjs')]);
+  runStep('[6.5/7] Plugin Versioning Gate', process.execPath, [path.join(REPO_ROOT, 'scripts', 'check-plugin-versioning-gates.mjs')]);
 }
 
 const goCheck = spawnSync('go', ['version'], { stdio: 'ignore' });

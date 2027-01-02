@@ -51,7 +51,19 @@ function createJobRegistry(opts) {
   }
   if (changed) writeJsonAtomic(jobsPath, jobs, 0o600);
 
+  const maxHistoryJobs = Number.isInteger(opts.maxHistoryJobs) && opts.maxHistoryJobs > 0 ? opts.maxHistoryJobs : 20;
+
+  function pruneHistory() {
+    const finished = Object.values(jobs)
+      .filter((j) => j && j.state !== 'running' && j.state !== 'queued')
+      .sort((a, b) => String(b.finishedAt || b.startedAt || '').localeCompare(String(a.finishedAt || a.startedAt || '')));
+    for (const stale of finished.slice(maxHistoryJobs)) {
+      delete jobs[stale.id];
+    }
+  }
+
   function persist() {
+    pruneHistory();
     writeJsonAtomic(jobsPath, jobs, 0o600);
   }
 

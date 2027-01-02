@@ -18,6 +18,7 @@ const { ensureDir, readJson, writeJsonAtomic } = require('./config');
 const runtime = require('./runtime');
 const { resolveLib } = require('./runtime-lib');
 const { detectLibc } = resolveLib('runtime');
+const versionsLib = resolveLib('versions');
 
 const jobsLib = resolveLib('jobs');
 
@@ -105,13 +106,39 @@ async function verifyTree(registry, jobId, versionRoot) {
   if (result.code !== 0) throw new Error('dsh --version failed; the tree is not usable');
 }
 
-async function installDsh(registry, jobId) {
+const PACKAGE_NAME = '@deepseek-ai/dsh';
+const MAX_KEPT_VERSIONS = 5;
+
+function createVersionSource(loadConfigFn) {
+  return versionsLib.createNpmVersionSource({
+    packageName: PACKAGE_NAME,
+    getRegistry: () => {
+      const cfg = typeof loadConfigFn === 'function' ? loadConfigFn() : loadConfigFn;
+      return (cfg && cfg.npmRegistry) || 'https://registry.npmmirror.com';
+    }
+  });
+}
+
+async function fetchRegistryVersions(config) {
+  return createVersionSource(() => config).fetchVersions({ refresh: true });
+}
+
+async function installDsh(registry, jobId, options = {}) {
   const { loadConfig } = require('./config');
   const config = loadConfig();
-  const version = config.dshVersion;
-  const versionRoot = runtime.versionDir(version);
+  const requested = String((options && options.version) || config.dshVersion || 'latest').trim() || 'latest';
+  let version = requested;
+  let versionRoot = null;
 
   try {
+    registry.update(jobId, { state: 'running', percent: 3, step: 'resolve', message: `resolving ${requested}` });
+    const resolved = await versionsLib.resolveRequestedVersion(requested, createVersionSource(loadConfig));
+    version = resolved.version;
+    if (resolved.resolvedFromTag) {
+      registry.log(jobId, `resolved ${resolved.resolvedFromTag} -> ${version} (from ${resolved.registry || config.npmRegistry})`);
+    }
+
+    versionRoot = runtime.versionDir(version);
     registry.update(jobId, { state: 'running', percent: 5, step: 'prepare', message: `preparing ${version}` });
     ensureDir(runtime.VERSIONS_DIR);
     // Fresh tree every time: a partial install must never be activated.
@@ -164,9 +191,36 @@ async function installDsh(registry, jobId) {
     registry.update(jobId, { percent: 85, step: 'verify', message: 'verifying install' });
     await verifyTree(registry, jobId, versionRoot);
 
+    // Best-effort: ensure pnpm is available for DSH's built-in plugin manager.
+    // Never fails the main dsh install if offline or registry is unreachable.
+    const toolsRoot = path.join(runtime.RUNTIME_DIR, 'tools');
+    const localPnpm = path.join(toolsRoot, 'node_modules', '.bin', 'pnpm');
+    if (!fs.existsSync(localPnpm)) {
+      const hasSystemPnpm = (process.env.PATH || '').split(path.delimiter).some((dir) => {
+        if (!dir) return false;
+        try { return fs.existsSync(path.join(dir, 'pnpm')); } catch { return false; }
+      });
+      if (!hasSystemPnpm) {
+        registry.update(jobId, { percent: 90, step: 'ensure pnpm', message: 'installing pnpm into runtime/tools' });
+        try {
+          ensureDir(toolsRoot);
+          const pnpmRes = await invokeNpm(
+            registry, jobId, config,
+            ['install', '--prefix', toolsRoot, 'pnpm', '--no-audit', '--no-fund', '--loglevel=warn'],
+            toolsRoot
+          );
+          if (pnpmRes.code !== 0) {
+            registry.log(jobId, `[warn] optional pnpm install exited with code ${pnpmRes.code}`);
+          }
+        } catch (err) {
+          registry.log(jobId, `[warn] optional pnpm install skipped: ${err && err.message ? err.message : err}`);
+        }
+      }
+    }
+
     registry.update(jobId, { percent: 95, step: 'activate', message: 'activating' });
     runtime.activateVersion(version);
-    const pruned = runtime.pruneVersions(version);
+    const pruned = runtime.pruneVersions(version, MAX_KEPT_VERSIONS);
     runtime.writeState({ libc: detectLibc() });
 
     registry.update(jobId, {
@@ -181,7 +235,7 @@ async function installDsh(registry, jobId) {
   } catch (err) {
     // Never leave a half-installed tree in place; `current` still points at the
     // previous version, so the previous install keeps working.
-    try { fs.rmSync(versionRoot, { recursive: true, force: true }); } catch { /* best effort */ }
+    try { if (versionRoot) fs.rmSync(versionRoot, { recursive: true, force: true }); } catch { /* best effort */ }
     registry.update(jobId, {
       state: 'failed',
       step: 'failed',
@@ -193,4 +247,4 @@ async function installDsh(registry, jobId) {
   }
 }
 
-module.exports = { JobRegistry, installDsh, npmEnv };
+module.exports = { JobRegistry, installDsh, fetchRegistryVersions, createVersionSource, npmEnv };

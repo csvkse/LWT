@@ -22,6 +22,7 @@ namespace LinuxWebTool.Infrastructure.Features.Plugins.Adapters;
 [JsonSerializable(typeof(Dictionary<string, object>))]
 [JsonSerializable(typeof(PluginSystemModeDto))]
 [JsonSerializable(typeof(PluginManifest))]
+[JsonSerializable(typeof(PluginVersioningSpec))]
 [JsonSerializable(typeof(List<PluginManifest>))]
 [JsonSerializable(typeof(PluginInstanceDto))]
 [JsonSerializable(typeof(List<PluginInstanceDto>))]

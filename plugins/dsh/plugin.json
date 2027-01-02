@@ -18,7 +18,11 @@
     "portConflictPolicy": "avoid",
     "authMode": "inherit",
     "extraPorts": [
-      { "name": "web", "port": 18082, "env": "DSH_WEB_PORT" }
+      {
+        "name": "web",
+        "port": 18082,
+        "env": "DSH_WEB_PORT"
+      }
     ]
   },
   "ingress": {
@@ -119,7 +123,12 @@
       "required": true,
       "recommended": true,
       "description": "常驻镜像已内置 /bin/bash，用于引导桥接进程",
-      "probe": { "command": "bash", "args": ["--version"] },
+      "probe": {
+        "command": "bash",
+        "args": [
+          "--version"
+        ]
+      },
       "installGuide": {
         "alpine": "apk add --no-cache bash",
         "debian": "apt update && apt install -y bash",
@@ -134,11 +143,36 @@
       "required": true,
       "recommended": true,
       "description": "dsh 需要 Node 24.9 及以上。镜像自带 Node 24 已满足；缺失时才在数据卷内下载",
-      "probe": { "command": "node", "args": ["--version"] },
+      "probe": {
+        "command": "node",
+        "args": [
+          "--version"
+        ]
+      },
       "installGuide": {
         "alpine": "apk add --no-cache nodejs npm",
         "debian": "apt update && apt install -y nodejs npm",
         "rhel": "dnf install -y nodejs npm"
+      }
+    },
+    {
+      "id": "pnpm",
+      "name": "pnpm 包管理器（用于 DSH 插件市场）",
+      "scope": "container",
+      "kind": "tool",
+      "required": false,
+      "recommended": true,
+      "description": "DSH 内置插件管理器依赖 pnpm 检查更新、安装与卸载插件；缺失时安装器会自动在数据卷 runtime/tools 内补装",
+      "probe": {
+        "command": "pnpm",
+        "args": [
+          "--version"
+        ]
+      },
+      "installGuide": {
+        "alpine": "npm install -g pnpm",
+        "debian": "npm install -g pnpm",
+        "rhel": "npm install -g pnpm"
       }
     }
   ],
@@ -178,28 +212,99 @@
     }
   },
   "resources": {
-    "limits": { "cpu": "2000m", "memory": "1536Mi", "pids": 400 },
-    "requests": { "cpu": "200m", "memory": "256Mi" }
+    "limits": {
+      "cpu": "2000m",
+      "memory": "1536Mi",
+      "pids": 400
+    },
+    "requests": {
+      "cpu": "200m",
+      "memory": "256Mi"
+    }
   },
   "probes": {
-    "liveness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 },
-    "readiness": { "type": "HttpCheck", "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 3 }
+    "liveness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    },
+    "readiness": {
+      "type": "HttpCheck",
+      "url": "http://127.0.0.1:{port}/health",
+      "timeoutSeconds": 3
+    }
   },
   "customActions": [
-    { "action": "status", "label": "运行时诊断", "icon": "🩺" }
+    {
+      "action": "status",
+      "label": "运行时诊断",
+      "icon": "🩺"
+    }
   ],
-  "permissions": ["network:listen", "process:spawn"],
+  "permissions": [
+    "network:listen",
+    "process:spawn"
+  ],
   "configSchema": {
     "type": "object",
     "properties": {
-      "dshVersion": { "type": "string", "title": "dsh 版本", "default": "0.2.2-rc.5" },
-      "npmRegistry": { "type": "string", "title": "NPM 镜像源", "default": "https://registry.npmmirror.com" },
-      "listenHost": { "type": "string", "title": "监听地址", "enum": ["127.0.0.1", "0.0.0.0"], "default": "0.0.0.0", "x-restart-required": true },
-      "defaultModel": { "type": "string", "title": "默认模型", "default": "deepseek-v4-flash", "x-restart-required": true },
-      "deepseekBaseUrl": { "type": "string", "title": "模型 API Base URL", "default": "", "x-restart-required": true },
-      "trustedHosts": { "type": "string", "title": "信任 Host 列表（逗号分隔）", "default": "", "x-restart-required": true },
-      "workspacesRoot": { "type": "string", "title": "工作区根目录", "default": "/data/lwt/works", "x-restart-required": true },
-      "deepseekApiKey": { "type": "string", "title": "DeepSeek API Key", "x-secret": true, "x-restart-required": true }
+      "dshVersion": {
+        "type": "string",
+        "title": "dsh 版本",
+        "default": "0.2.2-rc.5"
+      },
+      "npmRegistry": {
+        "type": "string",
+        "title": "NPM 镜像源",
+        "default": "https://registry.npmmirror.com"
+      },
+      "listenHost": {
+        "type": "string",
+        "title": "监听地址",
+        "enum": [
+          "127.0.0.1",
+          "0.0.0.0"
+        ],
+        "default": "0.0.0.0",
+        "x-restart-required": true
+      },
+      "defaultModel": {
+        "type": "string",
+        "title": "默认模型",
+        "default": "deepseek-v4-flash",
+        "x-restart-required": true
+      },
+      "deepseekBaseUrl": {
+        "type": "string",
+        "title": "模型 API Base URL",
+        "default": "",
+        "x-restart-required": true
+      },
+      "trustedHosts": {
+        "type": "string",
+        "title": "信任 Host 列表（逗号分隔）",
+        "default": "",
+        "x-restart-required": true
+      },
+      "workspacesRoot": {
+        "type": "string",
+        "title": "工作区根目录",
+        "default": "/data/lwt/works",
+        "x-restart-required": true
+      },
+      "deepseekApiKey": {
+        "type": "string",
+        "title": "DeepSeek API Key",
+        "x-secret": true,
+        "x-restart-required": true
+      }
     }
+  },
+  "versioning": {
+    "enabled": true,
+    "source": "npm",
+    "package": "@deepseek-ai/dsh",
+    "defaultSpec": "latest",
+    "maxKeptVersions": 5
   }
 }

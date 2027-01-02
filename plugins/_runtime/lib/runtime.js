@@ -77,6 +77,7 @@ function createRuntime(opts) {
 
   const runtimeDir = path.join(opts.volumeDir, 'runtime');
   const versionsDir = path.join(runtimeDir, 'versions');
+  const stagingDir = path.join(runtimeDir, '.staging');
   const currentLink = path.join(runtimeDir, 'current');
   const statePath = path.join(runtimeDir, 'state.json');
   const managedNode = path.join(runtimeDir, 'node', 'bin', 'node');
@@ -122,12 +123,56 @@ function createRuntime(opts) {
   function listVersions() {
     try {
       return fs.readdirSync(versionsDir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !entry.name.includes('.bak.'))
         .map((entry) => entry.name)
         .sort();
     } catch {
       return [];
     }
+  }
+
+  /** Create an isolated staging directory under runtime/.staging for atomic install. */
+  function createStagingDir(label = 'install') {
+    ensureDir(stagingDir);
+    const safe = String(label).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const dir = path.join(stagingDir, `${safe}-${process.pid}-${Date.now()}`);
+    ensureDir(dir);
+    return dir;
+  }
+
+  /**
+   * Atomically commit a staged version tree into runtime/versions/<version>.
+   * If the target already exists, move it to runtime/.staging/bak-... so an active
+   * process is never disrupted in place and listVersions() never sees backup dirs.
+   */
+  function commitVersionTree(stagedPath, version) {
+    ensureDir(versionsDir);
+    ensureDir(stagingDir);
+    const target = versionDir(version);
+    let backupPath = null;
+    if (fs.existsSync(target)) {
+      backupPath = path.join(stagingDir, `bak-${version}-${process.pid}-${Date.now()}`);
+      fs.renameSync(target, backupPath);
+    }
+    try {
+      fs.renameSync(stagedPath, target);
+    } catch (err) {
+      if (backupPath && fs.existsSync(backupPath) && !fs.existsSync(target)) {
+        try { fs.renameSync(backupPath, target); } catch { /* best effort */ }
+      }
+      throw err;
+    }
+    invalidateCache();
+    return { versionDir: target, backupPath };
+  }
+
+  /** Clean up transient staging/backup directories under runtime/.staging. */
+  function cleanupTransientDirs() {
+    try {
+      if (fs.existsSync(stagingDir)) {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+      }
+    } catch { /* best effort */ }
   }
 
   /** Version that `current` points at, or null when no tree is installed. */
@@ -183,15 +228,32 @@ function createRuntime(opts) {
     return version;
   }
 
-  /** Remove every version tree except `keep` and the active one. Best effort. */
-  function pruneVersions(keep) {
+  /**
+   * Remove old version trees. When `maxKept` is omitted, removes every tree
+   * except `keep` and `active` (legacy behavior). When `maxKept >= 1` is passed,
+   * retains up to `maxKept` most recently modified trees (always preserving `keep` and `active`).
+   */
+  function pruneVersions(keep, maxKept) {
     const active = currentVersion();
+    const all = listVersions();
+    const pinned = new Set([keep, active].filter(Boolean));
+    const candidates = all
+      .filter((v) => !pinned.has(v))
+      .map((v) => {
+        let mtimeMs = 0;
+        try { mtimeMs = fs.statSync(versionDir(v)).mtimeMs; } catch { /* ignore */ }
+        return { v, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const keepExtra = Number.isInteger(maxKept) && maxKept >= 1
+      ? Math.max(0, maxKept - pinned.size)
+      : 0;
+    const toRemove = candidates.slice(keepExtra);
     const removed = [];
-    for (const version of listVersions()) {
-      if (version === keep || version === active) continue;
+    for (const item of toRemove) {
       try {
-        fs.rmSync(versionDir(version), { recursive: true, force: true });
-        removed.push(version);
+        fs.rmSync(versionDir(item.v), { recursive: true, force: true });
+        removed.push(item.v);
       } catch { /* in use or read-only; leave it for the next pass */ }
     }
     invalidateCache();
@@ -234,6 +296,7 @@ function createRuntime(opts) {
     API_VERSION,
     runtimeDir,
     versionsDir,
+    stagingDir,
     currentLink,
     managedNode,
     nodeInstalled,
@@ -242,6 +305,9 @@ function createRuntime(opts) {
     currentVersion,
     currentModulesDir,
     versionDir,
+    createStagingDir,
+    commitVersionTree,
+    cleanupTransientDirs,
     activateVersion,
     readState,
     writeState,

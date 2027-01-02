@@ -39,7 +39,7 @@ function platformWebPort() {
 }
 
 const DEFAULT_CONFIG = {
-  paseoVersion: '0.21.3',
+  paseoVersion: 'latest',
   nodeVersion: process.env.PASEO_NODE_VERSION || '22.24.0',
   npmRegistry: 'https://registry.npmmirror.com',
   binaryMirrors: {

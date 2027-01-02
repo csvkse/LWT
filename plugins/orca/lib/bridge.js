@@ -133,6 +133,31 @@ const routes = {
     json(res, 200, { ok: true, restartTriggered: needsRestart, ...configStore.publicView(config, configStore.loadSecrets()) });
   },
 
+  'GET /versions': async (req, res) => {
+    const versionsLib = resolveLib('versions');
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+    const ghSrc = versionsLib.createGithubReleaseVersionSource({ repo: 'stablyai/orca' });
+    try {
+      const data = await ghSrc.fetchVersions({ refresh });
+      return json(res, 200, { ...data, activeVersion: runtime.currentVersion(), installed: runtime.listVersions() });
+    } catch (err) {
+      return json(res, 502, { ok: false, code: 'CATALOG_UNAVAILABLE', error: String(err && err.message || err), activeVersion: runtime.currentVersion(), installed: runtime.listVersions(), distTags: {}, latest: '', versions: [] });
+    }
+  },
+
+  'POST /versions/activate': async (req, res) => {
+    const versionsLib = resolveLib('versions');
+    if (jobs.active()) return json(res, 409, { ok: false, error: 'another install job is already running' });
+    const body = (await readBody(req, 64 * 1024)) || {};
+    const version = typeof body.version === 'string' ? body.version.trim() : '';
+    if (!version) return json(res, 400, { ok: false, error: 'version is required' });
+    if (!runtime.listVersions().includes(version)) return json(res, 404, { ok: false, error: `version ${version} is not installed` });
+    runtime.activateVersion(version);
+    const restartTriggered = versionsLib.reconcileSupervisorAfterChange(supervisor);
+    return json(res, 200, { ok: true, activeVersion: version, installed: runtime.listVersions(), restartTriggered });
+  },
+
   'POST /install': async (req, res) => {
     const active = jobs.active();
     if (active) {

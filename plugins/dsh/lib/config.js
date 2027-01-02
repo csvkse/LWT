@@ -79,8 +79,8 @@ function platformWebPort() {
 }
 
 const DEFAULT_CONFIG = {
-  // dsh version installed from npm. It pins every @deepseek-ai package.
-  dshVersion: '0.2.2-rc.5',
+  // dsh version or dist-tag installed from npm ('latest' resolves automatically).
+  dshVersion: 'latest',
   nodeVersion: process.env.DSH_NODE_VERSION || '24.24.0',
   npmRegistry: 'https://registry.npmmirror.com',
   // dsh refuses wildcard binds, so the IDE-side listener must name an address.

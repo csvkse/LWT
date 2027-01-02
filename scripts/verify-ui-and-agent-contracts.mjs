@@ -1670,7 +1670,238 @@ verifyStoryStudioLinkageAndIsolationGates();
 verifyUiAssistantAndPluginReliabilityGates();
 verifyInfraPluginsAntiJitterAndBrokerGates();
 verifyStoryStudioMarkdownWorkspaceAndRagBrokerGates();
+function verifyObsidianBindingAndApiMcpGates() {
+  console.log('[18] Obsidian 多插件一键绑定与外部 API/MCP 细粒度权限契约门禁');
+  const load = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const exists = (rel) => fs.existsSync(path.join(ROOT, rel));
+  const walk = (relDir, out = []) => {
+    const abs = path.join(ROOT, relDir);
+    if (!fs.existsSync(abs)) return out;
+    for (const ent of fs.readdirSync(abs, { withFileTypes: true })) {
+      const rel = `${relDir}/${ent.name}`;
+      if (ent.isDirectory()) {
+        if (ent.name === 'node_modules' || ent.name === '.git') continue;
+        walk(rel, out);
+      } else if (ent.isFile()) {
+        out.push(rel);
+      }
+    }
+    return out;
+  };
+  const joinGo = (dir) =>
+    walk(dir)
+      .filter((f) => f.endsWith('.go'))
+      .map((f) => load(f))
+      .join('\n');
+
+  const sourcePlugins = ['signal-watch', 'resource-hub', 'story-studio'];
+
+  // --- GATE-01: go:embed 覆盖 index.html 引用的本地 ./*.js（根治真机 404） ---
+  const goEmbedTokens = (content) => {
+    const tokens = [];
+    for (const line of content.split('\n')) {
+      const m = line.match(/^\s*\/\/go:embed\s+(.+?)\s*$/);
+      if (m) tokens.push(...m[1].split(/\s+/).filter(Boolean));
+    }
+    return tokens;
+  };
+  const globToRegExp = (pat) =>
+    new RegExp(`^${pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')}$`);
+  const tokenCovers = (rawToken, target) => {
+    const token = rawToken.replace(/^all:/, '').replace(/\/$/, '');
+    if (globToRegExp(token).test(target)) return true;
+    // 目录型 token（如 all:ui）覆盖其下全部文件
+    if (!token.includes('*') && !/\.[A-Za-z0-9]+$/.test(token) && target.startsWith(`${token}/`)) return true;
+    return false;
+  };
+  const localJsRefs = (html) => {
+    const refs = new Set();
+    const re = /<script[^>]*\ssrc\s*=\s*["']([^"']+)["']/gi;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const raw = m[1].split('?')[0].split('#')[0].trim();
+      if (raw.startsWith('./') && /\.js$/i.test(raw)) refs.add(raw.slice(2));
+    }
+    return [...refs];
+  };
+  const embedMisses = [];
+  const pluginDirs = fs
+    .readdirSync(path.join(ROOT, 'plugins'), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name);
+  for (const plugin of pluginDirs) {
+    const htmlRel = `plugins/${plugin}/ui/index.html`;
+    if (!exists(htmlRel)) continue;
+    const refs = localJsRefs(load(htmlRel)).filter((js) => exists(`plugins/${plugin}/ui/${js}`));
+    if (refs.length === 0) continue;
+    const candidates = [
+      { file: `plugins/${plugin}/ui/embed.go`, pkgDir: 'ui' },
+      { file: `plugins/${plugin}/embed.go`, pkgDir: '' },
+    ].filter((c) => exists(c.file));
+    if (candidates.length === 0) continue;
+    for (const js of refs) {
+      const covered = candidates.some((c) => {
+        const target = c.pkgDir === 'ui' ? js : `ui/${js}`;
+        return goEmbedTokens(load(c.file)).some((t) => tokenCovers(t, target));
+      });
+      if (!covered) embedMisses.push(`${plugin}:ui/${js}`);
+    }
+  }
+  check(
+    'OBS-BIND-GATE-01: 所有 plugins/*/ui/embed.go 的 //go:embed 列表覆盖 index.html 引用的本地 ./*.js 脚本',
+    embedMisses.length === 0,
+    `以下 index.html 引用的本地脚本未被 //go:embed 嵌入，真机将 404：${embedMisses.join(', ')}`,
+  );
+
+  // --- GATE-02: obsidian-vault internal/auth 权限内核 ---
+  const authFiles = walk('plugins/obsidian-vault/internal/auth').map((f) => path.basename(f));
+  const authSrc = joinGo('plugins/obsidian-vault/internal/auth');
+  check(
+    'OBS-BIND-GATE-02: obsidian-vault internal/auth 完整（Fail-Closed + Deny-Overrides + 4 预设 + 审计脱敏）',
+    ['audit.go', 'authorizer.go', 'models.go', 'ratelimit.go', 'store.go', 'auth_test.go'].every((f) =>
+      authFiles.includes(f),
+    )
+      && /PresetReadonlyAssistant/.test(authSrc)
+      && /PresetEditorAgent/.test(authSrc)
+      && /PresetVaultMaintainer/.test(authSrc)
+      && /PresetAdmin/.test(authSrc)
+      && /func \(r ApiKeyRecord\) Redacted\(\)/.test(authSrc)
+      && /CapVaultRead/.test(authSrc)
+      && /CapNoteWrite/.test(authSrc)
+      && /CapMcpInvoke/.test(authSrc)
+      && /verifyKeyHash|VerifyToken|subtle\.ConstantTimeCompare|sha256/.test(authSrc)
+      && /deny/i.test(authSrc),
+    'internal/auth 缺少必需源文件、4 套预设、Redacted 脱敏、Capability 常量或 Deny-Overrides 语义',
+  );
+
+  // --- GATE-03: internal/binding 状态机与注册表 ---
+  const bindFiles = walk('plugins/obsidian-vault/internal/binding').map((f) => path.basename(f));
+  const bindSrc = joinGo('plugins/obsidian-vault/internal/binding');
+  check(
+    'OBS-BIND-GATE-03: obsidian-vault internal/binding 具备 FSM、注册表原子持久化与回环抑制窗口',
+    ['fsm.go', 'registry.go', 'strategy.go', 'binding_test.go'].every((f) => bindFiles.includes(f))
+      && /bindings\.json/.test(bindSrc)
+      && /func \(f \*BindingFSM\) CanTransition/.test(bindSrc)
+      && /RecoverCrash/.test(bindSrc)
+      && /SuppressionWindow/.test(bindSrc)
+      && /AtomicSaveJSON|WriteFileAtomic/.test(bindSrc),
+    'internal/binding 缺少 FSM/注册表/抑制窗口/原子持久化关键契约',
+  );
+
+  // --- GATE-04: 外部 /api/ext/v1/* 与 If-Match 428/412 ---
+  const extApiSrc = load('plugins/obsidian-vault/internal/server/ext_api.go');
+  check(
+    'OBS-BIND-GATE-04: 外部 /api/ext/v1/* 路由就绪并强制 If-Match 乐观锁（428/412）',
+    /\/api\/ext\/v1/.test(extApiSrc)
+      && /If-Match/.test(extApiSrc)
+      && /(StatusPreconditionRequired|428)/.test(extApiSrc)
+      && /(StatusPreconditionFailed|412)/.test(extApiSrc)
+      && exists('plugins/obsidian-vault/internal/server/ext_api_test.go'),
+    'ext_api.go 缺少 /api/ext/v1 路由、If-Match 强校验（428/412）或端到端测试',
+  );
+
+  // --- GATE-05: MCP 动态 tools/list 裁剪 ---
+  const mcpSrc = load('plugins/obsidian-vault/internal/mcp/handler.go');
+  const mcpTestSrc = load('plugins/obsidian-vault/internal/mcp/mcp_auth_test.go');
+  check(
+    'OBS-BIND-GATE-05: MCP tools/list 按 Token 能力动态裁剪（CanInvokeTool + CapMcpInvoke + allowedTools）',
+    /tools\/list/.test(mcpSrc)
+      && /CanInvokeTool/.test(mcpSrc)
+      && /CapMcpInvoke/.test(mcpSrc)
+      && /allowedTools/.test(mcpTestSrc),
+    'MCP handler 缺少 tools/list 动态裁剪、CapMcpInvoke 校验或 allowedTools 收窄测试',
+  );
+
+  // --- GATE-06: 三个源插件零侵入接入一致性 ---
+  const missingSources = [];
+  for (const plugin of sourcePlugins) {
+    const widget = `plugins/${plugin}/ui/obsidian-bind-widget.js`;
+    const html = `plugins/${plugin}/ui/index.html`;
+    const adapter = walk(`plugins/${plugin}/internal`).filter((f) => f.includes('/obsidian/'));
+    const routes = walk(`plugins/${plugin}/internal`)
+      .filter((f) => f.endsWith('.go'))
+      .some((f) => /\/api\/v1\/obsidian-binding\/bind/.test(load(f)));
+    if (!exists(widget)) missingSources.push(`${plugin}:widget`);
+    if (!exists(html) || !/obsidian-bind-widget\.js/.test(load(html))) missingSources.push(`${plugin}:index.html`);
+    if (adapter.length === 0) missingSources.push(`${plugin}:internal/obsidian`);
+    if (!routes) missingSources.push(`${plugin}:routes`);
+  }
+  check(
+    'OBS-BIND-GATE-06: signal-watch / resource-hub / story-studio 均已接入挂件、internal/obsidian 适配器与绑定路由',
+    missingSources.length === 0,
+    `以下插件绑定接入不完整：${missingSources.join(', ')}`,
+  );
+
+  // --- GATE-07: lwtkit 共享契约（PluginInvokeClient + obsidianbind） ---
+  const sharedSrc = joinGo('plugins/_shared');
+  check(
+    'OBS-BIND-GATE-07: lwtkit 提供共享 PluginInvokeClient（payload 字符串语义）与 obsidianbind 契约包',
+    /PluginInvokeClient/.test(sharedSrc)
+      && /payload/.test(sharedSrc)
+      && /ObsidianPathAdapter/.test(sharedSrc)
+      && /BindingState/.test(sharedSrc),
+    'plugins/_shared 缺少 PluginInvokeClient 或 obsidianbind 公共契约（跨插件 DTO/payload 语义漂移风险）',
+  );
+
+  // --- GATE-08: 经验书存在并已登记 ---
+  const guide23Rel = 'docs/plugin-development-guide/23-obsidian-binding-and-api-mcp-experience-and-gates.md';
+  const guide23 = exists(guide23Rel) ? load(guide23Rel) : '';
+  const guideReadme = load('docs/plugin-development-guide/README.md');
+  check(
+    'OBS-BIND-GATE-08: 第 23 册经验书存在、四段式完整并已在指南 README 登记',
+    guide23.length > 0
+      && /## 一、分析与处理流程/.test(guide23)
+      && /## 二、核心架构与契约设计/.test(guide23)
+      && /## 三、本次真实踩坑与根治解法/.test(guide23)
+      && /## 四、自动化门禁与验收清单/.test(guide23)
+      && /go:embed/.test(guide23)
+      && /23-obsidian-binding-and-api-mcp-experience-and-gates\.md/.test(guideReadme),
+    '第 23 册经验书缺失、四段式不完整或未在 docs/plugin-development-guide/README.md 登记',
+  );
+}
+
+async function verifyPluginApiPrefixContract() {
+  console.log('[Plugin API Prefix] /Plugins 控制面 API 与 /plugins/ 子路径反代前缀隔离契约');
+  const configSrc = readApp('config.js');
+  if (!configSrc) return;
+  const configCode = configSrc.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  check(
+    'API-PREFIX-01: config.js 禁止对 /plugins 使用大小写不敏感 (/i) 正则',
+    !/\/[^/\n]*plugins[^/\n]*\/[a-z]*i[a-z]*/.test(configCode),
+    'config.js 中检测到对 plugins 使用 /i 正则，会导致 /Plugins/* 控制面 API 漏拼 /api 前缀',
+  );
+  const configMod = await import(pathToFileURL(path.join(APP, 'config.js')).href);
+  const requestUrlMod = await import(pathToFileURL(path.join(APP, 'api', 'requestUrl.js')).href);
+  const badEntries = [];
+  for (const [key, val] of Object.entries(configMod.API.plugins)) {
+    const sample = typeof val === 'function' ? val('paseo', 'index.html') : val;
+    const builtLocal = requestUrlMod.buildUrl(sample, undefined, null);
+    if (key === 'gatewayUrl') {
+      if (builtLocal !== '/plugins/paseo/') badEntries.push(`${key}=>${builtLocal}`);
+    } else if (!builtLocal.startsWith('/api/Plugins')) {
+      badEntries.push(`${key}(${sample})=>${builtLocal}`);
+    }
+  }
+  check(
+    'API-PREFIX-02: API.plugins 全部控制面端点本机解析必带 /api/Plugins 前缀',
+    badEntries.length === 0,
+    `以下端点漏拼 /api 前缀：${badEntries.join(', ')}`,
+  );
+  const ctrlLocal = requestUrlMod.buildUrl('/plugins/dsh/_control/versions?refresh=1', undefined, null);
+  const ctrlRemote = requestUrlMod.buildUrl('/plugins/dsh/_control/versions?refresh=1', undefined, { id: 'node-1' });
+  const restRemote = requestUrlMod.buildUrl('/Plugins/paseo', undefined, { id: 'node-1' });
+  check(
+    'API-PREFIX-03: 小写 /plugins/{id}/_control/* 保持子路径直通且远程代理正确改写',
+    ctrlLocal === '/plugins/dsh/_control/versions?refresh=1'
+      && ctrlRemote === '/api/Nodes/node-1/proxy/plugins/dsh/_control/versions?refresh=1'
+      && restRemote === '/api/Nodes/node-1/proxy/api/Plugins/paseo',
+    `解析异常: ctrlLocal=${ctrlLocal}, ctrlRemote=${ctrlRemote}, restRemote=${restRemote}`,
+  );
+}
+
 verifyResourceHubAgentAndVideoGates();
+verifyObsidianBindingAndApiMcpGates();
+await verifyPluginApiPrefixContract();
 
 if (failures.length > 0) {
   console.error(`\n❌ UI / agent 契约校验失败：${failures.length} 项`);

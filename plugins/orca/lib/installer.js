@@ -99,7 +99,17 @@ async function installOrca({ jobs, jobId, version, includeWebClient, downloadBas
     if (runtime.detectLibc() === 'musl') {
       throw new Error('Orca orcad requires glibc (Ubuntu/Debian). Current container uses musl (Alpine).');
     }
-    const cleanVer = sanitizeVersion(version);
+    const versionsLib = resolveLib('versions');
+    const rawVer = String(version || 'latest').trim() || 'latest';
+    let targetVer = rawVer;
+    if (!versionsLib.isExactSemver(rawVer.replace(/^v/, ''))) {
+      jobs.update(jobId, { state: 'running', step: 'resolve', percent: 3, message: `解析版本标签 ${rawVer}` });
+      const ghSrc = versionsLib.createGithubReleaseVersionSource({ repo: 'stablyai/orca' });
+      const resolved = await versionsLib.resolveRequestedVersion(rawVer, ghSrc);
+      targetVer = resolved.version;
+      emit(`Resolved ${rawVer} -> ${targetVer}`);
+    }
+    const cleanVer = sanitizeVersion(targetVer);
     for (const tool of ['curl', 'tar']) {
       if (!hasCommand(tool)) {
         throw new Error(`容器缺少必需命令 '${tool}'，请先安装后重试。`);

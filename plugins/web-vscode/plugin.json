@@ -18,7 +18,11 @@
     "portConflictPolicy": "avoid",
     "authMode": "inherit",
     "extraPorts": [
-      { "name": "web", "port": 18087, "env": "VSCODE_WEB_PORT" }
+      {
+        "name": "web",
+        "port": 18087,
+        "env": "VSCODE_WEB_PORT"
+      }
     ]
   },
   "ingress": {
@@ -70,7 +74,9 @@
       "cloudcli"
     ]
   },
-  "envRefs": ["claude-gateway"],
+  "envRefs": [
+    "claude-gateway"
+  ],
   "supervision": {
     "autoRestart": true,
     "autoStart": false,
@@ -196,12 +202,50 @@
   "configSchema": {
     "type": "object",
     "properties": {
-      "coderaftVersion": { "type": "string", "title": "coderaft 版本", "default": "0.0.45" },
-      "npmRegistry": { "type": "string", "title": "NPM 镜像源", "default": "https://registry.npmmirror.com" },
-      "listenHost": { "type": "string", "title": "监听地址", "enum": ["127.0.0.1", "0.0.0.0"], "default": "0.0.0.0", "x-restart-required": true },
-      "autoStartVscode": { "type": "boolean", "title": "随桥接自动启动 IDE", "default": false },
-      "injectClaudeEnv": { "type": "boolean", "title": "注入 Claude Code 环境变量", "default": true, "x-restart-required": true },
-      "claudeConfigSource": { "type": "string", "title": "Claude settings.json 覆盖路径", "default": "", "x-restart-required": true }
+      "coderaftVersion": {
+        "type": "string",
+        "title": "coderaft 版本",
+        "default": "0.0.45"
+      },
+      "npmRegistry": {
+        "type": "string",
+        "title": "NPM 镜像源",
+        "default": "https://registry.npmmirror.com"
+      },
+      "listenHost": {
+        "type": "string",
+        "title": "监听地址",
+        "enum": [
+          "127.0.0.1",
+          "0.0.0.0"
+        ],
+        "default": "0.0.0.0",
+        "x-restart-required": true
+      },
+      "autoStartVscode": {
+        "type": "boolean",
+        "title": "随桥接自动启动 IDE",
+        "default": false
+      },
+      "injectClaudeEnv": {
+        "type": "boolean",
+        "title": "注入 Claude Code 环境变量",
+        "default": true,
+        "x-restart-required": true
+      },
+      "claudeConfigSource": {
+        "type": "string",
+        "title": "Claude settings.json 覆盖路径",
+        "default": "",
+        "x-restart-required": true
+      }
     }
+  },
+  "versioning": {
+    "enabled": true,
+    "source": "npm",
+    "package": "coderaft",
+    "defaultSpec": "latest",
+    "maxKeptVersions": 3
   }
 }

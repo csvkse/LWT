@@ -34,7 +34,7 @@ function platformServePort() {
 }
 
 const DEFAULT_CONFIG = {
-  orcaVersion: '1.4.315',
+  orcaVersion: 'latest',
   downloadBaseUrl: 'https://github.com/stablyai/orca/releases/download',
   includeWebClient: true,
   listenHost: '127.0.0.1',

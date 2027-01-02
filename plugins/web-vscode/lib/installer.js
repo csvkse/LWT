@@ -137,6 +137,15 @@ function isInstalled(modulesDir) {
 
 async function installCoderaft(jobs, jobId, options) {
   const { nodeBin, version, registry } = options;
+  const versionsLib = resolveLib('versions');
+  const requested = String(version || 'latest').trim() || 'latest';
+  if (!versionsLib.isExactSemver(requested)) {
+    jobs.update(jobId, { state: 'running', percent: 3, message: `resolving ${requested}` });
+    const src = versionsLib.createNpmVersionSource({ packageName: 'coderaft', getRegistry: () => registry });
+    const resolved = await versionsLib.resolveRequestedVersion(requested, src);
+    version = resolved.version;
+    jobs.log(jobId, `resolved ${requested} -> ${version}`);
+  }
   const target = runtime.versionDir(version);
   const parent = path.dirname(target);
   ensureDir(parent);
@@ -188,7 +197,7 @@ async function installCoderaft(jobs, jobId, options) {
 
     jobs.update(jobId, { percent: 92, message: 'activating' });
     runtime.switchCurrent(version);
-    runtime.pruneVersions(version);
+    runtime.pruneVersions(version, 3);
     runtime.writeState({ coderaftVersion: version });
 
     jobs.update(jobId, {

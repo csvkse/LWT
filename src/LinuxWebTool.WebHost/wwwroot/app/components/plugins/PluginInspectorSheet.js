@@ -8,6 +8,7 @@ import { resolvePluginCapabilities } from '../../utils/pluginCapabilities.js';
 import { PluginUrlResolver } from '../../utils/pluginUrlResolver.js';
 import { PluginVisualAdapter } from '../../utils/pluginVisualAdapter.js';
 import AppIcon from '../AppIcon.js';
+import PluginVersionPanel from './PluginVersionPanel.js';
 
 const TABS = [
   { key: '概览', icon: 'info' },
@@ -25,7 +26,7 @@ const OPS = [
 
 export default defineComponent({
   name: 'PluginInspectorSheet',
-  components: { AppIcon },
+  components: { AppIcon, PluginVersionPanel },
   props: {
     show: { type: Boolean, default: false },
     plugin: { type: Object, default: null },
@@ -287,6 +288,8 @@ export default defineComponent({
               <div class="flex items-center justify-between gap-2"><span class="text-fg-secondary">进程 PID</span><span class="font-mono text-fg-primary">{{ plugin.processId || '-' }}</span></div>
               <div class="flex items-center justify-between gap-2"><span class="text-fg-secondary">运行时</span><span class="text-fg-primary">{{ runtimeMeta.label }}</span></div>
             </div>
+
+            <PluginVersionPanel :plugin="plugin" :visible="show && activeTab === '概览'" />
 
             <div v-if="customActions.length" class="panel p-3 space-y-2 text-xs">
               <div class="text-fg-secondary">自定义动作</div>

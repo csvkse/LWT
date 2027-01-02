@@ -31,6 +31,7 @@ graph TD
     A --> O["16. 交互式学习与多后端语音插件工程经验书与门禁 (TTS & Learning)"]
     A --> P["17. AI 故事工坊跨模式联动、隔离架构与全流程真机验收经验书 (Story Studio)"]
     A --> Q["18. 三大基础设施插件防抖、受控代理与真机验收经验书 (Infra Plugins)"]
+    A --> R["23. Obsidian 多插件一键绑定与外部 API/MCP 细粒度权限经验书 (./23-obsidian-binding-and-api-mcp-experience-and-gates.md)"]
 
     B -->|声明网络与UI| C
     B -->|声明路由与端口| D
@@ -119,3 +120,11 @@ graph TD
 16. **动态监听器热重载防端口泄露**：在支持动态增删端口的微服务中，当配置发生热重载时，必须在释放锁前安全关闭旧 `net.Listener` 句柄，杜绝孤儿监听器导致的 `address already in use` 故障。
 17. **持久卷存储与代码目录物理隔离**：插件微服务绝对禁止在当前代码目录（`LWT_CODE_DIR`）中保存持久化状态或业务数据库（热更新会整包覆写代码资产）；持久配置与数据库必须写入受系统保护的独立持久卷（`LWT_VOLUME_DIR` 或 `LWT_STATE_DIR`）。
 18. **服务契约显式声明与跨服务互调**：对外提供能力的微服务必须在 `interface.services` 中显式声明方法与描述，优先通过 `POST /api/Plugins/Invoke` 进行通信，严禁在微服务间私下硬编码探测内部未导出的私有端口。
+
+---
+
+## 5. 分册补充登记（持续追加）
+
+| 分册编号与文档 | 核心关注领域与核心收益 | 必读场景 |
+| :--- | :--- | :--- |
+| [**23. Obsidian 多插件一键绑定与外部 API/MCP 细粒度权限实战经验书**](./23-obsidian-binding-and-api-mcp-experience-and-gates.md) | 零宿主侵入的多插件一键绑定契约（`lwtkit.PluginInvokeClient` + `obsidianbind` 适配器/策略/FSM/注册表）、外部 `/api/ext/v1/*` Fail-Closed + Deny-Overrides + 双维权限（Vault × 子目录前缀 × Capability）与审计脱敏、MCP `tools/list` 动态裁剪、`KeyedMutex` + 单文件增量索引 + `If-Match` 428/412 并发防护，以及 `//go:embed` 漏列静态资源导致真机 404 的根因根治与仓级门禁（`verify-ui-and-agent-contracts.mjs` `[18]` 组）。 | 多插件路径绑定接入、外部 Token/Agent 权限隔离、MCP 工具目录裁剪、插件静态资源嵌入排障 |

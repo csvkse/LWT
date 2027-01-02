@@ -13,6 +13,7 @@ const runtime = require('./runtime');
 const { resolveLib } = require('./runtime-lib');
 
 const jobsLib = resolveLib('jobs');
+const versionsLib = resolveLib('versions');
 
 const JOBS_PATH = path.join(runtime.RUNTIME_DIR, 'jobs.json');
 const MAX_LOG_LINES = 200;
@@ -201,10 +202,26 @@ function unpublishPaseoCli(preferredDir) {
   return removed;
 }
 
-async function installPaseo(registry, jobId) {
+function createVersionSource(loadConfigFn) {
+  return versionsLib.createNpmVersionSource({
+    packageName: '@getpaseo/cli',
+    getRegistry: () => {
+      const cfg = typeof loadConfigFn === 'function' ? loadConfigFn() : loadConfigFn;
+      return (cfg && cfg.npmRegistry) || 'https://registry.npmmirror.com';
+    }
+  });
+}
+
+async function installPaseo(registry, jobId, options = {}) {
   const { loadConfig } = require('./config');
   const config = loadConfig();
-  const version = config.paseoVersion || '0.21.3';
+  const requested = String((options && options.version) || config.paseoVersion || 'latest').trim() || 'latest';
+  registry.update(jobId, { state: 'running', step: 'resolve', percent: 3 });
+  const resolved = await versionsLib.resolveRequestedVersion(requested, createVersionSource(loadConfig));
+  const version = resolved.version;
+  if (resolved.resolvedFromTag) {
+    registry.log(jobId, `resolved ${resolved.resolvedFromTag} -> ${version}`);
+  }
   const versionRoot = runtime.versionsRoot(version);
 
   registry.update(jobId, { state: 'running', step: 'prepare', percent: 5 });
@@ -241,7 +258,7 @@ async function installPaseo(registry, jobId) {
 
   registry.update(jobId, { step: 'activate', percent: 95 });
   runtime.activateVersion(version);
-  const pruned = runtime.pruneVersions(version);
+  const pruned = runtime.pruneVersions(version, 3);
 
   let cliPublish = { shimDir: null, shimPath: null };
   if (config.exposeCliOnPath !== false) {
@@ -262,6 +279,7 @@ module.exports = {
   JobRegistry,
   SHIM_DIR_CANDIDATES,
   installPaseo,
+  createVersionSource,
   npmEnv,
   publishPaseoCli,
   unpublishPaseoCli

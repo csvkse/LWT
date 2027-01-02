@@ -133,15 +133,28 @@
         <dl class="kv">
           <dt>Node.js</dt><dd id="v-node">—</dd>
           <dt>dsh 版本</dt><dd id="v-version">—</dd>
-          <dt>安装目录</dt><dd id="v-installations">—</dd>
+          <dt>最新版本</dt><dd id="v-latest">未查询</dd>
+          <dt>已安装版本</dt><dd id="v-installations">—</dd>
           <dt>占用空间</dt><dd id="v-size">—</dd>
           <dt>进程</dt><dd id="v-pid">—</dd>
           <dt>工作台入口</dt><dd id="v-url">—</dd>
         </dl>
+        <div class="row" style="margin-top: 10px; align-items: end;">
+          <div class="field" style="flex: 1;">
+            <label>目标版本 / 标签</label>
+            <select id="sel-version">
+              <option value="latest">latest（自动最新）</option>
+            </select>
+          </div>
+          <div class="actions" style="margin-top: 0;">
+            <button id="btn-fetch-versions" title="从 npm 仓库拉取全部版本标签">🔄 拉取版本</button>
+            <button id="btn-activate-version" disabled title="切换到已安装的版本">🔀 切换版本</button>
+          </div>
+        </div>
         <div class="progress" id="install-progress" hidden><i id="install-bar"></i></div>
         <div class="hint" id="install-hint" hidden></div>
         <div class="actions">
-          <button id="btn-install" class="primary">📦 安装 / 升级 dsh</button>
+          <button id="btn-install" class="primary">📦 安装 / 升级所选版本</button>
           <button id="btn-start">▶ 启动</button>
           <button id="btn-restart">⟳ 重启</button>
           <button id="btn-stop" class="danger">■ 停止</button>
@@ -194,8 +207,8 @@
         <h2>配置</h2>
         <div class="row">
           <div class="field">
-            <label>dsh 版本</label>
-            <input id="f-version" placeholder="0.2.2-rc.5" />
+            <label>默认 dsh 版本（支持 latest / 标签 / 版本号）</label>
+            <input id="f-version" placeholder="latest" />
           </div>
           <div class="field">
             <label>Node.js 版本（仅受管运行时）</label>
@@ -364,6 +377,7 @@ function render(status) {
   $('btn-open').disabled = dsh.state !== 'running';
 
   if (status.install) renderInstall(status.install);
+  updateActivateButton();
   $('subtitle').textContent = stateText === '运行中'
     ? `工作台就绪 · PID ${dsh.pid || '—'}`
     : 'DeepSeek Harness 运行时控制台';
@@ -447,10 +461,130 @@ async function loadConfig() {
 
 $('btn-refresh').addEventListener('click', () => refresh());
 
-$('btn-install').addEventListener('click', async () => {
+let registryVersionsData = null;
+
+function updateActivateButton() {
+  const sel = $('sel-version');
+  const btn = $('btn-activate-version');
+  if (!sel || !btn) return;
+  const val = sel.value;
+  const installed = (lastStatus && lastStatus.runtime && lastStatus.runtime.versions) || [];
+  const active = lastStatus && lastStatus.runtime && lastStatus.runtime.activeVersion;
+  btn.disabled = !val || !installed.includes(val) || val === active;
+}
+
+function renderVersionSelect(data) {
+  const sel = $('sel-version');
+  if (!sel) return;
+  const prev = sel.value;
+  const installed = (data && data.installed) || (lastStatus && lastStatus.runtime && lastStatus.runtime.versions) || [];
+  const active = (data && data.activeVersion) || (lastStatus && lastStatus.runtime && lastStatus.runtime.activeVersion) || '';
+  const distTags = (data && data.distTags) || {};
+  const versions = (data && data.versions) || [];
+
+  if (data && data.latest) {
+    $('v-latest').textContent = data.latest + (active && active !== data.latest ? '（可升级）' : active === data.latest ? '（已是最新）' : '');
+  }
+
+  sel.innerHTML = '';
+  const addOpt = (value, label) => {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    sel.appendChild(opt);
+  };
+
+  addOpt('latest', distTags.latest ? `latest（自动最新 → ${distTags.latest}）` : 'latest（自动最新）');
+
+  const tagNames = Object.keys(distTags).filter((t) => t !== 'latest');
+  if (tagNames.length) {
+    const grp = document.createElement('optgroup');
+    grp.label = 'Dist-Tags 标签';
+    for (const tag of tagNames) {
+      const opt = document.createElement('option');
+      opt.value = tag;
+      opt.textContent = `${tag} → ${distTags[tag]}`;
+      grp.appendChild(opt);
+    }
+    sel.appendChild(grp);
+  }
+
+  if (installed.length) {
+    const grp = document.createElement('optgroup');
+    grp.label = '本地已安装版本（可直接切换）';
+    for (const v of installed) {
+      const opt = document.createElement('option');
+      opt.value = v;
+      opt.textContent = v + (v === active ? ' [当前]' : ' [已安装]');
+      grp.appendChild(opt);
+    }
+    sel.appendChild(grp);
+  }
+
+  if (versions.length) {
+    const grp = document.createElement('optgroup');
+    grp.label = `全部发布版本 (${versions.length})`;
+    for (const v of versions) {
+      const opt = document.createElement('option');
+      opt.value = v;
+      const suffix = v === active ? ' [当前]' : installed.includes(v) ? ' [已安装]' : '';
+      opt.textContent = v + suffix;
+      grp.appendChild(opt);
+    }
+    sel.appendChild(grp);
+  }
+
+  if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+    sel.value = prev;
+  }
+  updateActivateButton();
+}
+
+async function loadVersions(forceRefresh) {
+  const btn = $('btn-fetch-versions');
+  if (btn) btn.disabled = true;
   try {
-    const result = await api('/install', { method: 'POST' });
-    toast(`已提交安装任务：${result.jobId}`, 'ok');
+    const data = await api(forceRefresh ? '/versions?refresh=1' : '/versions');
+    registryVersionsData = data;
+    renderVersionSelect(data);
+    if (forceRefresh) toast(`已拉取 ${data.versions.length} 个版本（最新 ${data.latest || '—'}）`, 'ok');
+  } catch (err) {
+    $('v-latest').textContent = '查询失败';
+    if (forceRefresh) toast(err.message, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+$('sel-version').addEventListener('change', updateActivateButton);
+$('btn-fetch-versions').addEventListener('click', () => loadVersions(true));
+
+$('btn-activate-version').addEventListener('click', async () => {
+  const version = $('sel-version').value;
+  if (!version) return;
+  try {
+    const res = await api('/versions/activate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version })
+    });
+    toast(`已切换到 ${res.activeVersion}${res.restartTriggered ? '（正在重启 dsh）' : ''}`, 'ok');
+    await refresh(true);
+    if (registryVersionsData) renderVersionSelect(registryVersionsData);
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+});
+
+$('btn-install').addEventListener('click', async () => {
+  const version = ($('sel-version') && $('sel-version').value) || 'latest';
+  try {
+    const result = await api('/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version })
+    });
+    toast(`已提交安装任务（${result.version || version}）：${result.jobId}`, 'ok');
     startInstallPoll();
   } catch (err) {
     toast(err.message, 'err');
@@ -534,6 +668,7 @@ $('btn-run').addEventListener('click', async () => {
 
 refresh();
 loadConfig();
+loadVersions(false);
 setInterval(() => refresh(true), 5000);
 </script>
 </body>

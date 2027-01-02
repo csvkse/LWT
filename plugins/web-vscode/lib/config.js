@@ -46,7 +46,7 @@ function platformWebPort() {
 const DEFAULT_CONFIG = {
   // coderaft version installed from npm. It bundles the VS Code server, so this
   // single field controls the IDE version.
-  coderaftVersion: '0.0.45',
+  coderaftVersion: 'latest',
   nodeVersion: process.env.WEBVSCODE_NODE_VERSION || '24.24.0',
   npmRegistry: 'https://registry.npmmirror.com',
   // The IDE data plane. coderaft must accept WebSocket upgrades, which the

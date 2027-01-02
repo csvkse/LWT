@@ -359,8 +359,37 @@ const routes = {
     json(res, 200, { ok: true, restartTriggered: needsRestart, ...configStore.publicView(config, configStore.loadSecrets()) });
   }),
 
-  'POST /install': guardWrite('install', async (_req, res) => {
-    const started = startInstall();
+  'GET /versions': async (req, res) => {
+    const versionsLib = resolveLib('versions');
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+    const src = versionsLib.createNpmVersionSource({
+      packageName: '@cloudcli-ai/cloudcli',
+      getRegistry: () => configStore.loadConfig().npmRegistry || 'https://registry.npmmirror.com'
+    });
+    try {
+      const data = await src.fetchVersions({ refresh });
+      return json(res, 200, { ...data, activeVersion: runtime.currentVersion(), installed: runtime.listVersions() });
+    } catch (err) {
+      return json(res, 502, { ok: false, code: 'CATALOG_UNAVAILABLE', error: String(err && err.message || err), activeVersion: runtime.currentVersion(), installed: runtime.listVersions(), distTags: {}, latest: '', versions: [] });
+    }
+  },
+
+  'POST /versions/activate': guardWrite('activate', async (req, res) => {
+    const versionsLib = resolveLib('versions');
+    const body = (await readBody(req, 64 * 1024)) || {};
+    const version = typeof body.version === 'string' ? body.version.trim() : '';
+    if (!version) return json(res, 400, { ok: false, error: 'version is required' });
+    if (!runtime.listVersions().includes(version)) return json(res, 404, { ok: false, error: `version ${version} is not installed` });
+    runtime.activateVersion(version);
+    const restartTriggered = versionsLib.reconcileSupervisorAfterChange(supervisor);
+    return json(res, 200, { ok: true, activeVersion: version, installed: runtime.listVersions(), restartTriggered });
+  }),
+
+  'POST /install': guardWrite('install', async (req, res) => {
+    let body = {};
+    try { body = (await readBody(req, 64 * 1024)) || {}; } catch { /* empty body allowed */ }
+    const started = startInstall(body && body.version ? { version: String(body.version).trim() } : undefined);
     if (!started.jobId) {
       return json(res, started.status || 409, { ok: false, error: started.error, jobId: started.jobId });
     }

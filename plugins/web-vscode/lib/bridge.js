@@ -142,6 +142,34 @@ const routes = {
     });
   },
 
+  'GET /versions': async (req, res) => {
+    const versionsLib = resolveLib('versions');
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+    const src = versionsLib.createNpmVersionSource({
+      packageName: 'coderaft',
+      getRegistry: () => configStore.loadConfig().npmRegistry || 'https://registry.npmmirror.com'
+    });
+    try {
+      const data = await src.fetchVersions({ refresh });
+      return serverLib.json(res, 200, { ...data, activeVersion: runtime.currentVersion(), installed: runtime.listVersions() });
+    } catch (err) {
+      return serverLib.json(res, 502, { ok: false, code: 'CATALOG_UNAVAILABLE', error: String(err && err.message || err), activeVersion: runtime.currentVersion(), installed: runtime.listVersions(), distTags: {}, latest: '', versions: [] });
+    }
+  },
+
+  'POST /versions/activate': async (req, res) => {
+    const versionsLib = resolveLib('versions');
+    if (jobs.active()) return serverLib.json(res, 409, { ok: false, error: 'another install job is already running' });
+    const body = (await serverLib.readBody(req, 64 * 1024)) || {};
+    const version = typeof body.version === 'string' ? body.version.trim() : '';
+    if (!version) return serverLib.json(res, 400, { ok: false, error: 'version is required' });
+    if (!runtime.listVersions().includes(version)) return serverLib.json(res, 404, { ok: false, error: `version ${version} is not installed` });
+    runtime.activateVersion(version);
+    const restartTriggered = versionsLib.reconcileSupervisorAfterChange(supervisor);
+    return serverLib.json(res, 200, { ok: true, activeVersion: version, installed: runtime.listVersions(), restartTriggered });
+  },
+
   'POST /install': async (req, res) => {
     await handleInstall(req, res);
   },

@@ -18,7 +18,11 @@
     "portConflictPolicy": "avoid",
     "authMode": "inherit",
     "extraPorts": [
-      { "name": "web", "port": 18106, "env": "ORCA_SERVE_PORT" }
+      {
+        "name": "web",
+        "port": 18106,
+        "env": "ORCA_SERVE_PORT"
+      }
     ]
   },
   "ingress": {
@@ -196,15 +200,72 @@
   "configSchema": {
     "type": "object",
     "properties": {
-      "orcaVersion": { "type": "string", "title": "Orca 版本", "default": "1.4.315" },
-      "listenHost": { "type": "string", "title": "orcad 监听地址", "enum": ["127.0.0.1", "0.0.0.0"], "default": "127.0.0.1", "x-restart-required": true },
-      "pairingAddress": { "type": "string", "title": "配对通告地址（LAN/域名）", "default": "", "x-restart-required": true },
-      "allowPublic": { "type": "boolean", "title": "允许公网来源直连", "default": false, "x-restart-required": true },
-      "refusePublic": { "type": "boolean", "title": "强制拒绝公网来源", "default": true, "x-restart-required": true },
-      "enableWebClient": { "type": "boolean", "title": "启用同源 Web 工作台", "default": true, "x-restart-required": true },
-      "mobileWorkbenchStyle": { "type": "string", "title": "手机工作台适配", "enum": ["on", "off"], "default": "on" },
-      "grantDesktopControl": { "type": "boolean", "title": "允许配对端桌面控制", "default": false, "x-restart-required": true },
-      "autoStartOrca": { "type": "boolean", "title": "随桥接自动启动 Orca", "default": true }
+      "orcaVersion": {
+        "type": "string",
+        "title": "Orca 版本",
+        "default": "1.4.315"
+      },
+      "listenHost": {
+        "type": "string",
+        "title": "orcad 监听地址",
+        "enum": [
+          "127.0.0.1",
+          "0.0.0.0"
+        ],
+        "default": "127.0.0.1",
+        "x-restart-required": true
+      },
+      "pairingAddress": {
+        "type": "string",
+        "title": "配对通告地址（LAN/域名）",
+        "default": "",
+        "x-restart-required": true
+      },
+      "allowPublic": {
+        "type": "boolean",
+        "title": "允许公网来源直连",
+        "default": false,
+        "x-restart-required": true
+      },
+      "refusePublic": {
+        "type": "boolean",
+        "title": "强制拒绝公网来源",
+        "default": true,
+        "x-restart-required": true
+      },
+      "enableWebClient": {
+        "type": "boolean",
+        "title": "启用同源 Web 工作台",
+        "default": true,
+        "x-restart-required": true
+      },
+      "mobileWorkbenchStyle": {
+        "type": "string",
+        "title": "手机工作台适配",
+        "enum": [
+          "on",
+          "off"
+        ],
+        "default": "on"
+      },
+      "grantDesktopControl": {
+        "type": "boolean",
+        "title": "允许配对端桌面控制",
+        "default": false,
+        "x-restart-required": true
+      },
+      "autoStartOrca": {
+        "type": "boolean",
+        "title": "随桥接自动启动 Orca",
+        "default": true
+      }
     }
+  },
+  "versioning": {
+    "enabled": true,
+    "source": "github-release",
+    "repo": "stablyai/orca",
+    "defaultSpec": "latest",
+    "maxKeptVersions": 3
   }
 }

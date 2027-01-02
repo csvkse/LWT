@@ -25,18 +25,28 @@
 
 const configStore = require('./config');
 const runtime = require('./runtime');
-const { JobRegistry, installDsh } = require('./installer');
+const { JobRegistry, installDsh, createVersionSource } = require('./installer');
 const { createDshSupervisor } = require('./service');
 const headless = require('./headless');
 const { resolveLib } = require('./runtime-lib');
 
 const serverLib = resolveLib('server');
+const versionsLib = resolveLib('versions');
 
 const PORT = Number.parseInt(process.env.PORT || '18081', 10);
 const HOST = '127.0.0.1';
 
 const jobs = new JobRegistry();
 const supervisor = createDshSupervisor(configStore.loadConfig);
+const versionSource = createVersionSource(configStore.loadConfig);
+const versionRoutes = versionsLib.createVersionRoutes({
+  runtime,
+  supervisor,
+  jobs,
+  versionSource,
+  installFn: installDsh,
+  getDefaultVersion: () => configStore.loadConfig().dshVersion || 'latest'
+});
 
 const authorized = serverLib.createAuthorizer({
   getBridgeToken: () => configStore.loadSecrets().bridgeToken,
@@ -151,22 +161,7 @@ const routes = {
     });
   },
 
-  'POST /install': async (_req, res) => {
-    if (jobs.active) {
-      return serverLib.json(res, 409, { ok: false, error: 'an install job is already running', jobId: jobs.active });
-    }
-    if (!runtime.resolveNode().bin) {
-      return serverLib.json(res, 409, { ok: false, error: 'no Node.js runtime available; restart the plugin to provision it' });
-    }
-    const job = jobs.create('install');
-    jobs.active = job.id;
-    installDsh(jobs, job.id)
-      .catch((err) => {
-        jobs.log(job.id, `[error] ${err && err.message}`);
-      })
-      .finally(() => { jobs.active = null; });
-    serverLib.json(res, 202, { ok: true, jobId: job.id });
-  },
+  ...versionRoutes,
 
   'GET /install': (_req, res) => serverLib.json(res, 200, jobs.latest() || { state: 'idle' }),
 

@@ -15,12 +15,13 @@
 
 const configStore = require('./config');
 const runtime = require('./runtime');
-const { JobRegistry, installPaseo, publishPaseoCli, unpublishPaseoCli } = require('./installer');
+const { JobRegistry, installPaseo, createVersionSource, publishPaseoCli, unpublishPaseoCli } = require('./installer');
 const { PaseoSupervisor } = require('./paseo');
 const { createWebProxy, isWebPath, MOUNT } = require('./web-proxy');
 const { resolveLib } = require('./runtime-lib');
 
 const serverLib = resolveLib('server');
+const versionsLib = resolveLib('versions');
 
 const PORT = Number.parseInt(process.env.PORT || '18088', 10);
 const HOST = '127.0.0.1';
@@ -29,6 +30,21 @@ const { json, readBody } = serverLib;
 
 const jobs = new JobRegistry();
 const supervisor = new PaseoSupervisor(configStore.loadConfig);
+const paseoVersionRoutes = versionsLib.createVersionRoutes({
+  runtime,
+  supervisor,
+  jobs,
+  versionSource: createVersionSource(configStore.loadConfig),
+  installFn: installPaseo,
+  getDefaultVersion: () => configStore.loadConfig().paseoVersion || 'latest',
+  onActivated: () => {
+    runtime.invalidateCache?.();
+    const config = configStore.loadConfig();
+    if (config.autoStartPaseo && supervisor.state === 'stopped') {
+      supervisor.start().catch(() => {});
+    }
+  }
+});
 
 const authorized = serverLib.createAuthorizer({
   getBridgeToken: () => configStore.loadSecrets().bridgeToken,
@@ -160,37 +176,7 @@ const routes = {
     });
   },
 
-  'POST /install': async (_req, res) => {
-    if (jobs.active) {
-      return json(res, 409, { ok: false, error: 'an install job is already running', jobId: jobs.active });
-    }
-    if (!runtime.resolveNode().bin) {
-      return json(res, 409, { ok: false, error: 'no Node.js runtime available; restart the plugin to provision it' });
-    }
-    const job = jobs.create('install');
-    jobs.active = job.id;
-    installPaseo(jobs, job.id)
-      .then(() => {
-        runtime.invalidateCache?.();
-        const config = configStore.loadConfig();
-        if (config.autoStartPaseo) {
-          supervisor.start().catch((err) => {
-            console.log(`[paseo-bridge] post-install auto-start failed: ${err && err.message}`);
-          });
-        }
-      })
-      .catch((err) => {
-        jobs.update(job.id, {
-          state: 'failed',
-          step: 'failed',
-          error: String(err && err.message),
-          finishedAt: new Date().toISOString()
-        });
-        jobs.log(job.id, `[error] ${err && err.message}`);
-      })
-      .finally(() => { jobs.active = null; });
-    json(res, 202, { ok: true, jobId: job.id });
-  },
+  ...paseoVersionRoutes,
 
   'GET /install': (_req, res) => {
     const job = jobs.latest();
