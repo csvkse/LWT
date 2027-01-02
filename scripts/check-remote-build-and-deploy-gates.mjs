@@ -27,6 +27,7 @@ export const DEFAULT_PATHS = {
   startExistingContainersSh: path.join(REPO_ROOT, 'scripts', 'start-existing-containers.sh'),
   nodesJson: path.join(REPO_ROOT, 'scripts', 'remote-build-nodes.json'),
   buildRemoteFirstMjs: path.join(REPO_ROOT, 'scripts', 'build-remote-first.mjs'),
+  dockerfileDev: path.join(REPO_ROOT, 'Dockerfile.dev'),
 };
 
 export const GATE_IDS = {
@@ -35,6 +36,7 @@ export const GATE_IDS = {
   G3: 'G3-DUAL-HOST-HYGIENE',
   G4: 'G4-SDK-TAG-CONTRACT',
   G5: 'G5-AUDIT-REDACTION-CONTRACT',
+  G6: 'G6-ALPINE-OPTIONAL-APK',
 };
 
 function makeResult(id, violations) {
@@ -531,6 +533,44 @@ export function checkG5AuditRedactionContract(auditApi = defaultAuditApi) {
 }
 
 // ---------------------------------------------------------------------------
+// G6: Alpine 滚动基镜像非核心可选 apk 包防御 (AO-DOCKER-001)
+// ---------------------------------------------------------------------------
+const CORE_ALPINE_APK_ALLOWLIST = new Set([
+  'bash', 'procps', 'usbutils', 'pciutils', 'kmod', 'util-linux-misc',
+  'cifs-utils', 'rclone', 'fuse3', 'nethogs', 'findutils', 'openssh-client', 'git',
+  'ffmpeg', 'libva', 'libva-utils', 'tzdata', 'icu-libs',
+  'caddy', 'nodejs', 'npm', 'python3', 'py3-pip', 'powershell', 'go', 'g++', 'make', 'linux-headers',
+  'build-base', 'mimalloc', 'curl', 'ca-certificates', 'jq', 'tar', 'gzip', 'xz',
+]);
+
+export function checkG6AlpineOptionalApk({ dockerfileDev = '' } = {}) {
+  const id = GATE_IDS.G6;
+  const violations = [];
+  const merged = String(dockerfileDev || '').replace(/\r\n/g, '\n').replace(/\\\n[ \t]*/g, ' ');
+  for (const rawLine of merged.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const segments = line.split(/&&|;/);
+    for (const seg of segments) {
+      const s = seg.trim();
+      if (!/\bapk\s+add\b/.test(s)) continue;
+      if (/\|\|\s*true\b/.test(s)) continue; // 已有可选兜底包裹
+      if (/\$\(|\$\{/.test(s)) continue; // 动态包列表跳过
+      const match = s.match(/\bapk\s+add\s+(.+)$/);
+      if (!match) continue;
+      const tokens = match[1].split(/\s+/).filter((t) => t && !t.startsWith('-'));
+      const nonCore = tokens.filter((pkg) => !CORE_ALPINE_APK_ALLOWLIST.has(pkg));
+      if (nonCore.length > 0) {
+        violations.push(
+          `[AO-DOCKER-001] Dockerfile.dev 存在未用 '|| true' 包裹的非核心 Alpine 包: ${nonCore.join(', ')}（上游 Alpine 滚动升级移除包时会阻断官方构建）`,
+        );
+      }
+    }
+  }
+  return makeResult(id, violations);
+}
+
+// ---------------------------------------------------------------------------
 // 汇总执行
 // ---------------------------------------------------------------------------
 export function runAllGates(overrides = {}) {
@@ -544,6 +584,7 @@ export function runAllGates(overrides = {}) {
   const startExistingContainersSh = read('startExistingContainersSh', 'startExistingContainersSh');
   const nodesJsonText = read('nodesJson', 'nodesJsonText');
   const buildRemoteFirstSource = read('buildRemoteFirstMjs', 'buildRemoteFirstSource');
+  const dockerfileDev = read('dockerfileDev', 'dockerfileDev');
   let nodesConfig = null;
   if (overrides.nodesConfig !== undefined) {
     nodesConfig = overrides.nodesConfig;
@@ -557,6 +598,7 @@ export function runAllGates(overrides = {}) {
     checkG3DualHostHygiene(overrides.nodesConfig !== undefined ? nodesConfig : nodesJsonText),
     checkG4SdkTagContract({ nodesConfig, nodesJsonText, buildRemoteFirstSource }),
     checkG5AuditRedactionContract(overrides.auditApi || defaultAuditApi),
+    checkG6AlpineOptionalApk({ dockerfileDev }),
   ];
   return { ok: gates.every((g) => g.ok), gates };
 }

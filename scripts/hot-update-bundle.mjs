@@ -289,6 +289,33 @@ function parseArgs(argv) {
   return opts;
 }
 
+export const MIN_SWITCH_SUPPORTED_BUILD_ID = '20261218000000';
+
+export function checkEnvFilePermissions(envAbs, { platform = process.platform, statSync = fs.statSync } = {}) {
+  if (platform === 'win32') return { ok: true, mode: null };
+  try {
+    const mode = statSync(envAbs).mode & 0o777;
+    if (mode !== 0o600) {
+      const oct = mode.toString(8).padStart(4, '0');
+      console.warn(`[HotBundle] ⚠️ [AO-ENV-001] 凭据文件权限为 ${oct}（应收敛为 0600）: ${envAbs}（可执行 chmod 0600 修复）`);
+      return { ok: false, mode: oct };
+    }
+    return { ok: true, mode: '0600' };
+  } catch {
+    return { ok: true, mode: null };
+  }
+}
+
+export function verifyLauncherImageBuildId(status, minBuildId = MIN_SWITCH_SUPPORTED_BUILD_ID) {
+  const buildId = String(status?.imageBuildId || '').trim();
+  if (/^\d{14}$/.test(buildId) && buildId < minBuildId) {
+    throw new Error(
+      `[AO-HOT-001] 目标底座镜像过旧（imageBuildId=${buildId} < ${minBuildId}），旧版 lwt-launcher 无法消费 switch-request.json 切链；请先执行一次底座镜像升级（如 deploy-remote.ps1 -Mode Official -Source Direct）。`,
+    );
+  }
+  return { ok: true, buildId: buildId || 'unknown' };
+}
+
 export function verifyActivatedSlot(afterStatus, expectedSlotId) {
   const actual = afterStatus?.runningSlotId || '';
   if (!expectedSlotId || actual === expectedSlotId) {
@@ -318,6 +345,7 @@ async function main() {
   }
   const envAbs = path.resolve(REPO_ROOT, envRel);
   if (!fs.existsSync(envAbs)) throw new Error(`环境文件不存在: ${envAbs}`);
+  checkEnvFilePermissions(envAbs);
 
   const env = parseEnvFile(fs.readFileSync(envAbs, 'utf8'));
   const baseUrl = resolveTargetBaseUrl(env);
@@ -334,7 +362,7 @@ async function main() {
   const token = await login(baseUrl, env);
   const authHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   const status = await fetchJson(`${baseUrl}/api/SelfUpdate/status`, { headers: authHeaders });
-  console.log(`[HotBundle] 目标状态: launcherActive=${status.launcherActive}, runtimeMode=${status.runtimeMode}, arch=${status.arch}, libc=${status.libc}, slot=${status.runningSlotId || 'image-base'}`);
+  console.log(`[HotBundle] 目标状态: launcherActive=${status.launcherActive}, runtimeMode=${status.runtimeMode}, imageBuildId=${status.imageBuildId || 'unknown'}, arch=${status.arch}, libc=${status.libc}, slot=${status.runningSlotId || 'image-base'}`);
 
   if (!status.launcherActive) {
     throw new Error('目标容器未运行在 lwt-launcher 底座上，无法使用 HotBundle（请先完成一次底座镜像升级）。');
@@ -342,6 +370,7 @@ async function main() {
   if (status.runtimeMode !== 'jit') {
     throw new Error(`目标运行模式为 '${status.runtimeMode}'（非 JIT），请改用 -Source ReleaseBundle。`);
   }
+  verifyLauncherImageBuildId(status);
 
   if (opts.dryRun) {
     console.log(`[HotBundle] DryRun 通过：detachPlugins=${opts.detachPlugins}, policy=${opts.policy}, wwwrootFiles=${countFiles(WWWROOT_SRC)}`);
